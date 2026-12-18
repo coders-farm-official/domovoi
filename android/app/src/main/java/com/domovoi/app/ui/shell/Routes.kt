@@ -3,6 +3,7 @@ package com.domovoi.app.ui.shell
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CellTower
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HolidayVillage
 import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Apps
@@ -54,6 +57,14 @@ enum class Route(val label: String, val icon: ImageVector) {
     Podcasts("Podcasts", Icons.Filled.Podcasts),
     Audiobooks("Audiobooks", Icons.AutoMirrored.Filled.MenuBook),
     Videos("Videos", Icons.Filled.Movie),
+
+    /** The household's photos (1.6.0, the web's #photos; photos only since
+     *  2026-12-06, videos are on [Videos]): the timeline, favorites, albums
+     *  (Domovoi's own), folders (the folders in Pictures), and, while they
+     *  are on and not on a shared screen, People (the faces: the web's old
+     *  #faces, now a tab here and no screen of its own) and places
+     *  (ui/screens/photos/). Core, so ungated. */
+    Photos("Photos", Icons.Filled.PhotoLibrary),
     Images("Images", Icons.Filled.Image),
     News("News", Icons.Filled.Newspaper),
 
@@ -81,6 +92,15 @@ enum class Route(val label: String, val icon: ImageVector) {
      *  rendered, unless `GET /api/friend-houses` says it is on there
      *  ([Capabilities.friendHouses], friendhouses/FriendHousesApi.kt FhGate). */
     FriendHouses("Friend houses", Icons.Filled.HolidayVillage),
+
+    /** Routines (1.6.0, the web's #routines): the list, Run now and each
+     *  one's log (ui/screens/routines/); making and changing them is on the
+     *  dashboard. Household data, so a server screen only. */
+    Routines("Routines", Icons.Filled.AccountTree),
+
+    /** Recipes (1.6.0, the web's #recipes): for now a page that opens the
+     *  dashboard's (ui/screens/recipes/). */
+    Recipes("Recipes", Icons.Filled.RestaurantMenu),
     Stations("Stations", Icons.Filled.Radio),
     Files("Files", Icons.Filled.Folder),
     Settings("Settings", Icons.Filled.Settings),
@@ -179,8 +199,8 @@ fun settingsTabFor(route: Route): String? = SettingsTabRoutes[route]
  *  [visibleOn] before rendering, then [navTree] for the groups. */
 val WorkspaceRoutes = listOf(
     Route.Chat,
-    Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Stations, Route.Images,
-    Route.News, Route.Calendar, Route.Lists, Route.FriendHouses, Route.Files,
+    Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Photos, Route.Stations, Route.Images,
+    Route.News, Route.Calendar, Route.Lists, Route.FriendHouses, Route.Routines, Route.Recipes, Route.Files,
 )
 
 /**
@@ -196,12 +216,15 @@ val NavKeys: Map<Route, String> = mapOf(
     Route.Podcasts to "podcasts",
     Route.Audiobooks to "audiobooks",
     Route.Videos to "videos",
+    Route.Photos to "photos",
     Route.Images to "imagegen",
     Route.Stations to "stations",
     Route.News to "news",
     Route.Calendar to "calendar",
     Route.Lists to "lists",
     Route.FriendHouses to "friend-houses",
+    Route.Routines to "routines",
+    Route.Recipes to "recipes",
     Route.Files to "files",
     Route.Home to "home",
     Route.People to "people",
@@ -236,12 +259,16 @@ val DefaultNav = NavDefaults(
         Route.Podcasts to "media",
         Route.Audiobooks to "media",
         Route.Videos to "media",
+        Route.Photos to "media",
         Route.News to "tools",
         Route.Calendar to "tools",
         Route.Lists to "tools",
         // Beside Lists: household communication, one inbox for the house,
         // and its shared lists open in Lists (see FriendHouses above).
         Route.FriendHouses to "tools",
+        // The web's Tools: … lists, routines, recipes, files (1.6.0).
+        Route.Routines to "tools",
+        Route.Recipes to "tools",
         Route.Files to "tools",
     ),
 )

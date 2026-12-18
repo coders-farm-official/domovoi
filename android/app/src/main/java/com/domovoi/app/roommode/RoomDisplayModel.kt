@@ -72,11 +72,49 @@ object RoomDisplayModel {
         val lockHint: String? = null,
         /** Photo and video results asked for here (1.5.0); null: none. */
         val media: Media? = null,
+        /** The guest Wi-Fi card shown here by voice (1.6.0); null: none. */
+        val guestWifi: GuestWifi? = null,
+        /** The step this room is cooking (1.6.0); null: none. */
+        val cooking: Cooking? = null,
+        /** "Sam is listening" (a kids' room listen-in, 1.6.0): drawn in red
+         *  above everything, never dimmed, never covered by a card; null
+         *  while nobody listens. */
+        val listening: String? = null,
     ) {
         /** Anything for the second column of a landscape screen. */
         val hasCards: Boolean get() =
-            ringing != null || nowPlaying != null || timers.isNotEmpty() || nextAlarm != null || media != null
+            ringing != null || nowPlaying != null || timers.isNotEmpty() || nextAlarm != null || media != null ||
+                guestWifi != null || cooking != null
     }
+
+    /** The step being cooked, in large text (the kiosk's DpCooking at
+     *  phone size): "Banana bread · Step 3 of 7 · Bake" over the step. */
+    data class Cooking(val heading: String, val text: String)
+
+    /** What the cook can say, under the step (the kiosk's words). */
+    const val COOKING_HINT = "Say \"next\", \"repeat\", \"go back\" or \"stop cooking\"."
+
+    /** "Banana bread · Step 3 of 7 · Bake" (the title and section when known). */
+    fun cookingHeading(c: FeedCooking): String =
+        listOfNotNull(c.title, "Step ${c.step} of ${c.of}", c.section).joinToString(" · ")
+
+    /** The guest Wi-Fi card (the kiosk's DpWifi at phone size): the code,
+     *  the network's name and its password in words. */
+    data class GuestWifi(
+        val ssid: String,
+        /** The password, or [WIFI_NO_PASSWORD] for an open network. */
+        val password: String,
+        /** Whether [password] is one to type (drawn in a fixed-width font). */
+        val hasPassword: Boolean,
+        /** The QR's rows ('#' dark); empty: no code, the words only. */
+        val qr: List<String>,
+    )
+
+    /** The guest Wi-Fi card's words, as the dashboard's kiosk says them. */
+    const val WIFI_TITLE = "Guest Wi-Fi"
+    const val WIFI_NO_PASSWORD = "No password needed"
+    const val WIFI_HOW = "Point your phone's camera at the code to join."
+    const val WIFI_QR_DESCRIPTION = "QR code to join the guest Wi-Fi"
 
     /** The results card (the kiosk's DpMedia at phone size): the spoken
      *  answer, up to six tiles, and "and more" when there are more. */
@@ -84,7 +122,8 @@ object RoomDisplayModel {
         val id: Long,
         val said: String,
         val tiles: List<MediaTile>,
-        /** "and more on the Photos page"; null when all are shown. */
+        /** "and more on the Photos page" (the Videos page for videos, both
+         *  pages for both: [mediaMore]); null when all are shown. */
         val more: String?,
     )
 
@@ -93,10 +132,10 @@ object RoomDisplayModel {
         val video: Boolean,
         /** "0:42": a video's best moment, on its tile; null: none. */
         val at: String?,
-        /** "Might show: …", plain text; null: no caption. */
-        val caption: String?,
         /** "Jul 14, 2025", the phone's own way; null: unknown. */
         val date: String?,
+        /** What a screen reader says: photo or video (and its moment) and
+         *  the date. Never the caption. */
         val description: String,
     )
 
@@ -172,7 +211,7 @@ object RoomDisplayModel {
             amPm = if (i.use24h) null else DateTimeFormatter.ofPattern("a", i.locale).format(local),
             date = dayAndDate(local, i.locale),
             ring = ring,
-            voiceLabel = RoomStatusText.label(ring),
+            voiceLabel = if (i.status?.listenIn != null && ring == RoomStatusText.Ring.CALL) RoomStatusText.LISTENING_IN else RoomStatusText.label(ring),
             detail = if (i.needsLock) RoomStatusText.NEEDS_LOCK else RoomStatusText.detail(i.status, i.running, i.wakeWord),
             approvalCode = i.approvalCode?.takeIf { i.running },
             primary = when {
@@ -199,15 +238,42 @@ object RoomDisplayModel {
             timersFirst = timers.firstOrNull()?.let { it.second < URGENT_TIMER_MS } == true,
             lockHint = RoomStatusText.LOCK_HINT.takeIf { i.lockHint && !i.needsLock },
             media = feed?.media?.takeIf { since < it.expiresInMs }?.let { media(it, i.locale) },
+            cooking = feed?.cooking?.let { c -> Cooking(cookingHeading(c), c.text) },
+            guestWifi = feed?.guestWifi?.takeIf { since < it.expiresInMs }?.let { w ->
+                GuestWifi(w.ssid, w.password ?: WIFI_NO_PASSWORD, w.password != null, w.qr)
+            },
+            // Whatever else is on the screen, at any hour: never gated on
+            // the feed, the night or the cards.
+            listening = RoomStatusText.listeningBanner(i.status),
         )
     }
 
-    /** "and more on the Photos page" (the results not sent are there). */
+    /** Where the results not sent are (the server's media_understanding/
+     *  ask.py WHERE_PAGE, WHERE_VIDEOS, WHERE_BOTH): the Photos page lists
+     *  photos only and the Videos page the videos (owner, 2026-12-06). */
     const val MEDIA_MORE = "and more on the Photos page"
+    const val MEDIA_MORE_VIDEOS = "and more on the Videos page"
+    const val MEDIA_MORE_BOTH = "and more on the Photos and Videos pages"
 
-    /** A caption as every screen draws it: a guess, plain text. */
-    fun mightShow(caption: String): String = "Might show: $caption"
+    /** The "and more" line for results of these [kinds] (the server's
+     *  `_where` over the items it sent): videos only, the Videos page;
+     *  both, both pages; else the Photos page. */
+    fun mediaMore(kinds: Collection<MediaKind>): String {
+        val video = MediaKind.VIDEO in kinds
+        val photo = kinds.any { it != MediaKind.VIDEO }
+        return when {
+            video && photo -> MEDIA_MORE_BOTH
+            video -> MEDIA_MORE_VIDEOS
+            else -> MEDIA_MORE
+        }
+    }
 
+    /**
+     * A result tile is the picture and its date, nothing more (owner,
+     * 2026-12-06: no "Might show" caption on a room's screen, as on the
+     * Photos grid). The feed's caption is not shown or read out; a chat's
+     * video cards keep theirs (ChatVideo.kt).
+     */
     private fun media(m: FeedMedia, locale: Locale): Media = Media(
         id = m.id,
         said = m.said,
@@ -220,15 +286,14 @@ object RoomDisplayModel {
                 thumb = it.thumb,
                 video = video,
                 at = at,
-                caption = it.caption?.let(::mightShow),
                 date = date,
                 description = listOfNotNull(
                     if (video) "video" + (at?.let { a -> " at $a" } ?: "") else "photo",
-                    it.caption?.let(::mightShow), date,
+                    date,
                 ).joinToString(", "),
             )
         },
-        more = MEDIA_MORE.takeIf { m.more || m.count > m.items.size },
+        more = mediaMore(m.items.map { it.kind }).takeIf { m.more || m.count > m.items.size },
     )
 
     /** `2025-07-14` → "Jul 14, 2025" (the phone's medium date); null for

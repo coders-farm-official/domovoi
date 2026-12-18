@@ -39,7 +39,7 @@ from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F4
 
 def test_the_build_context_is_the_dockerfile_and_the_listeners_modules_only(tmp_path) -> None:
     names = tarfile.open(fileobj=io.BytesIO(lrt.context_tar())).getnames()
-    assert names == ["Dockerfile"] + [f"app/domovoi/{rel}" for rel in lrt.SOURCES]
+    assert names == ["Dockerfile", "requirements.txt"] + [f"app/domovoi/{rel}" for rel in lrt.SOURCES]
     # Nothing that holds settings, the database or the rest of the core.
     assert not any(n.endswith(("config.py", "admin_auth.py", "service.py")) for n in names)
 
@@ -129,11 +129,80 @@ def test_the_listener_sockets_have_a_folder_of_their_own(tmp_path) -> None:
     # Tor's SOCKS socket (which would be a way out to the internet).
     folder = tc.TorFolder(tmp_path / "tor")
     assert folder.main_socket.parent == folder.pairing_socket.parent == folder.listen
-    assert folder.socks_path.parent == folder.run != folder.listen
+    assert folder.socks_path.parent == folder.client_run != folder.listen
     torrc = tc.render_torrc(tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=1))
     ports = [line for line in torrc.splitlines() if line.startswith("HiddenServicePort")]
     assert ports == [f"HiddenServicePort 80 unix:{tc.RUN_MOUNT}/listen/main.sock",
                      f"HiddenServicePort 80 unix:{tc.RUN_MOUNT}/listen/pairing.sock"]
+
+
+def test_no_folder_the_listener_writes_is_in_view_of_a_tor_socks_or_control_socket(tmp_path) -> None:
+    """R8M-STRANGER-2: a link the listener plants in its socket folder is
+    resolved by the SERVING Tor in its own view, so that view must hold no
+    SOCKS (or control) socket at all, and the CLIENT Tor, which has the SOCKS
+    socket and the friends' keys, must never mount the listener's folder."""
+    from domovoi.friend_houses import tor_runtime as rt
+
+    folder = tc.TorFolder(tmp_path / "tor")
+    w = tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=1, away_on=True, away_phones=1)
+    serve_rc, client_rc = tc.render_torrc(w), tc.render_client_torrc(w)
+    # The serving Tor: no SOCKS listener, no control port, no client keys.
+    assert [x for x in serve_rc.splitlines() if x.startswith("SocksPort")] == ["SocksPort 0"]
+    assert "ControlPort" not in serve_rc and "ControlSocket" not in serve_rc
+    assert "ClientOnionAuthDir" not in serve_rc
+    # The client Tor: no onion of its own, no control port.
+    assert "HiddenService" not in client_rc and "ControlPort" not in client_rc
+
+    def mounts(args: list[str]) -> list[tuple[str, str]]:
+        out = []
+        for i, a in enumerate(args):
+            if a == "-v":
+                src, dest = args[i + 1].rsplit(":", 1) if args[i + 1].count(":") == 1 or \
+                    args[i + 1].endswith(("/fh", "/listen", "/clientauth")) else \
+                    args[i + 1].rsplit(":", 2)[:2]
+                out.append((src, dest))
+        return out
+
+    def args(role: str) -> list[str]:
+        return rt.run_args(image_id="sha256:x", data=folder.data, run=folder.run, uid=1, gid=1, role=role)
+
+    serve, client = args(rt.SERVE), args(rt.CLIENT)
+    serve_srcs = [s for s, _ in mounts(serve)]
+    client_srcs = [s for s, _ in mounts(client)]
+    # The serving Tor sees the listener's folder and, of the run folder, nothing else.
+    assert str(folder.listen) in serve_srcs
+    assert str(folder.run) not in serve_srcs and str(folder.client_run) not in serve_srcs
+    # The SOCKS socket's folder is mounted by the client Tor only...
+    assert str(folder.client_run) in client_srcs and folder.socks_path.parent == folder.client_run
+    # ...which never mounts the listener's folder or the run folder whole.
+    assert str(folder.listen) not in client_srcs and str(folder.run) not in client_srcs
+    assert not any(str(folder.listen).startswith(s.rstrip("/\\") + "/") for s in client_srcs)
+    # The friends' keys reach the client read-only, and the two are told apart.
+    assert f"{folder.data / 'clientauth'}:{tc.DATA_MOUNT}/clientauth:ro" in client
+    assert "org.domovoi.role=friend-houses-tor" in serve and "org.domovoi.role=friend-houses-tor-client" in client
+    assert serve[serve.index("--name") + 1] != client[client.index("--name") + 1]
+    for a in (serve, client):
+        assert "--memory" in a and a[a.index("--memory") + 1] == "256m"
+
+
+def test_a_shard_coming_or_going_is_a_reload_and_the_test_switch_is_gone(monkeypatch) -> None:
+    """Retest 4: a restart costs friends on other addresses a fresh
+    descriptor. A removed onion can't be left open, so it goes by reload; an
+    added one comes by reload with its keys written first (retest 5 step 3b,
+    now the default: the test-only switch is gone, whatever the
+    environment says)."""
+    def w(*shards: int) -> tc.Wanted:
+        return tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=shards)
+
+    monkeypatch.setenv("DOMOVOI_FH_SHARD_ADD_BY_RELOAD_FOR_TESTS", "0")
+    assert tc.plan_change(w(0, 1), w(0)) == "reload"
+    assert tc.plan_change(w(0), w(0, 1)) == "reload"
+    assert tc.restart_roles(w(0), w(0, 1)) == ("serve",)          # the client Tor stays up
+    for gone in ("SHARD_ADD_BY_RELOAD_ENV", "shard_add_by_reload", "warn_if_test_reload"):
+        assert not hasattr(tc, gone)
+    bridges = tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=(0,),
+                        disguise=("UseBridges 1",))
+    assert tc.restart_roles(w(0), bridges) == ("serve", "client")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Friend Houses runs on Linux")
@@ -235,6 +304,34 @@ async def test_stopping_a_stuck_listener_removes_its_container(listener, monkeyp
         assert removed == [1]
 
 
+async def test_a_listener_is_stopped_by_closing_its_pipe_not_by_waiting_out_sigterm(listener, monkeypatch) -> None:
+    """Security, retests 8 and 9: the listener (PID 1 in its container)
+    ignores SIGTERM, so every stop waited Docker's 10 s with Tor still up.
+    It stops when core's pipe closes, so that comes first."""
+    import time
+
+    removed: list[int] = []
+
+    async def remove():
+        removed.append(1)
+
+    monkeypatch.setattr(lrt, "remove", remove)
+    # Like the listener: SIGTERM ignored, exits when stdin closes.
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import signal, sys; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                              "print('up', flush=True); sys.stdin.read()",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    await proc.stdout.readline()
+    monkeypatch.setitem(svc._LISTENER, "proc", proc)
+    t0 = time.monotonic()
+    await svc._stop_listener()
+    assert proc.returncode is not None
+    # No SIGTERM wait, no kill. (Linux shows the old code's 10 s; on Windows
+    # terminate already ends a process, so this can't fail there.)
+    assert time.monotonic() - t0 < 3.0
+    assert removed == []
+
+
 # ─── the container guard ─────────────────────────────────────────────────
 
 
@@ -296,7 +393,10 @@ def mounts(tmp_path):
     (tmp_path / "listener" / fl.HELLO_FILE).write_bytes(hello.to_bytes())
     sockets = tmp_path / "listen"
     sockets.mkdir(mode=0o700)
-    return tmp_path / "keys" / "house-keys.json", tmp_path / "listener", sockets
+    # The reduced key file, as the core mounts it (R8M-STRANGER-4): the
+    # listener refuses the full house keys.
+    reduced = fid.write_listener_keys(keys, tmp_path / "keys" / "listener-keys.json")
+    return reduced, tmp_path / "listener", sockets
 
 
 @needs_docker
@@ -345,6 +445,10 @@ def test_the_real_listener_answers_on_its_socket_and_ends_with_core(image, mount
     proc = subprocess.Popen(["docker", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
     try:
+        # Its ML-KEM start-up check first (PQ-HYBRID M2: the image carries the
+        # pinned cryptography, so it passes), then "listening". The core
+        # handles each event on its own, in whatever order they come.
+        assert json.loads(proc.stdout.readline()) == {"event": "pqcheck", "ok": "1"}
         assert json.loads(proc.stdout.readline()) == {"event": "listening"}
         # Junk on the house's socket (what Tor hands over): refused, and the
         # listener carries on.

@@ -42,6 +42,17 @@ from domovoi.clients.ollama import (
 )
 from domovoi.config import settings
 
+
+@pytest.fixture(autouse=True)
+def _memory_use_always_ready(monkeypatch):
+    """These tests pin the Always ready keep-alive (the settings' own
+    values, as before 1.6.0). Smart's per-call values are
+    test_smart_memory.py's."""
+    from domovoi.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "memory_use", "always_ready")
+
+
 TOOLS = [{"name": "music", "description": "play music", "parameters": {}}]
 _CALL = {"function": {"name": "music", "arguments": {"action": "play", "query": "jazz"}}}
 

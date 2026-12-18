@@ -82,7 +82,10 @@ final class FeedEngine {
         // item per video, which is a second player object per page — the
         // thing one player exists to avoid.
         player.actionAtItemEnd = .none
-        player.allowsExternalPlayback = true
+        // AirPlay hands the item's URL, household token included, to the
+        // receiver (R8M-PHONES-1). Off, on this surface only.
+        player.allowsExternalPlayback = FeedRules.allowsExternalPlayback
+        player.usesExternalPlaybackWhileExternalScreenIsActive = false
     }
 
     // MARK: - the session
@@ -124,12 +127,27 @@ final class FeedEngine {
 
     // MARK: - commands
 
+    /// Let go of the item at once: its URL carries the household token and
+    /// the proof it was made under is gone (R8M-PHONES-1). Where it had got
+    /// to is the caller's to read **before** this.
+    /// Whether the player holds an item at all.
+    var hasItem: Bool { player.currentItem != nil }
+
+    func dropItem() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        stopWatching()
+        wantsToPlay = false
+        isPlaying = false
+        state = .idle
+    }
+
     /// Load `url` and start it at `startMs`.
     ///
     /// The seek happens **before** play rather than after: a seek on a
     /// playing item shows a second of the beginning first, which on a resumed
     /// video looks like the resume was lost.
-    func load(_ url: URL, startMs: Int64) {
+    func load(_ url: URL, startMs: Int64, autoplay: Bool = true) {
         stopWatching()
         failed = false
         state = .buffering
@@ -139,12 +157,12 @@ final class FeedEngine {
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
         watch(item)
-        wantsToPlay = true
+        wantsToPlay = autoplay
         if startMs > 0 {
             item.seek(to: CMTime(value: startMs, timescale: 1000)) { [weak self] _ in
-                MainActor.assumeIsolated { self?.play() }
+                MainActor.assumeIsolated { if autoplay { self?.play() } }
             }
-        } else {
+        } else if autoplay {
             play()
         }
     }

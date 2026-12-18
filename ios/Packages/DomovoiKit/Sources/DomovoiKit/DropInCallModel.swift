@@ -85,6 +85,10 @@ public final class DropInCallModel {
     /// The room this call is with, for the sentence under the controls.
     public private(set) var room = ""
 
+    /// The room's name from Settings, for the one refusal that names it
+    /// (`kids_room`, 1.6.0).
+    public private(set) var roomName: String?
+
     private let client: DomovoiClient
     private let transport: any DropInSocketTransport
     private let audio: any DropInAudio
@@ -148,9 +152,10 @@ public final class DropInCallModel {
     /// launches the system prompt before it calls `start`
     /// (`PhoneDropinCall.kt:82-88`), so the two steps are the same two in the
     /// same order; only the asking is a `await` here rather than a callback.
-    public func start(room: String) async {
+    public func start(room: String, roomName: String? = nil) async {
         guard !state.isBusy else { return }
         self.room = room
+        self.roomName = roomName
         state = .connecting
         muted = false
         elapsedSec = 0
@@ -302,7 +307,7 @@ public final class DropInCallModel {
             state = .ended(reason: frame.reason ?? "ended")
         case "error":
             tearDown()
-            state = .failed(note: DropInStrings.refusal(frame.code ?? "refused"))
+            state = .failed(note: DropInStrings.refusal(frame.code ?? "refused", room: roomName ?? DropInStrings.spoken(room)))
         default:
             // A frame this app does not know is not a failure. The server may
             // grow one, and a call that ended on an unread word would be the
@@ -378,6 +383,7 @@ public final class DropInCallModel {
         tearDown()
         state = .idle
         room = ""
+        roomName = nil
         elapsedSec = 0
     }
 
@@ -637,18 +643,26 @@ public struct DropInSocketEvents: Sendable {
     public let failed: @Sendable (Int?) -> Void
     public let closed: @Sendable () -> Void
 
+    /// The close code and reason, told just before `closed` (calls, 1.6.0:
+    /// the core closes a failed proof `4401 ring_key_proof` or
+    /// `too_many_tries`, and the phone says which). Optional: the drop-in
+    /// call reads only `closed`.
+    public let closedWith: (@Sendable (Int, String?) -> Void)?
+
     public init(
         opened: @Sendable @escaping () -> Void,
         binary: @Sendable @escaping (Data) -> Void,
         text: @Sendable @escaping (String) -> Void,
         failed: @Sendable @escaping (Int?) -> Void,
-        closed: @Sendable @escaping () -> Void
+        closed: @Sendable @escaping () -> Void,
+        closedWith: (@Sendable (Int, String?) -> Void)? = nil
     ) {
         self.opened = opened
         self.binary = binary
         self.text = text
         self.failed = failed
         self.closed = closed
+        self.closedWith = closedWith
     }
 }
 
@@ -786,7 +800,10 @@ public final class URLSessionDropInTransport: DropInSocketTransport {
         private func ended() {
             if task.closeCode != .invalid {
                 guard claim() else { return }
+                let code = task.closeCode.rawValue
+                let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
                 tearDown()
+                events.closedWith?(code, reason)
                 events.closed()
                 return
             }

@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -429,6 +430,22 @@ class ApiClient(
             .withDeviceToken(tokenFor(baseUrl))
             .build()
 
+    /**
+     * [wsRequest] with an admin's session headers (AdminSession.call) for a
+     * socket that reads who is calling (the kids' room listen-in, 1.6.0). A
+     * Bearer goes only to the active server's own host (any port: the
+     * core's socket), as an admin call goes only to its own paths (L57);
+     * to anywhere else nothing is sent ([IOException]).
+     */
+    fun wsRequest(url: String, adminHeaders: Map<String, String>): Request {
+        if (adminHeaders.isEmpty()) return wsRequest(url)
+        val target = url.replaceFirst("ws://", "http://").replaceFirst("wss://", "https://").toHttpUrlOrNull()
+        if (target == null || !TokenScope.sameHost(TokenScope.baseOf(baseUrl), target)) {
+            throw IOException("an admin call goes only to this server's own host")
+        }
+        return wsRequest(url).newBuilder().apply { adminHeaders.forEach { (k, v) -> header(k, v) } }.build()
+    }
+
     private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -460,6 +477,9 @@ class ApiClient(
         /** The whole call's limit (OkHttp's callTimeout), for a call that
          *  must not hang without end; null: the client's own timeouts. */
         callTimeoutMs: Long? = null,
+        /** A longer read timeout for the one call that waits minutes for an
+         *  answer (null: the client's own). */
+        readTimeoutMs: Long? = null,
     ): String =
         withContext(Dispatchers.IO) {
             // The server read ONCE: the onlyTo check and the URL are built from
@@ -499,7 +519,10 @@ class ApiClient(
                 .apply { if (pendingKey != null) tag(PendingDeviceKey::class.java, pendingKey) }
                 .method(method, body)
                 .build()
-            val client = callTimeoutMs?.let { http.newBuilder().callTimeout(it, TimeUnit.MILLISECONDS).build() } ?: http
+            val client = if (callTimeoutMs == null && readTimeoutMs == null) http else http.newBuilder().apply {
+                callTimeoutMs?.let { callTimeout(it, TimeUnit.MILLISECONDS) }
+                readTimeoutMs?.let { readTimeout(it, TimeUnit.MILLISECONDS) }
+            }.build()
             client.newCall(req).await().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -548,8 +571,9 @@ class ApiClient(
         headers: Map<String, String> = emptyMap(),
         onlyTo: String? = null,
         callTimeoutMs: Long? = null,
+        readTimeoutMs: Long? = null,
     ): JsonElement =
-        parse(raw("POST", path, jsonBody(body), headers = headers, onlyTo = onlyTo, callTimeoutMs = callTimeoutMs))
+        parse(raw("POST", path, jsonBody(body), headers = headers, onlyTo = onlyTo, callTimeoutMs = callTimeoutMs, readTimeoutMs = readTimeoutMs))
     suspend fun patch(
         path: String,
         body: JsonElement? = null,

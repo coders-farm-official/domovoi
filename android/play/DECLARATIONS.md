@@ -31,7 +31,7 @@ Checked and **not** a problem:
 | `QUERY_ALL_PACKAGES` | Not declared (merged release manifest checked). The `<queries>` entries are the text-to-speech service intent and, since 2026-10-21, the phone chat's hand-offs (dial, SMS and mail `SENDTO`, `geo:`, calendar `INSERT`, https `VIEW`, text `SEND`, the contact picker) and the Clock app's `SET_TIMER`, `SET_ALARM`, `SHOW_TIMERS` and `SHOW_ALARMS`: intent-scoped visibility, which needs no declaration. |
 | `com.android.alarm.permission.SET_ALARM` | **Since 2026-10-21.** A normal (install-time) permission, which Android requires to send `AlarmClock.ACTION_SET_TIMER` / `ACTION_SET_ALARM` to the Clock app. The Clock app sets the timer or alarm; the app itself schedules nothing new, so it needs no exact-alarm grant and no declaration *(none exists for a normal permission)*. Each timer and alarm is asked first in the chat. |
 | `REQUEST_INSTALL_PACKAGES` | Not declared. The app never installs APKs; the household server hands the APK to the browser. |
-| Location (fine, coarse, background) | **Fine and coarse since 2026-10-21, foreground only**, asked in a phone chat the first time someone asks "where am I" or the Wi-Fi network's name, after the app's one-line reason; optional. No background location (`ACCESS_BACKGROUND_LOCATION` is not declared), so no location declaration form applies *(unverified that none exists for foreground-only; none was found)*. Room mode still reads Wi-Fi names only where Android allows without it. |
+| Location (precise, approximate, background) | **Approximate only** (`ACCESS_COARSE_LOCATION`, since 2026-10-21, foreground only), asked in a phone chat the first time someone asks "where am I", after the app's one-line reason; optional. **Since 1.6.0 no build declares precise or background location** (owner, 2026-12-07; `ManifestPermissionsTest` checks the merged manifest), so no location declaration form applies and none is filed. |
 | Contacts, calendar (read) | **Since 2026-10-21, optional**: `READ_CONTACTS` to call or text someone by name from a phone chat (the contact picker works without it), `READ_CALENDAR` to read the phone's own calendar. Neither is a restricted permission with a declaration form *(unverified)*. Contacts are read on the phone only and never sent. **Calendar, since 1.3.0:** besides the phone chat, Settings → Phone calendars (off by default) copies the calendars the person ticks to the user's own Domovoi server, never to Coders Farm or a third party; `READ_CALENDAR` is asked only when the switch is turned on, with an in-app prominent disclosure above it saying what is sent, to where, and that turning it off deletes the copy (DATA_SAFETY.md, "Note for 1.3.0"). Data safety stays "not collected" under the household-server reading. Owner, at 1.3.0: check the Play Console's "Sensitive app permissions" page still lists nothing for them. |
 | `SYSTEM_ALERT_WINDOW`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, accessibility, SMS, call log, notification access, usage stats | None (owner rule for the phone assistant: never texts, the call log, notifications, screen-time or accessibility). Room mode only opens the system's battery settings for the person. |
 | `CAMERA` | For scanning room mode's room code (asked when "Scan" is pressed) and for taking one photo for a question in a chat on the phone (asked on the first tap of "take a photo", after the app's own one-line reason; in-app CameraX, the photo is held in memory and discarded from memory after the reply, never saved, and never sent except a letter the person chooses to have their own home server read; once Android won't ask again, the tap opens the app's own "the camera is off" note with a way to the settings). `uses-feature` not required. No declaration exists for camera; the Data safety form treats both as processed on the device. The phone chat's "choose a photo" uses the system Photo Picker, which needs no permission. |
@@ -75,6 +75,17 @@ on Google's video site); paste the link.
   "voice assistant / always-on listening" entry or "Other" with the
   description above.
 - **Video:** `domovoi-fgs-demo-2-room-mode.mp4`.
+- **1.6.0 adds a second use of the same type, to add to this entry before
+  the next submission:** a kids' room listen-in (`dropin/KidsListenService.kt`,
+  `microphone|mediaPlayback`). A parent or an admin of the household opens
+  Settings → Rooms → Listen in, unlocks the phone (its screen lock or
+  biometrics, every time), and hears that room of their own house through
+  their own Domovoi server on the home network, with a talk-back switch
+  (off until turned on). It lasts 30 minutes unless renewed by a tap; an
+  ongoing "Listening to <room>" notification with End shows the whole
+  time; the room shows who is listening; nothing is recorded. Without the
+  foreground service the room's sound and the talk-back would stop the
+  moment the parent locked the phone. *(No demo video recorded yet.)*
 
 ### mediaPlayback (music: `player/PlaybackService.kt`; room mode's replies and music: `roommode/RoomService.kt`)
 
@@ -90,7 +101,7 @@ on Google's video site); paste the link.
 - **Video:** `domovoi-fgs-demo-3-playback-download.mp4` (first half:
   playback behind the home screen and its notification).
 
-### dataSync (WorkManager's `SystemForegroundService`, used by `assistant/ModelDownloadWork.kt` and `audiobooks/BookDownloads.kt`)
+### dataSync (WorkManager's `SystemForegroundService`, used by `assistant/ModelDownloadWork.kt`, `audiobooks/BookDownloads.kt` and, from 1.6.0, `backup/BackupWork.kt`)
 
 - **Feature description:** When the user taps "download" for the on-device
   assistant's models (about 2.6 GB, once) or a phone voice (about 60 MB),
@@ -102,6 +113,15 @@ on Google's video site); paste the link.
   reach, the download pauses and finishes when it's back. Play's form for
   this type takes only the task kind ("Network processing → Other") and a
   video, so the existing entry covers it; nothing to change there.
+  **1.6.0, phone backup:** when the person sets it up (Files, or Home's
+  card), the app uploads the folders they chose (Camera, Screenshots,
+  picked folders) to the household's own Domovoi server, on Wi-Fi at home
+  only, with a progress notification that has a stop button: when they tap
+  "back up now", and every few hours if they turn on automatic backup.
+  Each run is resumable and takes at most 3 hours and only what is left of
+  the day's 6 (`ForegroundBudget`), so Android 15's limit is never hit.
+  Owner: add "upload" to the entry's description and, if Play asks for it,
+  a second video of a backup's notification.
 - **User impact if deferred or interrupted:** A 2.6 GB download takes many
   minutes; if it stopped when the user left the app, the assistant could
   not be set up without keeping the screen on for the whole download.
@@ -112,6 +132,53 @@ on Google's video site); paste the link.
   resumes where it stopped. Google suggests user-initiated data transfer
   jobs for this, which WorkManager does not support yet; WorkManager's
   foreground service is the documented fallback.
+
+### specialUse (calls, 1.6.0: `calls/CallRingService.kt`) *(draft, not yet filed)*
+
+Calls add one new type, `specialUse`, and its permission
+`FOREGROUND_SERVICE_SPECIAL_USE`; the same service is a `microphone`
+service too while a call is live (the existing microphone entry's
+permission). Play asks a `specialUse` service for the subtype in the
+manifest (`PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, set to the first sentence of
+the description below) and a justification in the Console
+([help](https://support.google.com/googleplay/android-developer/answer/13392821)).
+No push server exists or ever will (owner decision), so a ring can only
+reach the phone over a line the phone keeps open itself. F-Droid ships
+first; this entry is for the Play listing.
+
+- **Feature description:** "Ring this phone at home" lets the rooms of the
+  user's own home (their Domovoi server and its room speakers, on their
+  own network) ring the user on this phone: someone in the kitchen says
+  "Domovoi, call Mom" and Mom's phone shows a normal incoming call
+  notification with Answer and Decline. It is off until the user turns it
+  on in Settings → Calls, and only for the user's own claimed phone. While
+  it is on, the service keeps one small connection to the user's own
+  server on the home network and a permanent notification says so; it
+  sends nothing but a keepalive every 25 seconds and never records or
+  streams audio until the user presses Answer. Turning room mode on, or
+  the setting off, stops it. A later release adds the same, also opt-in,
+  for when the phone is away from home ("Ring this phone when I'm away"):
+  one connection to the user's own server over its private away link,
+  accepting only calls, closed by the server after 24 hours and opened
+  again.
+- **Why no other type fits:** it is not media playback, not a data
+  transfer and not location; `phoneCall` is for a call already in
+  progress (and needs the telecom roles), while this service waits for a
+  call that may never come. Firebase Cloud Messaging would need a push
+  server, which this local-first app does not have by design.
+- **User impact if deferred or interrupted:** a room's call would not ring
+  the phone at all while the app is in the background or the screen is
+  off, which is almost always: the person in the room would hear "Mom's
+  phone isn't connected to the house right now, so I can't ring it."
+  A ring has to arrive within the house's 30-second ringing window; it
+  cannot wait for a later time.
+- **Use case:** Other (receiving calls from the user's own home system,
+  user-enabled, with a persistent notification).
+- **Video:** *(to record)* `domovoi-fgs-demo-5-calls.mp4`: Settings →
+  Calls, turning "Ring this phone at home" on, the permanent notification,
+  the screen off, a room saying "call Mom", the heads-up call
+  notification, Answer, the call, Hang up; then the setting off and the
+  notification gone.
 
 ## 4. AI-generated content (no separate form)
 
@@ -150,9 +217,20 @@ Draft answer (the form's exact questions are not public *(unverified)*):
 > own media. This needs broad read access to photos and videos: the Photo
 > Picker returns only items the user selects and cannot list a library to
 > browse. The app never uploads media unless the user picks "upload" to
-> their own server, and never modifies or deletes media. Without the
+> their own server, or turns on phone backup to copy the folders they
+> choose to their own server, and never modifies or deletes media. Without the
 > permission, the tabs show a "allow access" prompt and the rest of the app
 > works. Code: `data/LocalMedia.kt`, `ui/screens/files/PhoneFileSource.kt`.
+
+`READ_MEDIA_VISUAL_USER_SELECTED` (1.6.0) is declared too, so on Android
+14+ a person can allow only the photos and videos they select (Android
+recommends it for apps that read the photo library); the Files and Videos tabs
+and phone backup then work on the selection.
+
+`ACCESS_MEDIA_LOCATION` (1.6.0, phone backup) has no declaration form
+*(unverified)*: it lets the app read the place already written in the
+person's own photos so a backup keeps it, asked once with its reason first
+and optional (DATA_SAFETY.md, "Note for 1.6.0").
 
 If Play refuses: remove `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` and
 switch those tabs to the Photo Picker and the folder picker

@@ -117,13 +117,13 @@ Every endpoint below is labeled with one of these tiers:
 | **Open** | No auth. Daily-use surface, LAN trust. |
 | **Device (`X-Device-Token` or Bearer)** | `require_device`: a valid `X-Device-Token` header **or** an admin Bearer. `401` with neither or with a stale token; `403` with only the dashboard cookie. Keeps the pre-setup grace so a fresh install works. This is the tier for ordinary household actions on BOTH hops: a turn, an announcement, playback and the room queue, and on the dashboard also the calendar, lists, playlists, chat, news, podcasts, audiobooks, a person's memories and favorites, device registration, and the satellite verbs the core puts on the same tier (label, timers, announce, volume). |
 | **Device read** | `require_device_read`, the READ half of the device tier: everything **Device** accepts, plus the dashboard's session cookie and the household token as a `?device_token=` query (for what a browser fetches by URL — an `<img>`, a `<video>`, an `<audio>`, `window.open`). `401` with none of them, with a stale token or a wrong query token; nothing that writes reads the query. Same pre-setup grace. The tier for the Documents / Files / Images / Videos reads and — because household speech and personal content are for paired devices only (2026-09-26) — for reading back conversations, voice notes, chat, wake-word recordings and a person's memories, favorites and preferences; and for who is home and the calendar (the people roster, the rooms and their session lists, the pending-adoption list, the calendar reads) and for when a room is in use (a room's play history, its satellite's reported config, the speech latency summary). |
-| **Device media** | `require_device_media`: everything **Device read** accepts, plus the dashboard's read-only media cookie (`domovoi_media_<port>`, HttpOnly, SameSite=Strict, an HMAC that is not the token and ends when the token rotates) on `GET`/`HEAD` only. Worn only by the routes a page loads by URL (an `<img>`, `<video>`, `<audio>`, `window.open` or download link): image raw and thumbnails, video stream and poster, document raw and exports, chat uploads, chat document files and draft exports, file and audiobook downloads, wake-word clip and preview audio, and plugin `@device_endpoint` GETs. No JSON read and no write takes the media cookie. |
+| **Device media** | `require_device_media`: everything **Device read** accepts, plus the dashboard's read-only media cookie (`domovoi_media_<port>`, HttpOnly, SameSite=Strict, an HMAC that is not the token and ends when the token rotates) on `GET`/`HEAD` only. Worn only by the routes a page loads by URL (an `<img>`, `<video>`, `<audio>`, `window.open` or download link): image raw and thumbnails, video stream and poster, document raw and exports, chat uploads, chat document files and draft exports, file and audiobook downloads, wake-word clip and preview audio; a plugin's `@device_endpoint(by_url=True)` GETs, and every `@device_endpoint` GET of a plugin that marks none (per plugin, SDK 1.27). No other JSON read and no write takes the media cookie. |
 | **Device or guest (playing room)** | `require_device_or_active_room_guest` (core) / `require_device_or_guest` (web), and the read half `require_device_read_or_active_room_guest`. A request carrying ANY credential is judged by exactly the **Device** (or **Device read**) gate, answers included. A request carrying none, on a box past setup, is a **guest**: the core lets it act only while that room is playing (MPD `play` or `pause` with a current song; `403` otherwise, the same sentence for a room that doesn't exist), only with `X-Requested-With` or `X-Domovoi-Device-Id` on the request (`403` without — a cross-site "simple" request carries neither), throttled to 30 actions a minute per address and its queue reads to 120 (`429`), and not once an admin has banned it (`403`; `503` if the ban can't be checked). A guest's add takes at most 50 tracks and never takes the queue past 500 entries (`400` / `409`); a guest's remove takes one song id (`400`). The web hop cannot see MPD, so it passes a guest through with nothing but what it sent, after the switch, the queue blocks, the ban and its own throttle. `GUEST_QUEUE_EDITING=false` makes a guest the **Device** tier's `401` again at both hops. Worn by the room queue's read, add, remove and move and by the transport row except `stop` (§3.5, §3.5a; [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#guests-on-a-playing-room)). |
 | **Chat callback** | `require_chat_callback`: the per-boot secret the chat agent's generated proxy tools carry in `X-Chat-Callback`. One endpoint (`POST /v1/admin/chat-tool`) wears it, because Letta's sandbox holds no admin session. A core restart mints a new secret, so the tools must be regenerated (`POST /v1/admin/chat/resync`). |
 | **Admin (Bearer)** | `require_admin_mutation`: requires `Authorization: Bearer <token>`. The dashboard cookie is *never* enough for a mutation (CSRF stance). Before first-run setup completes, these endpoints allow requests (pre-setup grace) so a fresh install works. |
 | **Admin (Bearer read)** | `require_admin_bearer_read`: an admin GET that hands out a secret a person needs before setup is done (a prepared satellite card's setup details and zip). `Authorization: Bearer` only after setup, `403` for the dashboard cookie alone (it reaches every port of the server's host); keeps the pre-setup grace, unlike the **Security read** gate. |
 | **Admin read (Bearer or cookie)** | `require_admin_read`: a GET that carries secrets. Either a Bearer token or the `domovoi_admin` cookie (set at login, `HttpOnly`, `SameSite=Strict`; a random secret of its own, never the token — presented as a Bearer it is nothing) renders it. Same pre-setup grace. |
-| **Admin, security tier** | `require_admin_security` (mutations) / `require_admin_security_read` (the device-token read and the command recordings): Bearer-only, reads included (the dashboard cookie alone is `403`). **No pre-setup grace — 501 until admin setup completes**, and `--reset-admin` closes them again. Config write, service restart, satellite code push, pairing preseed / reset, approving or rejecting a parked satellite, satellite delete, device-token rotation, opening a drop-in from HTTP, pulling new code (`/v1/admin/version/pull`) and clearing a container-guard tamper incident, which lifts the freeze, and every route of the opt-in command recordings (§3.12a) — reads included, which take `require_admin_security_read`. |
+| **Admin, security tier** | `require_admin_security` (mutations) / `require_admin_security_read` (the device-token read and the command recordings): Bearer-only, reads included (the dashboard cookie alone is `403`). **No pre-setup grace — 501 until admin setup completes**, and `--reset-admin` closes them again. Config write, service restart, satellite code push, pairing preseed / reset, approving or rejecting a parked satellite, satellite delete, device-token rotation, opening a drop-in from HTTP, pulling new code (`/v1/admin/version/pull`), putting the program files back to the installed commit after a refused update (`/v1/admin/version/put-back`) and clearing a container-guard tamper incident, which lifts the freeze, and every route of the opt-in command recordings (§3.12a) — reads included, which take `require_admin_security_read`. |
 | **Admin, fail-closed** | `domovoi.auth.require_admin`, plugin management (it is code execution). Same posture as the security tier: **501** until admin setup completes, Bearer-only for mutations. |
 | **Outbound-fetch** | `check_outbound_fetch`: the server will fetch a caller-chosen URL. Passes with an admin Bearer session, **or** when the URL matches an installed media-provider plugin's `url_matcher` allowlist *and* the caller is within a per-source rate limit (10 requests / 60 s). |
 
@@ -261,8 +261,9 @@ Credentialed cross-origin requests are allowed only from a LAN host on
   the internet answers `409` with exactly
   `{"detail": "internet access is turned off for this box (Settings → Privacy → Internet)"}` and the header `X-Domovoi-Refusal: internet-off`,
   before doing anything (no job row, no fetch, no subprocess, no proxy to
-  the core). The plugin installer keeps its own envelope:
-  `422 {"detail": {"error": {"code": "internet_off", "message": "internet access is turned off for this box (Settings → Privacy → Internet)", "details": {}}}}`.
+  the core). The plugin installer keeps its own body, with the same `409`
+  (1.6.0; it was `422` before, for a GitHub link):
+  `409 {"detail": {"error": {"code": "internet_off", "message": "internet access is turned off for this box (Settings → Privacy → Internet)", "details": {}}}}`.
 
 ### 1.5 Realtime WebSockets
 
@@ -271,7 +272,8 @@ Credentialed cross-origin requests are allowed only from a LAN host on
 | `WS /ws/state` | web :6369 | Dashboard state push. **The handshake needs a household credential** — an `X-Device-Token` header, an admin `Bearer`, the dashboard's session cookie, or (for a browser, which can set no header here) the `domovoi.device-token-b64.<base64url(token)>` subprotocol, which the server echoes back **exactly as offered** or the browser drops the socket. The token is base64url-encoded (padding stripped) because RFC 6455 requires each subprotocol element to be an RFC 9110 *token*, which a chosen household token need not be; the legacy `domovoi.device-token.<token>` spelling is still accepted for clients on a cached bundle. Every offered element is scanned for the b64 prefix before any is read as the legacy form. Without one the upgrade is answered **403** and nothing is ever pushed to that socket. The pre-setup grace applies, so a fresh install's dashboard connects. Client optionally sends `{"subscribe": ["music.now_playing", "satellites.presence", ...], "device_token": "..."}` (the `device_token` field is accepted and ignored — the credential is settled in the handshake); no frame (or an empty list) means all channels. Server pushes `{"type": "<channel>.changed", "data": <full new snapshot>}` events, driven by a 1.5 s poll loop accelerated by Postgres LISTEN/NOTIFY. Core channels: `music.now_playing`, `acquisitions`, `satellites.presence`, `satellites.wifi`, `satellites.health` (a per-satellite digest from the admin snapshot — when the latest health sample and the last outage report arrived, and the sample's `seq`, never their content, plus `connected`, `version` (the code version its hello reported) and `upgrade` (its upgrade's state: `running`, `done`, `rolled_back`, `no_news`) — so it fires about once a minute per satellite and whenever a device connects, comes back on new code or its upgrade moves; the page refetches the room's device-read `/health`, and the room cards on Home and Settings → Rooms, web and apps, read `GET /api/rooms` again), `people.last_seen`, `calendar.events`, `lists` (the household's lists, V048: a digest — `{lists, list_ids, lists_at, items, item_ids, done, items_at}`, counts, id sums and the newest change, never a name or an item; fires on every list or item write, by voice or from any screen, and the Lists page reads again), `library.indexer`, `library.cover` (V059: `{tracks: [{id, cover_v, cover_url}]}`, the 50 most recent cover changes, newest first; fires when a track's art changes — a Cover Art Archive write or Domovoi's own copy, an Undo, a rescan that finds the file or its folder image changed; a client redraws the tracks whose `cover_v` differs from the one it holds), `wake_words`, `timers` (every running timer and reminder, the rows `GET /api/timers` lists without its `server_now`; fires when one is set, cancelled by voice or from a dashboard, or goes off), `timer_fires` (the timers and reminders that went off in the last hour, newest first, at most 20 — the Fire objects `GET /api/timers/fires` serves, unmasked and whole like `timers`: the handshake admits exactly the tier that reads the whole fire history over HTTP, rule F1; fires on every write to the fire history (V018): one going off, each room's announcement being claimed, spoken or given up on, an acknowledgement, the fire settling; `[]` without V018), `lyrics` (a digest of the lyrics table — counts, the newest change and the lyrics workers' states, never a title or a lyric; §3.5c), `chat` (`{changed}`: an opaque digest that moves when any chat is written, never a count, time or id; each client reads its own `GET /api/chat/threads` again, 1.5.0), `help_deliveries` (results sent by voice to a person's phones in the last hour, since 1.5.0 only a voice photo search's, `[{id, person_id, thread_id, title, created_at}]` newest first, at most 20, V035; fires when one is sent; a phone notifies only for rows whose `person_id` is its owner, §3.18a; since 1.5.0 `title` is never the chat's: `Photos from Domovoi` for a photo search's, else `""`, the full title being in `GET /api/help/deliveries`; `[]` without V035), `containers` (the container guard's household view — the body `GET /api/containers/incidents` gives a household caller, without the admin-only `expected`/`found`; fires on every incident write: one opening, changing, resolving, being acknowledged or cleared; §3.9a), `room_battery` (the phone rooms' batteries, V040: `{warnings: [{id, room_id, name, threshold, percent, text, created_at}], rooms: [{room_id, percent, charging, on_power}]}` — the open low-battery warnings of the rooms whose "Notify when the battery is low" is on, oldest first, as `GET /api/satellites/battery-warnings` gives them, and each phone room's last report; fires when a level, a warning or a room's switch changes; the app's low-battery notification rides it; empty lists without V040), `files` (`{library_id: count}`: how often each filesystem library — Videos, Pictures, Documents, any Files library, none of them indexed in the DB — changed as far as the web knows: a write through `/api/files` or `/api/documents`, or a change on disk under a listing someone viewed in the last two minutes, which the poll tick checks by folder mtime; the Videos and Files pages, web and app, re-read the list on screen when it moves), `fonts` (`[{slug, fetched_at}]`, the font families an admin added for the house, V041; fires when one is added or removed; `[]` without V041). Enabled plugins add their own via manifest `[[realtime]]` entries. |
 | `WS /v1/stream/{room_id}` | core :6370 | The satellite voice stream: bidirectional audio + control frames (hello, wake, audio chunks, transcripts, TTS, music start/stop handshake, drop-in, config/volume/voice status, wake-word recording). The full frame contract is documented in [uml/satellite-protocol.md](uml/satellite-protocol.md); the implementation is `domovoi/streaming.py`. The client's first frame must be `hello`; the server provisions nothing, lists nothing, and sends no `ready` until that `hello` has passed the pairing check (a socket that stays silent for `SATELLITE_HELLO_TIMEOUT_SEC`, default 5 s, or sends any other frame first is closed with nothing created). One session per `room_id` — a second connect with the same id evicts the first for broadcasts (and closes the socket it replaced), but only once its own `hello` is accepted. `Origin`, when present, must be a LAN origin; satellites send none, which passes. `ready.features` lists the message types this core understands beyond protocol 0.1 (`speech_pause`, `end_capture`, `music_failed`, `health` — the satellite's minute-by-minute health sample — and `log_push` — its log lines for the retained per-room log; these two are listed only to a session whose `hello` proved its room with the pairing token, and are ignored from any other); a satellite sends a new type only when it is listed, because an older core answers an unknown type with `error` and the satellite takes that as the end of the turn — see [Adding to the protocol](uml/satellite-protocol.md#adding-to-the-protocol). The core sends `end_capture {utt}` (stop listening, it is answering — [Early commit](uml/satellite-protocol.md#early-commit)) only to a satellite whose `hello` declared `capture_control`. Since 1.4.0 a paired device whose `hello` lists `room_display` in `supports` (a phone in room mode) also gets `room_display` in `ready.features`, then `room_display` frames (the room's music, its timers and alarms, one going off: once after `ready`, then on change, at most one a second) and may send `room_control` (pause, resume, skip, previous, stop a ringing timer or alarm; no reply) — [The room display](uml/satellite-protocol.md#the-room-display-room_display). Since 1.5.0 the frame also carries `media`: null, or the photo and video results asked for by voice in that room (`{id, said, count, more, expires_in_ms, items: [{kind, thumb, caption, date, at_s}]}`, at most 6 items, for 90 s; `thumb` is `/v1/room-media/{token}`; `caption` is what a picture MIGHT show, untrusted text to draw as text). They go with the next frame sent for any other reason, newer results, or `expires_in_ms`; a guest's voice never puts person-filtered results there. A client from before 1.5.0 ignores the key (`docs/uml/satellite-fixtures.json`, `room_display_frames`). |
 | `WS /api/support-sessions/{id}/terminal` | web :6369 | 1.5.0. A satellite support session's terminal. The browser offers the subprotocols `domovoi-support`, `ticket.<hex>` (the single-use, 30-second ticket from `POST /api/satellites/{id}/support/open`, never in the URL) and `bearer.<token>` (the admin's own Bearer); `Origin` must be present and a dashboard's. The dashboard relays it to the core's `WS /v1/admin/support-sessions/{id}/terminal` (loopback, ticket in `X-Support-Ticket` and the Bearer as `Authorization`; the ticket is burned there and refused unless the Bearer is the opener's). Frames are JSON text: browser → `{t:"in", d:<base64, at most 4 KB>, k:<true for a key press or paste>}`, `{t:"resize", cols, rows}`; → browser `{t:"opened", max_sec, idle_sec, ends_in_sec}`, `{t:"out", d:<base64>}`, `{t:"warn", text}` (5 and 1 minutes left, 9 minutes idle), `{t:"end", reason, text}`. [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#support-sessions-an-admins-shell-on-one-satellite). |
-| `WS /v1/dropin/{room_id}` | core :6370 | Phone drop-in only: joins the intercom bridge as a call peer *without* registering as a satellite. Query param `phone_id` identifies the caller (auto-prefixed `phone-` so it can never collide with a room): a device id, 3 to 64 of `A-Z a-z 0-9 . _ : -` starting with a letter or digit; one of another shape, or one that names a connected room, is closed 1008 with `bad_phone_id` (1.4.1). The open `GET /v1/admin/snapshot` lists a phone in a call as `phone`. **Device tier, checked on the upgrade:** send the household token as the `X-Device-Token` header, or as `?token=` when the client is a browser and cannot set headers, or an admin `Authorization: Bearer`. Anything else gets `{"type":"error","code":"unauthorized"}` and a `1008` close before any session exists, so the target room is never disturbed and `active_dropins` gains no entry. **No pre-setup grace:** until first-run admin setup completes (and again after `--reset-admin`) every upgrade gets `{"type":"error","code":"setup_required"}` and a `1008` close, whatever it presents — the socket form of the security tier's `501`. With `DROPIN_ACCEPT_MODE=ring` the call does not open on connect: the server sends `{"type":"dropin_ringing"}`, rings the room, and only bridges when someone there says yes (`dropin_end` with `reason: "no_answer"` after `DROPIN_RING_TIMEOUT_SEC`). `Origin`, when present, must be a LAN origin. See `domovoi/phone_dropin.py`. |
+| `WS /v1/dropin/{room_id}` | core :6370 | Phone drop-in only: joins the intercom bridge as a call peer *without* registering as a satellite. Query param `phone_id` identifies a caller with no device key (its leg is `phone-anon-<phone_id>`, so it can never collide with a room or with a keyed phone's `phone-<device id>`; a phone whose `X-Domovoi-Device-Key` names its device is `phone-<device id>` whatever the query says): a device id, 3 to 64 of `A-Z a-z 0-9 . _ : -` starting with a letter or digit; one of another shape, or one that names a connected room, is closed 1008 with `bad_phone_id` (1.4.1). The open `GET /v1/admin/snapshot` lists a phone in a call as `phone`. **Device tier, checked on the upgrade:** send the household token as the `X-Device-Token` header, or as `?token=` when the client is a browser and cannot set headers, or an admin `Authorization: Bearer`. Anything else gets `{"type":"error","code":"unauthorized"}` and a `1008` close before any session exists, so the target room is never disturbed and `active_dropins` gains no entry. **No pre-setup grace:** until first-run admin setup completes (and again after `--reset-admin`) every upgrade gets `{"type":"error","code":"setup_required"}` and a `1008` close, whatever it presents — the socket form of the security tier's `501`. With `DROPIN_ACCEPT_MODE=ring` the call does not open on connect: the server sends `{"type":"dropin_ringing","peer_room":"kitchen","peer_label":"Kitchen"}` (since 1.6.0 `peer_label` is the room's Settings name, as is `dropin_start`'s on a phone's leg), rings the room, and only bridges when someone there says yes (`dropin_end` with `reason: "no_answer"` after `DROPIN_RING_TIMEOUT_SEC`, or `reason: "declined"` at once when the room says no; since 1.6.0, a "yes" after either is answered "That call has ended." and opens nothing). The rung room hears the phone's person ("Mom is calling from a phone", "connecting you with Mom"), or "a phone", never its id. `Origin`, when present, must be a LAN origin. See `domovoi/phone_dropin.py`. |
+| `WS /v1/kids-listen/{room_id}` | core :6370 | 1.6.0. Kids' room listen-in from a parent's or an admin's phone: the room's sound to the phone with talk-back, 30 minutes at a time (`listen_renew`), the chime by default and the satellite's light on. Household credential AND the phone's `X-Domovoi-Device-Key` (and an admin's Bearer); home network only. `/v1/dropin` to a kids' room is refused with `kids_room`. Frames and refusal codes: [§3.13c](#313c-kids-room-listen-in-160). |
 
 ### 1.6 The internet answer and its refusals
 
@@ -291,8 +293,9 @@ of §1.4:
 Others report it in their own shape: `POST /v1/admin/version/check` →
 `{"behind": 0, "ahead": 0, "upstream": false, "upstream_sha": null, "error": "internet access is turned off for this box (Settings → Privacy → Internet)"}`
 and `POST /v1/admin/version/pull` → `{"pulled": false, "new_sha": null, "error": "internet access is turned off for this box (Settings → Privacy → Internet)", "prev_sha": null}`,
-neither running git; `POST /v1/plugins/install` with a `github_url` →
-the installer's `422` with code `internet_off` (a zip still installs when
+neither running git; `POST /v1/plugins/install` with a GitHub link or a
+git link off the home network → the installer's `409` with code
+`internet_off` (a zip still installs when
 its Python packages are already present; otherwise the same code, with
 "needs the internet to download its Python packages" and
 `details.missing`). Voice replies say "I'm set to stay off the internet,
@@ -452,7 +455,7 @@ body's sha256 against the manifest.
 |---|---|---|---|
 | `GET /v1/capabilities` | Open | — | `{"capabilities": {<slug>: [provider, ...]}}` — the live capability registry (what the dashboard "+ add" affordances and the Android app gate on). |
 | `GET /v1/plugins` | Open | — | `{"plugins": [{slug, name, version, publisher, enabled, bundled, install_source, status, last_error, installed_at, updated_at, pending_restart}]}` — the plugin registry rows. `pending_restart` is `{slug, from_version, to_version, since, where}` for an upgrade staged for the next restart (see confirm below), else `null`. `worker_notes` is what the plugin's running workers say about themselves, `[{worker, note}]` (a note at most 300 characters; the radio fingerprinter's pause after failures in a row, say), `[]` when they say nothing. Since security review round 7 (R7-ROUTE-5) `last_error` (the core's exception text) and `worker_notes` go to an admin (Bearer or the dashboard cookie) or anyone before setup only; anyone else reads `"the plugin failed to load"` for a plugin that failed, and no notes. |
-| `GET /v1/plugins/updates` | Open | — | Plugin update checks (1.5.0): `{plugins: {slug: {slug, repo, origin, installed, state, checked_at, ...}}, interval_sec, last_run_at, rate_limited_until, internet_off}`, one entry per plugin whose GitHub repo is known: `origin` `github` (installed from GitHub: its `source_ref`; checked by itself once a day) or `homepage` (a zip install whose manifest `homepage` is `https://github.com/<owner>/<repo>`; checked only on request). `state`: `update_available` (adds `latest`, `tag`, `notes` as plain text with `notes_format: "text"`, `published_at`, `release_url`, and `github_url`, the `https://github.com/<owner>/<repo>@<tag>` to hand to `POST /v1/plugins/{slug}/upgrade`), `up_to_date`, `unreachable` (a private or missing repo, or no answer: never reported as up to date; `reason`), `rate_limited` (`retry_at`), `internet_off`, `not_checked`. Answers live in the core's memory; nothing installs by itself. The per-plugin answers name each repo (private ones too) and carry release notes, so only an admin or anyone before setup reads them; anyone else gets `plugins: {}` and `details_hidden: true` (R7-ROUTE-5). |
+| `GET /v1/plugins/updates` | Open | — | Plugin update checks (1.5.0): `{plugins: {slug: {slug, repo, origin, installed, state, checked_at, ...}}, last_run_at, rate_limited_until, internet_off}`, one entry per plugin whose source is known: `origin` `github` (installed from GitHub: its `source_ref`), `homepage` (a zip install whose manifest `homepage` is `https://github.com/<owner>/<repo>`), or `git` (1.6.0: installed from another git host; adds `host_label_kind`, and on `update_available` `commit` and `source_url` for `POST /v1/plugins/{slug}/upgrade`; `tag_moved`, a plain sentence, when the installed tag now names another commit; state `tag_moved` when that is all). Every answer comes from an admin's click (no check runs by itself since 1.6.0); `checked_at` is when. `state`: `update_available` (adds `latest`, `tag`, `notes` as plain text with `notes_format: "text"`, `published_at`, `release_url`, and `github_url`, the `https://github.com/<owner>/<repo>@<tag>` to hand to `POST /v1/plugins/{slug}/upgrade`), `up_to_date`, `unreachable` (a private or missing repo, or no answer: never reported as up to date; `reason`), `rate_limited` (`retry_at`), `internet_off`, `not_checked`. Answers live in the core's memory; nothing installs by itself. The per-plugin answers name each repo (private ones too) and carry release notes, so only an admin or anyone before setup reads them; anyone else gets `plugins: {}` and `details_hidden: true` (R7-ROUTE-5). |
 | `GET /v1/plugins/{slug}/status` | Open | — | Per-plugin live status: registry row + handlers registered under the slug + live worker and startup-hook state (`workers`, `startup_hooks`) from the shared worker registry, plus `pending_restart` as in `GET /v1/plugins` (handlers and workers are empty while an upgrade waits for its restart). Each worker carries `note`: its own word on its state, or `null`. `404` for an unknown slug. This is also where **worker observability** lives — there is no separate `/v1/admin/workers` endpoint. Error text (`last_error`, each worker's `last_error` and `note`, each hook's `error`) likewise only for an admin or before setup, the worker and hook text cut to 500 characters; anyone else reads `"the plugin failed to load"` (R7-ROUTE-5, R7-RUNTIME-5). |
 
 Plugin lifecycle (from `domovoi/plugins_runtime/installer.py`; all **Admin,
@@ -466,13 +469,15 @@ preview carries `containers` (the `[[containers]]` the plugin declares:
 
 | Method & path | Auth | Request | Response / purpose |
 |---|---|---|---|
-| `POST /v1/plugins/install` | Admin, fail-closed | multipart zip in field `file`, **or** JSON `{"github_url": "..."}` | Phase A: stage + validate. Returns `{staged_id, preview}` — the trust screen: `{slug, name, version, publisher, license, description, permissions, requirements: {direct, transitive: [{name, version, hashed, origin, origin_ok}]}, handlers, migration_count, capabilities, open_endpoints: [{method, path, module, function, process}], device_endpoints: [same shape], satellite: {apt_packages, post_install, pip_requirements, files_count, payload_mb} \| null, trust_statement}`. `422` with `detail.error.code` on rejection: `endpoint_tier_conflict` (a route decorated both `@open_endpoint` and `@device_endpoint`), `lockfile_option` (a global pip option in the lockfile), `lockfile_requirement` (a line that is not an exact `name==version` pin — direct URLs, local paths, ranges), `internet_off` (a GitHub install, or a dependency that would have to be downloaded, while the server is answered `never` — §1.6), plus the zip / manifest / layout / migration-lint codes. |
+| `POST /v1/plugins/install` | Admin, fail-closed | multipart zip in field `file`, **or** JSON `{"source_url": "..."}` (`github_url` is the older name, still read) | Phase A: stage + validate. A `https://github.com/<owner>/<repo>[@ref]` link downloads GitHub's archive; any other https link is fetched with git (1.6.0: one branch or tag, see docs/SECURITY_PRIVACY.md, and the preview adds `source: {kind: "git", url, host, ref, ref_kind, commit, commit_short, label_kind: "known" \| "lan" \| "unknown", label}`; a GitHub link's preview adds `source: {kind: "github", ...}`). Git-link refusals: `source_url_invalid`, `source_url_credentials`, `source_needs_login` ("This repo needs a login; Domovoi can install only from public repos for now."), `source_ref_not_branch_or_tag`, `source_mixed_addresses`, `source_too_large`, `source_timeout`, `internet_off` (`409`), `git_missing` / `git_too_old` (`503`). Returns `{staged_id, preview}` — the trust screen: `{slug, name, version, publisher, license, description, permissions, requirements: {direct, transitive: [{name, version, hashed, origin, origin_ok}]}, handlers, migration_count, capabilities, open_endpoints: [{method, path, module, function, process}], device_endpoints: [same shape], satellite: {apt_packages, post_install, pip_requirements, files_count, payload_mb} \| null, trust_statement}`. `422` with `detail.error.code` on rejection: `endpoint_tier_conflict` (a route decorated both `@open_endpoint` and `@device_endpoint`), `lockfile_option` (a global pip option in the lockfile), `lockfile_requirement` (a line that is not an exact `name==version` pin — direct URLs, local paths, ranges), plus `409` `internet_off` (a GitHub install, an internet git link, or a dependency that would have to be downloaded, while the server is answered `never` — §1.6; the same status on every path since 1.6.0), plus `github_unreachable` (GitHub didn't answer: no connection, a timeout or a certificate problem), plus the zip / manifest / layout / migration-lint codes. |
 | `POST /v1/plugins/install/{staged_id}/confirm` | Admin, fail-closed | — | Phase B: run pip + plugin migrations + hot-load. Returns `{installed, loaded, slug, version, status, restart_required}` (`loaded: false` with `status: "load_error"` and `error` when the contract checks refuse the load). Also confirms staged *upgrades* (adds `upgraded_from`): an upgrade of a plugin the core has already imported is **staged for restart** — migrations applied, files swapped, row written, not hot-loaded (Python would hand back the old module) — and answers `loaded: false, restart_required: true`; the upgrade is then listed in `GET /v1/admin/version` → `plugins_pending_restart` until the next restart loads it. A fresh install of a plugin whose code the core imported earlier in the same process (uninstalled, then installed again) is staged the same way, at any version. An upgrade keeps the plugin's enabled state: a disabled plugin stays disabled and unloaded (`enabled: false, loaded: false`; `restart_required` only when the core still holds its old code, which a later enable would otherwise re-register). A migration problem rolls the install back with `422` and `detail.error.code` `migration_drift` (an applied migration file changed on disk), `migration_lint` or `migration_failed`; the message names the file. When an *upgrade* fails after some of its migrations ran, those stay applied (migrations never run backwards) and the previous version is restored to run against them; the error's `detail.error.details.migrations_kept` names them per database, `{"<database>": ["V002__x.sql", ...]}`, and the Plugins page shows the list. One plugin step runs at a time: a confirm, an upgrade, an uninstall and an install preview's dependency check wait for each other (two pip runs against the core's environment at once corrupt each other's bookkeeping), and a second confirm of a staged id whose confirm is still running answers `409` with `detail.error.code` `confirm_in_progress` instead of running it twice. |
-| `POST /v1/plugins/updates/check` | Admin, fail-closed | `{}` or `{"slug"}` | **Check now**: every GitHub-installed plugin, ignoring the daily interval, or one plugin (a zip install with a GitHub homepage included). Answers as `GET /v1/plugins/updates`. Only `api.github.com`, no credentials, `If-None-Match` with the last `ETag`; GitHub's rate-limit headers hold every check until its reset. `404` for a slug with no GitHub repo; `409` under `never` (§1.4), with no request made. |
+| `POST /v1/plugins/{slug}/check-source` | Admin, fail-closed | — | 1.6.0, **Check for updates** for one plugin installed from a git link: `git ls-remote --tags` through the hardened wrapper, no code downloaded. Answers as `GET /v1/plugins/updates`. `404` for a plugin with no git link; `409` under `never` when the repo isn't on the home network (decided without a DNS lookup), or while another check runs. |
+| `POST /v1/plugins/sources/check-all` | Admin, fail-closed | — | 1.6.0, **Check all**: every plugin from a git link, one at a time, grouped by host, under one overall limit (5 minutes; the rest read `not_checked`, `reason` "time ran out"), then every GitHub-installed plugin. Under `never` an internet repo reads `internet_off` and GitHub isn't asked. `409` while another check runs. Never upgrades. |
+| `POST /v1/plugins/updates/check` | Admin, fail-closed | `{}` or `{"slug"}` | **Check for updates**: every GitHub-installed plugin, or one plugin (a zip install with a GitHub homepage included). Answers as `GET /v1/plugins/updates`. Only `api.github.com`, no credentials, `If-None-Match` with the last `ETag`; GitHub's rate-limit headers hold every check until its reset. `404` for a slug with no GitHub repo; `409` under `never` (§1.4), with no request made. |
 | `POST /v1/plugins/{slug}/enable` | Admin, fail-closed | — | Enable and hot-load a disabled plugin. Runs the migration catch-up first; a refusal or failure there is a `422` with the same `migration_*` codes as confirm, and the plugin stays disabled. While an upgrade of the plugin waits for its restart, enable marks it enabled without loading and answers `{enabled: true, slug, restart_required: true}`. |
 | `POST /v1/plugins/{slug}/disable` | Admin, fail-closed | — | Disable: unload handlers/workers; the plugin's HTTP routes start returning `404`. |
 | `POST /v1/plugins/{slug}/uninstall` | Admin, fail-closed | `{"data": "keep" \| "purge", "cleanup": "run" \| "skip"}` (defaults `keep`, `run`) | Remove the plugin; `purge` also drops its Postgres schema. Returns `{uninstalled, slug, data, bundled}`. A plugin with an uninstall hook (SDK 1.22, `[uninstall] hook = true`) has it run first, enabled or disabled, and the answer adds `cleanup: {ok, error, skipped}`; when the hook fails or outruns its budget (180 s for a plugin that declares `[[containers]]`, else 60 s) the uninstall still completes and adds `warning` ("<plugin>'s cleanup failed: <reason>; its server may still be running"). `cleanup: "skip"` removes a plugin with the hook without running it (`cleanup.skipped: true`, `error` "you chose to remove it without running its cleanup"). A disabled plugin's hook runs only when this version's code has run on the house before (registry `ran_version`, V091); otherwise it is skipped, `error` "it never ran". A plugin whose code failed to load before is not loaded again: `cleanup.skipped: true` and the `warning` says the cleanup was skipped. While an upgrade of a plugin with the hook waits for a restart the uninstall is refused, `409` `restart_required`. A plugin without the hook, or an already-uninstalled (tombstoned) bundled row, answers exactly as before. |
-| `POST /v1/plugins/{slug}/upgrade` | Admin, fail-closed | zip or `{"github_url", "force"?, "release_asset"?}` | Stage an upgrade (returns `{staged_id, preview}`; confirm via the shared confirm endpoint). With `release_asset: true` (the Plugins page's **Update to X.Y.Z**, `github_url` naming a `vX.Y.Z` tag) the core downloads the release's `<slug>-X.Y.Z.zip` and checks its SHA-256 against the release's `SHA256SUMS` first, and the answer adds `download`: `{from: "release_asset", asset, sha256}`, or `{from: "source", reason}` when the release doesn't attach both files and the tag's source archive was used instead. A mismatch is a `422` `checksum_mismatch` (`details.expected`, `details.actual`), a `SHA256SUMS` without the zip's line `checksum_missing`; neither falls back. Dev-mode installs refuse upgrade. A bundled plugin refuses with `422` `bundled_plugin` ("bundled plugins update with the core"): it lives in the Domovoi checkout and updates with a pull and restart, and an upgrade would move its folder out of the checkout. Install refuses a zip whose slug is a bundled plugin the same way. |
+| `POST /v1/plugins/{slug}/upgrade` | Admin, fail-closed | zip or `{"source_url" (or "github_url"), "force"?, "release_asset"?}` | Stage an upgrade (returns `{staged_id, preview}`; confirm via the shared confirm endpoint). A link that isn't GitHub's is fetched with git, as for install (1.6.0). With `release_asset: true` (the Plugins page's **Update to X.Y.Z**, `github_url` naming a `vX.Y.Z` tag) the core downloads the release's `<slug>-X.Y.Z.zip` and checks its SHA-256 against the release's `SHA256SUMS` first, and the answer adds `download`: `{from: "release_asset", asset, sha256}`, or `{from: "source", reason}` when the release doesn't attach both files and the tag's source archive was used instead. A mismatch is a `422` `checksum_mismatch` (`details.expected`, `details.actual`), a `SHA256SUMS` without the zip's line `checksum_missing`; neither falls back. Dev-mode installs refuse upgrade. A bundled plugin refuses with `422` `bundled_plugin` ("bundled plugins update with the core"): it lives in the Domovoi checkout and updates with a pull and restart, and an upgrade would move its folder out of the checkout. Install refuses a zip whose slug is a bundled plugin the same way. |
 
 ### 2.4 Acquisitions (generic media queue)
 
@@ -495,17 +500,17 @@ posture; the specifically dangerous ones carry the Bearer gate.
 
 | Method & path | Auth | Request | Response / purpose |
 |---|---|---|---|
-| `GET /v1/admin/snapshot` | Device read | — | Process-state snapshot for the dashboard's poll loop (device read since security review round 7, R7-ROUTE-1: it is a live occupancy feed; the web poll loop presents the household token): `{active_rooms, resumable_music, wifi_status, now_playing, active_dropins, satellite_full_duplex, satellite_sat_type, satellite_mic_enabled, satellite_supports, satellite_board, satellite_supports_by_satellite, satellite_board_by_satellite, satellite_display, satellite_voice, satellite_volume, satellite_synced_sha, satellite_upgrades, satellite_health, domovoi_version, home_problems_visibility, music_alias_fetch, lyrics, lyrics_index, room_media}`. `room_media` (1.5.0) is `{room: results id}` for the rooms whose screen shows photo or video results now: never what was said, a caption, a name, a date or a path (those are device read, `GET /v1/admin/room-media/{room_id}`). `satellite_health` (2026-10-09) is a per-room DIGEST — `{received_at, seq, outage_reported_at}`, when the latest health sample and the last outage report arrived — never the sample or the report themselves, which are device read (`GET /v1/admin/satellite/{room_id}/health`) because they say whether a turn or call is open, the SSID and the gateway. `satellite_supports` / `satellite_board` (2026-10-12) list, per connected room, the abilities its `hello` declared and the board it named — only for a device that sent them, so a Pi is absent from both; in a room with several satellites they describe the room's speaker only. `satellite_supports_by_satellite` / `satellite_board_by_satellite` (1.5.0) are the same by SATELLITE id, for every connected satellite, `null` when its hello carried no `supports` (a Pi) or no board: a second satellite of a room reads its own here, never its speaker's. `satellite_upgrades` (2026-10-13) is, per room, a satellite code upgrade under way or finished within the last 10 minutes — `{state, expected_sha, from_sha, back_sha, started_at, deadline_at, finished_at}`, `state` one of `running` \| `done` \| `rolled_back` \| `no_news` (domovoi/satellite_upgrades.py); in memory only. `home_problems_visibility` is the LIVE value of that one setting, which the web's `GET /api/config` reads from here (a config save changes only the core's copy). `music_alias_fetch` is the opt-in MusicBrainz "also called" lookup's STATUS only — `{enabled, state, last_tick_at, last_request_at, last_error, rate_limited_until, artists_total, artists_due}` (`state`: `off` \| `offline` \| `rate_limited` \| `running` \| `idle` \| `done` \| `error`; `last_error` an error type or a short code) — never an artist name or an alias; `GET /api/music/aliases/status` adds the database counts. `lyrics` is the lyrics workers' STATUS only (§3.5c) — `{scan: {state, last_tick_at, last_pass_at, tracks, unscanned, read_last_pass, last_error}, fetch: {enabled, write_lrc, state, last_tick_at, last_request_at, due, rate_limited_until, paused_until, last_error}}` (`fetch.state`: `off` \| `internet_off` \| `offline` \| `rate_limited` \| `paused` \| `running` \| `idle` \| `done` \| `error`), and `lyrics_index` the lyric-search index's — `{state, pending, indexed, last_tick_at, last_error, search_enabled}` (`search_enabled` the live "Find songs by their words" setting); never a title or a lyric. `GET /api/music/lyrics/status` adds the database counts. |
+| `GET /v1/admin/snapshot` | Device read | — | Process-state snapshot for the dashboard's poll loop (device read since security review round 7, R7-ROUTE-1: it is a live occupancy feed; the web poll loop presents the household token): `{active_rooms, resumable_music, wifi_status, now_playing, active_dropins, satellite_full_duplex, satellite_sat_type, satellite_mic_enabled, satellite_supports, satellite_board, satellite_supports_by_satellite, satellite_board_by_satellite, satellite_display, satellite_voice, satellite_volume, satellite_synced_sha, satellite_upgrades, satellite_health, domovoi_version, home_problems_visibility, memory_use, music_alias_fetch, lyrics, lyrics_index, room_media}`. `memory_use` (1.6.0) is the live Memory use choice (`smart` \| `always_ready` \| `lowest`) for the web's own model calls; never the learned talking hours (admin read, `GET /v1/admin/memory-use`). `room_media` (1.5.0) is `{room: results id}` for the rooms whose screen shows photo or video results now: never what was said, a caption, a name, a date or a path (those are device read, `GET /v1/admin/room-media/{room_id}`). `satellite_health` (2026-10-09) is a per-room DIGEST — `{received_at, seq, outage_reported_at}`, when the latest health sample and the last outage report arrived — never the sample or the report themselves, which are device read (`GET /v1/admin/satellite/{room_id}/health`) because they say whether a turn or call is open, the SSID and the gateway. `satellite_supports` / `satellite_board` (2026-10-12) list, per connected room, the abilities its `hello` declared and the board it named — only for a device that sent them, so a Pi is absent from both; in a room with several satellites they describe the room's speaker only. `satellite_supports_by_satellite` / `satellite_board_by_satellite` (1.5.0) are the same by SATELLITE id, for every connected satellite, `null` when its hello carried no `supports` (a Pi) or no board: a second satellite of a room reads its own here, never its speaker's. `satellite_upgrades` (2026-10-13) is, per room, a satellite code upgrade under way or finished within the last 10 minutes — `{state, expected_sha, from_sha, back_sha, started_at, deadline_at, finished_at}`, `state` one of `running` \| `done` \| `rolled_back` \| `no_news` (domovoi/satellite_upgrades.py); in memory only. `home_problems_visibility` is the LIVE value of that one setting, which the web's `GET /api/config` reads from here (a config save changes only the core's copy). `music_alias_fetch` is the opt-in MusicBrainz "also called" lookup's STATUS only — `{enabled, state, last_tick_at, last_request_at, last_error, rate_limited_until, artists_total, artists_due}` (`state`: `off` \| `offline` \| `rate_limited` \| `running` \| `idle` \| `done` \| `error`; `last_error` an error type or a short code) — never an artist name or an alias; `GET /api/music/aliases/status` adds the database counts. `lyrics` is the lyrics workers' STATUS only (§3.5c) — `{scan: {state, last_tick_at, last_pass_at, tracks, unscanned, read_last_pass, last_error}, fetch: {enabled, write_lrc, state, last_tick_at, last_request_at, due, rate_limited_until, paused_until, last_error}}` (`fetch.state`: `off` \| `internet_off` \| `offline` \| `rate_limited` \| `paused` \| `running` \| `idle` \| `done` \| `error`), and `lyrics_index` the lyric-search index's — `{state, pending, indexed, last_tick_at, last_error, search_enabled}` (`search_enabled` the live "Find songs by their words" setting); never a title or a lyric. `GET /api/music/lyrics/status` adds the database counts. |
 | `POST /v1/admin/announce` | **Device (`X-Device-Token` or Bearer)** | `{room_id?, message}` (1–500 chars) | Speak `message` on one satellite, or all when `room_id` is null. `{"announced_to": [rooms]}`; `503` if nothing is connected, `404` for an unknown room, `429` ("That's a lot of announcements in a minute, …") for a household caller past the announcement pace it shares with typed chat and the chat mic (3 a minute from one device or address, 10 house-wide; an admin's sign-in is not paced; round 7). The dashboard's per-room and announce-all routes come here. |
 | `POST /v1/admin/dropin/start` | **Admin, security tier** | `{initiator_room, target_room}` | Open a two-way drop-in between two connected, AEC-capable rooms — a live microphone bridge nobody in either room was asked about, so it takes an admin Bearer, and answers `501` before setup (no pre-setup grace for a live microphone). `400` same room, `404` room offline, `409` disabled / no AEC / already in a call. Under `DROPIN_ACCEPT_MODE=ring` it returns `{"status": "ringing"}` and opens nothing until the target room answers. |
-| `POST /v1/admin/dropin/end` | **Device (`X-Device-Token` or Bearer)** | `{room_id}` | Hang up whatever call the room is in. `404` when not in a call. |
+| `POST /v1/admin/dropin/end` | **Device (`X-Device-Token` or Bearer)** | `{room_id}` | Hang up whatever call the room is in. `404` when not in a call. A kids' room listen-in ends only for someone who may listen to that room, or an admin (`403`); the listen log names who ended it. |
 | `POST /v1/admin/satellite/restart` | **Admin (Bearer)** | `{room_id}` | Ask a connected satellite to restart its own service. `503`/`404`/`502` as above. `409` when the device's `hello` declared `supports` without `restart` (spare-device satellites, see docs/uml/satellite-protocol.md "Declared abilities"); a Pi never gets it. Writes an `intents_log` audit row. |
 | `POST /v1/admin/satellite/set-volume` | **Device (`X-Device-Token` or Bearer)** | `{room_id, level}` (0–100) | Set the satellite's master hardware output volume (scales both TTS and music). |
 | `POST /v1/admin/satellite/display` | **Admin (Bearer)** | `{room_id, action}` (`on` \| `off` \| `restart_kiosk`) | Drive a **video** satellite's screen (panel power via its configured mechanism, or a kiosk-browser restart). `409` when the room isn't a video satellite, or when the device's `hello` declared `supports` without `display` (spare-device satellites, see docs/uml/satellite-protocol.md "Declared abilities"); a Pi never gets it. `503`/`404`/`502` as above. Writes an `intents_log` audit row. |
 | `POST /v1/admin/satellite/upgrade` | **Admin, security tier**; `423` while the container guard's freeze is on | `{room_id}` | Tell a satellite to mirror `/v1/satellite-code`, verify sha256s, self-restart, and roll back if it doesn't reconnect in time. Returns `{requested, room_id, expected_sha, upgrade}`, `upgrade` being the room's new record (the snapshot's `satellite_upgrades` entry). One at a time per room: from the request until the satellite says `hello` again (`done` on `expected_sha`, `rolled_back` on another) or its window ends (`no_news`, twice `SATELLITE_UPGRADE_RECONNECT_TIMEOUT_SEC` plus two minutes), a second request is `409` ("already upgrading"), since a second `upgrade` frame mid-sync would start a second sync over the first; a frame that never went out (`502`) leaves no record. `409` also when the device's `hello` declared `supports` without `code_sync` (spare-device satellites, see docs/uml/satellite-protocol.md "Declared abilities"); a Pi never gets it. A device that declared `code_sync` but not `plugin_payloads` gets `"plugin_payloads": false` in its `upgrade` frame. |
 | `POST /v1/admin/satellites/{room_id}/pairing/preseed` | **Admin, security tier** | `{sat_type?, room_label?, hardware?, board?, mac?, force?}` | USB adoption: mint the room's pairing token (sha256 stored; RAW token returned once, never logged) + upsert the inventory row. `409` already paired unless `force` (rotates). |
 | `DELETE /v1/admin/satellites/{room_id}/pairing` | **Admin, security tier** | — | Delete the room's pairing row so the NEXT `hello` for that room re-pairs. Returns `{room_id, reset}` (`reset: false` when there was nothing to clear). |
-| `DELETE /v1/admin/satellites/{room_id}` | **Admin, security tier** | — | Remove a never-connected satellite (inventory + preseeded pairing). `409` when the room is provisioned (has an MPD instance). |
+| `DELETE /v1/admin/satellites/{room_id}` | **Admin, security tier** | — | Remove a never-connected satellite (inventory + preseeded pairing). `409` when the room is provisioned (has an MPD instance). `?purge=true` retires a connected room (pairing, approval, `mpd_rooms` row, its music player); its player is removed FIRST and only when it is provably this house's own, else nothing changes: `409` "isn't provably this house's own (an admin can see why in Health)", `503` Docker isn't answering (try again; a Health line until it gets through). |
 | `POST /v1/admin/satellites/{room_id}/label` | **Device (`X-Device-Token` or Bearer)** | `{room_label}` (null clears) | Set the satellite's display room label (grouping tag; cosmetic, daily-tier). |
 | `GET /v1/admin/satellite/{room_id}/config` | **Device read** | — | Editable satellite config: the schema joined with the values the Pi reported, `{room_id, reported, fields:[{name, label, group, section, tier, type, min, max, choices, choice_labels, unit, help, step, widget, slider_labels, value}]}`. `choice_labels` (null unless set) maps each choice to the words the dashboard shows for it (`wake.ack_mode`: `greeting` → "Spoken greeting, then listen"); the value saved is still the choice. `step`, `widget` and `slider_labels` as in `GET /v1/admin/config` below. `value` is null for a setting the Pi did not report (a satellite older than the setting). `supported`: whether this satellite has the setting at all — a satellite reports every setting it has (null when unset), so `false` is one missing from its report (its code predates it; the dashboard shows "needs a satellite upgrade" instead of an input), null until it has reported. `404` when the room isn't connected. `409` when the device's `hello` declared `supports` without `config` (spare-device satellites, see docs/uml/satellite-protocol.md "Declared abilities"); a Pi never gets it. A device that declared a list without `wifi`, `mic_gain`, `leds`, `display` or `sounds` is not shown that section's settings. |
 | `POST /v1/admin/satellite/{room_id}/config` | **Admin, security tier** (`501` before setup) | `{"changes": {field: value}}` | Validate and push config edits; the Pi rewrites its `config.toml` and restarts. Returns `{sent, rejected, restarting}`. A setting the satellite's report doesn't have (`supported: false` above) is rejected ("upgrade it first") rather than sent: an older Pi would write it, restart, and ignore it. `409` when the device's `hello` declared `supports` without `config` (spare-device satellites, see docs/uml/satellite-protocol.md "Declared abilities"); a Pi never gets it. A setting in a section the device didn't declare is rejected ("it didn't declare 'leds'"). |
@@ -514,6 +519,8 @@ posture; the specifically dangerous ones carry the Bearer gate.
 | `POST /v1/admin/satellite/{room_id}/mic_dsp` | **Admin (Bearer)** | `{"preset": "factory" \| "B" \| "C" \| "D"}` | Send a preset NAME (`set_mic_dsp`); the satellite applies it from its fixed table at runtime and reports the read-back (read it with the GET). Never parameters or values. `{room_id, preset, sent}`. `422` an unknown preset (nothing sent), `404` offline, `409` no `mic_dsp`, `502` a dead socket. |
 | `POST /v1/admin/satellite/{room_id}/mic_dsp/mark` | **Admin (Bearer)** | `{"text": "block 2, 1m"}` | A test marker, written with a timestamp to this server's log and the satellite's (`mic_dsp_mark`). Control characters are escaped and the text is cut to 120 characters. `{room_id, text, at}`; `422` when nothing is left of it; `404`/`409`/`502` as above. |
 | `GET /v1/admin/health/recent-problems` | **Admin (Bearer), security read** (`501` before setup; `403` on the cookie alone) | `?limit=` (1–200) | The core's last warnings and errors since it started, newest first: `{lines: [{at, level, logger, message, count, first_at, last_at}], max}`. A line whose logger and message match one already held is that line said again: `count` goes up, `last_at` (and `at`, the same) move to now and it becomes the newest; `first_at` is when it was first logged. `at` is UTC ISO with milliseconds; `message` is the formatted line plus the last line of an exception, through `domovoi/log_privacy.py` like the journal's, cut at 500 characters; `max` is the buffer's size (200 distinct lines). Memory only (`domovoi/recent_problems.py`): nothing on disk, a restart empties it. The web merges it with its own (`GET /api/health/recent-problems`). |
+| `GET /v1/admin/docker-names/copy` | **Admin (Bearer), security read** (`501` before setup; `403` on the cookie alone) | — | Whether this house is marked as a copy of another Domovoi on this machine (1.6.0): `{marked, folder, original_here, open_question, can_clear}`. `original_here` is `true` while the recorded folder exists and still holds the identity this house had before; `null` when no folder was recorded. |
+| `POST /v1/admin/docker-names/copy/clear` | **Admin (Bearer), security tier** (`501` before setup) | — | "This is the house now": clears the copy mark and the plugins' declined Docker-name decisions (their adopted ones and the core's own stay; the house keeps its identity), so plugins decide again at their next start. `{cleared, folder, folder_known, restart_needed}`. `409` with a plain line when the house isn't marked, a copy question is open, or the other house is still there. Logged with who and when; a note on Health. |
 | `GET /v1/admin/satellite/{room_id}/logs` | **Admin read (Bearer or cookie)** | `?max_bytes=` (1 KB–10 MB, default 10 MB) | The satellite's logs, two of them. `text`/`bytes`/`buffered_bytes`/`truncated`/`chunks` are the tail of the satellite's in-RAM log ring, pulled live over its WS (`get_logs` → chunked `logs_chunk`), exactly as before; `live` repeats them as one object (`null` while the room is offline); `retained` is the tail (up to `max_bytes`) of the log the core keeps on disk for the room — the lines the satellite pushed (`log_push`), including what it spooled while disconnected, each prefixed with the server's receive time and `[offline]` for spooled lines — `{text, bytes, file_bytes, rotated_bytes, max_bytes, updated_at, truncated}`, or `null` when nothing is retained (a satellite on older code); `last_outage` is the room's last `prev_health` report (below) or `null`; `connected` says which. Gated like a config read: both logs hold what the room said (the satellite logs each transcript). An **offline** room answers `200` with `live: null` and whatever is retained — that is what retaining is for — and `404` only when the core holds nothing for it at all; `503` disconnected mid-transfer, `504` stopped answering, `502` when the answer comes to more than `max_bytes` allows for (the reassembly buffer is capped per request, so a session cannot answer one pull with frames for as long as the timeout permits). A connected device whose `hello` declared `supports` without `logs` is answered like an offline room, plus `live_supported: false`: no `get_logs` goes to it. |
 | `POST /v1/admin/satellite/{room_id}/diagnostics` | **Admin** | — | 1.5.0. Run every read-only diagnostics probe on a connected satellite whose hello declared `diagnostics` (one `diag_request` per probe over its WS, answered by `diag_result`). `200 {room_id, probes: {name: label}, results: [{probe, label, ok, text, at}]}` in the order of `probes`: `recent_logs`, `network`, `system`, `audio`, `versions`, `service`, and `mic_dsp` (the XVF3800's active DSP preset and its five values, read back through `satellite/mic_dsp.py`) only for a satellite that also declared `mic_dsp`. `text` is at most 4096 characters, control characters and anything secret-looking taken out (on the device and again here); `at` is the device's Unix time. A probe that gets no answer in 15 s is listed with `ok: false`. `404` not connected, `409` not declared (nothing sent), `429` over the per-satellite limit (18 probe runs a minute, a run-all counting one per probe; `Retry-After`). There is no command input of any kind. |
 | `POST /v1/admin/satellites/{satellite_id}/support/allow` | **Security** | — | 1.5.0. Turn the satellite's **Allow support sessions** on (off by default). Also needs a password sign-in within 5 minutes (`403` otherwise; a phone-grant session never has one). `404` unknown satellite. |
@@ -532,11 +539,13 @@ posture; the specifically dangerous ones carry the Bearer gate.
 
 | Method & path | Auth | Request | Response / purpose |
 |---|---|---|---|
-| `GET /v1/admin/version` | **Device read** (`X-Device-Token`, Bearer or the dashboard cookie) | — | `401` with no credential (the answer carries the update unit's last run, its error text included, and what this host can restart). `{sha, running_sha, checkout_sha, version, checkout_version, channel, channels, channel_pin, restart_required, code_restart_required, plugins_pending_restart, restart_capable, restart_hint, restart_command, restart_mode, restart_in_progress, started_at, uptime_sec, last_update, last_update_problem, bad_sha}`. `version` is the release label of the running code, captured at boot from `git describe --tags --match "v[0-9]*"`: `1.0.0` on a release, `1.0.0 + 14 (abc1234)` past one, the pyproject version and the short SHA with no release tag in its history; `checkout_version` is the same for the tree now. `channel` is the branch of origin the check and the pull follow (`stable`, `main`, another, or `null`), read from the checkout's config; `channels` the ones the dashboard offers (`["stable", "main"]`); `channel_pin` the branches root's update unit allows (`DOMOVOI_UPSTREAM_BRANCH`), `null` when it pins none. `sha`/`running_sha` are captured at boot (the code actually loaded); `checkout_sha` is read live from the tree. `restart_required` is true when either the checkout moved past the running code (`code_restart_required`) or a plugin upgrade is staged for restart: `plugins_pending_restart` lists those as `[{slug, from_version, to_version, since, where: ["core"]}]`. `restart_mode` is `update` when the restart starts `domovoi-update.service`, else `restart`. `restart_in_progress` is true while a restart or update is under way: the restart this process accepted, for the moment before systemd has the job (and, without the unit, until the bounce ends this process), or `domovoi-update.service` running, however it was started (systemd's `ActiveState`, read without sudo; the unit's own `running` record, at most 30 minutes old, when systemctl can't say). While it is, the restart and the pull below are refused, and the dashboard offers neither and follows the run to its end, after a reload too. `restart_capable` says whether this host can do the restart unattended (the sudoers grant for its mode); when it can't, `restart_hint` says why and `restart_command` is the command that does it by hand (`sudo systemctl start domovoi-update.service`, or `sudo systemctl restart domovoi-core domovoi-web`), `null` on a host without systemd (Windows, a development box). `started_at` is the core process's boot time (Unix seconds): a restart moves it. `last_update` is that unit's last run (`null` on a host without it): `{status, mode, from_sha, to_sha, prev_source, bad_sha, started_at, finished_at, duration_sec, deps_changed, mpd_changed, mpd_record, migrations_before, migrations_after, db_restored, error, steps: [{name, status, duration_sec}]}`, where `status` is `ok`, `running`, `rolled_back`, `rollback_failed`, `failed`, `aborted` or `refused`. A step's `status` is `ok`, `failed`, `refused` or `warn` (it went ahead, but not as configured); a `warn` step of `sync-deps`, `rollback-deps` or `env-secrets` also carries `detail`, one line the script wrote itself ("lock not applied: <why>; ..." when `DOMOVOI_USE_LOCK=1` could not be honoured, what `env-secrets` added to `domovoi/.env`), at most 300 characters; every other step's detail, raw tool output included, stays on the box. The run's `duration_sec` is `null` while it goes on, and any `duration_sec`, the run's or a step's, is `null` when it can't be right: negative, longer than the run by `started_at`/`finished_at`, or over a day (what an `apply-update.sh` from before 2026-09-30 recorded on Ubuntu 26.04, whose uutils `date` broke its clock). `last_update_problem` says why `last_update` is `null` when it shouldn't be: `missing` (the unit is installed but has no result), `unreadable`, `too_large`, `invalid` (not JSON) or `not_a_result`; `null` when there is a result or no unit. `bad_sha` is the commit the unit rolled back; don't offer it again. `signature` is the checkout's commit-signature verdict, `{status, signer, key, enforced, allowed_signers, detail}`, where `status` is `verified`, `unsigned`, `unverified` (signed, but not by a key in the allowed-signers file, or no file to check against) or `unknown`, and `enforced` says whether that file exists; `last_update` carries the unit's own `signature` object too. `last_watchdog_restart` is the last time the core was ended for freezing on this box, `{at, reason, pid, log}` from `~/.domovoi/logs/core-watchdog-last.json` (its loop watchdog, faulthandler's backstop, systemd's watchdog, or the dashboard's **Restart the core**; `log` is where the stacks are), or `null`; a `warn` step of `core-restart` or `journal` (the update unit's drop-ins) carries its `detail` too. `crypto` (since 1.3.0) is the library that signs and checks signatures on the core (`domovoi/crypto_backend.py`): `{backend, cryptography, openssl, signing}`, where `backend` is `cryptography`, or `pure` on an install missing that package (then `signing` is false, the core has no identity and only signature checks run, in pure Python), and `cryptography` and `openssl` are their versions (`null` without it). `windows_side` is a Windows install's other half (`domovoi/windows_side.py`): `{"present": false}` on a Linux-only server; on a Windows install `{present, version, build_commit, reported_at, setup, target, step_needed, why_not, follows, request, result, tray}`, where `version` and `build_commit` are what DomovoiHost last wrote into `/var/lib/domovoi-windows/side.json` (believed only while root owns it and its folder and nobody else can write either; the version the tray reports itself never decides the step), `setup` (since 1.4.0) how the last Setup's bring-up went, from the same file: `{result, version, step, error, at, generation}` with `result` `ok` or `failed` (`step` is provision.sh's step id, `error` plain text of at most 300 characters), or `null` from a DomovoiHost before 1.4.0, `target` `{tag, version, commit}` the newest release tag the running code includes (`git describe`; on `stable` release candidates don't count), `step_needed` whether that release is newer than the Windows side, and `why_not` otherwise: `no_windows_side`, `internet_off` (the Setup is downloaded from the release, so not under `never`), `no_release`, `up_to_date` or `unsigned_release` (the tray found no release-key signature for it). `follows` is always `releases`. `request` is the admin's request for the Windows step (`{id, on_this_pc, after_linux, at, claimed, seen_at}`; `seen_at`, since 1.2.1, is when a tray on the PC first said it noticed the request, `null` until one has, and a tray before 1.2.1 never says) or `null`; `result` the tray's last outcome, `{outcome, detail, log, version, at, request_id, tag, after_linux, kind}`, where `kind` is `windows` (the Windows step) or `linux` (the tray menu's Linux part alone, nothing on Windows ran; `tag` is then `null`), and `outcome` is `ok`, `nothing_new`, `declined` (Windows' permission prompt was declined), `download_failed`, `no_signed_setup`, `bad_signature`, `not_newer`, `no_key`, `repair_failed` (with Setup's `log`), `linux_failed`, `internet_off`, `not_installed` or `failed`; `tray` `{running, seen_at, version}`: whether a tray has polled in the last two minutes (memory only). `kind` (since 1.4.0) is `windows`, or `mac` on a Mac install, whose host side the Mac's root helper reports in `/var/lib/domovoi-mac/side.json` (the same fields plus `"kind": "mac"`, believed by the same root-only rule; DomovoiHost's own file wins when both exist). A Mac card also carries `updates` (since 1.4.0): whether that file says `"updates": 1`, a Mac side with the updater. Then the Mac step is the Windows step's twin (the same `step_needed`, `why_not`, `request`, `result` and `tray`, the tray being the Domovoi app in the Mac's menu bar, through `/v1/mac/update` below; `unsigned_release` means the release has no signed `DomovoiSetup-mac.pkg`). Without it (a Mac side from before the updater) no step is offered (`step_needed` false), and a newer release is `why_not: mac_by_hand` (the card says to open the release's `DomovoiSetup-mac.pkg` on the Mac when it includes one; the core knows release tags, not their downloads, and a release may carry no Mac package). `updates` (since 1.5.0, update notices; `null` when it can't be read) is `{auto_check: {enabled, active, why_off, last_at, last_ok}, latest_release: {version, tag, commit, signed, highlights} | null, relation, changes_since, notice}`: `auto_check.enabled` is the `update_auto_check` setting, `active` whether automatic checks run now, `why_off` `null` or one of `setting_off`, `internet_sometimes`, `internet_never`, `internet_unanswered`, `no_git` (automatic checks run only when the setting is on AND the internet answer is exactly `always`), `last_at`/`last_ok` the last automatic check; `latest_release` is `origin/stable`'s release as last fetched (`null` before any fetch), `signed` whether its `DomovoiSetup.manifest.json` checked out against the release key, naming that tag and commit, and `highlights` its three Highlights (`[]` when there are none or it isn't signed), read from `docs/release/<tag>.md` at the release's commit (on `main`, main's copy when the tag's has none) and to be shown as plain text only; `relation` is `same`, `ahead`, `behind` or `unknown` (no fetch yet, not signed, no git), `changes_since` the first-parent count of the release..HEAD when `ahead`, else `null`; `notice` is the same object as `GET /v1/updates/notice`. Only a signed release is ever `behind` (its commit missing from HEAD, its version newer than HEAD's newest digits-only `v` tag, and not the rolled-back `bad_sha`); commits on `main` never are. `schema_version` (since 1.5.0, `"V086"`) is the highest database migration Flyway applied successfully (`flyway_schema_history`), read-only and cached for a minute; it is in the answer **only for an admin** (a live Bearer, or the dashboard cookie), never for the household token or a box with no admin yet, and is left out when the history can't be read. About & updates shows it as "database schema". See [LINUX_HOST.md](LINUX_HOST.md#updates-from-the-dashboard), [Signed updates](LINUX_HOST.md#signed-updates), [The loop watchdog](LINUX_HOST.md#the-loop-watchdog) and [WINDOWS_HOST.md](WINDOWS_HOST.md#updates-and-the-release-channel). |
+| `GET /v1/admin/version` | **Device read** (`X-Device-Token`, Bearer or the dashboard cookie) | — | `401` with no credential (the answer carries the update unit's last run, its error text included, and what this host can restart). `{sha, running_sha, checkout_sha, version, checkout_version, channel, channels, channel_pin, restart_required, code_restart_required, plugins_pending_restart, restart_capable, restart_hint, restart_command, restart_mode, restart_in_progress, started_at, uptime_sec, last_update, last_update_problem, bad_sha}`. `version` is the release label of the running code, captured at boot from `git describe --tags --match "v[0-9]*"`: `1.0.0` on a release, `1.0.0 + 14 (abc1234)` past one, the pyproject version and the short SHA with no release tag in its history; `checkout_version` is the same for the tree now. `channel` is the branch of origin the check and the pull follow (`stable`, `main`, another, or `null`), read from the checkout's config; `channels` the ones the dashboard offers (`["stable", "main"]`); `channel_pin` the branches root's update unit allows (`DOMOVOI_UPSTREAM_BRANCH`), `null` when it pins none. `sha`/`running_sha` are captured at boot (the code actually loaded); `checkout_sha` is read live from the tree. `restart_required` is true when either the checkout moved past the running code (`code_restart_required`) or a plugin upgrade is staged for restart: `plugins_pending_restart` lists those as `[{slug, from_version, to_version, since, where: ["core"]}]`. `restart_mode` is `update` when the restart starts `domovoi-update.service`, else `restart`. `restart_in_progress` is true while a restart or update is under way: the restart this process accepted, for the moment before systemd has the job (and, without the unit, until the bounce ends this process), or `domovoi-update.service` running, however it was started (systemd's `ActiveState`, read without sudo; the unit's own `running` record, at most 30 minutes old, when systemctl can't say). While it is, the restart and the pull below are refused, and the dashboard offers neither and follows the run to its end, after a reload too. `restart_capable` says whether this host can do the restart unattended (the sudoers grant for its mode); when it can't, `restart_hint` says why and `restart_command` is the command that does it by hand (`sudo systemctl start domovoi-update.service`, or `sudo systemctl restart domovoi-core domovoi-web`), `null` on a host without systemd (Windows, a development box). `started_at` is the core process's boot time (Unix seconds): a restart moves it. `last_update` is that unit's last run (`null` on a host without it): `{status, mode, from_sha, to_sha, prev_source, bad_sha, started_at, finished_at, duration_sec, deps_changed, mpd_changed, mpd_record, migrations_before, migrations_after, db_restored, error, steps: [{name, status, duration_sec}]}`, where `status` is `ok`, `running`, `rolled_back`, `rollback_failed`, `failed`, `aborted` or `refused`. A step's `status` is `ok`, `failed`, `refused` or `warn` (it went ahead, but not as configured); a `warn` step of `sync-deps`, `rollback-deps` or `env-secrets` also carries `detail`, one line the script wrote itself ("lock not applied: <why>; ..." when `DOMOVOI_USE_LOCK=1` could not be honoured, what `env-secrets` added to `domovoi/.env`), at most 300 characters; every other step's detail, raw tool output included, stays on the box. The run's `duration_sec` is `null` while it goes on, and any `duration_sec`, the run's or a step's, is `null` when it can't be right: negative, longer than the run by `started_at`/`finished_at`, or over a day (what an `apply-update.sh` from before 2026-09-30 recorded on Ubuntu 26.04, whose uutils `date` broke its clock). `last_update_problem` says why `last_update` is `null` when it shouldn't be: `missing` (the unit is installed but has no result), `unreadable`, `too_large`, `invalid` (not JSON) or `not_a_result`; `null` when there is a result or no unit. `bad_sha` is the commit the unit rolled back; don't offer it again. `files_not_installed` (since 1.6.0) is set while the unit's last run was `refused` and the checkout's HEAD is not the commit the unit last applied (`applied_sha` beside its result): `{checkout_sha, checkout_version, installed_sha, installed_version, installed_present, running_installed}`, full SHAs and release labels, `installed_present` whether the checkout holds the installed commit (the put-back needs it), `running_installed` whether the core still runs it; `null` otherwise. The files a restart outside the update unit would run were never installed; About & updates offers an admin `POST /v1/admin/version/put-back`. `signature` is the checkout's commit-signature verdict, `{status, signer, key, enforced, allowed_signers, detail}`, where `status` is `verified`, `unsigned`, `unverified` (signed, but not by a key in the allowed-signers file, or no file to check against) or `unknown`, and `enforced` says whether that file exists; `last_update` carries the unit's own `signature` object too. `last_watchdog_restart` is the last time the core was ended for freezing on this box, `{at, reason, pid, log}` from `~/.domovoi/logs/core-watchdog-last.json` (its loop watchdog, faulthandler's backstop, systemd's watchdog, or the dashboard's **Restart the core**; `log` is where the stacks are), or `null`; a `warn` step of `core-restart` or `journal` (the update unit's drop-ins) carries its `detail` too. `crypto` (since 1.3.0) is the library that signs and checks signatures on the core (`domovoi/crypto_backend.py`): `{backend, cryptography, openssl, signing}`, where `backend` is `cryptography`, or `pure` on an install missing that package (then `signing` is false, the core has no identity and only signature checks run, in pure Python), and `cryptography` and `openssl` are their versions (`null` without it). `windows_side` is a Windows install's other half (`domovoi/windows_side.py`): `{"present": false}` on a Linux-only server; on a Windows install `{present, version, build_commit, reported_at, setup, target, step_needed, why_not, follows, request, result, tray}`, where `version` and `build_commit` are what DomovoiHost last wrote into `/var/lib/domovoi-windows/side.json` (believed only while root owns it and its folder and nobody else can write either; the version the tray reports itself never decides the step), `setup` (since 1.4.0) how the last Setup's bring-up went, from the same file: `{result, version, step, error, at, generation}` with `result` `ok` or `failed` (`step` is provision.sh's step id, `error` plain text of at most 300 characters), or `null` from a DomovoiHost before 1.4.0, `target` `{tag, version, commit}` the newest release tag the running code includes (`git describe`; on `stable` release candidates don't count), `step_needed` whether that release is newer than the Windows side, and `why_not` otherwise: `no_windows_side`, `internet_off` (the Setup is downloaded from the release, so not under `never`), `no_release`, `up_to_date` or `unsigned_release` (the tray found no release-key signature for it). `follows` is always `releases`. `request` is the admin's request for the Windows step (`{id, on_this_pc, after_linux, at, claimed, seen_at}`; `seen_at`, since 1.2.1, is when a tray on the PC first said it noticed the request, `null` until one has, and a tray before 1.2.1 never says) or `null`; `result` the tray's last outcome, `{outcome, detail, log, version, at, request_id, tag, after_linux, kind}`, where `kind` is `windows` (the Windows step) or `linux` (the tray menu's Linux part alone, nothing on Windows ran; `tag` is then `null`), and `outcome` is `ok`, `nothing_new`, `declined` (Windows' permission prompt was declined), `download_failed`, `no_signed_setup`, `bad_signature`, `not_newer`, `no_key`, `repair_failed` (with Setup's `log`), `linux_failed`, `internet_off`, `not_installed` or `failed`; `tray` `{running, seen_at, version}`: whether a tray has polled in the last two minutes (memory only). `kind` (since 1.4.0) is `windows`, or `mac` on a Mac install, whose host side the Mac's root helper reports in `/var/lib/domovoi-mac/side.json` (the same fields plus `"kind": "mac"`, believed by the same root-only rule; DomovoiHost's own file wins when both exist). A Mac card also carries `updates` (since 1.4.0): whether that file says `"updates": 1`, a Mac side with the updater. Then the Mac step is the Windows step's twin (the same `step_needed`, `why_not`, `request`, `result` and `tray`, the tray being the Domovoi app in the Mac's menu bar, through `/v1/mac/update` below; `unsigned_release` means the release has no signed `DomovoiSetup-mac.pkg`). Without it (a Mac side from before the updater) no step is offered (`step_needed` false), and a newer release is `why_not: mac_by_hand` (the card says to open the release's `DomovoiSetup-mac.pkg` on the Mac when it includes one; the core knows release tags, not their downloads, and a release may carry no Mac package). `updates` (since 1.5.0, update notices; `null` when it can't be read) is `{auto_check: {enabled, active, why_off, last_at, last_ok}, latest_release: {version, tag, commit, signed, highlights} | null, relation, changes_since, notice}`: `auto_check.enabled` is the `update_auto_check` setting, `active` whether automatic checks run now, `why_off` `null` or one of `setting_off`, `internet_sometimes`, `internet_never`, `internet_unanswered`, `no_git` (automatic checks run only when the setting is on AND the internet answer is exactly `always`), `last_at`/`last_ok` the last automatic check; `latest_release` is `origin/stable`'s release as last fetched (`null` before any fetch), `signed` whether its `DomovoiSetup.manifest.json` checked out against the release key, naming that tag and commit, and `highlights` its three Highlights (`[]` when there are none or it isn't signed), read from `docs/release/<tag>.md` at the release's commit (on `main`, main's copy when the tag's has none) and to be shown as plain text only; `relation` is `same`, `ahead`, `behind` or `unknown` (no fetch yet, not signed, no git), `changes_since` the first-parent count of the release..HEAD when `ahead`, else `null`; `notice` is the same object as `GET /v1/updates/notice`. Only a signed release is ever `behind` (its commit missing from HEAD, its version newer than HEAD's newest digits-only `v` tag, and not the rolled-back `bad_sha`); commits on `main` never are. `schema_version` (since 1.5.0, `"V086"`) is the highest database migration Flyway applied successfully (`flyway_schema_history`), read-only and cached for a minute; it is in the answer **only for an admin** (a live Bearer, or the dashboard cookie), never for the household token or a box with no admin yet, and is left out when the history can't be read. About & updates shows it as "database schema". See [LINUX_HOST.md](LINUX_HOST.md#updates-from-the-dashboard), [Signed updates](LINUX_HOST.md#signed-updates), [The loop watchdog](LINUX_HOST.md#the-loop-watchdog) and [WINDOWS_HOST.md](WINDOWS_HOST.md#updates-and-the-release-channel). |
 | `POST /v1/admin/version/check` | **Device (`X-Device-Token` or Bearer)** | — | `git fetch --no-tags`, then the tags on their own (never forced), then report `{behind, ahead, upstream, upstream_sha, error, channel, upstream_version, latest_release, tag_warning}`. `tag_warning` is set when the tags could not be fetched, a published tag that moved upstream included (git keeps this server's copy): the labels may be off, the counts and the pull are not affected. `upstream_sha` is the full SHA a pull would move to, for comparing with `bad_sha`; `upstream_version` its release label (on `stable`, the release that is available); `latest_release` the label of `origin/stable`, `null` before the first release. Read-only, best-effort. Under `never` no git runs: `upstream: false` with the turned-off reason as `error` (§1.6). Since 1.5.0 the answer also carries `updates` (as `GET /v1/admin/version`), freshly computed: after a fetch that worked, the latest release's signed `DomovoiSetup.manifest.json` and `.sig` are downloaded from its GitHub release (once per tag and commit, each at most 64 KiB, 20 s, github.com and its release-asset hosts only) and the notice is updated. The daily automatic check (only under `always`, with `update_auto_check` on) runs this same check; a press while it runs waits for it and answers its result. And `signed_update`: `{required, ok, message}`, whether what a pull would install may be installed under "stable = signed releases only": `required` on `stable`; `ok` `true` (the signed latest release), `false` (no signed release names it: `message` is "This update isn't signed, so Domovoi won't install it."), or `null` (nothing to install, or it couldn't be told; the pull checks again). Highlights carry `highlights_source`: `release` (the signed commit's) or `development` (on `main` only, from main's tip, unsigned). |
 | `GET /v1/updates/notice` | **Device read** (`X-Device-Token`, Bearer or the dashboard cookie) | — | Since 1.5.0, for Home's "Domovoi 1.5.0 is available": `{available: true, version, highlights, found_by, found_at, updating}`, or `{available: false, updating}`. `updating` is the house's real update state with or without a notice (the version read's `restart_in_progress`): while it is `true`, show "Domovoi is restarting…" (an update and a plain restart look the same here) and no Update button. Each highlight is 8 to 80 Unicode code points (an emoji counts once). Only a newer **signed** release makes one, never a commit on `main`; `found_by` is `auto` (the daily check: an admin's unticking **Check for updates by itself** drops it) or `manual`; the house no longer behind (updated, pulled, another channel) or the release rolled back drops it on the next read; under `never` it is `available: false` (kept, and back with another answer). `highlights` is `[]` or three plain-text strings of 8 to 80 characters; `version` is `X.Y.Z`. No SHA, no channel, no error text. `401` with no credential: an unpaired guest never reads it. |
+| `GET /v1/house-check` | **Device read** (`X-Device-Token`, Bearer or the dashboard cookie) | — | Since 1.6.0, "Is my house OK?" (`domovoi/house_check.py`): Home's card, the top of Settings → System → Health, and the voice and typed answer, from what the house already knows (nothing new is collected or stored). `{ok, summary, problems, notes, attention, checks, admin, audience, checked_at}`: `summary` is the one sentence ("Everything looks fine." or "Two things need attention: …"; an update waiting is added as a note, never a problem), `problems` the short phrases it lists, `attention` how many checks need attention, and `checks` `[{key, label, tone, text, at?, fix?, fix_label?}]` in the page's order: `server` (the database answers; a loop-watchdog restart in the last 7 days), `speech`, `disk` (the home disk: 90 % full a warning, 95 % an error), `rooms` (a room is online when any of its satellites is connected), `containers` (the container guard's banner), `update`, `friend_houses` (only while Friend Houses is on: whether its connection runs, and how many friend houses were heard from lately: a note, never a problem) and `backup` ("not set up" until a whole-house backup module registers its status). `tone` is `ok`, `warn`, `err`, `idle` (not checked, not set up) or `info`; a check that can't be read in 5 s is `idle` "couldn't check right now". **Who sees what** follows `home_problems_visibility`: `audience` is `all` for an admin (a live Bearer, the dashboard cookie, or the pre-setup grace: the disk's numbers and the reasons Health keeps for an admin are in its `text`), `open` for everyone else under `everyone` (the plain words), `summary` under `summary` (`checks`, `problems` and `notes` empty; the count only: "Two things need an admin's attention.") and `none` under `admins` (`ok` and `attention` `null`). `401` with no credential. |
 | `POST /v1/admin/version/pull` | **Admin, security tier** (`501` before setup); `423` while the container guard's freeze is on | — | `git fetch --no-tags` and the tags on their own (a tag that could not be fetched is `tag_warning` in a successful answer, never a refusal), then the fetched tip's signature is checked, then `git merge --ff-only` to that exact SHA; a dirty/diverged tree returns `pulled: false` + stderr. The answer carries the same `signature` object as `GET /v1/admin/version`; while the allowed-signers file exists, a tip that does not verify answers `pulled: false` with the reason in `error` and the tree does not move (without the file the pull goes ahead and the core logs a warning). A checkout with no upstream branch answers `pulled: false` saying so. Admin-tier: it changes the code on disk that this process and `/v1/satellite-code` serve from. Never restarts the process — that's the separate restart below. A successful pull also returns `prev_sha` and records it in `UPDATE_STATE_DIR/prev_sha`: the SHA the update unit rolls back to before it has a record of its own (the running SHA while an earlier pull is still waiting for its restart, else the pre-pull HEAD). Under `never`: `pulled: false` with the turned-off reason, and no git runs. While a restart or update is under way (`restart_in_progress`): `pulled: false`, "a restart or update is under way; pull again once it has finished", and no git runs (the update unit applies the HEAD it read when it started). Since 1.5.0, on the `stable` channel the tip must be the commit a signed release names (its `DomovoiSetup.manifest.json`, signed with the release key, downloaded as the check does); otherwise `pulled: false`, `unsigned: true`, `error` starting "This update isn't signed, so Domovoi won't install it.", and the tree does not move. On success the manifest and its signature are left as the blob refs `refs/domovoi/release/manifest` and `refs/domovoi/release/manifest-sig`, which the update unit's verifier checks again as root. A stable checkout at code off the release line answers `pulled: false`, `stays: true`. The `main` channel (the development channel) pulls unsigned. |
 | `POST /v1/admin/version/dev-notice/dismiss` | **Admin, security tier** (`501` before setup) | — | Since 1.5.0: the one-time "Your house follows development updates, which aren't signed" notice (`dev_channel_notice` in `GET /v1/admin/version`, set once for a checkout that followed `main` before stable took signed releases only) has been read and doesn't come back. Changes nothing else. `{ok: true}`. |
+| `POST /v1/admin/version/put-back` | **Admin, security tier** (`501` before setup) | `{"checkout_sha": "<40 or 64 hex>", "installed_sha": "<40 or 64 hex>"}` | Since 1.6.0 (R7F-UPDATE-1): put the program files back to the commit the update unit last applied, after a refused update left the checkout at one it never installed (`files_not_installed` in `GET /v1/admin/version`). The body names both commits the card showed; anything else now changes nothing. The core runs `git reset --keep <installed_sha>` in the checkout, as the service user, under the lock the update unit and the pull share, and logs a warning saying from what to what. Only on this request, never by itself; restarts nothing. `{ok, changed, sha, version, message, error, restart_needed}`: on success `message` is "Put back to 1.5.0." (plus "Restart Domovoi so it runs that version again." when the core was already running the other files, `restart_needed: true`). Refused with `ok: false`, `changed: false` and the reason in `error`, nothing changed: no refusal on record or HEAD already the installed commit; the files moved since the card read them; a restart or update under way; tracked files with local changes, or hidden from `git status` by skip-worktree or assume-unchanged ("Some program files were changed by hand on this server, so Domovoi didn't put anything back …", with up to five paths); the checkout doesn't hold the installed commit; a SHA that isn't one. Not held by the container guard's freeze: it moves the files to the installed version, never to new code. |
 | `POST /v1/admin/version/channel` | **Admin, security tier**; `423` while the container guard's freeze is on | `{"channel": "stable"\|"main"}` | Follow that channel from now on: the local branch of that name is made at HEAD and set to track `origin/<channel>`. HEAD never moves and no file changes; the next check says what is new there, and the pull stays its own action. `{ok, changed, channel, error}`; `changed: false` when it already follows that channel. Refused with `ok: false`, nothing changed: another channel name; under `never` (it fetches); while a restart or update is under way; when `DOMOVOI_UPSTREAM_BRANCH` in `/etc/default/domovoi-update` pins other branches (the dashboard can't edit that file); when origin has no such branch (`stable` before the first release); when HEAD is not on that branch's line (a pull could never fast-forward there); when a local branch of that name holds commits nothing else has. `501` before first-run setup. |
 | `GET /v1/admin/satellites/approvals` | **Admin read** | — | Satellites waiting for a human (portal onboarding). A request is parked by the satellite's hello: a code it brings must be six ASCII digits, or the four a satellite set up before 2026-09-22 still carries (`error{reason:"approval_code_invalid"}` otherwise, nothing parked); a different device asking for the same room is `approval_conflict` for three minutes after the first one parked, and then replaces it with its own token and code. Returns `room_id`, `has_code`, `mac`, `board`, `sat_type`, `attempts`, timestamps, and (since 1.4.0) `proof` (the device checks the code itself and sent none: see the approve row), `waiting_for_device` (a code was typed for such a request and waits for the device's next visit, ten minutes at most), `code_rejected` (the last code typed for it was not the device's) and `proof_failures`. Neither the pairing token hash nor the code is returned: the operator reads the code off the device. A request nobody has refreshed for 15 minutes (`APPROVAL_EXPIRY_SEC`) is deleted, freeing its room name; a waiting device re-asks far more often. Since 1.5.0 also `satellite_id`, `requested_room` and `requested_room_name` (§3.7a). |
 | `GET /v1/admin/satellites/join-problems` | **Admin read** | — | Why room devices could not join lately, for reasons only the server knows (1.3.0, `domovoi/join_problems.py`): `{problems: [{kind, subject, text, count, at}]}`, newest first. `kind` is `addr_refused` (it would not sign its identity for the address a device dialled), `paired_elsewhere`, `no_key`, `name_taken`, `throttled` or `bad_code`; `text` is the plain line Settings → Rooms shows. At most five lines, one per kind and subject (a repeat bumps `count`), each kept a day, in memory (a restart clears them). |
@@ -560,10 +569,10 @@ posture; the specifically dangerous ones carry the Bearer gate.
 | `POST /v1/admin/voice-history/announce-forgets` | **Admin** (`require_admin_mutation`; the web's People delete forwards its caller's credentials) | — | Tell plugins now about voice history deletions recorded in `voice_history_forgets` (V079, SDK 1.18): emits `core.voice_history_deleted` `{person_id}` once per row, oldest first, and deletes the rows. No input; idempotent. `{announced}`: how many were emitted. The same drain runs at core start and on the `voice_history_pruner` tick. |
 | `GET /v1/admin/internet` | **Admin read (Bearer or cookie)** | — | The Settings → Privacy → Internet page: `{answer, answer_locked, answer_source, choices: [{value, label, summary, detail}], privacy_note, connectivity: {online, reason, target, last_checked_at, last_online_at}, hf_hub_offline, features: [{name, label, value, next_boot_value, answer_values: {always, sometimes, never}, follows, set_by, applies, condition, condition_met}], restart_required, search_helper: {state, detail, at, managed}, network_plugins: [{slug, name, bundled}], warnings: [str]}`. `search_helper.state` is the last start/stop of the search helper (SearXNG) in this process: `unknown` (nothing since the core started), `starting`, `stopping`, `running`, `stopped`, `failed` (with `detail`), `left` (unanswered) or `unmanaged` (`DOMOVOI_MANAGE_SEARXNG=0`); `network_plugins` are the loaded plugins whose manifest sets `permissions.network` (`bundled` ones follow the answer); `warnings` is filled only under `never`: an `OLLAMA_URL` host outside the house, or an Ollama cloud model. `answer_source` is `unset`, `env_file` or `environment` (then `answer_locked` is true); `set_by` is `default`, `answer`, `env_file` or `environment`; `applies` is `live` or `restart`; `condition` names a requirement (song recognition: "needs an AcoustID key or the Shazam add-on") and `condition_met` says whether it holds — the key itself is never sent. |
 | `POST /v1/admin/internet/search-helper` | **Admin** | — | Runs the search helper's start/stop for the CURRENT answer in the background (what saving the answer does), for a first start that failed or timed out: `{scheduled, search_helper: {state, detail, at, managed}}`, `scheduled` false while the answer is unset or `DOMOVOI_MANAGE_SEARXNG=0`. Nothing is saved. |
-| `GET /v1/admin/friend-houses` | **Device tier** (the household token or an admin Bearer; header only: no cookie, no query token; no pre-setup grace: `501` until an admin exists). Every household phone may use it with existing friends | — | Friend Houses (messages and shared lists with friends’ houses, house to house) at a glance: `{status, detail, fingerprint, onion_ready, pairing_ready, listener_running, firewall, house_name, invite_days, unread, changes, limits: {min_days, max_days, max_open_files}}` (`firewall`: `in_place`, `missing` or `unknown`: whether the installer's rules that keep the Tor container off this server and the home network are in place and were checked in the last five minutes; on a Linux server the Tor container doesn't start while they're missing) (`unread`: unread messages in the house inbox) (`changes`: the last week's new friend houses and lists shared with one, newest first: `[{kind: "friend"|"shared_list"|"apps", friend, list, at}]`, so a change nobody in the house made is seen even when quiet hours held its announcement back). `status` is `off` (the default: nothing runs), `stopped` (on, but nothing to do or the internet answer is "never"; `detail` says which), `starting`, `on`, `unavailable` (a core running natively on Windows) or `error` (`detail` says what failed). `fingerprint` is this house's public fingerprint once its keys exist. No keys or addresses are returned. |
+| `GET /v1/admin/friend-houses` | **Device tier** (the household token or an admin Bearer; header only: no cookie, no query token; no pre-setup grace: `501` until an admin exists). Every household phone may use it with existing friends | — | Friend Houses (messages and shared lists with friends’ houses, house to house) at a glance: `{status, detail, fingerprint, onion_ready, pairing_ready, listener_running, firewall, protection, house_name, invite_days, unread, changes, limits: {min_days, max_days, max_open_files}}` (`firewall`: `in_place`, `missing` or `unknown`: whether the installer's rules that keep the Tor container off this server and the home network are in place and were checked in the last five minutes; on a Linux server the Tor container doesn't start while they're missing) (`unread`: unread messages in the house inbox) (`changes`: the last week's new friend houses and lists shared with one, newest first: `[{kind: "friend"|"shared_list"|"apps", friend, list, at}]`, so a change nobody in the house made is seen even when quiet hours held its announcement back). `status` is `off` (the default: nothing runs), `stopped` (on, but nothing to do or the internet answer is "never"; `detail` says which), `starting`, `on`, `unavailable` (a core running natively on Windows) or `error` (`detail` says what failed). `fingerprint` is this house's public fingerprint once its keys exist. `protection` (1.6.0): this house's future-proof state, `{ready, problem, text, action, explainer}`: `problem` `null`, `cant` (the core or the listener failed its ML-KEM start-up check: the house stays classical) `key_missing` (`action`: make a new key; the old key is kept on this machine, outside backups) or `key_unknown` (the key state couldn't be read; no action, read again every few minutes); `explainer` the "What does this mean?" text. No keys or addresses are returned. |
 | `PUT /v1/admin/friend-houses/settings` | **Admin, security tier** | `{"house_name"?: "...", "invite_days"?: 1-30}` | The name this house gives itself in friend files (at most 40 bytes; control and bidi characters dropped) and the household's default friend-file length. `400` with a plain message outside 1–30. |
 | `GET /v1/admin/friend-houses/invites` | **Admin, security tier** (read) | — | `{invites: [{id, label, created_at, expires_at}]}`: the friend files made here that are still unused. |
-| `POST /v1/admin/friend-houses/invites` | **Admin, security tier** | `{"days"?: 1-30, "label"?: "..."}` | Make a friend file: `{id, label, created_at, expires_at, file}`. `file` is `{text, filename}` (one line, `domovoi-friend:1:…`, and a `.domovoi-friend` name), or `null` while the private connection is still starting (the first time it builds the Tor image): fetch it again with the next route. At most 10 unused files; `400` beyond that, or when Friend Houses is off or the internet answer is "never". A friend file is a bearer secret: anyone holding it can ask to be a friend, once. |
+| `POST /v1/admin/friend-houses/invites` | **Admin, security tier** | `{"days"?: 1-30, "label"?: "..."}` | Make a friend file: `{id, label, created_at, expires_at, file}`. `file` is `{text, filename, older_houses_cannot_use}` (one line, `domovoi-friend:1:…`, a `.domovoi-friend` name, and true when the file is version 3, which a house before 1.6.0 refuses as "from a newer Domovoi"), or `null` while its pairing address is being set up (usually under a minute, while Tor's next reload is due; a few minutes the first time, while the Tor image is built): fetch it again with the next route. It returns at once either way. At most 10 unused files; `400` beyond that, or when Friend Houses is off or the internet answer is "never". A friend file is a bearer secret: anyone holding it can ask to be a friend, once. |
 | `GET /v1/admin/friend-houses/invites/{id}` | **Admin, security tier** (read) | — | The invite and its `file` again, while it is unused (the invite secret is derived from the house key, never stored). `404` once used, cancelled or expired. |
 | `DELETE /v1/admin/friend-houses/invites/{id}` | **Admin, security tier** | — | Cancel an unused friend file. `404` when it is already used, cancelled or expired. |
 | `POST /v1/admin/friend-houses/preview` | **Admin, security tier** | `{"file": "..."}` | What another house's friend file says, without sending anything: `{name, fingerprint, expired, already_friends, already_asked, blocked}`. `name` is what that house calls itself. `400` with a plain message for anything that isn't a valid, untampered friend file. (A POST so the file never sits in a URL.) |
@@ -572,21 +581,51 @@ posture; the specifically dangerous ones carry the Bearer gate.
 | `POST /v1/admin/friend-houses/requests/{id}/accept` | **Admin, security tier** | `{"name": "..."}` | Accept a waiting request: `{friend_id, name}`. The new friend is announced aloud and logged on both houses, and shows "Not verified" until someone compares the codes. |
 | `POST /v1/admin/friend-houses/requests/{id}/decline` | **Admin, security tier** | — | Forget a waiting request. The other house is never told. |
 | `DELETE /v1/admin/friend-houses/requests/{id}` | **Admin, security tier** | — | Take back a request this house sent, before the other house accepts: `{withdrawn: true}`. The key it gave that house to reach this one is withdrawn. `404` once it was accepted, expired or is an incoming one. |
-| `GET /v1/admin/friend-houses/friends` | **Device tier** (the household token or an admin Bearer; header only: no cookie, no query token; no pre-setup grace: `501` until an admin exists). Every household phone may use it with existing friends | — | `{friends: [{id, name, fingerprint, house, alert, code, verified, added_at, online, last_seen_at}]}` (`alert`: see the alert route below). `online` is true when this house heard from that one in the last 15 minutes; `last_seen_at` is when it last did (`null`: not reached yet). `quiet_hours`: `null`, or `{rooms, until, read_later}` while quiet hours (see `/api/satellites/{room_id}/quiet-hours`) are on now: `rooms` `all` (every connected room, or the house's hours when none is connected) or `some`; `until` `"HH:MM"` on the house's clock (the first quiet room's end for `all`, the last one's for `some`); `read_later` `true` (a message alert a quiet room held back is said there when that room's quiet hours end, if the message is still unread, the friend's alert is still on and it is under 24 hours old; once per room). |
+| `GET /v1/admin/friend-houses/friends` | **Device tier** (the household token or an admin Bearer; header only: no cookie, no query token; no pre-setup grace: `501` until an admin exists). Every household phone may use it with existing friends | — | `{friends: [{id, name, fingerprint, house, alert, code, verified, added_at, online, last_seen_at, protection}]}` (`alert`: see the alert route below). `protection` (1.6.0, future-proof connections; [FRIEND_HOUSES_WIRE.md](FRIEND_HOUSES_WIRE.md)): `null` (nothing to show: the friend's house isn't upgraded, or this house can't do it, which `GET /v1/admin/friend-houses` says once in `protection`), or `{state, label, text, action, ...}` with `state` `protected` (the "Future-proof" badge; `explainer`), `went_back` ("Can't connect safely"; `action` and `confirm` for the allowance below), `override` (an allowance lasts: `from`, `until`, `by`) or `key_changed` (no action: friend them again). Every word comes from the core. `online` is true when this house heard from that one in the last 15 minutes; `last_seen_at` is when it last did (`null`: not reached yet). `quiet_hours`: `null`, or `{rooms, until, read_later}` while quiet hours (see `/api/satellites/{room_id}/quiet-hours`) are on now: `rooms` `all` (every connected room, or the house's hours when none is connected) or `some`; `until` `"HH:MM"` on the house's clock (the first quiet room's end for `all`, the last one's for `some`); `read_later` `true` (a message alert a quiet room held back is said there when that room's quiet hours end, if the message is still unread, the friend's alert is still on and it is under 24 hours old; once per room). |
+| `GET /v1/admin/friend-houses/shards` | **Admin, security tier** (read) | — | This house's hidden addresses, for the Friend Houses page's "Advanced" detail (the friends list above is read by the whole household and never carries them): `{shards: [{shard, onion, friends, size}]}`. `onion` is the address Tor runs now (`null` while that one isn't running); `friends` the active friends on it; `size` how many an address holds (64). A house starts with one and makes another only when every earlier one is full. The web page reads it at `GET /api/friend-houses/shards`. |
+| `POST /v1/admin/friend-houses/friends/{id}/allow-classical` | **Admin, security tier** | — | "Allow without future-proof protection" for one friend whose house went back to an older Domovoi: its old-style (DFH1) connections work for at most 7 days, or until its next new-style handshake: `{until}`. Logged. `400` for a friend that isn't pinned or whose security key changed. Never resets the friend's pinned key. |
+| `DELETE /v1/admin/friend-houses/friends/{id}/allow-classical` | **Admin, security tier** | — | End that allowance now (logged): `{ended: true}`; `404` when none lasts. |
+| `GET /v1/admin/friend-houses/friends/{id}/protection-log` | **Admin, security tier** (read) | — | `{log: [{event, by, until, at}]}`, newest first: `allowed`, `ended_expired`, `ended_updated`, `ended_admin`. |
+| `POST /v1/admin/friend-houses/protection/new-key` | **Admin, security tier** | — | After this house's future-proof (ML-DSA) key went missing (a restore from a backup made before 1.6.0): make a new one, `{made: true}`. Friends that saw the old key must friend this house again. The key it replaces is kept on this machine (`friend-houses/old-keys/`, never in a backup). `409` unless the key is known to be missing (also while its state couldn't be read: `protection.problem` `key_unknown`). |
 | `POST /v1/admin/friend-houses/friends/{id}/verified` | **Admin, security tier** | — | Someone compared the codes (6 digits; 4 for friends made before 1.5.0) and they matched: clears "Not verified". |
 | `PATCH /v1/admin/friend-houses/friends/{id}` | **Admin, security tier** | `{"name": "..."}` | Rename a friend house (this household's name for it). |
 | `DELETE /v1/admin/friend-houses/friends/{id}` | **Admin, security tier** | — | Remove a friend house: refused from its next connection; Tor's key for it is withdrawn at the next batched reload. |
 | `POST /v1/admin/friend-houses/friends/{id}/block` | **Admin, security tier** | `{"keep_messages"?: true, "new_address"?: true}` | Block a friend house: `{blocked, new_address, messages_deleted}`. It is removed, and its house key is refused from then on (no new requests from it, none sent to it). With `new_address` (the default) this house moves to a new Tor address and tells its remaining friends; the house is unreachable for a few minutes while it moves. `keep_messages: false` also deletes the conversation. `404` for an unknown friend. |
-| `GET /v1/admin/friend-houses/friends/{id}/apps` | **Admin, security tier** (read) | — | Apps with this friend (SDK 1.19): `{friend_id, apps_on, apps: [{slug, name, allowed, needs_confirm, both_have_it, paused, paused_for_sec, pause_cause}], notices: [{kind, friend_id, friend, slug, app, text, ...}]}` (`name`, `app`: the plugin's display name). `apps` lists every enabled plugin with the `friend_houses` permission (and any still allowed). `needs_confirm`: installed (or upgraded to gain the permission) after the toggle went on, so allowed for nobody until an admin confirms it. `both_have_it`: the friend's last word (within 6 hours, same epoch) said it has the plugin too. `pause_cause`: `faults`, `handler`, `restart` (a mail from this friend made Domovoi restart while the plugin handled it) or `versions` (the two houses may run different versions). `notices` `kind`: `paused`, `confirm`, `plugin` (two or more friends paused for one plugin) or `docker`; logged, never spoken. `404` for an unknown friend. |
+| `GET /v1/admin/friend-houses/friends/{id}/apps` | **Admin, security tier** (read) | — | Apps with this friend (SDK 1.19): `{friend_id, apps_on, apps: [{slug, name, allowed, needs_confirm, both_have_it, paused, paused_for_sec, pause_cause}], notices: [{kind, friend_id, friend, slug, app, text, ...}]}` (`name`, `app`: the plugin's display name). `apps` lists every enabled plugin with the `friend_houses` permission (and any still allowed). `needs_confirm`: installed (or upgraded to gain the permission) after the toggle went on, so allowed for nobody until an admin confirms it. `both_have_it`: the friend's last word (same epoch; within 6 hours for a close friend, however old for any other) said it has the plugin too. `pause_cause`: `faults`, `handler`, `restart` (a mail from this friend made Domovoi restart while the plugin handled it) or `versions` (the two houses may run different versions). `notices` `kind`: `paused`, `confirm`, `plugin` (two or more friends paused for one plugin) or `docker`; logged, never spoken. `404` for an unknown friend. |
 | `PUT /v1/admin/friend-houses/friends/{id}/apps` | **Admin, security tier** | `{"on": true|false, "apps"?: ["slug", ...]}` | Turn "Apps with this friend" on (with the plugins in `apps`, default every one with the permission; the friend's house will see which of them this house has) or off (every app's queued and stored mail with that friend is deleted, a running handler is cancelled, and the friend is told once that none are open). Turning it on is announced like a new friend (`changes` gains `{kind: "apps"}`). Returns the view above. |
 | `PUT /v1/admin/friend-houses/friends/{id}/apps/{slug}` | **Admin, security tier** | `{"allowed": true|false}` | Allow (or confirm, after an install) or revoke one plugin with one friend. Revoking deletes that app's queued and stored mail with the friend. `400` when the toggle is off or the plugin can't use apps with friends; `404` for an unknown friend. |
 | `POST /v1/admin/friend-houses/friends/{id}/apps/{slug}/resume` | **Admin, security tier** | — | End a pause of that friend's mail to that plugin; the next pause starts at an hour again, and the friend is told so it doesn't wait out the old pause. Returns the view above. |
 | `GET /v1/admin/friend-houses/apps/notices` | **Admin, security tier** (read) | — | Every notice about apps with friends, for the Friend Houses page's admin zone and an admin's Home (1.5.0): `{notices: [{kind, friend_id, friend, slug, app, text, cause?, paused_for_sec?}]}`. `kind`: `paused` (one friend's mail to one plugin; `cause` `faults`, `handler`, `restart` or `versions`, and `text` says which in plain words), `confirm` (a plugin installed or upgraded with the permission waits for an admin to allow it with that friend), `plugin` (two or more friends paused for one plugin: "it may need an update") or `docker` (the decoder containers' host had a problem; no friend was charged). Logged, never spoken. |
 | `GET /v1/admin/friend-houses/blocked` | **Admin, security tier** (read) | — | `{blocked: [{house, name, fingerprint, blocked_at}]}`: the blocked houses. |
 | `DELETE /v1/admin/friend-houses/blocked/{house}` | **Admin, security tier** | — | Unblock a house (house key in hex): `{unblocked: true}`. It isn't a friend again; it can ask with a new friend file. `404` when it isn't blocked. |
+| `GET /v1/admin/friend-houses/direct` | **Admin, security tier** (read) | — | Faster direct connections between friend houses ("fast transfer", 1.6.0): `{available, unavailable, internet_off, settings: {enabled, data_use_accepted, monthly_cap_gb, port, upnp, forward, punch, no_outside_lookups, stun: [{host, port}], stun_is_builtin, limits: {file_gb, share_gb, share_items, friend_in_day_gb, house_in_day_gb, house_out_day_gb, mbit}}, builtin_stun, limit_defaults, helper: {running, problem}, this_house: {router, mapping_ok, nat, carrier_nat, two_routers, ipv6, stun: [{name, ok}], at} \| null, usage_today: {in, out}, friends: [{id, name, enabled, consent, peer \| null, needs_update, last: {outcome, text, at} \| null, live}]}`. `available` false with `unavailable` a sentence on a Mac house ("Fast transfer isn't available on a Mac house yet."), when this version of Domovoi pins no helper files yet ("Fast transfer isn't available yet: this house doesn't have the helper."), or while Friend Houses is off. Pinned helper files that aren't on the server yet are downloaded from its release when fast transfer is on; while that fails, `helper.problem` is `not_installed`. `peer` is what the friend's house said in its last `STATUS`: `{on, consent, router, mapping_works, forward, ipv6, helper_up, not_available, carrier_nat, two_routers, at}`. **No internet address appears here.** |
+| `PUT /v1/admin/friend-houses/direct/settings` | **Admin, security tier** | Any of `{"enabled", "accept_data_use", "monthly_cap_gb", "port", "upnp", "forward", "punch", "no_outside_lookups", "stun", "limits"}` | Change the house's fast-transfer settings; answers the view above. `enabled: true` needs `accept_data_use: true` now or before (`400` in plain words otherwise); `accept_data_use: false` turns it off. `port` 1024-65535, not 6369 or 6370. `stun`: a list of at most 8 `{host, port}` (names, not addresses), or `null` for the built-in list. `limits`: whole numbers in range (`mbit` may be `null`). Anything else is `400 That request wasn't understood.` |
+| `PUT /v1/admin/friend-houses/direct/friends/{id}` | **Admin, security tier** | `{"enabled"?: bool, "consent"?: bool}` | Fast transfer with one friend, and whether that friend's house may see this house's internet address (both houses must agree before any address is sent). Turning either off ends a live attempt at once. `404` for no such friend. Answers the view above. |
+| `POST /v1/admin/friend-houses/direct/test` | **Admin, security tier** | — | Test this house alone: `{ok, checks: [{id, ok: true\|false\|null, text}], addresses: {lan, ipv6, router_external, outside_saw, port} \| null}`. Checks the helper, the port, the router (UPnP or NAT-PMP; the port is opened only while the test runs), outside lookups, the router's behaviour, IPv6. `addresses` is for the screen only: never stored or logged. |
+| `POST /v1/admin/friend-houses/direct/friends/{id}/test` | **Admin, security tier** | — | Test with a friend's house (both online over Tor): a full attempt, each step in order (dial back, dial, the direct punch) until one works, then 4 MB each way. `{ok, text, steps: [{step, ok, text}], speed?: {bytes_each_way, ms, mbit, rtt_ms, tor_rtt_ms}, pq_protected?, reason?, hint?}`; `pq_protected` (on success) is true only when this attempt's direct stream had the post-quantum secret mixed in and both halves of it travelled over hybrid (`DFH2`) Friend Houses sessions; `text` is a plain sentence, `reason` a code (`off_here`, `no_consent`, `version`, `no_packets`, ...). Takes up to a few minutes. |
+| `GET /v1/admin/friend-houses/shares?dir=&friend_id=&cursor=` | **Household read** (`require_device_read`; guests 401) | — | Photos between friend houses (1.6.0): `{shares: [{id, direction, purpose, friend_id, friend_name, album, album_name, album_id, person, sender_name, state, reason, item_count, items_done, total_bytes, bytes_done, note, resize, left_out, held, text, live, new, data_cap_line?, can_cancel, can_answer?, can_approve?, needs_sender_ok?, sender_question?, default_album_name?, created_at, updated_at, finished_at, expires_at}], next_cursor, can_accept, admin}`. `text` is the plain sentence to show; the apps don't map codes. `new`: arrived and not seen yet. `data_cap_line` (offers whose size is exact, only when the household entered a monthly cap): "This uses about 6% of what's left this month.", from the cap and what fast transfer really moved this month. States: offered, waiting, checking, accepted, moving, paused, done, declined, cancelled, expired, failed. Web: `GET /api/friend-houses/shares`. |
+| `GET /v1/admin/friend-houses/shares/available` | **Household read** | — | `{can_share, friends: [{id, name, ready, why, connect_note}], can_accept, admin}`: whether this phone or browser may share at all (the controls are hidden otherwise). Web: `GET /api/friend-houses/shares/available`. |
+| `GET /v1/admin/friend-houses/shares/events` | **Household read** | — | `{events: [{kind: "share_offer"\|"share_arrived", id, friend_id, friend_name, sender_name, count, album, at, text}], unread: {offers, arrived, total}}`: offers waiting here and arrivals nobody has looked at, for the phones' Friend Houses alerts and the pages. Never a note, a file name or a photo. Web: `GET /api/friend-houses/shares/events`. |
+| `POST /v1/admin/friend-houses/shares/seen` | **Device tier** | `{ids?: [share id]}` | These arrivals were seen (all when `ids` is left out): they leave the events and the count. A shared screen clears nothing. Web: `POST /api/friend-houses/shares/seen`. |
+| `GET /v1/admin/friend-houses/shares/{id}` | **Household read** | — | One share as above, plus `items: [{index, name, type, size, state, taken_at, flag, flag_text}]`. A files share (P3) also has `flags` (the lines to show, once each), and while it waits here `free_after` ("Free here after it arrives: …"); its list row has `saved_to` ("Saved to: Documents → From <friend>") and `checks` ("Domovoi checks the size and the type, not what's inside. <person> is responsible for what they send."). |
+| `POST /v1/admin/friend-houses/shares/{id}/accept` | **Device tier** (`require_device_after_setup`) | `{album_name?, private?, allow_sender?}` | A linked adult or an admin (`403` for a child, a shared screen or an unlinked browser). The first share from a new sender needs `allow_sender: true` from an admin (`409` with `code: "sender"` otherwise). `private` needs a linked person. `409 disk_full` when the free space would drop under 5% or 10 GB. Answers `{id, state, album_id, already_here}`. |
+| `POST /v1/admin/friend-houses/shares/{id}/decline` · `/later` | **Device tier** | — | The same people as accept. Decline keeps nothing and tells the friend. |
+| `POST /v1/admin/friend-houses/shares/{id}/cancel` · `/retry` | **Device tier** | — | Out: the person who sent it or an admin; in: anyone who may accept. |
+| `POST /v1/admin/friend-houses/shares/{id}/approve` | **Admin, security tier** | — | An adult checked the photos of children in an outgoing share (owner question 2). |
+| `GET`, `PUT /v1/admin/friend-houses/shares/settings` | **Admin, security tier** | `{who_may_share: "people"\|"admins", resize_default, strip_location_in_files}` | House-wide share settings. |
+| `GET /v1/admin/friend-houses/shares/senders` · `DELETE …/senders/{friend_id}/{handle}` | **Admin, security tier** | — | The people at friend houses allowed to send here. |
+| `GET`, `PUT /v1/admin/friend-houses/direct/friends/{id}/sharing` | **Admin, security tier** (`GET`: admin read) | `{auto_accept_gb, ask_each_batch}` | Per friend: "Ask before each new batch of photos in a followed album" (off: batches flow); accept files without asking up to `auto_accept_gb` GB a share (`null`: off, the default; never for a program, a locked zip, a zip inside a zip, an old Office file, or a sender not allowed yet). Web: the same paths under `/api/friend-houses/`. |
+| `POST /v1/admin/friend-houses/files/preview` | **Device tier** | `{items: [{library_id, path}] (≤ 500), friend_id?}` | Files ⋮ "Send to a friend" (P3), the sheet: `{items: [{library_id, path, name, folder, label, size, flag, flag_text, location}], count, total_bytes, total_text, left_out: [sentence], received, secrets, flags, data_cap_line, responsible, repass, notice, note_max, friends}`. Every Files tab counts (removable drives and plugin folders included); paths go through the Files rules (`404` for a missing or secret-shaped path, `422` for a whole library). A folder is one item (`<folder>.zip`); its links, secret-shaped names and files received from a friend are left out and counted. `location`: "Location removed" (JPEG, PNG, WebP while the house setting is on) or "Keeps its location" (HEIC, RAW, video, or the setting off). Web: `POST /api/files/send-preview`. |
+| `POST /v1/admin/friend-houses/files/send` | **Device tier** | `{friend_id, items: [{library_id, path}] (≤ 500), note? (≤ 200), accept_notice?}` | A linked adult or an admin (owner question 3; `403` otherwise). Files marked as received are left out and counted; only those is `409 received_item`. `409` with `code: "notice"` until the person ticks the responsibility notice; `413 too_many` when the item list doesn't fit one offer ("Too many files at once. Send fewer, or put them in a folder (it goes as one zip)."), `413 too_big` past the share limits. `200 {id, count, left_out, total_bytes}`; the offer goes once the items are in the outbox. Web: `POST /api/files/send-to-friend` (with `X-Requested-With`; `404` while Friend Houses, fast transfer or a ready friend is missing, or this person may not send). |
+| `POST /v1/admin/friend-houses/photos/preview` | **Device tier** | `{album_id}` or `{item_ids}`, `friend_id?` | The share sheet: `{count, left_out: [sentence], received, heic, children, children_line, unchecked, unchecked_line, estimate_bytes: {smaller, full}, what_leaves, responsible, repass, notice, friends}`. Web: `POST /api/photos/share-preview`. |
+| `POST /v1/admin/friend-houses/photos/albums/{id}/share` | **Device tier** | `{friend_id, resize?, accept_notice?}` | Share an album, kept in step one way. The album's maker or an admin (a private album only its owner; `404` if not visible); never an album that follows a friend's. `409` with `code: "notice"` until the person ticks the responsibility notice; `409 received_item` when it holds only received photos. Web: `POST /api/photos/albums/{id}/share`. |
+| `DELETE /v1/admin/friend-houses/photos/albums/{id}/share/{friend_id}` | **Device tier** | — | Stop sharing; their copy stays as an ordinary album. Web: `DELETE /api/photos/albums/{id}/share/{friend_id}`. |
+| `POST /v1/admin/friend-houses/photos/albums/{id}/stop-following` | **Device tier** | — | The person who accepted it, or an admin. Web: `POST /api/photos/albums/{id}/stop-following`. |
+| `POST /v1/admin/friend-houses/photos/send-to-friend` | **Device tier** | `{friend_id, item_ids (≤ 500), resize?, accept_notice?}` | One-off photos; received photos are left out and counted; only received photos is `409 received_item`. Web: `POST /api/photos/send-to-friend`. |
+| `POST /v1/admin/friend-houses/photos/items/{id}/make-own-copy` | **Device tier** | — | A linked person, on a received photo only (`409` otherwise): a copy in their Pictures with no received mark. Web: `POST /api/photos/items/{id}/make-own-copy`. |
 | `PUT /v1/admin/friend-houses/friends/{id}/alert` | **Admin, security tier** | `{"alert": "inbox"|"sender"|"read"}` | What a new message from this friend does, least intrusive first: `inbox` (only the inbox: the default after accepting), `sender` (the rooms hear "A message from <name>."), `read` (the rooms hear the name and the message, with wake words taken out and long texts cut at 400 characters). Rooms in quiet hours stay quiet; one friend's announcements are at least a minute apart. |
 | `GET /v1/admin/friend-houses/conversations` | **Device tier** (the household token or an admin Bearer; header only: no cookie, no query token; no pre-setup grace: `501` until an admin exists). Every household phone may use it with existing friends | — | The house inbox (one for the whole house): `{conversations: [{house, name, friend_id, unread, last_id, not_delivered}], unread}`. `friend_id` is `null` for a house that is no longer a friend; its messages are kept until deleted. |
-| `GET /v1/admin/friend-houses/unread` | **Device tier** (as the inbox above) | — | `{unread}`: how many inbox messages are unread, nothing else. The dashboard's Home reads it (as `GET /api/friend-houses/unread`) for its "needs attention" row. |
+| `GET /v1/admin/friend-houses/unread` | **Device tier** (as the inbox above) | — | `{unread, shares}`: how many inbox messages are unread and (1.6.0) how many shares wait for an answer or arrived unseen, nothing else. The dashboard's Home reads it (as `GET /api/friend-houses/unread`) for its "needs attention" row. |
 | `GET /v1/admin/friend-houses/conversations/{house}` | **Device tier** (the household token or an admin Bearer; header only: no cookie, no query token; no pre-setup grace: `501` until an admin exists). Every household phone may use it with existing friends | `?before=<id>&limit=50` | One conversation, oldest first: `{messages: [{id, direction, body, state, sent_at, created_at, delivered_at, last_error, held}]}`. `last_error` is outgoing only (`null` on an incoming one). `held`: `"quiet_hours"` on an incoming message whose alert (say who it's from / read aloud) no room said when it came, because quiet hours held it back, else `null`. `read_out_at`: when a held message was first said after quiet hours (ISO time), else `null`. `state`: in `unread`/`read`; out `queued` (waiting; `last_error` says why), `sent` (the friend stored it) or `failed` (not delivered in 7 days, or the house was removed or blocked first). `sent_at` is the sender's clock, for display only. `house` is the friend's house key in hex. |
 | `POST /v1/admin/friend-houses/conversations/{house}/read` | **Device tier** (the household token or an admin Bearer; header only: no cookie, no query token; no pre-setup grace: `501` until an admin exists). Every household phone may use it with existing friends | — | Mark that conversation read: `{marked}`. |
 | `GET /v1/admin/friend-houses/conversations/{house}/export` | **Admin, security tier** (read) | — | Every message with that house as JSON (`format: domovoi-friend-houses-export-v1`), each with its signed envelope (hex) and whether the signature checks against the sender's house key. |
@@ -604,7 +643,8 @@ posture; the specifically dangerous ones carry the Bearer gate.
 | `POST /v1/admin/chat/resync` | **Admin (Bearer)** | — | Rebuild the chat tool surface and re-attach it to every chat agent. The install/enable/disable pipeline runs this automatically; this is the manual trigger. |
 | `GET /v1/admin/hardware` | **Device read** | — | Host hardware snapshot for the Models page: `{gpus, cpu, ram, disk, stt}`; each field degrades to empty/null independently. `stt` is what speech recognition loaded at boot: `{state, configured: {model, device, compute_type, compute_type_resolved}, loaded: {model, device, compute_type} \| null, fallback_reason, error}` — `state` as in `/v1/health`; the Models page shows a banner for `fallback` and `unavailable`. |
 | `GET /v1/admin/memory` | **Admin read** | — | Where the server's memory goes (`domovoi/host_memory.py`), cached 15 s. On Linux (the Windows installer's WSL distro included): `{available: true, host: "linux"\|"wsl", checked_at, total_bytes, programs_bytes, cache_bytes, shared_bytes, free_bytes, available_bytes, swap_total_bytes, swap_used_bytes, breakdown, missing}`. `programs_bytes` is `MemTotal − MemAvailable`; `cache_bytes` is `Cached + Buffers − Shmem` from `/proc/meminfo`. `breakdown` is `[{kind, name, label, bytes, count?}]`, largest first: `service` (the Domovoi units and `ollama.service`, `systemctl show -p MemoryCurrent`), `container` (`docker stats --no-stream`, with a plain label: the container guard's, else "music player for <room>", "database", "web search helper", "wake-word trainer", "other container") and `process` (the five largest other process names over 20 MB, grouped by name with `count`, leaving out processes in a container or one of those units). A process is named by its kernel `comm` only, never its command line. Each source has its own time limit (systemctl 5 s, docker 10 s, the process scan 2 s); one that fails or runs out is left out and listed in `missing` as `{source: "services"\|"containers"\|"processes", why}`. Any other host: `{available: false, host, checked_at, why: "not available on this system"}`. Since 1.1.0 also `cache_trim`: what the root-owned file-cache trim (`scripts/linux/cache-trim.py`, every 2 minutes) found at its last run, `{enabled, why_enabled: "wsl"\|"not-wsl"\|"operator", limit_bytes, action: "off"\|"skip"\|"under"\|"trim"\|"failed", checked_at, last_trim: {at, freed_bytes}\|null}`, or `null` where it has never run. |
-| `GET /v1/admin/host-limits` | **Admin read** | — | How much of the PC Domovoi may use, on the Windows install (`domovoi/host_limits.py`; DomovoiHost reports the PC into `/var/lib/domovoi-windows/limits.json`, believed only while root's alone). `{available: true, ram_gb, logical_processors, memory_gb: {min, max, default, chosen, in_file}, processors: {min, max, default, chosen, in_file}, running: {memory_gb, processors}, pending, waiting_for_host, requested, request: "none"\|"ok"\|"clamped"\|"invalid", request_problem, restart: "none"\|"waiting"\|"busy"\|"done"\|"failed", reported_at, warn_below_gb: 16, training_gb: 24}`. `chosen` null: automatic (the installer's value, `default`). `pending`: the VM still runs on other limits than `.wslconfig` says (from its own MemTotal and processor count). Anywhere else `{available: false, why}`. |
+| `GET /v1/admin/memory-use` | **Admin read** | — | Memory use (1.6.0, `domovoi/smart_memory.py`; Settings → System → Health → Memory use). `{mode: "smart"\|"always_ready"\|"lowest", choices, learned, hours_text, hours: [hour of week 0-167], history_days, min_history_days: 14, ready_now, keep_alive: {tool, qa}, training_borrowing, router_on_gpu, numbers, smaller_model, ceiling_offer}`. `hours` are the household's talking hours (an hour of the week with voice turns in at least 2 of the last 4 weeks; `learned` false: fewer than 14 days of voice history, and the default hours outside the quiet hours are used). They say when people are home, so this route is admins only, and nothing else carries them (not the snapshot, plugins, phones or other houses). `keep_alive` is what a voice or typed turn would send each voice model now. `numbers`: `{available, in_use_bytes, up_to_bytes, ceiling: "windows"\|"system", pending_gb, models_bytes, cache_bytes, rest_bytes}`: "using X GB now, up to Y GB", X being MemTotal − MemFree (file cache included, the tray's and Task Manager's figure), Y what the system runs on now (its MemTotal: on Windows the `.wslconfig` cap the VM started with), `pending_gb` a saved Windows limit that applies after the next restart (else null); `models_bytes` counts each loaded model's `size − size_vram` (what sits in this memory). `router_on_gpu`: whether Ollama reports the tool router in a graphics card's memory (`size_vram`); in Smart a processor-only host keeps its router loaded. `smaller_model`: `{model, in_use, installed, download_gb, internet_off}` (Lowest memory's offer: the page asks, naming the size, before it calls `POST /api/models/pull`; nothing downloads on its own). `ceiling_offer`: `{available, gb: 10, current_gb, processors, training_gb}` (Lowest memory's Windows ceiling, sent through `POST /v1/admin/host-limits`, applied when Domovoi's Linux system next starts). The choice is saved through `POST /v1/admin/config` (`memory_use`, admin security). |
+| `GET /v1/admin/host-limits` | **Admin read** | — | How much of the PC Domovoi may use, on the Windows install (`domovoi/host_limits.py`; DomovoiHost reports the PC into `/var/lib/domovoi-windows/limits.json`, believed only while root's alone). `{available: true, ram_gb, logical_processors, memory_gb: {min, max, default, chosen, in_file}, processors: {min, max, default, chosen, in_file}, running: {memory_gb, processors}, pending, waiting_for_host, requested, request: "none"\|"ok"\|"clamped"\|"invalid", request_problem, restart: "none"\|"waiting"\|"busy"\|"done"\|"failed", reported_at, chosen_from: "dashboard"\|"windows"\|null, warn_below_gb: 16, training_gb: 24}`. `chosen` null: automatic (the installer's value, `default`). `chosen_from` "windows": the memory limit was last set on Windows (Setup's memory page or the tray icon's **Memory** item, `windows/common/MemoryShare.cs`); `requested` is then null, and this core's older request no longer counts (DomovoiHost takes a request again only once it is newer than that choice). `pending`: the VM still runs on other limits than `.wslconfig` says (from its own MemTotal and processor count). Anywhere else `{available: false, why}`. |
 | `POST /v1/admin/host-limits` | **Admin** | `{memory_gb: int\|null, processors: int\|null, restart_now: bool}` | Ask DomovoiHost for "Domovoi may use up to N GB / N processor cores" (null: automatic). Writes `~/.domovoi/hardware_limits/request.json` (0600), which DomovoiHost reads as the service user within 30 s, validates and clamps again, and puts into `.wslconfig` (`memory=`, `processors=`). Applies when the VM next starts; `restart_now` adds a fresh restart id, for which DomovoiHost restarts Domovoi's Linux system once (offline a couple of minutes). `400` outside this PC's bounds (8 GB to RAM − 4, 2 cores to all) or off the Windows install; `409` for `restart_now` while an update or Restart of Domovoi runs (DomovoiHost waits for one too: `restart: "busy"`). `waiting_for_host` clears once DomovoiHost's report names the request's `at` (it read it, clamped or not); a restart id the VM no longer needs is taken back out of the request. Returns the read above. |
 | `GET /v1/admin/media-folders` | **Admin read** | — | Where each media folder really is (`domovoi/media_folders.py`): `{host_kind: "linux"\|"windows", place, root, source: "report"\|"fstab"\|null, kinds: [{kind, label, field, linux_path, location, where: "server"\|"host"\|"internal", editable, exists, readable, connected}], open: {available, why, last: {id, outcome, detail, at}\|null}, change: {available, why, state, problem, requested_root, previous_root, waiting_for_host}, default_root}`. On the Windows install `location` is the Windows folder from DomovoiHost's report (`/var/lib/domovoi-windows/media.json`, believed only while root's alone), or, from a DomovoiHost before it, the Domovoi block of `/etc/fstab` (then no open or move); `where: "internal"` is a folder inside Domovoi's own Linux system (podcasts). On a Linux server `location` is the path itself. |
 | `POST /v1/admin/media-folders/open` | **Admin** | `{kind}` | Ask the tray on the Domovoi PC to open that kind's folder in File Explorer: writes `~/.domovoi/media_folders/open.json` (`{v, id, kind, at}`: a kind, never a path; dropped after 60 s). `400` with the reason on a Linux server, with a Windows side from before it, with no tray running, or for a kind that has no Windows folder; `403` unless the caller is on the Domovoi PC (a loopback peer whose `X-Forwarded-For`, if any, is loopback too: `local_peer.relayed_from_this_pc`). `{ok, id}`. |
@@ -709,6 +749,18 @@ None of them creates a room. The routes that name a room (`play-track`, `play-tr
 | `POST /v1/admin/library/tag-changes/undo` (**Admin, security tier**) | `{"batch_id": "<uuid>"}` | Undo one batch of `library_tag_changes` (an enricher sweep, a repair, a re-match or an undo), newest change first, in one transaction: each track gets the change's `old` values back (names, album, MusicBrainz ids, year and genre with their sources, enrichment stamp and outcome) only while its title, artist and recording id still equal the change's `new` (the album isn't compared: the year and cover-art lookups fill an empty album afterwards, and the old one comes back with the rest), and never when a person edited it (outcome `manual` or `reviewed`). Where `old` would leave the track waiting for song recognition (an undone sweep match), the next sweep would only match it again, so it is stamped `disagreed` instead (`stamped`), and the undone answer waits in "Needs review" as its candidate. The undo is logged as a batch of its own (cause `undo`), which can be undone the same way; undoing a batch again changes nothing. `{"batch_id", "changes", "restored", "stamped", "changed_since", "hand_edited", "undo_batch_id", "job_id"}`. Runs as a re-match job (inline, or `202` and the status route). `409` while a sweep, repair or other job runs; `422` for a `batch_id` that isn't a UUID; `501` before setup. |
 | `GET /v1/admin/library/tag-changes` (**Admin, security read**) | `?limit=` (1-500, default 50) | The most recent batches of song-recognition name changes, newest first: `{"batches": [{"batch_id", "cause", "changes", "undone", "first_at", "last_at"}]}`. A sweep's batch id is also in the core log's "library enricher: scanned=…" line, a repair's in each "library enricher repair" line. |
 
+### 2.8a Admin: routines (1.6.0)
+
+`GET/POST /v1/admin/routines`, `GET/PUT/DELETE /v1/admin/routines/{id}` and
+`POST /v1/admin/routines/{id}/run`: the routines the web's `/api/routines`
+proxies (§3.8b), at the same tiers (reads **Device read**, changes **Admin
+(Bearer)**, the run **Device**). A routine's steps run as their spoken
+equivalents through the router's fast paths, in the step's room, exactly as
+the dashboard's room buttons do, so each lands in `intents_log` and
+`conversation_log` (with `utterance_trigger` `routine`). The scheduler
+(`routine_scheduler_interval_sec`, 10 s) claims each scheduled time once and
+logs a time more than five minutes old as `missed` instead of running it.
+
 ### 2.9 Printers, printing and scanning
 
 Network printers only (IPP Everywhere, AirPrint, Mopria) and eSCL
@@ -751,6 +803,97 @@ scanners").
 | `POST /v1/scan/reads/{id}/cancel` (**Device**) | — | Stop a read (1.4.0): a queued one ends now, a running one within about a second (a helper program under way is ended). `200` ScanRead (`state: cancelled`; unchanged when it had already ended); `404` for an unknown id. The pages read so far stay with it; reading it again is a new `POST /v1/scan/reads`. |
 | `GET /v1/scan/reads/{id}/summary` (**Device read**) | — | "What does it say?" for a done read (`409` while it is still reading): `{read, ai, content, said, notes:[{code, text}], failed?}`. `content` is the letter reader's summary in markdown (who it's from, what it's about, what to do, then the letter's own date and amount sentences, quoted), made once by the chat model and kept; `said` the spoken version. Made voice first (it waits while a room answers), one at a time in the house, and once however many ask at the same moment; a failed one (`failed: true`, `said` the start of the text) isn't asked for again for five minutes. With AI features off, `ai: false`, `content: null` and `said` the start of the text ("Here's how it starts: …"). Notes: `letter_checked`, `scan_pages_guessed`, `scan_pages_unread`. |
 | `GET /v1/scan/reads/{id}/text` (**Device read**) | — | The full text: `{read, pages:[{page, method: ocr\|vision\|none, confidence, text}], text}`. A `vision` page's text starts "(This page was hard to read. The picture model thinks it might say:)"; a `none` page's is "(Domovoi couldn't read this page.)". A read scan's text is also what every document reader sees (Ask about this document, chat, "read me"): found by the file's SHA-256, so a copy finds it and an edited file doesn't; such a document carries the note `scan_read`. |
+
+### 2.9a The guest Wi-Fi card (1.6.0)
+
+`domovoi/guest_wifi.py`, `domovoi/guest_wifi_routes.py` (V096). The guest
+network's name, security and password, set by an admin; the password is
+sealed at rest (AES-256-GCM, the key in `~/.domovoi/secret-box.key`,
+`domovoi/secret_box.py`) and never logged. A Card is `{ssid, security
+("WPA"|"WPA2"|"WPA3"|"nopass"), security_label, hidden, password (null when
+open), broken, qr_text ("WIFI:T:WPA;S:…;P:…;;", escaped), qr (the QR's
+rows: one string each, "#" dark, no quiet zone), updated_at}`; `broken:
+true` (password, qr_text and qr null) when the key file is missing.
+
+| Method & path | Request | Response / purpose |
+|---|---|---|
+| `GET /v1/guest-wifi` (**Device**: the household token in its header or an admin Bearer; not the cookie nor `?device_token=`) | — | `{configured, card: Card \| null}`. |
+| `PUT /v1/guest-wifi` (**Admin**) | `{ssid, security, password?, hidden}`; no `password` keeps the saved one | As `GET`. `422` with a sentence: no name, a name past 32 bytes, a password not 8 to 63 characters, a control character. |
+| `DELETE /v1/guest-wifi` (**Admin**) | — | Forget it, and every chosen screen. |
+| `POST /v1/guest-wifi/print` (**Device**) | `{printer_id?, who?, source?}` | Print the card (printing's limits and job log; the job is titled "Guest Wi-Fi card"). JobRow. `404` not set up. |
+| `GET /v1/guest-wifi/screens` (**Admin read**) | — | `{screens: [{id, label, created_at, last_seen_at}]}`: the screens an admin chose "Show on this screen" on. |
+| `POST /v1/guest-wifi/screens` (**Admin**) | `{label}` | `201 {id, label, key}`: the key is shown once and kept by that browser; only its sha256 is stored. At most 50. `409` not set up. |
+| `DELETE /v1/guest-wifi/screens/{id}` (**Admin**) | — | Stop showing it there. |
+| `GET /v1/guest-wifi/screen` (open, with `X-Guest-Wifi-Screen: <key>`) | — | `{configured, card}` for a chosen screen; `403` any other key; 30 a minute per address (`429`). |
+| `GET /v1/guest-wifi/room/{room}` (**Device**) | — | `{shown, card, expires_in_ms}`: the card while voice put it on that room's screen (two minutes after "show"). A room phone gets the same in its `room_display` frame's `guest_wifi` part. |
+
+### 2.9b Whole-house backup and move (1.6.0)
+
+`domovoi/house_backup/` (V099 `house_backups`). One file holds the whole
+house: the database (`pg_dump -Fc`), `~/.domovoi` (the secret-box key, the
+house identity, the device token, voice, plugin data and installed plugins;
+not the downloadable models, logs or run state), the dashboard settings set
+in `.env` (common ones only), and the media folders unless left out. A
+plain tar (`domovoi-backup-<UTC time>.tar`), or sealed with a password
+(`.tar.enc`: scrypt, AES-256-GCM in 1 MiB chunks). One job at a time; its
+state is in memory (`job`: `{id, kind: backup|verify|restore, state:
+running|done|failed|stopped, stage, done, total, message, result, started,
+finished, can_stop, stopping}`). A password is only ever in a POST body;
+never logged, stored or echoed. See
+[SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#whole-house-backup-and-move-160).
+
+| Method & path | Tier | Request | Response / purpose |
+|---|---|---|---|
+| `GET /v1/admin/backup` | **Security read** (Bearer only) | — | `{job, history: [{at, ok, size, location_label, file, encrypted, include_media, error}] (newest 10), places: [{path, label, kind: drive\|server, free}], last_restore: {at, message, result} \| null}`. |
+| `GET /v1/admin/backup/estimate` | **Security read** | `?folder=&media=true\|false` | `{database, settings, media: {kind: bytes}, media_total, include_media, total, free, needed, fits}`; `409` with a sentence for a folder that can't be used. Walks the media folders. |
+| `GET /v1/admin/backup/archives` | **Security read** | `?folder=` | `{archives: [{path, name, size, encrypted, modified, problem?}]}`: the backups in that folder, newest first. `problem` (a sentence) is present when the name says the backup is locked (`.enc`) but the file has no lock: it may have been replaced, and a check or restore of it fails. |
+| `POST /v1/admin/backup` | **Security** + a password sign-in within 5 minutes | `{folder, include_media, password?}` | **Back up now**. `{job}`; `403` sign in again; `409` with one sentence (no such folder, a system folder, inside `~/.domovoi`, can't write, another job running, Domovoi restarting). Not enough free space fails the job before anything is written. |
+| `POST /v1/admin/backup/verify` | **Security** | `{path, password?}` | Read the whole backup back and check every SHA-256: `{job}`; the result says when it was made, by which version, what it holds, and `encrypted` (true only when a lock was opened; the archive's own header is not believed). Fails when a password is given, or the name ends `.enc`, and the file has no lock. An unlocked file's answer adds that anyone who could reach the file could have changed it. |
+| `POST /v1/admin/backup/restore` | **Security** + a password sign-in within 5 minutes | `{path, password?}` | **Restore** (move to a new PC). Checks the whole file first; refuses a backup from a newer Domovoi; then replaces the database (the old one kept as `<db>_before_restore_<time>`), puts `~/.domovoi` files back (replaced ones copied to `~/.domovoi/house_backup/before-restore-<time>/`), copies in media files that aren't there (never overwrites, never deletes), points the restored database's stored full file paths from the backed-up house's folders at this house's (before the swap; see below), runs the migrations for an older backup and restarts Domovoi when it can. The admin's session ends with the old database: polls answer `401` until the next sign-in. |
+| `POST /v1/admin/backup/cancel` | **Security** | — | `{stopping, job}`. A backup or check stops and leaves nothing; a restore can be stopped until it starts replacing the database. |
+
+**Stored paths on restore** (`domovoi/house_backup/paths.py`). A backup's
+header carries `roots`: `{music|videos|pictures|documents|audiobooks|podcasts|home:
+[folder as set, real folder when a link makes it differ]}` (`home` is
+`~/.domovoi`). A restore rewrites every value under one of those folders,
+longest first, to the same place below this house's folder of the same
+kind, in `library_tracks.file_path`, `library_trash.original_path` /
+`trash_path`, `library_cover_art.snapshot_path` / `cache_path`,
+`audiobooks.file_path`, `podcast_episodes.file_path`,
+`podcast_subscriptions.artwork`, `plugins.install_dir` and
+`satellite_media_jobs.artifact_path`, in one transaction on the restored
+database before it is swapped in. A value already under this house's
+folders, or one whose new path another row holds, stays. A header without
+`roots` (an earlier 1.6.0 build) has them worked out from the media
+members it carries. The restore job's `result` (and `last_restore.result`)
+adds `paths_moved` (count), `paths_moved_by` (`{"table.column": n}`),
+`paths_outside` (up to 20 full paths left under none of this house's
+folders), `paths_outside_count`, `paths_roots` (`backup`, `worked out` or
+`none`) and `paths_note` (a sentence, also appended to the job's
+`message`, or `null`). Stage `paths` is reported while it runs.
+
+`domovoi.house_backup.last_backup()` → `{at, ok, size, location_label}` or
+`None` is the "last backup" line of "Is my house OK?" (`house_check`,
+registered with `set_backup_source`): no backup yet (info), the last one
+didn't finish or is over 30 days old (attention), else when.
+
+### 2.9c Recipes and cooking (1.6.0)
+
+`domovoi/recipes/` (V100). The household's recipe library is read and
+written by the web (§3.8c); the core does the two things that need it:
+fetching a recipe page, and knowing what each room is cooking.
+
+| Method & path | Request | Response / purpose |
+|---|---|---|
+| `POST /v1/recipes/import` (**Device**) | `{url}` (http or https, no name or password in it) | Add the recipe on that page: `{recipe: Recipe, outcome: "added" \| "already"}`; `already` when that link is saved (nothing fetched). The page is fetched only now, through the outbound gate (`domovoi/net_safety.py`: public addresses only, each of at most 5 redirects checked, at most 3 MB, no cookies), parsed in a child process killed after 8 s (schema.org `Recipe` as JSON-LD, then microdata), and its picture fetched the same way (at most 1 MB, kept only if its first bytes are JPEG, PNG, WebP or GIF). Refusals `{detail: {code, message}}`: `422` `no_recipe` ("I couldn't find a recipe on that page."), `recipe_link_bad`, `recipe_link_not_public`, `recipe_page_too_large`; `502` `recipe_page_unreachable`, `recipe_page_error`; `504` `recipe_page_too_slow`; `409` `too_many_recipes`; `409` with `X-Domovoi-Refusal: internet-off` under "No internet"; `429` past 10 a minute from one address. |
+| `GET /v1/recipes/cooking/room/{room}` (**Device**) | — | `{cooking: bool, step: {recipe_id, title, step, of, text, section, ingredients} \| null}`: the step that room is cooking by voice, from the core's memory. A room phone gets the same (without `ingredients`) as its `room_display` frame's `cooking` part. |
+
+Voice and typed chat (`domovoi/handlers/cooking.py`, band 177): "let's
+cook <a saved recipe>", "start cooking …", "stop cooking"; while a room (or
+a chat) cooks, "next", "repeat", "go back", "step 3", "start over", "what
+are the ingredients", "how much flour", "how many does it serve", "how many
+steps are left". A step that names a time offers a timer (confirmation kind
+`core.cooking_timer`); yes sets an ordinary timer in that room.
 
 ---
 
@@ -812,7 +955,9 @@ household device token instead of a caller's credential.
 | `GET /plugins/{slug}/static/{path}` | Open | — | A plugin's `web/static` assets. Containment-checked; `404` when the plugin is disabled. |
 | `GET /api/plugins` | Open | — | Installed plugins with the fields the admin list renders: manifest metadata, permissions, capabilities, handlers, pages, `web_load_error`, and `worker_notes` (the core's `GET /v1/plugins` `worker_notes`, asked with a 1.5 s limit; `[]` when the core doesn't answer). `source_ref`, `last_error` and `worker_notes` only for an admin (Bearer or the cookie) or before setup; anyone else reads `source_ref` null, `"the plugin failed to load"` for a plugin that failed, and no notes (R7-ROUTE-5). |
 | `GET /api/plugins/updates` | Open | — | The core's `GET /v1/plugins/updates`, asked with a 3 s limit; `{plugins: {}, core_unavailable: true}` when the core doesn't answer (never "up to date"). The caller's credential is forwarded; see the core row for what an open caller gets. |
-| `POST /api/plugins/updates/check` | Admin, fail-closed (core) | `{}` or `{"slug"}` | Proxy of **check now**. |
+| `POST /api/plugins/updates/check` | Admin, fail-closed (core) | `{}` or `{"slug"}` | Proxy of **Check for updates** (GitHub). |
+| `POST /api/plugins/{slug}/check-source` | Admin, fail-closed (core) | — | Proxy of core `POST /v1/plugins/{slug}/check-source` (1.6.0). Needs `X-Requested-With`, like every write. |
+| `POST /api/plugins/sources/check-all` | Admin, fail-closed (core) | — | Proxy of core **Check all** (1.6.0). Needs `X-Requested-With`. |
 | `GET /api/plugins/{slug}/purge-preview` | **Admin (read)** (R7-ROUTE-5: the counts are an activity signal) | — | What uninstall-with-purge would drop: `{schema: "plugin_<slug>", tables: [{table, rows}]}`. |
 | `POST /api/plugins/install` | Admin, fail-closed (core gates) | zip upload or `{"github_url"}` | Proxy to core `POST /v1/plugins/install`, auth forwarded, response verbatim. `503` when the core is down; `413` for a body over 64 MB, refused here rather than buffered (`WEB_PLUGIN_MAX_UPLOAD_BYTES`). |
 | `POST /api/plugins/install/{staged_id}/confirm` | Admin, fail-closed (core) | — | Proxy of the confirm phase. |
@@ -1407,8 +1552,8 @@ kept.
 
 | Method & path | Auth | Request | Response / purpose |
 |---|---|---|---|
-| `GET /api/media/search?q=&kind=&from=&to=&limit=&offset=&cursor=` | **Device read** | `q` (≤ 300 chars): words, a kind ("photos", "videos") and a time ("last summer", "July 2024", "Christmas", "2023", "yesterday", "last month"; a month, season or holiday without a year means every year's); `kind` `image`\|`video`; `from`/`to` `YYYY-MM-DD` (household days, `to` included); `limit` 1–100 (40); `offset` | `{query: {words, kind, when, at_home}, items: [{id, library_id, path, name, kind, analysed, state: "pending"\|"running"\|"done"\|"failed"\|"skipped", taken_at, date_from: "photo"\|"file", might_show, tags, has_text, text, place, near_home, score}], more, has_more, next_cursor}`; `cursor` (the page before's `next_cursor`) stands in for `offset`, so the dashboard's Photos grid loads as it scrolls. `place`: the town the photo was taken in ("Portland, Oregon, United States"), only while `places` is on, so "photos from Portland" finds it by its words; `near_home`: within 10 km of the Home location (null when locations are off or no Home location is set), and "at home" / "near home" in `q` keeps only those (`query.at_home`). Never a coordinate; a device marked as a shared screen gets `place` and `near_home` null and no "at home" filter. All words must match (`websearch_to_tsquery`: quotes for a phrase, `-word` to leave one out) in the captions, tags, text and names, or in the file and folder names by trigram (so a file not looked at yet is found by its name). Ranked by text score, then date taken, newest first. `might_show`, `tags` and `text` (≤ 500 chars) are untrusted text a model or OCR made: show them as text, never HTML, and a caption as "Might show: …". Thumbnails: `/api/images/thumb`. `422` for a bad `kind`, date, range or `limit`; `500` `{detail: "the search failed"}` when the search itself fails. **The words are never logged:** the access log's request line for this route has `q` blanked (`q=<words>`) at every log level, DEBUG included (`domovoi/log_privacy.py` `ALWAYS_BLANK_PATHS`), and a failure logs only the kind of error. |
-| `GET /api/media/items/{item_id}/details?frames_from=&frames_limit=&segments_from=&segments_limit=` | **Device read** (1.5.0, the Photos Info sheet; `web/backend/api/media_details.py`) | `frames_limit` 1–500 (100), `segments_limit` 1–1000 (200), `*_from` offsets | Everything the house worked out about one photo or video: `{id, kind, name, folder, library_id, library, path, size_bytes, duration_s, taken_at, date_from: "photo"\|"file", missing, understanding: {on, faces_shown, places_shown}, analysis: {state: "pending"\|"running"\|"done"\|"failed"\|"skipped", stage, error_code, attempts, analysed_at, vision_model, frame_pass, stages: [{analyser, state, error_code, pass_kind, capped}]}, might_show, tags, text, text_cut, place?, faces?}`, and for a video also `frames: [{at_s, might_show, tags, text}]`, `frames_page`, `transcript: [{start_s, end_s, text}]`, `transcript_page` (each page `{offset, limit, total, more, next}`: pass `next` as `*_from` for the rest) and `summary: {text, suggested_title, model} \| null`. `text` (OCR) is cut at 5,000 characters (`text_cut`), a summary at 10,000, faces at 200. **Gates:** a guest `401`; `place` (a town's name, never a coordinate) only while **Use photo locations** is on and never on a device marked as a shared screen; `faces` only while **Recognize faces** is on and never on a shared screen. Otherwise the key is left out and `understanding` says so. Faces follow the `/api/faces` tiers: `[{person_id, name, confirmed, group_id, at_s, end_s}]` (`name` null for an unnamed group, `confirmed` false for a suggestion); a face in a hidden group only for an admin (with `hidden: true`), left out and uncounted for anyone else. Never an embedding, a centroid or a box. Captions, tags, OCR text, transcripts, summaries and file names are untrusted text returned as stored: show them as text, never HTML, and a caption as "Might show: …". `404` unknown id; `422` a page past its cap. |
+| `GET /api/media/search?q=&kind=&from=&to=&limit=&offset=&cursor=` | **Device read** | `q` (≤ 300 chars): words, a kind ("photos", "videos") and a time ("last summer", "July 2024", "Christmas", "2023", "yesterday", "last month"; a month, season or holiday without a year means every year's); `kind` `image`\|`video`; `from`/`to` `YYYY-MM-DD` (household days, `to` included); `limit` 1–100 (40); `offset` | `{query: {words, kind, when, at_home}, items: [{id, library_id, path, name, kind, analysed, state: "pending"\|"running"\|"done"\|"failed"\|"skipped", taken_at, date_from: "photo"\|"file", might_show, tags, has_text, text, place, near_home, score}], more, has_more, next_cursor}`; `cursor` (the page before's `next_cursor`) stands in for `offset`, so the dashboard's Photos grid loads as it scrolls. `place`: the town the photo was taken in ("Portland, Oregon, United States"), only while `places` is on, so "photos from Portland" finds it by its words; `near_home`: within 10 km of the Home location (null when locations are off or no Home location is set), and "at home" / "near home" in `q` keeps only those (`query.at_home`). Never a coordinate; a device marked as a shared screen gets `place` and `near_home` null and no "at home" filter. All words must match (`websearch_to_tsquery`: quotes for a phrase, `-word` to leave one out) in the captions, tags, text and names, or in the file and folder names by trigram (so a file not looked at yet is found by its name). Ranked by text score, then date taken, newest first. While **Understand photos and videos** is off, words match file and folder names, and the photo's town while **Use photo locations** is on (no AI: EXIF and the offline town list; never on a shared screen), and `might_show`, `tags` and `text` are empty (1.6.0). A file not seen at the last look (kept for its grace period in case it comes back) is left out (1.6.0). `might_show`, `tags` and `text` (≤ 500 chars) are untrusted text a model or OCR made: show them as text, never HTML, and a caption as "Might show: …". Thumbnails: `/api/images/thumb`. `422` for a bad `kind`, date, range or `limit`; `500` `{detail: "the search failed"}` when the search itself fails. **The words are never logged:** the access log's request line for this route has `q` blanked (`q=<words>`) at every log level, DEBUG included (`domovoi/log_privacy.py` `ALWAYS_BLANK_PATHS`), and a failure logs only the kind of error. |
+| `GET /api/media/items/{item_id}/details?frames_from=&frames_limit=&segments_from=&segments_limit=` | **Device read** (1.5.0, the Photos Info sheet; `web/backend/api/media_details.py`) | `frames_limit` 1–500 (100), `segments_limit` 1–1000 (200), `*_from` offsets | Everything the house worked out about one photo or video: `{id, kind, name, folder, library_id, library, path, size_bytes, duration_s, taken_at, date_from: "photo"\|"file", missing, understanding: {on, faces_shown, places_shown}, analysis: {state: "pending"\|"running"\|"done"\|"failed"\|"skipped", stage, error_code, attempts, analysed_at, vision_model, frame_pass, stages: [{analyser, state, error_code, pass_kind, capped}]}, might_show, tags, text, text_cut, place?, faces?, favorite, can_like, can_organize, liked_by?, albums, similar}`, and for a video also `frames: [{at_s, might_show, tags, text}]`, `frames_page`, `transcript: [{start_s, end_s, text}]`, `transcript_page` (each page `{offset, limit, total, more, next}`: pass `next` as `*_from` for the rest) and `summary: {text, suggested_title, model} \| null`. `text` (OCR) is cut at 5,000 characters (`text_cut`), a summary at 10,000, faces at 200. **Gates:** a guest `401`; `place` (a town's name, never a coordinate) only while **Use photo locations** is on and never on a device marked as a shared screen; `faces` only while **Recognize faces** is on and never on a shared screen. Otherwise the key is left out and `understanding` says so. Faces follow the `/api/faces` tiers: `[{person_id, name, confirmed, group_id, at_s, end_s}]` (`name` null for an unnamed group, `confirmed` false for a suggestion); a face in a hidden group only for an admin (with `hidden: true`), left out and uncounted for anyone else. Never an embedding, a centroid or a box. Captions, tags, OCR text, transcripts, summaries and file names are untrusted text returned as stored: show them as text, never HTML, and a caption as "Might show: …". `404` unknown id; `422` a page past its cap. |
 | `GET /api/media/items/details?library_id=&path=&frames_from=&frames_limit=&segments_from=&segments_limit=` | **Device read** (Media ▸ Videos' Info button) | as above, plus `library_id` and `path` (the file's place in its library) | The same answer as `/api/media/items/{item_id}/details`, found by the file's library and path, for a list that names files rather than catalogue rows. `404` `{detail: "not catalogued yet"}` when the catalogue hasn't got the file (understanding off, or the folders not walked yet). |
 ### 3.5c1c Faces and people (1.5.0)
 
@@ -1449,6 +1594,76 @@ confirmed face. The video analyser uses
 `faces.VideoFaces.start(item_id)` / `.frame(at_s, image, ctx=)` per
 keyframe; for search, `faces.items_for_person` and
 `faces.person_ids_with_faces(name)`.
+
+### 3.5c1d Photos organizing (1.6.0)
+
+`web/backend/api/photos_organize.py`; the queries in
+`domovoi/media_understanding/organize.py`; design note PHOTOS-ORGANIZE.
+Data (V105): `photo_albums`, `photo_album_items`, `photo_favorites`
+(person, photo), `photo_parked`, `household_settings.photos`.
+
+**Who sees what.** Reads are the device read tier, writes the device tier:
+a guest gets `401` on every route. "Linked" means a phone or browser that
+proved itself with its device key, belongs to a person and is not a shared
+screen (`chat_memory.device_person`). A **private album** ("Only me") is
+visible to its owner alone: anyone else, the admin and a shared screen
+included, gets `404` for it (the same answer as an album that doesn't
+exist), and its name and membership appear in no other answer (album
+lists and counts, a photo's albums, details, More like this, Memories).
+**Shared screens and unlinked browsers** view household albums but change
+nothing (owner, 2026-12-03): making an album, adding or taking out photos
+is a person's own linked phone or browser, or an admin (`403`
+otherwise; answers carry `can_create`, `can_change_items`, `can_edit`).
+On a shared screen Favorites and Places are `403`
+there, no answer carries a place, and More like this ignores people and
+places. **Favorites** are each person's own: only a linked device hearts
+(`403` otherwise); the household sees who liked a photo. Every photo in an
+answer has the shape of `/api/media/search`'s items without `score` and
+`near_home`; never a coordinate. **Photos only** (owner, 2026-12-06): no
+list here ever holds a video, phone camera clips included (they live on the
+Videos page), and no album cover is one. Files in their grace period
+(`missing_since`) are left out everywhere. Every paged list (Timeline,
+Favorites, an album, a place) also answers `total`: how many the whole
+list holds (a month jump's: from that month down), the same on every page.
+More like this has none (it ranks as it goes, at most the 300 closest).
+While **Understand photos and videos** is off, no caption, tag or text is
+in any answer.
+
+| Route | Tier | Body / query | Response |
+|---|---|---|---|
+| `GET /api/photos/timeline?month=YYYY-MM&cursor=&limit=` | **Device read** | `limit` 1–100 (40); `month`: start at the end of that month (household days) | `{items, has_more, next_cursor, total}`: date taken (the file's time when nothing better is known), newest first, the id breaking ties. The cursor is a keyset (`"<epoch µs>.<id>"`), so new arrivals never shift a page. `422` a bad cursor or month. |
+| `GET /api/photos/months` | **Device read** | — | `{months: [{year, month, count}]}`, newest first, on the household's clock: the month jump. |
+| `GET /api/photos/favorites?person_id=&cursor=&limit=` | **Device read**; shared screen `403` | `person_id`: whose ("Liked by"), the caller's own when left out | `{person: {id, name, me}, items, has_more, next_cursor}`. `422` no `person_id` from an unlinked device; `404` unknown person. |
+| `GET /api/photos/favorites/people` | **Device read**; shared screen `403` | — | `{people: [{id, name, count}], me}`: everyone who has liked something. |
+| `PUT` / `DELETE /api/photos/items/{item_id}/favorite` | **Device**, linked only (`403` otherwise) | — | `{id, favorite, liked_by: [{id, name}]}`. Idempotent. `404` unknown photo; `422` on `PUT` for a video ("Only photos can be hearted"; taking an old heart off one still works). |
+| `GET /api/photos/items/{item_id}/albums` | **Device read** | — | `{id, albums: [{id, name, private}], favorite, can_like, liked_by?}` (`liked_by` left out on a shared screen). |
+| `GET /api/photos/albums` | **Device read** | — | `{albums: [{id, name, private, count, can_edit, can_change_items, mine, cover: {id, library_id, path, kind} \| null}], can_create, can_make_private}`: the albums the caller may see. 1.6.0: each album also has `follows: {friend_name, their_title} \| null` (an album that follows a friend house's: `can_change_items` false, and adding or taking out photos answers `409`), `shared_with: [friend name]` and `shared_with_friends: [{id, name}]` (only to people who can see the album). `GET /api/photos/items/{id}/albums` gains `received: {friend_name, can_copy} \| null`. |
+| `POST /api/photos/albums` | **Device**: a linked device or an admin, never a shared screen (`403`) | `{name (1–80), private: bool}` | The album. `private: true` needs a linked device (`403`). |
+| `GET /api/photos/albums/{album_id}?cursor=&limit=` | **Device read** | — | `{album, items, has_more, next_cursor}`. `404` unknown or not the caller's to see. |
+| `PATCH /api/photos/albums/{album_id}` | **Device**: a private album's owner; a household album's maker (linked) or an admin; never a shared screen | `{name?, private?, cover_item_id?}` | The album. Making a household album private: its maker only. The cover must be a photo in the album. |
+| `DELETE /api/photos/albums/{album_id}` | as PATCH | — | `{ok, id}`. Deletes the album, never a file. |
+| `POST` / `DELETE /api/photos/albums/{album_id}/items` | **Device**: a household album, a linked device or an admin; a private one, its owner; never a shared screen or an unlinked browser (`403`) | `{item_ids: [≤ 500]}` | `{added \| removed, album}`. `404` not visible, or deleted while the request was on its way. `POST`: `422` when any id is a video ("Only photos go in albums"); nothing is added. |
+| `GET /api/photos/places` | **Device read**; shared screen `403`; `409` while photo locations are off | — | `{places: [{name, count, cover}], at_home: {count} \| null, no_town}`. |
+| `GET /api/photos/places/items?name=\|at_home=true\|no_town=true&cursor=&limit=` | as above | one of the three | `{items, has_more, next_cursor}`. |
+| `GET /api/photos/memories?year=` | **Device read** | `year`: that one day, all of it (≤ 200) | `{date, groups: [{year, years_ago, count, title, items (≤ 12)}]}`: photos (not videos) whose own EXIF date is today's month and day in an earlier year, on the household's clock. `title`: "3 years ago", a household album holding most of the day, and the town when places may be shown; never a person, never a private album. |
+| `GET /api/photos/items/{item_id}/similar?cursor=` | **Device read**; `409` unless Understand photos and videos and AI features are on | `cursor`: the page before's `next_cursor` | `{id, items (with an integer score), has_more, next_cursor, capped}`: up to 30 photos like this one, by shared tags (300 each, ≤ 5), smart words (400 × rank), visible albums (400, ≤ 2), people (500, ≤ 3; faces on, not a shared screen), the town (300; places on, not a shared screen) and a nearby date (up to 300 within 30 days); at least 300; `score` then id, descending. The cursor is the ids already shown (sorted, delta-encoded, base64url), so a page never repeats one whatever changes between pages; at most 300 (`capped`). `422` a malformed cursor or one past 300; `404` a video or unknown id. |
+| `GET /api/photos/settings` | **Device read** | — | `{memories_on_home}` (off by default). |
+| `PUT /api/photos/settings` | **Admin** (`require_admin_mutation`) | `{memories_on_home: bool}` | The same. |
+
+`/api/media/items/{item_id}/details` gains `favorite` (the caller's own
+heart), `can_like`, `can_organize` (may add it to an album; both false for a video; and while
+understanding is off its captions, tags, text, a video's frames,
+transcript and summary, and faces, are left empty), `liked_by` (not on a shared screen), `albums` (the
+visible ones) and `similar` (More like this is on offer).
+
+**Excluded folders and albums.** Excluding a folder deletes its catalogue
+rows; just before, the files' album memberships and hearts are kept aside
+(`photo_parked`, with the file's size and fingerprint) and come back when
+the walker lists the same file again (same size, then same fingerprint;
+at its old path or anywhere in the library). A different file saved under
+the old name gets nothing; after a complete walk, parked rows outside any
+excluded folder that matched nothing are dropped. A file deleted for real (Files,
+or gone past the walker's grace) leaves its albums and hearts for good.
 
 ### 3.5c2 Home location (1.4.1)
 
@@ -1510,7 +1725,7 @@ Person-centric views over the voice-profile / memory tables.
 
 | Method & path | Request | Purpose |
 |---|---|---|
-| `GET /api/people` | **Device read** | Everyone Domovoi has voice-identified, with `last_seen_at`, and `namesakes`: how many OTHER people have the same name (case and surrounding space aside). Voice enrolment makes a second person with a name only on purpose (a "no" to a satellite's "I already know someone called X. Is that you?"); a non-zero `namesakes` is such a pair (or one from before that rule), which voice ID won't guess between when the name is said, so the People page flags it. Each row also carries `device_count`: how many phones and browsers are claimed as that person ("this is me", `PUT /api/devices/{device_id}/person`), and `voice_relearn` (1.3.0): their voice samples went with the speaker model 1.3.0 replaced (V061) and they have none of the new one, so nobody is named by their voice until they say "my name is …" again. `voice_profile_count` counts samples of the current speaker model only. |
+| `GET /api/people` | **Device read** | Everyone Domovoi has voice-identified, with `last_seen_at`, and `namesakes`: how many OTHER people have the same full name (case, Unicode case folding, NFC and spacing aside). Since 1.6.0 no path adds or renames a person to a full name someone has (`409`, "There's already someone called Joe. Add a last initial or a nickname to tell them apart."); "Joe" and "Joe Jr", "Amber B" and "Amber C" are different names. A non-zero `namesakes` is a pair from before that rule, which voice won't guess between, so the People page flags it. Each row also carries `device_count`: how many phones and browsers are claimed as that person ("this is me", `PUT /api/devices/{device_id}/person`), and `voice_relearn` (1.3.0): their voice samples went with the speaker model 1.3.0 replaced (V061) and they have none of the new one, so nobody is named by their voice until they say "my name is …" again. `voice_profile_count` counts samples of the current speaker model only. |
 | `GET /api/people/voice-id` | **Device read** | Whether voice ID can recognize anyone on this server (1.3.0): `ready` (its speaker model is on disk), `problem` (why not, in words for the household: internet access off, a failed download, not fetched yet; null when ready) and `relearn` (how many people still have to say "my name is …" after the model change). The People page's household notice. |
 | `GET /api/people/{person_id}` | **Device read** | One person (with `namesakes` and `voice_relearn`). |
 | `PATCH /api/people/{person_id}` | **Admin** · `{name}` (1-60 characters; runs of whitespace become one space) | Rename a person: what voice ID calls them and the name "my name is …" finds them by. A name someone else already has is `409` (one name, one person); changing only the case of a person's own name is fine. `404` unknown person, `422` an empty name or one with control characters. Answers the updated person. |
@@ -1622,7 +1837,7 @@ down (rule F1): `deliveries: []`, `acked_at` / `acked_by` / `settled_at` null.
 | `GET /api/satellites/battery-warnings` | **Device read** | — | The phone rooms' open low-battery warnings (V040), oldest first: `{warnings: [{id, room_id, name, threshold, percent, text, created_at}]}`, e.g. `text` "Den is at 15%. Plug it in.". The core opens one at 20 % and one at 10 % while a phone room is off its charger, once per discharge, and closes them when it charges (or its level is back above 25 %). Only rooms whose "Notify when the battery is low" is on. The app's catch-up read beside the `room_battery` socket channel. `{warnings: []}` without V040. |
 | `GET /api/satellites/{room_id}/media` | **Device read** | — | Since 1.5.0. The photo and video results asked for by voice in this room while a video satellite's kiosk shows them (`web/static/display.html`): `{media: null \| {id, said, count, more, expires_in_ms, items: [{kind, thumb, caption, date, at_s}]}}`, `thumb` being the dashboard's thumbnail or poster route. Only a room with a screen (a room display or a video satellite) ever has any; read from the core's device-read `GET /v1/admin/room-media/{room_id}` with the caller's credentials (the open snapshot carries only `{room: results id}`). `/ws/state` pushes `satellites.room_media.changed` (its own topic since 1.5.1; the SD-card build jobs keep `satellites.media`) with `{room: results id}` (a digest, never a caption) when they come or go. |
 | `GET /api/satellites/{room_id}/sessions` | **Device read** | `?limit=20` | Recent sessions in this room, each with the `person_id` who spoke. |
-| `GET /api/satellites/{room_id}/conversations` | **Device read** | `?limit=50` | Recent turns in this room. Each carries `utterance_trigger` (`wake_word`/`barge_in`/`followup`/`push_to_talk`; null before V011). Since V043 (2026-11-09) a satellite's turn is here from the moment its transcript exists, and each row carries `status`: `answered`; `pending` (said, the reply still being worked out); `no_answer` with `no_answer_reason` (`timed_out`, `error`, `interrupted`, `restarted`, `speech_off`, `overheard` — since 1.1.0, a long capture that sounded like background talk and was deliberately left unanswered (`domovoi/overheard.py`; the dashboard and the app show it as "ignored", not as a failure) — or `null` for a pending row older than 10 minutes whose turn never finished); `unheard` (speech recognition failed or timed out: `user_text` is `""`). `audio_ms` is the request's recording length (`null` for typed turns and older rows). `wake_score` (V044, 2026-11-09) is the wake word's peak score, 0..1, on a wake-word turn from a current satellite; `null` otherwise. `wake_word` / `wake_word_name` (V063, 1.4.0): which of the room's wake words opened the mic, by slug and by name; `null` for older satellites and other turns. Rows from before V043 read `answered`. The routed turn fills in its pending row: still one row per turn. `voice_match` (V049, 2026-11-11; **admins only**: `null` for any other caller, for rows from before V049 and for turns not from a satellite) says how voice identification scored the turn: `outcome` is `confident` or `match` (somebody was named), `ambiguous` (two people both over the threshold, too close to tell apart: nobody named), `no_match` (the closest was under `voice_profile_match_threshold`), `noisy` (1.3.0: music or a TV under the voice, the speech under `voice_profile_noisy_snr_db` above the rest of the recording — scored, nobody named), `too_short` (the recording was under `voice_profile_min_utterance_sec`), `no_embedding`, `no_samples` (nobody enrolled yet), `timeout`, `denylist` (an opted-out voice; no scores kept) or `error`; `best_person_id` / `best_name` / `best_score` and `runner_up_person_id` / `runner_up_name` / `runner_up_score` (cosine, 0..1; names are the current ones, and a person since forgotten reads `null`) are set for the first four outcomes and `noisy`. |
+| `GET /api/satellites/{room_id}/conversations` | **Device read** | `?limit=50` | Recent turns in this room. Each carries `utterance_trigger` (`wake_word`/`barge_in`/`followup`/`push_to_talk`; null before V011). Since V043 (2026-11-09) a satellite's turn is here from the moment its transcript exists, and each row carries `status`: `answered`; `pending` (said, the reply still being worked out); `no_answer` with `no_answer_reason` (`timed_out`, `error`, `interrupted`, `disconnected` — since 1.6.0, the room's connection closed while the turn was under way —, `restarted`, `speech_off`, `overheard` — since 1.1.0, a long capture that sounded like background talk and was deliberately left unanswered (`domovoi/overheard.py`; the dashboard and the app show it as "ignored", not as a failure) — or `null` for a pending row older than 10 minutes whose turn never finished); `unheard` (speech recognition failed or timed out, or since 1.6.0 the turn was cut off before it had a transcript, `no_answer_reason` `interrupted` or `disconnected`: `user_text` is `""`). `audio_ms` is the request's recording length (`null` for typed turns and older rows). `wake_score` (V044, 2026-11-09) is the wake word's peak score, 0..1, on a wake-word turn from a current satellite; `null` otherwise. `wake_word` / `wake_word_name` (V063, 1.4.0): which of the room's wake words opened the mic, by slug and by name; `null` for older satellites and other turns. Rows from before V043 read `answered`. The routed turn fills in its pending row: still one row per turn. `voice_match` (V049, 2026-11-11; **admins only**: `null` for any other caller, for rows from before V049 and for turns not from a satellite) says how voice identification scored the turn: `outcome` is `confident` or `match` (somebody was named), `ambiguous` (two people both over the threshold, too close to tell apart: nobody named), `no_match` (the closest was under `voice_profile_match_threshold`), `noisy` (1.3.0: music or a TV under the voice, the speech under `voice_profile_noisy_snr_db` above the rest of the recording — scored, nobody named), `too_short` (the recording was under `voice_profile_min_utterance_sec`), `no_embedding`, `no_samples` (nobody enrolled yet), `timeout`, `denylist` (an opted-out voice; no scores kept) or `error`; `best_person_id` / `best_name` / `best_score` and `runner_up_person_id` / `runner_up_name` / `runner_up_score` (cosine, 0..1; names are the current ones, and a person since forgotten reads `null`) are set for the first four outcomes and `noisy`. |
 | `GET /api/satellites/{room_id}/logs` | **Admin (read)** | `?max_bytes=` (1 KB–10 MB, default 1 MB) | Satellite's logs: the live ring over its WS and the log the core retains for it on disk, with its last outage — the core route's shape (§2.5) passes through. Gated: both hold every transcript the room heard. An offline room answers with `live: null` and what is retained; `404` only when nothing is held for it at all. |
 | `POST /api/satellites/{room_id}/diagnostics` | **Admin** | — | Proxies the core route above (the drawer's Diagnostics tab). |
 | `POST /api/satellites/{room_id}/diagnostics/{probe}` | **Admin** | — | Proxies the one-probe route. |
@@ -1976,6 +2191,104 @@ for a voice add (the recognised person, the room it was said in).
 A list or item that isn't there is `404`; an empty or too-long name or
 text, or one holding control characters, is `422`.
 
+### 3.8b Routines (1.6.0)
+
+Routines (V097, `domovoi/routines/`): a name, the words that start it, a
+button, optional schedules, optional if-conditions, and an ordered list of
+steps the house already knows how to do. The core owns them (it runs them,
+keeps their voice words and their schedule); `web/backend/api/routines.py`
+proxies `/api/routines…` to the core's `/v1/admin/routines…` at the same
+tiers. No routine ships: an empty house lists none.
+
+Tiers: reading is **Device read**; making, changing and deleting are
+**Admin (Bearer)** (`require_admin_mutation`, with the pre-setup grace);
+**Run now** is **Device** (a household action, like saying its name in a
+room).
+
+`Routine`: `{id, name, enabled, definition, next_run_at, last_run_at,
+last_result, last_detail, created_at, updated_at, schedule_text,
+condition_text, say, name_note}`. `last_result` / a run's `result`: `ok`,
+`partial` (some steps didn't work), `failed`, `skipped` (a condition wasn't
+met, or it was already running), `missed` (its time passed while the house
+was off: never run late). `say`: the words that start it ("Goodnight",
+its phrases, "run Goodnight"); `name_note`: set when the bare name is
+already a command (it still works after "run").
+
+`definition`:
+
+```json
+{"phrases": ["bedtime"],                       // 0-3, each 1-60 characters
+ "room": "bedroom",                            // or null: "the room I'm in" off a room
+ "schedules": [{"time": "22:30", "repeat": "weekly", "days": [0, 1, 2, 3, 4]}],
+ "conditions": [{"kind": "time_between", "start": "20:00", "end": "02:00"}],
+ "actions": [{"type": "stop_music", "room": "all", "args": {}, "when": [], "stop_on_fail": false}]}
+```
+
+- `schedules` (at most 6): `repeat` `daily`, `weekly` (`days` 0 = Monday …
+  6 = Sunday) or `monthly` (`days` 1-31, `-1` the last day). The Domovoi
+  server's clock. A date the month lacks is skipped; a time the clocks skip
+  runs at the same instant read on the new clock (2:30 → 3:30); a time the
+  clocks repeat runs the first time only.
+- `conditions` (at most 4, all must hold) and a step's `when` (at most 2):
+  `time_between {start, end}` (an end before the start runs past midnight),
+  `days {days}`, `music_playing {room}`, `music_not_playing {room}`,
+  `talked_recently {hours}`, `quiet_recently {hours}` (1-48: someone has, or
+  nobody has, talked to Domovoi; a routine's own steps don't count). Nothing
+  else: no expressions.
+- `actions` (1-20): `type` is one of the list's `actions[].type`. Core:
+  `stop_music`, `set_volume {percent}`, `announce {text}`,
+  `calendar_weather {calendar, weather}`, `play {query}`,
+  `stop_listen_along`, `timer {minutes}`, `reminder {minutes, message}`.
+  A plugin's are `<slug>.<id>` (the `routine-actions` capability,
+  [Plugin development](PLUGIN_DEVELOPMENT.md)); one whose plugin is off is
+  kept and fails plainly when run. `room`: a room id, `here` or `all` (the
+  steps whose `allows_all` is true). A failing step doesn't stop the
+  later ones unless `stop_on_fail`.
+
+| Method & path | Request | Purpose |
+|---|---|---|
+| `GET /api/routines` | **Device read** | `{routines: [Routine], actions: [{type, label, hint, uses_room, allows_all, fields: [{name, label, kind, required, min, max, default, placeholder}], plugin}], conditions: [{kind, label}], example, timezone_note}`. `example` is the empty page's starting point, never saved by itself. |
+| `POST /api/routines` | **Admin**, `{name, enabled, definition}` | Make one → `201 Routine`. `400 {detail}`, one plain sentence: a phrase that is already a command ("“stop the music” already does something else (Music)"), a name or phrase another routine has, a step the house can't take, a bad time or day, past 100 routines. |
+| `GET /api/routines/{id}` | **Device read** | `Routine` plus `runs` (the newest 20, newest first): `{id, trigger ("voice", "typed", "button", "schedule"), room_id, scheduled_for, started_at, finished_at, result, detail, steps: [{n, type, label, room, status ("ok", "failed", "skipped", "not_run"), detail}]}`. |
+| `PUT /api/routines/{id}` | **Admin**, as POST | Change one → `Routine`; its next time is worked out again from now. |
+| `DELETE /api/routines/{id}` | **Admin** | Delete it and its log → `{deleted}`. Clients ask first. |
+| `POST /api/routines/{id}/run` | **Device**, `{room_id?}` | Run it now (even when turned off; its conditions still apply) → `{result, detail, steps, said}`. `room_id` is "the room I'm in" for this run (default: the routine's room). `said`: words it had for no room. |
+
+The core's routes are the same paths under `/v1/admin/routines` on `:6370`
+(§2.8a).
+
+### 3.8c Recipes (1.6.0)
+
+The household's recipes (V100, `web/backend/api/recipes.py`, Tools →
+Recipes), through the same code voice cooks from (`domovoi/recipes/store.py`).
+Like the lists, reads are **Device read** (the picture, loaded by an
+`<img>`, takes the media gate: the read-only media cookie, as the other
+pictures do, never a token in its address) and every write is **Device** tier:
+anyone in the household may add, change or delete a recipe.
+
+`Recipe`: `{id, title, description, ingredients: [string], steps: [{text,
+section}], servings, prep_s, cook_s, total_s, source_url, site_name,
+author, notes, has_image, created_at, updated_at}`. `section` is the heading
+a step sits under, or null; the times are seconds or null; `source_url` and
+`site_name` say where it came from (always kept for an imported one). A
+summary row (the list) is `{id, title, site_name, servings, total_s, prep_s,
+cook_s, ingredient_count, step_count, has_image, source_url, created_at,
+updated_at}`. Text is plain (tags and control characters dropped); at most
+200 ingredients and 200 steps, 2,000 recipes a household.
+
+| Method & path | Request | Purpose |
+|---|---|---|
+| `GET /api/recipes` | `?q=&limit=&offset=` | `{recipes: [summary], total}`, newest change first; `q` searches titles, ingredients, descriptions and site names. |
+| `POST /api/recipes` | `Recipe` fields (`title` and at least one ingredient or step) | `201 Recipe`. `422 {detail: {code: recipe_invalid \| recipe_too_long \| recipe_empty, message}}`; `409 too_many_recipes`. |
+| `POST /api/recipes/import` | `{url}` · `X-Requested-With` | §2.9c's import, with the caller's credentials. |
+| `POST /api/recipes/parse-cooklang` | `{text, title?}` | Cooklang text as recipe fields, for the editor (`{recipe}`); nothing saved. `422 no_recipe` when it has no steps. |
+| `GET /api/recipes/{id}` | — | `Recipe`; `404`. |
+| `PATCH /api/recipes/{id}` | any `Recipe` fields | The changed `Recipe`; refusals as `POST`. |
+| `DELETE /api/recipes/{id}` | — | `204`; `404`. |
+| `GET /api/recipes/{id}/image` | — | The picture, as the type its first bytes showed, with `X-Content-Type-Options: nosniff` and a sandboxing CSP; `404` none. |
+| `DELETE /api/recipes/{id}/image` | — | `204`: drop the picture. |
+| `GET /api/satellites/{room}/cooking` (**Device**) | — | §2.9c's room step (the video satellite's kiosk shows it in large text). |
+
 ### 3.9 Config and version
 
 | Method & path | Auth | Request | Purpose |
@@ -1991,9 +2304,11 @@ text, or one holding control characters, is `422`.
 | `GET /api/config/server-identity` | Open | — | Proxy → the `identity` block of core `GET /v1/health`: `{algorithm, fingerprint, public_key}`. What Settings → About shows, so a person can compare this server's fingerprint with the one printed on a prepared satellite card. |
 | `POST /api/config/version/check` | **Device** | — | Proxy → core upstream check (with `updates`, since 1.5.0). |
 | `GET /api/updates/notice` | **Device read** (token or cookie, forwarded) | — | Since 1.5.0. Proxy → core `GET /v1/updates/notice` (Home's update row, on the dashboard and on both phone apps, which read it with the household token and show the household member's row). An unpaired browser gets `401` and no row. |
+| `GET /api/house-check` | **Device read** (token or cookie, forwarded) | — | Since 1.6.0. Proxy → core `GET /v1/house-check` (Home's "is my house OK?" card and the top of Settings → System → Health); the core decides from the forwarded credential whether the answer is an admin's. An unpaired browser gets `401` and no card. |
 | `POST /api/config/version/pull` | **Admin, security tier** (`501` before setup) | — | Proxy → core pull (fetch, signature check, fast-forward to the checked SHA); the core's answer, `signature` included, comes back as it is. |
 | `POST /api/config/version/channel` | **Admin, security tier** | `{"channel": "stable"\|"main"}` | Proxy → core channel switch (Settings → About & updates's **updates**: the **Development channel (unsigned)** switch, `main` on, `stable` off). Gated at both hops. |
 | `POST /api/config/version/dev-notice/dismiss` | **Admin, security tier** | — | Proxy → core `POST /v1/admin/version/dev-notice/dismiss` (the one-time development-channel notice's **Got it**). Gated at both hops. |
+| `POST /api/config/version/put-back` | **Admin, security tier** | `{"checkout_sha": "…", "installed_sha": "…"}` | Since 1.6.0: proxy → core `POST /v1/admin/version/put-back` (About & updates's **Put the files back**, after its confirmation). Gated at both hops; like every write under `/api/`, refused without `X-Requested-With`. |
 | `POST /api/config/version/windows-request` | **Admin, security tier** | `{"after_linux": bool}` (optional) | A Windows install's **Update Domovoi**, its Windows half: proxy → core `POST /v1/admin/windows/request`, with `on_this_pc` set here from the browser's own address (a loopback peer with no forwarding header: `domovoi/local_peer.py`, the rule the tray's routes and the satellite card's `POST /claim` use). Gated at both hops. |
 | `POST /api/config/version/windows-request/cancel` | **Admin, security tier** | — | Proxy → core `POST /v1/admin/windows/request/cancel`. |
 | `GET /api/lan-name` | **Device read** | — | Proxy → core `GET /v1/lan-name` (Settings → System → Advanced, the network name card under Admin). |
@@ -2016,6 +2331,13 @@ text, or one holding control characters, is `422`.
 | `PUT /api/offline-kit/update/{sid}/file` | **Security** | `?path=&offset=`; raw body ≤ 16 MiB | Proxy → core `PUT /v1/admin/offline-kit/update/{sid}/file`: one piece of a kit file. |
 | `POST /api/offline-kit/update/{sid}/apply` | **Security** | — | Proxy → core `POST /v1/admin/offline-kit/update/{sid}/apply` (**update now**). |
 | `DELETE /api/offline-kit/update` | **Security** | — | Proxy → core `DELETE /v1/admin/offline-kit/update` (**cancel**). |
+| `GET /api/backup` | **Security read** | — | Proxy → core `GET /v1/admin/backup` (Settings → System → Backup & move). |
+| `GET /api/backup/estimate` | **Security read** | `?folder=&media=` | Proxy → core `GET /v1/admin/backup/estimate`. |
+| `GET /api/backup/archives` | **Security read** | `?folder=` | Proxy → core `GET /v1/admin/backup/archives`. |
+| `POST /api/backup` | **Security** | `{folder, include_media, password}` | Proxy → core `POST /v1/admin/backup` (**Back up now**); refusals verbatim. |
+| `POST /api/backup/verify` | **Security** | `{path, password}` | Proxy → core `POST /v1/admin/backup/verify` (**Check this backup**). |
+| `POST /api/backup/restore` | **Security** | `{path, password}` | Proxy → core `POST /v1/admin/backup/restore` (**Restore**). |
+| `POST /api/backup/cancel` | **Security** | — | Proxy → core `POST /v1/admin/backup/cancel` (**stop**). |
 | `GET /api/satellites/windows-runtime` | **Admin read** | — | Proxy → core `GET /v1/admin/satellite-windows`. |
 | `POST /api/satellites/windows-runtime/fetch` | **Admin** | — | Proxy → core `POST /v1/admin/satellite-windows/fetch` (the card's **get the Windows files**). |
 | `GET /api/satellites/windows-setup` | **Admin read** | — | Proxy → core `GET /v1/admin/satellite-setup`. |
@@ -2253,8 +2575,8 @@ directory zip and an import copy, even from a library rooted above it.
 
 | Method & path | Request | Purpose |
 |---|---|---|
-| `GET /api/files/libraries` | — | The library registry: `{ "libraries": [ … ], "document_exts": [ … ] }`, ordered core, plugin, removable. Each record carries `id, label, kind (core\|plugin\|removable), icon, kind_icon, owner, editable, importable, doc_editing, reindex_kind, present, view` — `root_path` is stripped. `view` is `documents` for `core:documents`, `other` for `core:other` and `null` for every other library; `document_exts` is the extensions the Documents view holds (see "Documents and Other" below). |
-| `GET /api/files/browse` | `?library_id=&path=&device_id=&q=&kind=&sort=&limit=&cursor=&refresh=` | One directory level, folders first under every `sort` (`name` default · `newest` · `oldest` · `largest`), paged (§1.7). `q` is a case-insensitive substring of the name and `kind` keeps one entry kind (`folder` = folders only), both over the whole folder. Returns `{ library_id, path, editable, importable, doc_editing, breadcrumb:[…], entries:[…], writable, blocked_reason, total, folder_total, limit, has_more, next_cursor }` (`total` counts the matches, `folder_total` the folder; no paging params → every entry, as before); the listing is cached between pages and re-read when the folder changes (§1.7); each entry is `{ name, rel, is_dir, size, mtime, kind (folder\|audio\|doc-office\|doc-text\|image\|pdf\|other), locked_by }` (`locked_by` non-null only for `core:documents`). `device_id` is optional and only affects `writable` / `blocked_reason` — `editable` is the library's property, `writable` is the calling device's. `400` traversal · `404` missing dir / unknown library · `410` ejected removable. |
+| `GET /api/files/libraries` | — | 1.6.0: `can_send_to_friend` (whether ⋮ "Send to a friend" shows for this phone or browser). The library registry: `{ "libraries": [ … ], "document_exts": [ … ] }`, ordered core, plugin, removable. Each record carries `id, label, kind (core\|plugin\|removable), icon, kind_icon, owner, editable, importable, doc_editing, reindex_kind, present, view` — `root_path` is stripped. `view` is `documents` for `core:documents`, `other` for `core:other` and `null` for every other library; `document_exts` is the extensions the Documents view holds (see "Documents and Other" below). |
+| `GET /api/files/browse` | `?library_id=&path=&device_id=&q=&kind=&sort=&limit=&cursor=&refresh=` | One directory level (each `.zip` entry carries `locked`: true when a part has a password, null when that can't be read cheaply; 1.6.0), folders first under every `sort` (`name` default · `newest` · `oldest` · `largest`), paged (§1.7). `q` is a case-insensitive substring of the name and `kind` keeps one entry kind (`folder` = folders only), both over the whole folder. Returns `{ library_id, path, editable, importable, doc_editing, breadcrumb:[…], entries:[…], writable, blocked_reason, total, folder_total, limit, has_more, next_cursor }` (`total` counts the matches, `folder_total` the folder; no paging params → every entry, as before); the listing is cached between pages and re-read when the folder changes (§1.7); each entry is `{ name, rel, is_dir, size, mtime, kind (folder\|audio\|doc-office\|doc-text\|image\|pdf\|other), locked_by }` (`locked_by` non-null only for `core:documents`). `device_id` is optional and only affects `writable` / `blocked_reason` — `editable` is the library's property, `writable` is the calling device's. `400` traversal · `404` missing dir / unknown library · `410` ejected removable. |
 | `GET /api/files/download` | `?library_id=&path=`, or `?download_token=` alone | Serve a file as an attachment (audio via Range/`206`) or a directory as a zip streamed as it is built (`{name}.zip`, 5000-member cap, no `Content-Length`). A directory is the **device tier** like a file (it was admin tier until 1.4.1). With `download_token` (from `/download-ticket`) the token is the only credential and names the file; it works once, within 60 s (`401` after). `404` missing · `413` cap · `400` traversal. |
 | `POST /api/files/download-ticket` | JSON `{library_id, path}` · `X-Requested-With` | `200 {url, expires_in}`: a one-use link to `GET /download` for that one path, good for 60 s, so the browser downloads it natively (the dashboard's Download button). Same tier and the same checks as the download; refusals come back here, not on the link. Tickets live in the web process's memory only. |
 | `POST /api/files/upload` | multipart: `library_id`, `path`, `device_id`, `files[]`, optional `create_dir` · `X-Requested-With` | Upload into the browsed directory. `200 {saved, skipped, reindex_triggered, created_dir}`. With `create_dir=true` the destination `path` is made first — exactly ONE new level under a folder that exists (`404` when its parent doesn't); the new name is refused (`400`) when it holds a separator, is `.` / `..`, has a control character, a leading/trailing space, a trailing dot, any of `< > : " \| ? *`, is a Windows device name (`CON`, `NUL`, `COM1`, `LPT9`, … with any extension) or a secret-shaped name; it is containment-checked like any destination (a link may point inside the library, never out). A folder already there is fine (`created_dir: false`); one made for an upload that saved nothing is removed again. Same tier as the upload. How the app adds a per-chapter folder to `core:audiobooks` as one book: the folder and its files, then the usual reindex. `401` no device token, or a **removable** target without an admin session (Documents is device tier like any other core library) · `403` non-editable, device blocked, **or the preflight-forcing header missing** · `404` bad dest · `400` none saved · `422` no `device_id`. Each name is sanitized to a bare basename, deduped, and re-containment-checked before write. |
@@ -2264,6 +2586,10 @@ directory zip and an import copy, even from a library rooted above it.
 | `POST /api/files/delete` | **Admin (mutation)** · `{ library_id, paths:[…], recursive:false }` | Delete files; folders need `recursive:true` (bounded, symlink-confined). Refuses to delete a library root. `200 {deleted, failed, reindex_triggered}`. `401` no admin session · `403` non-editable. For `core:documents`, releases any editor lock on a deleted path. |
 | `POST /api/files/move` | `{ source_library_id, paths:[…], target_library_id, target_path, device_id }` | Move files/folders into another folder — the drag-and-drop verb. Within one library or between two, as long as **both are editable** (a move deletes from the source, so a read-only root can only ever be a destination; removables stay copy-only via `/import`). Per-path outcome: `200 {moved, skipped, failed, reindex_triggered}` — `skipped` holds harmless no-ops (dropped into the folder it was already in) so they don't read as errors. Refuses a library root, a folder into itself or a descendant, a name that already exists at the destination (never overwrites), and secret-shaped names. `403` either side read-only **or device blocked** · `404` missing target dir · `422` no `device_id`. Reindexes **both** sides when either is an indexed library. |
 | `POST /api/files/import` | `{ source_library_id, source_path, target_library_id, target_path, device_id }` | Copy a file/dir from a **removable** source into an **importable** library (server-side, member+byte capped). `200 {copied, skipped, reindex_triggered}`. `403` device blocked · `409` source not removable / target not importable · `410` ejected source · `404` missing · `422` no `device_id`. |
+| `POST /api/files/compress` | `{library_id, paths:[…] (one folder's), name?, password?, device_id}` · `X-Requested-With` | 1.6.0: files and folders into a new .zip beside them (`name`, default the one item's name or `Archive.zip`, `.zip` added; never over an existing file: `(1)`…). With `password`: WinZip AES-256 (AE-2), which Windows, macOS and 7-Zip open (`domovoi/zip_aes.py`); never logged or stored. Folders walk as a folder download does (no links, no secret-shaped or private paths); at most 5,000 files and 20 GB, and that much plus 512 MB free. `200 {saved, files, bytes, locked, reindex_triggered}`. The Files write rules as upload: `403` device blocked or read-only, `401` a removable drive without the admin, `400` paths from two folders or a bad name, `404` a missing or secret-shaped path, `413` too many/too big, `507` not enough space. |
+| `GET /api/files/archive-info` | `?library_id=&path=` (a .zip) · **Device read** | `{files, bytes, locked, problem}`: what Extract would do; `problem` is the sentence it would refuse with (SafeZip). `locked`: a password, so its contents can't be checked until unpacked. |
+| `POST /api/files/extract` | `{library_id, path, password?, device_id}` · `X-Requested-With` | 1.6.0: a .zip into a new folder beside it (its one top folder, or one named after the zip; never over an existing one). Through SafeZip (`domovoi/doc_extract/safe.py`, `EXTRACT_LIMITS`): at most 5,000 parts and 20 GB, no part inflating 1,000 times past 1 MB, each read through a bounded stream; a name that climbs out (`..`, absolute, a drive letter) refuses the whole zip (`422`); links, devices, secret-shaped and unstorable names are left out and listed. Needs the unpacked size plus 512 MB free (`507`). Unpacked into a hidden folder first and moved into place only when every part checked out: a refusal leaves nothing. ZipCrypto and WinZip AES (AE-1/AE-2) with `password`: `409 {detail: {code: "password_needed" \| "wrong_password", message}}`. `200 {saved, files, bytes, skipped, reindex_triggered}`. Write rules as compress. |
+| `POST /api/files/make-own-copy` | `{library_id, path, to_path?, to_library_id?, device_id}` · `X-Requested-With` | 1.6.0 (the Files write rules here, then the core's `POST /v1/admin/friend-houses/files/make-own-copy`, device tier, which decides who is asking and copies): "Make my own copy" of a file received from a friend house: a copy in `to_path` (default the same library's root; the page sends the file's own folder) with no received mark, so it can be sent and the house reads it like its own; the original keeps its mark. A linked person only (`403` for a shared screen or an unlinked browser), the Files write rules for the target, `409` on a file that is already the house's own. `200 {library_id, path, name}`. |
 | `GET /api/files/device-blocks` | **Admin (read)** | Every files block: `[{id, device_id, device_name, note, created_at}]`. |
 | `POST /api/files/device-blocks` | **Admin (mutation)** · `{device_id?, device_name?, note?}` | Block a device from uploading, moving or importing anywhere (it can still browse and download) — every door into a library: `/api/files`, the `/api/documents` saves and `POST /api/music/library/upload`. Matches id **or** name, like the queue blocks. Needs at least one of id/name (`400` otherwise); `409` when that device is already blocked. |
 | `DELETE /api/files/device-blocks/{id}` | **Admin (mutation)** | Unblock. `204`; `404` unknown id. |
@@ -2295,6 +2621,726 @@ After a successful write to an indexed library (`reindex_kind == "music"`) the
 web process proxies the core `POST /v1/admin/library/reindex` with the caller's
 credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 `documents` / removable are no-ops.
+
+### 3.13b Phone backup (1.6.0)
+
+`web/backend/api/phone_backup.py`, V101, V109, V116. A paired phone copies the
+folders it chose to the house, **one way only**: phone → house. **Videos
+land in the Videos library, everything else (photos and any other file) in
+Pictures**, both under `Phone backups/<person>/<phone>/<folder>/<path on
+the phone>`. A file is a video when the media catalogue would call it one:
+its extension is in `domovoi/media_understanding/catalog.py`
+`VIDEO_EXTENSIONS` (`.mp4 .m4v .mov .mkv .webm .avi .mpg .mpeg .3gp .wmv
+.ts .mts .m2ts`, any case). The household sees them in Files (Pictures ›
+Phone backups, Videos › Phone backups); photos appear in Photos and videos
+on the Videos page, each once. Deleting on the phone never deletes on the
+house, with one exception: the phone's own **edit** of a photo, which a
+new edit replaces and Revert removes (below, "Edits"). The limit, the
+reserve and dedupe work across both folders.
+
+**Who may call.** Every phone route needs all of:
+
+* the household token (`X-Device-Token`) — the device tier **without** the
+  pre-setup grace (`501` before an admin password exists); `401` without it
+  (a guest);
+* the phone's own device key in the `X-Domovoi-Device-Key` **header** (the
+  key `POST /api/devices/register` minted). Refusals, each `{"detail",
+  "code"}` with `detail` written to be shown as is:
+
+  | Status | `code` | When |
+  |---|---|---|
+  | 403 | `not_paired` | no key, or a key the house doesn't know |
+  | 403 | `phones_only` | only the browser's key cookie (the dashboard can't back up) |
+  | 403 | `shared_screen` | the device is marked a shared screen |
+  | 409 | `no_owner` | the phone doesn't belong to a person yet ("This phone belongs to") |
+  | 403 | `away` | the request came over the away path (Tor); "Phone backup works only at home. It starts again when this phone is back on your home Wi-Fi." |
+  | 429 | `slow_down` | more than 240 requests a minute from one phone (`Retry-After`) |
+  | 503 | `no_pictures_folder` | the house has no Pictures folder |
+
+* `X-Requested-With` on every write (as on every app call).
+
+The person is the phone's owner at the time of the request; a phone claimed
+by someone else later backs up into that person's place.
+
+**Sizes and times.** Sizes are bytes. `mtime_ms` is the file's modification
+time on the phone in milliseconds since 1970 (optional); the house sets the
+stored file's time to it. `sha256` is the file's SHA-256, 64 lowercase hex
+characters. `path` is the file's place inside its folder, `/`-separated
+(`2024/IMG_0001.HEIC`): at most 1024 characters and 24 levels; every
+segment must pass the Files upload rules (no `.`/`..`, no `\`, no control
+characters, no leading/trailing space or trailing dot, at most 255 bytes,
+no Windows device names such as `con`, no secret-shaped names such as
+`.ssh` or `.env`, and on a Windows house none of `< > : " | ? *`). A path
+that breaks a rule is `refused` with the reason, never renamed.
+
+**`GET /api/phone-backup/status`** — what the backup screen shows before it
+starts:
+
+```json
+{
+  "allowed": true,
+  "person": {"id": 3, "name": "Sam"},
+  "device_name": "Pixel 8",
+  "house_path": "Pictures › Phone backups › Sam › Pixel 8",
+  "videos_house_path": "Videos › Phone backups › Sam › Pixel 8",
+  "limit_bytes": 53687091200, "limit_set_by": "default",
+  "used_bytes": 1234, "left_bytes": 53687089966,
+  "limit_reached": false, "limit_message": null,
+  "house_disk": {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": 0, "available_bytes": 0},
+  "videos_disk": {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": 0, "available_bytes": 0},
+  "last_backup_at": "2026-12-02T20:15:00+00:00",
+  "folders": [{"id": 7, "key": "camera", "label": "Camera",
+               "house_path": "Pictures › Phone backups › Sam › Pixel 8 › Camera",
+               "videos_house_path": "Videos › Phone backups › Sam › Pixel 8 › Camera",
+               "files": 812, "bytes": 2900000000, "last_backup_at": "…"}],
+  "rules": {"chunk_max_bytes": 16777216, "max_file_bytes": 21474836480,
+            "max_check_files": 500, "max_folders": 50, "max_open_uploads": 4}
+}
+```
+
+`house_disk.available_bytes` is what the house can still take (free space
+minus the reserve it always keeps: 5 GB, or 5% of the disk if more). Show
+it beside the phone's own free space. `limit_message` is set once
+`used_bytes >= limit_bytes`. `house_disk` is the Pictures folder's disk,
+`videos_disk` the Videos folder's (often the same disk). `videos_house_path`
+and `videos_disk` are null when the house has no Videos folder now: videos
+are then refused with `no_videos_folder` (never put in Pictures instead).
+`POST /folders` answers `videos_house_path` too.
+
+**`POST /api/phone-backup/folders`** `{"key", "label"}` — add a folder (the
+same `key` again answers the same folder). `key` (1-200 characters) is the
+phone's own stable id for the folder: on Android the folder pick's id, on
+the iPhone `ios-photos` for the Photos library; it is never a path on the
+house. `label` (1-120) names the folder on the house; the house makes it a
+safe folder name (unsafe characters become spaces, at most 60 characters,
+`Camera (2)` when the phone already has a `Camera`). Answers `{"id", "key",
+"label", "house_path", "created"}`. At most 50 folders a phone (`409
+too_many_folders`). There is no route to remove a folder: a phone that
+stops backing a folder up just stops sending it; what was backed up stays.
+
+**`POST /api/phone-backup/check`** `{"folder_id", "files": [{"path",
+"size", "mtime_ms", "sha256", "replaces_sha256"?}]}` (1-500 files) — what
+the house still needs (`replaces_sha256`: an edit only, see "Edits").
+Answers `{"files": [{"path", "status", "replaces"?, "code"?, "detail"?}],
+"used_bytes", "limit_bytes", "house_disk"}`, one entry per file in order,
+`status` one of:
+
+* `have` — this exact file (same path, same sha256) is on the house,
+  unchanged;
+* `linked` — the person already backed up the same bytes somewhere else
+  (another folder, another phone, an old name): the house put a copy at
+  this path itself (a hard link, no extra space). Nothing to upload;
+* `upload` — upload it (below); with `"replaces": true` when the file
+  came with `replaces_sha256` and may take the place of the edit there;
+* `refused` with `code` `bad_name` (the path breaks a rule; `detail` says
+  which), `bad_hash`, `too_big` (over 20 GB), `not_replaceable` (an edit
+  that may not replace what is there: "Edits") or `no_videos_folder` (a video,
+  and the house has no Videos folder now: "The house has no Videos folder
+  right now, so it can't take backups of videos. An admin can set one in
+  Settings → Household → Media folders."). Skip it and show `detail`.
+
+A folder id that isn't this phone's (for this person) is `404 no_folder`.
+Only the person's own backups are looked at for `linked`; whether anyone
+else in the house has the same file is never said.
+
+**`POST /api/phone-backup/uploads`** `{"folder_id", "path", "size",
+"mtime_ms", "sha256", "replaces_sha256"?}` — start one file, or resume it:
+the same folder, path and sha256 again answers the same upload (with
+`replaces_sha256` as sent this time). Answers `{"upload_id", "received",
+"size", "chunk_max_bytes", "resumed"}`; send from `received`. Refusals:
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_name` / `bad_hash` | as in `/check` |
+| 413 | `too_big` | over 20 GB (`max_file_bytes`) |
+| 403 | `limit_reached` | the person's backups plus their open uploads plus this file would pass the limit. `detail`: "You've reached your 50 GB phone backup limit. An admin can change it in Settings → Household → People." Also `limit_bytes`, `used_bytes`, `changed_by: "admin"`. Bytes the person already backed up don't count again. An edit with `replaces_sha256` counts as its size less the edit it replaces (unless the person has those old bytes backed up elsewhere too). |
+| 409 | `not_replaceable` | `replaces_sha256` was sent and a condition in "Edits" fails |
+| 507 | `house_full` | the file would eat into the house's reserve; `available_bytes` |
+| 429 | `too_many_uploads` | the phone already has 4 unfinished uploads (finish or cancel one) |
+| 503 | `no_videos_folder` / `no_pictures_folder` | the folder this file goes to isn't there now (as in `/check`) |
+
+An upload nobody touched for 7 days is dropped with its bytes.
+
+**`PUT /api/phone-backup/uploads/{upload_id}?offset=N`** — one chunk; the
+body is the raw bytes (`Content-Type: application/octet-stream`), at most
+`chunk_max_bytes` (16 MiB) and never past `size`. `offset` must equal what
+the house has: otherwise `409 wrong_offset` with `received` (go on from
+there). Answers `{"received", "size"}`. `413 chunk_too_big` (a body over 16
+MiB is refused before it is read), `507 house_full`, `404 no_upload` (it was
+cancelled or dropped: start the file again).
+
+**`GET /api/phone-backup/uploads/{upload_id}`** — `{"upload_id", "received",
+"size", "chunk_max_bytes"}`: where to resume after the app was stopped.
+
+**`POST /api/phone-backup/uploads/{upload_id}/finish`** — once `received ==
+size`: the house checks the whole file's SHA-256 and puts it in place.
+Answers `{"status": "saved", "stored", "library", "house_path",
+"kept_earlier", "replaced", "used_bytes", "limit_bytes"}` (`stored` is the
+path inside `library`'s folder: `pictures` or `videos`; `house_path` starts
+with "Pictures" or "Videos"; `replaced`: an edit took the place of the
+earlier one). `409 not_complete` with `received`; `422 hash_mismatch` (the
+bytes don't match: the upload is deleted, start the file again); `409
+not_replaceable` (an edit's conditions checked again and failing now: the
+upload stays, whole; start it again with `POST /uploads` **without**
+`replaces_sha256`, which answers the same upload with everything received,
+and finish it: it is then kept as a plain upload, the file there kept as
+`(earlier)`). Finishing twice is harmless.
+
+**`DELETE /api/phone-backup/uploads/{upload_id}`** — give up on one; its
+bytes are deleted.
+
+**Edits** (V116; design note 1.6.0/HEIC-ON-PHONE.md §2b, §6). The house
+keeps the original as shot, its JPEG copy and **the latest edit** of a
+photo, as `<stem>-edited.jpg` beside them (`IMG_0001.HEIC`,
+`IMG_0001.jpg`, `IMG_0001-edited.jpg`; with the collision fallback
+`IMG_0001.HEIC.jpg`, the edit is `IMG_0001.HEIC-edited.jpg`). The first
+edit is a plain upload. A later one is sent to the same path with
+`replaces_sha256`, the sha256 of the edit the phone backed up there (64
+lowercase hex), and takes its place with no `(earlier)` file. Revert
+removes it. Both are allowed only when **all** of these hold:
+
+1. the path's last segment's stem ends in `-edited` (any case);
+2. this phone's backup wrote the file at that path, for this person, in
+   this folder, with exactly the bytes named (`replaces_sha256`, or
+   `sha256` for `/remove`);
+3. nobody changed it on the house since (the house compares the file with
+   what it wrote).
+
+Otherwise `not_replaceable` (`/check`: `refused`; `/uploads`, `/finish`,
+`/remove`: `409`), with a `detail` to show. The house never replaces or
+removes an original, a JPEG copy, another phone's or person's file, or a
+file someone changed in Files. When a replace is refused, send the edit
+again without `replaces_sha256`: it lands as usual (the file there kept as
+`(earlier)`). Only the path changes: if dedupe had hard-linked the old
+bytes elsewhere, that other file stays. From then on only the new edit
+counts toward the limit (use counts each distinct content once).
+
+**`POST /api/phone-backup/remove`** `{"folder_id", "path", "sha256"}` —
+Revert: remove this phone's own edit at `path`, under the three conditions.
+Answers `{"status": "removed", "used_bytes", "limit_bytes"}`. `404 no_file`
+when nothing is on disk there (a repeat call too, or a file already deleted
+in Files); `409 not_replaceable` when a condition fails, including a file
+that is there but this phone's backup didn't write ("That file wasn't put
+there by this phone's backup, so the house keeps it as it is."); `404
+no_folder` for a folder that isn't this phone's. The same tier and rate limit as the other
+writes; home network only.
+
+**What the house does with files.**
+
+* Never overwrites (but for the phone's own edit, above). A file whose
+  bytes changed on the phone (same path, new sha256) takes the name, and the earlier version stays beside it as
+  `<name> (earlier).<ext>` (`kept_earlier: true`); both count toward the
+  limit. A folder or link where a file should go makes the file land as
+  `<name> (1).<ext>`.
+* A renamed or moved file on the phone is a new path with known bytes:
+  `/check` answers `linked`, and the house shows it under both names
+  without using more space.
+* The same bytes from two people are stored once on disk (a hard link
+  made after the upload is checked; each person's use still counts them).
+* A backed-up file that was deleted, moved or changed on the house (in
+  Files) stops counting toward the limit and is backed up again at the
+  next `/check` (the house compares each file with what it wrote).
+* Files are stored exactly as sent: nothing is stripped, converted, opened
+  or run. Photos makes thumbnails as it does for any picture.
+
+**Phone behaviour the house expects** (so both apps match): back up only on
+the home network (the house refuses the away path anyway), hash each file
+before `/check`, batch `/check` in at most 500 files, keep at most 4 uploads
+open, resume from `received` after any failure, stop on `limit_reached` and
+`house_full` and show `detail`, and retry `slow_down` / `too_many_uploads`
+after `Retry-After`. Send `replaces_sha256` only for an edit the phone's
+ledger says it backed up, and fall back to a plain upload on
+`not_replaceable`. On the iPhone, say plainly: "Backed up when the phone
+lets the app run."
+
+**The household view and limits.**
+
+* `GET /api/phone-backup/people` (device-tier read: any paired phone or
+  browser, or an admin) — every person: `{"person_id", "name",
+  "used_bytes", "limit_bytes", "limit_set_by", "limit_stored", "phones":
+  [{"name", "last_backup_at", "house_path", "videos_house_path",
+  "files_path", "folders": [{"label", "files", "bytes", "house_path"}]}]}`,
+  plus `can_change_limits` (the caller is an admin), `house_disk`,
+  `files_library` (`core:pictures`), `videos_files_library` (`core:videos`)
+  and `files_path` (`Phone backups`, the same in both). The dashboard draws
+  it on each person's Profile tab (Settings → Household → People);
+  `#files/phone-backups` opens Pictures › Phone backups in Files and
+  `#files/phone-backups/videos` opens Videos › Phone backups.
+* `PUT /api/phone-backup/people/{person_id}/limit` `{"limit_bytes": n |
+  null}` — admin only. `null` puts the default back, computed now. Lowering
+  a limit below what is used deletes nothing; new files wait.
+
+The default limit is the smaller of 50 GB and a tenth of the house's free
+space, computed the first time the person's limit is needed (the phone's
+first `/status`) and **stored**, so it never changes by itself as the disk
+fills.
+
+### 3.13c Kids' room listen-in (1.6.0)
+
+`domovoi/kids_room.py` (the rules), `domovoi/kids_listen.py` (the session),
+`web/backend/api/kids_rooms.py` (settings and log), V102. An admin marks a
+room as a kids' room and picks its parents; a parent, or any admin, listens
+in **from the phone app**: the room's sound to the phone, and the phone's
+microphone to the room (talk-back). It rides the drop-in bridge
+(`/v1/dropin`'s audio format) on its own socket with its own rules. Plain
+words: [SECURITY_PRIVACY.md, "Kids' room listen-in"](SECURITY_PRIVACY.md#kids-room-listen-in).
+
+**Who is the caller.** Every route below and the socket read the caller
+from the request alone:
+
+* the **device**: the device key in the `X-Domovoi-Device-Key` header (the
+  key `POST /api/devices/register` minted). `phone_id`, `X-Device-Id` and
+  every other self-asserted id are ignored;
+* the **person**: that device's claim ("This phone belongs to");
+* an **admin**: a live admin `Authorization: Bearer` (the phone's day grant
+  counts). An admin must also present a device key.
+
+A parent's phone counts when its claim was set by an admin, approved
+through a claim request, or made at or before the moment an admin picked
+that parent or pressed "Allow <name>'s devices". A phone that claimed the
+parent later, without an approval, is refused with
+`parent_device_unconfirmed` until an admin allows it.
+
+#### The socket: `WS /v1/kids-listen/{room_id}` (core :6370)
+
+Query: `phone_id` (the same device-id shape `/v1/dropin` takes; the leg is
+named after the device the key proves, `phone-<device id>`, not the query). Headers: the household token (`X-Device-Token`) or an admin
+Bearer, AND `X-Domovoi-Device-Key`; an admin adds its Bearer. Nothing before
+first-run setup. Refusals are one `{"type":"error","code":…}` frame and a
+`1008` close, before anything opens in the room:
+
+| `code` | When | What the app says |
+|---|---|---|
+| `unauthorized` / `setup_required` | no household credential / before setup | as for `/v1/dropin` |
+| `not_home_network` | the caller's address is on the public internet | "Listening in works only on your home Wi-Fi." |
+| `not_kids_room` | the room isn't a kids' room | hide the room |
+| `device_key_missing` | no device key, or one the house doesn't know | "Register this phone with the house again." |
+| `shared_screen` | the device is a shared screen | "A shared screen can't listen in." |
+| `not_allowed` | not a parent of this room and not an admin (a child, another adult, an unclaimed phone) | "Only this room's parents and admins can listen in." |
+| `parent_device_unconfirmed` | a parent's phone linked after the admin picked them, not approved | "Ask an admin to allow this phone (Settings › Household › Rooms › the room › Settings › Kids' room)." |
+| `target_offline`, `target_no_aec`, `target_busy`, `initiator_busy`, `disabled` | as for `/v1/dropin` | as for drop-in |
+| `log_unavailable`, `unavailable` | the house couldn't write the log or run the check | "Try again in a moment." |
+
+A refusal from a phone with a valid device key is written to the listen log
+(at most once a minute per phone and room).
+
+**Frames, server → phone** (text, JSON):
+
+| Frame | Meaning |
+|---|---|
+| `{"type":"dropin_start","peer_room":…,"audio_sample_rate":16000,"full_duplex":true}` | the call is open (as `/v1/dropin`) |
+| `{"type":"listen_start","room_id":…,"room_name":…,"chime":true,"expires_at":"<ISO 8601 UTC>","limit_sec":1800}` | the listen-in started: show **Listening to <room_name>** with the time left until `expires_at`, an **End** button and a **Renew** button |
+| `{"type":"listen_expiring","expires_at":…,"seconds_left":60}` | one minute left: offer **Renew** prominently |
+| `{"type":"listen_renewed","expires_at":…,"limit_sec":1800}` | renewed: 30 minutes from now (never added on top) |
+| `{"type":"listen_renew_refused","code":…}` | not renewed; with `not_allowed` / `parent_device_unconfirmed` the session ends next |
+| `{"type":"listen_time_up"}` | 30 minutes passed without a renew; `dropin_end` follows |
+| `{"type":"listen_stopped","code":…,"detail":…}` | the 30-second recheck found the listener may no longer listen here; the socket closes next with code `1008` and the reason `code`. `code` is a refusal code from the table above: `not_allowed` (taken off the room's parents, or marked a child: "You're no longer a parent for the Nursery, so listening stopped."), `not_kids_room` (the room was unmarked), `parent_device_unconfirmed`, `shared_screen`, `device_key_missing`. Show `detail` as written |
+| `{"type":"dropin_end","reason":…}` | over (either side, the time limit, or the listener lost the right to listen) |
+
+Binary frames both ways: 16 kHz mono int16 PCM, as `/v1/dropin` (the
+phone hears the connected/disconnected chimes and the room; the room hears
+the phone's talk-back).
+
+**Frames, phone → server**: binary talk-back audio; `{"type":"listen_renew"}`
+(an explicit renew, checked like a start: never send it on a timer);
+`{"type":"listen_end"}` or `{"type":"dropin_end"}` to hang up.
+
+Every 30 s while it runs, the household credential (or admin session) and
+the listener's right to this room are read again; either failing ends it.
+A lost right sends `listen_stopped` and closes `1008` with its code as the
+reason; a lost credential (a rotated household token, an admin signed
+out) closes `1008` with "household device token or admin session
+required", as every live-microphone socket does.
+It never rings, whatever `DROPIN_ACCEPT_MODE` says. A room whose device
+has no light is NOT refused (since 2026-12-07; a pre-release core sent
+`target_no_light`, which no core sends now): the room shows the listen-in
+with whatever it has, and the room hears the connected and disconnected
+chimes unless an admin turned the chime off for that room. The room's
+device gets
+
+```json
+{"type":"dropin_start","peer_room":"phone-…","peer_label":"Sam","audio_sample_rate":16000,
+ "full_duplex":true,"listen_in":true,"listener":"Sam"}
+```
+
+`listener` is the listener's person name (at most 80 characters), or null
+for an admin with no person; `peer_label` is the same name, or `"a phone"`,
+so an app that doesn't know `listen_in` still shows "Drop-in with Sam".
+What each device does with it:
+
+| Device (`listen_sign`) | What the room sees |
+|---|---|
+| `light`: a satellite that declared `listen_light` (its LEDs run) | the solid red call light, held for the whole session |
+| `screen`: a phone or tablet in room mode (`room_display`) | the app draws **Sam is listening** (or **Someone is listening** when `listener` is null) over everything else on the room screen, from `dropin_start` with `listen_in: true` until `dropin_end` or the socket drops; it is not dismissable and no reply, media or display frame hides it |
+| `tray`: a `linux_pc` / `windows_pc` satellite | its tray icon's red microphone (the microphone is live), while the tray app runs |
+| `none`: anything else (a Pi with its LEDs off or no LED driver) | only the chime, when it is on |
+
+`/v1/dropin/{room_id}` to a kids' room is refused with `kids_room`, as are
+the voice "drop in on the …" (spoken with the room's name from Settings:
+"The Nursery is a kids' room. Only its parents or an admin can listen in,
+from the phone app.") and `POST /v1/admin/dropin/start` with a kids' room
+on either side (`409 kids_room`). The dashboard's drop-in picker leaves
+kids' rooms out, a kids' room's own drawer says drop-in can't start there,
+and a `kids_room` refusal is shown in those words. Phone apps should do the
+same for `kids_room` (Android and iPhone show the raw code today).
+
+#### Routes (web :6369)
+
+| Method + path | Who | What |
+|---|---|---|
+| `GET /api/kids-rooms/mine` | household device (`X-Device-Token`) + `X-Domovoi-Device-Key` | `{"rooms":[{"room_id","name","chime","allowed","code"}],"reason","limit_sec"}`: the kids' rooms THIS phone may listen to (`allowed: true`), and ones it would once an admin allows it (`code: "parent_device_unconfirmed"`). `reason` is `device_key_missing` or `shared_screen` when the list is empty for that reason. The phone shows a **Listen in** entry only for these rooms. |
+| `GET /api/kids-rooms/log?limit=&before_id=` | an admin, or a household member not marked as a child (a keyed, non-shared device claimed by a person); else `403 not_a_household_adult` | `{"entries":[…],"can_clear"}`, newest first. Entry: `id`, `kind` (`listen`, `refused`, `cleared`), `room_id`, `room_name`, `person_name`, `device_name`, `as_admin`, `chime`, `started_at`, `expires_at`, `ended_at`, `end_reason` (`ended`, `time_limit`, `not_allowed`, `not_kids_room` (the room was unmarked), `room_ended`, `did_not_start`, `failed`; for `refused` the refusal code), `renewals`, `cleared_count` (a `cleared` line), `live` (a session still running). |
+| `DELETE /api/kids-rooms/log` | admin (Bearer) | `{"cleared": n}`: every finished `listen` and `refused` line goes; a running session stays; a `cleared` line records who and how many, and is never cleared. |
+| `GET /api/kids-rooms` | admin (Bearer or the dashboard cookie) | `{"rooms":[{"room_id","name","chime","listen_sign","parents":[{"person_id","name","added_at","devices_confirmed_at","devices":[{"device_id","name","platform","can_listen","why_not"}]}]}],"people":[{"id","name","is_child"}],"limit_minutes"}`. `why_not`: `no_device_key`, `shared_screen`, `parent_device_unconfirmed`. `listen_sign`: how the room's connected device shows a listen-in (`light`, `screen`, `tray`, `none`, as above), null while it is offline; the card says it in words. |
+| `PUT /api/kids-rooms/{room_id}` | admin (Bearer) | Body `{"enabled", "chime", "parents": [person ids]}`. `enabled: false` unmarks the room (and drops its parents). `404 room_not_found` / `person_not_found`; `409 child_as_parent`. Returns the settings. |
+| `POST /api/kids-rooms/{room_id}/parents/{person_id}/allow-devices` | admin (Bearer) | Every phone linked to that parent up to now may listen. `404 not_a_parent`. |
+| `PUT /api/kids-rooms/people/{person_id}/child` | admin (Bearer) | Body `{"is_child"}`. Marking a child takes them off every kids' room's parents and out of the log's readers. |
+
+#### Phone app work (Android and iPhone)
+
+* A **Listen in** entry per room from `GET /api/kids-rooms/mine` (Rooms,
+  and the room's screen), behind the phone's lock-screen or biometric check
+  before every start (the device key proves the phone, not the hand).
+* The listening screen: **Listening to <room>**, the time left, **End**,
+  **Renew** (one tap, never automatic), a mute for talk-back (hold to talk
+  is fine), and a persistent "listening" notification while it runs, so the
+  phone always shows it is listening, also from the lock screen.
+* Each refusal code's words (table above).
+* The listen log (`GET /api/kids-rooms/log`) for adults: People or the
+  room's screen; hide it on `403`.
+* Home network only: no **Listen in** over the away path.
+
+### 3.13d Calls (1.6.0, phase C1: ringing at home)
+
+`domovoi/calls.py` (the core's ringing and the call sockets),
+`domovoi/calls_store.py` (the stored rules, both processes),
+`web/backend/api/calls.py` (settings, ring key, history), the voice side in
+`domovoi/handlers/dropin.py`, V114. Plain words:
+[SECURITY_PRIVACY.md, "Calls"](SECURITY_PRIVACY.md#calls).
+
+* **"Call <room>"** is another way to say "drop in on <room>": the room's
+  accept mode, the kids' room refusal and every drop-in rule apply. The
+  reply is "Calling the kitchen."
+* **"Call <person>"**, "ring <person>", "ring <person>'s phone" ring every
+  phone that person claimed that holds a line to the house right now
+  (`/v1/calls/listen` below). The first to answer wins; every other phone
+  gets `ring_cancel` `answered_elsewhere`; the room hears "Mom answered."
+  and then the drop-in bridge opens it (the call light, the connected
+  chime, music paused, the call log).
+* Who X is decides it, never a model: a room, then a person of the
+  household, then a friend house ("I can't call other houses yet. You can
+  send them a message instead."); a phone number gets "I can only call rooms
+  and people in this house. I can't call phone numbers." The call path takes
+  only those, plus one plain word that is nobody's name here ("call
+  Victor": "I don't know anyone called Victor here."); anything else ("call
+  the police", "ring the alarm", "call the dog", "call me Bob") goes on
+  through the rest of the router. A name several people have (two people
+  called Joe, or three whose first name is Alex): "There are two people
+  called Joe. Say their full name." A room and a
+  person with one name: "There's a room and a person called Dad. Say "ring
+  Dad's phone" for the person, or "drop in on the dad" for the room."
+* Typed chat, a phone's chat and the dashboard: "Calls start from a room or
+  from the app's Rooms screen." No pretend call.
+
+**Who can be rung.** A household member's own phones: claimed by them
+(`devices.owner_person_id`), holding a device key and a ring key, not a
+shared screen. Never a guest, a shared screen or an unclaimed phone. A
+phone in room mode is a room, not a person's phone: the app closes its
+ringing line while it is in room mode. A call started IN a kids' room rings
+only the phones that pass that kids' room's confirmed-device rule (the
+person must be one of its parents, and the phone's claim confirmed there),
+the rule listen-in uses.
+
+**What the room says** (nothing else is offered after any of these):
+
+| When | The room says | Log `end_reason` |
+|---|---|---|
+| ringing | "Calling Mom." then a soft ringback every few seconds | `ringing` (status) |
+| answered | "Mom answered." then the connected chime | `ended` / `timed_out` / `failed` when it ends |
+| every phone declined, or nobody answered in `DROPIN_RING_TIMEOUT_SEC` (30 s) | "Mom didn't answer." (the same words for both) | `no_answer` |
+| every phone that answered said busy | "Mom is on another call." | `busy` |
+| none of her phones holds a line now | "Mom's phone isn't connected to the house right now, so I can't ring it." | `unreachable` |
+| "Rooms can ring me" off, or "Don't ring me" on | "Mom has asked not to be rung right now." | `not_rung` |
+| an admin turned ringing off for her | "An admin has turned ringing off for Mom." | `not_rung` |
+| from a kids' room, no phone confirmed there | "I can't ring Mom from this room. An admin can confirm Mom's phones in this room's kids' room settings." | `no_confirmed_phone` |
+| answered, but the phone's audio never opened | "Mom's phone couldn't open the call." | `not_connected` |
+| the room said "hang up" / "cancel the call" while it rang | "Okay, I stopped calling Mom." | `cancelled` |
+| too many calls | "That's a lot of calls. Try again in a few minutes." | (none) |
+
+**A room asked first** (ring mode, confirm mode, or its "Ask first" in
+quiet hours) has `DROPIN_RING_TIMEOUT_SEC` (30 s) to say yes, from a room or
+a phone alike. No answer, or a "no": a calling room hears "The office didn't
+answer." (the same words for both); a phone gets `dropin_end` `no_answer` or
+`declined` (at once). A phone's call from away that stops while the room is
+asked is logged `cancelled` with its own `end_reason`: `caller_cancelled`
+(the phone hung up) or `calls_off` (calls, or calls from away, were
+switched off); the room's question is withdrawn at once. A "yes" after that is "That call has ended." and opens
+nothing. A phone's call into a room is logged with the phone as the caller,
+also when the room declined (`declined`) or never answered (`missed`,
+`no_answer`).
+
+Limits: a room starts at most 10 calls (any kind) in 10 minutes, and a
+"call Mom" that was refused or found nobody reachable counts too; one
+person is rung by one room at a time, and at most 6 times an hour from any
+one room (each room has its own budget); a phone starts at most 20 calls
+into rooms an hour (`/v1/dropin` refuses the 21st with `rate`); a room that
+is ringing someone is busy for drop-ins.
+
+**"Home network only"** means the caller's address is not a public one
+(`net_safety.is_home_peer`, one rule for the core and the web): private ranges,
+loopback, link-local and the 100.64.0.0/10 shared range (a Tailscale tailnet counts
+as home); an address that can't be read is refused. **Its limit:** on a house whose
+core sits behind a NAT or a port proxy (the Windows install's WSL distro, a Docker
+port mapping) every caller looks private, so there "home only" rests on the
+household token, the device key and the ring key, not on the address.
+
+
+#### The ring key
+
+When a person first turns calls on for a phone, the app makes an
+**Ed25519** key pair (Android: `net/Ed25519.kt`; iPhone: CryptoKit
+`Curve25519.Signing`), keeps the private half next to the device key, and
+registers the public half with `POST /api/calls/ring-key`, only after
+`IdentityGate` has proved the house on this network:
+
+```
+POST /api/calls/ring-key          (web :6369, home network only)
+X-Device-Token: <household token>
+X-Domovoi-Device-Key: <device key>
+X-Requested-With: <anything>
+{"pub": "<32-byte Ed25519 public key, unpadded base64url, 43 characters>"}
+
+200 {"ok": true, "device_id": "<this device's id>", "claimed": true,
+     "fingerprint": "SHA256:<the house identity fingerprint>"}
+400 {"code": "bad_key"}            not 32 bytes of unpadded base64url (or all zeros)
+401 {"code": "device_key_required"} (or the device tier's own 401)
+403 {"code": "lan_only"}           not from the home network
+409 {"code": "guest"}              a guest or a shared screen
+```
+
+One per device: a new one replaces the old. `DELETE /api/calls/ring-key`
+(device tier + device key) drops it. The key counts only while it is no
+older than the device's key and newer than the household token's last
+change: **a device key reset or a household token change drops it** (the
+app registers again), and so does removing the device. The phone should
+check `fingerprint` equals the one it pinned and use **its pinned value**
+when signing, never this answer's.
+
+#### The proof (both sockets)
+
+Right after the socket is accepted, before anything else, the house sends
+
+```json
+{"type":"challenge","challenge":"<32 random bytes, unpadded base64url, 43 characters>"}
+```
+
+and the phone answers within **10 seconds** with one text frame
+
+```json
+{"sig":"<64-byte Ed25519 signature, unpadded base64url, 86 characters>"}
+```
+
+signed with its ring key over the UTF-8 bytes of four lines joined by a
+single `\n` (no trailing newline, no spaces added):
+
+```
+domovoi-calls-listen-v1          (the audio socket: domovoi-calls-audio-v1)
+<device_id>                      (the audio socket: the call_id)
+<challenge, exactly as received>
+<house identity fingerprint as the phone pinned it, e.g. SHA256:Xx...>
+```
+
+A wrong, late, malformed or missing signature (or a binary frame first)
+closes the socket with code **4401**, reason `ring_key_proof`. A challenge
+is good once. **Five bad signatures in ten minutes** refuse that device for
+ten minutes (`too_many_tries`, before a challenge). Only a `sig` that
+arrived and didn't verify counts: a timeout, a dropped socket, a binary,
+oversize or unreadable frame closes the socket the same way but doesn't
+count toward the lockout.
+
+#### `WS /v1/calls/listen` (core :6370): the ringing line
+
+Headers: `X-Device-Token` (or an admin Bearer) AND `X-Domovoi-Device-Key`.
+Home network only. Refusals are one `{"type":"error","code":…}` frame and
+a `1008` close, before a challenge:
+
+| `code` | When |
+|---|---|
+| `unauthorized` / `setup_required` | no household credential / before setup |
+| `not_home_network` | the caller's address is public, or can't be read |
+| `cross_origin` | a browser page from another origin |
+| `device_key_missing` | no device key, or one the house doesn't know |
+| `shared_screen` | the device is a shared screen |
+| `not_claimed` | nobody has said "This is me" on this phone |
+| `no_ring_key` | no ring key, or one a reset or token change dropped: register it again |
+| `too_many_tries` | locked out after failed proofs (ten minutes) |
+| `identity_unavailable`, `unavailable` | the house can't run the check now: try again later |
+
+After the proof:
+
+| Frame (server → phone) | Meaning |
+|---|---|
+| `{"type":"listening","calls":1,"ring_timeout_sec":30}` | the line is up: this phone can be rung |
+| `{"type":"ring","call_id":"<43 chars>","from":{"kind":"room","room_id":"kitchen","label":"Kitchen"},"ring_until":"<ISO 8601 UTC>"}` (`label`: the room's name in Settings) | ring: show the incoming call ("Kitchen is calling") with Answer and Decline. Never answer by itself |
+| `{"type":"ring_cancel","call_id":…,"reason":"answered_elsewhere" \| "caller_ended" \| "timeout"}` | stop ringing; a missed call for the Calls list |
+| `{"type":"answered","call_id":…,"audio_path":"/v1/calls/<call_id>/audio","open_within_sec":10}` | this phone won: open the audio socket now |
+| `{"type":"error","code":"already_answered" \| "not_ringing","call_id":…}` | the answer lost, or the call is gone |
+| `{"type":"pong"}` | to `ping` |
+
+| Frame (phone → server) | Meaning |
+|---|---|
+| `{"type":"answer","call_id":…}` | a person pressed Answer |
+| `{"type":"decline","call_id":…,"reason":"declined" \| "busy"}` | a person pressed Decline, or the phone is already in a call (Domovoi's or the phone network's): `busy` |
+| `{"type":"ping"}` | optional keepalive |
+
+Text frames over 1 KiB are ignored. One line per phone: a newer line ends
+the older one (close `1000`, reason `replaced`). Every 30 seconds the house
+reads again the household credential, the device key, its claim and its
+ring key; a change closes `1008` (`device_changed`, or the live-microphone
+reason for a lost credential). A phone that drops its line while it rings
+counts as not answering. **The line's coming and going is never written
+anywhere**: not a table, not a log line, not the device's "key last used".
+
+#### `WS /v1/calls/{call_id}/audio` (core :6370): the answering phone's audio
+
+Open it within **10 seconds** of `answered`, from the phone that answered,
+with the same headers as the line. Gates: the line's, then the call id
+must be an answered call for THIS device, still in its 10 seconds, and not
+used before (`no_such_call` otherwise, `bad_call_id` for a malformed id);
+the id is used up when the socket is accepted. Then the proof, with
+`domovoi-calls-audio-v1` and the call id. After it: the `/v1/dropin` wire
+exactly, both ways:
+
+* server → phone: `{"type":"dropin_start","peer_room":"kitchen","peer_label":"Kitchen","audio_sample_rate":16000,"full_duplex":true}` (`peer_label`: the room's Settings name, as in the ring; every frame a phone gets names a room this way), binary 16 kHz mono int16 PCM (the chimes and the room), and `{"type":"dropin_end","reason":…}`;
+* phone → server: binary 16 kHz mono int16 PCM from the voice-communication
+  (echo-cancelled) path, and `{"type":"dropin_end"}` to hang up.
+
+`{"type":"error","code":"call_gone"}` then a close: the room hung up first.
+The call id is 32 random bytes; it never appears in a log (the core logs
+the path as `/v1/calls/{call_id}/audio`). The room's own `dropin_start`
+carries `peer_label` set to the person who answered.
+
+#### Routes (web :6369)
+
+| Method + path | Who | What |
+|---|---|---|
+| `POST` / `DELETE /api/calls/ring-key` | device tier + device key; `POST` home network only, not before setup | above |
+| `GET /api/calls/me` | device tier + the device key of a claimed device (`409 not_claimed`, `409 guest`) | `{"person_id","name","rooms_can_ring","do_not_ring","do_not_ring_until","do_not_ring_until_turned_off","ringing_off_by_admin","can_be_rung","phones":[{"device_id","name","platform","can_ring","why_not"}],"this_device"}`. `why_not`: `no_device_key`, `shared_screen`, `calls_not_set_up`. Whether a phone is connected right now is not here (it isn't kept) |
+| `PUT /api/calls/me` | the same, device tier | Body `{"rooms_can_ring"?: bool, "do_not_ring"?: "hour" \| "morning" \| "until_off" \| "off"}`. `morning` lasts until the house's quiet hours end (07:00 when none). Returns the same as `GET` |
+| `GET /api/calls/people` | admin (Bearer or the dashboard cookie) | `{"people":[{"person_id","name","is_child",…the choices…,"phones_that_can_ring"}]}` |
+| `PUT /api/calls/people/{person_id}` | admin (Bearer) | Body `{"ringing_off": bool}`: turn ringing off for one person. `404 person_not_found` |
+| `GET /api/calls/rooms/{room_id}` | household read | `{"room_id","ask_first"}` |
+| `PUT /api/calls/rooms/{room_id}` | admin (Bearer) | Body `{"ask_first": bool}`: the room's "Ask first for calls from away and in quiet hours", **off by default**. On: during the room's quiet hours a call into it rings the room first ("The kitchen wants to drop in. Should I let them in?", or "Sam is calling from a phone. Should I let them in?"), whatever `DROPIN_ACCEPT_MODE` says. A phone's call from away asks too, at any hour |
+| `GET /api/calls/history?room=&limit=&before_id=` | an admin (every call), or a household member (a keyed, non-shared device claimed by a person: the calls they made or received); else `403 not_a_household_member` | `{"calls":[…],"scope":"all" \| "mine"}`, newest first. Call: `id`, `kind` (`room_room`, `phone_room`, `room_person`), `from` (`{"kind":"room","room_id","name","person_id","person_name"}` or `{"kind":"phone","person_id","name","device_name"}`), `to` (`room`, `person` or `phone`), `answered_by` (`{"device_name"}` or null), `status`, `outcome` (the table above, and `declined` for a phone's call a room said no to), `via` (`lan`, or `direct` for a call from away), `future_proof` (a call from away whose link was Future-proof), `started_at`, `answered_at`, `ended_at`, `duration_sec`, `live` |
+
+The log keeps who called, from which room or phone, whom, when and how it
+ended; never audio, an address, a key or a token. It is kept as long as
+voice history.
+
+#### Calls from away (1.6.0: the signalling, C2 and C2b; the audio, C3)
+
+`domovoi/calls_away.py` (the core's answers), `domovoi/away/wire.py` (the
+schema), `domovoi/away/listener.py` (the ring-only link). New `op`s inside
+the away chat link (AWAY-CHAT-WIRE.md section 4; DAC1 or DAC2, no `proto`
+change). An older house answers them `ERR bad_request` ("unknown op"): hide
+away calling there. **Audio never goes over Tor**: it goes on a direct link
+through the fast-transfer helper (`domovoi/calls_away_media.py`,
+`domovoi/fh_direct/src/call.js`). That needs the helper running (Friend
+Houses and fast transfer on, the internet answer not "never", not a Mac
+house) with its Opus codec. When it isn't, `call.listen`'s answer says
+`"audio": false` and every call from away ends with `ERR helper_down`; the
+apps show away calling only when `audio` is true. While it is, the signed
+away **status** document carries `"calls": 1` (the enrolment document
+never does).
+
+| `REQ` | Body (closed: any other key is `ERR bad_request`) | Answer |
+|---|---|---|
+| `call.listen` | `{"op": "call.listen", "ring_only"?: bool}` | `RESP {"calls": 1, "audio": bool, "ring_timeout_sec": 30, "stun": [{"host", "port"}], "outside_lookups": bool}` (the house's STUN list, as `call.media` gives it, so the phone can learn its own internet address before it sends its candidates; empty and `false` when the house doesn't ask outside servers), and the request **stays open**: `EVENT`s `{"type": "ring", "call_id", "from": {"kind": "room", "room_id", "label"}, "ring_until"}` and `{"type": "ring_cancel", "call_id", "reason": "answered_elsewhere" \| "caller_ended" \| "timeout"}`, exactly as on the home line (§3.13d). A newer listen of the same phone (home or away) ends the older one with the last `EVENT` `{"type": "listen_ended", "reason": "replaced"}`. |
+| `call.answer` | `{"op", "call_id"}` | `RESP {}`, or `ERR already_answered` / `not_ringing`. Then send `call.media`; the room's call must be connected within 45 s. |
+| `call.decline` | `{"op", "call_id", "reason"?: "declined" \| "busy"}` | `RESP {}` |
+| `call.start` | `{"op", "room_id", "client_id"}` (a lower-case UUID): a phone calls a room, **from the app's open screen on an unlocked phone only** | `RESP {"call_id", "state": "connecting"}` (nothing reaches the room yet), or `ERR` below. Then send `call.media` within 20 s. |
+| `call.media` | `{"op", "call_id", "pub", "token_half", "pq_half", "candidates"}`: `pub`, `token_half`, `pq_half` 32 bytes each, unpadded base64url (43 characters); `candidates` at most 16 of `{"family": 4 \| 6, "kind": "lan" \| "ipv6" \| "upnp" \| "forward" \| "stun" \| "guess" \| "cached", "address", "port"}` | `RESP {"pub", "token_half", "pq_half", "candidates", "stun": [{"host", "port"}], "outside_lookups": bool, "go_delay_ms", "step": "punch" \| "dial"}` (the house's key, token half and `pq_half`, the same encoding; its internet-facing candidates, never its LAN addresses), and the request **stays open** for the call: `EVENT`s `{"type": "connected", "future_proof": bool}`, `{"type": "room_ringing", "label"}` (an ask-first room is being asked), `{"type": "open", "label"}` (the room is in the call), and last `{"type": "ended", "reason"}`, which ends it. `reason`: `ended`, `link_lost`, `damaged`, `no_direct_path`, `helper_down`, `calls_off`, `calls_away_off`, `declined`, `no_answer`, `target_busy`, `failed`. Before the `RESP`: `ERR no_direct_path` when no candidate passes the filter below, `ERR helper_down`, `ERR busy` (this call is already connecting), `ERR cancelled` (hung up, or the away connection closed, while it connected), `ERR calls_off` / `calls_away_off` (switched off meanwhile). A call stopped while it connects never reaches the room, and an ask-first room's ringing stops at once. At most 2 per call (`ERR rate`). |
+| `call.result` | `{"op", "call_id", "connected": true, "step": "dial" \| "ipv6" \| "punch"}` or `{"op", "call_id", "connected": false, "reason": "no_direct_path" \| "link_lost" \| "timeout" \| "udp_blocked" \| "cancelled" \| "failed"}` | `RESP {}`; `ERR not_ringing` from a phone that isn't the call's |
+| `call.hangup` | `{"op", "call_id"}` | `RESP {}` |
+
+**The phone's addresses are filtered** before the helper would send a
+single probe (Security's C3): never loopback, multicast, unspecified,
+link-local, reserved, broadcast or IPv4-mapped IPv6 (the friend-house
+rule), and only a **globally routable** address (no 10/8, 172.16/12,
+192.168/16, 100.64/10, fc00::/7, and no Teredo 2001::/32, 6to4 2002::/16
+or NAT64 64:ff9b::/96 and 64:ff9b:1::/48, which can carry a private IPv4
+address), never one of the house's own, the family
+matching the address, each once. Dropped ones are counted, never probed.
+After the house's NAT probe the list is filtered again with its public and
+mapped addresses, and the helper checks every address once more itself, refusing too any of the house's
+own addresses (LAN, IPv6, public, mapped) on any port.
+
+**The direct link** (CALLS.md 4): the phone is the initiator, the house
+the responder. The attempt id is the call id's first 16 bytes (the call
+id is 32 bytes, base64url). Both ends run `step` after `go_delay_ms`, with
+TRANSPORT.md's probes, tokens and key checks. The psk mixed into the
+link's keys is `HKDF-SHA256(salt = the call id's 32 bytes, ikm =
+pq_half_phone || pq_half_house, info = "domovoi-call-direct-pq-v1")`.
+Audio is Opus (16 kHz mono, VOIP, 20 ms frames, 24 kbit/s, FEC and DTX) in
+secret-stream's unordered messages, each with the 10-byte call header
+(`cver` 1, `kind` 1 audio / 2 keepalive / 3 report / 4 bye, `seq` u32 BE,
+`ts` u32 BE, then the body: an Opus packet of 1 to 400 bytes, or a report
+of loss %, late %, jitter ms and buffer ms as u8, u8, u16, u16). A
+keepalive every second when there is nothing else to send, a report every
+2 s, and no message for 10 s ends the call (`link_lost`). 50 bad messages
+end it (`damaged`); at most 120 messages a second are looked at.
+**`future_proof`** is true only when the helper mixed the psk into the
+link's keys (secret-stream derives its message keys from the mixed
+handshake hash) and this away connection is DAC2. Show "Future-proof" then
+and no label otherwise. A lost packet is recovered from the next packet's in-band FEC when that
+has arrived, else concealed by libopus (never played as silence). A call whose link is lost isn't reconnected in
+this build: it ends.
+`go_delay_ms` is 250; the `RESP` usually comes within a few seconds (a
+call's NAT probe reuses the router it last found and waits for STUN at
+most 2.5 s). A room's call answered away says "Dad answered." only once
+the link is up; the room hears the ringback until then.
+
+**`ERR` codes**, each with `detail` in plain words the app may show as it
+is: `calls_off` ("Calls are turned off in this house."), `calls_away_off`
+("Calls from away are turned off in this house."), `room_offline`,
+`room_no_aec` ("That room can't take calls. It needs a microphone that
+cancels echo."), `room_busy`, `kids_room`, `not_allowed` (the ring-only
+link), `no_direct_path` ("This network doesn't give the phone an address
+the house can reach."), `helper_down` ("This house can't carry calls from
+away right now."), `already_answered`, `not_ringing`, `busy` (one live away call
+per phone, two for the house, counting rooms' calls an away phone answered), `rate` (`retry_after`; 20 calls into rooms
+an hour per phone), `not_a_member` (an unclaimed phone or a shared screen),
+`unavailable`, `cancelled` ("The call was ended before it connected.").
+
+**The ring-only link** (Android's "Ring this phone when I'm away", CALLS.md
+5.5): a connection whose **first** request is `{"op": "call.listen",
+"ring_only": true}`. From then on only `call.listen`, `call.answer`,
+`call.decline`, `call.media`, `call.result` and `call.hangup` pass;
+`call.start`, every `chat.*` request and `away.leave` are `ERR
+not_allowed`. A ring-only listen that isn't the connection's first request
+is `ERR not_allowed`. The house closes it after `CALLS_RING_LINK_MAX_AGE_H`
+hours (24; at least 0.1, a smaller value is read as 0.1) with `BYE {"code": "max_age"}` (a new `BYE` code), never during
+a call; then make a fresh handshake. It never lives past 26 hours (38
+while a call's `call.media` is open on it). Any away link with a `call.media` open is never closed as idle (120 s
+without a frame from the phone), so a call's link stays while the audio goes
+direct; the apps still `PING` it about once a minute during a call. Nothing
+records when a phone's link was up.
+
+**Who is rung away:** a household member's own phone (claimed, not a
+shared screen) holding a current away chat enrolment, while its
+`call.listen` is open. A call from a kids' room rings only phones confirmed
+there, as at home.
+
+#### Phone app work (Android and iPhone, the Mac session)
+
+The exact contract for the apps is in the design note CALLS-PHONE-C1.md;
+in short: the ring key (make, store, register, sign); the ringing line
+only after `IdentityGate`; the incoming call screen with Answer and
+Decline, never answering by itself; the audio socket within 10 seconds of
+`answered`; "Rooms can ring me", "Don't ring me" and "Phones that ring for
+you" in Settings → Calls; a Calls list from `/api/calls/history`; a phone
+starts a call only from the open, unlocked app; a phone in room mode closes
+its ringing line.
 
 ### 3.14 Documents (homegrown editors)
 
@@ -2968,10 +4014,10 @@ one its key resolves to, never an id the caller names. Errors are
 
 | Route | Tier | Body / query | Notes |
 |---|---|---|---|
-| `POST /api/away/enroll` | Device, **after setup** (501 before an admin exists), **LAN only** | `{"tor_auth_pub": "<52 chars: base32, upper case, no padding>", "noise_pub": "<43 chars: base64url, no padding>", "challenge": "<optional nonce>"}` | Sets away chat up for this phone, or replaces both of its keys (re-pairing, a lost Keychain). `200 {"onion": "<56>.onion", "port": 80, "house_noise_pub": "<43 chars>", "proto": 1, "state": "ready" \| "publishing" \| "starting", "seconds_left": int \| null, "signed": {...}}`. `signed` is `{"algorithm": "ed25519", "public_key": "<server identity public key, standard base64>", "doc": {...}, "signature": "<standard base64>"}`, the server identity key (the one `/api/health?challenge` proves and the app pinned at pairing) signing `domovoi-away-enroll-v1` + `\n` + the canonical JSON of `doc` (keys sorted, `,` and `:` with no spaces, UTF-8). `doc` is `{"kind": "away_enroll", "device_id", "noise_pub", "tor_auth_pub", "onion", "port", "house_noise_pub", "proto", "issued_at"}`: the phone's two keys exactly as the house stored them (`noise_pub` base64url without padding, `tor_auth_pub` upper-case base32 without padding), the same onion, port, house key and protocol as the top level, and `issued_at` in integer epoch seconds; plus `"challenge"` when the request sent one (the health challenge's alphabet, at most 128 characters), so an old answer can't be replayed as this one. The app keeps nothing until the key is its pinned one, the signature verifies, `doc` holds its own keys and device id, and `doc` matches the top level; an answer without `signed` is refused. `domovoi/tests/data/away_enroll_vector.json` is a fixed test vector (a test seed, the doc, the signed bytes, the signature) for checking an encoder. Every enrolment and key replacement adds a line to System → Chat from away. `house_noise_pub` is the house's away Noise key, never the Friend Houses session key. `starting`: the onion is being brought up (the first phone's enrolment restarts Tor; later ones ride a batched reload); connect anyway. `publishing`: Tor has this phone's key and is putting the onion's new descriptor out (about a minute after a reload, two after a Tor start; it ends early once a request from the phone arrives over the onion); connect anyway. `seconds_left`: while `publishing`, the core's estimate of the seconds left in that window (an int, rounded up, never negative; the descriptor may land sooner); null in every other state. An app treats a state it doesn't know as `starting`. Refusals: `400 bad_key` (a key's shape or length, the two keys the same, or a key another phone holds), `401 device_key_required` (no or a wrong device key) or the device tier's own 401/403, `403 lan_only` (the caller's address isn't private, link-local or loopback), `409 away_off` (an admin turned it off), `409 internet_off` (the internet answer is "never"), `409 guest` (a shared screen, or a caller with no household credential), `400 bad_challenge` (a challenge with characters that can't be signed), `503 identity_unavailable` (the server identity key can't be read; nothing was enrolled). |
+| `POST /api/away/enroll` | Device, **after setup** (501 before an admin exists), **LAN only** | `{"tor_auth_pub": "<52 chars: base32, upper case, no padding>", "noise_pub": "<43 chars: base64url, no padding>", "challenge": "<optional nonce>"}` | Sets away chat up for this phone, or replaces both of its keys (re-pairing, a lost Keychain). `200 {"onion": "<56>.onion", "port": 80, "house_noise_pub": "<43 chars>", "proto": 1, "state": "ready" \| "publishing" \| "starting", "seconds_left": int \| null, "signed": {...}}`. `signed` is `{"algorithm": "ed25519", "public_key": "<server identity public key, standard base64>", "doc": {...}, "signature": "<standard base64>"}`, the server identity key (the one `/api/health?challenge` proves and the app pinned at pairing) signing `domovoi-away-enroll-v1` + `\n` + the canonical JSON of `doc` (keys sorted, `,` and `:` with no spaces, UTF-8). `doc` is `{"kind": "away_enroll", "device_id", "noise_pub", "tor_auth_pub", "onion", "port", "house_noise_pub", "proto", "issued_at"}`: the phone's two keys exactly as the house stored them (`noise_pub` base64url without padding, `tor_auth_pub` upper-case base32 without padding), the same onion, port, house key and protocol as the top level, and `issued_at` in integer epoch seconds; plus `"challenge"` when the request sent one (the health challenge's alphabet, at most 128 characters), so an old answer can't be replayed as this one. The app keeps nothing until the key is its pinned one, the signature verifies, `doc` holds its own keys and device id, and `doc` matches the top level; an answer without `signed` is refused. `domovoi/tests/data/away_enroll_vector.json` is a fixed test vector (a test seed, the doc, the signed bytes, the signature) for checking an encoder. Every enrolment and key replacement adds a line to System → Chat from away. `house_noise_pub` is the house's away Noise key, never the Friend Houses session key. `starting`: the onion is being brought up (the first phone's enrolment restarts Tor; later ones ride a batched reload); connect anyway. `publishing`: Tor has this phone's key and is putting the onion's new descriptor out (about a minute after a reload, two after a Tor start; it ends early once a request from the phone arrives over the onion); connect anyway. `seconds_left`: while `publishing`, the core's estimate of the seconds left in that window (an int, rounded up, never negative; the descriptor may land sooner); null in every other state. An app treats a state it doesn't know as `starting`. Refusals: `400 bad_key` (a key's shape or length, the two keys the same, or a key another phone holds), `401 device_key_required` (no or a wrong device key) or the device tier's own 401/403, `403 lan_only` (the caller's address isn't private, link-local or loopback), `409 away_off` (an admin turned it off), `409 internet_off` (the internet answer is "never"), `409 guest` (a shared screen, or a caller with no household credential), `400 bad_challenge` (a challenge with characters that can't be signed), `503 identity_unavailable` (the server identity key can't be read; nothing was enrolled), `503 starting` (the house can speak the new handshake but is not ready; nothing was enrolled; for the first phone the call waits up to 45 seconds first). |
 | `DELETE /api/away/enroll` | Device, **LAN only** | — | This phone turns away chat off for itself (or is unpairing): its keys are revoked at once for the Noise check, and its Tor key goes in the next batched reload. Always `200 {"ok": true}`. Away from home, the onion's `away.leave` request does the same. |
 | `GET /api/away/status?challenge=` | Device | — | `{"house": "on" \| "away_off" \| "internet_off", "enrolled": bool, "state": "ready" \| "publishing" \| "starting" \| null, "seconds_left": int \| null, "signed": {...}}`: why the onion can or can't be reached (the onion itself never says). `publishing` and `seconds_left` as for the enrolment above. `signed`, only while this phone is enrolled: the same envelope as the enrolment's, with `doc.kind` `"away_status"`, over what the house holds for this device NOW (`device_id`, `noise_pub`, `tor_auth_pub`, `onion`, `port`, `house_noise_pub`, `proto`, `issued_at`, and `challenge` when the optional `?challenge=` was given), signed as `domovoi-away-status-v1` + `\n` + the canonical JSON. A signed status whose keys aren't the phone's own means another enrolment replaced them: the app turns it off (`DELETE /api/away/enroll`) and enrols again. No `signed` when the phone isn't enrolled. `400 bad_challenge` as above. Works off the LAN, but only at home is it useful. |
-| `GET /api/away/phones` | Admin (read) | — | System → Chat from away: `{"on", "house", "phones": [{"device_id", "name", "platform", "enrolled_at", "updated_at", "last_enrolled_at", "current"}], "log": [{"at", "device_id", "name", "kind": "enrolled" \| "set_up_again"}]}`. `current` is false for an enrolment that no longer counts (the device holds another key now, or is a shared screen). `last_enrolled_at`: its last enrolment or key replacement. `log`: one line per enrolment and key replacement, newest first, the last 50 (household setting `away_chat_log`), so a surprise enrolment is seen. |
+| `GET /api/away/phones` | Admin (read) | — | System → Chat from away: `{"on", "house", "phones": [{"device_id", "name", "platform", "enrolled_at", "updated_at", "last_enrolled_at", "current", "pq"}], "log": [{"at", "device_id", "name", "kind": "enrolled" \| "set_up_again"}]}`. `current` is false for an enrolment that no longer counts (the device holds another key now, or is a shared screen). `last_enrolled_at`: its last enrolment or key replacement. `pq`: `"protected"` (the phone is pinned to the hybrid DAC2 protocol), `"needs_update"` (not pinned, and its last connection since it enrolled was the older DAC1 protocol, so its app is older than the first one that speaks DAC2) or `null` (it hasn't connected since it enrolled, it isn't `current`, or this house doesn't speak DAC2 itself); the page words them with the Future-proof lines. `log`: one line per enrolment and key replacement, newest first, the last 50 (household setting `away_chat_log`), so a surprise enrolment is seen. |
 | `DELETE /api/away/phones/{device_id}` | Admin, security tier (`X-Requested-With`) | — | Removes one phone's away chat, as the phone's own DELETE does. 404 when it has none. |
 | `PUT /api/away/setting` | Admin, security tier (`X-Requested-With`) | `{"on": bool}` | "Chat from away" for the house (on by default; stored as the household setting `away_chat`). Off removes the away onion and closes open connections with `BYE away_off`; enrolled phones keep their keys for when it's back on. `200 {"on", "house"}`. |
 
@@ -2989,7 +4035,11 @@ the OpenAPI document) is the core's relay of one phone request to the chat
 code here, taken only from loopback with the household token **and** the
 core's bridge secret of this start; the core's own `POST /v1/away/reconcile`
 and `GET /v1/away/state?device=` (device tier after setup, 501 before an
-admin exists: `{"state", "seconds_left"}`)
+admin exists: `{"state", "seconds_left", "pq", "pq_pending", "pq_idle", "calls"}`; `pq`: the house speaks
+DAC2, so the enrolment and status documents are v2, see
+[FRIEND_HOUSES_WIRE.md](FRIEND_HOUSES_WIRE.md); `pq_pending`: it can but is not
+ready yet, so nothing v1 is signed; `pq_idle`: pending only because no listener
+runs yet, no phone being enrolled)
 let the web say the phones changed and ask whether the onion is up.
 
 **On the onion** (the wire is the phone builders' contract, design note
@@ -3001,7 +4051,14 @@ most 4, unknown keys refused). The request set is closed: `chat.list`,
 `chat.history` (both also say `ai_off` and `ai_off_notice`, as the home
 thread list and messages do), `chat.send` (text up to 32,000 code points, an optional
 JPEG or WebP picture up to 1 MiB with its sha256, an optional phone admin
-grant counting for that turn only), `chat.stream`, `chat.cancel` and
+grant counting for that turn only), `chat.stream`, `chat.cancel`,
+`chat.lookup` (1.6.0: `{chat_id, message_id, decision}` with `decision`
+`once`, `chat` or `no`, the answer to a web-lookup permission card on that
+assistant row, run through the home `POST /api/chat/threads/{id}/lookups/{message_id}`;
+`RESP {chat_id, message_id}` then the reply's events as a send's, `ERR
+already_answered` for a card already answered, `not_found` for no card;
+it counts as a send, and `chat.history` says `lookup_cards: true` on a house
+that takes it) and
 `away.leave` (no fields: the phone turns away chat off for itself, the
 same as its `DELETE /api/away/enroll` at home; the core answers it, only
 ever for the calling phone, with `RESP {}`, then closes that phone's
@@ -3057,6 +4114,8 @@ conversational one and the tool-routing one — switchable independently.
 | `GET /api/models/slots` | — | **Device read** (at the core). Proxy → core `GET /v1/admin/model-slots`: "Answers at once" on the Models page. |
 | `POST /api/models/slots` | `{mode: "auto"\|"1"\|"2"\|"3"}` | **Admin.** Saves `ollama_parallel` through the core's `POST /v1/admin/config`; the core checks again within seconds. |
 | `GET /api/models/memory` | — | **Admin read.** Proxy → core `GET /v1/admin/memory`: where the server's memory goes, for Settings → System → Health's memory row. |
+| `GET /api/models/memory-use` | — | **Admin read.** Proxy → core `GET /v1/admin/memory-use`: Health's Memory use card (the choice, the learned talking hours, the honest numbers, Lowest memory's offers). |
+| `POST /api/models/memory-use` | `{mode: "smart"\|"always_ready"\|"lowest"}` | **Admin security.** Saves `memory_use` through core `POST /v1/admin/config`; the loaded voice models get the new choice's keep-alive at once. |
 | `GET /api/models/host-limits` | — | **Admin read.** Proxy → core `GET /v1/admin/host-limits`: Health's "This PC" card (the Windows install). |
 | `POST /api/models/host-limits` | `{memory_gb, processors, restart_now}` | **Admin.** Proxy → core `POST /v1/admin/host-limits`. |
 | `GET /api/config/media-folders` | — | **Admin read.** Proxy → core `GET /v1/admin/media-folders`, plus `on_this_pc` (this browser runs on the Domovoi server: the loopback rule of `domovoi/local_peer.py`). Settings → Household → Media folders. |
@@ -3102,6 +4161,7 @@ fetching runs in a core background worker.
 |---|---|---|
 | `GET /api/health` | Open | `{status: "ok"\|"degraded", db_reachable, domovoi_reachable, stt, speech, identity, core_alive}`. `speech` passes the core's `/v1/health` `speech` block through (the voice turn watchdog: `state` `ok`/`slow`/`stalled`; `null` from an older core); the Health page's speech recognition row reads it. `core_alive`: `true` when the core answers, or when `/v1/health` doesn't but its event loop answers `GET /v1/alive` (running but can't serve, most likely its database); `false` when neither answers (stopped or frozen); `null` from an older web. Returns `200` even when degraded so the UI can render a partial-degradation banner. `stt` passes the core's `/v1/health` speech-recognition state through (`ok` / `fallback` / `unavailable` / `stub` / `not_loaded`; `null` when the core did not answer with one); it never makes `status` degraded. `identity` passes the core's identity block through from the same ping (`algorithm`, `public_key`, `fingerprint` — public by construction, the string Settings → About shows), and `?challenge=<nonce>` (1–128 characters from `A-Z a-z 0-9 . _ ~ -`, the alphabet the core signs; anything else is `400` here, before the hop) is forwarded to the core so the block also carries `challenge` and the core's `signature` over `domovoi-health-v1\n<nonce>`. `null` when the core did not answer or predates identity. The Android app pins the key the first time it talks to a server and demands this proof again after every network change before it sends the household token. |
 | `GET /api/health/recent-problems` | **Admin (Bearer), security read** (`501` before setup; `403` on the cookie alone) | Settings → System → Health → Recent problems; the page doesn't draw it before setup. `?limit=` (1–400). `{lines: [{at, level, logger, message, process, count, first_at, last_at}], max, core}`, newest first: the web's own last warnings and errors and the core's (`GET /v1/admin/health/recent-problems`, the caller's credential forwarded), each tagged `process: "core"\|"web"`. A line said again is one line: `count` (1 for a core from before it), `first_at`, `last_at`; the page shows "×37, last just now" beside it, and Copy and the report add " (×37 since <first_at>)". `max` is how many each process keeps (200). `core`: `"ok"`; `"unreachable"` when the core didn't answer (or answered 5xx), with the web's lines alone; `"unavailable"` when it answered otherwise (an older core without the route). Memory only, redacted like the log file (`domovoi/log_privacy.py`), and the core's lines are scrubbed once more here. |
+| `GET /api/docker-names/copy` · `POST /api/docker-names/copy/clear` | **Admin (Bearer), security tier** (`501` before setup; `403` on the cookie alone) | — | Settings → System → Health → "This is the house now" (shown only while the house is marked as a copy): the core's two routes above, relayed with the caller's credential. |
 | `GET /api/stats/latency` | **Device read** | Proxy → core `GET /v1/stats/latency` (§2.1), same `since` / `room` query and the same answer. `since` is parsed here, so a malformed one is this process's `422`; `502` when the core doesn't answer. The same tier at both hops; like every web→core hop it forwards the caller's headers. The Models page shows it as the "recent speech timings" line under speech-to-text. |
 
 ### 3.22 The static mount, and how a front-end change reaches a browser
@@ -3199,6 +4259,18 @@ credentials, with the same tiers checked here first. Every write needs
 | `POST /api/scan/jobs`, `/api/scan/jobs/{id}/next`, `/finish` (**Device**) | as §2.9 | A scan writes into Documents, so the Documents write policy applies first (the per-device block, `403`). `finish` drops the Documents listing cache, so the new PDF shows at once. Scan ids are 32 hex characters (`404` otherwise). |
 | everything else | | One to one with §2.9: `GET /api/printers`, `POST /api/printers/discover`, `POST /api/printers`, `PATCH /api/printers/{id}`, `POST /api/printers/{id}/rename` (**Admin**), `DELETE /api/printers/{id}` (**Admin**), `POST /api/printers/{id}/trust-certificate` (**Admin**), `/refresh`, `/identify`, `/test-page`, `GET /api/print/jobs` and `/api/print/jobs/{id}`, `POST /api/print/jobs/{id}/cancel`, `DELETE /api/print/jobs` (**Admin**), `GET` and `PUT /api/print/limits`, `GET /api/scan/jobs/{id}`, `POST /api/scan/jobs/{id}/cancel`, and the scan reader's `GET /api/scan/reads?path=`, `POST /api/scan/reads` (**Device**), `GET /api/scan/reads/{id}`, `/summary`, `/text`, `POST /api/scan/reads/{id}/cancel` (**Device**) (1.4.0; read ids are 32 hex characters). |
 
+### 3.23a The guest Wi-Fi card (1.6.0)
+
+`web/backend/api/guest_wifi.py` proxies §2.9a with the caller's
+credentials, the same tier checked here first; every write needs
+`X-Requested-With`. `GET /api/guest-wifi`, `PUT` / `DELETE /api/guest-wifi`,
+`POST /api/guest-wifi/print` (labelled with the calling device, as a print
+is), `GET` / `POST /api/guest-wifi/screens`, `DELETE
+/api/guest-wifi/screens/{id}`, `GET /api/guest-wifi/screen` (the
+`X-Guest-Wifi-Screen` header passed on), and `GET
+/api/satellites/{room}/guest-wifi` (the video satellite's kiosk; §2.9a's
+room route).
+
 ---
 
 ## 4. Plugin-mounted routes
@@ -3281,7 +4353,15 @@ for how to declare them.
 * Static assets serve from `GET /plugins/<slug>/static/<path>` (containment-
   checked), with `Cache-Control: no-cache` — an upgrade changes these files
   without changing their names, so they have to be revalidated or the old
-  panel keeps running (§3.22). Pages, nav entries, and realtime channels are
+  panel keeps running (§3.22). A pre-compressed file is sent as stored
+  with a `Content-Encoding` (1.6.0): `.gz` → `gzip` always; `.br` → `br`
+  only when `Accept-Encoding` allows it, otherwise the uncompressed file
+  of the same name without `.br` when there is one, else `406`, all with
+  `Vary: Accept-Encoding`; `.unityweb` by its first bytes (gzip, Unity's
+  brotli, or unlabelled). `Content-Type` is the inner file's (`.js` →
+  `application/javascript`, `.wasm` → `application/wasm`, unknown →
+  `application/octet-stream`). A `.tar.gz` is sent unlabelled as before.
+  Pages, nav entries, and realtime channels are
   announced through `GET /api/plugins/manifest` so the frontend needs no
   rebuild.
 * Plugin web code runs under an import guard: it can never pull core runtime

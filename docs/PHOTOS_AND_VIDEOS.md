@@ -53,7 +53,12 @@ of 20,000", that opens the same card.
 **Which folders.** Pictures (photos and videos), Videos, the other media
 folders (only their videos: album covers and scanned pages aren't photos),
 a plugin's media folders and a USB drive while it is plugged in (photos
-and videos). An admin can leave out a whole library or any folder in one
+and videos). Phone backups (1.6.0) put photos in Pictures › Phone backups
+and videos in Videos › Phone backups, so what the household's phones back
+up is part of Photos and Videos too, each file once; leave those folders
+out under **Excluded folders** if you'd rather they weren't. When an admin
+sets the Videos folder inside Pictures (or both to one folder), the Videos
+page still lists each video once. An admin can leave out a whole library or any folder in one
 under **Excluded folders**; Domovoi asks first when that deletes what it
 already worked out there.
 
@@ -196,14 +201,97 @@ by default** and an admin turns on **Use photo locations**.
 - **"At home"** means within 10 km of the Home location in Settings →
   Household. That is a town, not your address.
 
+## Organizing your photos (1.6.0)
+
+Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places**.
+
+- **Timeline:** every photo by the date it was taken, newest first.
+  Photos only: videos, phone camera clips included, are on the Videos
+  page, and can't be hearted or put in an album. **Jump to** picks a month. The search box still finds them by
+  words and times.
+- **On this day:** photos taken on today's date in earlier years, above
+  the Timeline ("3 years ago · Snow day"). An admin can also show it on
+  Home (Settings → Chat & AI → Photos and videos → **Show "On this day" on
+  Home**); it is never shown to a guest or on a shared screen.
+- **Favorites:** tap the heart on a photo. Each person has their own: the
+  heart works on a phone or browser that is yours ("this is me"), and a
+  photo shows who at home liked it. **Liked by …** shows someone else's.
+- **Albums:** hand-picked sets of photos. They live in Domovoi only; your
+  files are never moved or changed, and a photo can be in many albums.
+  Make one under Albums, or open a photo and choose **Add to album**, or
+  **Select** several on the Timeline. On your own phone or browser you can
+  choose who sees an album: **Everyone at home** or **Only me (the photos
+  stay in Pictures for everyone)**. Nobody else sees an "Only me" album,
+  not even an admin. Deleting an album never deletes photos. Albums are
+  changed from people's own phones and browsers: a shared screen, or a
+  browser that isn't anyone's, can look at them but not change them. Only
+  the person who made an album, or an admin, renames or deletes it.
+- **People:** the faces page (with **Recognize faces** on).
+- **Places:** photos by town, and **At home**, with **Use photo locations**
+  on. Not on a shared screen. There is no map.
+- **More like this:** on a photo, with **Understand photos and videos**
+  and AI on: up to 30 photos that share what is in it, its albums, people,
+  place or date, and **Load more**, never the same photo twice.
+
+With **Understand photos and videos** off, the Timeline, Favorites,
+Albums, Places and "On this day" still work; searching by what is in a
+picture, faces and More like this need it on. While it is off, search
+finds photos by their file and folder names (and, with **Use photo
+locations** on, their town), and descriptions, text
+and what is said in videos aren't shown, even ones worked out before.
+
+Deleting a photo through Files takes it out of its albums and favorites.
+Excluding its folder doesn't: when you include the folder again, the
+photo is back in its albums with its hearts.
+
+## Photos with friend houses (1.6.0)
+
+With Friend Houses and fast transfer on, an album can be shared with a
+friend house, kept in step one way: photos added here go there, photos
+taken out leave their copy (they keep one that someone there liked or put
+in another album). "Send to a friend" sends a few selected photos. See
+[Friend Houses](SECURITY_PRIVACY.md#photos-between-friend-houses-160) for
+what travels and what never does.
+
+* **What goes:** each photo rebuilt from its pixels (turned upright,
+  converted to standard colour, about 2048 px unless "Make photos smaller"
+  is unticked) with exactly one detail written back: the date taken, to the
+  minute. File names don't travel; photos are named by their date.
+* **What arrives:** decoded only in a decode-only container, rebuilt again
+  by this house from the pixels, stored in Pictures → From <friend> →
+  <album>, and added to an album that "Follows <friend>'s album".
+* **Received photos** aren't offered for sending on, and an album holding
+  some sends only this house's own. **Make my own copy** on a received photo
+  saves a copy in your Pictures that is yours.
+* **Faces** in received photos follow the faces switch, are grouped only
+  with that friend's photos, show in People under "From <friend>", are
+  never named or linked to this house's people automatically, and are
+  deleted with the photos or when the friendship ends.
+* **HEIC and edits:** the phones upload a HEIC photo with a JPEG copy of
+  the same name, and the latest edit of any photo as `<name>-edited.jpg`.
+  Photos pairs them by name in one folder, in any case (`IMG_1.HEIC`,
+  `IMG_1.jpg`, `IMG_1-edited.jpg`; or `IMG_1.HEIC`, `IMG_1.HEIC.jpg`,
+  `IMG_1.HEIC-edited.jpg` when `IMG_1.jpg` was already another photo) and
+  shows one picture: the edit, else the JPEG copy, else the original,
+  everywhere it lists photos (Timeline, search, More like this, On this
+  day and the Home card, Places, a person's photos, favorites and Liked
+  by). Files shows all three. Thumbnails, understanding, faces and friend shares use
+  the picture shown, so a face is counted once; when the edit is removed
+  (Revert on the phone), the JPEG copy is understood again. What people did
+  follows the picture shown: hearts, albums, album covers, and faces
+  someone named, confirmed or said "not this person" about (matched to the
+  same face on the shown file; one that matches nothing is kept, never
+  deleted). A HEIC with no JPEG copy or edit isn't sent, and the sheet
+  says so.
+
 ## What turning each switch off deletes
 
 | Switch | What it deletes |
 |---|---|
-| Understand photos and videos | Nothing. Domovoi stops looking, and the Photos page, voice and chat say it is off. |
+| Understand photos and videos | Nothing. Domovoi stops describing photos and videos and reading their faces; the Timeline, albums, favorites, places and "On this day" keep working, and voice and chat say searching by what is in them is off. |
 | Recognize faces | Every face, group and face pattern (it asks first). The forget list is kept. |
 | Use photo locations | Every saved position and town name (it asks first). The downloaded town list stays: it is public data. |
-| Exclude a library or folder | What was worked out about it: descriptions, tags, text, what is said, summaries, faces and places (it asks first). Removing the exclusion looks at it again. |
+| Exclude a library or folder | What was worked out about it: descriptions, tags, text, what is said, summaries, faces and places (it asks first). Albums and favorites are kept aside. Removing the exclusion looks at it again and puts them back. |
 
 Deleting a photo or video through Files deletes what was worked out about
 it at once. A file removed from a library outside Files is first marked

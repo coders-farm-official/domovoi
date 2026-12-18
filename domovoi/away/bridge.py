@@ -104,6 +104,13 @@ def on_event(event: dict[str, Any]) -> None:
     if kind == "away_closed":
         for task in _RELAYS.pop(conn, set()):
             task.cancel()
+        # Calls from away: its line and its unconnected calls go (memory only).
+        try:
+            from domovoi import calls_away
+
+            calls_away.connection_closed(conn)
+        except Exception as e:  # noqa: BLE001 — never stops the relay
+            log.debug("away chat: the call state for a closed connection wasn't cleared (%s)", type(e).__name__)
         return
     req_s, device, noise = str(event.get("req", "")), str(event.get("device", "")), str(event.get("noise", ""))
     if not (_DIGITS.match(req_s) and _DEVICE.match(device) and _HEX64.match(noise)):
@@ -134,6 +141,21 @@ def on_event(event: dict[str, Any]) -> None:
     from domovoi.friend_houses import service as svc
 
     svc.away_reached(device, noise)
+    ring_only = str(event.get("ring_only", "0")) == "1"
+    if ring_only and request.op not in wire.RING_ONLY_OPS:
+        # The listener refuses these on the ring-only link; this is the
+        # core's second check (Security's C4.1).
+        _spawn_line(conn, req, "err", {"code": "not_allowed",
+                                       "detail": "this connection only rings; open the app to do that"}, end=True)
+        return
+    if request.op in wire.CALL_OPS:
+        # Calls from away (1.6.0): the core's own, never the chat code.
+        from domovoi import calls_away
+
+        hybrid = str(event.get("hybrid", "0")) == "1"
+        svc.spawn(calls_away.handle(conn, req, device, request, ring_only=ring_only, hybrid=hybrid),
+                  "away-call")
+        return
     if request.op == wire.LEAVE:
         # Answered here, not by the web's chat code: it changes the phones,
         # which are the core's to apply.
@@ -255,8 +277,9 @@ async def leave(device_id: str, noise_hex: str) -> bool:
     unavailable``: nothing happened, the phone may ask again).
 
     Tor's client keys follow in a reconcile (:func:`_kick_later`, asked for
-    as soon as the row is gone): a batched reload, or, for the last phone,
-    the restart or stop that takes ``hs-away`` away. Until then the phone's
+    as soon as the row is gone): a batched reload, which for the last phone
+    also takes ``hs-away`` out of the torrc first (or the stop, when nothing
+    else keeps Tor running). Until then the phone's
     ``.auth`` file stays on disk, so the onion is never left configured
     with no clients (an onion with no clients is open: tor_config, S1)."""
     from domovoi.away import store as away_store

@@ -57,6 +57,22 @@ final class ChatModelAwayTests: XCTestCase {
             note("cancel \(chatID)")
             return true
         }
+
+        var lookupError: (any Error)?
+        var lookupEvents: [ServerEvent] = [
+            ServerEvent(name: "delta", data: #"{"type":"delta","text":"Lentils are"}"#),
+            ServerEvent(name: "done", data: #"{"id":13,"role":"assistant","content":"Lentils are legumes."}"#),
+        ]
+
+        func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
+            note("lookup \(chatID) \(messageID) \(decision)")
+            if let lookupError { throw lookupError }
+            let events = lookupEvents
+            return AwaySendStart(chatID: chatID, messageID: messageID, events: AsyncThrowingStream { c in
+                for e in events { c.yield(e) }
+                c.finish()
+            })
+        }
     }
 
     private func model() -> ChatModel {
@@ -88,6 +104,10 @@ final class ChatModelAwayTests: XCTestCase {
         m.open(thread: 7, title: "shopping")
         let resumed = await awayEventually { link.seen.contains("resume 7") && !m.sending }
         XCTAssertTrue(resumed)
+        // The second history read is sent after the reply ends, so it can still
+        // be on its way when the wait above returns. Wait for it too.
+        let reread = await awayEventually { link.seen.filter { $0 == "history 7" }.count == 2 }
+        XCTAssertTrue(reread)
         // History first, then the stream, then history again for the stored rows.
         XCTAssertEqual(link.seen.filter { $0.hasPrefix("history") || $0.hasPrefix("resume") }, ["history 7", "resume 7", "history 7"])
         XCTAssertEqual(m.transcript.messages.first?.pictures, 1, "a picture this phone doesn't hold: a placeholder")

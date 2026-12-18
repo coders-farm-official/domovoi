@@ -133,7 +133,8 @@ final class TransferUploadTests: XCTestCase {
     /// to a file agrees with it, which is the cheapest possible guard against
     /// the two drifting.
     func testTheStreamedEnvelopeIsTheSameBytesAsTheBuiltOne() throws {
-        let bytes = Data((0..<(3 * 1024 * 1024 + 7)).map { UInt8($0 % 251) })
+        let count: Int = 3 * 1024 * 1024 + 7
+        let bytes = Data((0..<count).map { (i: Int) -> UInt8 in UInt8(i % 251) })
         let fields = [
             (name: "device_id", value: "this-phone"),
             (name: "library_id", value: "core:music"),
@@ -215,7 +216,8 @@ final class TransferUploadTests: XCTestCase {
         let out = scratch.appendingPathComponent("envelope-\(UUID().uuidString).body")
         // Two chunks and a bit: 1 MiB is what the copy reads with, and what
         // `/upload-stream` writes with at the other end.
-        let bytes = Data((0..<(2 * 1024 * 1024 + 13)).map { UInt8($0 % 97) })
+        let count: Int = 2 * 1024 * 1024 + 13
+        let bytes = Data((0..<count).map { (i: Int) -> UInt8 in UInt8(i % 97) })
         try bytes.write(to: source, options: .atomic)
         defer {
             try? FileManager.default.removeItem(at: source)
@@ -570,6 +572,56 @@ final class TransferUploadTests: XCTestCase {
             totalBytesExpectedToWrite: 8192
         )
         XCTAssertEqual([6144], written.current)
+    }
+
+    // MARK: - the byte ceiling (R8-IOS-FRIENDS-1)
+
+    /// A capped download that comes to more than the cap is dropped and says
+    /// so, whatever the listing claimed; under the cap it lands as before.
+    func testACappedDownloadOverTheCapIsDroppedAndUnderItLands() async throws {
+        StubURLProtocol.enqueue(.json(String(repeating: "x", count: 600)))
+        let into = try temporaryDirectory().appendingPathComponent("big.jpg", isDirectory: false)
+        let error = await failure {
+            try await makeClient().downloadFile(path: "/api/files/download?path=big.jpg", into: into, maxBytes: 500)
+        }
+        XCTAssertEqual(error, .notPermitted(TransferStrings.overTheCap))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: into.path), "a file over the cap was kept")
+
+        StubURLProtocol.enqueue(.json(String(repeating: "x", count: 400)))
+        let landed = try await makeClient()
+            .downloadFile(path: "/api/files/download?path=ok.jpg", into: into, maxBytes: 500)
+        XCTAssertEqual(into, landed)
+        XCTAssertEqual(400, try Data(contentsOf: landed).count)
+    }
+
+    /// While it streams: more bytes written than the cap (or declared) stops
+    /// the transfer and marks it, before the file is ever finished.
+    func testTheCapStopsATransferWhileItStreams() throws {
+        let session = URLSession(configuration: StubURLProtocol.session())
+        defer { session.invalidateAndCancel() }
+        let url = URL(string: "\(server)/api/files/download")!
+        let ticks = Shared<[Int64]>([])
+        let receive = TransferReceiveDelegate(
+            hops: redirects(from: url),
+            destination: try temporaryDirectory().appendingPathComponent("big.jpg"),
+            maxBytes: 1000,
+            onProgress: { bytes, _ in ticks.mutate { $0.append(bytes) } }
+        )
+        let task = session.downloadTask(with: url)
+        receive.urlSession(session, downloadTask: task, didWriteData: 500, totalBytesWritten: 500, totalBytesExpectedToWrite: 900)
+        XCTAssertFalse(receive.exceeded)
+        receive.urlSession(session, downloadTask: task, didWriteData: 600, totalBytesWritten: 1100, totalBytesExpectedToWrite: -1)
+        XCTAssertTrue(receive.exceeded, "1100 written against a cap of 1000")
+        XCTAssertEqual([500], ticks.current, "no progress is drawn past the cap")
+
+        let declared = TransferReceiveDelegate(
+            hops: redirects(from: url),
+            destination: try temporaryDirectory().appendingPathComponent("big2.jpg"),
+            maxBytes: 1000,
+            onProgress: nil
+        )
+        declared.urlSession(session, downloadTask: task, didWriteData: 1, totalBytesWritten: 1, totalBytesExpectedToWrite: 5_000_000)
+        XCTAssertTrue(declared.exceeded, "a declared length over the cap stops it at the first byte")
     }
 
     /// A ``RedirectDelegate`` for a request to the active server, built the

@@ -185,10 +185,11 @@ def _events(capsys) -> list[str]:
     return [json.loads(x)["event"] for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
 
 
-async def test_fh3_a_stream_of_accepts_is_one_event(tmp_path, capsys) -> None:
+async def test_fh3_a_stream_of_accepts_is_one_event(tmp_path, capsys, monkeypatch) -> None:
     # The PoC: a house this one asked opens one session and streams ACCEPT
     # frames; 20,000 reached core as 20,000 tasks. Now: one, and the
     # connection ends.
+    monkeypatch.setattr(fl, "STORE_WAIT_SEC", 0.3)  # nobody answers for core here
     us, our_hello = _house(tmp_path, "us")
     asked, asked_hello = _house(tmp_path, "asked")
     main, pairing, folder, _ = await _listener(tmp_path, us, our_hello)
@@ -203,6 +204,86 @@ async def test_fh3_a_stream_of_accepts_is_one_event(tmp_path, capsys) -> None:
         await asyncio.sleep(0.2)
         await sess.close()
     assert _events(capsys).count("accepted") == 1
+
+
+async def _accept_once(tmp_path, capsys, *, answer: str | None, cap: int | None = None,
+                       monkeypatch=None) -> tuple[list[dict], object]:
+    """A house this one asked delivers its accept; core answers ``answer``
+    (``stored``/``refused``, or nothing). Returns the events and the frame
+    the accepting house got back (None: none before the connection ended)."""
+    if cap is not None:
+        monkeypatch.setattr(fl, "EVENTS_PER_HOUR", cap)
+    monkeypatch.setattr(fl, "STORE_WAIT_SEC", 0.5)
+    us, our_hello = _house(tmp_path, "us")
+    asked, asked_hello = _house(tmp_path, "asked")
+    main, pairing, folder, state = await _listener(tmp_path, us, our_hello)
+    _write_friends(folder, _entry(asked, pending=True))
+    gift = b"\x09" * 32
+    got = None
+    async with main, pairing:
+        sess = await _call(_port(main), asked, asked_hello, fs.Friend(us.house_key, us.session_key))
+        await sess.send(fs.Kind.ACCEPT, gift)
+        if answer is not None:
+            await asyncio.sleep(0.1)
+            state.answer(f"{answer} {fl.accept_event_id(asked.house_key, gift).hex()}")
+        try:
+            got, _ = await sess.recv(timeout=3)
+        except (fs.SessionRefused, ConnectionError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            got = None
+        await sess.close()
+    events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    return [e for e in events if e["event"] == "accepted"], got
+
+
+async def test_r26_f2_accept_ok_only_once_core_stored_the_accept(tmp_path, capsys, monkeypatch) -> None:
+    """Testing r26 F2: ACCEPT_OK went even when core never heard of the
+    accept, and the accepting house dropped its request: lost for good."""
+    events, got = await _accept_once(tmp_path, capsys, answer="stored", monkeypatch=monkeypatch)
+    assert len(events) == 1 and len(events[0]["id"]) == 32 and got is fs.Kind.ACCEPT_OK
+
+
+@pytest.mark.parametrize("answer", ["refused", None], ids=["refused", "no-answer"])
+async def test_r26_f2_no_accept_ok_when_core_refused_or_never_answered(
+        tmp_path, capsys, monkeypatch, answer) -> None:
+    events, got = await _accept_once(tmp_path, capsys, answer=answer, monkeypatch=monkeypatch)
+    assert len(events) == 1 and got is not fs.Kind.ACCEPT_OK
+
+
+async def test_r26_f2_no_accept_ok_past_the_hourly_event_cap(tmp_path, capsys, monkeypatch) -> None:
+    events, got = await _accept_once(tmp_path, capsys, answer=None, cap=0, monkeypatch=monkeypatch)
+    assert events == [] and got is not fs.Kind.ACCEPT_OK
+
+
+async def test_r26_f2_core_answers_an_accept_before_tors_reconcile(monkeypatch) -> None:
+    from domovoi.friend_houses import friending
+
+    lines: list[str] = []
+    order: list[str] = []
+
+    async def answer_listener(line):
+        lines.append(line)
+        order.append("answer")
+
+    async def on_accepted(event, settled=None):
+        await settled()
+        order.append("reconcile")
+        return True
+
+    monkeypatch.setattr(svc, "_answer_listener", answer_listener)
+    monkeypatch.setattr(friending, "on_accepted", on_accepted)
+    await svc._accept_and_answer({"event": "accepted", "id": "ab" * 16})
+    assert lines == ["stored " + "ab" * 16] and order == ["answer", "reconcile"]
+
+    async def broken(event, settled=None):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(friending, "on_accepted", broken)
+    await svc._accept_and_answer({"event": "accepted", "id": "cd" * 16})
+    assert lines[-1] == "refused " + "cd" * 16
+    # An id that isn't 16 bytes of lower-case hex is never echoed to the listener.
+    monkeypatch.setattr(friending, "on_accepted", on_accepted)
+    await svc._accept_and_answer({"event": "accepted", "id": "zz" * 16})
+    assert len(lines) == 2
 
 
 async def test_fh3_im_back_is_once_per_connection_and_capped_per_hour(tmp_path, capsys, monkeypatch) -> None:
@@ -305,7 +386,7 @@ async def test_fh3_core_handles_a_bounded_number_of_events_at_once(monkeypatch) 
 
     monkeypatch.setattr(friending, "on_event", slow)
     for _ in range(svc.EVENT_TASKS_MAX + 50):
-        svc.handle_event({"event": "accepted", "house": "00" * 32})
+        svc.handle_event({"event": "request", "house": "00" * 32})
     await asyncio.sleep(0.05)
     assert len(started) == svc.EVENT_TASKS_MAX
     gate.set()
@@ -314,7 +395,7 @@ async def test_fh3_core_handles_a_bounded_number_of_events_at_once(monkeypatch) 
 
 # ─── FH-10 / FH-11 in core: the listener's list comes first, friends win ──
 
-from domovoi.tests.test_friend_houses_service import _friend, house  # noqa: E402,F401  (fixture)
+from domovoi.tests.test_friend_houses_service import KnowsEveryone, _friend, house  # noqa: E402,F401  (fixture)
 
 linux_only = pytest.mark.skipif(sys.platform == "win32", reason="Friend Houses runs on Linux")
 
@@ -348,6 +429,11 @@ async def test_fh10_a_removed_friend_is_off_the_list_even_if_tor_fails(house, mo
 @linux_only
 async def test_fh11_an_asked_house_cant_take_a_friends_entry(house, monkeypatch) -> None:
     house.enable()
+    # This fake house has no database, so the pin read fails; with a good
+    # read remembered (none pinned) the entry is the plain one. Without it
+    # every friend is written pinned, fail closed (R8-PQ-3), and this test
+    # would depend on whether an earlier test left pins behind.
+    monkeypatch.setattr(svc, "_LAST_PINS", {"pins": KnowsEveryone(), "versions": {}})
     friend = _friend(1)
     house.friends.append(friend)
     real_inputs = svc._inputs
@@ -360,7 +446,7 @@ async def test_fh11_an_asked_house_cant_take_a_friends_entry(house, monkeypatch)
     monkeypatch.setattr(svc, "_inputs", with_a_clash)
     await svc.reconcile()
     entry = _listed(house)[friend.session_key.hex()]
-    assert entry == {"house": friend.house_key.hex(), "pending": False, "apps": []}
+    assert entry == {"house": friend.house_key.hex(), "pending": False, "apps": [], "shard": 0}
 
 
 # ─── FH-7: what reaches text-to-speech carries no wake phrase ─────────────
@@ -415,8 +501,11 @@ def test_fh12_the_listener_gets_no_database_address_or_tokens(monkeypatch) -> No
 
 
 def test_fh12_the_socks_port_reaches_onions_only() -> None:
-    torrc = tc.render_torrc(tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=0))
-    assert "OnionTrafficOnly" in next(line for line in torrc.splitlines() if line.startswith("SocksPort"))
+    # The SOCKS port is the client Tor's (R8M-STRANGER-2); the serving one has none.
+    w = tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=0)
+    client = tc.render_client_torrc(w)
+    assert "OnionTrafficOnly" in next(line for line in client.splitlines() if line.startswith("SocksPort"))
+    assert [line for line in tc.render_torrc(w).splitlines() if line.startswith("SocksPort")] == ["SocksPort 0"]
 
 
 async def test_fh13_the_rebuild_runs_apt_again(monkeypatch) -> None:
@@ -433,3 +522,64 @@ async def test_fh13_the_rebuild_runs_apt_again(monkeypatch) -> None:
         await rt.build_image()
     assert "--no-cache" in seen[0]
     assert "apt-get upgrade" in rt.DOCKERFILE.read_text(encoding="utf-8")
+
+
+def test_r27_g2_the_event_limit_is_logged_once_per_house_until_it_frees(monkeypatch, tmp_path, caplog):
+    import logging
+
+    monkeypatch.setattr(fl, "EVENTS_PER_HOUR", 2)
+    state = fl.State(folder=tmp_path, keys=None)
+    a, b = b"\x01" * 32, b"\x02" * 32
+    with caplog.at_level(logging.INFO, logger="domovoi.friend_houses.listener"):
+        assert state.event_allowed(a) and state.event_allowed(a)
+        assert not state.event_allowed(a)
+        assert not state.event_allowed(a)
+        assert state.event_allowed(b)
+    said = [r.getMessage() for r in caplog.records if "event limit reached" in r.getMessage()]
+    assert said == ["event limit reached for house " + (b"\x01" * 6).hex()
+                    + " (2 an hour): its connects, accepts and I'm back are not passed on until "
+                    "the hour frees a place"]
+    # The hour frees a place: allowed again, and a later refusal is logged again.
+    state._event_times[a].clear()
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="domovoi.friend_houses.listener"):
+        assert state.event_allowed(a) and state.event_allowed(a)
+        assert not state.event_allowed(a)
+    assert sum("event limit reached" in r.getMessage() for r in caplog.records) == 1
+
+
+# ─── Retest 11: how far an accept's connection got is in the log ─────────
+
+
+async def test_an_accepts_connection_says_what_core_answered(tmp_path, capsys, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.listener")
+    await _accept_once(tmp_path, capsys, answer="stored", monkeypatch=monkeypatch)
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("an accept from"))
+    assert "core stored it" in line and "a pending house, 1 frame(s) read, last ACCEPT" in line
+    caplog.clear()
+    (tmp_path / "again").mkdir()
+    await _accept_once(tmp_path / "again", capsys, answer=None, monkeypatch=monkeypatch)
+    assert any("core didn't confirm it" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_connection_that_ends_says_how_far_it_got(tmp_path, capsys, monkeypatch, caplog) -> None:
+    """The retest 11 case: an accepting house's stream ended on this side
+    with nothing to say whether its accept ever arrived."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.listener")
+    us, our_hello = _house(tmp_path, "us")
+    asked, asked_hello = _house(tmp_path, "asked")
+    main, pairing, folder, state = await _listener(tmp_path, us, our_hello)
+    _write_friends(folder, _entry(asked, pending=True))
+    async with main, pairing:
+        sess = await _call(_port(main), asked, asked_hello, fs.Friend(us.house_key, us.session_key))
+        sess._writer.close()                              # connected, then gone: no frame, no BYE
+        for _ in range(50):
+            if any("connection closed" in r.getMessage() for r in caplog.records):
+                break
+            await asyncio.sleep(0.02)
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("connection closed"))
+    assert "a pending house, 0 frame(s) read, last none" in line and " s open" in line

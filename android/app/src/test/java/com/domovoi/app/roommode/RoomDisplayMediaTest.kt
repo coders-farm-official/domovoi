@@ -147,22 +147,36 @@ class RoomDisplayMediaTest {
     @Test fun eachTileSaysWhatTheKioskSays() {
         val m = state(feed(frames["with_media"]!!.jsonObject).copy(receivedAt = 0L), elapsed = 0L).media!!
         val (photo, video) = m.tiles
-        assertEquals("Might show: A beach with a red umbrella.", photo.caption)
+        // The picture and its date only: the feed's caption is neither shown
+        // nor read out (owner, 2026-12-06).
         assertEquals("Jul 14, 2025", photo.date)
         assertFalse(photo.video)
         assertNull(photo.at)
-        assertEquals("photo, Might show: A beach with a red umbrella., Jul 14, 2025", photo.description)
+        assertEquals("photo, Jul 14, 2025", photo.description)
+        assertFalse(photo.description.contains("Might show"))
+        assertFalse(photo.description.contains("umbrella"))
         assertTrue(video.video)
         assertEquals("0:42", video.at)
-        assertNull(video.caption)
         assertEquals("video at 0:42, Aug 2, 2025", video.description)
-        // 12 found, 2 sent: the rest are on the Photos page.
-        assertEquals(RoomDisplayModel.MEDIA_MORE, m.more)
-        assertEquals("Might show: a dog", RoomDisplayModel.mightShow("a dog"))
+        // 12 found, 2 sent, a photo and a video: the rest are on both pages.
+        assertEquals("and more on the Photos and Videos pages", m.more)
         assertNull(RoomDisplayModel.mediaDate("2025-13-40", Locale.US))
         // All sent and no more: no line.
         val all = feed("""{"type":"room_display","media":{"id":9,"said":"s","count":1,"more":false,"expires_in_ms":90000,
             "items":[{"kind":"image","thumb":null}]}}""").copy(receivedAt = 0L)
         assertNull(state(all, elapsed = 0L).media!!.more)
+    }
+
+    @Test fun theMoreLineNamesThePageThatHasThem() {
+        // The server's words (media_understanding/ask.py WHERE_*): Photos
+        // lists photos only, Videos the videos.
+        assertEquals("and more on the Photos page", RoomDisplayModel.mediaMore(listOf(MediaKind.IMAGE, MediaKind.IMAGE)))
+        assertEquals("and more on the Videos page", RoomDisplayModel.mediaMore(listOf(MediaKind.VIDEO)))
+        assertEquals("and more on the Photos and Videos pages", RoomDisplayModel.mediaMore(listOf(MediaKind.VIDEO, MediaKind.IMAGE)))
+        val videos = feed("""{"type":"room_display","media":{"id":9,"said":"s","count":5,"more":true,"expires_in_ms":90000,
+            "items":[{"kind":"video","thumb":null,"caption":"a party","at_s":3}]}}""").copy(receivedAt = 0L)
+        val m = state(videos, elapsed = 0L).media!!
+        assertEquals(RoomDisplayModel.MEDIA_MORE_VIDEOS, m.more)
+        assertEquals("video at 0:03", m.tiles.single().description)
     }
 }

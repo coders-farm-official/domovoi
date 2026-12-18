@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Now Playing widget's colours in the dark (ui/theme/Color.kt's dark
+     set). -->
+<resources>
+    <color name="now_playing_widget_bg">#FF1B1916</color>
+    <color name="now_playing_widget_fg">#FFF5F3F0</color>
+    <color name="now_playing_widget_fg_muted">#FFA7A49F</color>
+    <color name="now_playing_widget_sunken">#FF100E0B</color>
+    <color name="now_playing_widget_track">#FF2F2D2A</color>
+    <color name="now_playing_widget_brand">#FFF9AD26</color>
+    <color name="now_playing_widget_brand_fg">#FF1C0E00</color>
+</resources>

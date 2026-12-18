@@ -561,6 +561,7 @@ def check_route_tiers(
     web process refuses the same routes when it mounts them."""
     from domovoi.webkit import (
         WEBSOCKET_UNSUPPORTED,
+        by_url_conflicts,
         refused_websocket_routes,
         tier_conflicts,
         ungated_routes,
@@ -571,6 +572,12 @@ def check_route_tiers(
         report.errors.append(
             f"route {conflict} carries both @open_endpoint and "
             f"@device_endpoint — pick one tier"
+        )
+    for misplaced in by_url_conflicts(routers):
+        report.errors.append(
+            f"route {misplaced} carries @device_endpoint(by_url=True) where it "
+            "means nothing — only a device-tier GET route a page loads by URL "
+            "may carry it"
         )
     for ws in refused_websocket_routes(routers):
         report.errors.append(

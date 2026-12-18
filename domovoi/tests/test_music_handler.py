@@ -262,6 +262,103 @@ async def test_play_explicit_random_alias_shuffles() -> None:
     assert "play" not in calls
 
 
+# ─── vague requests: "play song" is "play something" (owner, 1.6.0) ─────
+# The owner said "Play a song", STT heard "Play song", and "song" went to
+# the title search: "Did you mean SING by My Chemical Romance, or Songer?"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["song", "a song", "songs", "some songs", "music", "some music",
+                                   "a track", "tracks", "tunes", "the song", "any music"])
+async def test_a_generic_word_from_the_router_shuffles_never_searches(title) -> None:
+    handler, calls = _spy_play_handler()
+    ctx = Context(session_id=None, room_id="kitchen", online=True)
+    await handler.execute_from_tool({"action": "play", "title": title}, ctx, None)
+    assert calls.get("random") is True
+    assert "play" not in calls                         # no title search, no "Did you mean"
+
+
+@pytest.mark.parametrize("said", ["play song", "play a song", "play songs", "play some songs",
+                                  "play music", "play some music", "play something", "play a track",
+                                  "play anything", "play tracks", "play some tunes", "play the music",
+                                  "play me songs"])
+def test_vague_play_phrasings_hit_the_random_path(said) -> None:
+    assert _PLAY_RANDOM_RE.match(said), said
+
+
+@pytest.mark.parametrize("said", ["play song 2", "play summer song", "play the song summer",
+                                  "play music sounds better with you", "play songs about rain",
+                                  "play the music of the night", "play a song by abba", "play track 5"])
+def test_real_titles_with_generic_words_are_not_swallowed(said) -> None:
+    assert not _PLAY_RANDOM_RE.match(said), said
+
+
+@pytest.mark.asyncio
+async def test_a_title_with_a_generic_word_still_searches() -> None:
+    handler, calls = _spy_play_handler()
+    ctx = Context(session_id=None, room_id="kitchen", online=True)
+    for title in ("Song 2", "Summer Song", "Music Sounds Better With You"):
+        calls.clear()
+        await handler.execute_from_tool({"action": "play", "title": title}, ctx, None)
+        assert calls.get("play") == {"any": title} and "random" not in calls
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_track_titled_exactly_music_is_asked_about_never_fuzzy(db_session, monkeypatch) -> None:
+    """A track called exactly "Music" (case and punctuation aside): the
+    house asks, as a question. A near title ("SING", "Songer") never does."""
+    from sqlalchemy import text as sql_text
+
+    from domovoi import confirmations
+    from domovoi.handlers import music as music_mod
+
+    await db_session.execute(sql_text(
+        "INSERT INTO library_tracks (file_path, title, artist) VALUES "
+        "('/m/Madonna/Music.mp3', 'Music!', 'Madonna'), ('/m/MCR/SING.mp3', 'SING', 'My Chemical Romance'), "
+        "('/m/X/Songer.mp3', 'Songer', 'X')"))
+    await db_session.commit()
+    asked: list[dict] = []
+
+    async def park(session, session_id, *, kind, handler, data, prompt):
+        asked.append({"kind": kind, "data": data, "prompt": prompt})
+
+    monkeypatch.setattr(confirmations, "request_confirmation", park)
+    handler, calls = _spy_play_handler()
+    ctx = Context(session_id=None, room_id="kitchen", online=True)
+    response = await handler._vague_play("music", ctx, db_session)
+    assert asked and asked[0]["kind"] == music_mod.GENERIC_OR_TITLE_KIND
+    assert asked[0]["prompt"].startswith("Do you want the song called Music!?")
+    assert response.expect_followup and "random" not in calls
+    asked.clear()
+    await handler._vague_play("song", ctx, db_session)         # SING / Songer are near, not exact
+    assert asked == [] and calls.get("random") is True
+
+
+@pytest.mark.asyncio
+async def test_no_to_the_question_shuffles() -> None:
+    handler, calls = _spy_play_handler()
+    ctx = Context(session_id=None, room_id="kitchen", online=True)
+    import time as _time
+
+    from domovoi.handlers import music as music_mod
+
+    await handler.handle_confirmation(music_mod.GENERIC_OR_TITLE_KIND,
+                                      {"ref": None, "expires_at": _time.time() + 60}, False, ctx, None)
+    assert calls.get("random") is True
+
+
+@pytest.mark.asyncio
+async def test_a_late_yes_does_not_shuffle() -> None:
+    handler, calls = _spy_play_handler()
+    ctx = Context(session_id=None, room_id="kitchen", online=True)
+    from domovoi.handlers import music as music_mod
+
+    response = await handler.handle_confirmation(
+        music_mod.GENERIC_OR_TITLE_KIND, {"ref": None, "expires_at": 1.0}, True, ctx, None)
+    assert "random" not in calls and "lost track" in response.text
+
+
 def test_podcast_show_candidate() -> None:
     from domovoi.handlers.music import _podcast_show_candidate
 

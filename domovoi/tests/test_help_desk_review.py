@@ -190,7 +190,8 @@ def test_the_spoken_answer_names_a_plugin_and_says_no_address(evil_index) -> Non
     "q",
     ["how can I restart my router", "how do I fix my phone screen", "how do I reset my password for gmail",
      "how do I connect my tv to wifi", "how do I set an alarm on my phone", "how do I train a machine learning model",
-     "how should I set up a guest room for my parents", "my kitchen sink is not working, how do I fix it"],
+     "how should I set up a guest room for my parents", "my kitchen sink is not working, how do I fix it",
+     "how do I set up the guest wifi on my router"],
 )
 def test_a_question_about_something_else_is_not_about_domovoi(q) -> None:
     from domovoi.help_desk.index import get_index
@@ -199,7 +200,9 @@ def test_a_question_about_something_else_is_not_about_domovoi(q) -> None:
 
 
 @pytest.mark.parametrize("q", ["how do I add a room", "how do I change the wake word", "how do I install a plugin",
-                               "how do I pair the app", "how do I set a timer"])
+                               "how do I pair the app", "how do I set a timer",
+                               # Domovoi's Guest Wi-Fi card (INT-27).
+                               "how do I set up the guest wifi", "how do I change the guest wi-fi password"])
 def test_a_question_about_domovoi_is(q) -> None:
     from domovoi.help_desk.index import get_index
 

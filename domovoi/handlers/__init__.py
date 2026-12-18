@@ -15,6 +15,8 @@ Condensed band map — core handlers occupy exactly the design §4.2 table:
                          "can you X?" for the capability table, from real state
     110 voice_profile    "i'm Sarah" before any greedy capture
     120 wifi             "fix the wifi" wins over any future "fix"
+    121 guest_wifi       "what's the wifi password", "print the wifi card": never
+                         says it, offers the card; before printing's "print …"
     130 voice            device-control cluster near top
     140 reminder         before timer ("remind" collision)
     150 calculator       digit-anchored, well before media
@@ -22,6 +24,9 @@ Condensed band map — core handlers occupy exactly the design §4.2 table:
     170 clock
     175 calendar         after clock ("what's tomorrow" is the date); before
                          library's "do i have X" ("anything on friday")
+    177 cooking          "let's cook banana bread", "stop cooking"; its session's
+                         "next"/"repeat"/"how much flour" are not fast paths (the
+                         router asks it first, only while that room is cooking)
     178 lists            "add X to my to-do list", "what's on the shopping list";
                          every pattern ends on "list" (or "cross off ..."), so
                          playlists/queue/library are never poached; before
@@ -51,7 +56,10 @@ Condensed band map — core handlers occupy exactly the design §4.2 table:
                          verb AND a photo/video word; leaves "… in my library"
                          to library
     310 library          "find X in my library" before greedier "find X"
-    900 (media-provider plugin)  greedy ^find catch-all — LAST band
+    900 (media-provider plugin)  greedy ^find catch-all
+    905 routines         a household routine's exact name or phrase ("goodnight",
+                         "run goodnight"), or "run the X routine"; LAST, so any
+                         command the house or a plugin has wins over a routine
 
 Named ranges for plugins: 100-199 brush-off/identity (anchored only),
 200-269 device control & comms, 270-349 anchored media, 350-899 general
@@ -71,11 +79,13 @@ from domovoi.handlers.base import (
 from domovoi.handlers.calculator import CalculatorHandler
 from domovoi.handlers.chat_mode import ChatModeHandler
 from domovoi.handlers.clock import ClockHandler
+from domovoi.handlers.cooking import CookingHandler
 from domovoi.handlers.dismiss import DismissHandler
 from domovoi.handlers.documents import DocumentsHandler
 from domovoi.handlers.double_check import DoubleCheckHandler
 from domovoi.handlers.dropin import DropInHandler
 from domovoi.handlers.friend_houses import FriendHousesHandler
+from domovoi.handlers.guest_wifi import GuestWifiHandler
 from domovoi.handlers.help import HelpHandler
 from domovoi.handlers.help_desk import HelpDeskHandler
 from domovoi.handlers.homelab import HomelabHandler
@@ -93,6 +103,7 @@ from domovoi.handlers.playlist import PlaylistHandler
 from domovoi.handlers.printing import PrintingHandler
 from domovoi.handlers.reminder import ReminderHandler
 from domovoi.handlers.repeat import RepeatHandler
+from domovoi.handlers.routines import RoutinesHandler
 from domovoi.handlers.spoken_audio import SpokenAudioHandler
 from domovoi.handlers.support_session import SupportSessionHandler
 from domovoi.handlers.timer import TimerHandler
@@ -108,11 +119,13 @@ _CORE_HANDLERS: list[Handler] = [
     CalendarHandler(),
     ChatModeHandler(),
     ClockHandler(),
+    CookingHandler(),
     DismissHandler(),
     DocumentsHandler(),
     DoubleCheckHandler(),
     DropInHandler(),
     FriendHousesHandler(),
+    GuestWifiHandler(),
     HelpHandler(),
     HelpDeskHandler(),
     HomelabHandler(),
@@ -129,6 +142,7 @@ _CORE_HANDLERS: list[Handler] = [
     PrintingHandler(),
     ReminderHandler(),
     RepeatHandler(),
+    RoutinesHandler(),
     SpokenAudioHandler(),
     SupportSessionHandler(),
     TimerHandler(),
@@ -174,11 +188,13 @@ __all__ = [
     "CalendarHandler",
     "ChatModeHandler",
     "ClockHandler",
+    "CookingHandler",
     "DismissHandler",
     "DocumentsHandler",
     "DoubleCheckHandler",
     "DropInHandler",
     "FastPath",
+    "GuestWifiHandler",
     "Handler",
     "HandlerDisplay",
     "HANDLERS",
@@ -200,6 +216,7 @@ __all__ = [
     "register_handler",
     "ReminderHandler",
     "RepeatHandler",
+    "RoutinesHandler",
     "SpokenAudioHandler",
     "SupportSessionHandler",
     "TimerHandler",

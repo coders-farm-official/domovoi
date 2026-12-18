@@ -102,6 +102,15 @@ public enum FeedPlayback: Sendable, Equatable {
 /// when a video is dropped, and what the screen timeout does.
 public enum FeedRules {
 
+    /// Whether the player may hand its item to an AirPlay receiver.
+    ///
+    /// **Never**, while the item's URL carries the household token
+    /// (``VideoStream``): the receiver fetches the URL itself, token
+    /// included, from an address this phone cannot vouch for (R8M-PHONES-1).
+    /// The feed's engine sets `allowsExternalPlayback` from this, and the app
+    /// has no route picker on this surface.
+    public static let allowsExternalPlayback = false
+
     /// How close to the end of the loaded videos the feed asks the list for
     /// more. `VideoFeed.kt:123`.
     public static let prefetch = 3
@@ -207,14 +216,19 @@ public enum FeedTapZone: Sendable, Equatable {
 public final class BackgroundPause {
 
     private var resumeOnReturn = false
+    private var away = false
 
     public init() {}
 
     /// The app left the screen while `playing`. True when the player should
-    /// pause now.
+    /// pause now. Only the **first** leave of a departure counts: `.inactive`
+    /// comes before `.background`, the pause the first one caused has made
+    /// the second read "not playing", and a video that was playing must still
+    /// come back playing.
     @discardableResult
     public func onLeave(playing: Bool) -> Bool {
-        resumeOnReturn = playing
+        if !away { resumeOnReturn = playing }
+        away = true
         return playing
     }
 
@@ -222,6 +236,7 @@ public final class BackgroundPause {
     /// **once**: the answer is spent by the call.
     @discardableResult
     public func onReturn() -> Bool {
+        away = false
         let resume = resumeOnReturn
         resumeOnReturn = false
         return resume

@@ -105,7 +105,20 @@ from __future__ import annotations
 # 1.26.0: a plugin websocket opens with the household token as the
 #         domovoi.device-token-b64.<base64url> subprotocol (no ?token= in
 #         the URL); the core echoes it on the plugin's accept().
-API_VERSION = "1.26.0"
+# 1.27.0: Docker names (two houses on one machine; domovoi/docker_names.py):
+#         ctx.docker_name(base) -> "<base>-<house suffix>" (the bare base once
+#         adopted), ctx.docker_labels() (org.domovoi.house), ctx.house_suffix,
+#         ctx.adopt_legacy(bases, ours, group=None) recorded once per group,
+#         ctx.legacy_decision(group), ctx.docker_owned(name, labels).
+#         (1.6.0, still 1.27's surface) ctx.legacy_adoptable(): False in a
+#         house proved to be a copy of another (adopt_legacy declines there).
+#         And @device_endpoint(by_url=True) (R7F-WEB-3): marks a device-tier
+#         GET a dashboard page loads BY URL (<img>, <audio>, download link);
+#         feature-detect with sdk.DEVICE_ENDPOINT_BY_URL.
+# 1.28.0: sdk.friend_houses: friends() entries gain ``recent``; refresh(house_id)
+#         asks a friend's house for its word now; a friend that isn't a close
+#         friend keeps has_plugin from its last word, however old.
+API_VERSION = "1.28.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
     CAPABILITIES,
@@ -157,7 +170,12 @@ from domovoi.sdk.playback import PlaybackAPI  # noqa: E402,F401
 from domovoi.player_relay import RelayUnavailable  # noqa: E402,F401
 from domovoi.sdk.realtime import RealtimeAPI  # noqa: E402,F401
 from domovoi.sdk.sessions import SessionAPI  # noqa: E402,F401
-from domovoi.plugin_http import device_endpoint, open_endpoint  # noqa: E402,F401
+from domovoi.plugin_http import (  # noqa: E402,F401
+    DEVICE_ENDPOINT_BY_URL,
+    device_endpoint,
+    is_loaded_by_url,
+    open_endpoint,
+)
 
 # Imported LAST: plugins_runtime modules read domovoi.sdk.API_VERSION at
 # import time, which is defined above — keep these below it so the
@@ -239,4 +257,6 @@ __all__ = [
     "get_logger",
     "device_endpoint",
     "open_endpoint",
+    "DEVICE_ENDPOINT_BY_URL",
+    "is_loaded_by_url",
 ]

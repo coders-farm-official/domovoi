@@ -37,11 +37,7 @@ final class FileSaveAndViewTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     private func nothingHappens() async {
@@ -319,6 +315,100 @@ final class FileSaveAndViewTests: XCTestCase {
         await settleUntil({ model.load != .loading }, "the answer")
 
         XCTAssertEqual(.failed("not a picture this phone can show"), model.load)
+    }
+
+    // MARK: - R8F IOS-FIXES-2: a size limit for every in-app picture
+
+    func testTheHouseLimitIsTheSameNumberEverywhere() {
+        XCTAssertEqual(FriendPicturePreview.maxBytes, PhotosRules.maxFullSizeBytes)
+    }
+
+    func testAPictureOverTheLimitOrOfNoKnownSizeIsNeverFetchedByTheViewer() async {
+        for size in [FriendPicturePreview.maxBytes + 1, nil, -1] as [Int64?] {
+            let asked = Shared(0)
+            let model = FileImageModel(entry: entry("big.jpg", size: size), fetch: { _ in
+                asked.set(asked.current + 1)
+                return Data(count: 2048)
+            })
+            model.read(from: "core:documents")
+            await Task.yield()
+            XCTAssertEqual(.tooBig, model.load, "size \(String(describing: size))")
+            XCTAssertEqual(0, asked.current, "nothing is fetched")
+        }
+    }
+
+    func testAnOwnCopyOfAFriendPictureIsHeldToTheSameLimit() async {
+        // "Make my own copy" drops the friend mark: it is a plain file now.
+        let asked = Shared(0)
+        let copy = FileEntry(name: "copy.png", rel: "copy.png", size: 90 * 1_048_576, kind: "image")
+        XCTAssertFalse(copy.isReceived)
+        let model = FileImageModel(entry: copy, fetch: { _ in asked.set(1); return Data(count: 10) })
+        model.read(from: "core:documents")
+        await Task.yield()
+        XCTAssertEqual(.tooBig, model.load)
+        XCTAssertEqual(0, asked.current)
+    }
+
+    func testAPictureAtTheLimitStillOpens() async {
+        let model = FileImageModel(entry: entry("ok.jpg", size: FriendPicturePreview.maxBytes),
+                                   fetch: { _ in Data(count: 2048) })
+        model.read(from: "core:documents")
+        await settleUntil({ model.load != .loading }, "the picture")
+        XCTAssertEqual(.bytes(Data(count: 2048)), model.load)
+    }
+
+    func testAListingThatUnderstatesTheSizeIsCaughtByTheBytes() async {
+        let model = FileImageModel(entry: entry("liar.jpg", size: 100),
+                                   fetch: { _ in Data(count: Int(FriendPicturePreview.maxBytes) + 1) })
+        model.read(from: "core:documents")
+        await settleUntil({ model.load != .loading }, "the answer")
+        XCTAssertEqual(.tooBig, model.load)
+    }
+
+    /// The viewer's own fetch streams under the cap: the listing says 100
+    /// bytes, the body is bigger than the cap, and it ends as `.tooBig`; a
+    /// body within the cap still opens. No spool is left behind.
+    func testTheViewersFetchAbortsABodyOverTheCapWhenTheListingLiesSmall() async {
+        let client = DomovoiClient(
+            book: .fixed(server: "http://192.168.1.20:6369", token: "household-abc"),
+            gate: AdmitsAnyServer(), health: nil, lock: HouseholdLock(),
+            configuration: StubURLProtocol.session())
+        StubURLProtocol.enqueue(.json(String(repeating: "x", count: 600)))
+        let model = FileImageModel(entry: entry("liar.jpg", size: 100),
+                                   fetch: FileImageModel.cappedFetch(client: client, cap: 500))
+        model.read(from: "core:documents")
+        await settleUntil({ model.load != .loading }, "the answer")
+        XCTAssertEqual(.tooBig, model.load)
+
+        StubURLProtocol.enqueue(.json(String(repeating: "x", count: 400)))
+        let ok = FileImageModel(entry: entry("ok.jpg", size: 400),
+                                fetch: FileImageModel.cappedFetch(client: client, cap: 500))
+        ok.read(from: "core:documents")
+        await settleUntil({ ok.load != .loading }, "the picture")
+        XCTAssertEqual(.bytes(Data(String(repeating: "x", count: 400).utf8)), ok.load)
+    }
+
+    // MARK: - R8F-FRIEND-SVG-1: a friend's .svg is saved, never previewed
+
+    func testAFriendsSvgOrSvgzIsSaveOnlyInAnyCase() {
+        for name in ["logo.svg", "LOGO.SVG", "x.Svg", "x.svgz", "X.SVGZ", "a.b.svg"] {
+            let friend = FileEntry(name: name, rel: "From Smiths/\(name)", size: 10, kind: "image", fromFriend: "Smiths")
+            XCTAssertEqual(FileKinds.action(for: friend, in: nil), .save, name)
+        }
+        let png = FileEntry(name: "a.png", rel: "a.png", size: 10, kind: "image", fromFriend: "Smiths")
+        XCTAssertEqual(FileKinds.action(for: png, in: nil), .view, "other friend pictures still preview")
+        let own = FileEntry(name: "logo.svg", rel: "logo.svg", size: 10, kind: "image")
+        XCTAssertEqual(FileKinds.action(for: own, in: nil), .view, "this house's own svg is unchanged")
+    }
+
+    func testAFriendsSvgNeverReachesTheQuickLookModel() {
+        let friend = FileEntry(name: "x.SVG", rel: "From Smiths/x.SVG", size: 10, kind: "image", fromFriend: "Smiths")
+        let fetched = Shared(0)
+        let model = FriendPicturePreviewModel(entry: friend, server: { "http://192.168.1.2:6369" },
+                                              fetch: { _, into, _ in fetched.set(1); return into })
+        model.start(from: "core:documents")
+        XCTAssertEqual(0, fetched.current)
+        XCTAssertEqual(.failed(FriendPictureStrings.svgSaveOnly), model.state)
     }
 
     // MARK: - where a move goes

@@ -12,6 +12,7 @@ import android.os.BatteryManager
 import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.WindowManager
 import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
@@ -39,7 +40,12 @@ import com.domovoi.app.update.noticeFor
 import com.domovoi.app.update.openInBrowser
 import com.domovoi.app.ui.theme.DomovoiTheme
 import com.domovoi.app.ui.theme.ThemeMode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -60,6 +66,7 @@ import kotlinx.coroutines.launch
  * Opening it is also what (re)starts the room's service — Android lets a
  * microphone service start only from a screen the person is looking at.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class RoomModeActivity : ComponentActivity() {
     private val unlock = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) dialog = Dialog.KEEP_OR_FORGET
@@ -80,6 +87,8 @@ class RoomModeActivity : ComponentActivity() {
 
     private companion object {
         const val RECHECK_MS = 5_000L
+        /** How long a listen-in's start keeps the screen lit by itself. */
+        const val WAKE_MS = 10_000L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,6 +106,16 @@ class RoomModeActivity : ComponentActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
         }
         checkLockAndStart()
+        // A kids' room listen-in starting (1.6.0) turns the screen on, so
+        // the room sees who is listening: a moment's wake, never a hold
+        // (applyScreenRule decides whether it then stays on). For as long
+        // as this screen exists, shown or not.
+        lifecycleScope.launch {
+            RoomMode.engine
+                .flatMapLatest { e -> e?.status?.map { it.listenIn != null } ?: flowOf(false) }
+                .distinctUntilChanged()
+                .collect { on -> if (on) wakeTheScreen() }
+        }
         // Edge to edge on every Android version (enforced from Android 15
         // for API 35+ targets): black bars over the black room screen, which
         // pads itself (safeDrawingPadding).
@@ -193,7 +212,8 @@ class RoomModeActivity : ComponentActivity() {
         val km = getSystemService(KeyguardManager::class.java)
         val locked = km?.isKeyguardLocked == true
         val secure = km?.isDeviceSecure == true
-        if (RoomLockRules.keepScreenOn(keyguardLocked = locked, plugged = plugged, deviceSecure = secure)) {
+        val listening = RoomMode.engine.value?.status?.value?.listenIn != null
+        if (RoomLockRules.keepScreenOn(keyguardLocked = locked, plugged = plugged, deviceSecure = secure, listening = listening)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -219,11 +239,24 @@ class RoomModeActivity : ComponentActivity() {
                 applyScreenRule()
             }
         }
+        // A listen-in starting or ending holds or lets go of the screen at
+        // once, not at the next recheck.
+        listenWatch?.cancel()
+        listenWatch = lifecycleScope.launch {
+            RoomMode.engine
+                .flatMapLatest { e -> e?.status?.map { it.listenIn != null } ?: flowOf(false) }
+                .distinctUntilChanged()
+                .collect { applyScreenRule() }
+        }
     }
+
+    private var listenWatch: Job? = null
 
     override fun onStop() {
         recheck?.cancel()
         recheck = null
+        listenWatch?.cancel()
+        listenWatch = null
         runCatching { unregisterReceiver(screenEvents) }
         super.onStop()
     }
@@ -257,6 +290,18 @@ class RoomModeActivity : ComponentActivity() {
             return
         }
         if (store.running && RoomMode.engine.value == null) RoomMode.startService(this)
+    }
+
+    /** Turns the screen on for a moment (it then follows applyScreenRule). */
+    @Suppress("DEPRECATION")
+    private fun wakeTheScreen() {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        if (pm.isInteractive) return applyScreenRule()
+        runCatching {
+            pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "domovoi:room-listen-in")
+                .acquire(WAKE_MS)
+        }
+        applyScreenRule()
     }
 
     private fun openLockSettings() {

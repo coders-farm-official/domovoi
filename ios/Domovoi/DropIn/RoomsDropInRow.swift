@@ -123,7 +123,7 @@ struct RoomsDropInRow: View {
         .disabled(!canDropIn)
         .sheet(isPresented: $showing, onDismiss: hangUp) {
             if let call {
-                DropInCallSheet(call: call, room: room.roomID) {
+                DropInCallSheet(call: call, room: room.roomID, roomName: model.displayName(room.roomID)) {
                     showing = false
                 }
             }
@@ -158,7 +158,10 @@ struct RoomsDropInRow: View {
             )
             model.adopt(call: call)
         }
-        Task { await call.start(room: room.roomID) }
+        // The room's name from Settings, for the one refusal that names it
+        // (`kids_room`, 1.6.0).
+        let name = model.displayName(room.roomID)
+        Task { await call.start(room: room.roomID, roomName: name) }
     }
 
     /// The engine, the audio session and the microphone prompt — and, **only

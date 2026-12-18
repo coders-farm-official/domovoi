@@ -129,6 +129,8 @@ class MainActivity : ComponentActivity() {
         // Up next's picks still waiting, read again: the server may have
         // taken some back while the app was away (player/PhoneUpNext.kt).
         (application as DomovoiApplication).container.player.upNext?.reread()
+        // "Ring this phone at home" (calls/): its service runs while it's on.
+        (application as DomovoiApplication).container.calls.ensureRunning()
     }
 
     /** True (and on its way to the room screen) while room mode is on.
@@ -144,6 +146,12 @@ class MainActivity : ComponentActivity() {
     private fun routeFrom(intent: Intent?) {
         val route = intent?.getStringExtra(EXTRA_ROUTE) ?: return
         val container = (application as DomovoiApplication).container
+        if (route == com.domovoi.app.widget.PLAYER_ROUTE) {
+            // The Now Playing widget's tap: the full player (DockedPlayer).
+            container.pendingPlayer.value = true
+            intent.removeExtra(EXTRA_ROUTE)
+            return
+        }
         if (route == CHAT_ROUTE) {
             // Help steps: their home-server thread, when the phone is still
             // on the server that sent them; Chat's list otherwise.
@@ -154,6 +162,12 @@ class MainActivity : ComponentActivity() {
                 container.pendingChatThread.value = thread to (intent.getStringExtra(EXTRA_CHAT_TITLE) ?: "Help")
             }
             intent.removeExtra(EXTRA_CHAT_THREAD)
+        }
+        if (route == FRIEND_HOUSES_ROUTE) {
+            // A share's notification opens on "photos & files", not the last-used tab.
+            container.pendingFriendHouseTab.value =
+                com.domovoi.app.ui.screens.friendhouses.fhTabForRequest(intent.getStringExtra(com.domovoi.app.friendhouses.EXTRA_FH_TAB))
+            intent.removeExtra(com.domovoi.app.friendhouses.EXTRA_FH_TAB)
         }
         if (route in ROUTES_FROM_OUTSIDE) container.pendingRoute.value = route
         // Consumed: a later recreation must not navigate again.

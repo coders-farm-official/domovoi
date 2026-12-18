@@ -156,6 +156,32 @@ async def test_a_friend_over_the_hourly_limit_is_cut_off(tmp_path, monkeypatch) 
             await sess.recv(timeout=5)
 
 
+def test_a_friends_messages_are_limited_per_5_minutes_and_per_hour(tmp_path, monkeypatch) -> None:
+    """Owner 2026-12-13: up to 30 in any 5 minutes and 300 an hour, per friend."""
+    clock = [1000.0]
+    monkeypatch.setattr(fl.time, "monotonic", lambda: clock[0])
+    state = fl.State(tmp_path, fid.create(tmp_path / "k" / "house-keys.json"))
+    house = b"\x01" * 32
+    assert all(state.message_allowed(house) for _ in range(fl.MESSAGES_PER_BURST))
+    assert not state.message_allowed(house)                 # 31st within 5 minutes
+    assert state.message_allowed(b"\x02" * 32)              # another friend has its own
+    clock[0] += fl.MESSAGES_BURST_SEC + 1                    # 5 minutes on: a new burst
+    assert state.message_allowed(house)
+    # Over the hour: ten bursts of 30 fill 300, then nothing until the hour frees.
+    state._message_times[house].clear()
+    for _ in range(fl.MESSAGES_PER_HOUR // fl.MESSAGES_PER_BURST):
+        assert all(state.message_allowed(house) for _ in range(fl.MESSAGES_PER_BURST))
+        clock[0] += fl.MESSAGES_BURST_SEC + 1
+    assert not state.message_allowed(house)                 # 300 in the hour
+    clock[0] += 3600.0
+    assert state.message_allowed(house)
+    assert (fl.MESSAGES_PER_BURST, fl.MESSAGES_PER_HOUR, fl.MESSAGES_BURST_SEC) == (30, 300, 300.0)
+    # A refusal is logged once per friend per 5 minutes (retest 3).
+    assert state.refusal_loggable(house) and not state.refusal_loggable(house)
+    clock[0] += fl.MESSAGES_BURST_SEC
+    assert state.refusal_loggable(house)
+
+
 # ─── speaking a friend's text ─────────────────────────────────────────────
 
 PHRASES = ["hey jarvis", "alexa", "domovoi", "hey mycroft"]
@@ -238,13 +264,15 @@ async def house(tmp_path, monkeypatch, db_session):
     spoken: list[str] = []
     spawned: list = []
 
-    async def my_hello():
+    async def hello_for(peer):
         return fs.Hello(us.address_statement(bytes([8]) * 32, int(time.time())), b"\x01" * 8)
 
     def spawn(coro, name):
         spawned.append(coro)
 
-    fake = SimpleNamespace(spawn=spawn, my_hello=my_hello, socks_path=lambda: tmp_path / "socks")
+    fake = SimpleNamespace(spawn=spawn, hello_for=hello_for, socks_path=lambda: tmp_path / "socks",
+                           goodbye_hello_for=lambda row: fs.Hello(
+                               us.address_statement(bytes([8]) * 32, int(time.time())), b"\x01" * 8))
     monkeypatch.setattr(fm, "_service", lambda: fake)
 
     class _Speech:
@@ -462,14 +490,15 @@ async def test_the_friends_route_says_whether_quiet_hours_are_on(house, monkeypa
 
 @requires_db
 async def test_the_unread_route_is_a_count_only(house) -> None:
+    # Counts only: messages, and (1.6.0) shares waiting or just arrived.
     from domovoi import main
 
-    assert await main.admin_friend_houses_unread() == {"unread": 0}
+    assert await main.admin_friend_houses_unread() == {"unread": 0, "shares": 0}
     _, event = _incoming(house)
     await fm.on_message(event)
-    assert await main.admin_friend_houses_unread() == {"unread": 1}
+    assert await main.admin_friend_houses_unread() == {"unread": 1, "shares": 0}
     await fm.mark_read(house.them.house_key)
-    assert await main.admin_friend_houses_unread() == {"unread": 0}
+    assert await main.admin_friend_houses_unread() == {"unread": 0, "shares": 0}
 
 
 GAP = 1.5  # the per-friend alert gap, shortened for the tests (room for a slow CI runner)
@@ -502,6 +531,19 @@ async def test_a_message_inside_the_gap_is_said_when_it_ends(house, monkeypatch,
     await house.drain()  # the gap's flush
     assert rooms.said[-1] == ("kitchen", "Another message from The Smiths: Bring the cat.")
     assert await fm.say_held() == 0  # said once: the backstop pass has nothing left
+
+
+@requires_db
+async def test_friend_9_what_one_gap_reads_aloud_is_capped_in_characters(house, monkeypatch, short_gap) -> None:
+    rooms = _Rooms(monkeypatch, ["kitchen"])
+    await fm.set_alert("fthem", "read")
+    long = ["w%d " % n * 60 for n in range(1, 6)]            # about 300 to 400 characters each
+    await _arrive(house, "zero", *long)
+    await house.drain()
+    line = rooms.said[-1][1]
+    assert line.startswith("5 more messages from The Smiths: ")
+    assert len(line) <= fm.READ_ALOUD_MAX_CHARS + 120        # the cap on the text, plus the wrapper words
+    assert "Friend Houses" in line                            # the rest is pointed to, not read
 
 
 @requires_db
@@ -681,3 +723,252 @@ async def test_whats_queued_for_a_removed_house_never_goes(house, monkeypatch) -
         await store.delete_friend(s, "fthem")
     row = (await fm.conversation(house.them.house_key))[-1]
     assert row["state"] == "failed" and "removed" in row["last_error"]
+
+
+@requires_db
+async def test_r24_a_failed_delivery_goes_again_at_30_then_90_seconds(house, monkeypatch) -> None:
+    """The first chat to a house that had just accepted waited for the
+    5-minute pass (151-313 s): its onion took a few minutes to be reachable.
+    Now two quick tries come first, counted from the last time the house
+    was reached; then the pass."""
+    import asyncio
+
+    tries = {"n": 0}
+
+    async def slow_onion(*a, **k):
+        tries["n"] += 1
+        raise fc.Unreachable("onion descriptor not found")
+
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(secs, *a, **k):
+        waits.append(secs)
+        await real_sleep(0)
+
+    monkeypatch.setattr(fc, "open_session", slow_onion)
+    monkeypatch.setattr(fm, "QUICK_RETRY_SEC", (30.0, 90.0))
+    monkeypatch.setattr(fm.asyncio, "sleep", sleep)
+    await fm.send("fthem", "Hello, new friend")
+    await house.drain()
+    assert tries["n"] == 3 and waits == [30.0, 90.0]  # then only the 5-minute pass
+    await fm.flush(house.them.house_key)
+    await house.drain()
+    assert tries["n"] == 4 and waits == [30.0, 90.0]
+    # A new friendship with the house starts with the quick tries again.
+    fm.forget_house(house.them.house_key)
+    await fm.flush(house.them.house_key)
+    await house.drain()
+    assert waits == [30.0, 90.0, 30.0, 90.0]
+
+
+# ─── cycle 160: sends that fail after the session opened, or while Tor restarts ───
+
+
+def _quick_waits(monkeypatch) -> list[float]:
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(secs, *a, **k):
+        if secs < 1000:  # a test's own "hang" stays a hang
+            waits.append(secs)
+            await real_sleep(0)
+        else:
+            await real_sleep(secs)
+
+    monkeypatch.setattr(fm, "QUICK_RETRY_SEC", (30.0, 90.0))  # the suite turns them off
+    monkeypatch.setattr(fm.asyncio, "sleep", sleep)
+    return waits
+
+
+async def _row_of(house) -> dict:
+    return (await fm.conversation(house.them.house_key))[-1]
+
+
+@requires_db
+@pytest.mark.parametrize("how", ["no_ack", "send_hangs", "reset"])
+async def test_10_a_send_that_fails_after_the_session_opened_is_counted_rotated_and_retried_quickly(
+        house, monkeypatch, how) -> None:
+    """Item 10 stragglers and 9c: a frame that never gets through or never gets
+    its ack used to leave the row untouched (no attempt, no quick retry, the old
+    circuit kept): it waited for the 5-minute pass, and longer."""
+    class _Sess:
+        peer = SimpleNamespace(statement=None)
+
+        async def send(self, kind, body=b""):
+            if how == "send_hangs":
+                await asyncio.sleep(3600)
+            if how == "reset":
+                raise ConnectionResetError("reset by peer")
+
+        async def recv(self, timeout=45, accept=None):
+            raise fs.SessionRefused("nothing came")  # what a silent stream ends as
+
+        async def close(self):
+            pass
+
+    async def open_session(socks, *, onion, keys, me, friend, timeout=0):
+        return _Sess()
+
+    monkeypatch.setattr(fc, "open_session", open_session)
+    monkeypatch.setattr(fm, "SEND_TIMEOUT_SEC", 0.05)
+    onion = fid.onion_address(bytes([0xAB]) * 32)
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET onion_key = :o"), {"o": bytes([0xAB]) * 32})
+    before = fc.isolation_for(onion)
+    waits = _quick_waits(monkeypatch)
+    await fm.send("fthem", "in flight at the reload")
+    await house.drain()
+    row = await _row_of(house)
+    assert row["state"] == "queued" and row["last_error"]
+    async with fm._db() as s:
+        attempts = (await s.execute(text("SELECT max(attempts) FROM friend_houses_messages"))).scalar()
+    assert attempts >= 1
+    assert fc.isolation_for(onion) != before          # the next dial builds a fresh circuit
+    assert waits[:2] == [30.0, 90.0]
+
+
+@requires_db
+async def test_9b_a_send_while_this_houses_address_isnt_ready_is_retried_quickly(house, monkeypatch) -> None:
+    """Our own Tor was restarting: no hello yet, so nothing was dialled, nothing noted
+    and nothing scheduled; the row waited for the 5-minute pass."""
+    ready = {"on": False}
+    real_hello = fm._service().hello_for
+
+    async def hello_for(peer):
+        return await real_hello(peer) if ready["on"] else None
+
+    fm._service().hello_for = hello_for
+    dialled = {"n": 0}
+
+    class _Sess:
+        peer = SimpleNamespace(statement=None)
+
+        async def send(self, kind, body=b""):
+            self.last = body
+
+        async def recv(self, timeout=45, accept=None):
+            env = fe.parse(self.last, sender=house.us.house_key, recipient=house.them.house_key)
+            return fs.Kind.MESSAGE_ACK, env.msg_id
+
+        async def close(self):
+            pass
+
+    async def open_session(socks, *, onion, keys, me, friend, timeout=0):
+        dialled["n"] += 1
+        return _Sess()
+
+    monkeypatch.setattr(fc, "open_session", open_session)
+    waits = _quick_waits(monkeypatch)
+    await fm.send("fthem", "while Tor restarts")
+    await house.spawned.pop(0)  # the send's own try: no hello, nothing dialled
+    assert dialled["n"] == 0
+    ready["on"] = True  # Tor is back by the time the quick retry runs
+    await house.drain()
+    assert waits[:1] == [30.0] and dialled["n"] == 1
+    assert (await _row_of(house))["state"] == "sent"
+
+
+async def test_a_friend_back_drops_a_try_begun_before_and_dials_again_at_once(monkeypatch) -> None:
+    """Cycle 160 retest 3, item 10: B's try to A hung for two minutes through
+    A's Tor restart while A's "I'm back" had already come. Now the stale try
+    is dropped, the route renewed, and the next round runs at once."""
+    house = b"\x0b" * 32
+    onion = fid.onion_address(bytes([0xBE]) * 32)
+    fm._ONION[house] = onion
+    before = fc.isolation_for(onion)
+    monkeypatch.setattr(fm, "REDIAL_OLDER_THAN_SEC", 3600.0)
+    rounds: list[str] = []
+    started = asyncio.Event()
+
+    async def once(house_key):
+        rounds.append("try")
+        if len(rounds) == 1:
+            started.set()
+            await asyncio.sleep(3600)  # the stale try: hangs
+        return 1
+
+    monkeypatch.setattr(fm, "_flush_once", once)
+    monkeypatch.setattr(fm, "_unreached", lambda h: rounds.append("unreached"))
+    flushing = asyncio.ensure_future(fm.flush(house))
+    await started.wait()
+    fm.friend_back(house)                       # too young: left alone
+    await asyncio.sleep(0)
+    assert rounds == ["try"] and not flushing.done()
+    monkeypatch.setattr(fm, "REDIAL_OLDER_THAN_SEC", 0.0)  # now old enough
+    fm.friend_back(house)
+    assert await asyncio.wait_for(flushing, 5) == 1
+    assert rounds == ["try", "try"]               # dialled again, no failure counted
+    assert fc.isolation_for(onion) != before      # on a new circuit
+    assert house not in fm._ROUND and house not in fm._REDIAL
+    fm.friend_back(house)                       # nothing running: nothing to do
+
+
+async def test_a_flush_cancelled_while_a_redialled_round_closes_still_stops(monkeypatch) -> None:
+    """R8F-REDIAL-1: a caller's deadline (or a shutdown) cancelling the flush
+    while a round cancelled for a redial still closes its session is not
+    read as the redial."""
+    house = b"\x0d" * 32
+    monkeypatch.setattr(fm, "REDIAL_OLDER_THAN_SEC", 0.0)
+    started, closing = asyncio.Event(), asyncio.Event()
+    rounds: list[str] = []
+
+    async def once(house_key):
+        rounds.append("try")
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            closing.set()
+            await asyncio.sleep(0.2)  # the session's close (BYE, wait_closed)
+        return 0
+
+    monkeypatch.setattr(fm, "_flush_once", once)
+    flushing = asyncio.ensure_future(fm.flush(house))
+    await started.wait()
+    fm.friend_back(house)
+    await closing.wait()
+    flushing.cancel()                     # the caller's deadline, mid-close
+    done, _ = await asyncio.wait({flushing}, timeout=5)
+    if not done:                          # a second round started: fail, don't hang
+        flushing.cancel()
+        await asyncio.gather(flushing, return_exceptions=True)
+        pytest.fail("the flush went round again after it was cancelled")
+    with pytest.raises(asyncio.CancelledError):
+        await flushing
+    assert rounds == ["try"]              # no second round
+    assert not fm._FLUSHING[house].locked() and house not in fm._ROUND and house not in fm._REDIAL
+
+
+async def test_a_cancelled_flush_still_stops(monkeypatch) -> None:
+    house = b"\x0c" * 32
+    started = asyncio.Event()
+
+    async def once(house_key):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(fm, "_flush_once", once)
+    flushing = asyncio.ensure_future(fm.flush(house))
+    await started.wait()
+    flushing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await flushing
+    assert house not in fm._ROUND and not fm._FLUSHING[house].locked()
+
+
+@requires_db
+async def test_9c_a_flush_that_hangs_is_bounded_and_does_not_hold_the_lock(house, monkeypatch) -> None:
+    async def hangs(house_key):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(fm, "_flush_once", hangs)
+    monkeypatch.setattr(fm, "FLUSH_ONCE_DEADLINE_SEC", 0.05)
+    fm._ONION[house.them.house_key] = fid.onion_address(bytes([0xAD]) * 32)
+    before = fc.isolation_for(fm._ONION[house.them.house_key])
+    waits = _quick_waits(monkeypatch)
+    assert await fm.flush(house.them.house_key) == 0
+    assert not fm._FLUSHING[house.them.house_key].locked()
+    assert fc.isolation_for(fm._ONION[house.them.house_key]) != before
+    await house.drain()
+    assert waits[:1] == [30.0]

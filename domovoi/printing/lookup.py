@@ -115,3 +115,23 @@ def resolve(rel: str, root: Path | None = None) -> Path | None:
     if not p.is_file() or any(_sensitive(part) for part in Path(rel).parts):
         return None
     return p
+
+
+#: What voice printing and reading aloud say about a file received from a
+#: friend house (FRIEND-SHARES 2.4 step 3, security F2).
+FROM_FRIEND = ("That document came from a friend's house, so I don't open it. "
+               "Make your own copy of it in Files first.")
+
+
+async def from_friend(path: Path, root: Path | None = None) -> bool:
+    """True while the file at ``path`` (inside Documents) is marked as
+    received from a friend house with the friend's bytes: the house's own
+    readers (printing, reading aloud) stay away."""
+    from domovoi.friend_houses import received_files
+
+    root = root or documents_root()
+    try:
+        rel = path.resolve(strict=False).relative_to(root.resolve(strict=False)).as_posix()
+    except (OSError, ValueError):
+        return True
+    return await received_files.raw_now("core:documents", rel)

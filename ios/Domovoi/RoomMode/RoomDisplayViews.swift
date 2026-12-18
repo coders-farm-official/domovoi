@@ -459,12 +459,120 @@ struct RoomArtTile: View {
     }
 }
 
+/// The recipe step this room is cooking (1.6.0, the `cooking` part,
+/// ``RoomDisplayModel/State/cooking``): "Banana bread · Step 3 of 7 ·
+/// Bake", the step's words in large type, to be read from across a
+/// kitchen, and what the cook can say. The words are the recipe's, drawn
+/// verbatim (never Markdown).
+struct RoomCookingCard: View {
+    let cooking: RoomDisplayModel.Cooking
+    let compact: Bool
+    let palette: RoomPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+            Text(verbatim: cooking.heading)
+                .font(.system(size: compact ? 16 : 20))
+                .foregroundStyle(palette.text2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: cooking.text)
+                .font(.system(size: compact ? 30 : 40, weight: .semibold))
+                .foregroundStyle(palette.text1)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(RoomDisplayModel.cookingHint)
+                .font(.system(size: compact ? 14 : 16))
+                .foregroundStyle(palette.text2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(compact ? 16 : 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("room-cooking")
+    }
+}
+
+/// The guest Wi-Fi card on the room's screen (1.6.0): for the two minutes
+/// after someone here said "show" to the house's offer (the `guest_wifi`
+/// part, ``RoomDisplayModel/State/guestWifi``). The code to scan, the
+/// network's name and its password in large type, every string drawn as
+/// text. Black on white for the code, whatever the hour.
+struct RoomGuestWifiCard: View {
+    let wifi: RoomDisplayModel.GuestWifi
+    let compact: Bool
+    let palette: RoomPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(GuestWifiStrings.title)
+                .font(.system(size: compact ? 18 : 22, weight: .semibold))
+                .foregroundStyle(palette.text1)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 20) { code; words }
+                VStack(alignment: .leading, spacing: 12) { code; words }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1))
+        .accessibilityIdentifier("room-guest-wifi")
+    }
+
+    @ViewBuilder
+    private var code: some View {
+        if let qr = wifi.qr {
+            GuestWifiQRView(rows: qr, size: compact ? 160 : 200)
+        }
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(GuestWifiStrings.network)
+                    .font(.system(size: 15))
+                    .foregroundStyle(palette.text2)
+                Text(verbatim: wifi.ssid)
+                    .font(.system(size: compact ? 26 : 32, weight: .semibold))
+                    .foregroundStyle(palette.text1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(GuestWifiStrings.password)
+                    .font(.system(size: 15))
+                    .foregroundStyle(palette.text2)
+                if let password = wifi.password {
+                    Text(verbatim: password)
+                        .font(.system(size: compact ? 26 : 32, weight: .semibold).monospaced())
+                        .foregroundStyle(palette.text1)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(GuestWifiStrings.noPassword)
+                        .font(.system(size: compact ? 20 : 24))
+                        .foregroundStyle(palette.text1)
+                }
+            }
+            if wifi.qr != nil {
+                Text(GuestWifiStrings.pointCamera)
+                    .font(.system(size: 15))
+                    .foregroundStyle(palette.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(wifi.description)
+    }
+}
+
 /// The running timers, soonest first, then the next alarm.
 /// Photo and video results asked for here (1.5.0; the dashboard kiosk's
 /// DpMedia at phone size, Android's `MediaCard`): the spoken answer, a grid
-/// of up to six tiles (two across, three on a wide card) with a video marker
-/// and its moment, "Might show: …" as plain text, the date, and "and more"
-/// when there are more on the Photos page. Gone with the next results or
+/// of up to six tiles (two across, three on a wide card), each the picture
+/// (a video's marker and its moment) and its date with no AI caption
+/// (core-0221), and "and more on" the page the rest are on when there are
+/// more (``RoomDisplayModel/mediaMore(_:)``). Gone with the next results or
 /// after `expires_in_ms` (``RoomDisplayModel/State/media``).
 struct RoomMediaCard: View {
     let media: RoomDisplayModel.Media
@@ -558,13 +666,8 @@ struct RoomMediaTileView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
-            // A picture model's guess: plain text, never markup or a link.
-            if let caption = tile.caption {
-                Text(verbatim: caption)
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.text2)
-                    .lineLimit(2)
-            }
+            // The picture and its date only: no AI caption on a room's
+            // screen (owner, 2026-12-06; core-0221).
             if let date = tile.date {
                 Text(verbatim: date)
                     .font(.system(size: 13).monospacedDigit())

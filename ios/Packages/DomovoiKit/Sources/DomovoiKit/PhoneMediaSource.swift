@@ -263,6 +263,19 @@ public protocol PhoneMediaReading: Sendable {
     /// **and** what to call when the upload is done: stop the scope, delete
     /// the spooled copy, or nothing at all.
     func fileURL(of item: PhoneMediaItem) async throws -> PhoneUploadFile
+
+    /// The item's **edit** as a file, for an upload into Pictures, which
+    /// sends the latest edit of a photo beside its original as
+    /// `<stem>-edited.jpg` (HEIC-ON-PHONE §2, "Files upload", owner Q1).
+    ///
+    /// Nil when the item has no edit, which is every source but the photo
+    /// library (a file in a folder is what it is), and every asset there
+    /// that nobody has edited. The default says nil; `PhonePhotosSource`
+    /// answers an edited still's `.fullSizePhoto`. **A requirement and not
+    /// only an extension method**, so a call through `any PhoneMediaReading`
+    /// reaches the photo source's own answer, and the two wrappers forward it
+    /// (``PhoneCompositeSource/fileURL(of:)`` says why).
+    func editFileURL(of item: PhoneMediaItem) async throws -> PhoneUploadFile?
 }
 
 /// A file an upload may read until it says it is finished.
@@ -280,8 +293,16 @@ public struct PhoneUploadFile: Sendable {
     /// Called once, when the upload has finished with the file.
     public let release: @Sendable () -> Void
 
-    public init(url: URL, release: @Sendable @escaping () -> Void = {}) {
+    /// The uniform type the phone gave the file, when it knows one: PhotoKit
+    /// says `com.adobe.raw-image` for a ProRAW, which is how an upload into
+    /// Pictures knows to send a JPEG copy of it
+    /// (``PhoneBackupRules/copyPlan(head:uti:fromPhotoLibrary:)``). Nil for a
+    /// folder's file or a pick.
+    public let uti: String?
+
+    public init(url: URL, uti: String? = nil, release: @Sendable @escaping () -> Void = {}) {
         self.url = url
+        self.uti = uti
         self.release = release
     }
 
@@ -292,8 +313,8 @@ public struct PhoneUploadFile: Sendable {
     }
 
     /// A copy this app made: deleted when the upload is done.
-    public static func spooled(_ url: URL) -> PhoneUploadFile {
-        PhoneUploadFile(url: url) { try? FileManager.default.removeItem(at: url) }
+    public static func spooled(_ url: URL, uti: String? = nil) -> PhoneUploadFile {
+        PhoneUploadFile(url: url, uti: uti) { try? FileManager.default.removeItem(at: url) }
     }
 }
 
@@ -353,6 +374,9 @@ extension PhoneMediaReading {
         }
         return .spooled(url)
     }
+
+    /// ``PhoneMediaReading/editFileURL(of:)``'s default: no edit.
+    public func editFileURL(of item: PhoneMediaItem) async throws -> PhoneUploadFile? { nil }
 }
 
 /// `LocalMedia.kt:162`'s `pageOf`, which is the half of it that is not

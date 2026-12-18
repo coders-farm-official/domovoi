@@ -102,7 +102,8 @@ yet:
   Chat); everything else works on your home network only.
 - **No chat on the phone itself.** Chat is always answered by your server.
 - **Notifications only while the app is open.** There is no push and no
-  background check.
+  background check. Calls ring the iPhone only while the app is open or was
+  just used (see "Calls" below).
 - **Room mode needs the app on screen**, because iOS doesn't let an app
   keep the microphone in the background.
 - **iPad layouts** have been tried in the Simulator only, and the app has
@@ -176,15 +177,107 @@ beside Lists with the inbox's unread count as its badge
 - **Notifications** follow each friend's alert level (`inbox`: the badge
   only; `sender`: "A message from <name>"; `read`: the name and the text,
   cut to about 200 characters, control characters out). **Only while the app
-  is open:** the iPhone app has no background check (its one background mode
-  is `audio`, and there is no push and nothing hosted), so the check runs at
+  is open:** the iPhone app has no background check (its background modes
+  are `audio` and phone backup's `processing`, and there is no push and
+  nothing hosted), so the check runs at
   each of the gate's reads, and the Friends tab says so. The first look at a
   server is a baseline, not a notification.
+- **Photos and files from friends (1.6.0):** a Shares tab, only on a
+  server whose status carries `shares_unread`: offers with Accept, Decline
+  and Later (and the admin's "allow this sender" tick where the server asks
+  for it), everything in and out with its sentence, progress, Cancel where
+  `can_cancel`, and the data-cap line; opening the tab marks new arrivals
+  seen. Shares notify by the same polling, with the event's `text` and
+  nothing else (`FriendHouseShares.swift`). Received photos say "From
+  <friend>" and offer a deliberate "Make my own copy", never "Send to a
+  friend"; received files carry a "From <friend>" badge and the same copy
+  in the row's menu. "Send to a friend" is on a photo's details, only where
+  `/shares/available` says this phone may share; files are view-and-accept
+  only. The status's notice (a friend house that removed this one, a friend
+  file closed) shows above the tabs until someone dismisses it.
 - **Hostile text:** every name, body, title and `last_error` comes from
   another house and is drawn with `Text(verbatim:)` only (no Markdown, no
   links, no previews, line breaks kept), never logged, and never in a URL: a
   path carries only the checked 64-hex house key and numbers.
   `FriendHousesPlainTextTests` holds the folder to it.
+
+## Kids' room listen-in
+
+A parent's or an admin's phone hears a kids' room and can talk back, 30
+minutes at a time (1.6.0; docs/API_REFERENCE.md §3.13c; `KidsListen*.swift`
+in DomovoiKit, `Domovoi/KidsListen/`).
+
+- **Rooms → Listen in** lists the rooms `GET /api/kids-rooms/mine` gives this
+  phone. A room only the admin signed in here may listen to is read with the
+  admin's Bearer and is the only one whose socket carries it.
+- **Face ID or the passcode before every start** (`DeviceOwnerCheck`, a fresh
+  `LAContext` each time); a phone with no passcode can't listen. Nothing opens
+  before it says yes. Never automatic: no auto-start, no reconnect, and
+  **Renew** is a tap (`listen_renew` is never sent on a timer).
+- The socket is `WS /v1/kids-listen/{room}` on the core's port, with the
+  household token and this phone's device key: the one place the device key
+  goes to another port, only on an upgrade the app built, to the active
+  server's own host (`DeviceKeyRoutes.kidsListenSocket`). Talk-back starts
+  muted.
+- **The indicator**: there is no Live Activity, so a red banner sits above
+  every screen while it runs ("Listening to Nursery · 28:40 left", with
+  End); in the background iOS shows its own microphone indicator. Ending
+  while the screen is hidden says why in a toast. A change of server or
+  owner, or leaving the home workspace, ends it.
+- `listen_stopped` shows the house's `detail` as written; every refusal code
+  has words (`KidsListenStrings.refusal`). A drop-in refused with
+  `kids_room` says "<Room> is a kids' room. Only its parents or an admin can
+  listen in, from the Listen in screen."
+- The **listen log** is under the card for adults; a 403 hides it.
+- **A room-mode iPhone** (the kids' room) shows a red "Sam is listening"
+  ("Someone is listening") over everything from `dropin_start` with
+  `listen_in: true` until `dropin_end` or the socket closes, with nothing to
+  dismiss it; the status line reads "Listening in: Sam", and the idle dim
+  waits. It never declared `listen_light`.
+
+## Phone backup
+
+Copies this phone's photos and videos, and folders the person picks, to the
+house, one way only (1.6.0; API_REFERENCE §3.13b, `PhoneBackup*.swift` in
+DomovoiKit, `Domovoi/PhoneBackup/`). Photos land in Pictures and videos in
+Videos, under `Phone backups/<person>/<phone>/`.
+
+- **Where:** "Back up this phone" in Files, and a card on Home. Only a paired
+  phone that is a person's own backs up; a shared screen, a phone that is
+  nobody's and a room are told why (`shared_screen`, `no_owner`).
+- **Before the first backup** the screen shows the house's space and the
+  phone's, what there is to back up, the limit used and left, both
+  destinations, and that the household can see what is backed up.
+- **What goes:** the Photos library (folder key `ios-photos`), each asset's
+  original **picked by type** (`.photo` / `.video`, never the first resource),
+  at `<year>/<file name>`; and picked folders as they are. Every file is
+  hashed; `/check` goes in batches of at most 500, at most 4 uploads are open,
+  an upload resumes from `received`, and `finish` puts it in place.
+  `limit_reached` and `house_full` stop the backup with the house's words;
+  `slow_down` and `too_many_uploads` wait for `Retry-After`; `bad_name`,
+  `too_big` and `no_videos_folder` skip the file and list it.
+- **HEIC, HEIF and ProRAW** get a JPEG copy beside the original
+  (`IMG_1.HEIC` + `IMG_1.jpg`; the house pairs them by name): ImageIO, at most
+  4096 px, upright, sRGB, quality 0.85, dates and place kept, nothing else.
+  ProRAW falls back to `CIRAWFilter` if ImageIO can't render it (neither tried
+  on a real ProRAW file yet). One at a time, never during a room's voice turn,
+  never made twice (the phone's ledger). AVIF goes as it is.
+- **Edits:** the latest edit of a photo goes as `<stem>-edited.jpg`, replacing
+  the previous one on the house (`replaces_sha256`); a Revert removes it. An
+  edit is told apart from a favourite by the hash of its edit recipe. A
+  removal the house answers `no_file` or `no_folder` (nothing of this phone's
+  is there) just clears the phone's record.
+- **Files uploads into Pictures** (Files › "Your device", into Pictures or a
+  folder in it) send the same JPEG copy beside a HEIC, HEIF or ProRAW, and a
+  library photo's latest edit as `<stem>-edited.jpg`, with backup's names
+  and fallback (`PhoneUploadCompanions`), built on the name the photo got
+  on the house. It is a one-off copy: nothing is replaced later. Other
+  libraries get the file as it is.
+- **When:** at home only (away it says "paused until home"), when the person
+  asks, when the app comes to the front, and in an opportunistic background
+  task (`processing`, `com.domovoi.app.phone-backup`): "Backed up when the
+  phone lets the app run." Copies are made reliably only while the app is
+  open. Deleting on the phone never deletes on the house.
 
 ## Away chat
 
@@ -333,7 +426,10 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   retry reuses its `client_id`. `retry_after` and HOUSE_HELLO's
   `max_picture` are honoured. With the house's AI off, chat keeps its box
   and says so at the top; Yes / No buttons go under a reply that asks
-  (`stats.yes_no`).
+  (`stats.yes_no`). A "May I look this up online?" card gets its Allow
+  once / Allow in this chat / Not now from away on a house whose history
+  says `lookup_cards` (1.6.0, `chat.lookup`, its reply streamed like a
+  send's); on an older house it says that looking things up works at home.
 - **The engine** is Arti 2.9.0, from the shared Rust crate
   `native/domovoi-tor` (Android's too), linked in as
   `DomovoiTor.xcframework` (its `build-ios.sh` builds it, reproducibly;
@@ -362,6 +458,90 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   Tor on a Simulator (`xcodebuild test` with
   `TEST_RUNNER_AWAY_TOR_E2E_HOUSE`), against a maintainer's house behind a C
   tor onion with client authorization; it says what it needs.
+
+## Calls
+
+"Domovoi, call Mom" rings Mom's phones (1.6.0, phase C1; the contract is
+`docs/API_REFERENCE.md` §3.13d). `Calls*.swift` in DomovoiKit,
+`Domovoi/Calls/` in the app.
+
+- **Turned on per phone**: Settings → Household → Phones & browsers → Calls,
+  "Ring this phone at home". It makes an Ed25519 ring key (CryptoKit
+  `Curve25519.Signing`), keeps the private half in the Keychain next to the
+  device key (this-device-only, never synchronised), and registers the
+  public half with `POST /api/calls/ring-key`, at home and only after the
+  house proved the identity this phone pinned. The answer's fingerprint must
+  be that pin, and the pin is what is signed, never an answer's.
+- **The ringing line** (`WS /v1/calls/listen` on the core's port) opens only
+  after the same proof, with an upgrade that carries both the household
+  token and the device key (``CallsModel/mintedRequest``). The phone signs
+  the house's challenge within 10 seconds. A failed proof is never retried
+  with the same key: `4401 ring_key_proof` registers a fresh key once,
+  `4401 too_many_tries` (five bad signatures in ten minutes) says so and
+  waits the ten minutes. A phone in room mode closes its line.
+- **When it rings**: while the app is open, and for the short time iOS lets
+  it run after it leaves the screen (about half a minute,
+  `beginBackgroundTask`). Never when it is closed: there is no push server,
+  ever (owner decision). The system's call screen (CallKit) shows the call
+  while the app runs; where CallKit won't, the app's own card rings, and a
+  notification says who is calling. A missed call is a notification. The
+  app never answers by itself: Answer goes only from a person's tap.
+- **An answered call** opens `WS /v1/calls/{call_id}/audio` (its own proof,
+  over the call id) and then speaks the drop-in's PCM wire through the
+  drop-in audio layer; nothing goes up before the house says the call
+  started.
+- **No ringing while away.** Android's "Ring this phone when I'm away" (C2b)
+  keeps the away link open in a foreground service; iOS has no such thing.
+- **Calls from away (C2/C3).** The signalling (`AwayCalls.swift`: the
+  seven `call.*` requests on the away link, their answers and events, the
+  house's candidate filter, the direct link's psk, the packet format), the
+  engine (`AwayCallsModel.swift`: calling a room from the open app with
+  `call.start`, answering a room's ring while the app runs with
+  `call.listen`, `call.media`, `call.result`, hang-up, every error's
+  `detail` shown as written, "Future-proof" only when the house says so
+  and the link mixed the psk in, CallKit shared with C1), the audio
+  (`AwayCallSession.swift`: `call.js`'s rules, 20 ms Opus frames up, a
+  jitter buffer with FEC and concealment down) and the screens (a Call
+  button per room on the away screen, remembered from home; the in-call
+  screen with mute, speaker and hang up). The direct link and the codec are
+  `native/domovoi-calls` (`ios/Vendor/domovoi-calls`, module
+  `DomovoiCallsFFI`) behind `DirectCallMedia`, bound in
+  `DirectCallNative.swift`. **Shown only in a build that links it:**
+  `AwayCallGate.phoneCarriesAudio` is `DirectCallNative.available`. A normal
+  build links it: SwiftPM fetches the published `domovoi-calls-1.0.2`
+  release and checks its checksum. A local build instead (Debug only):
+  `export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip`
+  after `native/domovoi-calls/build-ios.sh` (`ios/Vendor/README.md`). With
+  it, the Tor engine also runs while the app is on screen away from home and
+  the house's signed status says `"calls": 1` (for `call.listen`), not only
+  while chat is open, and stays up in the background during a call. STUN is
+  asked only of a server the same house listed in an answer that allowed
+  outside lookups: `call.listen`'s, so even the first call carries the
+  phone's internet address, or else an earlier `call.media`'s. The lookups
+  run from the call's own socket as the call starts, since that socket's
+  mapping is the address the house needs.
+- **No `voip` background mode.** Without PushKit it buys nothing on current
+  iOS, and App Review asks why an app declares it. The one background mode
+  stays `audio`, which carries an answered call off the screen.
+
+### What ringing with the app closed would take
+
+Apple's **Local Push Connectivity** (`NEAppPushProvider`) is the one way an
+iPhone app may hold a line on a named Wi-Fi network while it is closed, and
+ring through CallKit from it, with no push server. It isn't built, because it
+needs:
+
+1. Apple's `com.apple.developer.networking.networkextension` entitlement with
+   the `app-push-provider` value, requested from Apple by the team that owns
+   `com.domovoi.app` (the Coders Farm team, which doesn't exist yet) and
+   granted case by case; a personal team can't have it.
+2. A new app extension target (an `NEAppPushProvider` subclass) and an app
+   group the two share, for the ring key and the device key.
+3. An `NEAppPushManager` the app configures with the home Wi-Fi's name
+   (`matchSSIDs`), which needs the location permission to read the SSID.
+4. The extension holds the line and signs the proof itself; a ring is
+   handed to the app with `reportIncomingCall(userInfo:)`, which wakes it
+   for CallKit.
 
 ## Building and testing
 

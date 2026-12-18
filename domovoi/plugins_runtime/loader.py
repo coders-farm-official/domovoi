@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from domovoi import ai_features, bootstrap
+from domovoi import ai_features, bootstrap, webkit
 from domovoi.config import settings
 from domovoi.handlers import register_handler, unregister_handler, HANDLERS
 from domovoi.handlers.base import Handler
@@ -203,6 +203,126 @@ class PluginContext:
         if resolve is not None and not callable(resolve):
             raise TypeError("add_container's resolve must be callable")
         self.containers[container_id] = resolve
+
+    # ── Docker names (SDK 1.27) ─────────────────────────────────────────────
+    # Two houses on one machine must not fight over Docker names
+    # (domovoi/docker_names.py, docs/PLUGIN_DEVELOPMENT.md "Docker names").
+    # A plugin written for an older core checks hasattr(ctx, "docker_name")
+    # and keeps its bare names there.
+
+    def docker_name(self, base: str) -> str:
+        """This house's name for ``base`` (a container, volume, compose
+        project or network): ``<base>-<house suffix>``, or the bare ``base``
+        when this plugin adopted it (:meth:`adopt_legacy`). Call
+        :meth:`adopt_legacy` for the group first, so an existing house's
+        objects are never named anew. Raises
+        ``domovoi.docker_names.IdentityUnknown`` while the house doesn't know
+        its identity yet (its database unreadable at boot), or while it can't
+        tell whether it is a copy of another house on this machine (the name
+        may be the other copy's): create nothing then, and try again later."""
+        from domovoi import docker_names
+
+        _not_while_unresolved()
+        return docker_names.docker_name(base, docker_names.plugin_owner(self.slug))
+
+    def docker_labels(self) -> dict[str, str]:
+        """The labels every CONTAINER this plugin creates should carry
+        (compose ``labels:`` on each service, ``--label`` on ``docker run``):
+        ``org.domovoi.house`` and the house's home stamp (``org.domovoi.home``,
+        ``org.domovoi.home-dir``), which can change when the house's data
+        folder moves: fine on a container, made again freely, but never on a
+        volume (use :meth:`docker_volume_labels`). Raises ``IdentityUnknown``
+        like :meth:`docker_name`."""
+        from domovoi import docker_names
+
+        _not_while_unresolved()
+        return docker_names.labels()
+
+    def docker_volume_labels(self) -> dict[str, str]:
+        """The labels a VOLUME this plugin creates gets (compose ``labels:``
+        on each volume, ``--label`` on ``docker volume create``):
+        ``{"org.domovoi.house": <suffix>}`` only, the same for good. Never put
+        :meth:`docker_labels` on a volume: it carries the home stamp, which
+        changes when the house's data folder moves, and compose, finding a
+        volume whose labels changed, asks to recreate it (the data is lost).
+        Raises ``IdentityUnknown`` like :meth:`docker_name`."""
+        from domovoi import docker_names
+
+        _not_while_unresolved()
+        return docker_names.volume_labels()
+
+    @property
+    def house_suffix(self) -> str | None:
+        """The house's suffix; None while it isn't known (or before 1.6.0)."""
+        from domovoi import docker_names
+
+        try:
+            return docker_names.require()
+        except docker_names.IdentityUnknown:
+            return None
+
+    async def adopt_legacy(self, bases: list[str] | tuple[str, ...], ours: bool, *,
+                           group: str | None = None) -> bool:
+        """Decide, once, about one group of bare-named Docker objects an
+        older version of this plugin made (its container, compose project
+        and volumes together): ``ours`` True keeps them as they are, under
+        their bare names, for good; False (none there, or they aren't this
+        house's) means :meth:`docker_name` suffixes them. ``group`` names the
+        decision (default: the first base). The first decision stands:
+        returns it, whatever ``ours`` says on a later call. Call it before
+        creating or reconciling anything, even on a fresh install (with
+        ``ours=False``). While the house doesn't know its identity it waits
+        up to 30 seconds, then raises ``IdentityUnknown`` (nothing is
+        recorded)."""
+        from domovoi import docker_names
+
+        if isinstance(bases, str) or not bases:
+            raise ValueError("adopt_legacy needs a list of Docker names")
+        await docker_names.wait_ready()
+        return await docker_names.decide(
+            docker_names.plugin_owner(self.slug), group or bases[0], bases, bool(ours),
+        )
+
+    def legacy_adoptable(self) -> bool | None:
+        """Whether :meth:`adopt_legacy` can answer True in this house at all:
+        False in a house Domovoi proved to be a copy of another on this
+        machine (the bare-named objects are the original's), True otherwise,
+        None while the house's identity isn't known yet or a copy question
+        is still open (it may yet turn out a copy). Read-only: ask it
+        before making any mark of your own in Docker (a claim volume), so a
+        copy never leaves one on the original's objects."""
+        from domovoi import docker_names
+
+        try:
+            docker_names.require()
+        except docker_names.IdentityUnknown:
+            return None
+        if docker_names.unresolved():
+            return None
+        return docker_names.adoptable()
+
+    def legacy_decision(self, group: str) -> bool | None:
+        """The recorded :meth:`adopt_legacy` decision for ``group`` (None:
+        not decided yet, or the house's identity isn't known yet), so a
+        plugin can skip looking at Docker again."""
+        from domovoi import docker_names
+
+        try:
+            docker_names.require()
+        except docker_names.IdentityUnknown:
+            return None
+        return docker_names.decision(docker_names.plugin_owner(self.slug), group)
+
+    def docker_owned(self, name: str, labels: dict[str, str] | None = None) -> bool:
+        """Whether a Docker object is this house's to stop or remove (an
+        uninstall, a purge, a clean-up): it carries this house's label, or
+        it is a name this plugin adopted. ``labels``: the object's labels as
+        Docker reports them (``docker inspect`` / ``docker volume
+        inspect``). Never true for another house's object, nor for anything
+        while the house doesn't know its identity."""
+        from domovoi import docker_names
+
+        return docker_names.owns(name, labels, owner=docker_names.plugin_owner(self.slug))
 
     # ── capabilities ────────────────────────────────────────────────────────
 
@@ -624,6 +744,10 @@ class PluginLoader:
         # What it makes with a model ([ai]): read by the router for a
         # needs_ai handler's line and by the route gate (plugin_http).
         ai_features.set_plugin_ai(slug, manifest.ai)
+        # The per-plugin by-URL rule (SDK 1.27): decided from the whole
+        # package's walk, the same one the web mount reads, so they agree.
+        webkit.set_plugin_by_url_rule(slug, webkit.plugin_opts_into_by_url(
+            ctx.routers, install_dir / manifest.package_name))
         if self._app is not None:
             mount_plugin_routers(self._app, slug, ctx.routers)
         set_plugin_enabled(slug, True)
@@ -1144,7 +1268,7 @@ class PluginLoader:
         from domovoi.plugins_runtime.update_check import compare, parse_version
 
         slug = manifest.slug
-        if row.install_source not in ("zip", "github"):
+        if row.install_source not in ("zip", "github", "git"):
             return False
         have, ship = parse_version(row.version), parse_version(manifest.version)
         if have is None or ship is None:
@@ -1205,7 +1329,7 @@ class PluginLoader:
                               slug, old_dir, parked, e)
             raise
 
-        source = "GitHub" if row.install_source == "github" else "a zip"
+        source = {"github": "GitHub", "git": "a git repo"}.get(row.install_source, "a zip")
         log.info(
             "plugin %s: using the bundled %s (was installed from %s, %s)",
             slug, manifest.version, source, row.version,
@@ -1406,7 +1530,10 @@ class PluginLoader:
             )
             if problems:
                 return "; ".join(problems)
-            if source in ("zip", "github"):
+            # Every installed source (zip, GitHub, any git host) is held to
+            # its confirmed files; only bundled plugins and dev
+            # registrations are not (Security D10).
+            if source not in ("bundled", "dev"):
                 return tree_hash.check_install(
                     slug, version or manifest.version, Path(install_dir),
                     installed=root, record_missing=True,
@@ -1480,3 +1607,16 @@ def _probe_system_tools(manifest: PluginManifest) -> list[str]:
 
 
 LOADER = PluginLoader()
+
+
+def _not_while_unresolved() -> None:
+    """A plugin names and labels nothing while the house can't tell whether
+    it is a copy of another house on this machine (DKR-4): its compose up
+    could otherwise make the other copy's containers again, or write into
+    its volumes. The same error a plugin already meets at boot; what it
+    already runs is left alone."""
+    from domovoi import docker_names
+
+    if docker_names.unresolved():
+        raise docker_names.IdentityUnknown(docker_names.create_refusal()
+                                           or "this house may be a copy of another")

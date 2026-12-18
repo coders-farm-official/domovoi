@@ -81,6 +81,8 @@ class AppContainer(context: Context) {
             booksReconnected(context)
             // ...and the listening-history outbox goes (listens/ListenLog.kt).
             listens.flushSoon(3_000)
+            // ...and a ringing line waiting for home tries now (calls/).
+            runCatching { calls.networkChanged() }
         },
         log = { Log.i("NetworkWatch", it) },
     )
@@ -176,6 +178,13 @@ class AppContainer(context: Context) {
      *  alert's tap, "containers" from a container incident's); AppShell
      *  navigates there and clears it. */
     val pendingRoute = MutableStateFlow<String?>(null)
+    /** The Friend houses tab a notification asked for (a share's: "photos & files"), taken once by the screen. */
+    val pendingFriendHouseTab = MutableStateFlow<com.domovoi.app.ui.screens.friendhouses.FhTab?>(null)
+
+    /** The full player asked for from outside the UI (the Now Playing
+     *  widget's tap, widget/NowPlayingWidgets.kt): DockedPlayer opens its
+     *  sheet when there is something in it, and clears this. */
+    val pendingPlayer = MutableStateFlow(false)
 
     /** Help steps sent by voice to this phone's owner: one notification
      *  each (alerts/HelpAlerts.kt). Started by DomovoiApplication. */
@@ -189,6 +198,15 @@ class AppContainer(context: Context) {
      *  the notifications the background sync's tick posts
      *  (friendhouses/FriendHouses.kt). Started by DomovoiApplication. */
     val friendHouses = com.domovoi.app.friendhouses.FriendHouses(context, api, bus, prefs)
+
+    /** Calls (1.6.0, calls/CallsController.kt): "Ring this phone at home",
+     *  the incoming call and its audio. Opt-in; nothing runs until the
+     *  person turns it on. */
+    val calls = com.domovoi.app.calls.CallsController(
+        context.applicationContext, api, prefs, identity,
+        com.domovoi.app.dropin.DropinCallClient(context.applicationContext, api, prefs),
+        awaySession = { away },
+    )
 
     /** The home-server chat a help notification's tap asked for (thread
      *  id, title); Chat opens it and clears it. */
@@ -225,6 +243,11 @@ class AppContainer(context: Context) {
     )
 
     /** The media session's player while listening along (PlaybackService). */
+    /** A kids' room listen-in from this phone (1.6.0, dropin/KidsListenClient.kt). */
+    val kidsListen: com.domovoi.app.dropin.KidsListenClient by lazy {
+        com.domovoi.app.dropin.KidsListenClient(appContext, api, prefs, admin, scope)
+    }
+
     val listenAlongPlayer: com.domovoi.app.listenalong.ListenAlongPlayer by lazy {
         com.domovoi.app.listenalong.ListenAlongPlayer(
             listenEngine.player, listenAlong,
@@ -411,6 +434,19 @@ class AppContainer(context: Context) {
         // A forgotten server's listens still waiting in the outbox go with
         // it (R7-APP-6), as on the iPhone.
         prefs.onServerForgotten { server -> listens.forgetServer(server) }
+        // Its calls opt-ins and notes go too (the ring key goes in Prefs).
+        prefs.onServerForgotten { server -> calls.forgetServer(server) }
+        // Phone backup's choice, folders, "started" answer and report for the
+        // forgotten house (R8-ANDROID-FIXES-6); other houses' stay.
+        prefs.onHouseForgotten { fingerprint ->
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    com.domovoi.app.backup.PhoneBackupJobs.store(appContext)
+                        .forgetHouse(com.domovoi.app.backup.BackupStore.houseKey(fingerprint))
+                    com.domovoi.app.backup.PhoneBackupJobs.refreshAuto(appContext)
+                }
+            }
+        }
         player.bookPositions = bookPositions
         // Up next on the phone itself (player/PhoneUpNext.kt): the server
         // the app talks to keeps a session for this phone's queue. Only
@@ -501,6 +537,12 @@ class AppContainer(context: Context) {
             personRefresh.onIdentityChange(old, new)
         }
         com.domovoi.app.net.HouseholdLock.onChange { prefs.identityTouched() }
+        // A room phone closes its ringing line (calls/).
+        com.domovoi.app.net.HouseholdLock.onChange { calls.roomModeChanged() }
+        // A kids' room listen-in ends when this phone becomes a room, or
+        // moves to another server (R8-ANDROID-UI-B-2).
+        com.domovoi.app.net.HouseholdLock.onChange { kidsListen.roomModeChanged(com.domovoi.app.net.HouseholdLock.roomModeActive) }
+        scope.launch { prefs.serverUrl.collect { kidsListen.serverChanged(it) } }
         // The house says whose this phone is changed (an admin, another
         // device's claim): `{type, device_id, owner_person_id}`, the fields
         // at the frame's top level (ev.payload, StateBus). A frame naming
@@ -698,18 +740,33 @@ class AppContainer(context: Context) {
     val away: com.domovoi.app.away.AwaySession by lazy {
         com.domovoi.app.away.AwaySession(
             transport = com.domovoi.app.away.ArtiTransport(appContext),
-            enrolment = { prefs.awayEnrolmentFor(prefs.serverUrl.value) },
+            // Each dial reads the active server once (currentServer) and every
+            // callback below gets that server: a handshake can end 90 s later,
+            // with another house active by then.
+            enrolment = { server -> prefs.awayEnrolmentFor(server) },
+            currentServer = { prefs.serverUrl.value },
+            savedLine = { server -> prefs.awayNoteFor(server) },
             version = BuildConfig.VERSION_NAME,
             scope = scope,
-            onSilence = { code ->
-                val server = prefs.serverUrl.value
+            onSilence = { server, code ->
                 prefs.setAwayRecheck(server, true)
+                // Only a revoked phone drops its parked messages; a house that turned chat off may come back.
+                if (code == "revoked") com.domovoi.app.away.AwayLinks.houseGone(server)
                 when (code) {
                     "revoked" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.NOT_SET_UP)
                     "away_off" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.AWAY_OFF)
                 }
             },
-            onReady = { prefs.setAwayState(prefs.serverUrl.value, "ready") },
+            onReady = { server -> prefs.setAwayState(server, "ready") },
+            onAnswered = { server -> com.domovoi.app.away.AwayEnroll.noteHouseAnswered(prefs, null, server) },
+            pinned = { server -> prefs.awayPinFor(server) != null },
+            // A DAC2 handshake completed with a house not pinned yet: pinned now,
+            // and on disk before the connection is handed out (a kill right
+            // after the handshake must not lose it).
+            onHybrid = { server -> prefs.rememberAwayPinDurably(server, com.domovoi.app.away.AwayPin()) },
+            onConnected = { server, hybrid ->
+                prefs.setAwayPqState(server, com.domovoi.app.away.AwayPqState.afterConnection(prefs.awayPqStateFor(server), hybrid))
+            },
         )
     }
 

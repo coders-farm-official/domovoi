@@ -34,7 +34,8 @@ PRESENCE_WINDOW_SEC = 15 * 60.0
 #: The most words a name is taken to have ("the big upstairs guest room").
 NAME_MAX_WORDS = 5
 
-_NAMES: dict[str, Any] = {"rooms": {}, "people": {}, "at": float("-inf"), "task": None}
+_NAMES: dict[str, Any] = {"rooms": {}, "people": {}, "people_multi": {}, "people_all": [], "at": float("-inf"),
+                          "task": None}
 
 
 def fold(phrase: str) -> str:
@@ -43,6 +44,20 @@ def fold(phrase: str) -> str:
     n = (phrase or "").lower().replace("_", " ").replace("-", " ").replace("'", "").replace("’", "")
     n = " ".join(re.sub(r"[^a-z0-9 ]+", " ", n).split())
     return n[4:] if n.startswith("the ") else n
+
+
+def spoken_name(name: str | None) -> str:
+    from domovoi.person_names import spoken_name as _spoken
+
+    return _spoken(name)
+
+
+def person_form(name: str) -> str:
+    """How a person's name compares (1.6.0): :func:`domovoi.person_names.person_key`
+    ("Amber Bee" = "Amber B", "Joe Junior" = "Joe Jr")."""
+    from domovoi.person_names import person_key
+
+    return person_key(name)
 
 
 def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> None:
@@ -57,17 +72,48 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
     people_forms: dict[str, tuple[int, str]] = {}
     firsts: dict[str, list[tuple[int, str]]] = {}
     for pid, name in people:
-        whole = fold(name or "")
+        whole = person_form(name or "")
         if not whole:
             continue
-        people_forms.setdefault(whole, (int(pid), name.strip()))
-        firsts.setdefault(whole.split()[0], []).append((int(pid), name.strip()))
+        # An exact full name first: "Joe" is Joe, not Joe Jr.
+        # The name as replies say it ("Joe Jr", never "Joe Jr.").
+        said = spoken_name(name)
+        people_forms.setdefault(whole, (int(pid), said))
+        firsts.setdefault(whole.split()[0], []).append((int(pid), said))
     for first, who in firsts.items():
         if len(who) == 1:
             people_forms.setdefault(first, who[0])
+    # Names that fit more than one person: a whole name two people share
+    # ("Joe" and "joe": names compare without case), or a first name
+    # several people start with. ``people`` keeps its first match, as
+    # before; a caller that must not guess (calls) reads this instead.
+    multi: dict[str, list[tuple[int, str]]] = {}
+    wholes: dict[str, list[tuple[int, str]]] = {}
+    for pid, name in people:
+        whole = person_form(name or "")
+        if whole:
+            wholes.setdefault(whole, []).append((int(pid), spoken_name(name)))
+    for form, who in wholes.items():
+        if len(who) > 1:
+            multi[form] = who
+    for first, who in firsts.items():
+        if len(who) > 1 and first not in wholes:
+            multi[first] = who
     _NAMES["rooms"] = room_forms
     _NAMES["people"] = people_forms
+    _NAMES["people_multi"] = multi
+    _NAMES["people_all"] = [(int(pid), (name or "").strip()) for pid, name in people if (name or "").strip()]
+    # The rooms as Settings names them, for the speech hint (domovoi/stt_hints.py).
+    _NAMES["room_names"] = [(name or "").strip() or str(room_id).replace("_", " ") for room_id, name in rooms]
     _NAMES["at"] = time.monotonic()
+
+
+def glued(heard: str) -> list[tuple[int, str]]:
+    """The household people a heard word is with a last part speech glued
+    on ("Amberby" is Amber B): :func:`domovoi.person_names.glued_people`."""
+    from domovoi.person_names import glued_people
+
+    return glued_people(heard, _NAMES.get("people_all") or [])
 
 
 async def refresh(session: Any) -> None:
@@ -164,8 +210,15 @@ def split_known(rest: str) -> Target | None:
             found.append(("friend", bare))
         if form in rooms:
             found.append(("room", rooms[form]))
-        if form in people:
-            found.append(("person", people[form]))
+        pform = person_form(bare)
+        if pform in people:
+            found.append(("person", people[pform]))
+        if not found and n == 1:
+            # One word speech glued together ("tell Amberby dinner's
+            # ready"): Amber B, when she is the only one it can be.
+            stuck = glued(bare)
+            if len(stuck) == 1:
+                found.append(("person", stuck[0]))
         for kind, key in found:
             cand = (n, -_KIND_ORDER[kind], Target(kind, key, bare, tail))
             if best is None or cand[:2] > best[:2]:

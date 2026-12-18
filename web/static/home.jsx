@@ -28,7 +28,9 @@
  * replays, as it does everywhere.
  *
  * Never on Home: transcripts, voice notes, memories, people's names, chat
- * titles, Wi-Fi names. A shared screen (an admin marks the device in
+ * titles, Wi-Fi names (the satellites' own networks). The one exception is
+ * the guest Wi-Fi card (guest_wifi.jsx, 1.6.0): a household read, folded
+ * behind "Show the card", or open on a screen an admin chose for it. A shared screen (an admin marks the device in
  * Settings → Phones & browsers) also hides calendar titles, reminder text and the
  * problem rows (one neutral line at most), and the personal pages drop off
  * every launcher (components.jsx SHARED_SCREEN_HIDDEN). That is
@@ -482,6 +484,43 @@ const HomeHeader = ({ name, nowMs, line, lineReady, live, viewer, onPair }) => {
 };
 
 /* ---- needs attention ----------------------------------------------- */
+
+/* "Is my house OK?" (1.6.0): the server's one sentence from what the
+ * house already knows (GET /api/house-check, domovoi/house_check.py):
+ * "Everything looks fine" or "Two things need attention: …". The device
+ * tier's read, so only a paired browser or an admin asks. The server
+ * follows "Who sees problems" itself (a count only, or nothing at all, for
+ * a household member); a shared screen shows the count at most, as Health
+ * does. Details: Settings → System → Health. */
+const HOME_HOUSE_CHECK = '/api/house-check';
+const HomeHouseCheckLine = (doc, { shared = false } = {}) => {
+  if (!doc || typeof doc.summary !== 'string' || doc.audience === 'none' || doc.ok == null) return null;
+  const n = Number(doc.attention) || 0;
+  const checks = Array.isArray(doc.checks) ? doc.checks : [];
+  const tone = doc.ok ? 'ok' : (checks.some((c) => c && c.tone === 'err') ? 'err' : 'warn');
+  let text = doc.summary;
+  if (shared) text = doc.ok ? 'Everything looks fine.' : `${HomePlural(n, 'thing needs', 'things need')} attention.`;
+  return { tone, text };
+};
+const HomeHouseCheck = ({ doc, shared }) => {
+  const line = HomeHouseCheckLine(doc, { shared });
+  if (!line) return null;
+  return (
+    <div className="home-sec home-sec-house-check" data-ok={line.tone === 'ok' ? '1' : '0'}>
+      <Card title="is my house OK?">
+        <div className="home-att-row">
+          <StatusDot tone={line.tone}/>
+          <span className="txt">{line.text}</span>
+        </div>
+        {!shared && (
+          <div className="home-att-foot">
+            <a href="#settings/health" className="home-link">details</a>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+};
 
 const HomeAttention = ({ view, viewer, shared, checking, failed, refused, checkedAt, onClaim, onSignIn }) => {
   const [expanded, setExpanded] = React.useState(false);
@@ -1230,12 +1269,23 @@ const HomeHintPhrase = (manual) => {
   return first ? first.text : HOME_HINT_FALLBACK;
 };
 
-const HomeFirstRun = ({ manual }) => (
-  <div className="home-firstrun">
-    <span className="lab">try saying</span>
-    <span className="mono">“{HomeHintPhrase(manual)}”</span>
-    <a href="#manual" className="home-link">start here</a>
-  </div>
+// An admin on a house with nothing in it yet is also offered the way in
+// for a move: restore a whole-house backup (Settings → System → Backup &
+// move, backup.jsx; 1.6.0).
+const HomeFirstRun = ({ manual, admin }) => (
+  <>
+    <div className="home-firstrun">
+      <span className="lab">try saying</span>
+      <span className="mono">“{HomeHintPhrase(manual)}”</span>
+      <a href="#manual" className="home-link">start here</a>
+    </div>
+    {admin && (
+      <div className="home-firstrun" data-home-restore="1">
+        <span className="lab">moving from another Domovoi?</span>
+        <a href="#settings/backup" className="home-link">restore from a backup</a>
+      </div>
+    )}
+  </>
 );
 
 /* ---- everything (phones) -------------------------------------------- */
@@ -1337,6 +1387,17 @@ const HomeMediaChip = ({ data }) => {
   );
 };
 
+/* "On this day" (1.6.0, Photos organizing; design PHOTOS-ORGANIZE §6):
+ * photos from this day in earlier years, when an admin turned on "Show 'On
+ * this day' on Home" (off by default), for the household only: never a
+ * guest, never a shared screen. The strip is photos_organize.jsx's; it
+ * draws nothing when there are no memories today. */
+const HomeMemories = ({ on }) => {
+  const Strip = typeof window !== 'undefined' ? window.PhotosOrgMemoriesStrip : null;
+  if (!on || typeof Strip !== 'function') return null;
+  return <div className="home-sec home-sec-memories"><Strip compact/></div>;
+};
+
 /* ---- the page ------------------------------------------------------- */
 
 /* Plugin cards (SDK 1.15, [[web.home_cards]]). A plugin's panel bundle
@@ -1434,6 +1495,8 @@ const HomePage = ({ counts, badges }) => {
   const mediaUnderstanding = useApiObject(mediaHousehold ? '/api/media-understanding' : null,
                                           { eventTypes: ['media_understanding.changed'], quiet: true,
                                             refetchOnAuth: true });
+  // "On this day" on Home: the admin's switch, a household read.
+  const photosHome = useApiObject(mediaHousehold ? '/api/photos/settings' : null, { quiet: true, refetchOnAuth: true });
   // Named groups (V060) for the rooms' "play in upstairs too": a household
   // read, never issued for a guest.
   // The rooms and the satellites in each (1.5.0): each card's satellite
@@ -1457,6 +1520,9 @@ const HomePage = ({ counts, badges }) => {
   // paired browser or an admin asks, never an unpaired guest.
   const updateNotice = useApiObject(viewer.paired || admin ? HOME_UPDATE_NOTICE : null,
                                     { quiet: true, refetchOnAuth: true });
+  // "Is my house OK?" (1.6.0): the device tier's read, like the notice.
+  const houseCheck = useApiObject(viewer.paired || admin ? HOME_HOUSE_CHECK : null,
+                                  { quiet: true, refetchOnAuth: true });
   const dayStart = HomeDayStart(Date.now());
   const calPath = React.useMemo(() => {
     const start = new Date(dayStart).toISOString();
@@ -1529,7 +1595,7 @@ const HomePage = ({ counts, badges }) => {
   // The problem-rows setting rides the health tick: a wall tablet that
   // never loses focus still picks up an admin's change within a minute.
   // (Whether this device is a shared screen, DeviceIdentity.boot re-asks.)
-  HomeHooks.useInterval(() => { health.refresh(); cfg.refresh(); fhInbox.refresh(); }, HOME_HEALTH_MS);
+  HomeHooks.useInterval(() => { health.refresh(); cfg.refresh(); houseCheck.refresh(); fhInbox.refresh(); }, HOME_HEALTH_MS);
   HomeHooks.useInterval(() => approvals.refresh(), HOME_APPROVALS_MS, admin);
   HomeHooks.useInterval(() => hardware.refresh(), HOME_HARDWARE_MS, admin);
   const versionAt = React.useRef(0);
@@ -1786,7 +1852,7 @@ const HomePage = ({ counts, badges }) => {
     <div className="page home">
       <HomeHeader name={name} nowMs={now} line={line} lineReady={HomeAnswered(sats)} live={live}
                   viewer={viewer} onPair={onPair}/>
-      {firstRun && HomeAnswered(manual) && <HomeFirstRun manual={manual.data}/>}
+      {firstRun && HomeAnswered(manual) && <HomeFirstRun manual={manual.data} admin={admin && !shared}/>}
       {/* "Who's using this browser?" (claim_approval.jsx): a paired device
           that is nobody's, not a shared screen and not a guest. */}
       {!guest && !shared && window.WhoIsUsingCard && <window.WhoIsUsingCard/>}
@@ -1810,6 +1876,7 @@ const HomePage = ({ counts, badges }) => {
           </div>
         </div>
         <div className="home-col">
+          {!guest && <HomeHouseCheck doc={houseCheck.data} shared={shared}/>}
           <HomeAttention view={view} viewer={viewer} shared={shared} checking={checking}
                          failed={failed} refused={refused} checkedAt={checkedAt}
                          onClaim={onClaim} onSignIn={onSignIn}/>
@@ -1819,6 +1886,10 @@ const HomePage = ({ counts, badges }) => {
             </div>
           )}
           {mediaHousehold && <HomeMediaChip data={mediaUnderstanding.data}/>}
+          {mediaHousehold && !guest && (
+            <HomeMemories on={!!(photosHome.data && photosHome.data.memories_on_home)}/>
+          )}
+          {window.GuestWifiHomeCard && <window.GuestWifiHomeCard guest={guest} shared={shared}/>}
           <HomePluginCards guest={guest}/>
           {isPhone !== false && <HomeEverything counts={counts} badges={badges} shared={shared}/>}
         </div>

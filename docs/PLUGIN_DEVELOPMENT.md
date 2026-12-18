@@ -333,8 +333,10 @@ in a folder that doesn't exist is refused with a message saying so.
 ### 2.7 Install via the dashboard
 
 Open the dashboard (`http://<your-server>:6369`) → **Plugins** → install, and
-either upload the zip or paste a GitHub URL
-(`https://github.com/<owner>/<repo>[@ref]`). Installation is two-phase:
+either upload the zip or paste a link to a public git repo
+(`https://<host>/<owner>/<repo>[@branch or tag]`: GitHub, GitLab, Codeberg,
+or your own server; see [Installing from any git host](#installing-from-any-git-host-160)).
+Installation is two-phase:
 
 1. **Stage & preview** — the core validates everything (zip safety caps,
    manifest, layout, migration SQL lint, web-import hygiene, an *inert* pip
@@ -389,7 +391,7 @@ runs in `domovoi plugin dev`, `pack`, and the install pipeline.
 | `publisher` | Shown on the install preview. Bundled radio declares `"Coders Farm"`. |
 | `license` | SPDX-style string. |
 | `description` | One or two sentences — shown on the install preview. |
-| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.26.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
+| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.28.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
 | `homepage` | Optional URL. |
 | `help` | Optional (SDK 1.8): a short Markdown help file inside the plugin, e.g. `"HELP.md"`. Domovoi's help desk indexes it with the manual (see [your plugin's help file](#your-plugins-help-file-sdk-18)). Optional for third-party plugins; **required for Coders Farm's own**. |
 | `accent` | Optional. Your dashboard page's colour, `"#rrggbb"` (or `"#rgb"`): its primary buttons, links, selection washes and the frame the dashboard draws around it. Checked for contrast at load; see [the frame and your accent](#the-frame-and-your-accent). Without it the page gets the neutral plugin slate. |
@@ -647,14 +649,14 @@ order = 50
 * `[[web.pages]]` — sidebar entries. `route` is lowercase letters, digits,
   `_` and `-` (it becomes `#<route>`), and may not be one a core page owns
   (`home`, `chat`, `music`, `podcasts`, `audiobooks`, `videos`, `news`,
-  `people`, `satellites`, `calendar`, `lists`, `files`, `plugins`,
+  `people`, `satellites`, `calendar`, `lists`, `routines`, `files`, `plugins`,
   `settings`, `manual`, `containers`): the load refuses it. `page` names a key in that
   registry; `nav_order` slots among core pages (core publishes its own
   orders; default 50); `badge` polls an endpoint and renders `payload[key]`
   as a count.
 * `nav_group` — optional: the sidebar group the page sits in. The
   dashboard's sidebar is Home · Chat · **Media** (Music, Podcasts,
-  Audiobooks, Videos) · **Tools** (News, Calendar, Lists, Files) · Plugins, each
+  Audiobooks, Videos) · **Tools** (News, Calendar, Lists, Routines, Files) · Plugins, each
   group opening in place. `"media"` is for things you play or look at
   (stations, pictures, games), `"tools"` for things you use; leave the key
   out and the page is a top-level row, as before. Inside a group pages
@@ -790,6 +792,33 @@ and gets the shell's amber, so render dialogs inside your page.
 
 Static assets under `web/static/` are served at
 `/plugins/<slug>/static/...` (containment-checked).
+
+**Compressed files, and Unity WebGL builds.** A file in `web/static/`
+whose name ends in `.gz` or `.br` is sent as it is stored, with
+`Content-Encoding: gzip` or `br` and the type of the file inside:
+`X.js.gz` goes out as `application/javascript`, `X.wasm.gz` as
+`application/wasm`, anything else (`X.data.gz`) as
+`application/octet-stream`. The browser unpacks it. A `.unityweb` file is
+checked: gzip inside gets the gzip label, Unity's brotli the brotli label,
+and an uncompressed one goes out unlabelled. A `.tar.gz` stays a plain
+download.
+
+To ship a compressed Unity WebGL build:
+
+* In Player Settings → Publishing Settings, pick **Gzip** compression and
+  turn **Decompression Fallback off**. Unity's fallback unpacks the build
+  in JavaScript and starts it from a `blob:` URL, and the dashboard's
+  security policy doesn't run scripts from `blob:` (it won't be added), so
+  a build with the fallback on never starts.
+* Choose gzip over brotli. Browsers accept brotli only over HTTPS, and
+  most households open the dashboard over plain `http://` on their own
+  network, where a `.br` file can't be used. A `.br` file is sent only to
+  a browser that asks for brotli; any other browser gets the uncompressed
+  file of the same name without `.br` if you ship one beside it, and
+  otherwise a 406 error. Brotli responses carry `Vary: Accept-Encoding`.
+* Put the `Build/` folder under `web/static/` and point Unity's loader at
+  `/plugins/<slug>/static/Build/...`. Byte ranges, ETags and the no-cache
+  revalidation work on these files like on any other.
 
 **Colours: use the dashboard's tokens.** The dashboard has a light and a
 dark theme (`<html data-theme="dark">`), and a page that hard-codes its
@@ -1292,7 +1321,7 @@ from domovoi.sdk import (
 
 `PluginSDK` instances are **injected** — your `register(ctx)` receives a
 `PluginContext` whose `ctx.sdk` is your facade. You never construct one.
-`domovoi.sdk.API_VERSION` (currently `"1.26.0"`) is the semver your
+`domovoi.sdk.API_VERSION` (currently `"1.27.0"`) is the semver your
 `domovoi_api` range is checked against. What each minor version added:
 
 | SDK | Added |
@@ -1321,6 +1350,8 @@ from domovoi.sdk import (
 | 1.24 | `FieldSpec(min=, max=)` for `int` and `float` settings, enforced on every save; unset, a `*_port` name is 1-65535 and any other number is never below 0 (§4.13) |
 | 1.25 | `sdk.rooms`: `await rooms()` (every room: `{room_id, name, spoken, online, has_player}`), `await resolve(spoken, here_room_id=None)` (what the words name, by the core's own rules: `{kind, said, rooms}`, `kind` `rooms`/`group`/`here`/`everywhere`/`unknown`/`none`) and `spoken(room_id, name)` ("the living room"). Match rooms with it, never by id alone (§4.13) |
 | 1.26 | A plugin websocket opens with the household token as the `domovoi.device-token-b64.<base64url>` subprotocol, kept out of the URL; the core echoes it on your `accept()` (§4.15) |
+| 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()` (containers), `ctx.docker_volume_labels()` (volumes: the house label only, never anything that can change), `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24); `@device_endpoint(by_url=True)` and `DEVICE_ENDPOINT_BY_URL`: mark a device-tier GET a page loads by URL (§4.15; unmarked GETs lose the media cookie in the release after 1.6.0) |
+| 1.28 | `sdk.friend_houses`: `friends()` entries gain `recent`; `refresh(house_id)`; a friend that isn't a close friend keeps `has_plugin` from its last word, however old (§4.22) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
 feature-test so an older core still loads you: call `ctx.add_container` only
@@ -1347,6 +1378,7 @@ what makes disable/uninstall a clean teardown:
 | `ctx.add_canned_sounds(sounds)` | Shortcut for `sdk.assets.add_canned_sounds`. |
 | `ctx.add_context_provider(key, fn)` | Contribute a key to the per-turn Context extras (keys are exclusive across plugins). |
 | `ctx.add_container(id, resolve=None)` | SDK 1.5: tell the container guard how to see one of your `[[containers]]` right now (§4.18). |
+| `ctx.docker_name(base)` / `ctx.docker_labels()` / `ctx.docker_volume_labels()` / `ctx.adopt_legacy(bases, ours)` / `ctx.docker_owned(name, labels)` | SDK 1.27: this house's Docker names and labels (containers and volumes apart), and the once-per-group decision about an older version's bare-named objects (§4.24). |
 | `ctx.add_lookup_source(source)` | SDK 1.8: register a lookup source (`search(query)` / `fetch(id)` and a class of local, api or web) that answers lookups from Chat and the phone app (voice "double check" still asks the search helper directly) (§4.19). One per plugin. |
 
 `register` may be sync or async. Do **not** import heavy libraries at module
@@ -1833,6 +1865,37 @@ the surface. Well-known names consumed by core today:
 `streaming-search-provider` (MusicHandler's local-miss cascade; a `Protocol`
 with `search`, `stream`, `likely_same`) and `media-acquisition-fulfiller`.
 
+**Routine steps (`routine-actions`, core 1.6.0).** A plugin adds steps to
+the household's routines (the Routines page; `domovoi/routines/actions.py`)
+by registering a provider with `ctx.add_capability("routine-actions",
+provider)` and declaring `provides = ["routine-actions"]`. Several plugins
+can each register one; the steps show on the page only while the plugin is
+enabled. The provider has two methods:
+
+```python
+class LightsSteps:
+    def routine_actions(self) -> list[dict]:
+        # id: ^[a-z][a-z0-9_]{0,39}$ (the step's type is "<slug>.<id>");
+        # room: whether the step happens in a room (default True);
+        # fields: what the page asks for, kind "text" | "number" | "bool".
+        return [{"id": "lights_off", "label": "Turn off the lights",
+                 "hint": "Every light the room has.", "room": True,
+                 "fields": [{"name": "fade", "label": "Fade (seconds)", "kind": "number",
+                             "min": 0, "max": 60, "default": 0, "required": False}]}]
+
+    async def run_routine_action(self, action_id, *, room_id, args) -> dict:
+        ...
+        return {"ok": True, "detail": "Turned off 3 lights.", "say": None}
+```
+
+`room_id` is the room the step resolved to (None for a step with
+`"room": False`); `args` are the checked fields. Return `ok: False` with a
+plain `detail` when it didn't happen; a raise counts as a failure too
+("The plugin couldn't do this step."). `say`, when set, is spoken in the
+step's room (or shown in the reply when there is none). A routine that
+holds a step whose plugin is disabled keeps it, and that step fails
+plainly until the plugin is back.
+
 ### 4.11 Now playing — `sdk.now_playing`
 
 ```python
@@ -2095,6 +2158,65 @@ with the router's own decorators or `add_api_route` (nested routers via
 `include_router` are fine): a plain Starlette `router.add_route(...)` or
 `router.mount(...)` is mounted by FastAPI without the gate dependency —
 no tier, and no `404` while disabled — so it fails the load too.
+
+**GETs a page loads by URL (SDK 1.27): `@device_endpoint(by_url=True)`.**
+An `<img>`, `<audio>`, `<video>`, `window.open` or a download link cannot
+send the `X-Device-Token` header. On the dashboard's own server such a
+request carries the dashboard's read-only media cookie instead (since
+R7F-WEB-1 `withDeviceToken` no longer puts the token in a same-origin URL).
+Mark each device-tier GET your page loads that way:
+
+```python
+import domovoi.sdk as sdk
+from domovoi.sdk import device_endpoint
+
+# SDK 1.27; an older core's device_endpoint takes no arguments.
+by_url = device_endpoint
+if getattr(sdk, "DEVICE_ENDPOINT_BY_URL", False):
+    by_url = device_endpoint(by_url=True)
+
+@router.get("/file/{name}")
+@by_url
+async def file(name: str): ...
+```
+
+(`domovoi.webkit` exports the same `device_endpoint` and
+`DEVICE_ENDPOINT_BY_URL` for a plugin's `web` module; import it there as
+`import domovoi.webkit as webkit`, since `from domovoi import webkit` trips
+the web import check.) Write the feature-detect as the plain assignment
+and `if` above, not as a conditional expression
+(`a if getattr(...) else b`): a core older than 1.27 reads only plain
+aliases when it lists your routes, so it would refuse a route bound
+through a conditional expression as "not listed on the install preview". Only a GET (or
+HEAD) route may carry it: on any other method, on a websocket route, or
+set by hand without the device marker, the load refuses the plugin. The
+install preview lists a marked route on the device tier, flagged "loaded
+by URL" (the admin sees what the cookie opens), including through the
+feature-detect above; both processes hold the runtime marker to that list,
+so a marker set by hand on a `@device_endpoint` GET fails the load.
+
+**The rule is per plugin.** A plugin that marks at least one route
+`by_url=True` (in its core or its web module) opts in to the narrower
+rule: its marked GETs take the media cookie, and every other device-tier
+GET it serves takes only the household read gate (the header, the
+dashboard cookie, `?device_token=`), which the cookie does not open. A
+plugin that marks nothing keeps the older rule: every device-tier GET it
+serves also takes the media cookie, so a house that updates its core before
+its plugins loses nothing. Opt in by marking every GET a page loads by URL,
+and nothing else. A web route that calls one of your own core routes
+forwarding the caller's credential (a stream relay) passes the cookie on:
+mark that core route too, and know that the cookie then opens it.
+
+**Deprecated: the older rule goes in the release after 1.6.0.** The older
+rule, where an unmarked plugin's device-tier GETs also open with the
+dashboard's media cookie, is removed in the release after 1.6.0. From then
+on, only GETs marked `@device_endpoint(by_url=True)` also open with the
+dashboard's read-only media cookie; every other device-tier GET needs the
+`X-Device-Token` header (or an admin Bearer, the dashboard's admin cookie,
+or `?device_token=`). A
+plugin whose page loads pictures, audio or video streams or downloads BY
+URL (an `<img>`, `<audio>`, `<video>`, `window.open` or a download link)
+must mark those routes now, or they stop loading in the browser then.
 
 **Plugin websocket routes (SDK 1.11): the core process, the device tier
 only.** A live, two-way stream (a game, a remote control) gets a websocket
@@ -2574,11 +2696,14 @@ async def invite(body: Invite):
 
 | Call | What it does |
 |---|---|
-| `await friends()` | `[FriendHouse(house_id, name, online, has_plugin)]`: friends with "Apps with this friend" on and your plugin allowed. `name` is a `FriendText`. `has_plugin` is true while their house's last word (within 6 hours) said it has your plugin too. Empty while Friend Houses is off or dark (nothing could reach them): hide your "play with a friend" control then, and say why. |
+| `await friends()` | `[FriendHouse(house_id, name, online, has_plugin, recent)]`: friends with "Apps with this friend" on and your plugin allowed. `name` is a `FriendText`. `has_plugin` is true while their house's last word said it has your plugin too: for a close friend only within 6 hours (their house is asked on a timer), for any other friend however old the word is (they are not asked on a timer, so a missing plugin shows up only when the word changes). `recent` is true when that word is within 6 hours. Empty while Friend Houses is off or dark (nothing could reach them): hide your "play with a friend" control then, and say why. |
 | `await send_mail(house_id, payload, *, ttl_s=259200, replace_key=None)` | Queues `payload` (bytes, 1 to 16,384) for that friend; returns the mail's id. `ttl_s` 30 to 259,200 (3 days); time-sensitive mail (a move, a view) should use 600 or less. `replace_key` (up to 64 of `a-z 0-9 _ . : -`) replaces a mail with the same key that hasn't left yet (a newer view of the table); the new one gets a new id. Raises `NotAllowed`, `MailFull`, `TooLarge` or `RateLimited`. |
 | `await send_image(house_id, image, *, tag, ttl_s=259200, replace_key=None)` | Queues a picture: a `FriendImage` a friend sent you (passed on as the core's PNG) or your plugin's own PNG, JPEG or WebP bytes (any size up to 8 MiB and 4 megapixels). `tag` (up to 64 of `a-z 0-9 _ . : -`) tells the friend's copy what it is ("monster:7"). The tag and image are at most 16,384 bytes together, so the core rewrites the picture to fit (see **Picture sizes** below); one that doesn't fit even at 128 px raises `TooLarge`, bytes that aren't a picture `ValueError`. Raises like `send_mail`. |
 | `on_mail(handler, schema, *, images=False)` | The one handler for your plugin's mail and the schema your decoder's answers must match (the core's strict subset, §3 `[isolated]`; until you register one, mail waits). Every string in `value` arrives as a `FriendText`. With `images=True` the handler also gets friends' pictures: `value` is then a `FriendImage`; without it a friend's image is refused like a mail the schema refuses. |
-| `on_friends_changed(handler)` | `async handler()` runs shortly after `friends()` may answer differently: "Apps with this friend" or your plugin turned on or off for a friend, a friend removed or blocked, a friend's house saying which apps it has (`has_plugin`). Several changes together call it once; it gets 10 seconds. `online` changes don't call it: read `friends()` when you need it. |
+| `await refresh(house_id)` | Asks that friend's house for its word now. Returns at once: `True` when the request was started, `False` when one went in the last 10 minutes, the friend is unknown, your plugin isn't running or Friend Houses is off or dark. `on_friends_changed` runs when the answer comes. Use it before showing "play with a friend" for a friend whose `recent` is false. Mail you send to such a friend asks for the word itself and goes once it arrives, so `send_mail` needs no `refresh` first. |
+| `on_friends_changed(handler)` | `async handler()` runs shortly after `friends()` may answer differently: "Apps with this friend" or your plugin turned on or off for a friend, a friend removed or blocked, a friend's house saying which apps it has (`has_plugin`, `recent`). Several changes together call it once; it gets 10 seconds. `online` changes don't call it: read `friends()` when you need it. |
+
+**Close friends and the rest.** Only a house's close friends (up to 8) are checked on a timer, so only theirs is kept up to date every few hours. A friend that isn't close is asked when your house's apps change, when there is mail for it, and when you call `refresh`; until then its last word stands, however old (`recent` says how fresh it is). Mail to such a friend waits for the friend's fresh word, then goes; if that word no longer lists your plugin, the mail waits out its `ttl_s` like any mail to a friend without the plugin.
 
 **The ids.** `house_id` is your plugin's own id for a friend house: the
 core derives it from this house's secret, your slug and the friend's key,
@@ -2797,7 +2922,152 @@ callback runs even when an earlier one failed.
 
 Be idempotent: the container may already be gone (removed by hand, or the
 household runs its own server). With `keep`, leave anything a reinstall
-should pick up again (its volume, its database).
+should pick up again (its volume, its database). Remove only what
+`ctx.docker_owned` says is this house's (SDK 1.27, §4.24).
+
+### 4.24 Docker names — `ctx.docker_name`, `ctx.adopt_legacy` (SDK 1.27)
+
+Two Domovoi houses can run on one machine: a second core for testing, or
+the Windows installer's distro next to a developer's core. Docker names are
+machine-wide, so before 1.6.0 they fought over them (one house's
+`domovoi-romm` was the other's). Each house now has an identity, a uuid
+made once on its first boot and never changed; its first 8 hex digits are
+the house's **suffix**.
+
+**Names.** Name every container, volume, compose project and network you
+create with `ctx.docker_name(base)`: `ctx.docker_name("domovoi-romm")` is
+`domovoi-romm-1a2b3c4d`. A compose project name must be lower case; the
+suffix is (hex digits), so a lower-case base stays valid.
+
+**Labels.** Two sets, and never the wrong one:
+
+* **Containers:** `ctx.docker_labels()`: `--label` on `docker run`, `labels:`
+  on each compose service. It holds `org.domovoi.house=<suffix>` and the
+  house's home stamp (`org.domovoi.home`, `org.domovoi.home-dir`: how a copy
+  of a house restored next to it is found). The stamp can change (the
+  house's data folder moved), which is fine on a container: it is made again
+  freely, and the next one carries the new value.
+* **Volumes:** `ctx.docker_volume_labels()`: `labels:` on each compose
+  volume, `--label` on `docker volume create`. It holds
+  `org.domovoi.house=<suffix>` only, the same for good.
+
+**The rule: a label that can change must never go on a volume.** A
+volume's labels can't be changed after it is made. Compose, on `up`, finding
+an existing volume whose labels differ from the compose file, asks "Volume …
+doesn't match configuration … Recreate (data will be lost)?": with no
+terminal it answers no and carries on, under a terminal it waits for an
+answer for good, and with `-y` it deletes the volume and the household's
+data with it. So: volume labels from `ctx.docker_volume_labels()` only;
+never `-y`, `--force-recreate` or `--renew-anon-volumes` on a compose call
+that has volumes; and run every compose call with nothing on its standard
+input (`subprocess.run(..., stdin=subprocess.DEVNULL)`), so it can never
+stop on a question. The core does the same for its own.
+
+**An adopted volume keeps no `labels:`.** A volume your group adopted
+(`ctx.adopt_legacy(..., ours=True)`: the older version's bare-named volume)
+was made with no labels, and a label can't be added to it now. Leave
+`labels:` off it in your compose file, or compose asks to recreate it (the
+question above). Only a NEW volume, made under its suffixed
+`ctx.docker_name`, gets `ctx.docker_volume_labels()`. A plugin that put
+`ctx.docker_labels()` (with the home stamp) on a volume before 1.27's final
+form should switch to `ctx.docker_volume_labels()` for new volumes; the
+volumes it already made keep the labels they have, and compose must not be
+handed different ones for them.
+
+The house label is how this house (its container guard, your uninstall)
+tells its objects from another house's. Both sets are empty, and
+`ctx.docker_name` answers the bare base, only on a core that hasn't read
+its identity (a test run).
+
+**Adoption on upgrade.** A household that ran your plugin before has its
+objects under bare names, holding its data. They must keep working exactly
+as they are: never rename, recreate or move them. Decide once per **group**
+(everything that belongs together: RomM's container, its compose project
+and its three volumes), before you create or reconcile anything:
+
+```python
+BASES = ["domovoi-romm", "domovoi-romm-resources", "domovoi-romm-redis-data",
+         "domovoi-romm-db-data"]
+
+async def _names() -> None:
+    if not hasattr(ctx, "adopt_legacy"):           # a core before SDK 1.27
+        return                                     # bare names, as always
+    if ctx.legacy_decision("romm") is None:
+        ours = await _legacy_is_ours()             # yours to judge, see below
+        await ctx.adopt_legacy(BASES, ours, group="romm")
+```
+
+* `ours=True`: those bases keep their bare names for good;
+  `ctx.docker_name("domovoi-romm")` answers `domovoi-romm` from now on, and
+  they count as this house's (Docker can't add a label to an existing
+  container or volume, so the recorded decision is what makes them ours).
+* **In a house the core proved to be a copy** of another Domovoi on this
+  machine (restored beside its original; it took a Docker identity of its
+  own), `ours=True` is recorded as **declined** and `adopt_legacy` returns
+  False: the bare-named objects your restored settings point at are the
+  original's. This holds for good, for a plugin installed later too. The
+  core can't know a data folder copied by hand from a house older than
+  1.6.0 is a copy: there, your own judgement is the only test.
+  **Make no mark of your own in Docker (a claim volume, a label) before
+  `adopt_legacy` has answered**, or undo it when the answer is False: a
+  mark the copy leaves on the original's objects locks the original out.
+  `ctx.legacy_adoptable()` answers beforehand, read-only: False in such a
+  copy, True otherwise, None while the identity isn't known or a copy
+  question is still open (on a core
+  before 1.6.0 it doesn't exist: `getattr(ctx, "legacy_adoptable", None)`).
+* `ours=False` (nothing there: a fresh install; or what's there isn't this
+  house's): `ctx.docker_name` suffixes them. Call it on a fresh install
+  too, so the guard knows your declared containers carry the suffix.
+* The first decision stands for good: a later call returns it whatever
+  `ours` says. `ctx.legacy_decision(group)` reads it (None: not decided).
+  An uninstall that **purges** the data forgets the plugin's decisions (a
+  reinstall decides afresh); one that **keeps** it keeps them, so the
+  reinstall finds its volumes under the same names.
+
+How to judge `ours` is yours: a container is this house's when what it
+mounts is this house's (the media folder in your settings, your data
+folder under `sdk.data_dir`), or when a database it holds answers with this
+house's credentials. When in doubt, answer False: a suffixed new set is
+safe; adopting another house's server is not.
+
+**Ownership.** Stop or remove only what `ctx.docker_owned(name, labels)`
+says is yours: an object carrying this house's label, or a name you
+adopted. Pass the labels Docker reports (`docker inspect -f '{{json
+.Config.Labels}}'`, `docker volume inspect -f '{{json .Labels}}'`). An
+object labelled for another house is never yours, even under a name you
+use. The core does the same: the container guard ignores containers
+labelled for another house, and its own Friend Houses, music player,
+decoder, wake-word and offline-kit containers carry the label.
+
+**The guard and your manifest.** `[[containers]] name` stays the bare
+base. Report the real name from your resolver
+(`ContainerExpectation(name=ctx.docker_name(base), ...)`). Without a
+resolver, the guard expects `ctx.docker_name(base)` once you recorded a
+decision naming that base, and the bare base before.
+
+**While the house doesn't know its identity.** The core reads its identity
+at boot, before any plugin loads, and checks it against Docker. If it can't
+(its database or Docker not answering), it creates, adopts, stops and
+removes nothing until it can, keeps trying, and says why on Settings →
+System → Health. Your calls then fail closed: `ctx.docker_name` and
+`ctx.docker_labels` raise `domovoi.docker_names.IdentityUnknown`,
+`ctx.adopt_legacy` waits up to 30 seconds and then raises it (nothing is
+recorded), `ctx.house_suffix` and `ctx.legacy_decision` are None, and
+`ctx.docker_owned` is False. Catch it, create nothing, and try again on your
+next pass (a worker's next tick, or your next request). The same while the
+house can't tell whether it is a restored copy of another house on the same
+machine (Health says so): `ctx.docker_name`, `ctx.docker_labels` and
+`ctx.docker_volume_labels` raise `IdentityUnknown` until that is settled,
+since your names may be the other copy's. What you already run is left
+alone.
+
+**Older plugins and older cores.** On a core before SDK 1.27,
+`hasattr(ctx, "docker_name")` is False: keep the bare names. A plugin
+written before 1.27 on a newer core never calls any of this: its bare
+names stay its own, exactly as before (it never records a decision, so the
+guard expects its manifest names, and its own uninstall acts on them as it
+always did). Such a plugin still collides with a second house on the same
+machine, as it always did; moving to `ctx.docker_name` is what fixes it.
 
 ## 5. Worked example — the bundled radio plugin
 
@@ -3227,10 +3497,100 @@ The runtime forces most of this, but know the shapes:
   endpoint refuses a bundled plugin (`422 bundled_plugin`), and no install,
   upgrade or uninstall moves or deletes files under `plugins/`.
 
+#### Installing from any git host (1.6.0)
+
+A link that isn't `https://github.com/...` is fetched with the house's own
+`git` (GitHub links keep the archive download, release zips and repository
+pins below). What the house needs and does:
+
+* **A public repo over https.** No user name or password in the link (it
+  is refused, never stored), no login: "This repo needs a login; Domovoi
+  can install only from public repos for now." `http://`, `ssh://`,
+  `git://` and `file://` are refused. Your own server is fine, with a
+  certificate the house trusts.
+* **A certificate the house trusts.** The house checks the repo's https
+  certificate against the system's usual certificate authorities, and
+  there is no switch to skip that or to add your own. A home Gitea, Forgejo
+  or NAS with a self-signed certificate can't be used: give it a
+  certificate from a public authority (for example Let's Encrypt, through
+  a name you own), or build the plugin's zip (`domovoi plugin pack`) and
+  use **Install from zip**. Trusting a home server's own certificate is a
+  later option.
+* **A branch or a tag of that repo.** `@v1.2.0` or `@main`; no ref means
+  the default branch. Pull-request heads and bare commit ids are refused.
+  Names use letters, digits and `. _ / + -`.
+* **The manifest at the repo root** (or inside one top folder), as for a
+  zip: the house fetches that one commit (`git fetch --depth 1`), packs
+  its tree with `git archive` and hands the zip to the same staging. Links
+  in the tree (symlinks) are refused. Your `.gitattributes`
+  `export-ignore` / `export-subst` / `ident` / `eol` are ignored: the
+  plugin is the commit's tree as stored.
+* **Size:** the same limits as a zip upload (100 MB fetched, 500 MB
+  unpacked), checked while git runs and from the objects' sizes before
+  anything is unpacked; a fetch that takes longer than two minutes is
+  stopped.
+
+The trust screen shows the host ("From GitLab"; for a host Domovoi doesn't
+know, "Domovoi doesn't know this host. Install only from people you trust:
+the plugin's code runs on your house."; for a repo on the home network,
+"This repo is on your home network (git.example.lan). Install only code
+you trust: it runs on your house.") and the commit it fetched.
+
+**Versioning by tags.** **Check for updates** reads your repo's tags
+(`git ls-remote --tags`, nothing downloaded) and offers the highest
+`vX.Y.Z` (or `X.Y.Z`) above the installed version. Tag every release with
+the manifest's version; tags that aren't versions are ignored, and
+pre-release tags (`-rc.1`) are offered only to a household on a
+pre-release. The answer is decided by commit: **never move a published
+tag**. A household that installed `v1.2.0` sees "The tag v1.2.0 now points
+to a different commit than the one installed. Someone changed the repo
+after you installed." if you do. Release notes aren't read from git hosts.
+
+#### How links are fetched
+
+What the core does with a link, so a publisher knows what to expect
+(docs/SECURITY_PRIVACY.md, "Plugin trust model", has the full list of
+checks):
+
+1. **Which path.** Any spelling of a `github.com` repo (capitals, `:443`,
+   `www.`, a trailing `.git`) is rewritten to
+   `https://github.com/<owner>/<repo>[@ref]` and downloaded as GitHub's
+   archive, with the repository pin and the release's `SHA256SUMS`. A
+   github.com link that can't be written that way is refused. Every other
+   host goes through git. A plugin installed from GitHub isn't upgraded
+   from another host: uninstall it (keeping its data) and install from the
+   new link.
+2. **The link is rebuilt** from its parts (https, the host in lower-case
+   ASCII, the port, the path) and only that reaches git; anything it
+   can't represent (a user or password, `%` encodings, spaces, a `?` or
+   `#` part, a name starting with `-`) is refused.
+3. **Where the host is**, decided before git runs. With the internet
+   answered **No**, a host that isn't on the home network as written
+   (`nas`, `git.lan`, `192.168.1.20`) is refused without a name lookup.
+   Otherwise the name is looked up once: all home-network addresses is the
+   home network, all internet addresses is the internet, a mix is
+   refused. git is held to the address that was checked; it follows no
+   redirect.
+4. **Which commit.** `git ls-remote` must show the ref as a branch or tag
+   of that repo; the core fetches that one commit, checks it is the one
+   named, checks the sizes, and packs the tree with `git archive` into a
+   zip for the ordinary staging (links, case clashes and bad names
+   refused there). The trust screen shows the host and the commit;
+   `source_ref` keeps `<link>@<ref>#<commit>`.
+5. **git itself** runs from a fixed system path, 2.37 or newer, with no
+   user or system config, no proxy, no credentials, no prompts, no hooks,
+   no submodules and no LFS, under size, memory and time limits, in a
+   work folder under the service user's `~/.domovoi/plugins/.git-work`
+   that is removed afterwards. Its own error text is never shown: the page
+   gets a plain sentence.
+6. **Updates** are looked for only when an admin clicks, with `git
+   ls-remote --tags` through the same steps.
+
 #### Publishing so updates are found (1.5.0)
 
 The Plugins page tells a household when a plugin it installed from GitHub
-has a newer release, and offers **Update to X.Y.Z**. To be found:
+has a newer release, after an admin presses **Check for updates** (or
+**Check all**), and offers **Update to X.Y.Z**. To be found:
 
 * **Tag every version `vX.Y.Z`**, the manifest's `version` with a `v`
   (plain `X.Y.Z` is read too). Tags with build metadata (`+…`) are
@@ -3253,14 +3613,14 @@ has a newer release, and offers **Update to X.Y.Z**. To be found:
   page says so, so `domovoi-plugin.toml` should be at the repo root at the
   tag either way.
 * **Zip installs:** set `[plugin] homepage = "https://github.com/<owner>/<repo>"`
-  and the page offers **check GitHub for updates** for a zip-installed
-  copy (checked only when asked). Updating from there switches the
-  plugin to the GitHub source.
+  and the page offers **Check for updates** for a zip-installed copy.
+  Updating from there switches the plugin to the GitHub source.
 
-The core checks once a day per plugin (and on **check for updates**),
-only `api.github.com`, honouring `ETag` and GitHub's rate-limit headers,
-and never under `INTERNET_ACCESS=never`. Bundled and dev-mode plugins are
-not checked. Nothing updates by itself.
+The core checks only when an admin presses **Check for updates** or
+**Check all** (owner decision 2026-12-09: no daily check, nothing at
+boot), only `api.github.com`, honouring `ETag` and GitHub's rate-limit
+headers, and never under `INTERNET_ACCESS=never`. Bundled and dev-mode
+plugins are not checked. Nothing updates by itself.
 
 ### 6.8 Trust and permissions honesty
 

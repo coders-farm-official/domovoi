@@ -46,6 +46,10 @@ internal object ServerFileTransfer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    /** What a person is told when no app on the phone opens a file's type
+     *  (an "Open it anyway" .sh, an unknown type): plain words, never silence. */
+    const val NO_APP_TO_OPEN = "No app on this phone can open this kind of file. Download it to keep it."
+
     /** The name a download is saved under: the entry's own name, scrubbed;
      *  a folder comes back from the server as a zip. Pure. */
     fun saveName(rel: String, isDir: Boolean): String {
@@ -81,10 +85,18 @@ internal object ServerFileTransfer {
             ?: failureText("download", e)
 
     /** Fetch [path] into the cache and open it with whatever app views [mime]. */
-    fun open(context: Context, app: AppContainer, path: String, fileName: String, mime: String, report: (String) -> Unit) {
+    fun open(
+        context: Context,
+        app: AppContainer,
+        path: String,
+        fileName: String,
+        mime: String,
+        report: (String) -> Unit,
+        maxBytes: Long? = null,
+    ) {
         report("opening \"$fileName\"…")
         scope.launch {
-            runCatching { fetchToCache(context.applicationContext, app, path, fileName) }
+            runCatching { fetchToCache(context.applicationContext, app, path, fileName, maxBytes) }
                 .onSuccess { file ->
                     val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
                     val intent = Intent(Intent.ACTION_VIEW)
@@ -93,10 +105,48 @@ internal object ServerFileTransfer {
                     try {
                         context.startActivity(intent)
                     } catch (_: ActivityNotFoundException) {
-                        report("no app on this phone opens \"$fileName\" — use Download instead")
+                        report(NO_APP_TO_OPEN)
+                    } catch (_: SecurityException) {
+                        report(NO_APP_TO_OPEN)
                     }
                 }
-                .onFailure { report(failureText("open", it)) }
+                .onFailure { report(if (it is FriendPicture.TooBigException) FriendPicture.TOO_BIG else failureText("open", it)) }
+        }
+    }
+
+    /**
+     * Fetch [path] into the cache and hand it to Android's share menu (a
+     * photo or video from Photos): the file itself, read-only through the
+     * FileProvider, never the server's address.
+     */
+    fun share(
+        context: Context,
+        app: AppContainer,
+        path: String,
+        fileName: String,
+        mime: String,
+        report: (String) -> Unit,
+        maxBytes: Long? = null,
+    ) {
+        report("getting \"$fileName\" ready to share…")
+        scope.launch {
+            runCatching { fetchToCache(context.applicationContext, app, path, fileName, maxBytes) }
+                .onSuccess { file ->
+                    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType(mime)
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try {
+                        context.startActivity(
+                            Intent.createChooser(send, fileName)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        report("no app on this phone takes \"$fileName\"")
+                    }
+                }
+                .onFailure { report(if (it is FriendPicture.TooBigException) FriendPicture.TOO_BIG else failureText("share", it)) }
         }
     }
 
@@ -167,14 +217,30 @@ internal object ServerFileTransfer {
             }
         }
 
-    private suspend fun fetchToCache(context: Context, app: AppContainer, path: String, fileName: String): File =
+    private suspend fun fetchToCache(
+        context: Context,
+        app: AppContainer,
+        path: String,
+        fileName: String,
+        maxBytes: Long? = null,
+    ): File =
         withContext(Dispatchers.IO) {
             val root = File(context.cacheDir, OPEN_DIR)
             // One file at a time is ever being looked at: the last ones go.
             root.listFiles()?.forEach { it.deleteRecursively() }
             val dir = File(root, UUID.randomUUID().toString()).apply { mkdirs() }
             val out = cacheTarget(dir, fileName)
-            get(app, path) { input -> out.outputStream().use { input.copyTo(it) } }
+            try {
+                get(app, path) { input ->
+                    out.outputStream().use { o ->
+                        if (maxBytes != null) FriendPicture.copyCapped(input, o, maxBytes) else input.copyTo(o)
+                    }
+                }
+            } catch (e: Exception) {
+                // A file that passed its ceiling is not left behind.
+                runCatching { dir.deleteRecursively() }
+                throw e
+            }
             out
         }
 

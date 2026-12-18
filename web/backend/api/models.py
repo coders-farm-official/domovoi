@@ -430,6 +430,33 @@ async def get_memory(request: Request):
     )
 
 
+@router.get("/memory-use", dependencies=[Depends(require_admin_read)])
+async def get_memory_use(request: Request):
+    """Settings -> System -> Health -> Memory use (domovoi/smart_memory.py):
+    the choice, the household's learned talking hours, what each voice
+    model is kept loaded for now, the smaller tool model, and "using X GB
+    now, up to Y GB". Admins only at both hops: the talking hours say when
+    people are home. Proxied from the core's ``/v1/admin/memory-use``."""
+    return bridge_response(
+        *await get_admin("/v1/admin/memory-use", headers=auth_forward_headers(request), timeout=20.0)
+    )
+
+
+class MemoryUseBody(BaseModel):
+    mode: Literal["smart", "always_ready", "lowest"]
+
+
+@router.post("/memory-use", dependencies=[Depends(require_admin_security)])
+async def set_memory_use(body: MemoryUseBody, request: Request):
+    """Save Memory use (``memory_use``: smart, always_ready or lowest)
+    through the core's config path, a security-tier admin write like every
+    settings save. The loaded models take the new choice at once."""
+    return bridge_response(
+        *await post_admin("/v1/admin/config", {"changes": {"memory_use": body.mode}},
+                          headers=auth_forward_headers(request))
+    )
+
+
 class HostLimitsBody(BaseModel):
     memory_gb: int | None = None
     processors: int | None = None

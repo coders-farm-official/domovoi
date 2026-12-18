@@ -143,6 +143,12 @@ class CapabilityRegistry:
         by_slug = self._providers.get(name) or {}
         return [by_slug[s] for s in sorted(by_slug)]
 
+    def by_slug(self, name: str) -> dict[str, Any]:
+        """Every provider of ``name``, keyed by the slug that registered it
+        (a copy), for a capability several plugins add to side by side
+        (``routine-actions``, domovoi/routines/actions.py)."""
+        return dict(self._providers.get(name) or {})
+
     def absent(self, name: str) -> bool:
         return not (self._providers.get(name) or {})
 

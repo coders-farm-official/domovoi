@@ -203,7 +203,7 @@ fun SatOverviewTab(s: Satellite, sats: List<Satellite>, onRefresh: () -> Unit = 
         HorizontalDivider(color = Domovoi.colors.borderSoft)
         TimerScopeSection(s, onRefresh)
         HorizontalDivider(color = Domovoi.colors.borderSoft)
-        DropInSection(s)
+        DropInSection(s, roomName)
     }
 }
 
@@ -477,7 +477,7 @@ private fun TimerScopeSection(s: Satellite, onChanged: () -> Unit) {
 /* ---- Drop-in --------------------------------------------------------------- */
 
 @Composable
-private fun DropInSection(s: Satellite) {
+private fun DropInSection(s: Satellite, roomName: String? = null) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val scope = rememberCoroutineScope()
@@ -485,7 +485,7 @@ private fun DropInSection(s: Satellite) {
     fun hangUp() {
         scope.launch {
             runCatching { app.api.post(satPath(s.room_id, "/dropin/end")) }
-                .onSuccess { toast("hung up ${s.room_id}") }
+                .onSuccess { toast("hung up ${dropinRoomTitle(s.room_id, roomName)}") }
                 .onFailure { toast(failureText("hang up", it)) }
         }
     }
@@ -537,7 +537,7 @@ private fun DropInSection(s: Satellite) {
         // this very call), and the dialog's onDispose hangs up, killing the
         // call on connect. The button self-disables during any call; the
         // dialog stays up until the user hangs up.
-        PhoneDropinRow(s)
+        PhoneDropinRow(s, roomName)
     }
 }
 

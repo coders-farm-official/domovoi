@@ -122,6 +122,9 @@ def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     """Blocking docker call; :func:`reconcile` runs it in a thread."""
     return subprocess.run(
         argv,
+        # Never a terminal to answer from: compose can't stop on a question
+        # (a volume it would recreate, say) and wait for good.
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",

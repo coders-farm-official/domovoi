@@ -91,6 +91,10 @@ class Leds:
     def resync(self) -> None:
         self.resyncs += 1
 
+    def can_show(self) -> bool:
+        # The hello's listen_light (1.6.0): no real light here.
+        return False
+
     def set_state(self, state: str) -> None:
         self.states.append(state)
 

@@ -191,7 +191,9 @@ async def list_installed(request: Request) -> dict[str, Any]:
                 "bundled": r["bundled"],
                 "install_source": r["install_source"],
                 "source_ref": r["source_ref"] if details else None,
-                "status": r["status"],
+                # load_error as well when THIS process refused to mount the
+                # plugin's web module (the reason is web_load_error below).
+                "status": HOST.effective_status(slug),
                 "last_error": (
                     r["last_error"] if details
                     else (PLUGIN_ERROR_OPEN if r["last_error"] else None)
@@ -308,6 +310,21 @@ async def check_updates(request: Request) -> JSONResponse:
     """**Check now** — ``{}`` for every GitHub-installed plugin, or
     ``{"slug": ...}`` for one. Admin-gated by the core."""
     return await _proxy_post(request, "/v1/plugins/updates/check")
+
+
+@router.post("/sources/check-all")
+async def check_all_sources(request: Request) -> JSONResponse:
+    """**Check all** for plugins installed from a git link (one at a time,
+    one overall time limit). Admin-gated by the core; never automatic."""
+    return await _proxy_post(request, "/v1/plugins/sources/check-all")
+
+
+@router.post("/{slug}/check-source")
+async def check_source(request: Request, slug: str) -> JSONResponse:
+    """**Check for updates** for one plugin installed from a git link
+    (``git ls-remote --tags``, no code downloaded). Admin-gated by the
+    core; never automatic."""
+    return await _proxy_post(request, f"/v1/plugins/{slug}/check-source")
 
 
 @router.get("/{slug}/purge-preview", dependencies=[Depends(require_admin_read)])

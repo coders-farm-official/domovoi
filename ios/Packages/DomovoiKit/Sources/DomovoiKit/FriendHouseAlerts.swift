@@ -35,7 +35,9 @@ import UserNotifications
 //
 // It asks `GET /api/friend-houses` for `unread` (the gate's read, shared),
 // and only when that changed, the inbox, then the new messages of the
-// conversations whose friend asked for more than the inbox.
+// conversations whose friend asked for more than the inbox. Shares are
+// followed by id and state instead (``FriendHouseAlerts/decideShares``):
+// their events are read at every check while any is waiting or arrived.
 //
 // Nothing here logs a name, a title or a message: only counts and the
 // check's outcome (``FhTick``).
@@ -161,6 +163,16 @@ public protocol FhSink: Sendable {
     /// Take back every Friend Houses notification, delivered or pending, for
     /// any server: the phone is becoming a room.
     func withdrawAll() async
+    /// A share's notification (1.6.0): the words the friend's alert level
+    /// allows (``FhNotify/shareNote(_:alert:)``).
+    func postShare(serverKey: String, id: String, text: String) async
+    /// Take back a share's notification: it was answered or seen.
+    func withdrawShare(serverKey: String, id: String) async
+}
+
+extension FhSink {
+    public func postShare(serverKey: String, id: String, text: String) async {}
+    public func withdrawShare(serverKey: String, id: String) async {}
 }
 
 /// What the check remembers per server between runs: the unread total it
@@ -168,10 +180,34 @@ public protocol FhSink: Sendable {
 public struct FhSeen: Equatable, Sendable, Codable {
     public var unread: Int
     public var lastIds: [String: Int64]
+    /// The shares count last seen (1.6.0); nil until the first look at
+    /// this server's shares, which is a baseline.
+    public var shares: Int?
+    /// The share events already dealt with: ``FhShareEvent/seenKey``.
+    public var shareKeys: [String]
 
-    public init(unread: Int = 0, lastIds: [String: Int64] = [:]) {
+    public init(unread: Int = 0, lastIds: [String: Int64] = [:], shares: Int? = nil, shareKeys: [String] = []) {
         self.unread = unread
         self.lastIds = lastIds
+        self.shares = shares
+        self.shareKeys = shareKeys
+    }
+
+    enum CodingKeys: String, CodingKey { case unread, lastIds, shares, shareKeys }
+
+    /// A blob from before shares reads as one with none looked at yet.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        unread = try c.decodeIfPresent(Int.self, forKey: .unread) ?? 0
+        lastIds = try c.decodeIfPresent([String: Int64].self, forKey: .lastIds) ?? [:]
+        shares = try? c.decodeIfPresent(Int.self, forKey: .shares)
+        shareKeys = (try? c.decodeIfPresent([String].self, forKey: .shareKeys)) ?? []
+    }
+
+    /// A key the store keeps: `o` or `a` and a 32-hex share id.
+    public static func isShareKey(_ key: String) -> Bool {
+        guard let first = key.first, first == "o" || first == "a" else { return false }
+        return FhPaths.isShareId(String(key.dropFirst()))
     }
 }
 
@@ -231,8 +267,9 @@ public final class FriendHouseAlerts: Sendable {
         await sink.withdrawAll()
     }
 
-    /// After a status read for `server`. Never throws.
-    public func afterStatus(_ availability: FhAvailability, server: String) async -> FhTick {
+    /// After a status read for `server`. Never throws. `shares`: the
+    /// `/unread` read's shares count, used when the status carries none.
+    public func afterStatus(_ availability: FhAvailability, server: String, shares: Int? = nil) async -> FhTick {
         let result: FhTick
         if roomMode() {
             result = .roomMode
@@ -244,7 +281,7 @@ public final class FriendHouseAlerts: Sendable {
             switch availability {
             case .hidden: result = .hidden
             case .unknown: result = .unreachable
-            case .shown(let status): result = await check(server: server, status: status)
+            case .shown(let status): result = await check(server: server, status: status, shares: shares)
             }
         }
         log("friend houses check: \(result)")
@@ -258,10 +295,15 @@ public final class FriendHouseAlerts: Sendable {
         await sink.withdraw(serverKey: key, house: house)
     }
 
-    private func check(server: String, status: FhStatus) async -> FhTick {
+    private func check(server: String, status: FhStatus, shares: Int?) async -> FhTick {
         guard let key = serverKey(server) else { return .noServer }
         do {
-            return try await decide(server: server, key: key, status: status)
+            let messages = try await decide(server: server, key: key, status: status)
+            let total = status.sharesUnread?.total ?? shares
+            let fromShares = try await decideShares(server: server, key: key, total: total)
+            if messages == .notified || fromShares == .notified { return .notified }
+            if messages == .baseline || fromShares == .baseline { return .baseline }
+            return .quiet
         } catch {
             // The type only: an error's words could quote what the server sent.
             log("friend houses check failed: \(String(describing: type(of: error)))")
@@ -322,9 +364,113 @@ public final class FriendHouseAlerts: Sendable {
         }
         var ids = seen.lastIds
         for c in inbox { ids[c.house] = c.lastId }
-        store.write(serverKey: key, seen: FhSeen(unread: unread, lastIds: ids))
+        var next = seen
+        next.unread = unread
+        next.lastIds = ids
+        store.write(serverKey: key, seen: next)
         log("friend houses: \(fresh.count) conversations with new messages, \(posted) notified")
         return posted > 0 ? .notified : .quiet
+    }
+
+    /// The shares' turn (1.6.0), after the messages'. The count alone can't
+    /// say what changed (an accepted offer that arrives leaves it where it
+    /// was, and a new offer can bring it back to a number already seen), so
+    /// while anything is waiting or arrived the events are read at every
+    /// check and each share is followed by its id and state: a notification
+    /// for each offer or arrival not dealt with yet, under the friend's
+    /// alert level as a message is (``FhNotify/shareNote(_:alert:)``). A
+    /// share's notification has one slot, so its arrival replaces its offer;
+    /// an event that has gone (answered, ended, or seen somewhere) takes its
+    /// notification back. The first look at a server's shares is a baseline.
+    /// Seeing an arrival (`POST /shares/seen`) is the Shares tab's, when a
+    /// person looks.
+    private func decideShares(server: String, key: String, total raw: Int?) async throws -> FhTick {
+        guard let raw else { return .quiet }
+        let total = max(0, raw)
+        var seen = store.read(serverKey: key) ?? FhSeen()
+        guard seen.shares != nil else {
+            seen.shares = total
+            var keys: [String] = []
+            if total > 0 { keys = try await api.shareEvents(server: server).map(\.seenKey) }
+            seen.shareKeys = keys
+            store.write(serverKey: key, seen: seen)
+            return .baseline
+        }
+        let shown = Set(seen.shareKeys.map { String($0.dropFirst()) })
+        if total == 0 {
+            // Nothing waiting or arrived: every share note goes, unasked.
+            guard seen.shares != 0 || !shown.isEmpty else { return .quiet }
+            for id in shown.sorted() { await sink.withdrawShare(serverKey: key, id: id) }
+            seen.shares = 0
+            seen.shareKeys = []
+            store.write(serverKey: key, seen: seen)
+            return .quiet
+        }
+        let events = try await api.shareEvents(server: server)
+        let now = Set(events.map(\.id))
+        for id in shown.subtracting(now).sorted() {
+            await sink.withdrawShare(serverKey: key, id: id)
+        }
+        let known = Set(seen.shareKeys)
+        let fresh = events.filter { !known.contains($0.seenKey) }
+        var alerts: [String: String] = [:]
+        if !fresh.isEmpty {
+            for f in try await api.friends(server: server) { alerts[f.id] = f.alert }
+        }
+        var posted = 0
+        for event in fresh {
+            if roomMode() { break }
+            guard let text = FhNotify.shareNote(event, alert: event.friendId.flatMap { alerts[$0] }) else {
+                // Quiet at this level: an offer's note that is now an
+                // arrival's still goes.
+                if shown.contains(event.id) { await sink.withdrawShare(serverKey: key, id: event.id) }
+                continue
+            }
+            await sink.postShare(serverKey: key, id: event.id, text: text)
+            posted += 1
+        }
+        seen.shares = total
+        seen.shareKeys = Array(events.map(\.seenKey).prefix(FhNotify.shareKeysMax))
+        store.write(serverKey: key, seen: seen)
+        log("friend houses: \(events.count) share events, \(posted) notified")
+        return posted > 0 ? .notified : .quiet
+    }
+}
+
+extension FhNotify {
+    /// The share events the store remembers, at most (the server lists 50).
+    public static let shareKeysMax = 100
+
+    /// A share's notification under the friend's `alert` level, the
+    /// messages' rule (``noteFor(alert:house:name:body:count:newestId:)``):
+    /// `read` says the event's sentence (cleaned and cut), `sender` only the
+    /// house and whether photos or files ("An offer of photos from The
+    /// Smiths", "Files from The Smiths arrived"; no count, no person), and
+    /// `inbox`, a level this build doesn't know, or no level at all (not a
+    /// friend now) nothing. Android's `FhNotify.noteForShare`.
+    public static func shareNote(_ event: FhShareEvent, alert: String?) -> String? {
+        switch alert {
+        case "read": return shareText(event.text)
+        case "sender": return shareSenderText(event)
+        default: return nil
+        }
+    }
+
+    /// The `sender` level's words (Android's `shareSenderText`).
+    public static func shareSenderText(_ event: FhShareEvent) -> String {
+        let things = event.purpose == "files" ? "files" : "photos"
+        let who = cleanName(event.friendName)
+        return event.arrived ? "\(things.prefix(1).uppercased() + things.dropFirst()) from \(who) arrived"
+            : "An offer of \(things) from \(who)"
+    }
+
+    /// A share's notification text: the server's sentence, control
+    /// characters out, one line, cut short; nil when nothing is left.
+    public static func shareText(_ raw: String) -> String? {
+        var one = cleanText(raw).replacingOccurrences(of: "\n", with: " ")
+        while one.contains("  ") { one = one.replacingOccurrences(of: "  ", with: " ") }
+        let cutText = cut(one.trimmingCharacters(in: .whitespaces))
+        return cutText.isEmpty ? nil : cutText
     }
 }
 
@@ -334,6 +480,13 @@ public final class FriendHouseAlerts: Sendable {
 /// more arrive (`friend_house:<serverKey>:<house>`, Android's tag).
 public func fhNoteIdentifier(serverKey: String, house: String) -> String {
     "friend_house:\(serverKey):\(house)"
+}
+
+/// A share's notification slot, one per server and share (an offer's is
+/// replaced by its arrival's): `friend_house:<serverKey>:share:<id>`, under
+/// the sink's prefix, so room mode takes it back with the rest.
+public func fhShareNoteIdentifier(serverKey: String, id: String) -> String {
+    "friend_house:\(serverKey):share:\(id)"
 }
 
 /// Whether a Friend Houses notification's tap may open Friend houses: only
@@ -419,6 +572,35 @@ public struct FhNotificationSink: FhSink {
         await centre.removePending([id])
     }
 
+    public func postShare(serverKey: String, id: String, text: String) async {
+        guard !roomMode() else { return }
+        await centre.add(Self.shareRequest(serverKey: serverKey, id: id, text: text))
+    }
+
+    public func withdrawShare(serverKey: String, id: String) async {
+        let ident = fhShareNoteIdentifier(serverKey: serverKey, id: id)
+        await centre.removeDelivered([ident])
+        await centre.removePending([ident])
+    }
+
+    /// A share's notification: its `text` as the title, nothing else, and
+    /// a tap that opens Friend houses. No category: the message's
+    /// hidden-previews placeholder would say the wrong thing.
+    public static func shareRequest(serverKey: String, id: String, text: String) -> AlertsRequest {
+        AlertsRequest(
+            identifier: fhShareNoteIdentifier(serverKey: serverKey, id: id),
+            title: text,
+            body: nil,
+            threadIdentifier: thread,
+            userInfo: [
+                AlertsPayloadKey.route: FriendHousesGate.route,
+                AlertsPayloadKey.serverKey: serverKey,
+                AlertsPayloadKey.fhTab: FhTab.shares.rawValue,
+            ],
+            categoryIdentifier: nil
+        )
+    }
+
     /// The notification, as data.
     public static func request(serverKey: String, note: FhNote) -> AlertsRequest {
         AlertsRequest(
@@ -456,7 +638,12 @@ public struct FhSeenBook: FhSeenStore {
 
     public func write(serverKey: String, seen: FhSeen) {
         var map = all()
-        map[serverKey] = FhSeen(unread: seen.unread, lastIds: seen.lastIds.filter { FhPaths.isHouseKey($0.key) })
+        map[serverKey] = FhSeen(
+            unread: seen.unread,
+            lastIds: seen.lastIds.filter { FhPaths.isHouseKey($0.key) },
+            shares: seen.shares,
+            shareKeys: seen.shareKeys.filter(FhSeen.isShareKey)
+        )
         guard let blob = try? JSONEncoder().encode(map) else { return }
         place.write(blob)
     }

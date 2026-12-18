@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import functools
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -63,6 +64,18 @@ from domovoi.friend_houses import envelope as fe
 from domovoi.friend_houses import session as fs
 
 MAX_SLUGS = 32
+
+#: Feature words (1.6.0, Testing r19): what this house's core knows beyond
+#: its protocol number, carried as extra entries in every CAPS it sends,
+#: whatever is turned on. They are slug-shaped, so every house since 1.5.0
+#: parses them, and reserved (plugins_runtime.manifest.RESERVED_SLUGS), so
+#: no app can wear one; an older house stores them with the apps and never
+#: acts on them. ``core_unfriend``: it takes the removal notice
+#: (envelope.KIND_UNFRIEND, :mod:`domovoi.friend_houses.goodbye`).
+FEATURE_UNFRIEND = "core_unfriend"
+FEATURES: tuple[str, ...] = (FEATURE_UNFRIEND,)
+#: Apps a CAPS can list beside the feature words.
+MAX_APPS = MAX_SLUGS - len(FEATURES)
 CAPS_PER_HOUR = 12               # per friend, at the listener: its own budget
 STALE_SEC = 6 * 3600             # a friend's CAPS older than this is forgotten
 REFRESH_SEC = 3 * 3600           # this house re-sends its CAPS at least this often
@@ -81,10 +94,24 @@ class Caps:
     proto: int
     slugs: tuple[str, ...]
 
+    def knows(self, feature: str) -> bool:
+        """The CAPS said this feature word (:data:`FEATURES`)."""
+        return feature in self.slugs
 
-def encode_caps(slugs: Iterable[str], *, proto: int = fs.PROTO) -> bytes:
-    """A CAPS body: sorted, de-duplicated, every slug checked."""
-    wanted = sorted(set(slugs))
+
+def knows(peer_caps: Iterable[str] | None, feature: str) -> bool:
+    """A friend's stored CAPS (``peer_caps``) said this feature word."""
+    return feature in set(peer_caps or ())
+
+
+def encode_caps(slugs: Iterable[str], *, proto: int | None = None, features: bool = True) -> bytes:
+    """A CAPS body: sorted, de-duplicated, every slug checked. ``proto``
+    defaults to what this house says now (:func:`fs.proto_sent`: 4 once it
+    speaks DFH2, else 3). The feature words (:data:`FEATURES`) go in every
+    CAPS unless ``features`` is False (tests of older houses)."""
+    if proto is None:
+        proto = fs.proto_sent()
+    wanted = sorted(set(slugs) | (set(FEATURES) if features else set()))
     if len(wanted) > MAX_SLUGS:
         raise ValueError(f"at most {MAX_SLUGS} apps")
     out = bytearray(proto.to_bytes(2, "big") + bytes([len(wanted)]))
@@ -235,7 +262,7 @@ async def offer(sess: fs.Session, caps_body: bytes, *,
     if saw is None:
         from domovoi.friend_houses import presence
 
-        saw = presence.saw
+        saw = functools.partial(presence.saw, dialled=getattr(sess, "dialled_onion", None))
     house = sess.peer_house_key
     await saw(house, sess.peer.statement)
     known = KNOWN if known is None else known
@@ -252,9 +279,12 @@ async def offer(sess: fs.Session, caps_body: bytes, *,
             try:
                 kind, body = await sess.recv(timeout=deadline + 5, accept=fs.SENDER_ACCEPTS)
             except fs.SessionRefused:
-                return Offer.LEGACY  # closed (or answered with a kind we don't take)
+                # Closed (or answered with a kind we don't take). An upgraded
+                # house never learns "older house" from a close (H1): its
+                # session already passed DFH2 or the CAPS check.
+                return Offer.NO_ANSWER if sess.no_legacy else Offer.LEGACY
             if kind is fs.Kind.BYE:
-                return Offer.LEGACY
+                return Offer.NO_ANSWER if sess.no_legacy else Offer.LEGACY
             if kind is fs.Kind.PONG and body == token:
                 return Offer.DELIVERED
 

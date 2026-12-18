@@ -78,6 +78,11 @@ import com.domovoi.app.ui.theme.ThemeMode
  * person has read the explainer and pressed the buttons. A phone that is
  * already a room goes straight to the room screen; changing its room means
  * exiting first (behind the phone's unlock).
+ *
+ * A room kept on leaving ("Keep this room": its key and enrolment stay,
+ * room mode off) is offered first (RM-06, 1.6.0): go back to it, use a new
+ * room code, or forget it. Before, the kept room was never offered again,
+ * and coming back meant a new code from the dashboard.
  */
 class RoomSetupActivity : ComponentActivity() {
     private var incoming by mutableStateOf<String?>(null)
@@ -85,6 +90,10 @@ class RoomSetupActivity : ComponentActivity() {
     /** Room mode may run here (RoomLockRules): re-read at every return, so
      *  setting a screen lock in Settings lets the person straight on. */
     private var lockOk by mutableStateOf(true)
+
+    /** The room this phone kept when it last left room mode (its key is
+     *  still here), or null. */
+    private var kept by mutableStateOf<KeptRoom?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,6 +103,7 @@ class RoomSetupActivity : ComponentActivity() {
             return
         }
         incoming = intent?.dataString
+        kept = keptRoom(RoomStore(this))
         // Edge to edge on every Android version, as Android 15+ enforces it
         // for apps targeting API 35+ (and 16 with no opt-out): dark bars over
         // the dark screen; the content pads itself (safeDrawingPadding).
@@ -104,9 +114,15 @@ class RoomSetupActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                         RoomSetup(
                             initialPayload = incoming,
+                            kept = kept,
                             lockOk = lockOk,
                             onSetLock = { openLockSettings() },
                             onDone = { begin(it) },
+                            onBackToKept = { resumeKept() },
+                            onForgetKept = {
+                                RoomMode.forget(this@RoomSetupActivity)
+                                kept = null
+                            },
                             onCancel = { finish() },
                         )
                     }
@@ -130,13 +146,33 @@ class RoomSetupActivity : ComponentActivity() {
         intent.dataString?.let { incoming = it }
     }
 
-    private fun begin(e: Enrolment) {
-        // A household phone needs a screen lock to be a room (checked again
-        // here: the lock may have gone since the explainer).
-        lockOk = RoomLockRules.mayRun(RoomDevice.holdsHouseholdToken(this), RoomDevice.deviceSecure(this))
-        if (!lockOk) return
+    /** Back to the kept room: the same key and enrolment, nothing asked
+     *  again but the microphone and the lock (RoomSetup's steps). */
+    private fun resumeKept() {
         val store = RoomStore(this)
+        if (keptRoom(store) == null) {
+            kept = null
+            return
+        }
+        start(store)
+    }
+
+    private fun begin(e: Enrolment) {
+        val store = RoomStore(this)
+        if (!mayStart()) return
         if (!store.enrol(e)) return
+        start(store)
+    }
+
+    /** A household phone needs a screen lock to be a room (checked again
+     *  here: the lock may have gone since the explainer). */
+    private fun mayStart(): Boolean {
+        lockOk = RoomLockRules.mayRun(RoomDevice.holdsHouseholdToken(this), RoomDevice.deviceSecure(this))
+        return lockOk
+    }
+
+    private fun start(store: RoomStore) {
+        if (!mayStart()) return
         // From here no request carries the household token (HouseholdLock).
         store.setActive(true)
         store.setRunning(true)
@@ -171,22 +207,102 @@ class RoomSetupActivity : ComponentActivity() {
     }
 }
 
-private enum class Step { EXPLAIN, PERMISSIONS, CODE }
+/** The room a phone kept on leaving room mode: what the setup screen
+ *  offers to go back to. */
+internal data class KeptRoom(val name: String?)
+
+/** The kept room, when this phone holds one: an enrolment and its key, and
+ *  room mode off. */
+private fun keptRoom(store: RoomStore): KeptRoom? {
+    if (store.active) return null
+    val e = store.enrolment ?: return null
+    if (store.pairingToken() == null) return null
+    return KeptRoom(RoomStatusText.roomName(null, store.roomName, store.roomNameRoom, e.roomLabel))
+}
+
+internal enum class SetupStep { KEPT, EXPLAIN, PERMISSIONS, CODE }
+
+/** Where setup starts: a kept room is offered first, unless a link or a
+ *  scan brought a room code (that code is what the person came with). */
+internal fun firstSetupStep(hasKept: Boolean, payload: String?): SetupStep =
+    if (hasKept && payload.isNullOrBlank()) SetupStep.KEPT else SetupStep.EXPLAIN
 
 @Composable
 private fun RoomSetup(
     initialPayload: String?,
+    kept: KeptRoom?,
     lockOk: Boolean,
     onSetLock: () -> Unit,
     onDone: (Enrolment) -> Unit,
+    onBackToKept: () -> Unit,
+    onForgetKept: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    var step by rememberSaveable { mutableStateOf(Step.EXPLAIN) }
+    var step by rememberSaveable { mutableStateOf(firstSetupStep(kept != null, initialPayload)) }
+    // Going back to the kept room: the microphone and the lock are asked
+    // for as for a new one; the code step is skipped.
+    var backToKept by rememberSaveable { mutableStateOf(false) }
+    // The kept room's key could not be opened after all: a new code.
+    LaunchedEffect(kept) {
+        if (kept == null && backToKept) {
+            backToKept = false
+            step = SetupStep.EXPLAIN
+        }
+    }
     when {
-        step == Step.EXPLAIN -> Explainer(onStart = { step = Step.PERMISSIONS }, onCancel = onCancel)
+        step == SetupStep.KEPT && kept != null -> KeptRoomOffer(
+            kept,
+            onBack = { backToKept = true; step = SetupStep.PERMISSIONS },
+            onNewCode = { step = SetupStep.EXPLAIN },
+            onForget = { onForgetKept(); step = SetupStep.EXPLAIN },
+            onCancel = onCancel,
+        )
+        step == SetupStep.EXPLAIN || step == SetupStep.KEPT ->
+            Explainer(onStart = { backToKept = false; step = SetupStep.PERMISSIONS }, onCancel = onCancel)
         !lockOk -> NeedsLock(onSetLock, onCancel)
-        step == Step.PERMISSIONS -> Permissions(onGranted = { step = Step.CODE }, onCancel = onCancel)
+        step == SetupStep.PERMISSIONS -> Permissions(
+            onGranted = { if (backToKept) onBackToKept() else step = SetupStep.CODE },
+            onCancel = onCancel,
+        )
         else -> RoomCode(initialPayload, onDone, onCancel)
+    }
+}
+
+/** "Keep this room" brought this phone here: go back to it, use a new
+ *  room code, or forget it (asked first: its key is deleted). */
+@Composable
+private fun KeptRoomOffer(
+    kept: KeptRoom,
+    onBack: () -> Unit,
+    onNewCode: () -> Unit,
+    onForget: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    var problem by remember { mutableStateOf<String?>(null) }
+    var askForget by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(RoomStatusText.keptTitle(kept.name), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.semantics { heading() })
+        Text(RoomStatusText.keptBody(kept.name), style = MaterialTheme.typography.bodyLarge)
+        Text(CHARGER_TIP, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fgMuted)
+        problem?.let { Text(it, color = Domovoi.colors.err) }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = {
+            val refusal = MicArbiter.refusal(com.domovoi.app.audio.MicOwnership.Owner.ROOM_MODE)
+            if (refusal != null) problem = "$refusal Finish that first." else onBack()
+        }, modifier = Modifier.fillMaxWidth()) { Text(RoomStatusText.keptBack(kept.name)) }
+        OutlinedButton(onClick = onNewCode, modifier = Modifier.fillMaxWidth()) { Text("Use a new room code") }
+        TextButton(onClick = { askForget = true }) { Text("Forget this room", color = Domovoi.colors.err) }
+        TextButton(onClick = onCancel) { Text("Not now") }
+    }
+    if (askForget) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { askForget = false },
+            title = { Text("Forget this room?") },
+            text = { Text(RoomStatusText.KEPT_FORGET) },
+            confirmButton = { TextButton(onClick = { askForget = false; onForget() }) { Text("Forget this room") } },
+            dismissButton = { TextButton(onClick = { askForget = false }) { Text("Keep it") } },
+        )
     }
 }
 

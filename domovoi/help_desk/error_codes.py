@@ -56,6 +56,19 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "that would go online is refused. An admin can change the answer to Yes or Sometimes.",
         "internet",
     ),
+    # ── Files → Extract here (1.6.0) ────────────────────────────────────
+    "password_needed": _e(
+        "That zip is locked with a password",
+        "It was made with a password, so Domovoi asks for it before unpacking. Type the password "
+        "whoever made the zip gave you; Domovoi doesn't know it.",
+        "files",
+    ),
+    "wrong_password": _e(
+        "That password doesn't open the zip",
+        "Check the password with whoever made the zip (capitals count) and type it again. "
+        "Nothing was unpacked.",
+        "files",
+    ),
     # ── "this is me": a device acting as its person ─────────────────────
     "claim_key_required": _e(
         "This phone or browser can't prove whose it is",
@@ -514,6 +527,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
                            "This plugin was updated and its new version waits for a restart, so its cleanup "
                            "can't run yet. Restart Domovoi (Settings → System), then uninstall it again. Or "
                            "remove it without running its cleanup.", "plugins"),
+    "source_change": _e("This plugin came from GitHub",
+                        "A plugin installed from GitHub can only be updated from GitHub, so a link to "
+                        "another place can't replace it. To move it, uninstall it (you can keep its data) "
+                        "and install it again from the new link.", "plugins"),
     "repo_changed": _e("The plugin's repository moved or changed owner",
                        "Its GitHub repository isn't the one it was installed from, so no update is installed "
                        "from it. Reinstall the plugin from its new address if you trust it.", "plugins"),
@@ -572,12 +589,87 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "A list holds up to 500 things. Clear the crossed-off ones, or delete some, then add again.",
         "lists",
     ),
+    # ── recipes (1.6.0, web/backend/api/recipes.py, domovoi/recipes/) ────
+    "no_recipe": _e(
+        "Domovoi couldn't find a recipe on that page",
+        "The page doesn't describe its recipe in the standard way recipe sites use, so there was "
+        "nothing to read. Domovoi never makes a recipe up: press Type one in and copy it in yourself.",
+        "recipes",
+    ),
+    "recipe_link_bad": _e(
+        "That isn't a link Domovoi can open",
+        "Paste the recipe page's whole address, starting with https://. Addresses with a name or "
+        "password in them aren't opened.",
+        "recipes",
+    ),
+    "recipe_link_not_public": _e(
+        "That address isn't a public web page",
+        "Domovoi only opens public web pages for recipes, never a device on your own network.",
+        "recipes",
+    ),
+    "recipe_page_unreachable": _e(
+        "The recipe page couldn't be reached",
+        "The site didn't answer, or the internet is down. Check the link in a browser and try again.",
+        "recipes",
+    ),
+    "recipe_page_error": _e(
+        "The recipe site answered with an error",
+        "The page may have moved or need a sign-in. Open it in a browser; if it works there, type "
+        "the recipe in instead.",
+        "recipes",
+    ),
+    "recipe_page_too_slow": _e(
+        "The recipe page took too long to read",
+        "Domovoi stops reading a page that takes too long. Try again, or type the recipe in.",
+        "recipes",
+    ),
+    "recipe_page_too_large": _e(
+        "The recipe page is too large",
+        "Domovoi reads pages up to 3 MB. Type the recipe in instead.",
+        "recipes",
+    ),
+    "recipe_invalid": _e(
+        "Something in the recipe can't be saved",
+        "The message says which part. Every recipe needs a name, and a link must start with http:// "
+        "or https://.",
+        "recipes",
+    ),
+    "recipe_too_long": _e(
+        "Part of the recipe is too long",
+        "A recipe holds up to 200 ingredients and 200 steps, each up to a few paragraphs. Shorten "
+        "the part the message names.",
+        "recipes",
+    ),
+    "recipe_empty": _e(
+        "The recipe has no ingredients or steps",
+        "Add at least one ingredient or step, one per line, then save.",
+        "recipes",
+    ),
+    "too_many_recipes": _e(
+        "That's as many recipes as Domovoi keeps",
+        "A household can keep up to 2,000 recipes. Delete some you no longer use, then add the new one.",
+        "recipes",
+    ),
     # ── chat from away: setting it up on a phone (1.5.0) ─────────────────
     "away_off": _e(
         "Chat from away is turned off",
         "An admin turned Chat from away off for the house (Settings → System → Chat from away). "
         "Chat works at home as usual; an admin can turn it back on.",
         "chat",
+    ),
+    "guest": _e(
+        "Only for household members' own phones",
+        "This needs a phone that belongs to someone in the household. A guest's phone, or a shared "
+        "screen (a kitchen tablet, say), can't use it. Claim the phone for its owner on Settings → "
+        "Household → People, then try again.",
+        "people",
+    ),
+    "received_item": _e(
+        "This came from a friend's house",
+        "Domovoi doesn't send on what a friend's house sent you, and doesn't open it in its own "
+        "readers. If you want to keep and share it as yours, use Make my own copy on it first; the "
+        "copy is yours to send.",
+        "files",
     ),
     "lan_only": _e(
         "Set it up at home",
@@ -608,6 +700,12 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "The house couldn't read its own identity key, so it couldn't sign its answer and nothing "
         "was set up. Try again in a minute. If it keeps happening, restart Domovoi from "
         "Settings → System, or use Report a problem.",
+        "chat",
+    ),
+    "starting": _e(
+        "The house is still starting",
+        "The house has just started and is still finishing its checks, so it didn't set up chat from "
+        "away yet and nothing was changed. Try again in a few minutes.",
         "chat",
     ),
 }

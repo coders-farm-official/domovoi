@@ -30,10 +30,27 @@ public enum MusicMoreStrings {
 
     // MARK: - the playlists tab (`PlaylistsTab.kt`)
 
-    /// `PlaylistsTab.kt:49-53`, both lines.
+    /// `PlaylistsTab.kt:49-53`, both lines; the hint now leads with the
+    /// tab's own "new playlist" (the web's words, core-0218).
     public static let noPlaylists = "no playlists yet"
     public static let noPlaylistsNote =
-        "tap + on a library row to start one, or say \"make a new playlist called X\""
+        "create one above, tap + on a library row, or say \"make a new playlist called X\""
+
+    // MARK: - a new playlist from the tab (core-0218, the web's PlaylistsTab form)
+
+    public static let newPlaylist = "new playlist"
+    /// The toolbar's count beside the button: "3 playlists", "1 playlist".
+    public static func playlistsCount(_ n: Int) -> String { n == 1 ? "1 playlist" : "\(n) playlists" }
+    /// The action a failure names: "Creating the playlist failed (offline?)".
+    public static let creatingPlaylist = "Creating the playlist"
+    /// The web's `onCreatePlaylist` toast for an empty name.
+    public static let playlistNeedsName = "a playlist needs a name"
+    /// The web's toast after a create.
+    public static func createdPlaylist(_ name: String) -> String { "created \(name)" }
+    /// A 409: the name is taken (names are unique, case ignored).
+    public static func playlistNameTaken(_ name: String) -> String {
+        "There’s already a playlist called “\(name)”. Pick another name."
+    }
 
     /// A row's second line — `PlaylistsTab.kt:114`'s three-way `when`, in its
     /// order: the description if there is one, then the virtual playlist's

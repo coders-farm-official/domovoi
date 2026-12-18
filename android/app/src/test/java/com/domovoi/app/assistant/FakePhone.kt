@@ -11,7 +11,6 @@ class FakeReader(
     var dnd: DndMode? = DndMode.OFF,
     var ringer: RingerMode? = RingerMode.NORMAL,
     var device: DeviceReading? = DeviceReading("Google", "Pixel 7", "15", 35, 7_700_000_000),
-    var wifi: String? = "HomeNet",
     var location: LocationReading? = LocationReading(47.6062, -122.3321, 20f, 60_000),
     var headphones: List<String>? = emptyList(),
     var events: List<CalendarEvent>? = emptyList(),
@@ -25,7 +24,6 @@ class FakeReader(
     override fun doNotDisturb() = dnd.also { reads += "dnd" }
     override fun ringer() = ringer.also { reads += "ringer" }
     override fun device() = device.also { reads += "device" }
-    override fun wifiName() = wifi.also { reads += "wifi" }
     override fun location() = location.also { reads += "location" }
     override fun headphones() = headphones.also { reads += "headphones" }
     override fun calendar(fromMs: Long, toMs: Long) = events?.filter { it.beginMs in fromMs until toMs || (it.endMs ?: it.beginMs) in (fromMs + 1)..toMs }

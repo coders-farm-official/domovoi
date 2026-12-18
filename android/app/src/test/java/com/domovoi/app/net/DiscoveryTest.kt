@@ -5,6 +5,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -45,8 +46,8 @@ class DiscoveryTest {
     /** A well-formed advertised identity: the RFC 8032 test key. */
     private val seed = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
         .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    private val publicKey = java.util.Base64.getEncoder().encodeToString(Ed25519.publicKey(seed))
-    private val fingerprint = ServerIdentity.fingerprintOf(Ed25519.publicKey(seed))
+    private val publicKey = java.util.Base64.getEncoder().encodeToString(TestEd25519.publicKey(seed))
+    private val fingerprint = ServerIdentity.fingerprintOf(TestEd25519.publicKey(seed))
     private val identityBlock = """{"algorithm":"ed25519","public_key":"$publicKey","fingerprint":"$fingerprint"}"""
 
     @Test fun aProbeCarriesNoTokenEvenToTheActiveServer() = runBlocking {
@@ -104,5 +105,25 @@ class DiscoveryTest {
         assertNull(Discovery.advertisedFingerprint("""{"identity":{"fingerprint":""}}"""))
         assertNull(Discovery.advertisedFingerprint("not json"))
         assertNull(Discovery.advertisedFingerprint(null))
+    }
+
+    /** Right after a wake the first look at the network can say "no"; the
+     *  background checks ask again before believing it. */
+    @Test fun aFirstNoIsAskedAgainBeforeOffLan() = runBlocking {
+        var calls = 0
+        assertTrue(Discovery.settledOnLan(retries = 2, pauseMs = 1) { ++calls >= 3 })
+        assertEquals(3, calls)
+    }
+
+    @Test fun aYesDoesNotWait() = runBlocking {
+        var calls = 0
+        assertTrue(Discovery.settledOnLan(retries = 2, pauseMs = 60_000) { calls++; true })
+        assertEquals(1, calls)
+    }
+
+    @Test fun offLanOnlyAfterEveryTryAndAThrowCountsAsNo() = runBlocking {
+        var calls = 0
+        assertFalse(Discovery.settledOnLan(retries = 2, pauseMs = 1) { calls++; throw IllegalStateException("no network") })
+        assertEquals(3, calls)
     }
 }

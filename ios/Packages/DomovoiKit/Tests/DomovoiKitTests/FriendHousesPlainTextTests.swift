@@ -73,8 +73,8 @@ final class FriendHousesPlainTextTests: XCTestCase {
     func testTheFilesAreThere() {
         // 1.5.0: the admin tab, a file each (FriendHousesAdminZone.swift,
         // FriendHousesAdmin.swift), held to the same plain-text rules.
-        XCTAssertEqual(5, Self.appFiles.count, "the app's Friend houses files: \(Self.appFiles.map(\.0))")
-        XCTAssertEqual(6, Self.kitFiles.count, "DomovoiKit's Friend Houses files: \(Self.kitFiles.map(\.0))")
+        XCTAssertEqual(6, Self.appFiles.count, "the app's Friend houses files: \(Self.appFiles.map(\.0))")
+        XCTAssertEqual(7, Self.kitFiles.count, "DomovoiKit's Friend Houses files: \(Self.kitFiles.map(\.0))")
     }
 
     func testEveryTextIsVerbatim() {

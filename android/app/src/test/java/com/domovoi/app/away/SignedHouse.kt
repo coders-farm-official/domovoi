@@ -88,8 +88,12 @@ class SignedHouse(seed: ByteArray = ByteArray(32).also { SecureRandom().nextByte
 
     /** A status answer: enrolled, with the house holding [noisePub] and
      *  [torAuthPub] for [deviceId], signed over [challenge] unless [unsigned]. */
-    fun statusAnswer(deviceId: String, noisePub: String, torAuthPub: String, challenge: String?, unsigned: Boolean = false, by: SignedHouse = this): String {
-        val doc = doc(AwaySigned.STATUS_KIND, deviceId, noisePub, torAuthPub, challenge)
+    fun statusAnswer(
+        deviceId: String, noisePub: String, torAuthPub: String, challenge: String?, unsigned: Boolean = false,
+        by: SignedHouse = this, calls: Int? = null,
+    ): String {
+        val plain = doc(AwaySigned.STATUS_KIND, deviceId, noisePub, torAuthPub, challenge)
+        val doc = if (calls == null) plain else JsonObject(plain + ("calls" to JsonPrimitive(calls)))
         val base = mapOf<String, JsonElement>(
             "house" to JsonPrimitive("on"), "enrolled" to JsonPrimitive(true), "state" to JsonPrimitive("ready"),
             "seconds_left" to kotlinx.serialization.json.JsonNull,

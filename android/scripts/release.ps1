@@ -211,6 +211,23 @@ foreach ($candidate in @('python', 'py', 'python3')) {
     if ((Test-Tool $cmd.Source @('-c', 'import sys; sys.exit(sys.version_info < (3, 11))')) -eq 0) { $python = $cmd.Source; break }
 }
 if (-not $python) { Die 'no Python 3.11+ (it runs the server''s own check of the APKs)' }
+# R8M-ROOT-2: an app that carries the DAC2 handshake is not released under the
+# version at which the house starts pinning it (release.yml runs the same check).
+# A -NoPublish rehearsal (CI, on a branch whose version is bumped only at
+# release) is told, not stopped: nothing it makes is published.
+$dac2 = Invoke-Tool $python @((Join-Path $repo 'scripts\release\check_dac2_floor.py'))
+if ($null -eq $dac2) {
+    Show-ToolError
+    if ($NoPublish) { Write-Warning 'the DAC2 floor check refuses this tree; going on only because -NoPublish publishes nothing' }
+    else { Die 'the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)' }
+}
+# R8M-CALLSNATIVE-1: the apps pin the calls library the sources are (none staged).
+$callsPin = Invoke-Tool $python @((Join-Path $repo 'scripts\release\check_calls_pin.py'))
+if ($null -eq $callsPin) {
+    Show-ToolError
+    if ($NoPublish) { Write-Warning 'the calls library pin check refuses this tree; going on only because -NoPublish publishes nothing' }
+    else { Die 'the calls library pin check refuses this tree (scripts/release/check_calls_pin.py)' }
+}
 
 # git, gh and curl by their absolute paths, never a program inside this checkout.
 function Resolve-Tool([string]$name) {

@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable
 from urllib.parse import urlsplit
 
+from domovoi import docker_names
 from domovoi.container_guard import holds
 from domovoi.container_guard.compose import ComposeService
 from domovoi.container_guard.model import (
@@ -103,6 +104,11 @@ class ExpectedSet:
     plugin_names: frozenset[str] = frozenset()
     # Plugins that need Docker but declare no containers (not watched).
     unwatched_plugins: tuple[str, ...] = ()
+    # This house's suffix (domovoi/docker_names.py): a container labelled
+    # org.domovoi.house=<another suffix> is another house's, and the guard
+    # neither inspects, judges nor lists it. None: no house identity (every
+    # container is judged as before 1.6.0).
+    house: str | None = None
 
     def add(self, items: Iterable[Expected]) -> None:
         for e in items:
@@ -214,10 +220,19 @@ def compose_expectations(
 # ─── Friend Houses' Tor daemon ────────────────────────────────────────────
 
 TOR_CONTAINER = "domovoi-tor"
+TOR_CLIENT_CONTAINER = "domovoi-fh-torclient"
 TOR_IMAGE_TAG = "domovoi-tor:latest"
 
 
-def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = None) -> Expected:
+def tor_expectations(*, running: bool, image_id: str | None, hold: str | None = None) -> list[Expected]:
+    """Both of Friend Houses' Tors (1.6.0, R8M-STRANGER-2): the serving one
+    and the client one, from the one image, wanted together."""
+    return [tor_expectation(running=running, image_id=image_id, hold=hold),
+            tor_expectation(running=running, image_id=image_id, hold=hold, client=True)]
+
+
+def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = None,
+                    client: bool = False) -> Expected:
     """The Tor daemon Friend Houses runs (domovoi/friend_houses/tor_runtime.py).
 
     RUNNING while Friend Houses wants it (an admin turned it on, the
@@ -227,10 +242,10 @@ def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = N
     the core built (:func:`domovoi.container_guard.engine.note_tor_image`),
     like the music player's: nothing about it comes from a registry."""
     return Expected(
-        name=TOR_CONTAINER,
+        name=docker_names.docker_name(TOR_CLIENT_CONTAINER if client else TOR_CONTAINER),
         owner="core",
-        role="tor",
-        label="the Friend Houses connection",
+        role="tor-client" if client else "tor",
+        label="the Friend Houses connection (outgoing)" if client else "the Friend Houses connection",
         state=RUNNING if running else STOPPED,
         required=running,
         image_ref=TOR_IMAGE_TAG,
@@ -253,7 +268,7 @@ def listener_expectation(*, image_id: str | None, hold: str | None = None) -> Ex
     core built (:func:`domovoi.container_guard.engine.note_listener_image`),
     and nothing else may wear its name."""
     return Expected(
-        name=LISTENER_CONTAINER,
+        name=docker_names.docker_name(LISTENER_CONTAINER),
         owner="core",
         role="fh-listener",
         label="the Friend Houses listener",
@@ -264,6 +279,89 @@ def listener_expectation(*, image_id: str | None, hold: str | None = None) -> Ex
         recorded_only=True,
         hold=hold,
     )
+
+
+DIRECT_CONTAINER = "domovoi-fh-direct"
+DIRECT_IMAGE_TAG = "domovoi-fh-direct:latest"
+
+
+def direct_hardening() -> Any:
+    """Exactly what direct_runtime.run_args launches the helper with: the
+    host's network (on purpose, TRANSPORT 1.3: UPnP multicast and the
+    punched port), a read-only root, every capability dropped, no new
+    privileges, its memory cap, the fixed non-root user
+    (:data:`~domovoi.container_guard.model.CORE_LAUNCHED_USER`, whatever
+    user the core is), and only its two staging folders (the outbox
+    read-only)."""
+    from domovoi.container_guard.model import CORE_LAUNCHED_USER, Hardening, memory_bytes
+    from domovoi.friend_houses import direct_runtime as drt
+
+    return Hardening(network="host", memory=memory_bytes(drt.MEMORY), user=CORE_LAUNCHED_USER,
+                     mounts=frozenset({(drt.OUTBOX_MOUNT, True), (drt.INBOX_MOUNT, False)}))
+
+
+def direct_expectation(*, image_id: str | None, hold: str | None = None) -> Expected:
+    """The fast-transfer helper ("faster direct connections between friend
+    houses", domovoi/friend_houses/direct_runtime.py). Like the listener,
+    the core starts, stops and watches it, so there is no running rule:
+    STOPPED, meaning whenever it runs it must run the image the core built
+    (:func:`domovoi.container_guard.engine.note_direct_image`), and nothing
+    else may wear its name."""
+    return Expected(
+        name=docker_names.docker_name(DIRECT_CONTAINER),
+        owner="core",
+        role="fh-direct",
+        label="the fast-transfer helper",
+        state=STOPPED,
+        required=False,
+        image_ref=DIRECT_IMAGE_TAG,
+        image_id=image_id,
+        recorded_only=True,
+        hold=hold,
+        # The host's network is given on purpose; everything else must be
+        # exactly as launched (Testing r17: the guard froze every house
+        # about a minute after fast transfer was turned on).
+        allow=frozenset({"host_network"}),
+        hardening=direct_hardening(),
+    )
+
+
+PHOTOS_IMAGE_TAG = "domovoi-fh-photos:latest"
+
+
+def photos_decoder_expectations(*, image_id: str | None, hold: str | None = None) -> list[Expected]:
+    """Friend photos' decode-only containers (1.6.0,
+    domovoi/friend_houses/photo_decoder.py): a photo that arrived from a
+    friend house is decoded only there, one photo per short-lived
+    container in a fixed slot. Like the plugins' decoders, there is no
+    running rule: STOPPED, meaning whenever one runs it must run the image
+    the core built (:func:`domovoi.container_guard.engine.note_photos_image`),
+    and nothing else may wear the names."""
+    from domovoi.container_guard.model import (
+        CORE_LAUNCHED_USER, PHOTOS_DECODER_PREFIX, PHOTOS_DECODER_SLOTS, Hardening, memory_bytes,
+    )
+    from domovoi.friend_houses import photo_decoder
+
+    # Exactly photo_decoder.run_args: no network, read-only, no
+    # capabilities, no new privileges, its memory cap, nobody, no mounts.
+    shape = Hardening(network="none", memory=memory_bytes(photo_decoder.MEMORY), mounts=frozenset(),
+                      user=CORE_LAUNCHED_USER)
+    return [
+        Expected(
+            name=docker_names.docker_name(f"{PHOTOS_DECODER_PREFIX}{slot}"),
+            owner="core",
+            role="fh-photos",
+            label="the friend photos decoder",
+            state=STOPPED,
+            required=False,
+            image_ref=PHOTOS_IMAGE_TAG,
+            image_id=image_id,
+            recorded_only=True,
+            hold=hold,
+            hardening=shape,
+        )
+        for slot in range(PHOTOS_DECODER_SLOTS)
+    ]
 
 
 # ─── plugins' decode-only containers ──────────────────────────────────────
@@ -302,7 +400,7 @@ def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None],
         for slot in range(DECODER_SLOTS):
             out.append(
                 Expected(
-                    name=f"{DECODER_CONTAINER_PREFIX}{slug}-{slot}",
+                    name=docker_names.docker_name(f"{DECODER_CONTAINER_PREFIX}{slug}-{slot}"),
                     owner="core",
                     role="plugin-decoder",
                     label=f"a decoder of the {name} plugin",
@@ -373,7 +471,11 @@ class DeclaredContainer:
     allow: frozenset[str] = frozenset()
 
 
-def declared_containers(manifest: dict[str, Any] | None) -> list[DeclaredContainer]:
+def declared_containers(manifest: dict[str, Any] | None, slug: str | None = None) -> list[DeclaredContainer]:
+    """The manifest's ``[[containers]]``. With ``slug``, each name is the one
+    this house uses for it (:func:`docker_names.plugin_declared_name`: the
+    suffixed name once the plugin recorded a decision naming it, its bare
+    name when it adopted it or never decided, as an older plugin)."""
     out: list[DeclaredContainer] = []
     for c in (manifest or {}).get("containers", []) or []:
         if not isinstance(c, dict):
@@ -385,7 +487,7 @@ def declared_containers(manifest: dict[str, Any] | None) -> list[DeclaredContain
         out.append(
             DeclaredContainer(
                 id=cid,
-                name=name,
+                name=docker_names.plugin_declared_name(slug, name) if slug else name,
                 image=image,
                 required=c.get("required", True) is not False,
                 label=str(c.get("label") or "").strip(),
@@ -622,7 +724,7 @@ async def plugin_expectations(
     pending = set(pending_restart)
     for row in rows:
         manifest = getattr(row, "manifest", None) or {}
-        decls = declared_containers(manifest)
+        decls = declared_containers(manifest, row.slug)
         names.update(d.name for d in decls)
         status = getattr(row, "status", "")
         if not decls:

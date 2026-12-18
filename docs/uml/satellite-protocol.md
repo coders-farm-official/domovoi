@@ -118,7 +118,7 @@ sequenceDiagram
 | `mic_dsp_mark` | `text` | **1.4.1; `mic_dsp`, admin.** A test marker (control characters escaped, at most 120 characters) the device writes to its log with a timestamp. Never answered. |
 | `restart` | — | Ask the satellite to restart its own systemd service (`domovoi-satellite.service`), draining TTS playback first. |
 | `upgrade` | `expected_sha`, `manifest_path`, `files_base`, `reconnect_timeout_sec` | Self-serve code sync: tarball the current tree (rollback backup), mirror the manifest (per-file sha256 verification), record `expected_sha`, restart. If the Pi doesn't reconnect within the timeout, its on-Pi watchdog rolls back to the tarball. |
-| `dropin_start` | `peer_room`, `peer_label`, `audio_sample_rate:16000`, `full_duplex`, `await_ready?` | Enter open-mic mode: stream every mic frame (unframed) for relay and play inbound binary PCM straight through at **16 kHz** (not the last TTS rate). The wake loop keeps running so "hang up" works. `await_ready: true` (2026-11-12, only to a client whose `hello` declared `dropin_ready`): finish the reply still playing first, then enter and send `dropin_ready`; the server sends this room nothing of the call (no start chime, no relay) until then. Without it a client enters at once, and the call's audio follows at once. |
+| `dropin_start` | `peer_room`, `peer_label`, `audio_sample_rate:16000`, `full_duplex`, `await_ready?`, `listen_in?`, `listener?` | Enter open-mic mode: stream every mic frame (unframed) for relay and play inbound binary PCM straight through at **16 kHz** (not the last TTS rate). The wake loop keeps running so "hang up" works. `await_ready: true` (2026-11-12, only to a client whose `hello` declared `dropin_ready`): finish the reply still playing first, then enter and send `dropin_ready`; the server sends this room nothing of the call (no start chime, no relay) until then. Without it a client enters at once, and the call's audio follows at once. `listen_in: true` (1.6.0): a kids' room listen-in; `listener` names who listens (null: an admin with no person) and `peer_label` is that name or "a phone". A satellite holds its solid red call light; a room-mode screen shows "<listener> is listening" until `dropin_end` (docs/API_REFERENCE.md, "Kids' room listen-in"). |
 | `dropin_end` | `reason` | Exit open-mic mode; restore the wake loop and any suppressed music. |
 | `chat_start` | — | Enter conversational chat mode: the Pi loops normal STT→reply turns **without re-waking** between them. No peer relay — each utterance routes to the Letta agent. Requires an AEC board; a non-AEC Pi must refuse (send `chat_end`). |
 | `chat_end` | `reason` | Exit chat mode; restore the wake loop. |
@@ -465,7 +465,9 @@ then lists `"room_display"`. A Pi never does; nothing else changes for it.
  "timers": [{"id": 7, "kind": "timer", "label": "pasta", "remaining_ms": 299000, "total_ms": 600000},
             {"id": 9, "kind": "alarm", "label": "7 AM alarm", "remaining_ms": 32400000, "total_ms": 36000000}],
  "ringing": null,
- "media": null}
+ "media": null,
+ "guest_wifi": null,
+ "cooking": null}
 ```
 
 * `sent_at_ms`: this server's monotonic clock in ms: for ordering frames
@@ -493,6 +495,26 @@ then lists `"room_display"`. A Pi never does; nothing else changes for it.
   this room that nobody has acknowledged, within the window "stop the
   timer" takes (announced here in the last 30 s, set here and fired in the
   last 30 s, or still waiting its turn here); else null.
+
+* `guest_wifi` (1.6.0, `domovoi/guest_wifi.py`): the guest Wi-Fi card, for
+  two minutes after someone in this room answered "show" to the house's
+  offer ("Should I print the guest Wi-Fi card, or show it on a screen?"),
+  else null: `{ssid, password, security, security_label, qr_text, qr,
+  expires_in_ms}`. `password` is null for an open network; `qr_text` is the
+  `WIFI:` text and `qr` its QR code as rows (one string per row, `#` dark,
+  no quiet zone: leave four modules of white around it). Hide it after
+  `expires_in_ms` even if no frame comes. A client from before 1.6.0
+  ignores the key.
+
+* `cooking` (1.6.0, `domovoi/recipes/cooking.py`): while this room cooks a
+  saved recipe ("let's cook banana bread"), the step it is on, else null:
+  `{recipe_id, title, step, of, text, section}` (`step` counts from 1,
+  `of` is how many steps, `section` the heading the step sits under or
+  null). Show `text` large, with "Step 3 of 7" and the title. It changes
+  with "next", "go back" and the rest, and goes after "stop cooking" or
+  six idle hours. The strings are a saved recipe's (maybe from a web
+  page): draw them as text, never markup. A client from before 1.6.0
+  ignores the key.
 
 * `media` (1.5.0, `domovoi/room_media.py`): photo and video results asked
   for by voice in this room ("show me photos of the beach"), else null:

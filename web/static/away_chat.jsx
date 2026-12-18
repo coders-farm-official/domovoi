@@ -8,7 +8,7 @@
  * setting to allow it: under "never" it is off, and the page says so.
  *
  * Data:
- *   GET    /api/away/phones                  · { on, house, phones: [{ device_id, name, platform, enrolled_at, last_enrolled_at, current }],
+ *   GET    /api/away/phones                  · { on, house, phones: [{ device_id, name, platform, enrolled_at, last_enrolled_at, current, pq: 'protected' | 'needs_update' | null }],
  *                                               log: [{ at, device_id, name, kind: 'enrolled' | 'set_up_again' }] (newest first) }
  *   PUT    /api/away/setting                 · { on }            (admin)
  *   DELETE /api/away/phones/{device_id}      ·                   (admin)
@@ -18,6 +18,13 @@ const AWAY_HOUSE_WORDS = {
   on: 'on',
   away_off: 'off for the house',
   internet_off: 'off: the internet setting is “never”',
+};
+
+// Under a phone's name; the words are domovoi/friend_houses/pq_labels.py's
+// (a test keeps them equal). Nothing for a phone with no pq.
+const AWAY_PHONE_PQ_LINES = {
+  protected: 'Chat from away is future-proof on this phone.',
+  needs_update: 'This phone needs an app update for future-proof protection.',
 };
 
 // "21:31" today, "3 Dec, 21:31" on another day.
@@ -114,6 +121,9 @@ const AwayChatPanel = () => {
                       && ` · last set up ${awayWhen(p.last_enrolled_at)}`}
                     {!p.current && ' · not active: this device was registered again or is a shared screen'}
                   </div>
+                  {AWAY_PHONE_PQ_LINES[p.pq] && (
+                    <div data-away-pq={p.pq} style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{AWAY_PHONE_PQ_LINES[p.pq]}</div>
+                  )}
                 </div>
                 <Button variant="secondary" disabled={busy} onClick={() => remove(p)}>Remove</Button>
               </div>

@@ -434,6 +434,9 @@ final class RecordingLink: ChatAwayLink, @unchecked Sendable {
     }
     func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>? { try await inner.resume(chatID) }
     func cancel(_ chatID: Int64) async throws -> Bool { try await inner.cancel(chatID) }
+    func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
+        try await inner.lookup(chatID: chatID, messageID: messageID, decision: decision)
+    }
 }
 
 final class CutAfterBigWrite: AwayByteStream, @unchecked Sendable {

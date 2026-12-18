@@ -48,13 +48,27 @@ import com.domovoi.app.ui.theme.Domovoi
 import com.domovoi.app.ui.theme.MonoFamily
 import kotlinx.coroutines.launch
 import com.domovoi.app.net.failureText
+import com.domovoi.app.net.houseErrorCode
 
 private sealed class EditorStatus {
     data object Loading : EditorStatus()
     data object Ready : EditorStatus()
     data class Unpreviewable(val reason: String) : EditorStatus()
-    data class Error(val message: String) : EditorStatus()
+    /** [received]: the house refused it as a file from a friend house
+     *  (409 `received_item`): its raw file is offered instead. */
+    data class Error(val message: String, val received: Boolean = false) : EditorStatus()
 }
+
+/** The house's refusal code for a file received from a friend house. */
+internal const val RECEIVED_ITEM_CODE = "received_item"
+
+/** What an editor says when a file won't load: the house's own sentence
+ *  (a received file's "This file came from a friend's house…"), never a
+ *  bare status like "409 Conflict". */
+internal fun editorLoadText(e: Throwable): String = failureText("Loading", e)
+
+/** Whether the house refused a load because the file came from a friend house. */
+internal fun refusedAsReceived(e: Throwable): Boolean = houseErrorCode(e) == RECEIVED_ITEM_CODE
 
 /** One markdown toolbar action: wrap the selection or prefix its lines. */
 internal data class MdTool(val label: String, val before: String, val after: String = "", val linePrefix: Boolean = false)
@@ -270,7 +284,7 @@ internal fun TextEditorOverlay(source: FileSource, libraryId: String, relPath: S
                     }
                 }
             }
-            .onFailure { status = EditorStatus.Error(it.message ?: "load failed") }
+            .onFailure { status = EditorStatus.Error(editorLoadText(it), refusedAsReceived(it)) }
     }
 
     fun save() {
@@ -314,12 +328,21 @@ internal fun TextEditorOverlay(source: FileSource, libraryId: String, relPath: S
 
             when (val st = status) {
                 EditorStatus.Loading -> LoadingState()
-                is EditorStatus.Error -> Text(
-                    "Couldn't load: ${st.message}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Domovoi.colors.err,
-                    modifier = Modifier.padding(20.dp),
-                )
+                is EditorStatus.Error -> Column(
+                    Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        st.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (st.received) Domovoi.colors.fgMuted else Domovoi.colors.err,
+                    )
+                    if (st.received) {
+                        OutlinedButton(onClick = { source.openRaw(ctx, libraryId, relPath, toast) }) {
+                            Text(source.rawLabel)
+                        }
+                    }
+                }
                 is EditorStatus.Unpreviewable -> Column(
                     Modifier.padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),

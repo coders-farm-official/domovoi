@@ -590,7 +590,7 @@
           "plugins"
         ],
         "summary": "Plugin Static",
-        "description": "Serve a plugin's ``web/static`` assets. Containment-checked so a\ncrafted path can't escape the plugin's static dir.\n\n``Cache-Control: no-cache`` \u2014 the second door of the delivery bug\nweb/backend/static_cache.py exists for, and the same disease. A\nbare ``FileResponse`` sends ``ETag`` and ``Last-Modified`` and NO\nfreshness at all, so a browser falls to the RFC 9111 \u00a74.2.2\nheuristic and reuses a panel script for days without asking. These\nURLs cannot be versioned the way the dashboard's are \u2014 they come\nout of the plugin manifest, which a plugin author writes by hand \u2014\nso they are revalidated instead: one conditional GET per declared\nscript per page load, answered 304 with no body until the operator\nactually upgrades the plugin. That is the whole cost of a plugin\nupgrade being visible on the next reload rather than next week.",
+        "description": "Serve a plugin's ``web/static`` assets. Containment-checked so a\ncrafted path can't escape the plugin's static dir.\n\n``Cache-Control: no-cache`` \u2014 the second door of the delivery bug\nweb/backend/static_cache.py exists for, and the same disease. A\nbare ``FileResponse`` sends ``ETag`` and ``Last-Modified`` and NO\nfreshness at all, so a browser falls to the RFC 9111 \u00a74.2.2\nheuristic and reuses a panel script for days without asking. These\nURLs cannot be versioned the way the dashboard's are \u2014 they come\nout of the plugin manifest, which a plugin author writes by hand \u2014\nso they are revalidated instead: one conditional GET per declared\nscript per page load, answered 304 with no body until the operator\nactually upgrades the plugin. That is the whole cost of a plugin\nupgrade being visible on the next reload rather than next week.\n\nA pre-compressed file (``.gz``, ``.br``, ``.unityweb``) goes out\nlabelled with its ``Content-Encoding`` \u2014 see the section below.",
         "operationId": "plugin_static_plugins__slug__static__path__get",
         "parameters": [
           {
@@ -692,6 +692,67 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugins/sources/check-all": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Check All Sources",
+        "description": "**Check all** for plugins installed from a git link (one at a time,\none overall time limit). Admin-gated by the core; never automatic.",
+        "operationId": "check_all_sources_api_plugins_sources_check_all_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugins/{slug}/check-source": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Check Source",
+        "description": "**Check for updates** for one plugin installed from a git link\n(``git ls-remote --tags``, no code downloaded). Admin-gated by the\ncore; never automatic.",
+        "operationId": "check_source_api_plugins__slug__check_source_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -1323,17 +1384,16 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "maxLength": 200
+                  "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Search: every word (case, accents, apostrophes, dots and hyphens ignored) somewhere in title/artist/album, best match first; or a substring of the library-relative file_path (the path a client is shown, never the server's absolute one). When nothing holds every word, the tracks most like the query (typos).",
+              "description": "Search (trimmed; past 200 characters cut, not refused): every word (case, accents, apostrophes, dots and hyphens ignored) somewhere in title/artist/album, best match first; or a substring of the library-relative file_path (the path a client is shown, never the server's absolute one). When nothing holds every word, the tracks most like the query (typos).",
               "title": "Q"
             },
-            "description": "Search: every word (case, accents, apostrophes, dots and hyphens ignored) somewhere in title/artist/album, best match first; or a substring of the library-relative file_path (the path a client is shown, never the server's absolute one). When nothing holds every word, the tracks most like the query (typos)."
+            "description": "Search (trimmed; past 200 characters cut, not refused): every word (case, accents, apostrophes, dots and hyphens ignored) somewhere in title/artist/album, best match first; or a substring of the library-relative file_path (the path a client is shown, never the server's absolute one). When nothing holds every word, the tracks most like the query (typos)."
           },
           {
             "name": "artist",
@@ -3005,8 +3065,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "maxLength": 200
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -3188,8 +3247,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "maxLength": 200
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -6156,6 +6214,995 @@
         }
       }
     },
+    "/api/photos/timeline": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Timeline",
+        "operationId": "timeline_api_photos_timeline_get",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 7
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Month"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 48
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 40,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Timeline Api Photos Timeline Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/months": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Months",
+        "operationId": "months_api_photos_months_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Months Api Photos Months Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/favorites": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Favorites",
+        "description": "One person's hearts (\"Liked by <person>\"): ``person_id``, or the\ncaller's own person when left out.",
+        "operationId": "favorites_api_photos_favorites_get",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Person Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 48
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 40,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Favorites Api Photos Favorites Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/favorites/people": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Favorite People",
+        "description": "Everyone at home who has liked something, with how many.",
+        "operationId": "favorite_people_api_photos_favorites_people_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Favorite People Api Photos Favorites People Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/items/{item_id}/favorite": {
+      "put": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Favorite On",
+        "operationId": "favorite_on_api_photos_items__item_id__favorite_put",
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Favorite On Api Photos Items  Item Id  Favorite Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Favorite Off",
+        "operationId": "favorite_off_api_photos_items__item_id__favorite_delete",
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Favorite Off Api Photos Items  Item Id  Favorite Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/items/{item_id}/albums": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Item Albums",
+        "operationId": "item_albums_api_photos_items__item_id__albums_get",
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Item Albums Api Photos Items  Item Id  Albums Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Albums",
+        "operationId": "albums_api_photos_albums_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Albums Api Photos Albums Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Create Album",
+        "operationId": "create_album_api_photos_albums_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Create Album Api Photos Albums Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums/{album_id}": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Album",
+        "operationId": "album_api_photos_albums__album_id__get",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 48
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 40,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Album Api Photos Albums  Album Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Change Album",
+        "operationId": "change_album_api_photos_albums__album_id__patch",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Change Album Api Photos Albums  Album Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Delete Album",
+        "operationId": "delete_album_api_photos_albums__album_id__delete",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Album Api Photos Albums  Album Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums/{album_id}/items": {
+      "post": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Add To Album",
+        "operationId": "add_to_album_api_photos_albums__album_id__items_post",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Add To Album Api Photos Albums  Album Id  Items Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Remove From Album",
+        "operationId": "remove_from_album_api_photos_albums__album_id__items_delete",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Remove From Album Api Photos Albums  Album Id  Items Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/places": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Places",
+        "operationId": "places_api_photos_places_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Places Api Photos Places Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/places/items": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Place Items",
+        "operationId": "place_items_api_photos_places_items_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
+            }
+          },
+          {
+            "name": "at_home",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "At Home"
+            }
+          },
+          {
+            "name": "no_town",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "No Town"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 48
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 40,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Place Items Api Photos Places Items Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/memories": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Memories",
+        "operationId": "memories_api_photos_memories_get",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 9999,
+                  "minimum": 1900
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Year"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Memories Api Photos Memories Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/items/{item_id}/similar": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Similar",
+        "operationId": "similar_api_photos_items__item_id__similar_get",
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 4096
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Similar Api Photos Items  Item Id  Similar Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/settings": {
+      "get": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Get Settings",
+        "operationId": "get_settings_api_photos_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Settings Api Photos Settings Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "photos"
+        ],
+        "summary": "Put Settings",
+        "operationId": "put_settings_api_photos_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Put Settings Api Photos Settings Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/household/home-location": {
       "get": {
         "tags": [
@@ -6684,6 +7731,249 @@
             }
           },
           "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/routines": {
+      "get": {
+        "tags": [
+          "routines"
+        ],
+        "summary": "List Routines",
+        "description": "``{routines, actions, conditions, example, timezone_note}``: the\nhousehold's routines, the steps and conditions the house can offer\nnow, and the page's example (never saved by itself).",
+        "operationId": "list_routines_api_routines_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "routines"
+        ],
+        "summary": "Create Routine",
+        "description": "Make a routine. 400 says why it can't be saved, in words.",
+        "operationId": "create_routine_api_routines_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutineBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/routines/{routine_id}": {
+      "get": {
+        "tags": [
+          "routines"
+        ],
+        "summary": "Get Routine",
+        "description": "One routine with its run log (``runs``, newest first).",
+        "operationId": "get_routine_api_routines__routine_id__get",
+        "parameters": [
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Routine Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "routines"
+        ],
+        "summary": "Update Routine",
+        "operationId": "update_routine_api_routines__routine_id__put",
+        "parameters": [
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Routine Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutineBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "routines"
+        ],
+        "summary": "Delete Routine",
+        "operationId": "delete_routine_api_routines__routine_id__delete",
+        "parameters": [
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Routine Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/routines/{routine_id}/run": {
+      "post": {
+        "tags": [
+          "routines"
+        ],
+        "summary": "Run Routine",
+        "description": "Run it now. ``{result, detail, steps, said}``.",
+        "operationId": "run_routine_api_routines__routine_id__run_post",
+        "parameters": [
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Routine Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
@@ -14470,6 +15760,451 @@
         }
       }
     },
+    "/api/recipes": {
+      "get": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "All Recipes",
+        "operationId": "all_recipes_api_recipes_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response All Recipes Api Recipes Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Create Recipe",
+        "operationId": "create_recipe_api_recipes_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipeFields"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Recipe Api Recipes Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/recipes/import": {
+      "post": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Import Recipe",
+        "description": "Add the recipe on a web page: the core fetches it (only now, because\nsomeone asked), finds its recipe data and saves it.",
+        "operationId": "import_recipe_api_recipes_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipeImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/recipes/parse-cooklang": {
+      "post": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Parse Cooklang",
+        "description": "Cooklang text as recipe fields, for the editor to show; nothing saved.\nParsed in a worker thread, so a large paste never holds up the event loop.",
+        "operationId": "parse_cooklang_api_recipes_parse_cooklang_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CooklangText"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Parse Cooklang Api Recipes Parse Cooklang Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/recipes/{recipe_id}": {
+      "get": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Get Recipe",
+        "operationId": "get_recipe_api_recipes__recipe_id__get",
+        "parameters": [
+          {
+            "name": "recipe_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Recipe Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Recipe Api Recipes  Recipe Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Patch Recipe",
+        "operationId": "patch_recipe_api_recipes__recipe_id__patch",
+        "parameters": [
+          {
+            "name": "recipe_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Recipe Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipePatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Patch Recipe Api Recipes  Recipe Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Delete Recipe",
+        "operationId": "delete_recipe_api_recipes__recipe_id__delete",
+        "parameters": [
+          {
+            "name": "recipe_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Recipe Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/recipes/{recipe_id}/image": {
+      "get": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Recipe Image",
+        "description": "The recipe's picture, as fetched when it was imported. Served as the\nimage type its first bytes showed, never sniffed by the browser.",
+        "operationId": "recipe_image_api_recipes__recipe_id__image_get",
+        "parameters": [
+          {
+            "name": "recipe_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Recipe Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Remove Recipe Image",
+        "operationId": "remove_recipe_image_api_recipes__recipe_id__image_delete",
+        "parameters": [
+          {
+            "name": "recipe_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Recipe Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/satellites/{room_id}/cooking": {
+      "get": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "Room Cooking",
+        "description": "The step a room is cooking (from the core's memory).",
+        "operationId": "room_cooking_api_satellites__room_id__cooking_get",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/config": {
       "get": {
         "tags": [
@@ -14855,6 +16590,26 @@
         }
       }
     },
+    "/api/house-check": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "House Check",
+        "description": "The house check, \"is my house OK?\" (1.6.0): Home's card and Health's summary. Proxy\nof the core's ``GET /v1/house-check`` (``{ok, summary, problems,\nnotes, checks, admin, checked_at}``); the core decides, from the\nforwarded credential, whether the answer carries an admin's numbers.",
+        "operationId": "house_check_api_house_check_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/config/version/check": {
       "post": {
         "tags": [
@@ -14947,6 +16702,46 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config/version/put-back": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Put Back Version",
+        "description": "Settings \u2192 About & updates's \"Put the files back\": after a refused\nupdate left the program files at a commit the update unit never\ninstalled, move them back to the one it last applied. Only on this\nrequest, after the card's confirmation; ``checkout_sha`` and\n``installed_sha`` are the two commits the card showed. Proxy of the\ncore's ``POST /v1/admin/version/put-back`` \u2192 ``{ok, changed, sha,\nversion, message, error, restart_needed}``.",
+        "operationId": "put_back_version_api_config_version_put_back_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionPutBackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -19092,7 +20887,7 @@
           "files"
         ],
         "summary": "List Libraries",
-        "description": "Rebuild the registry fresh and return the public records (root_path\nstripped), ordered core (Other, the Documents folder's non-documents,\nafter the last of them), plugin, removable.",
+        "description": "Rebuild the registry fresh and return the public records (root_path\nstripped), ordered core (Other, the Documents folder's non-documents,\nafter the last of them), plugin, removable.\n\n``can_send_to_friend`` (1.6.0, FRIEND-SHARES 2.1): whether this phone\nor browser gets \u22ee \"Send to a friend\" at all: Friend Houses and fast\ntransfer on, a friend ready, and a person who may send (owner question\n3). False whenever the core can't say.",
         "operationId": "list_libraries_api_files_libraries_get",
         "responses": {
           "200": {
@@ -19789,6 +21584,50 @@
         }
       }
     },
+    "/api/files/make-own-copy": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Make Own Copy",
+        "description": "\"Make my own copy\" of a file received from a friend house\n(FRIEND-SHARES 2.4 step 5): a deliberate copy into a folder the caller\nmay write, with no received mark, so it can be sent like the person's\nown files and the house's readers treat it like any other. The\noriginal keeps its mark. A linked person only (a shared screen or an\nunlinked browser can't), and the Files write rules for the target: here\n(the device block, a removable drive for an admin, an editable library),\nthen the core, which decides who is asking and makes the copy\n(``POST /v1/admin/friend-houses/files/make-own-copy``).",
+        "operationId": "make_own_copy_api_files_make_own_copy_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MakeOwnCopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Make Own Copy Api Files Make Own Copy Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/files/device-blocks": {
       "get": {
         "tags": [
@@ -19875,6 +21714,139 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/archive-info": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Archive Info",
+        "operationId": "archive_info_api_files_archive_info_get",
+        "parameters": [
+          {
+            "name": "library_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Library Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/extract": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Extract",
+        "operationId": "extract_api_files_extract_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/compress": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Compress",
+        "operationId": "compress_api_files_compress_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompressRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompressResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -21194,6 +23166,1665 @@
         }
       }
     },
+    "/api/guest-wifi": {
+      "get": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Read Card",
+        "operationId": "read_card_api_guest_wifi_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Save",
+        "operationId": "save_api_guest_wifi_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestWifiSaveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Remove",
+        "operationId": "remove_api_guest_wifi_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi/print": {
+      "post": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Print Card",
+        "operationId": "print_card_api_guest_wifi_print_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GuestWifiPrintBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi/screens": {
+      "get": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Screens",
+        "operationId": "screens_api_guest_wifi_screens_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Add Screen",
+        "operationId": "add_screen_api_guest_wifi_screens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestWifiScreenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi/screens/{screen_id}": {
+      "delete": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Remove Screen",
+        "operationId": "remove_screen_api_guest_wifi_screens__screen_id__delete",
+        "parameters": [
+          {
+            "name": "screen_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Screen Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi/screen": {
+      "get": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Screen Card",
+        "operationId": "screen_card_api_guest_wifi_screen_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/satellites/{room_id}/guest-wifi": {
+      "get": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Room Card",
+        "operationId": "room_card_api_satellites__room_id__guest_wifi_get",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/status": {
+      "get": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Status",
+        "description": "Everything the phone's backup screen shows before it starts.",
+        "operationId": "status_api_phone_backup_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Status Api Phone Backup Status Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/folders": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Add Folder",
+        "description": "Add a folder to back up (the same key again: the same folder).",
+        "operationId": "add_folder_api_phone_backup_folders_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Folder Api Phone Backup Folders Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/check": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Check",
+        "description": "Which of these files the house still needs. ``linked`` files were\ncopied on the house from this person's own backup of the same bytes.\nA file with ``replaces_sha256`` (an edit) is ``have``, ``upload`` with\n``\"replaces\": true``, or ``refused`` with ``not_replaceable``.",
+        "operationId": "check_api_phone_backup_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Check Api Phone Backup Check Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/uploads": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Begin Upload",
+        "description": "Start (or resume) one file. The same folder, path and sha256 again\nanswers the same upload with how much of it already arrived (with\n``replaces_sha256`` as sent this time: without it, a resumed edit\nfinishes as a plain upload). An edit's ``replaces_sha256`` is checked\nhere (``409 not_replaceable``) and again by the finish.",
+        "operationId": "begin_upload_api_phone_backup_uploads_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Begin Upload Api Phone Backup Uploads Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/uploads/{upload_id}": {
+      "get": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Upload State",
+        "description": "How much of an upload arrived: where to resume.",
+        "operationId": "upload_state_api_phone_backup_uploads__upload_id__get",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Upload State Api Phone Backup Uploads  Upload Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Put Chunk",
+        "description": "One chunk; the body is the bytes. ``offset`` must be what the house\nhas (``received``), else 409 with ``received``.",
+        "operationId": "put_chunk_api_phone_backup_uploads__upload_id__put",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Put Chunk Api Phone Backup Uploads  Upload Id  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Cancel Upload",
+        "operationId": "cancel_upload_api_phone_backup_uploads__upload_id__delete",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Upload Api Phone Backup Uploads  Upload Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/uploads/{upload_id}/finish": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Finish Upload",
+        "description": "Check the whole file against its sha256 and put it in place.",
+        "operationId": "finish_upload_api_phone_backup_uploads__upload_id__finish_post",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finish Upload Api Phone Backup Uploads  Upload Id  Finish Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/remove": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Remove Edit",
+        "description": "Revert: remove this phone's own edit (V116), under the same three\nconditions as a replace (:func:`replaceable`). ``404 no_file`` when\nnothing is there (a repeat call too); ``409 not_replaceable`` when a\ncondition fails. An original, a copy or any other file is never\nremoved; a hard link of the same bytes elsewhere stays.",
+        "operationId": "remove_edit_api_phone_backup_remove_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Remove Edit Api Phone Backup Remove Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/people": {
+      "get": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "People",
+        "description": "Every person's phone backups: use, limit, phones and folders. The\nhousehold's to read (backups are visible to everyone in the house);\n``can_change_limits`` says whether the caller is an admin.",
+        "operationId": "people_api_phone_backup_people_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response People Api Phone Backup People Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/people/{person_id}/limit": {
+      "put": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Set Limit",
+        "description": "An admin sets a person's limit. Lowering it below what they already\nuse deletes nothing: new files just wait until there is room.",
+        "operationId": "set_limit_api_phone_backup_people__person_id__limit_put",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Limit Api Phone Backup People  Person Id  Limit Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kids-rooms": {
+      "get": {
+        "tags": [
+          "kids-rooms"
+        ],
+        "summary": "Read Settings",
+        "description": "Every kids' room with its parents (and each parent's devices: which\nmay listen and why not), every person with their child marker.",
+        "operationId": "read_settings_api_kids_rooms_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Read Settings Api Kids Rooms Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kids-rooms/{room_id}": {
+      "put": {
+        "tags": [
+          "kids-rooms"
+        ],
+        "summary": "Save Room",
+        "description": "Mark or unmark a kids' room, its chime and its parents. A child\ncan't be a parent (409 ``child_as_parent``).",
+        "operationId": "save_room_api_kids_rooms__room_id__put",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KidsRoomBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Save Room Api Kids Rooms  Room Id  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kids-rooms/{room_id}/parents/{person_id}/allow-devices": {
+      "post": {
+        "tags": [
+          "kids-rooms"
+        ],
+        "summary": "Allow Devices",
+        "description": "\"Allow <name>'s devices\": every device claimed by this parent up to\nnow may listen (one claimed later, without an approval, may not).",
+        "operationId": "allow_devices_api_kids_rooms__room_id__parents__person_id__allow_devices_post",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Allow Devices Api Kids Rooms  Room Id  Parents  Person Id  Allow Devices Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kids-rooms/people/{person_id}/child": {
+      "put": {
+        "tags": [
+          "kids-rooms"
+        ],
+        "summary": "Set Child",
+        "description": "Mark or unmark a person as a child. A child is taken off every kids'\nroom's parents, and can't read the listen log.",
+        "operationId": "set_child_api_kids_rooms_people__person_id__child_put",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChildBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Set Child Api Kids Rooms People  Person Id  Child Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kids-rooms/mine": {
+      "get": {
+        "tags": [
+          "kids-rooms"
+        ],
+        "summary": "Mine",
+        "description": "The kids' rooms this phone may listen to (``allowed``), and ones it\nwould once an admin allows its devices (``code:\nparent_device_unconfirmed``). ``reason`` says why the list is empty for\na device the server can't name.",
+        "operationId": "mine_api_kids_rooms_mine_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Mine Api Kids Rooms Mine Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kids-rooms/log": {
+      "get": {
+        "tags": [
+          "kids-rooms"
+        ],
+        "summary": "Read Log",
+        "description": "Newest first: listen-ins (live ones too), refused attempts, and\nclearings. Admins and household members not marked as children.",
+        "operationId": "read_log_api_kids_rooms_log_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Read Log Api Kids Rooms Log Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "kids-rooms"
+        ],
+        "summary": "Clear Log",
+        "description": "Clear every finished entry. A session still running stays, and a\nline saying an admin cleared N entries is added (it can't be cleared).",
+        "operationId": "clear_log_api_kids_rooms_log_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Clear Log Api Kids Rooms Log Delete"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/ring-key": {
+      "post": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Register Ring Key",
+        "description": "Register (or replace) this phone's ring key: the public half of the\nEd25519 key it signs ring-key challenges with (``/v1/calls/listen``,\nthe call audio socket). 43 characters of unpadded base64url. The\nanswer names the device and the house fingerprint the phone signs\nwith (it must match the one the phone pinned).",
+        "operationId": "register_ring_key_api_calls_ring_key_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RingKeyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Register Ring Key Api Calls Ring Key Post"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "{\"code\": \"bad_key\"}: not 32 bytes of unpadded base64url"
+          },
+          "401": {
+            "description": "{\"code\": \"device_key_required\"}, or the device tier's own answer"
+          },
+          "403": {
+            "description": "{\"code\": \"lan_only\"}: not called from the home network"
+          },
+          "409": {
+            "description": "{\"code\": \"guest\"}: a guest or a shared screen"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Drop Ring Key",
+        "description": "Turn calls off for this phone: its ring key goes, and with it any\nline it holds (the core's 30-second recheck).",
+        "operationId": "drop_ring_key_api_calls_ring_key_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Drop Ring Key Api Calls Ring Key Delete"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/me": {
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Read Mine",
+        "description": "This phone's person's ringing choices, and \"Phones that ring for\nyou\": each phone they claimed and whether it can ring (whether it is\nconnected right now is the core's, and not kept).",
+        "operationId": "read_mine_api_calls_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Read Mine Api Calls Me Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Save Mine",
+        "description": "Change this phone's person's own choices: ``rooms_can_ring`` and\n``do_not_ring`` (``hour``, ``morning``: until the house's quiet hours\nend, ``until_off``, or ``off``).",
+        "operationId": "save_mine_api_calls_me_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MyCallsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Save Mine Api Calls Me Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/people": {
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "People",
+        "description": "Every person: their own choices, the admin's switch and how many of\ntheir phones can ring.",
+        "operationId": "people_api_calls_people_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response People Api Calls People Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/people/{person_id}": {
+      "put": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Set Person",
+        "description": "Turn ringing off (or back on) for one person, a young child say.\nRooms then say \"An admin has turned ringing off for <name>.\".",
+        "operationId": "set_person_api_calls_people__person_id__put",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonRingingBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Set Person Api Calls People  Person Id  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/rooms/{room_id}": {
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Read Room",
+        "description": "The room's \"Ask first for calls from away and in quiet hours\".",
+        "operationId": "read_room_api_calls_rooms__room_id__get",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Read Room Api Calls Rooms  Room Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Save Room",
+        "description": "Turn the room's \"Ask first for calls from away and in quiet hours\"\non or off (off by default). On, a call into the room during its quiet\nhours rings first: \"<caller> wants to drop in. Should I let them in?\".",
+        "operationId": "save_room_api_calls_rooms__room_id__put",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoomAskFirstBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Save Room Api Calls Rooms  Room Id  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/history": {
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "History",
+        "description": "Newest first: who called whom, from which room, when and how it\nended. Never audio. An admin reads every call; a household member (a\nkeyed phone or browser claimed by a person) the calls they made or\nreceived. ``room`` narrows it to calls with that room on either end.",
+        "operationId": "history_api_calls_history_get",
+        "parameters": [
+          {
+            "name": "room",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Room"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response History Api Calls History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backup": {
+      "get": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Status",
+        "operationId": "status_api_backup_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Start",
+        "operationId": "start_api_backup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backup/estimate": {
+      "get": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Estimate",
+        "operationId": "estimate_api_backup_estimate_get",
+        "parameters": [
+          {
+            "name": "folder",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Folder"
+            }
+          },
+          {
+            "name": "media",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Media"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backup/archives": {
+      "get": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Archives",
+        "operationId": "archives_api_backup_archives_get",
+        "parameters": [
+          {
+            "name": "folder",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Folder"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backup/verify": {
+      "post": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Verify",
+        "operationId": "verify_api_backup_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backup/restore": {
+      "post": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Restore",
+        "operationId": "restore_api_backup_restore_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/backup/cancel": {
+      "post": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Cancel",
+        "operationId": "cancel_api_backup_cancel_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/offline-kit": {
       "get": {
         "tags": [
@@ -22025,6 +25656,127 @@
         }
       }
     },
+    "/api/friend-houses/shards": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Shards",
+        "description": "This house's hidden addresses and how full each is (admin only: the\nfriends list above is read by the whole household).",
+        "operationId": "friend_houses_shards_api_friend_houses_shards_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/friends/{friend_id}/close": {
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Close",
+        "description": "Make a friend a close friend or not (admin only; at most 8).",
+        "operationId": "friend_houses_close_api_friend_houses_friends__friend_id__close_put",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/friends/{friend_id}/check": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Check",
+        "description": "One on-demand \"is this house on?\" for a friend card (same tier as the\nfriends list; the core allows one real check per friend per 10 minutes).",
+        "operationId": "friend_houses_check_api_friend_houses_friends__friend_id__check_post",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/close-note/dismiss": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Dismiss Close Note",
+        "operationId": "friend_houses_dismiss_close_note_api_friend_houses_close_note_dismiss_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/friend-houses/friends/{friend_id}/verified": {
       "post": {
         "tags": [
@@ -22059,6 +25811,145 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/friends/{friend_id}/allow-classical": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Allow Classical",
+        "description": "An admin's \"Allow without future-proof protection\" (7 days at most,\nlogged; PQ-HYBRID 5.4).",
+        "operationId": "friend_houses_allow_classical_api_friend_houses_friends__friend_id__allow_classical_post",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses End Classical",
+        "operationId": "friend_houses_end_classical_api_friend_houses_friends__friend_id__allow_classical_delete",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/friends/{friend_id}/protection-log": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Protection Log",
+        "operationId": "friend_houses_protection_log_api_friend_houses_friends__friend_id__protection_log_get",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/protection/new-key": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses New Pq Key",
+        "description": "\"Make a new key\" after this house's future-proof key went missing.",
+        "operationId": "friend_houses_new_pq_key_api_friend_houses_protection_new_key_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -22891,13 +26782,1013 @@
         }
       }
     },
+    "/api/friend-houses/direct": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct",
+        "description": "Fast transfer: whether it can run here, the settings, this house's\nrouter as last checked, today's use, and each friend.",
+        "operationId": "friend_houses_direct_api_friend_houses_direct_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/settings": {
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct Settings",
+        "description": "Turn fast transfer on or off (on needs the data-use warning\naccepted), and its connection settings and limits.",
+        "operationId": "friend_houses_direct_settings_api_friend_houses_direct_settings_put",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/friends/{friend_id}": {
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct Friend",
+        "description": "Fast transfer with one friend, and whether that friend's house may\nsee this house's internet address.",
+        "operationId": "friend_houses_direct_friend_api_friend_houses_direct_friends__friend_id__put",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/test": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct Test",
+        "description": "Test this house alone (the router's port is opened only while it runs).",
+        "operationId": "friend_houses_direct_test_api_friend_houses_direct_test_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/friends/{friend_id}/test": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct Friend Test",
+        "description": "Test with a friend's house: every step in order, then 4 MB each way.",
+        "operationId": "friend_houses_direct_friend_test_api_friend_houses_direct_friends__friend_id__test_post",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares List",
+        "description": "Shares in and out, newest first, each with its plain sentence. Guests 401.",
+        "operationId": "shares_list_api_friend_houses_shares_get",
+        "parameters": [
+          {
+            "name": "dir",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dir"
+            }
+          },
+          {
+            "name": "friend_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Friend Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/available": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Available",
+        "description": "Whether this phone or browser may share (else the controls are hidden).",
+        "operationId": "shares_available_api_friend_houses_shares_available_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/events": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Events",
+        "description": "``share_offer`` / ``share_arrived`` events and the share unread counts.",
+        "operationId": "shares_events_api_friend_houses_shares_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/seen": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Seen",
+        "description": "``{ids?}``: arrivals someone here has seen.",
+        "operationId": "shares_seen_api_friend_houses_shares_seen_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/settings": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Settings",
+        "operationId": "shares_settings_api_friend_houses_shares_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Settings Put",
+        "description": "Who may share (people or admins), \"make photos smaller\" by default,\nremove locations from pictures sent as files (P3).",
+        "operationId": "shares_settings_put_api_friend_houses_shares_settings_put",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/senders": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Senders",
+        "operationId": "shares_senders_api_friend_houses_shares_senders_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/senders/{friend_id}/{handle}": {
+      "delete": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Sender Delete",
+        "operationId": "shares_sender_delete_api_friend_houses_shares_senders__friend_id___handle__delete",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          },
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Handle"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share One",
+        "operationId": "share_one_api_friend_houses_shares__share_id__get",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/accept": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Accept",
+        "description": "``{album_name?, private?, allow_sender?}``: ``allow_sender`` needs an\nadmin; ``private`` a linked person; children never.",
+        "operationId": "share_accept_api_friend_houses_shares__share_id__accept_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/decline": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Decline",
+        "operationId": "share_decline_api_friend_houses_shares__share_id__decline_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/later": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Later",
+        "operationId": "share_later_api_friend_houses_shares__share_id__later_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/cancel": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Cancel",
+        "operationId": "share_cancel_api_friend_houses_shares__share_id__cancel_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/retry": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Retry",
+        "operationId": "share_retry_api_friend_houses_shares__share_id__retry_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/approve": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Approve",
+        "description": "An admin checked the photos of children (owner question 2).",
+        "operationId": "share_approve_api_friend_houses_shares__share_id__approve_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/friends/{friend_id}/sharing": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Sharing Read",
+        "description": "``{auto_accept_gb, ask_each_batch}`` for one friend.",
+        "operationId": "friend_sharing_read_api_friend_houses_direct_friends__friend_id__sharing_get",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Sharing",
+        "description": "``{auto_accept_gb, ask_each_batch}`` for one friend.",
+        "operationId": "friend_sharing_api_friend_houses_direct_friends__friend_id__sharing_put",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/share-preview": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Share Preview",
+        "description": "The share sheet's facts: ``{album_id}`` or ``{item_ids}``, and the friend.",
+        "operationId": "photos_share_preview_api_photos_share_preview_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums/{album_id}/share": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Album Share",
+        "description": "``{friend_id, resize, accept_notice?}``: the album's creator or an\nadmin, and allowed to share; a private album only by its owner.",
+        "operationId": "photos_album_share_api_photos_albums__album_id__share_post",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums/{album_id}/share/{friend_id}": {
+      "delete": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Album Unshare",
+        "operationId": "photos_album_unshare_api_photos_albums__album_id__share__friend_id__delete",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          },
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums/{album_id}/stop-following": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Stop Following",
+        "operationId": "photos_stop_following_api_photos_albums__album_id__stop_following_post",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/send-to-friend": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Send To Friend",
+        "description": "``{friend_id, item_ids (\u2264500), resize, accept_notice?}``. Received\nphotos are left out and counted (409 ``received_item`` when only\nreceived photos were picked).",
+        "operationId": "photos_send_to_friend_api_photos_send_to_friend_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/items/{item_id}/make-own-copy": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Make Own Copy",
+        "description": "\"Make my own copy\" of a received photo (a linked person).",
+        "operationId": "photos_make_own_copy_api_photos_items__item_id__make_own_copy_post",
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/send-preview": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Files Send Preview",
+        "description": "The send sheet: ``{items: [{library_id, path}], friend_id?}``.",
+        "operationId": "files_send_preview_api_files_send_preview_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/send-to-friend": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Files Send To Friend",
+        "description": "``{friend_id, items: [{library_id, path}] (\u2264500), note?, accept_notice?}``.\nFiles marked as received are left out and counted (409\n``received_item`` when only those were picked).",
+        "operationId": "files_send_to_friend_api_files_send_to_friend_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/away/enroll": {
       "post": {
         "tags": [
           "away-chat"
         ],
         "summary": "Enroll",
-        "description": "Set away chat up for this phone, or replace both of its keys. The\nphone sends the public halves of two X25519 keys it made (Tor client\nauthorization: 52 characters of upper-case base32; Noise static: 43\ncharacters of base64url); the answer is the away onion, its port, the\nhouse's away Noise key, the protocol number and whether the onion is\n``ready``, still ``starting`` (the first phone's enrolment restarts\nTor; later ones ride a batched reload) or ``publishing`` (Tor has the\nnew key, and the onion's descriptor carrying it is on its way: about a\nminute; ``seconds_left`` then estimates how long, else null).\n\n``signed`` (design note AWAY-ENROLL-SIGNING): the server identity\nkey's signature over what the house now holds for this phone (its two\nkeys as stored, the onion, port, house key, protocol, ``issued_at``,\nand the phone's ``challenge`` when it sent one). The app checks it\nagainst the identity it pinned before it keeps anything.",
+        "description": "Set away chat up for this phone, or replace both of its keys. The\nphone sends the public halves of two X25519 keys it made (Tor client\nauthorization: 52 characters of upper-case base32; Noise static: 43\ncharacters of base64url); the answer is the away onion, its port, the\nhouse's away Noise key, the protocol number and whether the onion is\n``ready``, still ``starting`` (the first phone's enrolment brings the\naway onion in, by a reload or Tor's start; later ones ride a batched\nreload) or ``publishing`` (Tor has the\nnew key, and the onion's descriptor carrying it is on its way: about a\nminute; ``seconds_left`` then estimates how long, else null).\n\n``signed`` (design note AWAY-ENROLL-SIGNING): the server identity\nkey's signature over what the house now holds for this phone (its two\nkeys as stored, the onion, port, house key, protocol, ``issued_at``,\nand the phone's ``challenge`` when it sent one). The app checks it\nagainst the identity it pinned before it keeps anything.",
         "operationId": "enroll_api_away_enroll_post",
         "requestBody": {
           "content": {
@@ -22933,7 +27824,7 @@
             "description": "{\"code\": \"away_off\" | \"internet_off\" | \"guest\"}"
           },
           "503": {
-            "description": "{\"code\": \"identity_unavailable\"}: the server identity key can't be read, so nothing was enrolled (the answer must be signed)"
+            "description": "{\"code\": \"starting\"}: the house can speak DAC2 but is still starting, so nothing was enrolled (a v1 answer would read as \"can't\"); or {\"code\": \"identity_unavailable\"}: the server identity key can't be read, so nothing was enrolled (the answer must be signed)"
           },
           "422": {
             "description": "Validation Error",
@@ -23030,7 +27921,7 @@
           "away-chat"
         ],
         "summary": "List Phones",
-        "description": "The house setting and every phone that set away chat up: its name,\nplatform, when it first did (``enrolled_at``), when it last enrolled\nor replaced its keys (``last_enrolled_at``), and whether it counts now\n(``current``: false once the device lost the key it enrolled with, or\nbecame a shared screen). ``log``: one line per enrolment and key\nreplacement, newest first (``{at, device_id, name, kind}``, ``kind``\n``enrolled`` or ``set_up_again``), so a surprise enrolment is seen.",
+        "description": "The house setting and every phone that set away chat up: its name,\nplatform, when it first did (``enrolled_at``), when it last enrolled\nor replaced its keys (``last_enrolled_at``), and whether it counts now\n(``current``: false once the device lost the key it enrolled with, or\nbecame a shared screen). ``log``: one line per enrolment and key\nreplacement, newest first (``{at, device_id, name, kind}``, ``kind``\n``enrolled`` or ``set_up_again``), so a surprise enrolment is seen.\n``pq`` per phone: ``protected``, ``needs_update`` or null\n(``away_store.phone_pq``).",
         "operationId": "list_phones_api_away_phones_get",
         "responses": {
           "200": {
@@ -27620,6 +32511,46 @@
         }
       }
     },
+    "/api/docker-names/copy": {
+      "get": {
+        "tags": [
+          "docker-names"
+        ],
+        "summary": "Copy Status",
+        "description": "Whether this house is marked as a copy, where the other one was, and\nwhether it is still there (admin).",
+        "operationId": "copy_status_api_docker_names_copy_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/docker-names/copy/clear": {
+      "post": {
+        "tags": [
+          "docker-names"
+        ],
+        "summary": "Copy Clear",
+        "description": "\"This is the house now\" (admin): clear the copy mark so plugins can\ntake their existing servers back at their next start.",
+        "operationId": "copy_clear_api_docker_names_copy_clear_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/models/catalog": {
       "get": {
         "tags": [
@@ -27860,6 +32791,64 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/models/memory-use": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Get Memory Use",
+        "description": "Settings -> System -> Health -> Memory use (domovoi/smart_memory.py):\nthe choice, the household's learned talking hours, what each voice\nmodel is kept loaded for now, the smaller tool model, and \"using X GB\nnow, up to Y GB\". Admins only at both hops: the talking hours say when\npeople are home. Proxied from the core's ``/v1/admin/memory-use``.",
+        "operationId": "get_memory_use_api_models_memory_use_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Set Memory Use",
+        "description": "Save Memory use (``memory_use``: smart, always_ready or lowest)\nthrough the core's config path, a security-tier admin write like every\nsettings save. The loaded models take the new choice at once.",
+        "operationId": "set_memory_use_api_models_memory_use_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryUseBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -29241,6 +34230,55 @@
         ],
         "title": "ApplyBody"
       },
+      "ArchiveBody": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "title": "Path",
+            "default": ""
+          },
+          "password": {
+            "type": "string",
+            "title": "Password",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ArchiveBody"
+      },
+      "ArchiveInfo": {
+        "properties": {
+          "files": {
+            "type": "integer",
+            "title": "Files",
+            "default": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes",
+            "default": 0
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked",
+            "default": false
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "title": "ArchiveInfo"
+      },
       "ArtistAlbum": {
         "properties": {
           "name": {
@@ -29402,6 +34440,28 @@
           "album_count"
         ],
         "title": "ArtistRow"
+      },
+      "BackupBody": {
+        "properties": {
+          "folder": {
+            "type": "string",
+            "maxLength": 1024,
+            "title": "Folder",
+            "default": ""
+          },
+          "include_media": {
+            "type": "boolean",
+            "title": "Include Media",
+            "default": true
+          },
+          "password": {
+            "type": "string",
+            "title": "Password",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "BackupBody"
       },
       "Body_extract_document_api_chat_documents_extract_post": {
         "properties": {
@@ -29664,6 +34724,50 @@
               }
             ],
             "title": "Locked By"
+          },
+          "locked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked"
+          },
+          "from_friend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Friend"
+          },
+          "flag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flag"
+          },
+          "flag_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flag Text"
           }
         },
         "type": "object",
@@ -30602,6 +35706,42 @@
         "title": "CastTracksRequest",
         "description": "Cast an arbitrary ordered queue of library tracks into a room.\n\nThe browser music player owns the queue order (it's whatever the user\nbuilt locally), so unlike ``PlayPlaylistRequest`` this ships the exact\n``track_id`` list rather than a playlist id. Proxied to the\nDomovoi server's ``/v1/admin/music/play-tracks``.\n\nThe room starts on the first id: a client sends its CURRENT track first\n(not the top of its queue), with ``start_sec`` = how far into it the\nlistener is, so the hand-off carries on where the listener was.\n``start_paused``: the listener had it paused, so the room waits there,\npaused, until someone presses play."
       },
+      "CheckIn": {
+        "properties": {
+          "folder_id": {
+            "type": "integer",
+            "title": "Folder Id"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FileIn"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "folder_id",
+          "files"
+        ],
+        "title": "CheckIn"
+      },
+      "ChildBody": {
+        "properties": {
+          "is_child": {
+            "type": "boolean",
+            "title": "Is Child"
+          }
+        },
+        "type": "object",
+        "required": [
+          "is_child"
+        ],
+        "title": "ChildBody"
+      },
       "ClaimAnswer": {
         "properties": {
           "answer": {
@@ -30813,6 +35953,93 @@
         ],
         "title": "ClipSelectionBody",
         "description": "Bulk selection. Applies ``selected`` to the clips matched by the\noptional filters (both may be combined): ``names`` = an explicit subset,\n``only_verdict`` = only clips with that verdict. With neither filter it\napplies to ALL clips (select-all / deselect-all)."
+      },
+      "CompressRequest": {
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "title": "Library Id"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Paths"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "library_id",
+          "paths",
+          "device_id"
+        ],
+        "title": "CompressRequest"
+      },
+      "CompressResponse": {
+        "properties": {
+          "saved": {
+            "type": "string",
+            "title": "Saved"
+          },
+          "files": {
+            "type": "integer",
+            "title": "Files"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked"
+          },
+          "reindex_triggered": {
+            "type": "boolean",
+            "title": "Reindex Triggered",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved",
+          "files",
+          "bytes",
+          "locked"
+        ],
+        "title": "CompressResponse"
       },
       "ConfigResponse": {
         "properties": {
@@ -31164,6 +36391,33 @@
           "at"
         ],
         "title": "ConversationTurn"
+      },
+      "CooklangText": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "CooklangText"
       },
       "CreateRequest": {
         "properties": {
@@ -32024,6 +37278,81 @@
         "type": "object",
         "title": "EnrollBody"
       },
+      "ExtractRequest": {
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "title": "Library Id"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "library_id",
+          "path",
+          "device_id"
+        ],
+        "title": "ExtractRequest"
+      },
+      "ExtractResponse": {
+        "properties": {
+          "saved": {
+            "type": "string",
+            "title": "Saved"
+          },
+          "files": {
+            "type": "integer",
+            "title": "Files"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skipped",
+            "default": []
+          },
+          "reindex_triggered": {
+            "type": "boolean",
+            "title": "Reindex Triggered",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved",
+          "files",
+          "bytes"
+        ],
+        "title": "ExtractResponse"
+      },
       "Favorite": {
         "properties": {
           "id": {
@@ -32241,6 +37570,60 @@
         ],
         "title": "FetchBody"
       },
+      "FileIn": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size"
+          },
+          "mtime_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 32503680000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mtime Ms"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256"
+          },
+          "replaces_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "sha256"
+        ],
+        "title": "FileIn"
+      },
       "FilesBlock": {
         "properties": {
           "id": {
@@ -32331,6 +37714,28 @@
         },
         "type": "object",
         "title": "FilesBlockCreate"
+      },
+      "FolderIn": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "FolderIn"
       },
       "FromDocument": {
         "properties": {
@@ -32820,6 +38225,72 @@
         ],
         "title": "GuestSeen"
       },
+      "GuestWifiPrintBody": {
+        "properties": {
+          "printer_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printer Id"
+          }
+        },
+        "type": "object",
+        "title": "GuestWifiPrintBody"
+      },
+      "GuestWifiSaveBody": {
+        "properties": {
+          "ssid": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Ssid"
+          },
+          "security": {
+            "type": "string",
+            "maxLength": 10,
+            "title": "Security"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "ssid",
+          "security"
+        ],
+        "title": "GuestWifiSaveBody"
+      },
+      "GuestWifiScreenBody": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Label",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "GuestWifiScreenBody"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -33296,6 +38767,30 @@
         ],
         "title": "KeepBothBody"
       },
+      "KidsRoomBody": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "chime": {
+            "type": "boolean",
+            "title": "Chime",
+            "default": true
+          },
+          "parents": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Parents"
+          }
+        },
+        "type": "object",
+        "title": "KidsRoomBody"
+      },
       "LabelBody": {
         "properties": {
           "label": {
@@ -33752,6 +39247,25 @@
           "reindex_triggered"
         ],
         "title": "LibraryUploadResult"
+      },
+      "LimitIn": {
+        "properties": {
+          "limit_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1125899906842624.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Bytes"
+          }
+        },
+        "type": "object",
+        "title": "LimitIn"
       },
       "LimitsBody": {
         "properties": {
@@ -34646,6 +40160,53 @@
         "title": "LyricsStatus",
         "description": "``GET /api/music/lyrics/status`` \u2014 the Music page's Jobs card. Counts\nand states only, never a lyric or a title."
       },
+      "MakeOwnCopyRequest": {
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Library Id"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "to_path": {
+            "type": "string",
+            "maxLength": 4096,
+            "title": "To Path",
+            "default": ""
+          },
+          "to_library_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Library Id"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "library_id",
+          "path",
+          "device_id"
+        ],
+        "title": "MakeOwnCopyRequest"
+      },
       "MediaMoveRequest": {
         "properties": {
           "root": {
@@ -34801,6 +40362,24 @@
         },
         "type": "object",
         "title": "MemoryPatch"
+      },
+      "MemoryUseBody": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "smart",
+              "always_ready",
+              "lowest"
+            ],
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "MemoryUseBody"
       },
       "MergeRooms": {
         "properties": {
@@ -35033,6 +40612,40 @@
           "http"
         ],
         "title": "MpdPorts"
+      },
+      "MyCallsBody": {
+        "properties": {
+          "rooms_can_ring": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rooms Can Ring"
+          },
+          "do_not_ring": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hour",
+                  "morning",
+                  "until_off",
+                  "off"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Do Not Ring"
+          }
+        },
+        "type": "object",
+        "title": "MyCallsBody"
       },
       "NamesBody": {
         "properties": {
@@ -36064,6 +41677,19 @@
           "name"
         ],
         "title": "PersonRename"
+      },
+      "PersonRingingBody": {
+        "properties": {
+          "ringing_off": {
+            "type": "boolean",
+            "title": "Ringing Off"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ringing_off"
+        ],
+        "title": "PersonRingingBody"
       },
       "PhoneCalendar": {
         "properties": {
@@ -37784,6 +43410,350 @@
         "title": "RecentlyPlayed",
         "description": "One row of a room's play history (media_plays). ``source`` is an\nopen enum \u2014 library, playlist, plus whatever provider plugins\nrecord. ``in_library`` is true when an external play already has a\nmatching library_tracks row (by ``source``/``source_id``); the\ndrawer offers \"+ add\" only when ``can_add`` (an external play with\nenough metadata to queue a generic acquisition, and not already in\nthe library)."
       },
+      "RecipeFields": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2100,
+            "title": "Description",
+            "default": ""
+          },
+          "ingredients": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Ingredients"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/RecipeStep"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Steps"
+          },
+          "servings": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Servings"
+          },
+          "prep_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prep S"
+          },
+          "cook_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cook S"
+          },
+          "total_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total S"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "site_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Name"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 4100,
+            "title": "Notes",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "RecipeFields"
+      },
+      "RecipeImport": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "RecipeImport"
+      },
+      "RecipePatch": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "ingredients": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ingredients"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RecipeStep"
+                },
+                "type": "array",
+                "maxItems": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "servings": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Servings"
+          },
+          "prep_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prep S"
+          },
+          "cook_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cook S"
+          },
+          "total_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total S"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "site_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Name"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "title": "RecipePatch"
+      },
+      "RecipeStep": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 2100,
+            "title": "Text"
+          },
+          "section": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 220
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "RecipeStep"
+      },
+      "RemoveIn": {
+        "properties": {
+          "folder_id": {
+            "type": "integer",
+            "title": "Folder Id"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "folder_id",
+          "path",
+          "sha256"
+        ],
+        "title": "RemoveIn"
+      },
       "RenameBody": {
         "properties": {
           "name": {
@@ -37880,6 +43850,28 @@
           "version_id"
         ],
         "title": "RestoreRequest"
+      },
+      "RingKeyBody": {
+        "properties": {
+          "pub": {
+            "title": "Pub"
+          }
+        },
+        "type": "object",
+        "title": "RingKeyBody"
+      },
+      "RoomAskFirstBody": {
+        "properties": {
+          "ask_first": {
+            "type": "boolean",
+            "title": "Ask First"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ask_first"
+        ],
+        "title": "RoomAskFirstBody"
       },
       "RoomBattery": {
         "properties": {
@@ -38589,6 +44581,49 @@
         ],
         "title": "RoomWakeWordItem",
         "description": "One of a room's wake words (V063). ``running``: the room's device is\nlistening for it (false: the server gave it, but the device runs fewer\nwords or hasn't loaded it yet)."
+      },
+      "RoutineBody": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "definition": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Definition"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "RoutineBody"
+      },
+      "RunBody": {
+        "properties": {
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
+          }
+        },
+        "type": "object",
+        "title": "RunBody"
       },
       "SampleSources": {
         "properties": {
@@ -41067,6 +47102,65 @@
         ],
         "title": "UploadDoneResponse"
       },
+      "UploadIn": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size"
+          },
+          "mtime_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 32503680000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mtime Ms"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256"
+          },
+          "replaces_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Sha256"
+          },
+          "folder_id": {
+            "type": "integer",
+            "title": "Folder Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "sha256",
+          "folder_id"
+        ],
+        "title": "UploadIn"
+      },
       "UploadResponse": {
         "properties": {
           "saved": {
@@ -41178,6 +47272,28 @@
           "channel"
         ],
         "title": "VersionChannelRequest"
+      },
+      "VersionPutBackRequest": {
+        "properties": {
+          "checkout_sha": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 40,
+            "title": "Checkout Sha"
+          },
+          "installed_sha": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 40,
+            "title": "Installed Sha"
+          }
+        },
+        "type": "object",
+        "required": [
+          "checkout_sha",
+          "installed_sha"
+        ],
+        "title": "VersionPutBackRequest"
       },
       "Voice": {
         "properties": {

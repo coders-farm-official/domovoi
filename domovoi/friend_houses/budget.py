@@ -2,8 +2,9 @@
 
 Friend Houses ("serverless messaging and friend system between households")
 carries plugin mail ("apps with friends", 1.5.0) on a lane of its own,
-separate from people's messages: people's 60 an hour per friend
-(``listener.MESSAGES_PER_HOUR``) is spent only on text and list changes,
+separate from people's messages: people's 30 in any 5 minutes and 300 an
+hour per friend (``listener.MESSAGES_PER_BURST``, ``MESSAGES_PER_HOUR``) is
+spent only on text and list changes,
 and plugin mail spends only the buckets here (review D7).
 
 =============================  ===========  ==========
@@ -139,3 +140,35 @@ def spend_all(friend_side: list[tuple[Bucket, float]], house_side: list[tuple[Bu
     for b, c in (*friend_side, *house_side):
         b.take(c, now)
     return 0
+
+
+# ─── fast transfer's signalling (1.6.0) ───────────────────────────────────
+#
+# DIRECT frames (domovoi/friend_houses/direct_wire.py) spend their own
+# buckets, never people's messages budget and never plugin mail's. A friend may
+# start at most 30 attempts an hour (each a handful of frames: OFFER, GO,
+# RESULT, CANCEL, plus STATUS on changes), so the sustained rate below is
+# that with room; the house bucket bounds all friends together.
+
+DIRECT_FRIEND_PER_HOUR, DIRECT_FRIEND_BURST = 240, 40
+DIRECT_HOUSE_PER_HOUR, DIRECT_HOUSE_BURST = 960, 80
+
+
+class DirectBudgets:
+    """DIRECT frames: one bucket per friend, one for the whole house."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._friend: dict[bytes, Bucket] = {}
+        self._house = Bucket(DIRECT_HOUSE_PER_HOUR, DIRECT_HOUSE_BURST)
+
+    def spend(self, house: bytes) -> bool:
+        """True when one more DIRECT frame from ``house`` is let through."""
+        now = self._clock()
+        friend = self._friend.get(house) or Bucket(DIRECT_FRIEND_PER_HOUR, DIRECT_FRIEND_BURST)
+        if spend_all([(friend, 1)], [(self._house, 1)], now):
+            return False
+        if house not in self._friend and len(self._friend) >= 1024:
+            self._friend.pop(next(iter(self._friend)))
+        self._friend[house] = friend
+        return True

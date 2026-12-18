@@ -451,12 +451,21 @@ def core_env(home: Path, args) -> dict:
         # tool callback follow these. Name THIS throwaway core instead.
         "CORE_PORT": str(CORE_PORT),
         "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
+        # vt runs no web. Untold, the core's away-chat relay and setup link
+        # aim at the LIVE dashboard's loopback port; name the discard port.
+        "WEB_HOST": "127.0.0.1",
+        "WEB_PORT": str(_safety.url_port(DEAD_URL)),
+        "DOMOVOI_URL": CORE_URL,
         # The radio fixtures stream from host.docker.internal:6393 (MPD runs
         # in Docker), a private address the outbound-URL check refuses by
         # design. The product ships the allowlist EMPTY; a throwaway names its
         # own fixture endpoint and nothing else (same rule as ft.py's feed
         # server). --env OUTBOUND_ALLOW_HOSTS=... wins.
         "OUTBOUND_ALLOW_HOSTS": f"host.docker.internal:{STREAM_PORT}",
+        # Whole-house backup and restore `docker exec` into the Postgres
+        # container (domovoi/house_backup/pg.py), default the real house's
+        # `domovoi-postgres`: name this run's throwaway one.
+        "DOMOVOI_PG_CONTAINER": PG_CONTAINER,
         "MUSIC_DIR": str(home / "Music"),
         "DOCUMENTS_DIR": str(home / "Documents"),
         "PICTURES_DIR": str(home / "Pictures"),
@@ -490,6 +499,7 @@ def core_env(home: Path, args) -> dict:
     # one the shell happens to carry.
     env = _internet.without_internet_pin(os.environ)
     env.update(own)
+    _safety.require_sandboxed(env, "the core")
     return env
 
 
@@ -540,7 +550,8 @@ def cmd_up(args) -> None:
         if sep and key:
             env_over[key] = val
     for note in _plugin_guard.check_core_fixed_containers(
-            _plugin_guard.fixed_container_env(os.environ, env_over),
+            _plugin_guard.fixed_container_env(os.environ, env_over,
+                                              own={"DOMOVOI_PG_CONTAINER": PG_CONTAINER}),
             bool(getattr(args, "allow_fixed_containers", False)), TOOL):
         say(note)
     ensure_ft_voice()

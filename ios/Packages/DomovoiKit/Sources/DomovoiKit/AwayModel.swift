@@ -43,6 +43,13 @@ public final class AwayChatController {
     /// How long the controller waits between connects while the house is
     /// getting ready.
     public static let readyRetrySec: Double = 15
+    /// How long a connect that can't find the onion is still called "getting
+    /// ready", counted from when the house last said it wasn't ready (stored
+    /// with the flag, wall clock, so it outlives the session): the time a
+    /// house that has just started or restarted needs to publish it (the
+    /// house's own countdown is a minute or two), with room to spare. After
+    /// it the chat says ``AwayStrings/houseNotAnswering``.
+    public static let readyWindowSec: Double = 600
 
     public private(set) var phase: Phase = .off
     /// The away link for ``ChatModel``, while a session exists.
@@ -51,6 +58,12 @@ public final class AwayChatController {
     }
     /// Moves whenever ``link`` does, for a view to watch.
     public private(set) var linkEpoch = 0
+
+    /// The open connection is a DAC2 one (hybrid keys).
+    public private(set) var hybridLink = false
+    /// Moves when what the last connection used (or a broken pin) is
+    /// recorded, so the settings card re-reads ``AwayModel/futureProofLine``.
+    public private(set) var pqTick = 0
 
     public private(set) var chatOpen = false
     public private(set) var atHome = true
@@ -71,6 +84,7 @@ public final class AwayChatController {
     private let stopDelay: Double
     private let directories: AwayTorDirectories?
     private let readyRetry: Double
+    private let readyWindow: Double
     private var session: AwaySession?
     private var client: AwayChatClient?
     private var sessionToken = 0
@@ -87,9 +101,11 @@ public final class AwayChatController {
         clock: AwayClock = .system,
         stopDelay: Double = AwayChatController.stopDelaySec,
         directories: AwayTorDirectories? = nil,
-        readyRetry: Double = AwayChatController.readyRetrySec
+        readyRetry: Double = AwayChatController.readyRetrySec,
+        readyWindow: Double = AwayChatController.readyWindowSec
     ) {
         self.readyRetry = readyRetry
+        self.readyWindow = readyWindow
         self.keys = keys
         self.transport = transport
         self.version = version
@@ -106,8 +122,25 @@ public final class AwayChatController {
     /// keys for this house. At home, chat is today's path, whatever is kept.
     public var awayPath: Bool { !atHome && enrolment != nil }
 
+    /// Calls from away want the link while the app is on screen (a
+    /// `call.listen` for rooms' rings, and the Call buttons): set by the app
+    /// from ``AwayCallsModel/wantsLink``.
+    public var callsWanted = false {
+        didSet { if callsWanted != oldValue { reconcile() } }
+    }
+
+    /// A call from away is under way: its `call.media` lives on this link,
+    /// so the engine stays up in the background too (the `audio` background
+    /// mode carries the app). Set by the app from ``AwayCallsModel/holdsLink``.
+    public var callInProgress = false {
+        didSet { if callInProgress != oldValue { reconcile() } }
+    }
+
+    /// The away link's call requests, while a session exists.
+    public var callLink: (any AwayCallSignalling)? { client }
+
     /// The engine may run now.
-    public var wanted: Bool { (chatOpen || leaving) && awayPath && active }
+    public var wanted: Bool { (((chatOpen || leaving || callsWanted) && active) || callInProgress) && awayPath }
 
     /// Whether the engine is running (a session exists).
     public var running: Bool { session != nil }
@@ -155,6 +188,7 @@ public final class AwayChatController {
 
     /// The keys came or went (turned off, wiped, set up again).
     public func keysChanged() {
+        pqTick += 1
         if session != nil {
             stopNow()
         } else if keys.enrolment == nil {
@@ -216,6 +250,23 @@ public final class AwayChatController {
             enrolment: enrolment, transport: transport, version: version, clock: clock, after: lastStop,
             closed: { [weak self] why in
                 Task { @MainActor in self?.connectionClosed(why, server: server, token: token, keys: keys) }
+            },
+            pin: {
+                switch keys.pinRead(for: server) {
+                case .unpinned: return nil
+                case .pinned(let pin): return pin
+                case .unavailable: throw AwayKeysUnavailable()
+                }
+            },
+            hybridCompleted: { keys.pinHandshake(server: server) },
+            opened: { [weak self] hybrid in
+                // A connection that really completed: DAC2 or DAC1.
+                keys.recordConnection(server: server, dac2: hybrid)
+                Task { @MainActor in
+                    self?.pqTick += 1
+                    guard let self, self.sessionToken == token else { return }
+                    self.hybridLink = hybrid
+                }
             }
         )
         self.session = session
@@ -242,9 +293,14 @@ public final class AwayChatController {
     /// Open the session's first connection. While the house is getting ready
     /// (B1) a connect that fails is tried again every ``readyRetrySec``, as
     /// long as this session is the one that is wanted.
-    private func connect(_ session: AwaySession, token: Int, server: String) {
+    ///
+    /// - Parameter quiet: this is one of those retries. The header already
+    ///   says what the last try found ("getting ready", or the house isn't
+    ///   answering) and a retry never replaces it with "Connecting…"; only
+    ///   the try's own result (ready, or a failure) changes it.
+    private func connect(_ session: AwaySession, token: Int, server: String, quiet: Bool = false) {
         let keys = keys
-        phase = keys.gettingReady(server) ? .gettingReady : .connecting
+        if !quiet { phase = keys.gettingReady(server) && inReadyWindow(server) ? .gettingReady : .connecting }
         Task { @MainActor [weak self] in
             do {
                 _ = try await session.connection()
@@ -260,18 +316,30 @@ public final class AwayChatController {
                     return
                 }
                 if keys.gettingReady(server), self.retryable(error) {
-                    self.phase = .gettingReady
+                    // "Getting ready" only while a house just started or
+                    // restarted may still be publishing; after the window the
+                    // onion missing means the house isn't answering.
                     let clock = self.clock
+                    self.phase = self.inReadyWindow(server) ? .gettingReady : .failed(AwayStrings.houseNotAnswering)
                     let wait = self.readyRetry
                     try? await clock.sleep(wait)
                     guard self.sessionToken == token, self.wanted, self.session === session else { return }
-                    self.connect(session, token: token, server: server)
+                    self.connect(session, token: token, server: server, quiet: true)
                     return
                 }
-                if error as? AwayClosed == .silent { keys.markRecheck(server) }
+                if error as? AwayClosed == .silent || error as? AwayClosed == .dac2Unanswered { keys.markRecheck(server) }
                 self.phase = .failed(awayFailureLine(error))
             }
         }
+    }
+
+    /// The house said "not ready" within ``readyWindow`` seconds of now
+    /// (stored with the flag, so reopening the chat doesn't restart it), or
+    /// its countdown says it is still on its way. No stored time: expired.
+    private func inReadyWindow(_ server: String) -> Bool {
+        guard let since = keys.gettingReadySince(server) else { return false }
+        let now = keys.wallClock()
+        return now < since + readyWindow || (secondsLeft ?? 0) > 0
     }
 
     /// A connect that may work once the house's onion is published: not
@@ -280,7 +348,7 @@ public final class AwayChatController {
         switch error {
         case let closed as AwayClosed:
             if case .bye = closed { return false }
-            return closed != .closedHere && closed != .silent
+            return closed != .closedHere && closed != .silent && closed != .dac2Unanswered
         case let t as AwayTransportError: return t != .notAvailable && t != .stopped
         default: return false
         }
@@ -292,14 +360,17 @@ public final class AwayChatController {
     /// opened again by the next request.
     private func connectionClosed(_ why: AwayClosed, server: String, token: Int, keys: AwayKeyStore) {
         switch why {
-        case .silent, .bye("revoked"), .bye("away_off"):
+        case .silent, .dac2Unanswered, .bye("revoked"), .bye("away_off"):
             keys.markRecheck(server)
         default:
             break
         }
+        // Only the live session's far-side close breaks the pin: one from a
+        // session since stopped or overtaken by a newer dial never does.
         guard sessionToken == token, session != nil else { return }
+        hybridLink = false
         switch why {
-        case .bye("revoked"), .bye("away_off"), .bye("shutting_down"), .silent:
+        case .bye("revoked"), .bye("away_off"), .bye("shutting_down"), .silent, .dac2Unanswered:
             phase = .failed(AwayStrings.line(for: why))
         default:
             break
@@ -355,6 +426,7 @@ public final class AwayChatController {
         session = nil
         client = nil
         link = nil
+        hybridLink = false
         phase = .off
         let directories = directories
         let keys = keys
@@ -391,6 +463,8 @@ public final class AwayModel {
 
     /// A turn on or off is on its way.
     public private(set) var busy = false
+    /// An enrolment request is in flight: ``shownLine`` says so, not a bare spinner.
+    public private(set) var enrolling = false
     /// The last thing Settings has to say (a refusal, "starting", the house's
     /// reason it can't work). Nil: nothing.
     public private(set) var line: String?
@@ -398,8 +472,39 @@ public final class AwayModel {
     /// ``line`` as Settings shows it now: "getting ready" with the house's
     /// countdown (core-0107), when it gave one.
     public var shownLine: String? {
-        AwayStrings.withCountdown(line, secondsLeft: controller.secondsLeft)
+        if enrolling { return AwayStrings.settingUpLink }
+        return AwayStrings.withCountdown(line, secondsLeft: controller.secondsLeft)
     }
+    /// The settings card's DAC2 line (``AwayStrings/futureProofLine``), or
+    /// nil: nothing known yet. Only for a phone that has this house's keys.
+    public var futureProofLine: String? {
+        let at = server()
+        _ = controller.pqTick; _ = pqTick; _ = keysTick
+        guard keys.enrolment(for: at) != nil else { return nil }
+        // A home check is waiting on the house's version: which line is true
+        // isn't decided, so say nothing that could be wrong (IOS-FIXES-8).
+        // A link already marked broken is stored fact, though: broken wins
+        // (``AwayStrings/futureProofLine``), so the neutral line is only for
+        // a link that isn't broken.
+        let link = keys.pqLink(for: at)
+        if awaitingVersion && !link.broken { return AwayStrings.checkingHouse }
+        let read = keys.pinRead(for: at)
+        if read == .unavailable { return nil }
+        let pinned: Bool
+        if case .pinned(let pin) = read { pinned = pin.speaks } else { pinned = false }
+        return AwayStrings.futureProofLine(pinned: pinned, lastConnectionDAC2: link.lastDAC2, broken: link.broken,
+                                           houseCheckFailed: link.houseCheckFailed)
+    }
+    /// Moves when the home check changes the pin's state.
+    private var pqTick = 0
+    /// The house's version (Capabilities `serverVersion`), asked at the home
+    /// check. Nil: unknown. Set by the app once it has its shell.
+    public var serverVersion: @MainActor () -> String? = { nil }
+    /// A home check met a signed v1 document (or a downgrade) before the
+    /// house's version was known: not decided, asked again once it arrives
+    /// (``serverVersionArrived()``). An unknown version never picks the
+    /// "used to have" path nor the "fine, no recheck" one.
+    private var awaitingVersion = false
     /// The offer right after pairing is up.
     public private(set) var offerUp = false
     /// The house's last answer to `GET /api/away/status`.
@@ -418,14 +523,15 @@ public final class AwayModel {
     public init(keys: AwayKeyStore, api: AwayEnrolApi, transport: any AwayTransport, version: String,
                 server: @MainActor @escaping () -> String, clock: AwayClock = .system,
                 stopDelay: Double = AwayChatController.stopDelaySec, directories: AwayTorDirectories? = nil,
-                readyRetry: Double = AwayChatController.readyRetrySec) {
+                readyRetry: Double = AwayChatController.readyRetrySec,
+                readyWindow: Double = AwayChatController.readyWindowSec) {
         self.keys = keys
         self.api = api
         self.server = server
         self.clock = clock
         self.controller = AwayChatController(keys: keys, transport: transport, version: version, server: server,
                                              clock: clock, stopDelay: stopDelay, directories: directories,
-                                             readyRetry: readyRetry)
+                                             readyRetry: readyRetry, readyWindow: readyWindow)
         self.engineAvailable = transport.available
     }
 
@@ -522,7 +628,16 @@ public final class AwayModel {
     }
 
     /// "Set up again", after an unsigned "not enrolled" (R7F-IOS-ID-1): the
-    /// person's choice, so the kept keys go now and new ones are enrolled.
+    /// person's choice, and new keys are enrolled.
+    ///
+    /// **The kept keys are replaced only by an enrolment that was answered**
+    /// (``AwayKeyStore/keep(_:)`` replaces them and starts the pin over). They
+    /// used to be wiped first: a house just started answers the status
+    /// unsigned with `enrolled: true` (it signs nothing yet, and it is not
+    /// "not enrolled") and the enrolment 503 `starting`, and the wipe then
+    /// threw away keys and a pin the house still held
+    /// (R8-DAC2-1). Refused or not reached, nothing is lost and Set up again
+    /// is still there.
     public func setUpAgainHere() async {
         guard !busy else { return }
         let at = server()
@@ -530,8 +645,6 @@ public final class AwayModel {
         busy = true
         line = nil
         defer { busy = false }
-        keys.wipe(server: at)
-        keysMoved()
         _ = await enrol(at: at)
     }
 
@@ -540,6 +653,8 @@ public final class AwayModel {
     /// the keys while it was on its way. True when it was kept.
     private func enrol(at: String) async -> Bool {
         retryOffered = false
+        enrolling = true
+        defer { enrolling = false }
         // Read BEFORE the request (R7-TOR-1 delta item 5): the token going,
         // a start-over or a server switch while it is on its way moves this,
         // and then nothing is kept.
@@ -558,6 +673,9 @@ public final class AwayModel {
                 line = AwayStrings.somethingWrong
                 return false
             }
+            // The house's v2 document pins "speaks DAC2" and its commitment
+            // (the keys are new, so any earlier pin went with the old ones).
+            if let commitment = answer.pqCommitment { keys.pinSeen(commitment: commitment, server: enrolment.server) }
             // Ours, signed just now.
             keysChecked = enrolment.server
             // The answer's own state (B1): the first "starting" or
@@ -573,6 +691,9 @@ public final class AwayModel {
         } catch {
             line = error.line
             if case .notOurKeys = error { retryOffered = true }
+            // A house still starting stored nothing: said plainly, and "Try
+            // again" is offered for when it has finished.
+            if error == .starting { retryOffered = true }
             if error == .awayOff || error == .internetOff {
                 status = AwayStatus(house: error == .awayOff ? "away_off" : "internet_off", enrolled: false, state: nil)
             }
@@ -658,15 +779,54 @@ public final class AwayModel {
         let unchecked = mine != nil && keysChecked != ServerCredentials.normalize(at)
         guard force || keys.needsRecheck(at) || unchecked else { return }
         do {
-            let s = try await api.status(mine: mine)
+            // A pin that can't be read is unknown, never "none": no status
+            // check runs on it (a v1 document would pass an unpinned house).
+            // Asked again next time.
+            let held: AwayPqPin?
+            switch keys.pinRead(for: at) {
+            case .unpinned: held = nil
+            case .pinned(let pin): held = pin
+            case .unavailable: return
+            }
+            let s = try await api.status(mine: mine, pin: held)
             guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
             status = s
-            keys.clearRecheck()
+            if let commitment = s.pqCommitment, let refused = keys.pinSeen(commitment: commitment, server: at) {
+                AwayLog.statusNotChecked(refused.rawValue)
+            }
+            // A pinned house that now answers v1 or with another commitment
+            // is broken; a verified v2 document on a broken one clears it.
+            // From a house that is 1.6.0 or later, a signed v1 document means
+            // its own start-up DAC2 check failed (it signs v2 only once that
+            // passes): the card says so. Below 1.6.0 or with no known version
+            // the older wording stays.
+            let version = serverVersion()
+            let versionKnown = !(version ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+            let selfCheckFailed = AwayHouseVersion.atLeast160(version)
+            // Which wording a v1 document or a downgrade gets depends on the
+            // house's version. Unknown (the capabilities haven't loaded yet):
+            // not decided, nothing marked, asked again when it arrives.
+            let undecided = !versionKnown && (s.signedV1 || s.pqRefusal == .downgrade)
+            awaitingVersion = undecided
+            if let refusal = s.pqRefusal, !(undecided && refusal == .downgrade) {
+                keys.markPinBroken(server: at, cause: refusal == .downgrade
+                                   ? .homeV1Document(houseCheckFailed: selfCheckFailed) : .homeCommitmentChanged)
+            } else if s.pqCommitment != nil {
+                keys.clearPinBroken(server: at)
+            } else if s.signedV1, selfCheckFailed {
+                keys.markHouseCheckFailed(server: at)
+            }
+            pqTick += 1
+            if undecided { keys.markRecheck(at) } else { keys.clearRecheck() }
             if s.enrolled {
                 keys.noteState(s.state, server: at)
                 keys.clearMaybeLapsed()
             }
             controller.noteSecondsLeft(s.enrolled && s.gettingReady ? s.secondsLeft : nil)
+            // The house said away chat is off: any "getting ready" kept from
+            // before is stale (nothing is publishing), so the chat away
+            // doesn't claim it again.
+            if s.house != "on" { keys.clearGettingReady(server: at) }
             if !s.enrolled && keys.enrolment(for: at) != nil {
                 // Unsigned: the house signs nothing for an unenrolled phone,
                 // so this answer can't be believed enough to destroy the
@@ -692,6 +852,13 @@ public final class AwayModel {
         } catch {
             // Not answered: asked again next time.
         }
+    }
+
+    /// The house's version has loaded: a home check that couldn't choose a
+    /// line without it is run again now.
+    public func serverVersionArrived() async {
+        guard awaitingVersion, atHome else { return }
+        await checkAtHome(force: true)
     }
 
     /// The house's signed status holds keys this phone didn't make (an
@@ -735,6 +902,9 @@ public final class AwayModel {
         case "away_off": return AwayStrings.awayOff
         case "internet_off": return AwayStrings.internetOff
         default:
+            // A pinned house that now answers like an old one, or with
+            // another commitment, is said by ``futureProofLine`` (no way
+            // around it), not here.
             if !s.enrolled {
                 if maybeLapsed { return AwayStrings.mayNotBeSetUp }
                 return lapsed ? AwayStrings.notSetUpAnyMore : nil
@@ -752,6 +922,7 @@ public final class AwayModel {
         offerUp = false
         retryOffered = false
         keysChecked = nil
+        awaitingVersion = false
         keysMoved()
     }
 }

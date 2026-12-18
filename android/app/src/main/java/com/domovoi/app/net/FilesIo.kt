@@ -83,6 +83,9 @@ internal data class UploadResult(
     val reindexTriggered: Boolean,
     /** The first skipped file and why, as the server put it. */
     val firstSkipped: String? = null,
+    /** HEIC photos into Pictures: the JPEG copies sent, or why one wasn't
+     *  (backup/UploadCopy.kt, uploadCopiesText). */
+    val copyNote: String? = null,
 )
 internal data class DeleteResult(val deleted: Int, val failed: Int, val reindexTriggered: Boolean)
 internal data class ImportResult(val copied: Int, val skipped: Int, val reindexTriggered: Boolean)
@@ -134,10 +137,8 @@ internal suspend fun uploadFiles(
         throw e
     }
     val obj = res as? JsonObject ?: JsonObject(emptyMap())
-    UploadResult(
-        saved = (obj["saved"] as? JsonArray)?.size ?: 0,
-        skipped = (obj["skipped"] as? JsonArray)?.size ?: 0,
-        reindexTriggered = obj["reindex_triggered"]?.jsonPrimitive?.booleanOrNull ?: false,
+    // `saved` read in every shape the house answers (parseUploadReply).
+    parseUploadReply(res).copy(
         firstSkipped = ((obj["skipped"] as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.contentOrNull,
     )
 }

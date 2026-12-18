@@ -282,11 +282,7 @@ final class FilesModelTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     /// Every task that could have started gets its chance to run.
@@ -930,7 +926,8 @@ final class FilesModelTests: XCTestCase {
         model.move(track, into: documents, at: "")
         await settleUntil({ model.toast != nil }, "the failure")
 
-        XCTAssertTrue(model.toast?.hasPrefix("move failed: 403") == true, "got \(model.toast ?? "nothing")")
+        // The house's own sentence, never "403: {…}" (Testing 160, FS-1).
+        XCTAssertEqual("move failed: nope", model.toast)
         XCTAssertNil(model.busy)
     }
 

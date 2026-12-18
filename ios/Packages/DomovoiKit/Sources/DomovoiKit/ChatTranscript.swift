@@ -72,6 +72,12 @@ public struct ChatLiveMessage: Equatable, Sendable {
     /// Whether sending it again could work (a dropped connection, busy,
     /// rate, unavailable): "Not sent. Tap to retry" is offered only then.
     public var notSentRetryable: Bool = false
+    /// This phone's own message the house can't be reached for yet: away
+    /// chat keeps trying for a while, and it reads "Sending…" meanwhile.
+    public var waiting: Bool = false
+    /// A try for this message was in flight when it stopped: the house may
+    /// already have it. Drawn as "May have been sent. Tap to retry".
+    public var mayHaveBeenSent: Bool = false
 
     /// The list's identity, assigned once when the message joins the
     /// transcript and never reused.
@@ -287,6 +293,16 @@ public struct ChatTranscript: Equatable, Sendable {
         return messages[liveIndex]
     }
 
+    /// What the chat scrolls to the foot on: moves on every new row (the
+    /// newest row's ordinal, so two equal messages still count), on a growing
+    /// reply and when it stops pending. Not the last row's words alone: a
+    /// thread opened, or a message sent, whose words match the last one's
+    /// moved nothing and left the list at its old place.
+    public var followKey: String {
+        let last = messages.last
+        return "\(messages.count):\(last?.ordinal ?? -1):\(last?.content.count ?? 0):\(last?.pending ?? false)"
+    }
+
     /// Whether a stream is running.
     public var streaming: Bool { liveIndex != nil }
 
@@ -345,7 +361,7 @@ public struct ChatTranscript: Equatable, Sendable {
         window.reset()
         // A message that never reached the house isn't in its rows: it stays,
         // at the end, until it is sent again (core-0098).
-        let unsent = messages.filter { $0.notSent != nil }
+        let unsent = messages.filter { $0.notSent != nil || $0.waiting }
         messages = rows.map { row in
             let message = row.live(ordinal: nextOrdinal, thisDeviceID: thisDeviceID)
             nextOrdinal += 1
@@ -371,7 +387,9 @@ public struct ChatTranscript: Equatable, Sendable {
     /// The user row is stamped **here** and not by the server: the server sends
     /// no row back for it, and the two clocks agree to the second on a LAN
     /// (`ChatScreen.kt:747`).
-    public mutating func beginSend(content: String, atISO: String, pictures: Int = 0) {
+    @discardableResult
+    public mutating func beginSend(content: String, atISO: String, pictures: Int = 0) -> Int {
+        let ordinal = nextOrdinal
         append(ChatLiveMessage(
             role: "user",
             content: content,
@@ -381,6 +399,69 @@ public struct ChatTranscript: Equatable, Sendable {
             pictures: pictures
         ))
         appendPendingReply()
+        return ordinal
+    }
+
+    /// The house can't be reached yet (away chat): the pending reply goes
+    /// and the person's message stays, marked waiting, until it is sent, or
+    /// fails (``failWaiting(_:_:retryable:)``), or is dropped
+    /// (``removeWaiting(_:)``). Returns the message's ordinal.
+    @discardableResult
+    public mutating func suspendSend() -> Int? {
+        guard let index = liveIndex, messages.indices.contains(index) else { return nil }
+        messages.remove(at: index)
+        liveIndex = nil
+        stashed = nil
+        replaced = false
+        let mine = index - 1
+        guard messages.indices.contains(mine), messages[mine].role == "user" else { return nil }
+        messages[mine].waiting = true
+        return messages[mine].ordinal
+    }
+
+    /// A message queued behind a waiting one: on screen at once, marked
+    /// waiting, no reply under it yet. Returns its ordinal.
+    @discardableResult
+    public mutating func appendWaiting(content: String, atISO: String, pictures: Int = 0) -> Int {
+        let ordinal = nextOrdinal
+        append(ChatLiveMessage(role: "user", content: content, createdAt: atISO, device: ChatStrings.thisPhone,
+                               hasAttachments: pictures > 0, pictures: pictures))
+        if let i = messages.lastIndex(where: { $0.ordinal == ordinal }) { messages[i].waiting = true }
+        return ordinal
+    }
+
+    /// A waiting message is being sent now: no longer waiting, with the
+    /// pending reply right under it. False when it isn't there or a reply
+    /// is live.
+    @discardableResult
+    public mutating func beginReply(after ordinal: Int) -> Bool {
+        guard liveIndex == nil, let i = messages.firstIndex(where: { $0.ordinal == ordinal }) else { return false }
+        messages[i].waiting = false
+        var reply = ChatLiveMessage(role: "assistant", pending: true)
+        reply.ordinal = nextOrdinal
+        nextOrdinal += 1
+        messages.insert(reply, at: i + 1)
+        liveIndex = i + 1
+        return true
+    }
+
+    /// A waiting message ran out of time: marked not sent, as any send that
+    /// never reached the house.
+    public mutating func failWaiting(_ ordinal: Int, _ line: String, retryable: Bool = true, mayHaveBeenSent: Bool = false) {
+        guard let i = messages.firstIndex(where: { $0.ordinal == ordinal && $0.waiting }) else { return }
+        messages[i].waiting = false
+        messages[i].mayHaveBeenSent = mayHaveBeenSent
+        messages[i].notSent = line
+        messages[i].notSentRetryable = retryable
+    }
+
+    /// The person took a waiting message back: it goes. False when it isn't
+    /// waiting.
+    @discardableResult
+    public mutating func removeWaiting(_ ordinal: Int) -> Bool {
+        guard let i = messages.firstIndex(where: { $0.ordinal == ordinal && $0.waiting }) else { return false }
+        messages.remove(at: i)
+        return true
     }
 
     /// Pick up a reply the house is still writing (away chat's `chat.stream`,
@@ -555,11 +636,22 @@ public struct ChatTranscript: Equatable, Sendable {
         messages[index].error = text
     }
 
+    /// The live reply starts over, as a resumed stream's first `delta` carries
+    /// everything written so far (away chat): its words and its error go, so
+    /// the resumed words do not double what the dropped stream had given.
+    public mutating func restartLive() {
+        guard let index = liveIndex, messages.indices.contains(index) else { return }
+        messages[index].content = ""
+        messages[index].error = nil
+        messages[index].errorCode = nil
+        messages[index].pending = true
+    }
+
     /// A send that never reached the house (away chat, core-0098): the
     /// pending reply goes, and the person's own message is marked not sent,
     /// with `line` directly under it. Returns that message's ordinal.
     @discardableResult
-    public mutating func failSend(_ line: String, retryable: Bool = true) -> Int? {
+    public mutating func failSend(_ line: String, retryable: Bool = true, mayHaveBeenSent: Bool = false) -> Int? {
         guard let index = liveIndex, messages.indices.contains(index) else { return nil }
         messages.remove(at: index)
         liveIndex = nil
@@ -569,6 +661,7 @@ public struct ChatTranscript: Equatable, Sendable {
         guard messages.indices.contains(mine), messages[mine].role == "user" else { return nil }
         messages[mine].notSent = line
         messages[mine].notSentRetryable = retryable
+        messages[mine].mayHaveBeenSent = mayHaveBeenSent
         return messages[mine].ordinal
     }
 

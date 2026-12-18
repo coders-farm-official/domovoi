@@ -100,8 +100,15 @@ class SentenceSplitter {
         private val EMPHASIS = Regex("""\*+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])|`+|~~""")
         private val SPACES = Regex("""\s+""")
 
+        /** A path arrow between two words ("Settings → Household") is said as
+         *  ", then", as the house's own speech does (speech_sanitize.py): voices
+         *  either skip the glyph, running the steps together, or name it. Only
+         *  right-pointing arrows. The screen keeps the arrow. */
+        private val PATH_ARROW = Regex("""(?<=\S)[ \t]*,?[ \t]*[→⟶➔➜➡]\x{FE0F}?[ \t]*(?=\S)""")
+
         /** [markdown] as plain words to speak: no fences, emphasis markers,
-         *  heading hashes, bullets or link targets; whitespace collapsed. */
+         *  heading hashes, bullets or link targets; a path arrow said as
+         *  ", then"; whitespace collapsed. */
         fun speakable(markdown: String): String =
             markdown
                 .replace(FENCE, " ")
@@ -109,6 +116,7 @@ class SentenceSplitter {
                 .replace(HEADING, "")
                 .replace(BULLET, "")
                 .replace(EMPHASIS, "")
+                .replace(PATH_ARROW, ", then ")
                 .replace(SPACES, " ")
                 .trim()
     }

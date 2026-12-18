@@ -80,11 +80,12 @@ fi
 # Each of these swaps a vendored binary for whatever file the variable names,
 # with no checksum: ORT_POD_LOCAL_PATH and ORT_EXTENSIONS_POD_LOCAL_PATH in
 # ios/Vendor/onnxruntime-swift-package-manager/Package.swift, and
-# DOMOVOI_TOR_XCFRAMEWORK for the away chat's Tor framework. They exist for
+# DOMOVOI_TOR_XCFRAMEWORK for the away chat's Tor framework, and
+# DOMOVOI_CALLS_XCFRAMEWORK for calls from away's library. They exist for
 # trying a build of those libraries locally. A release is built from the
 # pinned, checksummed copies only, so the archive and the export below never
 # run with one set (R7-APP3-4).
-for override in ORT_POD_LOCAL_PATH ORT_EXTENSIONS_POD_LOCAL_PATH DOMOVOI_TOR_XCFRAMEWORK; do
+for override in ORT_POD_LOCAL_PATH ORT_EXTENSIONS_POD_LOCAL_PATH DOMOVOI_TOR_XCFRAMEWORK DOMOVOI_CALLS_XCFRAMEWORK; do
 	if [ -n "${!override+set}" ]; then
 		die "$override is set in this shell. It replaces a library in the app with a local file,
 and a release is built only from the pinned, checksummed copies. Run
@@ -149,6 +150,15 @@ commit="$(git rev-parse --short=12 HEAD)"
 # Vendor/domovoi-tor/SHA256SUMS (scripts/check-tor-binary.sh).
 CONFIGURATION=Release DOMOVOI_TOR_CHECK_ENV_ONLY=1 "$ios_dir/scripts/check-tor-binary.sh" \
 	|| die "unset DOMOVOI_TOR_XCFRAMEWORK: a release links only the published Tor build."
+
+# ---- the published calls library -------------------------------------------
+#
+# The same for calls from away's library (Vendor/domovoi-calls): never a
+# local build in a release; the archive's build phase hashes the
+# libdomovoi_calls.a it linked against Vendor/domovoi-calls/SHA256SUMS
+# (scripts/check-calls-binary.sh).
+CONFIGURATION=Release DOMOVOI_CALLS_CHECK_ENV_ONLY=1 "$ios_dir/scripts/check-calls-binary.sh" \
+	|| die "unset DOMOVOI_CALLS_XCFRAMEWORK: a release links only the published calls library."
 
 # ---- the version: the iPhone's own -------------------------------------------
 version="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*/\1/p' "$spec" | head -n 1)"

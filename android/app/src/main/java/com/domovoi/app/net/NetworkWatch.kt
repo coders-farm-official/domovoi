@@ -29,7 +29,9 @@ import android.util.Log
  * Wi-Fi or Ethernet network (registered for on their own, so they are
  * reported even while a VPN is the default), the default network, each
  * one's transports, interface, addresses, gateways, DNS and DHCP server,
- * and the Wi-Fi SSID/BSSID where the app can read them. Every
+ * and the Wi-Fi SSID/BSSID where Android shows them (it masks them from an
+ * app without precise location, which this app never asks for, so the
+ * addresses, gateways and DHCP server are what catch a roam). Every
  * ConnectivityManager callback —
  * onAvailable, onCapabilitiesChanged, onLinkPropertiesChanged, onLost —
  * updates the picture, and a verdict holds only on the fingerprint it was
@@ -53,7 +55,8 @@ class NetworkWatch(
      *  callbacks arrive in any order and each fills in its own. */
     data class Facts(
         val transports: Set<String> = emptySet(),
-        /** `ssid/bssid` when readable (location permission; masked otherwise). */
+        /** `ssid/bssid` as Android shows them: masked, since the app holds
+         *  no precise location. */
         val wifi: String? = null,
         val iface: String? = null,
         val addresses: Set<String> = emptySet(),

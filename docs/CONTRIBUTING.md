@@ -121,6 +121,43 @@ domovoi plugin pack <path>               # validate + build the installable zip
 python -m web.scripts.dump_openapi       # regenerate web/openapi.json after endpoint changes
 ```
 
+### A second core on the same machine
+
+A dev or test core can run beside an installed house on one Docker (the
+Windows installer's distro next to your checkout, say). Each house has its
+own Docker identity (`domovoi/docker_names.py`): the containers, volumes,
+compose projects and networks it makes carry its own suffix and the label
+`org.domovoi.house=<suffix>` (and a home stamp, `org.domovoi.home`, naming its
+data folder), and its container guard, plugin uninstalls and purges never
+touch the other house's. Give the second core its own database (the identity
+lives there) and its own `~/.domovoi` (a copy of the identity lives there
+too).
+
+One network is the exception, deliberately: Friend Houses' `domovoi-fh`
+(subnet `172.31.254.0/24`, bridge `domovoi-fh0`) is ONE network every house
+on the Docker shares, unlabelled, because the installers' firewall is keyed
+to that subnet and bridge. Each house's Tor joins it in a container of its
+own (its own suffix, its own keys), so the houses stay isolated from each
+other; a house uses the network as it finds it, and no house ever removes
+it (an empty one costs nothing, and another house's Tor may be on it).
+
+The compose stack (the database, the search helper) is the installed
+house's and stays under its bare names. Start the second core with
+`DOMOVOI_MANAGE_SEARXNG=0` so it never starts or stops the house's search
+helper (SearXNG) through compose, and point it at a database other than the
+compose one on 6432, so its container guard doesn't claim the house's
+compose containers either. Ports are not shared out: give the second core
+its own (`DOMOVOI_*_PORT`, the music players' port bases) where the house's
+are taken. Two houses from before 1.6.0 on one Docker carry no labels: the
+Linux `uninstall.sh` can't tell them apart and removes both houses'
+unlabelled `domovoi-*` objects, as it always did (upgrade both first;
+docs/LINUX_HOST.md). And a copy of a house restored next to it (its backup)
+is found by its containers' home stamps, so it takes an identity of its
+own; a copy made before the original ever made a stamped container can't
+be told apart that way, and a copy upgraded to 1.6.0 before its original
+may make the ORIGINAL take the new identity (both end up distinct; the
+original's music players are made anew).
+
 ---
 
 ## Running the tests
@@ -502,6 +539,7 @@ Markdown (and pictures under `docs/`) alone runs the docs gates only.
 | ios | macOS | the `DomovoiKit` package tests, and the app with its UI-test target compiled for the Simulator, unsigned (the UI test runs stay on a Mac with the stub house: [ios/README.md](../ios/README.md)) |
 | mac | macOS | `swift build && swift test` in `mac/` (the Mac server's package) with Xcode 16.4, picked by its path, when `mac/` or a workflow changed; started by hand ("Run workflow"), also the whole installer the way the release builds it (`mac/build.sh`, a development build, thrown away), failing if a program holds a build path |
 | sbom | ubuntu | the server's, the web's and the app's SBOMs, made as the release makes them |
+| fast-transfer helper | ubuntu | `scripts/dev/fh_direct_vendor.sh` (the lockfile check, `npm ci --ignore-scripts`, nothing banned, a reproducible `node_modules.tar` held to `domovoi/fh_direct/vendor.json`; the release runs the same script), the helper's tests, then its image built and tried |
 
 Reading a red run: open it from the README's CI badge or the Actions tab
 and pick the red job. For a pytest shard, the end of its log has the
@@ -728,6 +766,21 @@ with `--ios`), each new crate's licence checked as above, and a new
 domovoi-models release, which the owner approves first.
 [native/domovoi-tor/README.md](../native/domovoi-tor/README.md) has the
 pins and the steps.
+
+**Calls from away's native library** (`native/domovoi-calls`, 1.6.0) is
+C both apps share: the phone's side of the house helper's direct link
+(UDX, secret-stream's Noise XX with the call's psk) and libopus 1.5.2,
+built from four pinned git submodules (libsodium, libopus, libuv, libudx;
+`git submodule update --init native/domovoi-calls`). Its binaries follow
+the same release rule as Tor's (Gradle's `domovoiCallsLibs`, SwiftPM's
+`ios/Vendor/domovoi-calls`): both apps fetch the published
+`domovoi-calls-1.0.2` and check it, or take a local build with
+`-Pdomovoi.calls.fromSource` (Android) or `DOMOVOI_CALLS_XCFRAMEWORK`
+(iPhone, Debug only). A change to it means
+`bash native/domovoi-calls/tests/interop.sh` (the house's own helper code
+against it), both platforms rebuilt with `--install`, and a new release.
+[native/domovoi-calls/README.md](../native/domovoi-calls/README.md) has
+the pins and the steps.
 
 Printing and scanning (`domovoi/printing/`, 2026-10-21) is Domovoi's own
 IPP, PWG Raster/URF, mDNS and eSCL code, plus two permissive libraries,
@@ -1060,7 +1113,15 @@ switched off; that step is gone.
    `scripts/release/sbom.py`: the server's Python packages, the
    dashboard's vendored libraries and, when the app changed, the app's
    libraries; finish-release attaches them (`--sbom-dir`) and lists them in
-   `SHA256SUMS`. **attest** (Linux, after the release) records GitHub's
+   `SHA256SUMS`. **fh-direct** (Linux, read-only, beside it) makes the
+   fast-transfer helper's modules, `domovoi-fh-direct-modules.tar`, with
+   `scripts/dev/fh_direct_vendor.sh`, the script CI runs; finish-release
+   checks it against the tag's `domovoi/fh_direct/vendor.json`
+   (`--fh-direct-tar`), attaches it and lists it in `SHA256SUMS`. Houses
+   use it only when its SHA-256 is the pinned one. When the helper's
+   lockfile changes, CI's fast-transfer job fails and prints the new
+   `vendor.json`: commit that (it comes from a Linux runner; a Windows box
+   makes other bytes). **attest** (Linux, after the release) records GitHub's
    build provenance for every file in that `SHA256SUMS`, once the release
    on GitHub holds exactly those files; the signing job hands it
    `SHA256SUMS` as an artifact (`release-sums`), since GitHub drops a job

@@ -40,6 +40,11 @@ record=$repo/android/native/domovoi-tor
 install=no
 [ "${1:-}" = "--install" ] && install=yes
 die() { echo "build-android.sh: $*" >&2; exit 1; }
+# shellcheck source=sources.sh
+. "$here/sources.sh"
+# --install records the source commit: refuse early, before the long build,
+# when what is compiled in is not in that commit.
+source_line=$(dt_source_line "$here" "$([ "$install" = yes ] && echo strict || echo)") || exit 1
 
 rustc --version | grep -q "^rustc $RUST_VERSION " || die "needs rustc $RUST_VERSION (rustup toolchain install $RUST_VERSION; found: $(rustc --version))"
 cargo ndk --version | grep -q "^cargo-ndk $CARGO_NDK_VERSION" || die "needs cargo-ndk $CARGO_NDK_VERSION (cargo install cargo-ndk --version $CARGO_NDK_VERSION --locked)"
@@ -94,6 +99,7 @@ if [ "$install" = yes ]; then
     echo "rustc: $(rustc --version)"
     echo "cargo-ndk: $(cargo ndk --version | head -1)"
     echo "NDK: $NDK_REVISION"
+    echo "$source_line"
     echo "arti-client: $(grep -A1 '^name = "arti-client"' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
     echo "API: $ANDROID_API"
   } > "$record/BUILD-INFO.txt"

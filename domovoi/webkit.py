@@ -57,6 +57,7 @@ from domovoi.admin_auth import (
     check_admin_request,
     require_device,
     require_device_media,
+    require_device_read,
 )
 from domovoi.db.session import SessionLocal, engine, session_scope
 
@@ -72,6 +73,13 @@ __all__ = [
     "paginate",
     "device_endpoint",
     "is_device_endpoint",
+    "is_loaded_by_url",
+    "DEVICE_ENDPOINT_BY_URL",
+    "by_url_conflicts",
+    "PLUGIN_BY_URL_SCOPE_KEY",
+    "plugin_opts_into_by_url",
+    "set_plugin_by_url_rule",
+    "plugin_by_url_rule",
     "open_endpoint",
     "is_open_endpoint",
     "EndpointTierConflict",
@@ -95,6 +103,22 @@ log = logging.getLogger(__name__)
 # tier, and it means the same thing wherever the route is mounted.
 _OPEN_MARKER = "_domovoi_open_endpoint"
 _DEVICE_MARKER = "_domovoi_device_endpoint"
+# SDK 1.27 (R7F-WEB-3): a @device_endpoint GET that a dashboard page loads
+# BY URL (an <img>, <audio>, <video>, window.open or a download link).
+_BY_URL_MARKER = "_domovoi_loaded_by_url"
+
+#: Feature flag for ``@device_endpoint(by_url=True)`` (SDK 1.27): a plugin
+#: that must also load on an older core checks
+#: ``getattr(sdk, "DEVICE_ENDPOINT_BY_URL", False)`` before passing it
+#: (an older ``device_endpoint`` takes no arguments), as a plain assignment
+#: and an ``if``: an older core's route walk does not read a conditional
+#: expression (docs/PLUGIN_DEVELOPMENT.md §4.15).
+DEVICE_ENDPOINT_BY_URL = True
+
+#: Where :func:`enforce_route_tier` records, per request, whether the
+#: matched plugin route is a by-URL device GET (True / False; absent for
+#: any other route). Read by tests now, and by the switch (see there).
+PLUGIN_BY_URL_SCOPE_KEY = "domovoi.plugin_by_url"
 
 EndpointTier = Literal["open", "device", "admin"]
 
@@ -151,7 +175,9 @@ def is_open_endpoint(fn: Callable[..., Any]) -> bool:
     return bool(getattr(fn, _OPEN_MARKER, False))
 
 
-def device_endpoint(fn: Callable[..., Any]) -> Callable[..., Any]:
+def device_endpoint(
+    fn: Callable[..., Any] | None = None, *, by_url: bool = False
+) -> Any:
     """Put a plugin route on the DEVICE tier instead of the default admin
     gate: daily household actions any paired device may take — play a
     station, favorite it, edit your own list. The caller presents the
@@ -160,9 +186,10 @@ def device_endpoint(fn: Callable[..., Any]) -> Callable[..., Any]:
     dashboard cookie alone is refused exactly as the core's own
     device-tier routes refuse it (``admin_auth.require_device``: 401 / 403
     cookie-only / 429 once a source keeps guessing), and the pre-setup LAN
-    grace applies. On a GET it gates the read the way the core's media
-    reads are gated (``require_device_media`` — the dashboard cookie, the
-    read-only media cookie and ``?device_token=`` also pass).
+    grace applies. On a GET it gates the read the way the core's household
+    reads are gated (``require_device_read`` — the dashboard cookie and
+    ``?device_token=`` also pass); a GET marked ``by_url=True`` (below)
+    takes the media gate, which also takes the read-only media cookie.
 
     Keep code-adjacent, destructive-beyond-recovery and long server-side
     jobs on the admin default. Every device-tier route is listed on the
@@ -172,15 +199,57 @@ def device_endpoint(fn: Callable[..., Any]) -> Callable[..., Any]:
         @router.post("/play")
         @device_endpoint
         async def play(...): ...
+
+    **SDK 1.27: ``by_url=True``** marks a device-tier GET that a dashboard
+    page loads BY URL — an ``<img>``, ``<audio>``, ``<video>``,
+    ``window.open`` or a download link, which cannot carry a header::
+
+        @router.get("/file/{name}")
+        @device_endpoint(by_url=True)
+        async def file(name: str): ...
+
+    Such a GET takes the dashboard's read-only media cookie
+    (``require_device_media``); every other device-tier GET takes only the
+    household read gate (``require_device_read``: the header, the dashboard
+    cookie, ``?device_token=``). The install preview's source walk lists
+    which routes are marked, and both processes hold the runtime marker to
+    it at load (:func:`unlisted_tier_routes`). Only a
+    GET (or HEAD) route may carry it: a marked route with any other method,
+    or a websocket route, fails the load (:func:`by_url_conflicts`). A
+    plugin that must also load on an older core feature-detects it with
+    :data:`DEVICE_ENDPOINT_BY_URL`.
     """
-    if is_open_endpoint(fn):
-        raise EndpointTierConflict(_conflict_message(fn))
-    setattr(fn, _DEVICE_MARKER, True)
-    return fn
+    if not isinstance(by_url, bool):
+        raise TypeError("device_endpoint(by_url=...) takes True or False")
+
+    def _mark(f: Callable[..., Any]) -> Callable[..., Any]:
+        if not callable(f):
+            raise TypeError(
+                "@device_endpoint(by_url=True) decorates a route function; "
+                "write @device_endpoint(by_url=True), not @device_endpoint(True)"
+            )
+        if is_open_endpoint(f):
+            raise EndpointTierConflict(_conflict_message(f))
+        setattr(f, _DEVICE_MARKER, True)
+        if by_url:
+            setattr(f, _BY_URL_MARKER, True)
+        return f
+
+    if fn is None:
+        return _mark
+    return _mark(fn)
 
 
 def is_device_endpoint(fn: Callable[..., Any]) -> bool:
     return bool(getattr(fn, _DEVICE_MARKER, False))
+
+
+def is_loaded_by_url(fn: Callable[..., Any] | None) -> bool:
+    """Whether ``fn`` is a ``@device_endpoint(by_url=True)`` route: a
+    device-tier GET a page loads by URL (SDK 1.27). False for anything
+    without the device marker too, so a hand-set attribute alone never
+    counts."""
+    return fn is not None and is_device_endpoint(fn) and bool(getattr(fn, _BY_URL_MARKER, False))
 
 
 def endpoint_tier(fn: Callable[..., Any] | None) -> EndpointTier:
@@ -326,6 +395,63 @@ def tier_conflicts(routers: Iterable[Any]) -> list[str]:
     return out
 
 
+def by_url_conflicts(routers: Iterable[Any]) -> list[str]:
+    """``"METHOD path (module.function)"`` for every route whose function
+    carries the by-URL marker (SDK 1.27) where it cannot mean anything: on
+    a method other than GET/HEAD, on a websocket route, or without the
+    device-tier marker (set by hand). Both processes refuse to load a
+    plugin with any, as they refuse a tier conflict."""
+    out: list[str] = []
+    for route in iter_plugin_routes(routers):
+        fn = getattr(route, "endpoint", None)
+        if fn is None or not getattr(fn, _BY_URL_MARKER, False):
+            continue
+        methods = set(getattr(route, "methods", None) or ())
+        is_socket = not methods  # a websocket route carries no methods
+        if is_socket or not methods <= {"GET", "HEAD"} or not is_device_endpoint(fn):
+            out.append(_route_label(route, fn) if methods else
+                       f"WEBSOCKET {getattr(route, 'path', '?')} "
+                       f"({getattr(fn, '__module__', '?')}.{getattr(fn, '__qualname__', '?')})")
+    return out
+
+
+# slug -> whether the plugin opted into the narrower by-URL rule (owner
+# decision 2026-12-07, "per plugin"): set by each process when it loads the
+# plugin, from the same source walk, so the core and web mounts agree.
+_BY_URL_RULE: dict[str, bool] = {}
+
+
+def plugin_opts_into_by_url(routers: Iterable[Any], package_dir: Path | str | None) -> bool:
+    """Whether a plugin marks ANY route ``@device_endpoint(by_url=True)``,
+    in either process: what the install preview's walk of its whole package
+    lists (``core`` and ``web`` modules alike), or a marked route among
+    ``routers``. A plugin that does opts into the narrower rule for all its
+    device-tier GETs; one that does not keeps the older rule."""
+    if any(is_loaded_by_url(getattr(r, "endpoint", None)) for r in iter_plugin_routes(routers)):
+        return True
+    if package_dir is None:
+        return False
+    try:
+        scanned = route_markers.scan_marked_endpoints(Path(package_dir))
+    except (OSError, SyntaxError, RecursionError, ValueError) as e:
+        log.warning("route-marker walk of %s failed: %s", package_dir, e)
+        return False
+    return any(rec.get("by_url") for rec in scanned.get("device") or [])
+
+
+def set_plugin_by_url_rule(slug: str, opted_in: bool) -> None:
+    """Record, for this process, whether ``slug`` takes the narrower by-URL
+    rule (:func:`enforce_route_tier`). Both processes call it when they
+    load the plugin, with :func:`plugin_opts_into_by_url`."""
+    _BY_URL_RULE[slug] = bool(opted_in)
+
+
+def plugin_by_url_rule(slug: str | None) -> bool:
+    """Whether ``slug`` takes the narrower by-URL rule. False for a slug
+    never recorded: the older rule, which takes the media cookie."""
+    return bool(slug) and _BY_URL_RULE.get(slug or "", False)
+
+
 def _route_label(route: Any, fn: Any) -> str:
     methods = ",".join(sorted(getattr(route, "methods", None) or [])) or "?"
     where = f"{getattr(fn, '__module__', '?')}.{getattr(fn, '__qualname__', '?')}"
@@ -349,7 +475,15 @@ def unlisted_tier_routes(routers: Iterable[Any], package_dir: Path | str) -> lis
     (the screen overstated it) and is not reported. Matching is by
     ``(module, function name, tier)``. This keeps an honest mistake — or a
     lazy evasion — from shipping an unlisted route; it is not a sandbox:
-    plugin code is unsandboxed (docs/SECURITY_PRIVACY.md)."""
+    plugin code is unsandboxed (docs/SECURITY_PRIVACY.md).
+
+    The by-URL marker (SDK 1.27) is held the same way: a device-tier route
+    that is ``by_url`` at RUNTIME (so the dashboard's media cookie opens
+    it) must be listed ``by_url`` by the walk too — the marker attribute
+    set by hand on a ``@device_endpoint`` GET is refused. The other way
+    round (the walk says by_url, the runtime does not, e.g. a feature-
+    detect that fell back) only narrows what the screen showed, and is
+    not reported."""
     off_admin: list[tuple[Any, Any, str]] = []
     for route in iter_plugin_routes(routers):
         fn = getattr(route, "endpoint", None)
@@ -358,6 +492,8 @@ def unlisted_tier_routes(routers: Iterable[Any], package_dir: Path | str) -> lis
         tier = endpoint_tier(fn)
         if tier != "admin":
             off_admin.append((route, fn, tier))
+            if tier == "device" and is_loaded_by_url(fn):
+                off_admin.append((route, fn, "by_url"))
     if not off_admin:
         return []
     try:
@@ -371,16 +507,21 @@ def unlisted_tier_routes(routers: Iterable[Any], package_dir: Path | str) -> lis
         (rec.get("module"), rec.get("function"), tier)
         for tier in ("open", "device")
         for rec in scanned.get(tier) or []
+    } | {
+        (rec.get("module"), rec.get("function"), "by_url")
+        for rec in scanned.get("device") or []
+        if rec.get("by_url")
     }
     return [
-        f"{_route_label(route, fn)} is {tier} tier"
+        (f"{_route_label(route, fn)} is loaded by URL (device tier, by_url=True)"
+         if tier == "by_url" else f"{_route_label(route, fn)} is {tier} tier")
         for route, fn, tier in off_admin
         if (getattr(fn, "__module__", None), getattr(fn, "__name__", None), tier)
         not in listed
     ]
 
 
-async def enforce_route_tier(request: Request) -> None:
+async def enforce_route_tier(request: Request, slug: str | None = None) -> None:
     """The auth half of the per-slug gate BOTH processes mount plugin
     routers behind (``domovoi.plugin_http`` on the core,
     ``web.backend.plugin_host`` on the dashboard) — one body so the two
@@ -393,22 +534,35 @@ async def enforce_route_tier(request: Request) -> None:
     * every other method: ``@open_endpoint`` passes, ``@device_endpoint``
       takes the household token or an admin Bearer, and everything else
       requires an admin session (:func:`admin_required`).
+
+    ``slug`` names the plugin, for the per-plugin by-URL rule
+    (:func:`plugin_by_url_rule`).
     """
     method = request.method
     if method == "OPTIONS":
         REQUEST_TIER.set("open")
         return
-    tier = endpoint_tier(request.scope.get("endpoint"))
+    endpoint = request.scope.get("endpoint")
+    tier = endpoint_tier(endpoint)
     if method in ("GET", "HEAD"):
         if tier == "device":
-            # The media gate, not require_device_read (R7F-WEB-2): plugin
-            # pages load some device-tier GETs BY URL through the core
-            # bundle's withDeviceToken (imagegen's pictures, sleep's sound
-            # streams), and on the dashboard's own server those carry only
-            # the media cookie. The SDK has no way yet to say which plugin
-            # GETs are by-URL, so every @device_endpoint GET keeps taking
-            # the cookie; narrowing it needs a marker in the SDK first.
-            await require_device_media(request)
+            by_url = is_loaded_by_url(endpoint)
+            request.scope[PLUGIN_BY_URL_SCOPE_KEY] = by_url
+            # Per plugin (owner decision 2026-12-07). A plugin that marks
+            # its by-URL GETs (@device_endpoint(by_url=True), SDK 1.27) gets
+            # the narrower rule: a marked GET takes the media gate (an
+            # <img>/<audio> on the dashboard's own server carries only the
+            # read-only media cookie), and its other device-tier GETs, the
+            # household reads a page fetches with its headers, take
+            # require_device_read, which the cookie does not open
+            # (R7F-WEB-3). A plugin with no marker anywhere keeps the older
+            # rule, every device-tier GET on the media gate, so a house
+            # that updates the core before its plugins loses nothing.
+            if by_url or not plugin_by_url_rule(slug):
+                gate = require_device_media
+            else:
+                gate = require_device_read
+            await gate(request)
             REQUEST_TIER.set("device")
             return
         # No credential was asked for; a Depends(admin_required) on the

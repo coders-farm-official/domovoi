@@ -181,7 +181,11 @@ struct DomovoiApp: App {
         // after it (`TimerAlerts.kt:97`) — is ``HouseholdRoot/init()``,
         // unchanged in order, and built the first time the household side
         // shows.
-        _scene = StateObject(wrappedValue: RoomModeScene(launch: launch, roomActive: roomActive))
+        let scene = RoomModeScene(launch: launch, roomActive: roomActive)
+        _scene = StateObject(wrappedValue: scene)
+        // Phone backup's background task, registered before launch ends as
+        // BGTaskScheduler requires. It runs only on the household side.
+        PhoneBackupBackground.register(scene: scene)
     }
 
     var body: some Scene {
@@ -199,6 +203,7 @@ struct DomovoiApp: App {
 /// reasons here.
 struct HouseholdRootView: View {
     let root: HouseholdRoot
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         AppShellView(model: root.model)
@@ -249,6 +254,22 @@ struct HouseholdRootView: View {
                 // Settings → Phone calendars reads the bridge from here
                 // (``PhoneCalendarsBridge``, 1.3.0).
                 .environment(root.calendars)
+                // Calls (1.6.0): the call on the app's own screen, Settings'
+                // card, and the ringing line kept while the app runs.
+                .environment(root.calls.model)
+                .safeAreaInset(edge: .bottom, spacing: 0) { CallsCallCard(calls: root.calls.model) }
+                // Calls from away (C2/C3): the away screen's Call buttons,
+                // the in-call screen, and what away calling is told.
+                .environment(root.calls.away)
+                .modifier(AwayCallsLifecycle(shell: root.model, calls: root.calls.away))
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    root.calls.scene(active: phase == .active, background: phase == .background)
+                }
+                // Phone backup: Files' entry, Home's card and the screen.
+                .environment(root.backup)
+                #if DEBUG
+                .modifier(VideoFeedHarness(root: root))
+                #endif
     }
 }
 
@@ -484,3 +505,37 @@ extension Color {
 #Preview {
     FirstRunView()
 }
+
+#if DEBUG
+/// Simulator-only: `-DomovoiVideoFeedHarness` presents the video feed over the
+/// app with a fake list, so the drop on leaving can be watched without a house.
+/// Not in a Release build.
+private struct VideoFeedHarness: ViewModifier {
+    let root: HouseholdRoot
+    @State private var shown = ProcessInfo.processInfo.arguments.contains("-DomovoiVideoFeedHarness")
+    @State private var videos: VideosModel?
+    @State private var posters: VideoPosterStore?
+
+    private var open: OpenVideoFeed {
+        OpenVideoFeed(
+            from: .grid,
+            videos: (0..<3).map { VideoRow(libraryID: "demo", rel: "clip\($0).mp4", name: "clip\($0).mp4", title: "Clip \($0)") },
+            start: 0,
+            resumeSec: 0
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $shown) {
+            if let videos, let posters {
+                VideoFeedView(open: open, videos: videos, posters: posters, model: root.model)
+            } else {
+                Color.black.onAppear {
+                    videos = VideosModel(in: root.model.container, deviceID: nil)
+                    posters = VideoPosterStore(in: root.model.container)
+                }
+            }
+        }
+    }
+}
+#endif

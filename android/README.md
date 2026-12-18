@@ -15,7 +15,7 @@ administration is the deliberate exception — see *Settings* below.
 | ABIs | arm64-v8a, armeabi-v7a, x86_64, x86 (the on-device assistant on the 64-bit ones only; see *ABIs and APKs*) |
 | Networking | OkHttp + kotlinx.serialization (thin JSON client mirroring `web/static/data.js`) |
 | Realtime | One OkHttp WebSocket to `/ws/state`, subscribe-all, exponential-backoff reconnect (1s → 15s) — `net/StateBus.kt` |
-| Playback | Media3 ExoPlayer behind a `MediaSessionService` (background audio + media notification); one queue for library / radio / podcasts / audiobooks; casting to satellite rooms via the admin music endpoints |
+| Playback | Media3 ExoPlayer behind a `MediaSessionService` (background audio + media notification); one queue for library / radio / podcasts / audiobooks; casting to satellite rooms via the admin music endpoints; a Now Playing home-screen widget (`widget/`, RemoteViews) that mirrors the media session and runs the notification's own commands |
 | Images | Coil |
 | Alerts | A notification when a timer or reminder goes off anywhere in the house: live over `/ws/state`, plus a local `AlarmManager` mirror for when the socket is down — `alerts/` |
 | On-device assistant | LiteRT-LM running Gemma 4 E2B on the phone, no server needed (64-bit installs with 8 GB of memory or more; see *On-device assistant*) |
@@ -77,6 +77,7 @@ a 64-bit process whose class loader finds `liblitertlm_jni.so`).
 | `libandroidx.graphics.path.so`, `libdatastore_shared_counter.so` | yes | yes | yes | yes | AndroidX |
 | `libimage_processing_util_jni.so`, `libsurface_util_jni.so` (room mode's QR scanner) | yes | yes | yes | yes | CameraX 1.4.2 |
 | `libdomovoi_tor.so` (chat from away's Tor: Arti) | yes | yes | yes | yes | built from `../native/domovoi-tor/`; the build fetches the published copy and checks its SHA-256 (`domovoiTorLibs`), or takes a local build with `-Pdomovoi.tor.fromSource` |
+| `libdomovoi_calls.so` (calls from away: the direct link and Opus) | yes | yes | yes | yes | built from `../native/domovoi-calls/`; the build fetches the published copy (`domovoi-calls-1.0.2`) and checks its SHA-256 (`domovoiCallsLibs`), or takes a local build with `-Pdomovoi.calls.fromSource` |
 
 **16 KB pages.** Every 64-bit library is built with 16 KB aligned LOAD
 segments and stored uncompressed at a 16 KB offset in the APK, so it maps
@@ -444,13 +445,15 @@ the feature is first used.
 |---|---|
 | `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE` | Reach the Domovoi server; tell Wi-Fi from mobile data; room mode's Wi-Fi link facts |
 | `READ_MEDIA_AUDIO`, `READ_MEDIA_VIDEO`, `READ_MEDIA_IMAGES` (Android 13+), `READ_EXTERNAL_STORAGE` (up to Android 12L), `WRITE_EXTERNAL_STORAGE` (up to Android 9) | The phone's own Music, Videos and Files tabs; saving downloads. Folders in Files come through the system picker, never an all-files permission |
+| `READ_MEDIA_VISUAL_USER_SELECTED` (Android 14+) | Lets the person allow only the photos and videos they select, and keeps that choice; the Files and Videos tabs and phone backup then see only those, and the backup screen says so ("change selection") |
+| `ACCESS_MEDIA_LOCATION` (Android 10+) | Phone backup (and an upload to the house) keeps the place already written in a photo; asked once with its reason, optional. Never the phone's own location |
 | `POST_NOTIFICATIONS` (Android 13+) | Timer and reminder alerts, downloads, room mode |
 | `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` | The chat mic, drop-ins and room mode; asked on first use |
 | `CAMERA` (optional hardware) | Scanning a room code; taking a picture for a phone chat; asked on first use |
 | `FOREGROUND_SERVICE` with `MEDIA_PLAYBACK`, `DATA_SYNC`, `MICROPHONE` | Music playback; the model download; room mode's microphone |
 | `WAKE_LOCK` | Keeps playback, downloads and a room awake |
 | `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED` | Timers ring on time with the app closed; re-armed after a restart. The person's own "Alarms & reminders" grant on Android 12 and later |
-| `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION` | A phone chat's "where am I" (approximate) and the Wi-Fi network's name (precise); optional, asked on first use |
+| `ACCESS_COARSE_LOCATION` | A phone chat's "where am I" (approximate only); optional, asked on first use. No build declares precise or background location (`ManifestPermissionsTest` checks the merged manifest), so a phone chat can't read the Wi-Fi network's name and says so |
 | `READ_CONTACTS`, `READ_CALENDAR` | A phone chat calling or texting by name; reading the phone's own calendar; optional, asked on first use |
 | `com.android.alarm.permission.SET_ALARM` | A phone chat's timers and alarms in the Clock app; a normal permission, no prompt |
 
@@ -491,10 +494,11 @@ one credential the app has. The rules, all unit-tested under
     SSID that hands out a different lease is a change too). A proof
     stands at most ten minutes on one network, is taken again whenever
     the app comes back to the foreground after a spell away, and a proof
-    that straddled a network change is thrown away. The Wi-Fi SSID/BSSID
-    join the fingerprint only where the app may read them (the network
-    check never asks for location; a phone chat's optional Wi-Fi-name
-    permission, below, is a separate question).
+    that straddled a network change is thrown away. The Wi-Fi network's
+    name and access point would join the fingerprint where Android shows
+    them, but it masks them from an app without precise location, which
+    this app never declares; the addresses, gateways and DHCP server are
+    what catch a roam.
   - **The pin is the trust decision:** the picker's dialog shows the key
     the server advertises (compare it with the dashboard's Settings →
     About & updates) and pins it when you say yes, so the first proof has to match
@@ -650,8 +654,10 @@ phone*.
   Disturb (and the ringer, for "on silent");
   which phone and Android; which model is answering; the connected
   Bluetooth headphones (Android's audio outputs, no permission); and, with
-  permission, the phone's own calendar, where am I (the last fix Android
-  has, as coordinates: no address lookup) and the Wi-Fi network's name.
+  permission, the phone's own calendar and where am I (the last fix
+  Android has, as coordinates: no address lookup). Asked the Wi-Fi
+  network's name, it says plainly that it can't see it (Android shows it
+  only with precise location, which the app never asks for).
   The weather says plainly that a phone chat doesn't use the internet.
 - **Library fast paths** (`LibraryQuestions`): "do I have songs by…",
   "do I have a video called…", "where did I leave off in…", "which
@@ -675,8 +681,7 @@ phone*.
   offered (`resolveActivity`, with the manifest's `<queries>`). Timers and
   alarms through the Clock app work the same way (see *Actions*, below).
 - **Permissions, asked on first use, always optional**: approximate
-  location (where am I), precise location (only for the Wi-Fi name, with
-  its own reason), contacts (calling or texting by name), the
+  location (where am I; never precise), contacts (calling or texting by name), the
   calendar (reading it), the camera (taking a picture for a chat; the room-code
   scanner asks for it too). The chat's card gives the one-line reason, then
   Android's dialog; "not now" or a refusal is kept
@@ -1386,6 +1391,53 @@ handshake against the phone's key.
   app asks `GET /api/away/status` the next time it is home and says why;
   `enrolled: false` (a new household token, or the phone was removed)
   offers setting up again.
+
+## Calls from away
+
+Calls between this phone and the house's rooms while the phone is away
+(1.6.0, C2/C2b/C3; the house side is `domovoi/calls_away.py` and
+`domovoi/calls_away_media.py`, the wire is docs/API_REFERENCE.md "Calls
+from away"). The audio needs `libdomovoi_calls.so` (`native/domovoi-calls`:
+UDX + secret-stream + libopus 1.5.2 with in-band FEC and DTX). Its release
+isn't published yet, so a build carries it only with
+`-Pdomovoi.calls.fromSource` (or `-Pdomovoi.calls.url`); without it
+`DirectCallMedia.available` is false and no call control shows.
+
+- **The binding** is `calls/NativeDirectMedia.kt`, the only file that uses
+  the JNI calls (`calls/direct/NativeCalls.kt`), behind the interfaces in
+  `calls/DirectMedia.kt`: prepare (the call's key pair, token half and
+  `pq_half`, its UDP socket and that socket's addresses, and one STUN lookup
+  through the call's own socket, the next server when one doesn't answer,
+  at most two at 1.5 s each, only through servers the same house listed
+  while allowing outside lookups: its `call.listen` answer keeps its list,
+  `"outside_lookups": false` clears it, and a listen that says nothing
+  leaves the list an earlier `call.media` answer kept; so even a house's
+  first call carries its "stun" candidate, and nothing is asked when a
+  listen comes), open (`dc_link_connect`, a thread
+  waiting for CONNECTED or FAILED, a reader thread on the messages), the
+  codec (PCM as 640-byte little-endian frames; DTX's silence is a 1- or
+  2-byte packet, sent as it is). Away calling shows wherever the library
+  loads, the house's `call.listen` answers `"audio": true` and its signed
+  away status says `"calls": 1` (`AwayCallGate`).
+- **The engine** (`calls/AwayCallEngine.kt`): `call.start` (only from the
+  app's open screen: the Call buttons above Chat away) or `call.answer` (a
+  ring on the ring-only link, or on Chat's own `call.listen`), then
+  `call.media` with the phone's half (a fresh key pair and token half from
+  the native side, a fresh `pq_half`, only globally routable candidates),
+  the link run with the call's psk and attempt id, `call.result`, and the
+  audio: 20 ms frames of 16 kHz mono in, encoded and sent; back through a
+  jitter buffer, decoded, a lost frame recovered from the next packet's
+  FEC or concealed (`calls/CallMediaSession.kt`, the helper's
+  `fh_direct/src/call.js` rule for rule). Every `ERR`'s `detail` is shown
+  as written; "Future-proof" shows only when `connected` said
+  `future_proof`.
+- **While a call is on**, the ring service (`calls/CallRingService.kt`)
+  runs with the microphone type too and its notification says "Domovoi
+  call", and the call holds transient audio focus in
+  `MODE_IN_COMMUNICATION` (`calls/CallAudio.kt`); the earpiece unless the
+  person picks Speaker. The rooms a phone away can call are read at home
+  (`GET /api/satellites`, rooms with an echo-cancelling microphone) and
+  kept per server.
 
 ## Room mode
 

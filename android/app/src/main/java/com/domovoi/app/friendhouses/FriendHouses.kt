@@ -36,6 +36,11 @@ import kotlinx.serialization.json.Json
 /** The route a friend houses notification's tap asks MainActivity for. */
 const val FRIEND_HOUSES_ROUTE = "friend-houses"
 
+/** Extra on that tap: which Friend houses tab to open on. Only a share's
+ *  notification sends it ([FH_TAB_SHARES]: "photos & files"). */
+const val EXTRA_FH_TAB = "com.domovoi.app.extra.FRIEND_HOUSES_TAB"
+const val FH_TAB_SHARES = "shares"
+
 /** The gate as the shell reads it: the last verdict, for the server it
  *  came from (normalised). */
 data class FhGateState(val server: String = "", val availability: FhAvailability = FhAvailability.Hidden) {
@@ -72,6 +77,9 @@ class FriendHouses(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val api = FriendHousesApi(apiClient)
+
+    /** Photos and files between friend houses (1.6.0). */
+    val shares = FriendSharesApi(apiClient)
     private val notifier = FriendHouseNotifier(ctx)
 
     private val _state = MutableStateFlow(FhGateState())
@@ -79,6 +87,7 @@ class FriendHouses(
 
     private val alerts = FriendHouseAlerts(
         api = api,
+        shareApi = shares,
         store = PrefsFhSeenStore(ctx),
         sink = notifier,
         serverUrl = { prefs.serverUrl.value },
@@ -175,9 +184,17 @@ class FriendHouses(
         if (server.isNotBlank()) notifier.withdraw(serverKey(server), house)
     }
 
+    /** These arrivals were seen on the Shares list: their notifications go
+     *  (the tick learns the rest at its next look). */
+    fun sharesSeen(ids: List<String>) {
+        val server = prefs.serverUrl.value
+        if (server.isBlank()) return
+        ids.filter { FhSharePaths.isShareId(it) }.forEach { notifier.withdraw(serverKey(server), FhNotify.shareTag(it)) }
+    }
+
     /** The background sync's tick (TimerSyncReceiver). Never throws. */
     suspend fun onBackgroundTick(): FhTick =
-        alerts.backgroundTick(onLan = runCatching { Discovery.onLan(ctx) }.getOrDefault(false))
+        alerts.backgroundTick(onLan = Discovery.onLanSettled(ctx))
 
     private companion object {
         const val TAG = "FriendHouses"
@@ -201,9 +218,11 @@ class FriendHouseNotifier(context: Context) : FhSink {
     companion object {
         const val CHANNEL_ID = "friend_houses"
         const val CHANNEL_NAME = "Friend houses"
-        const val CHANNEL_DESCRIPTION = "Messages from friend houses: $FH_DESCRIPTION"
+        const val CHANNEL_DESCRIPTION = "Messages, photos and files from friend houses: $FH_DESCRIPTION"
         const val GROUP = "friend_houses"
         const val PUBLIC_TITLE = "A message from a friend house"
+        /** A share's lock-screen version: no names, no count. */
+        const val SHARE_PUBLIC_TITLE = "Photos or files from a friend house"
         const val ACTION_OPEN = "com.domovoi.app.action.OPEN_FRIEND_HOUSES"
         private const val TAG = "FriendHouseNotifier"
 
@@ -234,12 +253,13 @@ class FriendHouseNotifier(context: Context) : FhSink {
 
     override fun canPost(): Boolean = canPost(ctx)
 
-    private fun openIntent(house: String): PendingIntent = PendingIntent.getActivity(
+    private fun openIntent(house: String, share: Boolean): PendingIntent = PendingIntent.getActivity(
         ctx,
         house.hashCode(),
         Intent(ctx, MainActivity::class.java)
             .setAction(ACTION_OPEN)
             .putExtra(EXTRA_ROUTE, FRIEND_HOUSES_ROUTE)
+            .apply { if (share) putExtra(EXTRA_FH_TAB, FH_TAB_SHARES) }
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -256,14 +276,14 @@ class FriendHouseNotifier(context: Context) : FhSink {
     override fun post(serverKey: String, note: FhNote) {
         // A room shows no household message, whoever asks.
         if (HouseholdLock.roomModeActive || !canPost()) return
-        val public = base().setContentTitle(PUBLIC_TITLE).build()
+        val public = base().setContentTitle(if (note.share) SHARE_PUBLIC_TITLE else PUBLIC_TITLE).build()
         // Plain strings only: no Html, no links, no styled spans.
         val builder = base()
             .setContentTitle(note.title)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
-            .setContentIntent(openIntent(note.house))
+            .setContentIntent(openIntent(note.house, note.share))
         if (note.count > 1) builder.setNumber(note.count)
         note.text?.let {
             builder.setContentText(it)
@@ -298,10 +318,19 @@ class FriendHouseNotifier(context: Context) : FhSink {
 }
 
 @Serializable
-private data class SeenRecord(val unread: Int = 0, val lastIds: Map<String, Long> = emptyMap())
+private data class SeenRecord(
+    val unread: Int = 0,
+    val lastIds: Map<String, Long> = emptyMap(),
+    val sharesTotal: Int? = null,
+    /** An older build's share ids, kept without their kind: read once as
+     *  "either kind" ([FhSeen.shareKinds] ""), never written again. */
+    val shareIds: Set<String> = emptySet(),
+    /** Share id to the event kind dealt with. */
+    val shareKinds: Map<String, String> = emptyMap(),
+)
 
 /** [FhSeen] per server, in the app's private preferences (the app opts
- *  out of backups). House keys and numbers only: no text. */
+ *  out of backups). House keys, share ids and numbers only: no text. */
 class PrefsFhSeenStore(context: Context) : FhSeenStore {
     private val prefs = context.applicationContext.getSharedPreferences("friend_houses", Context.MODE_PRIVATE)
     private val codec = MapSerializer(String.serializer(), SeenRecord.serializer())
@@ -311,15 +340,20 @@ class PrefsFhSeenStore(context: Context) : FhSeenStore {
         runCatching { json.decodeFromString(codec, prefs.getString(KEY, null) ?: "{}") }.getOrDefault(emptyMap())
 
     override suspend fun read(serverKey: String): FhSeen? =
-        all()[serverKey]?.let { FhSeen(it.unread, it.lastIds) }
+        all()[serverKey]?.let { r ->
+            FhSeen(r.unread, r.lastIds, r.sharesTotal, r.shareIds.associateWith { "" } + r.shareKinds)
+        }
 
     override suspend fun write(serverKey: String, seen: FhSeen) {
         val ids = seen.lastIds.filterKeys { FhPaths.isHouseKey(it) }
-        val next = all() + (serverKey to SeenRecord(seen.unread, ids))
+        val shares = seen.shareKinds.filter { (id, kind) -> FhSharePaths.isShareId(id) && KIND.matches(kind) }
+        val next = all() + (serverKey to SeenRecord(seen.unread, ids, seen.sharesTotal, shareKinds = shares))
         prefs.edit().putString(KEY, json.encodeToString(codec, next)).apply()
     }
 
     private companion object {
         const val KEY = "seen"
+        /** An event kind as the server writes them (or "", an older build's id). */
+        val KIND = Regex("[a-z_]{0,32}")
     }
 }

@@ -150,6 +150,11 @@ internal data class HomeNowPlaying(
     // The group this room is in (V060), null outside one. A member room's
     // state and song are already its host's: the server answers so.
     val group: NowPlayingGroup? = null,
+    // 1.6.0: the room's live stream (its host's in a group), what a phone
+    // listening along plays, and the phones listening along now: the same
+    // now_playing Music reads.
+    val stream_url: String? = null,
+    val listeners: List<com.domovoi.app.listenalong.ListenerRow> = emptyList(),
 )
 
 @Serializable
@@ -477,6 +482,24 @@ internal fun roomSong(r: HomeRoom): HomeSong? {
     return if (np.state == "play" || np.state == "pause") np.song else null
 }
 
+/**
+ * A room's now-playing as Music's room cards read it, for Listen along on
+ * Home (1.6.0): the same Join rule ([com.domovoi.app.ui.screens.music.showsJoin])
+ * then decides. Null for a room offline, or while the read is a stale one
+ * (the core down, or a kept read): what it plays now isn't known.
+ */
+internal fun homeListenRoom(r: HomeRoom, stale: Boolean): com.domovoi.app.ui.screens.music.NowPlayingRoom? {
+    val np = r.now_playing ?: return null
+    if (!r.online || stale) return null
+    return com.domovoi.app.ui.screens.music.NowPlayingRoom(
+        roomId = r.room_id,
+        state = np.state,
+        group = np.group,
+        streamUrl = np.stream_url,
+        listeners = np.listeners,
+    )
+}
+
 /** Playing, then paused, then online and quiet, then waiting, then offline. */
 internal fun roomRank(r: HomeRoom): Int {
     val np = r.now_playing
@@ -625,6 +648,46 @@ internal fun roomQuietText(r: HomeRoom, stale: Boolean, lastSeen: String?, heldA
     r.status == "waiting" -> "set up, not connected yet"
     lastSeen != null -> "last seen ${relTime(lastSeen)}"
     else -> "never connected"
+}
+
+// ─── Is my house OK? ──────────────────────────────────────────────────────
+
+/** One check of GET /api/house-check (only what Home reads). */
+@Serializable
+internal data class HouseCheckItem(
+    val key: String = "",
+    // ok | warn | err | idle | info
+    val tone: String? = null,
+)
+
+/** GET /api/house-check (1.6.0, "Is my house OK?"): the house's one
+ *  sentence from what it already knows. The server follows "Who sees
+ *  problems" itself: `audience` `none` (and `ok` null) under "admins only". */
+@Serializable
+internal data class HouseCheck(
+    val ok: Boolean? = null,
+    val summary: String? = null,
+    val attention: Int? = null,
+    val checks: List<HouseCheckItem> = emptyList(),
+    val audience: String? = null,
+)
+
+/** What Home's "is my house OK?" card says, or null for no card (web
+ *  HomeHouseCheckLine): nothing read, nothing the household may see, or no
+ *  answer. A shared screen shows the count at most, as Health does. */
+internal fun houseCheckLine(doc: HouseCheck?, shared: Boolean): Pair<Tone, String>? {
+    val summary = doc?.summary ?: return null
+    val ok = doc.ok ?: return null
+    if (doc.audience == "none") return null
+    val tone = when {
+        ok -> Tone.Ok
+        doc.checks.any { it.tone == "err" } -> Tone.Err
+        else -> Tone.Warn
+    }
+    val text = if (!shared) summary
+    else if (ok) "Everything looks fine."
+    else plural(doc.attention ?: 0, "thing needs", "things need") + " attention."
+    return tone to text
 }
 
 // ─── Needs attention ──────────────────────────────────────────────────────

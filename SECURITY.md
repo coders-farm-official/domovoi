@@ -178,6 +178,14 @@ libraries) and, on a release that carries the Android app,
 against vulnerability databases. They are in `SHA256SUMS` and attested
 like every other file.
 
+From 1.6.0 a release also carries **`domovoi-fh-direct-modules.tar`**: the
+JavaScript modules of the fast-transfer helper (faster direct connections
+between friend houses), made from `domovoi/fh_direct/package-lock.json` by
+`scripts/dev/fh_direct_vendor.sh`, the same script CI runs. A server
+downloads it from its own release and uses it only when its SHA-256 is the
+one that version's code pins in `domovoi/fh_direct/vendor.json`; it never
+runs npm. It is in `SHA256SUMS` and attested like every other file.
+
 ## Where the release key lives
 
 - Releases are signed with a key held as a secret of the repository's

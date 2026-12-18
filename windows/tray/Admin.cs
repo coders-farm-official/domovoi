@@ -76,10 +76,29 @@ namespace Domovoi.Windows.Tray
             return CopyLogsArguments(dest) + " --note " + note;
         }
 
+        // The helper's memory verb (MemoryShare.cs): a whole number of GB,
+        // and --restart only when the person confirmed a restart.
+        public static string MemoryArguments(int gb, bool restart)
+        {
+            if (gb < 1 || gb > 4096) throw new ArgumentException("not a memory size");
+            return "memory --gb " + Inv.S(gb) + (restart ? " --restart" : "");
+        }
+
         // Runs exe elevated (Windows asks first) and waits. Null when it
         // ran and exited 0; "cancelled" when the person said no; else why.
         public static string RunElevated(string exe, string args, int timeoutMs)
         {
+            int code;
+            string why = RunElevated(exe, args, timeoutMs, out code);
+            if (why == null && code != 0) return "it stopped with code " + Inv.S(code);
+            return why;
+        }
+
+        // The same, with the exit code (-1 when it didn't run to the end);
+        // null when it ran to the end, whatever its code.
+        public static string RunElevated(string exe, string args, int timeoutMs, out int exitCode)
+        {
+            exitCode = -1;
             var psi = new ProcessStartInfo(exe, args)
             {
                 UseShellExecute = true,
@@ -93,7 +112,8 @@ namespace Domovoi.Windows.Tray
                 {
                     if (p == null) return "Windows didn't start it";
                     if (!p.WaitForExit(timeoutMs)) return "it is still running";
-                    return p.ExitCode == 0 ? null : "it stopped with code " + Inv.S(p.ExitCode);
+                    exitCode = p.ExitCode;
+                    return null;
                 }
             }
             catch (Win32Exception e)

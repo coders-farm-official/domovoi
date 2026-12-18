@@ -541,7 +541,9 @@ final class DocumentsSheetModelTests: XCTestCase {
             XCTFail("an unreachable file did not fail the editor: \(model.load)")
             return
         }
-        XCTAssertTrue(said.hasPrefix("Couldn't load:"), "the editor says \(said)")
+        // Testing 160 (FS-1, Android's `editorLoadText`): the house's own
+        // sentence, or "Loading failed. Try again.", with no "Couldn't load:".
+        XCTAssertEqual("Loading failed. Try again.", said)
         XCTAssertFalse(
             said.contains("isn't a spreadsheet"),
             "a file that never arrived was reported as a broken spreadsheet"

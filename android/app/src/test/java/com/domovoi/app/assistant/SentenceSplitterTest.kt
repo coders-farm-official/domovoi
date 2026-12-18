@@ -74,6 +74,16 @@ class SentenceSplitterTest {
         assertEquals("very important", SentenceSplitter.speakable("__very__ important"))
     }
 
+    @Test fun aPathArrowIsSaidAsThen() {
+        assertEquals(
+            "Open Settings, then Household, then Friend Houses.",
+            SentenceSplitter.speakable("Open **Settings → Household → Friend Houses**."),
+        )
+        assertEquals("Files, then Pictures", SentenceSplitter.speakable("Files ➡️ Pictures"))
+        assertEquals("Music, then Rooms", SentenceSplitter.speakable("Music,→Rooms"))
+        assertEquals("a lone arrow isn't a step", "→ next", SentenceSplitter.speakable("→ next"))
+    }
+
     @Test fun codeBlocksAreNotRead() {
         assertEquals(listOf("Run this:", "Done."), split("Run this:\n```kotlin\nprintln(1)\nval x = 2. y\n```\nDone."))
         val streamed = split("Run this:\n``", "`\nprint", "ln(1)\n``", "`\nDone.")

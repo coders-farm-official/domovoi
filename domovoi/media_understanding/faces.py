@@ -189,8 +189,11 @@ class Group:
 
 
 async def _groups(s: Any) -> list[Group]:
+    """This house's own groups and the named ones: a group of a friend's
+    received faces is never one a face of this house's photos joins."""
     rows = (await s.execute(text(
-        "SELECT id, person_id, hidden, centroid FROM face_groups WHERE model = :m AND centroid IS NOT NULL"),
+        "SELECT id, person_id, hidden, centroid FROM face_groups WHERE model = :m AND centroid IS NOT NULL "
+        "AND (from_house IS NULL OR person_id IS NOT NULL)"),
         {"m": MODEL})).all()
     out = []
     for r in rows:
@@ -310,6 +313,12 @@ async def store(s: Any, item_id: int, found: list[Found], *, at_s: float | None 
         return []
     deny = await _denylist(s)
     groups = await _groups(s)
+    # A photo received from a friend house (owner question 17): its faces
+    # group only with that friend's received faces, never with this house's
+    # people and never suggested as one of them (guardrails a, c, f).
+    from_house = await received_from(s, item_id)
+    if from_house is not None:
+        groups = await _received_groups(s, from_house)
     ids = []
     for f in found:
         emb = unit(f.embedding)
@@ -320,9 +329,225 @@ async def store(s: Any, item_id: int, found: list[Found], *, at_s: float | None 
             "VALUES (:i, :t, :t, :b, :q, :e, :m) RETURNING id"),
             {"i": item_id, "t": at_s, "b": [float(x) for x in f.box], "q": float(f.quality),
              "e": to_bytes(emb), "m": MODEL})).scalar())
-        await assign(s, fid, emb, groups=groups)
+        if from_house is not None:
+            await _assign_received(s, fid, emb, groups, from_house)
+        else:
+            await assign(s, fid, emb, groups=groups)
         ids.append(fid)
     return ids
+
+
+# ─── One photo, several files (V116, catalog.pair_photos) ────────────────
+
+#: What a person did to a face: confirmed it (named, or "not this group"),
+#: or said who it is not.
+PERSON_MADE = "(confirmed OR cardinality(rejected_person_ids) > 0)"
+
+
+async def carry_to_shown(s: Any, library_id: str) -> list[int]:
+    """A photo's members Photos doesn't show (``paired_jpeg_id`` set) hand
+    the faces a person confirmed or corrected to the member shown, the same
+    photo, so nothing people did is lost when an edit arrives or is
+    reverted. Each keeps ``carried_from`` (where it was detected) until it
+    is matched with a face found on the shown file (:func:`match_carried`).
+    Machine-made faces are left for the walker to drop. Returns the shown
+    items that received faces."""
+    rows = (await s.execute(text(
+        "UPDATE media_faces f SET item_id = m.paired_jpeg_id, carried_from = COALESCE(f.carried_from, f.item_id) "
+        "FROM media_items m WHERE m.id = f.item_id AND m.library_id = :l AND m.kind = 'image' "
+        "AND m.paired_jpeg_id IS NOT NULL AND (f.confirmed OR cardinality(f.rejected_person_ids) > 0) "
+        # One that matched nothing there and went back is kept where it is.
+        "AND f.carried_from IS DISTINCT FROM f.item_id RETURNING f.item_id"),
+        {"l": library_id})).all()
+    return sorted({int(r[0]) for r in rows})
+
+
+async def match_carried(s: Any, item_id: int, *, settle: bool) -> dict[str, int]:
+    """Put each carried face (a confirmation from another file of the same
+    photo) on the face found on this file that matches it best (at least
+    :data:`NAMED_MATCH`): that face takes its person, confirmation and
+    rejections, and the carried row goes. With ``settle`` (this file's faces
+    are found), one that matches nothing goes back to the file it was
+    detected on, still marked, and is never deleted."""
+    carried = (await s.execute(text(
+        "SELECT id, embedding, person_id, confirmed, rejected_person_ids, group_id, carried_from "
+        "FROM media_faces WHERE item_id = :i AND carried_from IS NOT NULL ORDER BY id"), {"i": item_id})).all()
+    if not carried:
+        return {"matched": 0, "kept": 0}
+    fresh = (await s.execute(text(
+        "SELECT id, embedding, group_id FROM media_faces WHERE item_id = :i AND carried_from IS NULL "
+        f"AND NOT {PERSON_MADE} ORDER BY id"), {"i": item_id})).all()
+    pairs = []
+    for c in carried:
+        ce = from_bytes(c[1])
+        for f in fresh:
+            fe = from_bytes(f[1])
+            if ce is not None and fe is not None:
+                sim = float(unit(ce) @ unit(fe))
+                if sim >= NAMED_MATCH:
+                    pairs.append((sim, c, f))
+    pairs.sort(key=lambda p: -p[0])
+    done_c: set[int] = set()
+    done_f: set[int] = set()
+    touched: set[int | None] = set()
+    for _sim, c, f in pairs:
+        if int(c[0]) in done_c or int(f[0]) in done_f:
+            continue
+        done_c.add(int(c[0]))
+        done_f.add(int(f[0]))
+        touched.update({c[5], f[2]})
+        await s.execute(text("DELETE FROM media_faces WHERE id = :c"), {"c": int(c[0])})
+        await s.execute(text(
+            "UPDATE media_faces SET person_id = :p, confirmed = :k, rejected_person_ids = :r, "
+            "group_id = COALESCE(CAST(:g AS BIGINT), group_id) WHERE id = :f"),
+            {"p": c[2], "k": bool(c[3]), "r": list(c[4] or []), "g": c[5], "f": int(f[0])})
+    kept = 0
+    if settle:
+        for c in carried:
+            if int(c[0]) in done_c or c[6] is None or int(c[6]) == item_id:
+                continue
+            kept += 1
+            # Back to the file it came from while that file is there; a
+            # file gone (an edit reverted) would take it with it, so then
+            # it stays here, marked as kept here.
+            there = (await s.execute(text(
+                "SELECT 1 FROM media_items WHERE id = :h AND missing_since IS NULL"), {"h": int(c[6])})).first()
+            await s.execute(text("UPDATE media_faces SET item_id = :h, carried_from = :h WHERE id = :c"),
+                            {"h": int(c[6]) if there else item_id, "c": int(c[0])})
+    if touched:
+        await refresh(s, touched)
+    return {"matched": len(done_c), "kept": kept}
+
+
+async def faces_found_on(s: Any, item_id: int) -> bool:
+    """Whether the face stage has run to the end on this file."""
+    return (await s.execute(text(
+        "SELECT 1 FROM media_item_stages WHERE item_id = :i AND analyser = :a AND state = 'done'"),
+        {"i": item_id, "a": ANALYSER})).first() is not None
+
+
+async def _received_groups(s: Any, house: bytes) -> list[Group]:
+    """The unnamed groups of one friend's received faces, loaded directly
+    (:func:`_groups` leaves them out, so this house's faces never join them)."""
+    rows = (await s.execute(text(
+        "SELECT id, person_id, hidden, centroid FROM face_groups WHERE model = :m AND centroid IS NOT NULL "
+        "AND from_house = :h AND person_id IS NULL"), {"m": MODEL, "h": house})).all()
+    out = []
+    for r in rows:
+        c = from_bytes(r[3])
+        if c is not None:
+            out.append(Group(int(r[0]), r[1], bool(r[2]), c))
+    return out
+
+
+async def _face_house(s: Any, face_id: int) -> bytes | None:
+    """The friend house a face's photo was received from, or None."""
+    row = (await s.execute(text(
+        "SELECT fp.house_key FROM media_faces f JOIN friend_shared_photos fp ON fp.item_id = f.item_id "
+        "AND fp.direction = 'in' WHERE f.id = :f LIMIT 1"), {"f": face_id})).first()
+    return bytes(row[0]) if row else None
+
+
+async def _regroup_one(s: Any, face_id: int, emb: np.ndarray, rejected: Iterable[int] = (),
+                       groups: list[Group] | None = None, cache: dict[bytes, list[Group]] | None = None) -> int:
+    """Group one face again after a hand edit: a received photo's face only
+    among that friend's received faces (never suggested as one of this
+    house's people), any other the ordinary way."""
+    house = await _face_house(s, face_id)
+    if house is None:
+        return await assign(s, face_id, emb, rejected, groups=groups)
+    cache = cache if cache is not None else {}
+    if house not in cache:
+        cache[house] = await _received_groups(s, house)
+    return await _assign_received(s, face_id, emb, cache[house], house)
+
+
+async def received_from(s: Any, item_id: int) -> bytes | None:
+    """The friend house a photo was received from (V111), or None for this
+    house's own photos."""
+    row = (await s.execute(text(
+        "SELECT house_key FROM friend_shared_photos WHERE item_id = :i AND direction = 'in' LIMIT 1"),
+        {"i": item_id})).first()
+    return bytes(row[0]) if row else None
+
+
+async def _assign_received(s: Any, face_id: int, emb: np.ndarray, groups: list[Group], house: bytes) -> int:
+    """A received photo's face: into the nearest group of that friend's
+    received faces, or a new one marked with the friend. Never a person."""
+    g = None
+    if groups:
+        sims = np.stack([x.centroid for x in groups]) @ emb
+        i = int(np.argmax(sims))
+        if sims[i] >= GROUP_MATCH:
+            g = groups[i]
+    if g is None:
+        gid = int((await s.execute(text(
+            "INSERT INTO face_groups (person_id, hidden, centroid, model, from_house) "
+            "VALUES (NULL, false, :c, :m, :h) RETURNING id"),
+            {"c": to_bytes(emb), "m": MODEL, "h": house})).scalar())
+        groups.append(Group(gid, None, False, emb))
+    else:
+        gid = g.id
+        n = int((await s.execute(text("SELECT count(*) FROM media_faces WHERE group_id = :g"),
+                                 {"g": gid})).scalar() or 0)
+        g.centroid = unit(g.centroid * max(n, 1) + emb)
+        await s.execute(text("UPDATE face_groups SET centroid = :c, updated_at = now() WHERE id = :g"),
+                        {"c": to_bytes(g.centroid), "g": gid})
+    await s.execute(text(
+        "UPDATE media_faces SET group_id = :g, person_id = NULL, confirmed = false WHERE id = :f"),
+        {"g": gid, "f": face_id})
+    return gid
+
+
+async def items_showing_children(s: Any, item_ids: list[int]) -> list[int]:
+    """Of these photos, the ones showing someone marked as a child (a face
+    named or suggested as them): a friend share waits for an adult's OK on
+    them (owner question 2)."""
+    if not item_ids:
+        return []
+    return [int(r[0]) for r in await s.execute(text(
+        "SELECT DISTINCT mf.item_id FROM media_faces mf LEFT JOIN face_groups g ON g.id = mf.group_id "
+        "JOIN people p ON p.id = coalesce(mf.person_id, g.person_id) "
+        "WHERE mf.item_id = ANY(CAST(:ids AS bigint[])) AND p.is_child"), {"ids": item_ids})]
+
+
+async def hold_states(s: Any, item_ids: list[int]) -> dict[int, str]:
+    """What a friend share may do with each photo while faces are on
+    (R8-SHARE-3): ``child`` (shows someone marked as a child), ``waiting``
+    (the face stage hasn't finished on it: no face rows yet doesn't mean no
+    faces), ``cannot`` (the stage skipped or failed it, or can't run without
+    its models: it will never be checked), else ``clear``. "Scanned" is the
+    face stage's own row in ``media_item_stages`` ending in ``done``."""
+    ids = sorted({int(i) for i in item_ids})
+    if not ids:
+        return {}
+    kids = set(await items_showing_children(s, ids))
+    stage = {int(r[0]): str(r[1]) for r in await s.execute(text(
+        "SELECT item_id, state FROM media_item_stages WHERE analyser = :a "
+        "AND item_id = ANY(CAST(:ids AS bigint[]))"), {"a": ANALYSER, "ids": ids})}
+    ready = face_models.ready()
+    out: dict[int, str] = {}
+    for i in ids:
+        st = stage.get(i)
+        if i in kids:
+            out[i] = "child"
+        elif st == "done":
+            out[i] = "clear"
+        elif st in ("skipped", "failed") or not ready:
+            out[i] = "cannot"
+        else:
+            out[i] = "waiting"
+    return out
+
+
+async def forget_received(s: Any, house: bytes) -> int:
+    """A friendship ended (owner question 17, guardrail d): the face data
+    of the photos received from that house goes; the photos stay."""
+    n = int((await s.execute(text(
+        "DELETE FROM media_faces WHERE item_id IN (SELECT item_id FROM friend_shared_photos "
+        "WHERE direction = 'in' AND house_key = :h AND item_id IS NOT NULL)"), {"h": house})).rowcount or 0)
+    await s.execute(text("DELETE FROM face_groups WHERE from_house = :h"), {"h": house})
+    return n
 
 
 # ─── the nightly re-group ────────────────────────────────────────────────
@@ -506,7 +731,8 @@ async def regroup_night(*, max_faces: int = REGROUP_MAX_FACES, pause: Any = _voi
 async def _load_regroup(s: Any, max_faces: int) -> tuple[list[Any], np.ndarray, list[Group]]:
     rows = (await s.execute(text(
         "SELECT id, embedding, group_id, rejected_person_ids FROM media_faces "
-        "WHERE model = :m AND NOT confirmed ORDER BY id DESC LIMIT :n"),
+        "WHERE model = :m AND NOT confirmed AND NOT EXISTS (SELECT 1 FROM friend_shared_photos fp "
+        "WHERE fp.item_id = media_faces.item_id AND fp.direction = 'in') ORDER BY id DESC LIMIT :n"),
         {"m": MODEL, "n": int(max_faces)})).all()
     deny = await _denylist(s)
     named = [g for g in await _groups(s) if g.person_id is not None]
@@ -606,8 +832,7 @@ async def person_for_name(s: Any, name: str) -> int:
         raise Refused(f"two people are called {name}; pick one of them instead")
     if found:
         return found[0][0]
-    return int((await s.execute(text(
-        "INSERT INTO people (name, notes) VALUES (:n, NULL) RETURNING id"), {"n": name})).scalar())
+    return await repo.create(name=name)
 
 
 async def group_person(s: Any, gid: int) -> int | None:
@@ -674,7 +899,7 @@ async def reject_face(s: Any, fid: int) -> dict[str, Any]:
         "UPDATE media_faces SET group_id = NULL, person_id = NULL, confirmed = false, "
         "rejected_person_ids = :r WHERE id = :f"), {"r": rej, "f": fid})
     await refresh(s, [f["group_id"]])
-    gid = await assign(s, fid, unit(from_bytes(f["embedding"])), rej)
+    gid = await _regroup_one(s, fid, unit(from_bytes(f["embedding"])), rej)
     return {"face_id": fid, "rejected_person_id": pid, "group_id": gid}
 
 
@@ -740,6 +965,16 @@ async def split_faces(s: Any, face_ids: list[int]) -> dict[str, Any]:
     src = await _group(s, int(groups.pop()))
     pid = src["person_id"]
     new = await _new_group(s, mean_unit(unit(from_bytes(r[2])) for r in rows), hidden=bool(src["hidden"]))
+    # Split off a friend's received faces: the new group stays theirs
+    # ("From <friend>"), never one of this house's own.
+    src_house = (await s.execute(text("SELECT from_house FROM face_groups WHERE id = :g"),
+                                 {"g": src["id"]})).scalar()
+    if src_house is None:
+        houses = {await _face_house(s, int(r[0])) for r in rows}
+        src_house = houses.pop() if len(houses) == 1 else None
+    if src_house is not None:
+        await s.execute(text("UPDATE face_groups SET from_house = :h WHERE id = :g"),
+                        {"h": bytes(src_house), "g": new})
     for r in rows:
         rej = sorted(set(r[3] or []) | ({pid} if pid is not None else set()))
         await s.execute(text(
@@ -756,10 +991,11 @@ async def _assign_loose(s: Any, face_ids: list[int]) -> None:
         "SELECT id, embedding, rejected_person_ids FROM media_faces WHERE id = ANY(:ids)"),
         {"ids": face_ids})).all()
     groups = await _groups(s)
+    cache: dict[bytes, list[Group]] = {}
     for fid, emb, rej in rows:
         v = from_bytes(emb)
         if v is not None:
-            await assign(s, int(fid), unit(v), list(rej or []), groups=groups)
+            await _regroup_one(s, int(fid), unit(v), list(rej or []), groups=groups, cache=cache)
 
 
 # ─── forget, and faces off ───────────────────────────────────────────────
@@ -856,10 +1092,18 @@ async def people_with_faces(s: Any) -> list[dict[str, Any]]:
 
 
 async def unnamed_groups(s: Any, *, more: bool = False, hidden: bool = False) -> list[dict[str, Any]]:
+    """Unnamed groups, biggest first. ``from_friend``: the friend house a
+    group of received faces came from (People shows them under a "From
+    <friend>" heading, owner question 17), else None."""
     rows = (await s.execute(text(
-        "SELECT g.id AS group_id, g.hidden, count(f.id) AS faces FROM face_groups g "
+        "SELECT g.id AS group_id, g.hidden, count(f.id) AS faces, "
+        "(SELECT coalesce(fr.local_name, 'a friend house') FROM friend_shared_photos fp "
+        " LEFT JOIN friend_houses_friends fr ON fr.house_key = fp.house_key "
+        " WHERE g.from_house IS NOT NULL AND fp.house_key = g.from_house LIMIT 1) AS from_friend "
+        "FROM face_groups g "
         "JOIN media_faces f ON f.group_id = g.id WHERE g.person_id IS NULL AND g.model = :m AND g.hidden = :h "
-        "GROUP BY g.id, g.hidden HAVING count(f.id) >= :min ORDER BY count(f.id) DESC, g.id"),
+        "GROUP BY g.id, g.hidden HAVING count(f.id) >= :min "
+        "ORDER BY (g.from_house IS NOT NULL), count(f.id) DESC, g.id"),
         {"m": MODEL, "h": hidden, "min": 1 if (more or hidden) else SHOWN_MIN_FACES})).mappings().all()
     return [dict(r) for r in rows]
 
@@ -902,6 +1146,8 @@ async def items_for_person(s: Any, person_id: int, *, confirmed_only: bool = Fal
         "bool_and(f.confirmed) AS confirmed, count(f.id) AS faces "
         "FROM media_faces f JOIN media_items i ON i.id = f.item_id "
         "WHERE f.person_id = :p AND (NOT :c OR f.confirmed) AND (CAST(:k AS TEXT) IS NULL OR i.kind = :k) "
+        # One photo, one hit: only the member Photos shows (V116).
+        "AND i.paired_jpeg_id IS NULL "
         "GROUP BY i.id ORDER BY i.taken_at DESC NULLS LAST, i.mtime DESC, i.id DESC LIMIT :l OFFSET :o"),
         {"p": person_id, "c": confirmed_only, "k": kind, "l": limit, "o": offset})).mappings().all()
     out = []
@@ -1008,14 +1254,18 @@ class FaceAnalyser:
         async with session_scope() as s:
             # A retried photo starts clean (confirmed faces are the
             # household's and stay).
-            await s.execute(text("DELETE FROM media_faces WHERE item_id = :i AND NOT confirmed"),
-                            {"i": item.id})
+            # Faces carried from another file of the same photo stay too.
+            await s.execute(text("DELETE FROM media_faces WHERE item_id = :i AND NOT confirmed "
+                                 "AND carried_from IS NULL"), {"i": item.id})
             try:
                 ids = await store(s, item.id, found)
             except FacesOff:
                 from domovoi.media_understanding.runner import Skip
 
                 raise Skip("faces-off") from None
+            # What a person confirmed on another file of this photo goes on
+            # the matching face found here (V116).
+            await match_carried(s, item.id, settle=True)
         await ctx.save({"faces": len(ids)})
 
 
@@ -1229,3 +1479,17 @@ async def item_faces(s: Any, item_id: int, *, admin: bool, most: int = 200) -> l
             "end_s": float(r["end_s"]) if r["end_s"] is not None else None,
         })
     return out
+
+
+def shared_people_sql(cols: str) -> str:
+    """Photos organizing's More like this (1.6.0, organize.py): a SELECT of
+    ``cols`` over the faces in photo ``:src`` (``f1``) and the faces of the
+    same person, or of the same unnamed group, in other photos (``f2``);
+    hidden (strangers') groups never count. Read only; the caller adds
+    conditions on ``f2.item_id`` and binds ``:src``."""
+    return ("SELECT " + cols + " FROM media_faces f1 "
+            "JOIN media_faces f2 ON f2.item_id <> f1.item_id AND ((f1.person_id IS NOT NULL "
+            "AND f2.person_id = f1.person_id) "
+            "OR (f1.person_id IS NULL AND f1.group_id IS NOT NULL AND f2.group_id = f1.group_id)) "
+            "LEFT JOIN face_groups g ON g.id = f1.group_id "
+            "WHERE f1.item_id = :src AND NOT coalesce(g.hidden, false)")

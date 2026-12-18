@@ -51,8 +51,10 @@ import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -320,16 +322,24 @@ fun AppShell() {
                 serverUrl, unreachable, pairingRequired, preferLocal, identityChanged, trouble != null,
                 answeredOnce = answeredOnce, looking = looking,
             )
-            when (mode) {
-                ShellMode.Local -> OfflineShell(choice, activeVerdict)
-                ShellMode.Connecting -> ConnectingScreen(choice.title())
-                // Kept in a saveable slot so a trip through local media
-                // (server out of reach) returns to the same screen.
-                ShellMode.Workspace -> workspaceState.SaveableStateProvider(serverUrl) {
-                    ShellContent(trouble, unclaimed, checkingClaim, onCheckAgain = {
-                        askedByButton = true
-                        claimChecks += 1
-                    })
+            // Each mode in a group of its own, keyed by the mode: a flip
+            // (Looking to out of reach on a cold launch with a saved
+            // server) always makes fresh groups, and the offline shell can
+            // never read slots the workspace's tree wrote (1.5.x crash: a
+            // lambda from Chat's camera capture met the shell's
+            // rememberSaveable).
+            key(mode) {
+                when (mode) {
+                    ShellMode.Local -> OfflineShell(choice, activeVerdict)
+                    ShellMode.Connecting -> ConnectingScreen(choice.title())
+                    // Kept in a saveable slot so a trip through local media
+                    // (server out of reach) returns to the same screen.
+                    ShellMode.Workspace -> workspaceState.SaveableStateProvider(serverUrl) {
+                        ShellContent(trouble, unclaimed, checkingClaim, onCheckAgain = {
+                            askedByButton = true
+                            claimChecks += 1
+                        })
+                    }
                 }
             }
             if (coversWorkspace(mode, answeredOnce, looking, unreachable)) LookingCover(choice.title())
@@ -569,12 +579,18 @@ private fun ShellContent(
 
     CompositionLocalProvider(
         LocalCapabilities provides caps,
+        com.domovoi.app.net.LocalCapabilitiesLoaded provides (capsState.data?.server == activeServer),
         LocalSharedScreen provides shared,
         LocalOpenSettingsTab provides openSettingsTab,
         LocalSettingsTabRequest provides settingsRequest,
         LocalSourceChoices provides sourceChoices,
     ) {
-        val counts = SidebarCounts(friendHouses = fhStatus?.unread?.takeIf { it > 0 })
+        // Unread messages, and (1.6.0) shares waiting for an answer or
+        // arrived unseen: both are answered on the Friend houses screen.
+        val counts = SidebarCounts(
+            friendHouses = fhStatus?.let { it.unread.coerceAtLeast(0) + (com.domovoi.app.friendhouses.fhSharesUnread(it)?.total ?: 0) }
+                ?.takeIf { it > 0 },
+        )
         val widthClass = currentWindowAdaptiveInfo().windowSizeClass.windowWidthSizeClass
 
         when (widthClass) {
@@ -586,6 +602,9 @@ private fun ShellContent(
         // status re-check when home again after the away link went quiet.
         // The workspace shows only while the server answers here: home.
         com.domovoi.app.ui.screens.settings.AwayHomeHost(atHome = true)
+        // A kids' room listen-in (1.6.0): its screen over everything while
+        // it runs, wherever the person is in the app.
+        com.domovoi.app.ui.screens.satellites.KidsListenHost()
     }
 }
 
@@ -739,6 +758,25 @@ private fun TopChrome(content: @Composable () -> Unit) {
 // unreachable server, the live connection coming back), which recomposes
 // AppShell straight into the full workspace.
 // ---------------------------------------------------------------------------
+/**
+ * The offline shell's two saved values, each in a composable of its own: the
+ * shell swaps in for the connecting screen at the same place in the
+ * composition, and a call this small keeps its slots apart from the shell's
+ * many remembers. Typed savers (HOME-03): a restored value of another type
+ * is ignored, never a crash.
+ */
+@Composable
+internal fun rememberOfflineTab(): MutableState<String> =
+    rememberSaveable(key = OFFLINE_TAB_KEY, saver = typedStateSaver(String::class)) {
+        mutableStateOf(Route.Music.name)
+    }
+
+@Composable
+internal fun rememberOfflineSettingsOpen(): MutableState<Boolean> =
+    rememberSaveable(key = OFFLINE_SETTINGS_KEY, saver = typedStateSaver(Boolean::class)) {
+        mutableStateOf(false)
+    }
+
 @Composable
 private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
     // Music, videos, files, and Chat (this phone's chats) where this install
@@ -780,9 +818,7 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
     // Its own key and a typed saver: a saved value of another type (an
     // older build's Int index, restored after an update) is ignored, never
     // a crash (HOME-03; SafeSaveable.kt).
-    var tabName by rememberSaveable(key = OFFLINE_TAB_KEY, saver = typedStateSaver(String::class)) {
-        mutableStateOf(Route.Music.name)
-    }
+    var tabName by rememberOfflineTab()
     val tab = tabs.indexOfFirst { it.name == tabName }.coerceAtLeast(0)
     // "Ask about this document" in Files: to the Chat tab, which opens it.
     // A notification tapped while away asks for a screen of the workspace
@@ -816,9 +852,7 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
     // This phone's own settings (voice, problem reports, the app's version
     // and developer options): the top bar's gear opens them, with no server
     // needed.
-    var settingsOpen by rememberSaveable(key = OFFLINE_SETTINGS_KEY, saver = typedStateSaver(Boolean::class)) {
-        mutableStateOf(false)
-    }
+    var settingsOpen by rememberOfflineSettingsOpen()
     if (settingsOpen) {
         LocalSettingsScreen(onBack = { settingsOpen = false })
         return

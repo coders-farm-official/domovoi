@@ -119,6 +119,9 @@ public enum FileImageLoad: Equatable, Sendable {
     /// macOS.
     case bytes(Data)
     case failed(String)
+    /// Over the in-app size limit, or of a size the listing did not give:
+    /// nothing was fetched and Save is the way (R8F IOS-FIXES-2).
+    case tooBig
 }
 
 /// Looking at one of the house's images, in the app.
@@ -156,13 +159,46 @@ public final class FileImageModel {
     }
 
     public convenience init(entry: FileEntry, in container: AppContainer) {
-        let client = container.client
-        self.init(entry: entry, fetch: { path in
-            try await client.raw(method: "GET", path: path, trackPairing: false, timeout: 30)
-        })
+        self.init(entry: entry, fetch: Self.cappedFetch(client: container.client))
+    }
+
+    /// The picture's bytes, streamed to a temporary file under a ceiling
+    /// enforced **while they arrive** (the listing may have lied small), then
+    /// read and the file removed. Past the ceiling the transfer is aborted
+    /// and this throws ``DomovoiError/notPermitted(_:)`` with
+    /// ``TransferStrings/overTheCap``, which ``read(from:)`` shows as
+    /// ``FileImageLoad/tooBig`` (IOS-FIXES-7's rule, for the Files viewer).
+    static func cappedFetch(
+        client: DomovoiClient,
+        cap: Int64 = FriendPicturePreview.maxBytes
+    ) -> @Sendable (String) async throws -> Data {
+        return { path in
+            let spool = try await FileSaveModel.emptySpool(slot: "fileimage\(UUID().uuidString.prefix(8))")
+            defer { try? FileManager.default.removeItem(at: spool) }
+            let landed = try await client.downloadFile(
+                path: path, into: spool.appendingPathComponent("picture", isDirectory: false),
+                trackPairing: false, maxBytes: cap)
+            return try Data(contentsOf: landed)
+        }
     }
 
     public func read(from libraryID: String) {
+        // Another house's file is never fetched for this app to decode
+        // (security round 8): the friend-picture previewer takes it.
+        guard !entry.isReceived else {
+            load = .failed(FriendPictureStrings.cantShow)
+            return
+        }
+        // **The size limit applies to every picture**, a friend's copy made
+        // "my own" included (it is an unmarked household file afterwards).
+        // The listed size is checked before anything is fetched; over the
+        // limit or of no known size is Save only. The house rule is
+        // ``FriendPicturePreview/maxBytes`` (50 MB; the same number as
+        // ``PhotosRules/maxFullSizeBytes``).
+        guard FriendPicturePreview.verdict(size: entry.size) == .fetch else {
+            load = .tooBig
+            return
+        }
         load = .loading
         let mine = epoch
         let read = fetch
@@ -171,11 +207,20 @@ public final class FileImageModel {
             do {
                 let body = try await read(path)
                 guard let self, mine == self.epoch else { return }
+                // The listing may have lied: the body is held to the same limit.
+                if FriendPicturePreview.verdict(size: Int64(body.count)) == .tooBig {
+                    self.load = .tooBig
+                    return
+                }
                 self.load = body.count >= Self.smallestImage
                     ? .bytes(body)
                     : .failed(FileStrings.notAPicture)
             } catch {
                 guard let self, mine == self.epoch else { return }
+                if case .notPermitted(let why)? = error as? DomovoiError, why == TransferStrings.overTheCap {
+                    self.load = .tooBig
+                    return
+                }
                 self.load = .failed(FilesModel.why(error))
             }
         }

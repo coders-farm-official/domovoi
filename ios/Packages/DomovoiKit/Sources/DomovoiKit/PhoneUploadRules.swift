@@ -327,15 +327,29 @@ public func phoneUploadFailureText(_ name: String, _ error: any Error) -> String
 /// `files` (`music.py:539`). The Kotlin accepts either; so does this, and a
 /// test seeds each shape, because a decoder that took only one would make
 /// every music upload report "nothing was uploaded".
+///
+/// **The streamed door is a third shape:** `/api/files/upload-stream` answers
+/// `saved` as ONE string, the file's path inside the library as it landed
+/// (`"Phone/IMG_1 (1).HEIC"` when `keep_both` had to rename it), `""` when it
+/// was skipped, and `skipped` as the reason, a string or null
+/// (`files.py`, `StreamUploadResponse`). Read as a list or a count, that
+/// answer said "nothing was uploaded" under every file the house had in fact
+/// saved; a string now counts as one, and ``savedPath`` keeps it, because the
+/// JPEG copy and the edit that go into Pictures beside a photo are named
+/// after the name the photo actually got.
 public struct PhoneUploadReply: Equatable, Sendable, Decodable {
     public let saved: Int
     public let skipped: Int
     public let reindexTriggered: Bool
+    /// The streamed door's `saved`: where the file landed, inside the
+    /// library. Nil from the other two doors, and for a file it skipped.
+    public let savedPath: String?
 
-    public init(saved: Int, skipped: Int = 0, reindexTriggered: Bool = false) {
+    public init(saved: Int, skipped: Int = 0, reindexTriggered: Bool = false, savedPath: String? = nil) {
         self.saved = saved
         self.skipped = skipped
         self.reindexTriggered = reindexTriggered
+        self.savedPath = savedPath
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -350,10 +364,14 @@ public struct PhoneUploadReply: Equatable, Sendable, Decodable {
         }
         let names = try? values.decode([String].self, forKey: .saved)
         let count = try? values.decode(Int.self, forKey: .saved)
+        let one = (try? values.decode(String.self, forKey: .saved)).flatMap { $0.isEmpty ? nil : $0 }
+        let skippedNames = try? values.decode([String].self, forKey: .skipped)
+        let skippedWhy = (try? values.decode(String.self, forKey: .skipped)).flatMap { $0.isEmpty ? nil : $0 }
         self.init(
-            saved: names?.count ?? count ?? 0,
-            skipped: (try? values.decode([String].self, forKey: .skipped))?.count ?? 0,
-            reindexTriggered: (try? values.decode(Bool.self, forKey: .reindexTriggered)) ?? false
+            saved: names?.count ?? count ?? (one == nil ? 0 : 1),
+            skipped: skippedNames?.count ?? (skippedWhy == nil ? 0 : 1),
+            reindexTriggered: (try? values.decode(Bool.self, forKey: .reindexTriggered)) ?? false,
+            savedPath: one
         )
     }
 }

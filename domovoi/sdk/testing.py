@@ -249,9 +249,20 @@ class RecordingFriendHouses(FriendHousesAPI):
         super().__init__(slug, permitted=True, register=False)
         self.friends_list: list[Any] = []
         self.sent: list[tuple[str, str, Any, dict[str, Any]]] = []
+        self.refreshed: list[str] = []
 
     async def friends(self):
         return list(self.friends_list)
+
+    async def refresh(self, house_id):
+        """Records the ask in ``refreshed``; True the first time per friend."""
+        from domovoi.sdk.friend_houses import HOUSE_ID_RE
+
+        if not isinstance(house_id, str) or not HOUSE_ID_RE.match(house_id):
+            raise ValueError("house_id is a friend's id from friends()")
+        first = house_id not in self.refreshed
+        self.refreshed.append(house_id)
+        return first
 
     async def send_mail(self, house_id, payload, *, ttl_s=259_200, replace_key=None):
         import secrets

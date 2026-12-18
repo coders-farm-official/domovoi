@@ -14,6 +14,11 @@ import Foundation
 /// land — `Audiobooks` and `Podcasts`).
 public enum TransferStrings {
 
+    /// What ``DomovoiClient/downloadFile(path:into:trackPairing:maxBytes:onProgress:)``
+    /// throws (as ``DomovoiError/notPermitted(_:)``) when a capped transfer
+    /// crossed its ceiling. Matched by ``FriendPicturePreviewModel``.
+    public static let overTheCap = "that file is bigger than this phone will preview"
+
     /// The control, before it is tapped. Android's sheet row is
     /// `"save to device"` (`VideoFeed.kt:459`), and the same words are used
     /// here so the two apps read alike.

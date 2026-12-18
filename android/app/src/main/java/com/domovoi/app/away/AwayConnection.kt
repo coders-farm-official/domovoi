@@ -75,7 +75,16 @@ data class AwayClosed(
 /** The house closed (or never answered) during the handshake: §2.3's
  *  silence. The app says "Can't reach your house." and re-checks
  *  `GET /api/away/status` the next time it is home. */
-class AwaySilence(message: String) : IOException(message)
+open class AwaySilence(message: String) : IOException(message)
+
+/** DAC2 only: the stream closed before a complete message 2 arrived (the
+ *  one case a phone that hasn't pinned the house falls back to DAC1 on). */
+class Dac2Closed(message: String) : AwaySilence(message)
+
+/** DAC2 only: the handshake failed in a way that is never a reason to try
+ *  DAC1: a message 2 that doesn't verify or doesn't fit, a timeout, a
+ *  library that is missing or refused. */
+class AwayHandshakeFailed(message: String) : AwaySilence(message)
 
 /**
  * One connection to the house's away listener: the preface, the Noise IK
@@ -93,7 +102,16 @@ class AwayConnection private constructor(
     val maxPicture: Long,
     private val clock: () -> Long,
     private val pingEveryMs: Long,
+    private val monotonic: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val rekeyFrames: Int = REKEY_FRAMES,
+    private val rekeyMs: Long = REKEY_MS,
+    private val maxAgeMs: Long = MAX_AGE_MS,
 ) {
+    /** Whether this is a DAC2 connection (hybrid keys, rekeying). */
+    val hybrid: Boolean get() = transport.hybrid
+    private val openedAtMono = monotonic()
+    private var rekeyedAt = openedAtMono
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Encryption and the write, one message at a time; [close] only tries it. */
     private val writeLock = java.util.concurrent.locks.ReentrantLock()
@@ -109,7 +127,20 @@ class AwayConnection private constructor(
 
     val isOpen: Boolean get() = _closed.value == null
 
-    private class Pending(val channel: Channel<HouseReply>) {
+    /** The server this connection was dialled for, set by [AwaySession] when it
+     *  keeps it. Null for a connection made outside a session. */
+    @Volatile var house: String? = null
+
+    private class Pending(
+        val channel: Channel<HouseReply>,
+        /** A `chat.lookup` (1.6.0): its RESP is always followed by the
+         *  reply's events, so it stays open until `done` or `error`. */
+        val lookup: Boolean = false,
+        /** Calls (1.6.0): a `call.listen` or `call.media` stays open after
+         *  its RESP, until its last EVENT ([lastEvents]). */
+        val staysOpen: Boolean = false,
+        val lastEvents: Set<String> = CHAT_LAST_EVENTS,
+    ) {
         val respParts = ByteArrayOutputStream()
         @Volatile var refused = false
         @Volatile var done = false
@@ -132,6 +163,12 @@ class AwayConnection private constructor(
         writeLock.lock()
         try {
             if (!isOpen) throw IOException("the connection is closed")
+            if (transport.hybrid && (transport.sentSinceRekey >= rekeyFrames || monotonic() - rekeyedAt >= rekeyMs)) {
+                // The last frame under the old key, then the switch.
+                stream.output.write(AwayWire.frame(transport.encrypt(AwayWire.message(AwayWire.REKEY, 0))))
+                transport.rekeySend()
+                rekeyedAt = monotonic()
+            }
             val data = AwayWire.frame(transport.encrypt(plain))
             stream.output.write(data)
             stream.output.flush()
@@ -144,6 +181,9 @@ class AwayConnection private constructor(
     private suspend fun pingLoop() {
         while (scope.isActive && isOpen) {
             delay(minOf(5_000L, pingEveryMs))
+            // A hybrid connection older than 24 hours is closed and dialled
+            // again (docs/FRIEND_HOUSES_WIRE.md "Rekeying").
+            if (transport.hybrid && monotonic() - openedAtMono >= maxAgeMs) return close()
             if (clock() - lastWrite.get() >= pingEveryMs) {
                 runCatching { write(AwayWire.message(AwayWire.PING, 0)) }.onFailure { end(null) }
             }
@@ -159,7 +199,11 @@ class AwayConnection private constructor(
                 val size = input.readUnsignedShort()
                 if (size == 0) return end(null)
                 val data = ByteArray(size).also { input.readFully(it) }
-                val msg = AwayWire.parseHouse(transport.decrypt(data)) ?: return end(null)
+                val msg = AwayWire.parseHouse(transport.decrypt(data), transport.hybrid) ?: return end(null)
+                if (msg.kind == AwayWire.HOUSE_REKEY) {
+                    transport.rekeyRecv() // the house's sending key changes now
+                    continue
+                }
                 route(msg)
             }
         } catch (e: Exception) {
@@ -184,12 +228,12 @@ class AwayConnection private constructor(
                 val body = AwayWire.parseObject(p.respParts.toByteArray()) ?: return end(null)
                 p.respParts.reset()
                 p.channel.trySend(HouseReply.Resp(body))
-                if (!streams(body)) finish(msg.req, p)
+                if (!p.lookup && !p.staysOpen && !streams(body)) finish(msg.req, p)
             }
             AwayWire.EVENT -> {
                 val ev = HouseReply.Event(AwayWire.parseObject(msg.body) ?: return end(null))
                 p.channel.trySend(ev)
-                if (ev.type == "done" || ev.type == "error") finish(msg.req, p)
+                if (ev.type in p.lastEvents) finish(msg.req, p)
             }
             AwayWire.ERR -> {
                 val o = AwayWire.parseObject(msg.body)
@@ -224,6 +268,11 @@ class AwayConnection private constructor(
         }
         runCatching { stream.close() }
         scope.cancel()
+        // Keys zeroed unless a write holds them right now (it finds the
+        // connection closed on its next try; its keys go with the object).
+        if (writeLock.tryLock()) {
+            try { transport.wipe() } finally { writeLock.unlock() }
+        }
     }
 
     // ── Requests ───────────────────────────────────────────────────────
@@ -263,7 +312,12 @@ class AwayConnection private constructor(
         if (json.size > AwayWire.MAX_REQ) throw TooLarge()
         open.acquire()
         val req = nextReq.getAndIncrement().let { if (it > 0xFFFF_FFFFL) 1L.also { nextReq.set(2) } else it }
-        val p = Pending(Channel(Channel.UNLIMITED))
+        val op = (request["op"] as? JsonPrimitive)?.contentOrNull
+        val callEnds = CALL_LAST_EVENTS[op]
+        // A chat.lookup's RESP ({chat_id, message_id}) is always followed
+        // by the reply's events, as a send's is (1.6.0).
+        val p = if (callEnds != null) Pending(Channel(Channel.UNLIMITED), staysOpen = true, lastEvents = callEnds)
+        else Pending(Channel(Channel.UNLIMITED), lookup = op == "chat.lookup")
         requests[req] = p
         if (!isOpen) {
             p.channel.trySend(HouseReply.Closed(_closed.value?.code))
@@ -318,6 +372,26 @@ class AwayConnection private constructor(
     }
 
     companion object {
+        /** A chat request's last EVENTs. */
+        private val CHAT_LAST_EVENTS = setOf("done", "error")
+
+        /** Calls from away (1.6.0, docs/API_REFERENCE.md "Calls from away"):
+         *  the requests that stay open after their RESP, and the EVENT that
+         *  ends each (an ERR or the connection's end does too). */
+        internal val CALL_LAST_EVENTS = mapOf(
+            "call.listen" to setOf("listen_ended"),
+            "call.media" to setOf("ended"),
+        )
+
+        /** Each side rekeys its sending direction after this many frames or
+         *  this long, whichever comes first (the house: pq.py REKEY_FRAMES,
+         *  REKEY_SECONDS). */
+        const val REKEY_FRAMES = 65_536
+        const val REKEY_MS = 600_000L
+
+        /** A hybrid connection this old is closed (pq.py MAX_CONNECTION_SECONDS). */
+        const val MAX_AGE_MS = 24 * 3600 * 1000L
+
         /** Handshake deadline: Tor's first connection to an onion can be slow. */
         const val HANDSHAKE_TIMEOUT_MS = 90_000L
 
@@ -364,6 +438,118 @@ class AwayConnection private constructor(
                     is EOFException, is IOException, is NoiseException -> throw AwaySilence("the house closed without a word")
                     else -> throw e
                 }
+            }
+        }
+
+        /**
+         * DAC2: the preface "DAC2", message 1 (PHONE_HELLO proto 2 || 0x01 ||
+         * ek), message 2 (HOUSE_HELLO proto 2 || ct); the transport keys come
+         * from the combiner. Failures, and never a fallback from here:
+         *  - [Dac2Closed]: the stream closed before a complete message 2;
+         *  - [AwayHandshakeFailed]: anything else (a message 2 that doesn't
+         *    verify or fit, a timeout, the ML-KEM library).
+         * The caller ([AwayDial]) decides what a [Dac2Closed] means.
+         * The ML-KEM handle is freed on every path; the shared secret is
+         * zeroed as soon as the keys are made.
+         */
+        suspend fun openHybrid(
+            stream: AwayStream,
+            staticPrivate: ByteArray,
+            housePublic: ByteArray,
+            version: String,
+            timeoutMs: Long = HANDSHAKE_TIMEOUT_MS,
+            clock: () -> Long = System::currentTimeMillis,
+            pingEveryMs: Long = AwayWire.PING_EVERY_MS,
+            kem: KemBackend = HybridKem.backend,
+            monotonic: () -> Long = { System.nanoTime() / 1_000_000 },
+            rekeyFrames: Int = REKEY_FRAMES,
+            rekeyMs: Long = REKEY_MS,
+            maxAgeMs: Long = MAX_AGE_MS,
+        ): AwayConnection = withContext(Dispatchers.IO) {
+            val timedOut = AtomicBoolean(false)
+            val timer: Job = launch {
+                delay(timeoutMs)
+                timedOut.set(true)
+                runCatching { stream.close() }
+            }
+            try {
+                val (transport, maxPicture) = hybridHandshake(stream, staticPrivate, housePublic, version, kem, timedOut)
+                timer.cancel()
+                if (timedOut.get()) {
+                    transport.wipe()
+                    throw AwayHandshakeFailed("the handshake timed out")
+                }
+                AwayConnection(stream, transport, maxPicture, clock, pingEveryMs, monotonic, rekeyFrames, rekeyMs, maxAgeMs)
+                    .also { it.start() }
+            } catch (e: Exception) {
+                timer.cancel()
+                runCatching { stream.close() }
+                throw e
+            }
+        }
+
+        /** The handshake itself (the vector test runs it with fixed keys). */
+        internal fun hybridHandshake(
+            stream: AwayStream,
+            staticPrivate: ByteArray,
+            housePublic: ByteArray,
+            version: String,
+            kem: KemBackend,
+            timedOut: AtomicBoolean = AtomicBoolean(false),
+            ephemeral: ByteArray? = null,
+            /** Tests only (the shared vectors use their own hello bytes). */
+            helloFor: (ByteArray) -> ByteArray = { AwayWire.phoneHelloPq(version, it) },
+            splitHello2: (ByteArray) -> Pair<Long, ByteArray>? = AwayWire::parseHouseHelloPq,
+            msg2Size: Int = AwayWire.MSG2_PQ_SIZE,
+        ): Pair<NoiseTransport, Long> {
+            val ek = ByteArray(AwayWire.EK_SIZE)
+            var handle = 0L
+            val ss = ByteArray(HybridCombiner.SS_SIZE)
+            try {
+                handle = try {
+                    kem.keygen(ek)
+                } catch (e: KemException) {
+                    throw AwayHandshakeFailed("no ML-KEM key pair")
+                } catch (e: LinkageError) {
+                    throw AwayHandshakeFailed("no ML-KEM library")
+                }
+                val hs = NoiseIK(true, AwayWire.PROLOGUE_PQ, staticPrivate, housePublic, ephemeral)
+                val msg1 = hs.writeMessage(helloFor(ek))
+                val msg2: ByteArray
+                try {
+                    stream.output.write(AwayWire.PREFACE_PQ + AwayWire.frame(msg1))
+                    stream.output.flush()
+                    val input = DataInputStream(stream.input)
+                    val size = input.readUnsignedShort()
+                    if (size != msg2Size) throw AwayHandshakeFailed("message 2 has the wrong size")
+                    msg2 = ByteArray(size).also { input.readFully(it) }
+                } catch (e: AwayHandshakeFailed) {
+                    throw e
+                } catch (e: IOException) {
+                    // Our own timeout closes the stream too: never a close by the house.
+                    if (timedOut.get()) throw AwayHandshakeFailed("the handshake timed out")
+                    if (e is EOFException || (e is java.net.SocketException && e !is java.net.SocketTimeoutException)) {
+                        throw Dac2Closed("the house closed before message 2")
+                    }
+                    throw AwayHandshakeFailed("the stream failed")
+                }
+                val payload = try {
+                    hs.readMessage(msg2)
+                } catch (e: NoiseException) {
+                    throw AwayHandshakeFailed("message 2 doesn't verify")
+                }
+                val (maxPicture, ct) = splitHello2(payload) ?: throw AwayHandshakeFailed("a house hello that doesn't fit")
+                try {
+                    kem.decapsulate(handle, ct, ss)
+                } catch (e: KemException) {
+                    throw AwayHandshakeFailed("ML-KEM decapsulation failed")
+                }
+                return hs.hybridTransport(ss, ek, ct, AwayWire.LABEL) to maxPicture
+            } catch (e: NoiseException) {
+                throw AwayHandshakeFailed("the handshake failed")
+            } finally {
+                ss.fill(0)
+                if (handle > 0) kem.free(handle)
             }
         }
 

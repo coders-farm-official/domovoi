@@ -95,7 +95,7 @@ private fun PermissionGate(
     var granted by remember { mutableStateOf(LocalMedia.hasPermission(context, permission)) }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted = it }
+    ) { granted = it || LocalMedia.hasPermission(context, permission) }
 
     if (granted) {
         content()

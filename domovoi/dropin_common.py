@@ -10,6 +10,8 @@ streaming layer can all share the same feasibility logic.
 from __future__ import annotations
 
 import re
+import secrets
+import time
 from typing import Any
 
 # Feasibility result codes. "ok" means a drop-in can be opened right now;
@@ -93,6 +95,72 @@ def starts_live_audio(response: Any) -> bool:
     )
 
 
+# ─── A room being asked "Should I let them in?" ─────────────────────────
+#
+# Ring mode, confirm mode and a room's "Ask first" park a yes/no question in
+# the asked room (``ring_target_for_dropin``). The ask lives here too, keyed
+# by the asked room, so it can END: the caller gives up after
+# ``dropin_ring_timeout_sec`` (a phone, a room, the dashboard alike), a "no"
+# ends it at once, and a "yes" that comes after either is refused ("That
+# call has ended.") instead of opening two microphones nobody is waiting on.
+# Memory only; one ask per asked room (a newer one replaces it).
+
+ASK_ACCEPTED, ASK_DECLINED, ASK_EXPIRED = "accepted", "declined", "expired"
+
+
+def _asks(app: Any) -> dict[str, dict[str, Any]]:
+    state = app.state
+    asks = getattr(state, "dropin_asks", None)
+    if not isinstance(asks, dict):
+        asks = {}
+        state.dropin_asks = asks
+    return asks
+
+
+def note_ask(app: Any, target_room: str, initiator_room: str, caller: Any = None) -> str:
+    """Record that ``target_room`` is being asked about a call from
+    ``initiator_room``; returns the ask's id (parked with the question).
+    ``caller`` is the calling phone's own session, when the caller is a
+    phone: a "yes" connects only that object (R8-CALLS-1)."""
+    ask_id = secrets.token_hex(8)
+    _asks(app)[target_room] = {"id": ask_id, "initiator": initiator_room, "at": time.monotonic(),
+                               "outcome": None, "caller": caller}
+    return ask_id
+
+
+def ask_for(app: Any, target_room: str) -> dict[str, Any] | None:
+    if app is None:
+        return None
+    return _asks(app).get(target_room)
+
+
+#: Extra seconds a drop-in ask stays answerable beyond the ring timeout:
+#: the prompt may wait for another announcement and takes time to speak, and
+#: the caller's ring clock starts only after it is spoken.
+DROPIN_ASK_PROMPT_ALLOWANCE_SEC = 20.0
+
+
+def ask_open(app: Any, target_room: str, ask_id: Any, timeout: float, now: float | None = None) -> bool:
+    """Whether the ask ``ask_id`` in ``target_room`` may still be answered:
+    it is the room's current one, nobody answered it, and it isn't older
+    than ``timeout`` seconds."""
+    ask = ask_for(app, target_room)
+    if ask is None or not ask_id or ask.get("id") != ask_id or ask.get("outcome") is not None:
+        return False
+    now = time.monotonic() if now is None else now
+    return now - float(ask.get("at", 0.0)) <= timeout
+
+
+def settle_ask(app: Any, target_room: str, ask_id: Any, outcome: str) -> bool:
+    """End the ask with ``outcome`` (accepted, declined, expired), once.
+    False when it was already settled or replaced."""
+    ask = ask_for(app, target_room)
+    if ask is None or ask.get("id") != ask_id or ask.get("outcome") is not None:
+        return False
+    ask["outcome"] = outcome
+    return True
+
+
 def pretty_room(room_id: str) -> str:
     """Spoken form of a room_id — ``living_room`` → ``living room``,
     ``dining-room`` → ``dining room``."""
@@ -149,8 +217,10 @@ def dropin_feasibility(app: Any, initiator_room: str, target_room: str) -> str:
         return "initiator_no_aec"
     if not full_duplex.get(target_room, False):
         return "target_no_aec"
-    if initiator_room in active:
+    # A room ringing a person (1.6.0 calls, domovoi/calls.py) is busy too.
+    ringing = getattr(state, "calls_ringing", None) or {}
+    if initiator_room in active or initiator_room in ringing:
         return "initiator_busy"
-    if target_room in active:
+    if target_room in active or target_room in ringing:
         return "target_busy"
     return OK

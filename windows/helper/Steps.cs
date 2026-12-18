@@ -396,6 +396,16 @@ namespace Domovoi.Windows.Helper
                 Preflight.LanInfo lan = Preflight.Lan();
                 if (lan == null || !lan.Private)
                 {
+                    // Rules an earlier run added (an old subnet's, an old
+                    // fast-transfer port's) go all the same, as the add
+                    // script below would take them away first.
+                    try
+                    {
+                        string removed = PowerShell(Firewall.RemoveScript(), o);
+                        foreach (string line in removed.Split('\n')) if (line.Trim().Length > 0) o.LogOnly("firewall: " + line.Trim());
+                    }
+                    catch (InvalidOperationException e) { o.Say("couldn't remove the old Domovoi firewall rules: " + e.Message); }
+                    catch (System.TimeoutException e) { o.Say("couldn't remove the old Domovoi firewall rules: " + e.Message); }
                     o.Say("added no firewall rules: this PC has no private home-network address (Domovoi answers on this PC only)");
                     o.Kv("firewall", "none");
                     return;
@@ -431,7 +441,34 @@ namespace Domovoi.Windows.Helper
             foreach (string line in outText.Split('\n')) if (line.Trim().Length > 0) o.LogOnly("firewall: " + line.Trim());
             o.Say("added the firewall rule " + Firewall.MdnsRuleName + " (inbound UDP 5353 for DomovoiHost.exe, from the local subnet, on "
                 + Firewall.MdnsProfiles.Replace(",", " and ") + " networks): other devices find this PC as domovoi.local");
+            FastTransferRule(o, l);
             o.Kv("firewall", subnet);
+        }
+
+        // Fast transfer (Firewall.cs, TRANSPORT.md 1.3): its UDP port, from
+        // any address, only while an admin has it on, as DomovoiHost last
+        // read the switch (host-state.json; unknown on a first install, when
+        // it is off). The Hyper-V script above already took an old rule
+        // away. A failure here is said and the other rules stand.
+        static void FastTransferRule(Output o, Ledger l)
+        {
+            int port = 0;
+            try { port = FastTransferSwitch.RulePort(Json.Int(new HostStateStore(Path.Combine(Paths.HostOut, "host-state.json")).Read(), FastTransferSwitch.HostStateKey)); }
+            catch (Exception e) { o.LogOnly("firewall: can't read fast transfer's switch: " + e.Message); }
+            if (port == 0)
+            {
+                o.LogOnly("firewall: no fast-transfer rule (fast transfer is off)");
+                return;
+            }
+            string name = Firewall.FastTransferRuleName(port);
+            if (!l.FirewallRules.Contains(name)) { l.FirewallRules.Add(name); SaveLedger(l); }
+            string outText;
+            try { outText = PowerShell(Firewall.FastTransferAddScript(port), o); }
+            catch (InvalidOperationException e) { o.Say("couldn't add the fast-transfer firewall rule " + name + ": " + e.Message); return; }
+            catch (System.TimeoutException e) { o.Say("couldn't add the fast-transfer firewall rule " + name + ": " + e.Message); return; }
+            foreach (string line in outText.Split('\n')) if (line.Trim().Length > 0) o.LogOnly("firewall: " + line.Trim());
+            o.Say("added the Hyper-V firewall rule " + name + " (inbound UDP " + Inv.S(port) + " from any address, on "
+                + Firewall.FastTransferProfiles.Replace(",", " and ") + " networks): fast transfer between friend houses");
         }
 
         // Where Setup installs DomovoiHost.exe (an admin-owned folder).
@@ -472,7 +509,7 @@ namespace Domovoi.Windows.Helper
         }
 
         public static void WriteJob(Output o, string image, string imageSha, string provision, string provisionSha, string repoUrl, string commit, string trackBranch, string lanIp, string kit,
-            string restoreIdentity, bool importInPlace)
+            string restoreIdentity, bool importInPlace, string memoryGb)
         {
             Ledger l = NeedLedger();
             // From an offline kit: the image and provision.sh are read off
@@ -571,6 +608,18 @@ namespace Domovoi.Windows.Helper
                 job.RestoreIdentitySha256 = restoreSha;
             }
             job.ImportInPlace = importInPlace;
+            // Setup's memory page, when the slider was moved (MemoryShare.cs):
+            // inside this PC's range, or refused. DomovoiHost takes it as the
+            // household's choice once (a new id each run).
+            if (memoryGb != null)
+            {
+                int gb;
+                LimitsBounds mb = MemoryShare.Bounds(Preflight.InstalledRamBytes(), HardwareLimits.UsableRamBytes());
+                if (!int.TryParse(memoryGb, NumberStyles.None, CultureInfo.InvariantCulture, out gb) || gb < mb.MemoryMin || gb > mb.MemoryMax)
+                    throw new ArgumentException("--memory-gb takes " + Inv.S(mb.MemoryMin) + " to " + Inv.S(mb.MemoryMax) + " on this PC");
+                job.MemoryChoiceGb = gb;
+                job.MemoryChoiceId = Guid.NewGuid().ToString("N");
+            }
             job.KeptDisk = l.AdoptedKept;
 
             // Same inputs, same generation: the host then skips work it did.
@@ -590,7 +639,8 @@ namespace Domovoi.Windows.Helper
             SaveLedger(l);
             if (kitRoot != null) o.Say("installing from the offline kit at " + kitRoot + "; DomovoiHost mounts it in the distro at " + OfflineKit.MountPoint);
             o.Say("wrote the host's job (generation " + Inv.S(job.Generation) + "): provision.sh " + string.Join(" ", job.ProvisionArgs.ToArray()));
-            o.Say("the account's .wslconfig will cap its WSL VM at " + Inv.S(w.MemoryGb) + " GB, mirrored networking");
+            o.Say("the account's .wslconfig will cap its WSL VM at " + Inv.S(job.MemoryChoiceGb ?? w.MemoryGb) + " GB"
+                + (job.MemoryChoiceGb.HasValue ? " (picked in Setup; the automatic share is " + Inv.S(w.MemoryGb) + " GB)" : "") + ", mirrored networking");
         }
 
         // -- the host service -------------------------------------------

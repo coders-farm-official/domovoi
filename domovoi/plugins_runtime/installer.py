@@ -620,8 +620,9 @@ _PIP_NOT_FOUND_MARKERS = (
 
 def _pip_offline_error(stderr: str) -> InstallError | None:
     """Under ``INTERNET_ACCESS=never``, a pip failure because a dependency
-    isn't installed yet → a readable ``internet_off`` InstallError (the
-    same 422 envelope as every other install refusal). None otherwise."""
+    isn't installed yet → a readable ``internet_off`` InstallError (409,
+    like every other internet-off refusal, the git path's included). None
+    otherwise."""
     if not egress.internet_turned_off():
         return None
     low = (stderr or "").lower()
@@ -637,6 +638,7 @@ def _pip_offline_error(stderr: str) -> InstallError | None:
         f"this plugin needs the internet to download its Python packages"
         f"{what}, and {egress.TURNED_OFF_REASON}",
         {"pip": (stderr or "")[-2000:], "missing": missing},
+        status=409,
     )
 
 
@@ -858,7 +860,7 @@ class StagedInstall:
     manifest: PluginManifest
     tree_hash: str
     source_ref: str | None
-    install_source: str              # 'zip' | 'github'
+    install_source: str              # 'zip' | 'github' | 'git'
     preview: dict[str, Any] = field(default_factory=dict)
     upgrade_of: str | None = None    # slug when this staging is an upgrade
     # An upgrade's _upgrade_owned_dists: what its pip install may move.
@@ -1274,7 +1276,7 @@ def github_network_error(e: BaseException) -> InstallError:
     dropped connection) as the installer's usual refusal, never a bare
     500. The egress gate's own refusal stays ``internet_off``."""
     if isinstance(e, egress.InternetTurnedOffConnectError):
-        return InstallError("internet_off", egress.TURNED_OFF_REASON)
+        return InstallError("internet_off", egress.TURNED_OFF_REASON, status=409)
     log.info("plugin install: GitHub unreachable (%s)", type(e).__name__)
     return InstallError("github_unreachable", GITHUB_UNREACHABLE_SENTENCE)
 
@@ -1283,8 +1285,8 @@ async def download_github_zip(github_url: str) -> tuple[bytes, str]:
     """Resolve + download a repo archive with a streaming size cap.
     Returns (zip bytes, 'url@ref').
 
-    Under ``INTERNET_ACCESS=never``: ``InstallError("internet_off")`` (the
-    usual 422 envelope) before any request. The client also carries the
+    Under ``INTERNET_ACCESS=never``: ``InstallError("internet_off")`` (409,
+    the installer's envelope) before any request. The client also carries the
     egress hook, so no redirect hop can leave the house either."""
     m = _GITHUB_URL_RE.match(github_url.strip())
     if not m:
@@ -1293,7 +1295,7 @@ async def download_github_zip(github_url: str) -> tuple[bytes, str]:
             "expected https://github.com/<owner>/<repo>[@ref]",
         )
     if egress.internet_turned_off():
-        raise InstallError("internet_off", egress.TURNED_OFF_REASON)
+        raise InstallError("internet_off", egress.TURNED_OFF_REASON, status=409)
     owner, repo, ref = m.group(1), m.group(2), m.group(3)
     if (
         not owner.strip(".")
@@ -1305,7 +1307,7 @@ async def download_github_zip(github_url: str) -> tuple[bytes, str]:
             "expected https://github.com/<owner>/<repo>[@ref]",
         )
     headers = {
-        "User-Agent": "domovoi/1.5.1 (+github.com/coders-farm-official/domovoi)"
+        "User-Agent": "domovoi/1.6.0 (+github.com/coders-farm-official/domovoi)"
     }
     try:
         return await _download_github_archive(owner, repo, ref, github_url, headers)
@@ -1818,6 +1820,15 @@ def _reprime_router() -> None:
 
 # ─── uninstall keep / purge (§3.5) ──────────────────────────────────────────
 
+async def _forget_docker_decisions(slug: str) -> None:
+    from domovoi import docker_names
+
+    try:
+        await docker_names.forget_owner(docker_names.plugin_owner(slug))
+    except Exception as e:  # noqa: BLE001 — never blocks the uninstall
+        log.warning("uninstall %s: its Docker name decisions weren't cleared: %s", slug, e)
+
+
 async def uninstall_plugin(
     slug: str, *, data: str = "keep", cleanup: str = "run",
 ) -> dict[str, Any]:
@@ -1916,6 +1927,10 @@ async def _uninstall_after_cleanup(
     if data == "purge":
         await runner.drop_schema()
         shutil.rmtree(data_root() / slug, ignore_errors=True)
+        # What it adopted (SDK 1.27, ctx.adopt_legacy) went with its data:
+        # a reinstall decides afresh. Kept data keeps the decisions, so a
+        # reinstall finds its volumes under the same names.
+        await _forget_docker_decisions(slug)
 
     # 3. pip refcount: uninstall this plugin's pinned dists only when no
     #    other non-uninstalled plugin declares the same distribution and the
@@ -1940,7 +1955,7 @@ async def _uninstall_after_cleanup(
     #      else a row names is not ours to delete either.
     if row.bundled:
         await reg.tombstone_plugin(slug)
-    elif row.install_source in ("zip", "github") and _ships_bundled(slug):
+    elif row.install_source in ("zip", "github", "git") and _ships_bundled(slug):
         # A zip or GitHub install of a slug Domovoi also bundles: its files
         # go, but the row stays as a tombstone. Deleting it would let the
         # next boot register the bundled copy, undoing this uninstall.
@@ -2255,7 +2270,63 @@ async def _read_install_body(
     except Exception:
         body = {}
     body = body or {}
-    return None, None, body.get("github_url"), bool(body.get("force"))
+    if not isinstance(body, dict):
+        body = {}
+    url = body.get("source_url") or body.get("github_url")
+    return None, None, url, bool(body.get("force"))
+
+
+GITHUB_LINK_SENTENCE = (
+    "That is a GitHub link Domovoi can't read: use the GitHub link "
+    "https://github.com/<owner>/<repo>, with @<tag> for a version."
+)
+
+
+def _route_link(url: Any) -> tuple[str, str]:
+    """Where a plugin link goes: ``("github", canonical link)`` for any
+    spelling of a github.com repo (capitals, ``:443``, a full-width name,
+    ``.git``), which takes the codeload path with its repository pin and
+    release checksums; ``("git", link)`` for any other host, fetched by
+    :mod:`domovoi.plugins_runtime.git_source`. A github.com link that
+    can't be put in the GitHub form is refused, never sent through git."""
+    from domovoi.plugins_runtime import git_source
+
+    if isinstance(url, str) and _GITHUB_URL_RE.match(url.strip()):
+        return "github", url.strip()
+    try:
+        src = git_source.parse_source(url)
+    except git_source.GitSourceError as e:
+        raise InstallError(e.code, str(e), status=e.status) from None
+    if src.host in ("github.com", "www.github.com"):
+        canonical = "https://github.com" + src.path + (f"@{src.ref}" if src.ref else "")
+        if src.port != 443 or not _GITHUB_URL_RE.match(canonical):
+            raise InstallError("github_url_invalid", GITHUB_LINK_SENTENCE)
+        return "github", canonical
+    return "git", url
+
+
+def _is_github_link(url: Any) -> bool:
+    """Whether a link takes the GitHub path (see :func:`_route_link`)."""
+    try:
+        return _route_link(url)[0] == "github"
+    except InstallError:
+        return False
+
+
+_GITHUB_SOURCE_PREVIEW = {
+    "kind": "github", "host": "github.com", "label_kind": "known", "label": "From GitHub",
+}
+
+
+async def _fetch_git_source(url: str) -> Any:
+    """A plugin link on any git host, fetched by the hardened git wrapper:
+    its refusals in the installer's usual envelope."""
+    from domovoi.plugins_runtime import git_source
+
+    try:
+        return await git_source.fetch(url)
+    except git_source.GitSourceError as e:
+        raise InstallError(e.code, str(e), status=e.status) from None
 
 
 @plugins_admin_router.post(
@@ -2275,13 +2346,22 @@ async def api_install(request: Request) -> dict:
                 raise InstallError(
                     "bad_request",
                     "send a multipart zip in field 'file' or JSON "
-                    "{'github_url': ...}",
+                    "{'source_url': ...}",
                 )
-            data, source_ref = await download_github_zip(github_url)
-            staged = await stage_zip(
-                data, source_ref=source_ref, install_source="github"
-            )
-            await _stage_repo_pin(staged, staged.manifest.slug, source_ref, upgrade=False)
+            kind, github_url = _route_link(github_url)
+            if kind == "github":
+                data, source_ref = await download_github_zip(github_url)
+                staged = await stage_zip(
+                    data, source_ref=source_ref, install_source="github"
+                )
+                await _stage_repo_pin(staged, staged.manifest.slug, source_ref, upgrade=False)
+                staged.preview["source"] = dict(_GITHUB_SOURCE_PREVIEW)
+            else:
+                fetched = await _fetch_git_source(github_url)
+                staged = await stage_zip(
+                    fetched.data, source_ref=fetched.source_ref, install_source="git"
+                )
+                staged.preview["source"] = fetched.preview()
     except InstallError as e:
         raise _install_error_response(e)
     return {"staged_id": staged.staged_id, "preview": staged.preview}
@@ -2389,12 +2469,27 @@ async def api_upgrade(request: Request, slug: str) -> dict:
         data, source_ref, github_url, force = await _read_install_body(request)
         install_source = "zip"
         download: dict[str, Any] | None = None
+        source_preview: dict[str, Any] | None = None
+        if data is None and github_url:
+            kind, github_url = _route_link(github_url)
+            if kind == "git" and row.install_source == "github":
+                # The GitHub plugin's repository pin and checksums would be
+                # left behind by a quiet switch of source (review 2026-12-09).
+                raise InstallError(
+                    "source_change",
+                    "This plugin was installed from GitHub. To install it from "
+                    "another host, uninstall it (keep its data) and install it "
+                    "from the new link.")
+        if data is None and github_url and kind == "git":
+            fetched = await _fetch_git_source(github_url)
+            data, source_ref, install_source = fetched.data, fetched.source_ref, "git"
+            source_preview = fetched.preview()
         if data is None:
             if not github_url:
                 raise InstallError(
                     "bad_request",
                     "send a multipart zip in field 'file' or JSON "
-                    "{'github_url': ...}",
+                    "{'source_url': ...}",
                 )
             if await _wants_release_asset(request):
                 # An update from the Plugins page: the release's own zip,
@@ -2417,6 +2512,9 @@ async def api_upgrade(request: Request, slug: str) -> dict:
         )
         if install_source == "github":
             await _stage_repo_pin(staged, slug, source_ref, upgrade=True)
+            source_preview = dict(_GITHUB_SOURCE_PREVIEW)
+        if source_preview is not None:
+            staged.preview["source"] = source_preview
     except InstallError as e:
         raise _install_error_response(e)
     out: dict[str, Any] = {"staged_id": staged.staged_id, "preview": staged.preview}

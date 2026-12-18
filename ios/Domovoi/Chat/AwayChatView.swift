@@ -1,6 +1,7 @@
 import DomovoiKit
 import PhotosUI
 import SwiftUI
+import UIKit
 
 /// Chat from away (1.5.0): the house's chats over Tor while the phone is off
 /// the home network, opened from the phone's own shell when the house is out
@@ -30,6 +31,12 @@ struct AwayChatView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var pickingPhoto = false
     @State private var preparing = false
+    /// Away chat looks again by itself (``ChatModel/awayTrigger(_:headerFailed:)``)
+    /// when the network comes back, the app becomes active or this screen
+    /// appears. The path monitor runs only while this screen is on and the app
+    /// is active; nothing here runs in the background.
+    @State private var pathWatch = AwayPathWatch()
+    @Environment(\.scenePhase) private var scenePhase
 
     private var controller: AwayChatController { model.away.controller }
 
@@ -63,10 +70,21 @@ struct AwayChatView: View {
         .onAppear {
             controller.chatOpened()
             if let link = controller.link { chat?.useAway(link) }
+            watchPath()
+            recheck(.appeared)
         }
         .onDisappear {
+            pathWatch.stop()
             controller.chatClosed()
             chat?.stop()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                watchPath()
+                recheck(.activation)
+            } else {
+                pathWatch.stop()
+            }
         }
         .onChange(of: chat == nil) { _, _ in
             if let link = controller.link { chat?.useAway(link) }
@@ -87,6 +105,23 @@ struct AwayChatView: View {
             model.showToast(said)
             chat?.setToast(nil)
         }
+    }
+
+    // MARK: - looking again
+
+    private var headerFailed: Bool {
+        if case .failed = controller.phase { return true }
+        return false
+    }
+
+    private func recheck(_ trigger: AwayRecheck.Trigger) {
+        guard controller.link != nil else { return }
+        chat?.awayTrigger(trigger, headerFailed: headerFailed)
+    }
+
+    private func watchPath() {
+        guard scenePhase == .active else { return }
+        pathWatch.start { recheck(.pathReturn) }
     }
 
     // MARK: - the header
@@ -132,6 +167,13 @@ struct AwayChatView: View {
                     .background(Capsule().fill(Color.fgMuted.opacity(0.16)))
                     .accessibilityLabel(AwayStrings.markerLabel)
                 Spacer(minLength: 0)
+            }
+            if let line = chat?.awayReconnectingLine {
+                // A message is waiting for the house: it may be restarting.
+                Text(line)
+                    .font(.footnote)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if controller.phase == .gettingReady, controller.readyBy != nil {
                 // The house's countdown (core-0107), a second at a time.
@@ -213,20 +255,52 @@ struct AwayChatView: View {
                                     isLastRow: index == messages.count - 1,
                                     actions: ChatMoreRowActions(source: { _ in }, draft: { _, _ in }, report: { _ in })
                                 )
+                                if message.waiting { waiting(message, chat) }
                                 if let why = message.notSent { notSent(why, message, chat) }
                             }
                             .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
                             .id(message.ordinal)
                         }
+                        // A zero-height foot: `anchor: .bottom` on it is the end of
+                        // the content even when the last reply is taller than the
+                        // screen.
+                        Color.clear.frame(height: 1).id("away-chat-foot")
                     }
                     .padding(12)
                 }
-                .onChange(of: chat.transcript.messages.last?.content) { _, _ in
-                    if let last = chat.transcript.messages.last { proxy.scrollTo(last.ordinal, anchor: .bottom) }
+                .scrollDismissesKeyboard(.immediately)
+                // Every new row, a growing reply, a thread opened or returned
+                // to (``ChatTranscript/followKey``).
+                .onChange(of: chat.transcript.followKey) { _, _ in follow(proxy) }
+                .onAppear { follow(proxy) }
+                // The keyboard coming up shrinks the viewport: the newest
+                // item stays in view.
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    follow(proxy)
                 }
             }
             composer(chat)
         }
+    }
+
+    /// Scroll to the end of the conversation, after the layout has settled.
+    private func follow(_ proxy: ScrollViewProxy) {
+        guard chat?.transcript.messages.isEmpty == false else { return }
+        DispatchQueue.main.async { proxy.scrollTo("away-chat-foot", anchor: .bottom) }
+    }
+
+    /// Under a message still being sent while the house can't be reached:
+    /// "Sending…", and the way to take it back.
+    private func waiting(_ message: ChatLiveMessage, _ chat: ChatModel) -> some View {
+        HStack(spacing: 12) {
+            Text(AwayStrings.sending)
+                .font(.caption)
+                .foregroundStyle(Color.fgMuted)
+            Button(AwayStrings.dontSend) { chat.deleteWaiting(message) }
+                .font(.caption.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     /// Directly under a message that never reached the house (core-0098):
@@ -245,7 +319,8 @@ struct AwayChatView: View {
                             .foregroundStyle(Color.errInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Label(AwayStrings.notSent, systemImage: "arrow.clockwise")
+                    Label(message.mayHaveBeenSent ? AwayStrings.mayHaveBeenSent : AwayStrings.notSent,
+                          systemImage: "arrow.clockwise")
                         .font(.caption.weight(.semibold))
                 }
                 .frame(minHeight: 44)

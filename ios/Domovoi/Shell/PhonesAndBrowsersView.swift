@@ -76,6 +76,9 @@ struct PhonesAndBrowsersPanel: View {
                 phoneOwnerCard
             }
             listeningAsCard
+            // Calls (1.6.0): "Ring this phone at home", and the person's own
+            // "Rooms can ring me" / "Don't ring me".
+            CallsSettingsCard(model: model)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { seedTheField() }

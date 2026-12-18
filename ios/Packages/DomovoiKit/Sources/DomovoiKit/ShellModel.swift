@@ -473,6 +473,8 @@ public final class ShellModel {
         // the first `.active` is not a return, so `scenePhaseChanged` will
         // not refresh.
         updateWaitTick()
+        // The away home check reads the house's version from the manifest.
+        away.serverVersion = { [weak self] in self?.capabilities.serverVersion }
         // Who the requests are made as at launch: the key every per-person
         // cache is held under from here on.
         personIdentityMayHaveMoved()
@@ -493,10 +495,7 @@ public final class ShellModel {
             // to `store.serverURL`): the only key the house's signed
             // enrolment and status are checked with (R7-TOR-1).
             AwayEnrolApi.identityKey(store.pin(forServer: store.serverURL))
-        }, call: { method, path, body, headers throws(DomovoiError) in
-            try await client.raw(method: method, path: path, body: body, trackPairing: false, timeout: 20,
-                                 headers: headers, onlyTo: store.serverURL)
-        }, scoped: { method, path, headers, server, timeout throws(DomovoiError) in
+        }, call: AwayEnrolApi.over(client, server: { store.serverURL }), scoped: { method, path, headers, server, timeout throws(DomovoiError) in
             // The parting DELETE: to the server captured when it was asked.
             try await client.raw(method: method, path: path, trackPairing: false, timeout: timeout,
                                  headers: headers, onlyTo: server)
@@ -1934,6 +1933,8 @@ public final class ShellModel {
         if let loaded {
             loadedCapabilities = loaded
             capabilitiesFor = asked
+            // A home check that ran before the version was known is decided now.
+            if loaded.serverVersion != nil { Task { await away.serverVersionArrived() } }
         }
         _ = navigation.capabilitiesChanged(visibility)
         // A station queued on the phone needs our radio plugin; a manifest

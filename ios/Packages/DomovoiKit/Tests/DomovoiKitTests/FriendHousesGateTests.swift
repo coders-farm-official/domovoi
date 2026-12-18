@@ -62,11 +62,7 @@ final class FriendHousesGateTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     private func everythingLands() async {
@@ -371,7 +367,8 @@ final class FriendHousesGateTests: XCTestCase {
                 return nil
             }.first
         )
-        XCTAssertEqual([.calendar, .lists, .friendHouses], tools, "Tools, after Lists (a shared screen has no News or Files)")
+        XCTAssertEqual([.calendar, .lists, .friendHouses, .routines, .recipes], tools,
+                       "Tools, after Lists (a shared screen has no News or Files)")
         XCTAssertEqual(2, model.badge(for: .friendHouses))
         XCTAssertNil(model.badge(for: .lists))
 
@@ -455,7 +452,7 @@ final class FriendHousesGateTests: XCTestCase {
             if case .group(let group, let routes) = entry, group.id == "tools" { return routes }
             return nil
         }.first
-        XCTAssertEqual([.news, .calendar, .lists, .friendHouses, .files], tools)
+        XCTAssertEqual([.news, .calendar, .lists, .friendHouses, .routines, .recipes, .files], tools)
     }
 
     func testABarSavedWithItKeepsTheTabOnlyWhileOn() {

@@ -65,6 +65,9 @@ SKIP_PREFIXES: tuple[str, ...] = (
     "web/static/fonts/",      # font files and their licences
     "domovoi/drafts/fonts/",  # the same
     "web/static/manual-content.json",  # generated from scripts/manual/manual.md (docs)
+    # The fast-transfer helper's lockfile: npm's registry addresses, used by
+    # CI and the release to vendor its modules. The house never runs npm.
+    "domovoi/fh_direct/package-lock.json",
 )
 CODE_SUFFIXES = frozenset({
     ".py", ".sh", ".ps1", ".psm1", ".cs", ".iss", ".kt", ".kts", ".js", ".jsx",
@@ -84,6 +87,7 @@ NEVER_CONTACTED = frozenset({
     "purl.org",
     "www.pwg.org",
     "schemas.hp.com",
+    "ns.adobe.com",            # XMP namespace (friend_houses/location_strip.py)
     # Links shown to people (dashboard, app, messages), opened only by a click
     "acoustid.org",            # where to get an AcoustID key; Chromaprint's page
     "brave.com",               # where to get a Brave Search key
@@ -110,6 +114,7 @@ NEVER_CONTACTED = frozenset({
     "codersfarm.org",          # an unused report destination, in a comment (ReplyReport.kt)
     "www.kexp.org",            # a sample station in a docstring (radio_browser.py)
     "kexp-mp3-128.streamguys1.com",  # the same sample
+    "cooklang.org",            # the recipe format's home, in a docstring (recipes/parse.py)
 })
 
 RFC2606_NAMES = frozenset({"example.com", "example.org", "example.net"})

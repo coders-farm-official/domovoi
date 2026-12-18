@@ -85,7 +85,7 @@ def phone_dropin_feasibility(app: Any, phone_id: str, target_room: str) -> str:
         return "target_offline"
     if not state.satellite_full_duplex.get(target_room, False):
         return "target_no_aec"
-    if target_room in state.active_dropins:
+    if target_room in state.active_dropins or target_room in (getattr(state, "calls_ringing", None) or {}):
         return "target_busy"
     if phone_id in state.active_dropins:
         return "initiator_busy"
@@ -99,8 +99,19 @@ class PhoneDropinSession:
     machinery own pairing, chimes, music suppression on the Pi, the
     silence watchdog, and the ``dropin_calls`` audit row."""
 
-    def __init__(self, ws: Any, *, phone_id: str, target_room: str) -> None:
+    def __init__(
+        self, ws: Any, *, phone_id: str, target_room: str, caller_label: str | None = None,
+        call_log_fields: dict[str, Any] | None = None,
+    ) -> None:
         self.ws = ws
+        # Who is calling, as the phone's device key and claim say (1.6.0):
+        # a rung room hears "Sam is calling from a phone", and the call log
+        # row names the phone and its person (``call_log_fields``, read by
+        # ``StreamSession._begin_dropin``). None: an unkeyed phone.
+        self.caller_label = caller_label
+        self.call_log_fields = call_log_fields
+        # What the room's dropin_start names this leg (never the phone's id).
+        self.call_peer_label = caller_label or "a phone"
         # The bridge and ``active_dropins`` key peers by room_id; the phone's
         # "room" is its client identity (e.g. "phone-a3f2").
         self.room_id = phone_id
@@ -108,6 +119,9 @@ class PhoneDropinSession:
         # Peer surface StreamSession's drop-in code touches:
         self.dropin_peer: Any = None
         self.dropin_call_id: int | None = None
+        # A phone's call from away (domovoi/calls_away_media.py) says so:
+        # the room's "Ask first for calls from away" then applies.
+        self.away = bool(getattr(type(self), "away", False))
         self._dropin_last_audio: float = 0.0
         self._dropin_silence_task: asyncio.Task[None] | None = None
 
@@ -146,18 +160,58 @@ class PhoneDropinSession:
             active[self.room_id]["initiator"] = True
             active[peer.room_id]["initiator"] = False
 
-    async def _await_accept(self, timeout: float) -> bool:
+    async def _await_accept(self, timeout: float) -> bool | str:
         """Wait for a rung room to say yes — i.e. for its accept turn to
         pair us. Polls rather than waiting on an event because the
         pairing is done by another task through the shared
-        ``_begin_dropin`` path, which knows nothing about phones."""
+        ``_begin_dropin`` path, which knows nothing about phones. Returns
+        True (paired), ``"declined"`` (the room said no: at once, not at
+        the timeout), ``"gone"`` (the caller's own socket closed: an away
+        call hung up or switched off) or False (no answer)."""
+        from domovoi import dropin_common
+
+        app = self.ws.app
+        ask = dropin_common.ask_for(app, self.target_room)
+        ask_id = ask.get("id") if ask is not None and ask.get("initiator") == self.room_id else None
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         while loop.time() < deadline:
             if self.dropin_peer is not None:
                 return True
+            if getattr(self.ws, "closed", False) is True:
+                # The caller is gone (an away call hung up, or its switch
+                # went off): stop ringing the room now.
+                if ask_id is not None:
+                    dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
+                return "gone"
+            if ask_id is not None:
+                now = dropin_common.ask_for(app, self.target_room)
+                if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_DECLINED:
+                    return "declined"
             await asyncio.sleep(0.1)
-        return False
+        if ask_id is not None:
+            # Given up: a "yes" from now on is refused there.
+            dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
+        return self.dropin_peer is not None
+
+    async def _log_unopened(self, status: str, reason: str) -> None:
+        """A phone's call into a room that never opened (the room said no,
+        or nobody answered) still leaves its row (testing F-5)."""
+        fields = self.call_log_fields
+        if not isinstance(fields, dict) or not fields.get("kind"):
+            return
+        try:
+            from domovoi import calls_store
+            from domovoi.db.session import session_scope
+
+            async with session_scope() as s:
+                await calls_store.log_phone_call_unopened(
+                    s, phone_room=self.room_id, target_room=self.target_room,
+                    caller_person_id=fields.get("caller_person_id"),
+                    caller_device_id=fields.get("caller_device_id"), status=status, end_reason=reason,
+                    via="direct" if self.away else "lan")
+        except Exception as e:  # noqa: BLE001 — the log never breaks a call
+            log.warning("phone dropin: the call log couldn't be written (%s)", type(e).__name__)
 
     async def run(self) -> None:
         await self.ws.accept()
@@ -175,15 +229,33 @@ class PhoneDropinSession:
         # _begin_dropin's full_duplex fan-out (and the Pi client's own
         # defense-in-depth re-check) sees both ends as echo-cancelling.
         app.state.satellite_full_duplex[self.room_id] = True
+        from domovoi import calls_store
+
         try:
-            if getattr(settings, "dropin_accept_mode", "auto") == "ring":
+            # Ring mode rings; so does a room whose "Ask first for calls
+            # from away and in quiet hours" is on, in its quiet hours
+            # (1.6.0, off by default).
+            if (getattr(settings, "dropin_accept_mode", "auto") == "ring"
+                    or await calls_store.asks_first_now(self.target_room, away=self.away)):
                 # Ring mode: the room decides. Nothing is bridged until
                 # someone there answers their own satellite, so the phone
                 # hears silence, not the room, while it waits.
                 from domovoi.streaming import ring_target_for_dropin
 
+                # The room's Settings name ("Kitchen"), as the ring shows it;
+                # read before ringing, so dropin_ringing follows the ring at once.
+                from domovoi.calls_store import room_label_now
+
+                room_label = await room_label_now(self.target_room)
+                # One parked caller per id: a second socket claiming an id
+                # that is already parked is refused, never swapped in
+                # (R8-CALLS-1). No await between the check and the park.
+                if self.room_id in app.state.pending_dropins:
+                    await self._safe_send_text({"type": "error", "code": "initiator_busy"})
+                    return
                 app.state.pending_dropins[self.room_id] = self
-                if not await ring_target_for_dropin(self.room_id, target):
+                named = {"caller_label": self.caller_label} if self.caller_label else {}
+                if not await ring_target_for_dropin(self.room_id, target, caller=self, **named):
                     await self._safe_send_text(
                         {"type": "error", "code": "target_busy"}
                     )
@@ -191,15 +263,26 @@ class PhoneDropinSession:
                 await self._safe_send_text({
                     "type": "dropin_ringing",
                     "peer_room": self.target_room,
-                    "peer_label": self.target_room.replace("_", " "),
+                    "peer_label": room_label,
                 })
                 timeout = float(
                     getattr(settings, "dropin_ring_timeout_sec", 30.0)
                 )
-                if not await self._await_accept(timeout):
+                answer = await self._await_accept(timeout)
+                if answer == "gone":
+                    # The caller stopped while the room was asked: its own
+                    # reason, not "no answer" (Testing).
+                    why = getattr(self.ws, "reason", None)
+                    reason = "calls_off" if why in ("calls_off", "calls_away_off") else "caller_cancelled"
+                    await self._log_unopened("cancelled", reason)
+                    return
+                if answer is not True:
+                    declined = answer == "declined"
                     await self._safe_send_text(
-                        {"type": "dropin_end", "reason": "no_answer"}
+                        {"type": "dropin_end", "reason": "declined" if declined else "no_answer"}
                     )
+                    await self._log_unopened("declined" if declined else "missed",
+                                             "declined" if declined else "no_answer")
                     return
             else:
                 await self._begin_dropin(target)
@@ -213,7 +296,10 @@ class PhoneDropinSession:
 
             await self._pump()
         finally:
-            app.state.pending_dropins.pop(self.room_id, None)
+            # Only its own entry: a refused or replaced socket leaves the
+            # parked caller alone.
+            if app.state.pending_dropins.get(self.room_id) is self:
+                app.state.pending_dropins.pop(self.room_id, None)
             if self.dropin_peer is not None:
                 await target._end_dropin(ended_by=self.room_id, status="ended")
             app.state.satellite_full_duplex.pop(self.room_id, None)

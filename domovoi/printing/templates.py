@@ -156,6 +156,61 @@ def test_page(
     c.save()
 
 
+# ─── The guest Wi-Fi card (1.6.0) ────────────────────────────────────────
+
+
+def wifi_card(out: Path, *, ssid: str, password: str | None, security_label: str, qr: list[str],
+              paper: tuple[int, int]) -> None:
+    """One page: "Guest Wi-Fi", the QR code a phone camera joins from, and
+    the network's name and password in words (domovoi/guest_wifi.py).
+    Drawn here, in the render worker, like the test page; the PDF and its
+    request go with the job's work folder."""
+    regular, bold = fonts()
+    w, h = paper
+    c = canvas.Canvas(str(out), pagesize=paper, pageCompression=1)
+    c.setTitle("Guest Wi-Fi")
+    c.setAuthor("Domovoi")
+    c.setFillColor(colors.Color(0, 0, 0))
+    top = h - MARGIN - 30
+    c.setFont(bold, 30)
+    c.drawCentredString(w / 2, top, "Guest Wi-Fi")
+    c.setFont(regular, 13)
+    c.drawCentredString(w / 2, top - 26, "Point your phone's camera at the code to join.")
+    # The QR, with a quiet zone of four modules, as big as fits nicely.
+    n = len(qr)
+    if n:
+        side = min(w - 2 * MARGIN, 4.0 * inch)
+        cell = side / (n + 8)
+        x0 = (w - side) / 2 + 4 * cell
+        y0 = top - 50 - 4 * cell
+        for y, row in enumerate(qr):
+            for x, ch in enumerate(row):
+                if ch == "#":
+                    c.rect(x0 + x * cell, y0 - (y + 1) * cell, cell, cell, stroke=0, fill=1)
+        below = top - 50 - side - 36
+    else:
+        below = top - 70
+    def field(label: str, value: str, y: float) -> float:
+        c.setFont(regular, 12)
+        c.drawCentredString(w / 2, y, label)
+        size = 26 if len(value) <= 24 else (20 if len(value) <= 36 else 15)
+        c.setFont(bold, size)
+        c.drawCentredString(w / 2, y - size - 4, value)
+        return y - size - 34
+    y = field("Network", ssid, below)
+    if password:
+        y = field("Password", password, y)
+    else:
+        c.setFont(regular, 13)
+        c.drawCentredString(w / 2, y, "No password needed.")
+        y -= 30
+    c.setFont(regular, 10)
+    c.setFillColor(colors.Color(0.35, 0.35, 0.35))
+    c.drawCentredString(w / 2, MARGIN, "Security: %s" % security_label)
+    c.showPage()
+    c.save()
+
+
 # ─── Text and markdown ───────────────────────────────────────────────────
 
 

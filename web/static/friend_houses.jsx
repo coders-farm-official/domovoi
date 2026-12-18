@@ -21,10 +21,16 @@
  *   POST   /api/friend-houses/requests/{id}/accept|decline
  *   DELETE /api/friend-houses/requests/{id}            (take back one this house sent)
  *   GET    /api/friend-houses/friends
+ *   GET    /api/friend-houses/shards                · this house's hidden addresses (admin detail)
  *   POST   /api/friend-houses/friends/{id}/verified
+ *   POST   /api/friend-houses/friends/{id}/allow-classical  (and DELETE: end it)
+ *   POST   /api/friend-houses/protection/new-key
  *   PATCH  /api/friend-houses/friends/{id}          · rename
  *   DELETE /api/friend-houses/friends/{id}          · remove
  *   PUT    /api/friend-houses/friends/{id}/alert    · inbox | sender | read
+ *   PUT    /api/friend-houses/friends/{id}/close    · {close: bool}; 409 says why (full)
+ *   POST   /api/friend-houses/friends/{id}/check    · one on-demand look at a friend not watched
+ *   POST   /api/friend-houses/close-note/dismiss    · the one-time close-friends note
  *   GET    /api/friend-houses/conversations         · the inbox, unread total
  *   GET    /api/friend-houses/conversations/{house}?before=&limit=  · oldest first
  *   POST   /api/friend-houses/conversations/{house}/read
@@ -336,7 +342,11 @@ const FhMadeFile = ({ made, fire, onDone }) => {
       {made.file ? (
         <>
           <div><strong>Your friend file is ready.</strong>{made.label ? <> ({String(made.label)})</> : null} It works until {fhDay(made.expires_at)}.</div>
+          <div>Your friend’s house may need a few minutes to reach this file after you send it.</div>
           <div>Anyone who gets this file can ask to be your friend. Nothing happens unless you accept.</div>
+          {made.file.older_houses_cannot_use ? (
+            <div>A house on Domovoi 1.5 or older can’t open this file. Ask them to update, or to make a friend file and send it to you.</div>
+          ) : null}
           <div style={fhRow}>
             <Button variant="primary" icon="download" onClick={() => fhDownload(made.file)}>Download</Button>
             <Button icon="copy" onClick={copy}>Copy as text</Button>
@@ -351,7 +361,7 @@ const FhMadeFile = ({ made, fire, onDone }) => {
       ) : (
         <div style={fhRow}>
           <StatusDot tone="warn" live/>
-          <span>Getting the private connection ready… this can take a few minutes the first time.</span>
+          <span>Setting up this friend file's address… this can take a few minutes.</span>
         </div>
       )}
     </div>
@@ -569,7 +579,7 @@ const FhAddCard = ({ fire, onSent }) => {
 
 /* ---- requests ------------------------------------------------------- */
 
-const FhIncoming = ({ req, fire, onChanged }) => {
+const FhIncoming = ({ req, fire, onChanged, full }) => {
   const [name, setName] = React.useState(String(req.their_name || '').slice(0, FH_NAME_MAX));
   const [busy, setBusy] = React.useState(false);
   const [confirm, setConfirm] = React.useState(false);
@@ -609,7 +619,7 @@ const FhIncoming = ({ req, fire, onChanged }) => {
         <label htmlFor={`fh-accept-${req.id}`} style={{ fontSize: 13 }}>What do you call them?</label>
         <input id={`fh-accept-${req.id}`} value={name} maxLength={FH_NAME_MAX} disabled={busy} autoComplete="off"
                style={{ ...fhFieldStyle, flex: '1 1 160px' }} onChange={(e) => setName(e.target.value)}/>
-        <Button variant="primary" icon="check" disabled={busy || !name.trim()} onClick={accept}>Accept</Button>
+        <Button variant="primary" icon="check" disabled={busy || full || !name.trim()} onClick={accept}>Accept</Button>
         <Button icon="x" disabled={busy} onClick={() => setConfirm(true)}>Decline</Button>
       </div>
       <DeleteConfirmDialog open={confirm} title="Decline this request?" icon="x" confirmLabel="Decline" busy={busy}
@@ -658,12 +668,15 @@ const FhOutgoing = ({ req, fire, onChanged }) => {
     {!req.trying && req.state === 'unsent' && req.last_error && (
       <div style={fhMuted}>{String(req.last_error)}</div>
     )}
+    {req.state === 'unsent' && (
+      <div style={fhMuted}>Their house may still be getting ready — this can take a few minutes. We’ll keep trying.</div>
+    )}
     {req.expires_at && <div style={fhMuted}>the request ends {fhDay(req.expires_at)}</div>}
   </div>
   );
 };
 
-const FhRequestsCard = ({ requests, fire, onChanged }) => {
+const FhRequestsCard = ({ requests, fire, onChanged, full }) => {
   const all = (requests && requests.requests) || [];
   const incoming = all.filter((r) => r.direction === 'in' && r.state === 'waiting');
   const outgoing = all.filter((r) => r.direction === 'out' && (r.state === 'unsent' || r.state === 'sent'));
@@ -671,7 +684,7 @@ const FhRequestsCard = ({ requests, fire, onChanged }) => {
     <Card title="Requests" sub="Houses that asked to be friends, and the ones you asked.">
       <div style={{ padding: '0 16px 4px' }}>
         {!incoming.length && !outgoing.length && <div style={{ ...fhMuted, padding: '12px 0' }}>no requests</div>}
-        {incoming.map((r) => <FhIncoming key={r.id} req={r} fire={fire} onChanged={onChanged}/>)}
+        {incoming.map((r) => <FhIncoming key={r.id} req={r} fire={fire} onChanged={onChanged} full={full}/>)}
         {outgoing.map((r) => <FhOutgoing key={r.id} req={r} fire={fire} onChanged={onChanged}/>)}
       </div>
     </Card>
@@ -817,6 +830,28 @@ const FhPresence = ({ friend }) => {
   return <span style={fhMuted}>{ago ? `Last seen ${ago}` : 'Not reached yet'}</span>;
 };
 
+// A friend who isn't a close friend isn't watched: pressing the line asks
+// once, shows "Checking…", then the fresh line.
+const FhPresenceCheck = ({ friend, fire }) => {
+  const [state, setState] = React.useState(null);   // null | 'checking' | {online, last_seen_at}
+  const look = async () => {
+    if (state === 'checking') return;
+    setState('checking');
+    try {
+      const r = await apiPost(`${FH_API}/friends/${encodeURIComponent(friend.id)}/check`, {});
+      setState({ online: !!(r && r.online), last_seen_at: (r && r.last_seen_at) || null });
+    } catch (e) { setState(null); fhFail(fire, e); }
+  };
+  const shown = state && state !== 'checking' ? state : friend;
+  return (
+    <button type="button" className="home-link" onClick={look} disabled={state === 'checking'}
+            title="Check now" aria-label={`${String(friend.name || 'This friend')}: check now`}
+            style={{ background: 'none', border: 0, padding: 0, font: 'inherit', cursor: 'pointer' }}>
+      {state === 'checking' ? <span style={fhMuted}>Checking…</span> : <FhPresence friend={shown}/>}
+    </button>
+  );
+};
+
 const FhBlockDialog = ({ friend, open, onCancel, onBlocked, fire }) => {
   const [keep, setKeep] = React.useState(true);
   const [move, setMove] = React.useState(true);
@@ -867,7 +902,101 @@ const FhBlockDialog = ({ friend, open, onCancel, onBlocked, fire }) => {
   );
 };
 
-const FhFriend = ({ friend, quiet, fire, onChanged, onMessage, onShare }) => {
+/* Future-proof connections (1.6.0, design note PQ-HYBRID 8). Every word
+   comes from the core (domovoi/friend_houses/pq_labels.py): the badge and
+   its line on an upgraded friend's card, nothing at all on a friend that
+   isn't upgraded yet, and "Can't connect safely" (with the admin's
+   7-day allowance, or nothing to do but friend them again). */
+const FhExplainer = ({ explainer }) => {
+  const [open, setOpen] = React.useState(false);
+  if (!explainer) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <button type="button" className="linklike" aria-expanded={open} onClick={() => setOpen(!open)}
+              style={{ background: 'none', border: 0, padding: 0, color: 'var(--accent)', cursor: 'pointer',
+                       fontSize: 12, textAlign: 'left' }}>
+        {String(explainer.link || '')}
+      </button>
+      {open && (
+        <div role="note" style={{ ...fhMuted, display: 'flex', flexDirection: 'column', gap: 6, lineHeight: 1.5 }}>
+          {(explainer.paragraphs || []).map((para, i) => <div key={i}>{String(para)}</div>)}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const FhProtection = ({ friend, explainer, fire, onChanged }) => {
+  const p = friend.protection;
+  const [busy, setBusy] = React.useState(false);
+  const [confirm, setConfirm] = React.useState(false);
+  if (!p) return null;
+  const url = `${FH_API}/friends/${encodeURIComponent(friend.id)}/allow-classical`;
+  const act = async (fn) => {
+    setBusy(true);
+    try { await fn(); onChanged(); setConfirm(false); }
+    catch (e) { fhFail(fire, e); }
+    finally { setBusy(false); }
+  };
+  if (p.state === 'protected') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div style={fhRow}>
+          <Pill tone="ok">{String(p.label)}</Pill>
+          <span style={fhMuted}>{String(p.text || '')}</span>
+        </div>
+        <FhExplainer explainer={explainer}/>
+      </div>
+    );
+  }
+  return (
+    <div role="note" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={fhRow}>
+        <Pill tone="warn">{String(p.label)}</Pill>
+        <span style={fhMuted}>{String(p.text || '')}</span>
+      </div>
+      {p.state === 'went_back' && p.action && (
+        <div style={fhRow}>
+          <Button icon="unlock" disabled={busy} onClick={() => setConfirm(true)}>{String(p.action)}</Button>
+        </div>
+      )}
+      {p.state === 'override' && p.action && (
+        <div style={fhRow}>
+          <Button icon="lock" disabled={busy} onClick={() => act(() => apiDelete(url))}>{String(p.action)}</Button>
+        </div>
+      )}
+      <FhExplainer explainer={explainer}/>
+      <DeleteConfirmDialog open={confirm} title={String(p.action || '')} icon="unlock" confirmLabel={busy ? 'Allowing…' : 'Allow'}
+                           busy={busy} onCancel={() => setConfirm(false)} onConfirm={() => act(() => apiPost(url, {}))}>
+        <div>{String(p.confirm || '')}</div>
+      </DeleteConfirmDialog>
+    </div>
+  );
+};
+
+/* This house's own state (status.protection): said once at the top of the
+   friends, never as a label on each friend. */
+const FhProtectionNote = ({ status, fire, onChanged }) => {
+  const p = status && status.protection;
+  const [busy, setBusy] = React.useState(false);
+  if (!p || !p.problem) return null;
+  const newKey = async () => {
+    setBusy(true);
+    try { await apiPost(`${FH_API}/protection/new-key`, {}); onChanged(); }
+    catch (e) { fhFail(fire, e); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="chat-note" role="note" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div>{String(p.text || '')}</div>
+      {p.problem === 'key_missing' && p.action && (
+        <div><Button icon="key" disabled={busy} onClick={newKey}>{String(p.action)}</Button></div>
+      )}
+    </div>
+  );
+};
+
+const FhFriend = ({ friend, quiet, fire, onChanged, onMessage, onShare, explainer, closeFull }) => {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(String(friend.name || ''));
   const [busy, setBusy] = React.useState(false);
@@ -883,6 +1012,9 @@ const FhFriend = ({ friend, quiet, fire, onChanged, onMessage, onShare }) => {
     const ok = await act(() => apiPatch(`${FH_API}/friends/${encodeURIComponent(friend.id)}`, { name: name.trim() }), 'renamed');
     if (ok) setEditing(false);
   };
+  const toggleClose = () => act(
+    () => apiPut(`${FH_API}/friends/${encodeURIComponent(friend.id)}/close`, { close: !friend.close }),
+    friend.close ? 'not a close friend now' : 'close friend');
   const verified = () => act(() => apiPost(`${FH_API}/friends/${encodeURIComponent(friend.id)}/verified`, {}), 'marked as verified');
   const remove = async () => {
     const ok = await act(() => apiDelete(`${FH_API}/friends/${encodeURIComponent(friend.id)}`), 'friend removed');
@@ -903,16 +1035,23 @@ const FhFriend = ({ friend, quiet, fire, onChanged, onMessage, onShare }) => {
         ) : (
           <>
             <strong style={{ fontSize: 14, overflowWrap: 'anywhere' }}>{String(friend.name || '')}</strong>
-            <FhPresence friend={friend}/>
+            {friend.close ? <FhPresence friend={friend}/> : <FhPresenceCheck friend={friend} fire={fire}/>}
             {!friend.verified && <Pill tone="warn">not verified</Pill>}
             <IconButton name="pencil" title="rename" aria-label="rename" onClick={() => setEditing(true)}/>
             {fhHouseOk(friend.house) && (
               <Button icon="message-square" onClick={() => onMessage(friend.house)}>Message</Button>
             )}
             {onShare && <Button icon="share-2" onClick={() => onShare(friend)}>Share a list</Button>}
+            {/* This card is in the admin zone only: the toggle is the admin's. */}
+            {(friend.close || !closeFull) && (
+              <Button icon="star" disabled={busy} onClick={toggleClose}>
+                {friend.close ? 'Not a close friend' : 'Make close friend'}
+              </Button>
+            )}
           </>
         )}
       </div>
+      <FhProtection friend={friend} explainer={explainer} fire={fire} onChanged={onChanged}/>
       {!friend.verified && friend.code && (
         <div style={fhRow}>
           <FhCode code={friend.code}/>
@@ -943,18 +1082,68 @@ const FhFriend = ({ friend, quiet, fire, onChanged, onMessage, onShare }) => {
   );
 };
 
-const FhFriendsCard = ({ friends, fire, onChanged, onMessage, onShare }) => {
+/* The one-time note about the close friends picked on upgrade (admin). */
+const FhCloseNote = ({ show, max, fire, onChanged }) => {
+  const [busy, setBusy] = React.useState(false);
+  if (!show) return null;
+  const dismiss = async () => {
+    setBusy(true);
+    try { await apiPost(`${FH_API}/close-note/dismiss`, {}); onChanged(); }
+    catch (e) { fhFail(fire, e); } finally { setBusy(false); }
+  };
+  return (
+    <div className="chat-note info" role="note" style={{ ...fhRow, margin: '12px 0' }}>
+      <span>{`Domovoi now keeps an eye on up to ${max} close friends: the ones you heard from most recently. You can change them.`}</span>
+      <Button disabled={busy} onClick={dismiss}>Got it</Button>
+    </div>
+  );
+};
+
+const FhFriendsCard = ({ friends, status, fire, onChanged, onMessage, onShare }) => {
   const list = (friends && friends.friends) || [];
+  const explainer = status && status.protection && status.protection.explainer;
+  const max = Number(friends && friends.close_max) || 0;
+  const close = max ? list.filter((f) => f.close) : [];
+  const others = max ? list.filter((f) => !f.close) : list;
+  const closeFull = max > 0 && close.length >= max;
+  const row = (f) => (
+    <FhFriend key={f.id} friend={f} quiet={friends && friends.quiet_hours} fire={fire}
+              explainer={explainer} closeFull={closeFull}
+              onChanged={onChanged} onMessage={onMessage} onShare={onShare}/>
+  );
   return (
     <Card title="Friends" sub="Houses this house is friends with.">
       <div style={{ padding: '0 16px 4px' }}>
+        <FhProtectionNote status={status} fire={fire} onChanged={onChanged}/>
+        <FhCloseNote show={!!(friends && friends.close_note)} max={max} fire={fire} onChanged={onChanged}/>
         {!list.length && <div style={{ ...fhMuted, padding: '12px 0' }}>no friends yet</div>}
-        {list.map((f) => <FhFriend key={f.id} friend={f} quiet={friends && friends.quiet_hours} fire={fire}
-                                   onChanged={onChanged} onMessage={onMessage} onShare={onShare}/>)}
+        {max > 0 && list.length > 0 && (
+          <>
+            <div style={{ ...fhRow, paddingTop: 12 }}>
+              <strong style={{ fontSize: 13 }}>{`Close friends (${close.length} of ${max})`}</strong>
+              {closeFull && <span style={fhMuted}>{`Up to ${max} close friends`}</span>}
+            </div>
+            {!close.length && <div style={{ ...fhMuted, padding: '8px 0' }}>none yet</div>}
+            {close.map(row)}
+            {others.length > 0 && <div style={{ paddingTop: 12 }}><strong style={{ fontSize: 13 }}>Friends</strong></div>}
+          </>
+        )}
+        {others.map(row)}
       </div>
     </Card>
   );
 };
+
+// True when this house is at the most friends Domovoi supports.
+const fhFriendsFull = (friends) => !!friends && Number(friends.friend_max) > 0
+  && Number(friends.friend_count) >= Number(friends.friend_max);
+const FhFullNote = ({ friends }) => (
+  <Card title="Add a friend" sub="Friend files and requests.">
+    <div style={{ padding: '12px 16px' }}>
+      <FhNote>{`This house has reached ${Number(friends.friend_max)} friends, the most Domovoi supports. Remove a friend to add another.`}</FhNote>
+    </div>
+  </Card>
+);
 
 /* ---- blocked houses ------------------------------------------------- */
 
@@ -1137,6 +1326,8 @@ const FhConversation = ({ conv, fire, admin, onChanged, onClose }) => {
         {loaded && !error && !msgs.length && <div style={fhMuted}>no messages yet</div>}
         {msgs.map((m) => <FhMessage key={m.id} m={m}/>)}
       </div>
+      {/* Photos this friend offers, or that are on their way (friend_shares.jsx). */}
+      {typeof FhShareOffersFor === 'function' && conv.friend_id && <FhShareOffersFor friendId={conv.friend_id}/>}
       {!former && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <textarea className="cal-inp" rows={3} value={text} disabled={busy} maxLength={FH_MESSAGE_MAX}
@@ -1402,6 +1593,32 @@ const FhSharedListsCard = ({ shared, lists, friends, shareFor, fire, admin, onCh
   );
 };
 
+/* ---- this house's hidden addresses (admin detail) -------------------- */
+
+/* "Advanced: this house's hidden addresses": a house spreads its friends
+   over several hidden addresses of its own, 64 friends each, and makes a
+   new one only when every earlier one is full (FRIEND-SHARDS). Plumbing,
+   so it sits shut at the bottom of the admin zone and lists nothing but
+   each address and how full it is. It reads the admin-only shards route
+   (the friends list is read by the whole household and never carries
+   these), and renders nothing when that route says no. */
+const FhShardsDetail = ({ shards }) => {
+  const list = shards && Array.isArray(shards.shards) ? shards.shards : [];
+  if (!list.length) return null;
+  return (
+    <details className="fh-shards" style={{ ...fhMuted, padding: '4px 16px' }}>
+      <summary style={{ cursor: 'pointer' }}>Advanced: this house’s hidden addresses</summary>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8 }}>
+        {list.map((a, i) => (
+          <div key={a.shard} style={{ overflowWrap: 'anywhere' }}>
+            {`Address ${i + 1} of ${list.length}: ${a.onion || 'not running now'} — ${a.friends} of ${a.size} friends`}{a.moving ? `, moving: ${a.moving}` : ''}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+};
+
 /* ---- the section ---------------------------------------------------- */
 
 /* The admin zone (owner, 2026-11-23): everything that changes who this
@@ -1479,9 +1696,11 @@ const FriendHousesPanel = ({ marks = [] }) => {
   const inv = useApiObject(zone && enabled ? `${FH_API}/invites` : null, opts);
   const req = useApiObject(zone && enabled ? `${FH_API}/requests` : null, opts);
   const blockedHouses = useApiObject(zone && enabled ? `${FH_API}/blocked` : null, opts);
+  const shardsInfo = useApiObject(zone && enabled ? `${FH_API}/shards` : null, opts);
+  const friendsFull = fhFriendsFull(fr.data);
   const refreshAll = () => {
     st.refresh(); fr.refresh(); convs.refresh(); shared.refresh(); lists.refresh();
-    if (zone) { inv.refresh(); req.refresh(); blockedHouses.refresh(); }
+    if (zone) { inv.refresh(); req.refresh(); blockedHouses.refresh(); shardsInfo.refresh(); }
   };
   useFhEvery(FH_POLL_MS, refreshAll, true);
 
@@ -1535,14 +1754,20 @@ const FriendHousesPanel = ({ marks = [] }) => {
   // The unread total: the inbox's own count, else the status's.
   const unreadRaw = convs.data && convs.data.unread != null ? convs.data.unread : (status && status.unread);
   const unread = Number(unreadRaw) || 0;
+  // Photos between friend houses (1.6.0): offers waiting here and arrivals
+  // nobody has looked at, as their own pill.
+  const sharesUnread = Number(status && status.shares_unread && status.shares_unread.total) || 0;
   // The section's subtitle already says what Friend Houses is: the head
   // holds only the unread count.
-  const head = unread > 0 ? (
+  const head = unread > 0 || sharesUnread > 0 ? (
     <div style={{ ...fhRow, justifyContent: 'flex-end' }}>
+      {sharesUnread > 0 && <Pill tone="live">{`${sharesUnread} ${sharesUnread === 1 ? 'share' : 'shares'} to look at`}</Pill>}
+      {unread > 0 && (
       <button type="button" className="home-link" aria-label={`${unread} unread messages`}
               onClick={() => { setOpen(null); toInbox(); }}>
         <Pill tone="live">{`${unread} unread`}</Pill>
       </button>
+      )}
     </div>
   ) : null;
 
@@ -1575,8 +1800,8 @@ const FriendHousesPanel = ({ marks = [] }) => {
         </Card>
       )}
       {/* Top to bottom (owner, 2026-11-23): Messages, Shared lists, then
-          the admin zone: Requests, Friends, Make a friend file, Add a
-          friend, This house, Blocked houses. */}
+          the admin zone: Requests, Friends, Faster direct connections,
+          Make a friend file, Add a friend, This house, Blocked houses. */}
       <div ref={inboxRef}>
         <FhInboxCard conversations={convs.data} friends={fr.data} open={open} setOpen={setOpen} fire={fire}
                      admin={live} onChanged={() => { convs.refresh(); st.refresh(); }}/>
@@ -1586,16 +1811,22 @@ const FriendHousesPanel = ({ marks = [] }) => {
                            admin={live}
                            onChanged={() => { shared.refresh(); lists.refresh(); }}/>
       </div>
+      {/* Photos between friend houses (friend_shares.jsx, 1.6.0). */}
+      {typeof FhSharesCard === 'function' && <FhSharesCard/>}
       <FhAdminZone open={zone} onOpen={() => setZoneOpen(true)} onClose={() => setZoneOpen(false)}>
         {typeof FhAppsNoticesCard === 'function' && <FhAppsNoticesCard fire={fire} onChanged={() => { fr.refresh(); }}/>}
-        <FhRequestsCard requests={req.data} fire={fire} onChanged={() => { req.refresh(); fr.refresh(); st.refresh(); }}/>
-        <FhFriendsCard friends={fr.data} fire={fire}
+        <FhRequestsCard requests={req.data} fire={fire} full={friendsFull} onChanged={() => { req.refresh(); fr.refresh(); st.refresh(); }}/>
+        <FhFriendsCard friends={fr.data} status={status} fire={fire}
                        onChanged={() => { fr.refresh(); st.refresh(); convs.refresh(); shared.refresh(); blockedHouses.refresh(); }}
                        onMessage={openConversation} onShare={shareWith}/>
-        {workable && <FhInvitesCard status={status} invites={inv.data} fire={fire} onChanged={() => { inv.refresh(); st.refresh(); }}/>}
-        {workable && <FhAddCard fire={fire} onSent={() => { req.refresh(); st.refresh(); }}/>}
+        {/* Faster direct connections between friend houses (friend_direct.jsx, 1.6.0). */}
+        {typeof FhDirectCard === 'function' && <FhDirectCard fire={fire}/>}
+        {workable && friendsFull && <FhFullNote friends={fr.data}/>}
+        {workable && !friendsFull && <FhInvitesCard status={status} invites={inv.data} fire={fire} onChanged={() => { inv.refresh(); st.refresh(); }}/>}
+        {workable && !friendsFull && <FhAddCard fire={fire} onSent={() => { req.refresh(); st.refresh(); }}/>}
         <FhHouseCard status={status} fire={fire} onSaved={st.refresh} busy={switching} onTurnOff={() => turn(false)}/>
         <FhBlockedCard blocked={blockedHouses.data} fire={fire} onChanged={() => { blockedHouses.refresh(); }}/>
+        <FhShardsDetail shards={shardsInfo.data}/>
       </FhAdminZone>
     </div>
   );

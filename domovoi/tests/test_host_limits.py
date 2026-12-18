@@ -218,6 +218,32 @@ def test_waiting_for_host_clears_once_it_reports_the_choice(host) -> None:
     assert s["waiting_for_host"] is False
 
 
+def test_a_choice_made_on_windows_shows_instead_of_this_cores_older_request(host) -> None:
+    """1.6.0: Setup's memory page or the tray set the limit after this core's
+    request (which DomovoiHost has read): the page shows the choice, and
+    the old request is neither "requested" nor "waiting"."""
+    hl.save(24, None)
+    at = json.loads(host["req"].read_text())["at"]
+    host["write"]({**REPORT, "memory_gb": {**REPORT["memory_gb"], "chosen": 12, "in_file": 12},
+                   "request": "ok", "request_at": at, "chosen_from": "windows"})
+    s = hl.status(running={"memory_gb": 11.6, "processors": 32})
+    assert s["chosen_from"] == "windows"
+    assert s["requested"] is None and s["waiting_for_host"] is False
+    assert s["memory_gb"]["chosen"] == 12 and s["pending"] is False
+    # A newer save from the dashboard (another `at`) is waited for as usual.
+    newer = {"memory_gb": 20, "processors": None, "restart_id": None, "at": "2099-01-01T00:00:00Z"}
+    s = hl.status(running={"memory_gb": 11.6, "processors": 32}, request=newer)
+    assert s["requested"] == {"memory_gb": 20, "processors": None} and s["waiting_for_host"] is True
+
+
+def test_chosen_from_takes_only_its_own_words(host) -> None:
+    assert hl.read_report()["chosen_from"] is None
+    host["write"]({**REPORT, "chosen_from": "dashboard"})
+    assert hl.read_report()["chosen_from"] == "dashboard"
+    host["write"]({**REPORT, "chosen_from": "elsewhere"})
+    assert hl.read_report()["chosen_from"] is None
+
+
 # ─── the HTTP hops ───────────────────────────────────────────────────────
 
 

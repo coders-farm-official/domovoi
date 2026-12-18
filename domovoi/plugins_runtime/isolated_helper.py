@@ -77,3 +77,52 @@ def decode_pixels(data: bytes) -> tuple[int, int, int, bytes]:
     pixels.thumbnail((MAX_SIDE, MAX_SIDE))
     width, height = pixels.size
     return width, height, len(mode), pixels.tobytes()
+
+
+# ─── friend photos (1.6.0, FRIEND-SHARES 1.4) ─────────────────────────────
+# The friend-photos container (domovoi/friend_houses/photo_decoder.py) runs
+# this same file with a larger profile: the 40-megapixel cap of
+# image_safety, never scaled (a photo sent full size stays full size), one
+# photo per container. Every other guard is the same: PNG, JPEG and WebP
+# only, the pixel count from the header before anything is decoded, only
+# pixels out.
+FRIEND_MAX_PIXELS = 40_000_000
+
+
+def decode_friend_photo(data: bytes) -> tuple[int, int, int, bytes]:
+    """Like :func:`decode_pixels`, for a friend's photo: the 40-megapixel
+    cap and no scaling."""
+    try:
+        from PIL import Image as PILImage
+        from PIL import ImageFile, ImageOps
+
+        import domovoi_image_safety as safety
+    except ImportError:
+        raise ImageRefused("this decoder has no image support") from None
+
+    ImageFile.LOAD_TRUNCATED_IMAGES = False
+    PILImage.MAX_IMAGE_PIXELS = FRIEND_MAX_PIXELS
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", PILImage.DecompressionBombWarning)
+        try:
+            with safety.open_image(io.BytesIO(data), INPUT_FORMATS, max_pixels=FRIEND_MAX_PIXELS) as im:
+                if im.format not in INPUT_FORMATS:
+                    raise ImageRefused("not a PNG, JPEG or WebP image")
+                if getattr(im, "n_frames", 1) > 1:
+                    im.seek(0)
+                im.load()
+                frame = ImageOps.exif_transpose(im)
+                mode = "RGBA" if ("A" in frame.getbands() or "transparency" in frame.info) else "RGB"
+                pixels = frame.convert(mode)
+        except ImageRefused:
+            raise
+        except safety.PictureRefused as e:
+            raise ImageRefused("the image is too large" if e.too_large else "not a PNG, JPEG or WebP image") from None
+        except (PILImage.DecompressionBombError, PILImage.DecompressionBombWarning):
+            raise ImageRefused("the image is too large") from None
+        except Exception as e:  # noqa: BLE001 — any decoder failure is a refusal
+            raise ImageRefused(f"the image doesn't decode ({type(e).__name__})") from None
+    width, height = pixels.size
+    if width * height > FRIEND_MAX_PIXELS:
+        raise ImageRefused("the image is too large")
+    return width, height, len(mode), pixels.tobytes()

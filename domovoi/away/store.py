@@ -37,6 +37,8 @@ class Phone:
     device_id: str
     tor_auth_pub: str
     noise_pub: bytes
+    # 1.6.0 (V104): pinned to DAC2 with this Noise key; DAC1 then refused.
+    pq: bool = False
 
     @property
     def file_id(self) -> str:
@@ -57,6 +59,24 @@ def tor_auth_raw(value: str) -> bytes | None:
     if len(raw) != 32 or base64.b32encode(raw).decode("ascii").rstrip("=") != value:
         return None
     return raw
+
+
+def tor_auth_usable(raw: bytes | None) -> bool:
+    """Whether ``raw`` is an X25519 public key Tor can use for client
+    authorization: one exchange with a throwaway key must give a shared
+    secret that isn't all zeros (the library refuses that, for zero, one and
+    the other small-order points). With such a key Tor's secret for that
+    client would be all zeros, and anyone who knows the away address could
+    read the descriptor (Security, 2026-12-16)."""
+    if raw is None or len(raw) != 32:
+        return False
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+
+    try:
+        X25519PrivateKey.generate().exchange(X25519PublicKey.from_public_bytes(raw))
+    except ValueError:
+        return False
+    return True
 
 
 # ─── the house setting ────────────────────────────────────────────────────
@@ -116,7 +136,9 @@ async def enroll(s: Any, device_id: str, device_key_hash: str, tor_auth_pub: str
             "INSERT INTO away_phones (device_id, device_key_hash, tor_auth_pub, noise_pub) "
             "VALUES (:d, :h, :t, :n) "
             "ON CONFLICT (device_id) DO UPDATE SET device_key_hash = EXCLUDED.device_key_hash, "
-            "tor_auth_pub = EXCLUDED.tor_auth_pub, noise_pub = EXCLUDED.noise_pub, updated_at = now()"
+            "tor_auth_pub = EXCLUDED.tor_auth_pub, noise_pub = EXCLUDED.noise_pub, updated_at = now(), "
+            # New keys, set up at home: the DAC2 pin starts again (PQ-HYBRID 5.3).
+            "pq_since = NULL, last_link_dac2 = NULL"
         ),
         {"d": device_id, "h": device_key_hash, "t": tor_auth_pub, "n": noise_pub},
     )
@@ -226,9 +248,29 @@ async def is_enrolled(s: Any, device_id: str) -> bool:
 
 async def current_phones(s: Any) -> list[Phone]:
     rows = (await s.execute(
-        text(f"SELECT a.device_id, a.tor_auth_pub, a.noise_pub {_CURRENT_SQL} ORDER BY a.device_id")
+        text(f"SELECT a.device_id, a.tor_auth_pub, a.noise_pub, a.pq_since IS NOT NULL {_CURRENT_SQL} "
+             "ORDER BY a.device_id")
     )).all()
-    return [Phone(str(r[0]), str(r[1]), bytes(r[2])) for r in rows]
+    return [Phone(str(r[0]), str(r[1]), bytes(r[2]), bool(r[3])) for r in rows]
+
+
+async def pin_phone(s: Any, device_id: str, noise_pub: bytes) -> bool:
+    """Pin a phone to DAC2 (it completed one, or its app version speaks
+    it), only for the Noise key it is enrolled with now. True when newly
+    pinned."""
+    res = await s.execute(text(
+        "UPDATE away_phones SET pq_since = now() WHERE device_id = :d AND noise_pub = :n "
+        "AND pq_since IS NULL"), {"d": device_id, "n": noise_pub})
+    return bool(res.rowcount)
+
+
+async def record_link(s: Any, device_id: str, noise_pub: bytes, dac2: bool) -> bool:
+    """A phone completed an away connection, on DAC2 or DAC1: remember it
+    (only for the Noise key it is enrolled with now). True when a row changed."""
+    res = await s.execute(text(
+        "UPDATE away_phones SET last_link_dac2 = :p "
+        "WHERE device_id = :d AND noise_pub = :n"), {"d": device_id, "n": noise_pub, "p": dac2})
+    return bool(res.rowcount)
 
 
 async def phone_for(s: Any, device_id: str, noise_pub: bytes) -> bool:
@@ -241,6 +283,20 @@ async def phone_for(s: Any, device_id: str, noise_pub: bytes) -> bool:
     return row is not None
 
 
+def phone_pq(*, house_pq: bool, current: bool, pinned: bool, dac2: bool | None) -> str | None:
+    """What System → Chat from away says about one phone's future-proof
+    protection: ``"protected"`` (pinned to DAC2: it completed one, or said
+    an app version that speaks it), ``"needs_update"`` (not pinned, and its
+    last connection was DAC1: ``dac2`` is False), or None (no connection
+    recorded since it enrolled, it no longer counts, or this house doesn't
+    speak DAC2 itself: the house's own line covers that)."""
+    if not house_pq or not current:
+        return None
+    if pinned:
+        return "protected"
+    return "needs_update" if dac2 is False else None
+
+
 async def list_for_admin(s: Any) -> list[dict[str, Any]]:
     """Every enrolment, for System → Chat from away: the device's name and
     platform, when it was set up, and whether it counts now (a device that
@@ -248,7 +304,10 @@ async def list_for_admin(s: Any) -> list[dict[str, Any]]:
     the household token last changed)."""
     rows = (await s.execute(text(
         "SELECT a.device_id, d.name, d.platform, a.created_at, a.updated_at, "
-        f"({_CURRENT}) AS current "
+        f"({_CURRENT}) AS current, a.pq_since IS NOT NULL AS pinned, "
+        # The protocol of its last completed connection since it enrolled
+        # (NULL: none yet), recorded by the core from the listener's away_link.
+        "a.last_link_dac2 AS dac2 "
         "FROM away_phones a JOIN devices d ON d.device_id = a.device_id "
         "ORDER BY a.created_at"
     ))).mappings().all()
@@ -257,7 +316,8 @@ async def list_for_admin(s: Any) -> list[dict[str, Any]]:
          "enrolled_at": r["created_at"].isoformat(), "updated_at": r["updated_at"].isoformat(),
          # Its last enrolment (or key replacement): only enrolling writes the row.
          "last_enrolled_at": r["updated_at"].isoformat(),
-         "current": bool(r["current"])}
+         "current": bool(r["current"]),
+         "_pinned": bool(r["pinned"]), "_dac2": r["dac2"]}
         for r in rows
     ]
 

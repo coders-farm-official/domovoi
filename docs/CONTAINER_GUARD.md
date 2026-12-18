@@ -261,8 +261,12 @@ started, warmed or retired is held (below).
 
 ### Friend Houses' Tor daemon
 
-`domovoi-tor` runs C tor for Friend Houses ("serverless messaging and
-friend system between households"; `domovoi/friend_houses/`). The core
+`domovoi-tor` (the serving Tor: this house's onions, no SOCKS port) and
+`domovoi-fh-torclient` (the client Tor: SOCKS and the keys for friends'
+onions, no onion of its own; 1.6.0) run C tor for Friend Houses
+("serverless messaging and friend system between households";
+`domovoi/friend_houses/`). Both run the one image and are expected
+together. The core
 builds its image itself from `domovoi/Dockerfile.tor` (a digest-pinned
 Debian base and Debian's `tor` package) and runs it by image ID, so the
 guard pins it to **the exact image ID the core built**, recorded in
@@ -277,6 +281,11 @@ is on, the internet answer isn't No and a phone has set it up, whether or
 not Friend Houses is on (`friend_houses.service.tor_wanted`). Otherwise it is expected **stopped**: no failure if it is gone or
 stopped, but if it runs it must still run the core's image. While the
 core starts, restarts or reloads it, it is held (`core:friend-houses`).
+It has no restart policy: only the core starts it, with the settings in
+force then, so Docker never brings it back by itself after a reboot. The
+core looks every minute whether a Tor it wants is still running and starts
+a crashed one again; after 5 crashes in 10 minutes it stops, and the
+Friend Houses page says so (the guard then shows it not running).
 The core rebuilds the image when `Dockerfile.tor` changes and when it is
 30 days old, so Debian's tor security fixes get in; each rebuild moves the
 baseline.
@@ -292,6 +301,25 @@ stops, so the guard expects it **stopped**: no failure when it is gone,
 but whenever it runs it must run the core's image. The image is rebuilt
 when the listener's code or its Dockerfile changes (an update of
 Domovoi) and when it is 30 days old.
+
+`domovoi-fh-direct` is the fast-transfer helper (faster direct connections
+between friend houses, 1.6.0): the program that owns one UDP port and
+carries photos and files straight to a friend's house. The core builds its
+image from `domovoi/Dockerfile.fh-direct`, the helper's sources and the
+modules the release vendored, and the guard pins it under
+`friend_houses_direct_image_id` (`engine.note_direct_image`). Like the
+listener, the core starts and stops it (only while fast transfer is on),
+so the guard expects it **stopped**: no failure when it is gone, but
+whenever it runs it must run the core's image.
+
+`domovoi-fh-photos-<n>` (`n` 0 or 1) are the friend photos decoder
+(1.6.0): a photo that arrived from a friend house is decoded only there,
+one photo per short-lived container, with no network and a read-only
+root. The core builds the image from `domovoi/Dockerfile.fh-photos`, its
+own image helper and `image_safety.py`, and records it under
+`friend_houses_photos_image_id` (`engine.note_photos_image`). Expected
+**stopped**, like the helper: whenever one runs it must run that image,
+and nothing else may wear the names.
 
 `domovoi-plugin-dec-<slug>-<n>` (`n` 0 to 3) are a plugin's decode-only
 containers (core 1.5.0, the manifest's `[isolated]` table;
@@ -401,8 +429,10 @@ Tampering:
   nothing claims: one carrying the compose project's label
   (`com.docker.compose.project=domovoi`) with a service the compose file
   doesn't have, or one named with the music player prefix that no room
-  owns. (A removed room's player left running on the right image is only
-  listed as unrecognized.)
+  owns and that carries this house's label (once the house knows its
+  Docker identity). (A removed room's player left running on the right
+  image, and an unlabelled container under the player or decoder prefix,
+  which is an older house's, are only listed as unrecognized.)
 * **T3 config** — one of Domovoi's containers running privileged, on the
   host's network or process namespace, or with the Docker socket or the
   host's whole filesystem mounted, when its declaration allows none of

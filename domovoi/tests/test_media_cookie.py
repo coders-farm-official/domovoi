@@ -627,6 +627,7 @@ EXPECTED_MEDIA_ROUTES = {
     ("web", "GET", "/api/documents/export/sheet/{rel_path:path}"),
     ("web", "GET", "/api/documents/raw/{rel_path:path}"),
     ("web", "GET", "/api/files/download"),
+    ("web", "GET", "/api/recipes/{recipe_id}/image"),
     ("web", "GET", "/api/images/raw"),
     ("web", "GET", "/api/images/thumb"),
     ("web", "GET", "/api/videos/poster"),

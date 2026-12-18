@@ -90,8 +90,10 @@ final class ManualDocumentTests: XCTestCase {
         XCTAssertEqual(raw.routes, doc.routes.count)
         XCTAssertEqual("domovoi", doc.centre.id)
         XCTAssertEqual("how-it-works", doc.centre.opens)
+        // Every topic but one: derived from the file, which grows (1.6.0
+        // added Routines and "Recipes and cooking"), never a fixed count.
         XCTAssertEqual(
-            9,
+            raw.topics - 1,
             doc.ringTopics.count,
             "the centre's own topic opens from the middle and is not on the ring"
         )

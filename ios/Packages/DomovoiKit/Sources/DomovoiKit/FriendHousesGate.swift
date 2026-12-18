@@ -30,10 +30,20 @@ public struct FhGateState: Equatable, Sendable {
 public struct FhUnreadState: Equatable, Sendable {
     public let server: String
     public let unread: Int?
+    /// 1.6.0: the same read's `shares` (offers waiting and arrivals unseen),
+    /// or nil from a server before shares.
+    public let shares: Int?
 
-    public init(server: String = "", unread: Int? = nil) {
+    public init(server: String = "", unread: Int? = nil, shares: Int? = nil) {
         self.server = server
         self.unread = unread
+        self.shares = shares
+    }
+
+    /// The shares count, for `activeServer` only.
+    public func sharesCount(for activeServer: String) -> Int? {
+        guard !server.isEmpty, server == ServerCredentials.normalize(activeServer) else { return nil }
+        return shares
     }
 
     /// The count for `activeServer`, or nil: another server's, or none.
@@ -125,8 +135,16 @@ public final class FriendHousesGate {
 
     /// The inbox's unread count as a badge, or nil: hidden, or none.
     public func badge(_ activeServer: String) -> Int? {
-        guard let unread = shownFor(activeServer)?.unread, unread > 0 else { return nil }
-        return unread
+        guard let status = shownFor(activeServer) else { return nil }
+        let n = max(0, status.unread) + sharesWaiting(activeServer)
+        return n > 0 ? n : nil
+    }
+
+    /// Shares to look at (1.6.0): the status's `shares_unread`, else the
+    /// `/unread` read's `shares`; 0 for none or a server before shares.
+    public func sharesWaiting(_ activeServer: String) -> Int {
+        guard let status = shownFor(activeServer) else { return 0 }
+        return max(0, status.sharesUnread?.total ?? unread.sharesCount(for: activeServer) ?? 0)
     }
 
     /// Home's row's count (1.4.1), from `GET /api/friend-houses/unread`:
@@ -240,7 +258,8 @@ public final class FriendHousesGate {
         // Home's count, for the same server (read before the await, filed
         // under it after): only while it is shown there.
         if state.shownFor(server) != nil {
-            noteUnread(server, await api.unread(server: server))
+            let counts = await api.unreadCounts(server: server)
+            noteUnread(server, counts.messages, shares: counts.shares)
         } else {
             noteUnread(server, .none)
         }
@@ -250,7 +269,7 @@ public final class FriendHousesGate {
         // in the background (playing music) must not post one either
         // (security review). What arrived meanwhile is posted on return.
         if let alerts, foreground, !container.lock.roomModeActive {
-            _ = await alerts.afterStatus(availability, server: server)
+            _ = await alerts.afterStatus(availability, server: server, shares: unread.sharesCount(for: server))
         }
     }
 
@@ -281,15 +300,16 @@ public final class FriendHousesGate {
 
     /// Record an unread answer for `server`: a count, none, or — no answer —
     /// the last count for that server stands.
-    func noteUnread(_ server: String, _ answer: FhUnread) {
+    func noteUnread(_ server: String, _ answer: FhUnread, shares: Int? = nil) {
         let key = ServerCredentials.normalize(server)
         guard !key.isEmpty else { return }
         let previous = unread.server == key ? unread.unread : nil
+        let previousShares = unread.server == key ? unread.shares : nil
         let next: FhUnreadState
         switch answer {
-        case .count(let n): next = FhUnreadState(server: key, unread: n)
+        case .count(let n): next = FhUnreadState(server: key, unread: n, shares: shares)
         case .none: next = FhUnreadState(server: key, unread: nil)
-        case .unknown: next = FhUnreadState(server: key, unread: previous)
+        case .unknown: next = FhUnreadState(server: key, unread: previous, shares: previousShares)
         }
         if next != unread { unread = next }
     }

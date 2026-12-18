@@ -262,3 +262,41 @@ def test_one_artist_their_albums_and_tracks(client) -> None:
     assert single in loose["track_ids"] and len(paper["albums"]) == len(d["albums"])
     assert not set(loose["track_ids"]) & set(paper["track_ids"])
     assert client.get("/api/music/artist", params={"name": f"nobody {M}"}).status_code == 404
+
+
+# ─── Blank and long searches (Testing's music-search crash run, 2026-12-11) ──
+
+
+def test_clip_query() -> None:
+    assert music_search.clip_query(None) is None
+    assert music_search.clip_query("   ") is None
+    assert music_search.clip_query("  ti  ") == "ti"
+    long = "a" * 150 + " " + "b" * 200
+    assert music_search.clip_query(long) == ("a" * 150 + " " + "b" * 200)[:200]
+    assert len(music_search.clip_query("x" * 5000)) == music_search.MAX_QUERY_CHARS
+
+
+@requires_db
+def test_a_blank_search_is_no_search(client) -> None:
+    plain = client.get("/api/music/library", params={"limit": 1})
+    assert plain.status_code == 200, plain.text
+    for q in ("   ", "\t \n"):
+        page = _search(client, q, limit=1)
+        assert page["total"] == plain.json()["total"]
+    # No words, only punctuation: a path search, ranked equally (was ORDER BY 0, a 500).
+    for q in ("!!!", "/", "..."):
+        _search(client, q, limit=2)
+    for path in ("/api/music/artists", "/api/music/genres"):
+        r = client.get(path, params={"q": "   ", "limit": 1})
+        assert r.status_code == 200, (path, r.text)
+        assert r.json()["items"] == client.get(path, params={"limit": 1}).json()["items"]
+
+
+@requires_db
+def test_a_long_search_is_cut_not_refused(client) -> None:
+    # A pasted paragraph: past 200 characters the rest is ignored.
+    _search(client, f"em know {M} " + "x" * 400)  # 200, not 422
+    assert _titles(_search(client, f"em know {M} " + " " * 400)) == ["Let Em' Know"]
+    for path in ("/api/music/artists", "/api/music/genres"):
+        r = client.get(path, params={"q": "y" * 600, "limit": 5})
+        assert r.status_code == 200, (path, r.text)

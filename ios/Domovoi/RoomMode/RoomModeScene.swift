@@ -18,6 +18,10 @@ final class HouseholdRoot {
     /// "Share this phone's calendars with the house" (1.3.0): off until the
     /// person turns it on in Settings, and asking for nothing until then.
     let calendars: PhoneCalendarsBridge
+    /// Calls (1.6.0, C1): this iPhone rung at home while the app runs.
+    let calls: CallsAppWiring
+    /// Phone backup (1.6.0): off until the person starts it.
+    let backup: PhoneBackupController
 
     init() {
         // **One vault, handed to both.** Two `TokenVault()`s would reach the
@@ -76,6 +80,7 @@ final class HouseholdRoot {
         )
         self.model = model
         self.container = container
+        backup = PhoneBackupController(model: model)
         // Whose the phone is changed (core-0133): the notifications the
         // system still shows were the previous owner's, and go with the rest
         // of the full refresh.
@@ -122,6 +127,15 @@ final class HouseholdRoot {
             container: container,
             phoneName: DeviceRegistry.suggestedDeviceName(model: deviceModel)
         )
+        // Calls: its ring keys go with a forgotten server, after the
+        // calendars' own hook (one closure, so it is chained, not replaced).
+        let calls = CallsAppWiring(container: container)
+        self.calls = calls
+        let forgotten = model.onServerForgotten
+        model.onServerForgotten = { [weak calls] server in
+            forgotten?(server)
+            calls?.forget(server: server)
+        }
         // Friend Houses (Android 394473e2): the gate reads now and on every
         // trigger from here on; its notifications go through the same system
         // centre as the alerts', after the alerts set its delegate. While
@@ -163,6 +177,9 @@ final class HouseholdRoot {
     /// second one would add more. Keeping it quiet is the same thing Android
     /// does (its container is the process's, and `leave` restarts it).
     func quietForRoomMode() {
+        // A room never backs up (the house would refuse it anyway: a room's
+        // calls carry no device key).
+        backup.stop()
         alerts.centre.pause()
         // Friend Houses stops and takes back its notifications: at the
         // `read` level they carry another house's words.
@@ -170,6 +187,8 @@ final class HouseholdRoot {
         // A room is no admin phone: its mark and "Someone is waiting…" go.
         model.claimsQuietForRoomMode()
         container.socket.stop()
+        // A room isn't a person's phone: the ringing line closes.
+        calls.roomMode(active: true)
         if model.playerIsBuilt, let player = model.player, player.target.roomID == nil {
             player.stop()
         }
@@ -182,6 +201,7 @@ final class HouseholdRoot {
         container.socket.start()
         alerts.centre.resume()
         model.resumeFriendHousesAfterRoomMode()
+        calls.roomMode(active: false)
     }
 }
 
@@ -239,6 +259,20 @@ final class RoomModeScene: ObservableObject {
     /// swaps and the household side goes quiet.
     func begin(_ e: RoomEnrolment) -> Bool {
         guard store.enrol(e) else { return false }
+        store.setActive(true)
+        store.setRunning(true)
+        household?.quietForRoomMode()
+        setup = nil
+        roomActive = true
+        return true
+    }
+
+    /// **Go back to the Kitchen** (RM-06): the room this phone kept on
+    /// leaving, with the same key and enrolment — room mode on (the token
+    /// sealed first), the screen swaps and the household side goes quiet.
+    /// False when there is no kept room after all (its key went).
+    func resumeKept() -> Bool {
+        guard !store.active, KeptRoom.of(store) != nil else { return false }
         store.setActive(true)
         store.setRunning(true)
         household?.quietForRoomMode()

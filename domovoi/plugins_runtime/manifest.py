@@ -62,6 +62,9 @@ RESERVED_SLUGS = frozenset(
     {
         "core", "domovoi", "admin", "test", "public",
         "install", "manifest", "status", "static", "api", "updates",
+        # Friend Houses' feature words, carried in its CAPS beside the apps
+        # (friend_houses.plugin_wire.FEATURES).
+        "core_unfriend",
     }
 )
 
@@ -74,7 +77,7 @@ RESERVED_SLUGS = frozenset(
 CORE_WEB_ROUTES = frozenset(
     {
         "home", "chat", "music", "podcasts", "audiobooks", "videos", "photos", "faces", "news",
-        "people", "satellites", "calendar", "lists", "files", "plugins", "settings",
+        "people", "satellites", "calendar", "lists", "routines", "recipes", "files", "plugins", "settings",
         "manual", "containers",
     }
 )

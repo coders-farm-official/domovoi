@@ -58,10 +58,23 @@
 #   sbom     no secrets, read-only, beside the wait for approval: the
 #            software bills of materials (scripts/release/sbom.py, CycloneDX):
 #            the server's Python packages, the dashboard's vendored browser
-#            libraries and, when the release carries the APKs, the app's
+#            libraries, what the iPhone app links (its Swift packages and
+#            away chat's Tor with Arti's crates, read from the manifests: no
+#            Xcode) and, when the release carries the APKs, the app's
 #            libraries (Gradle's resolved release classpath). An artifact
 #            for the release job, whose finish-release attaches them beside
 #            the other files and lists them in SHA256SUMS.
+#   fh-direct  no secrets, read-only, beside the wait for approval: the
+#            fast-transfer helper's JavaScript modules,
+#            domovoi-fh-direct-modules.tar, made from the dispatched commit's
+#            lockfile by scripts/dev/fh_direct_vendor.sh, the same script
+#            CI's fh-direct job runs (the lockfile check, npm ci
+#            --ignore-scripts, the banned-package check, a reproducible tar,
+#            the pin in domovoi/fh_direct/vendor.json). An artifact for the
+#            release job, whose finish-release checks it against the tag's
+#            pin, attaches it and lists it in SHA256SUMS. Houses download it
+#            and check it against the SHA-256 their own code pins; none runs
+#            npm.
 #   attest   no secrets, no checkout, after the release: GitHub's build
 #            provenance (actions/attest-build-provenance) for every file of
 #            the release, from the SHA256SUMS the release job made, once the
@@ -176,6 +189,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # R8-DAC2-2: an app that carries the future-proof away chat handshake
+      # ships at or above its first DAC2 version (domovoi/away/wire.py), or
+      # the house never pins it.
+      - name: DAC2 floors
+        run: python3 scripts/release/check_dac2_floor.py
+
+      # R8M-CALLSNATIVE-1: never a release with a calls library STAGED (its
+      # sources in the tree, the apps still on the published one).
+      - name: Calls library pin
+        run: python3 scripts/release/check_calls_pin.py
+
       - name: Plan
         id: plan
         env:
@@ -242,14 +266,15 @@ jobs:
 
   release:
     name: sign and publish (approval)
-    needs: [plan, build-app, sbom, build-mac]
+    needs: [plan, build-app, sbom, build-mac, fh-direct]
     # build-app is skipped for a release that doesn't change the app; with
-    # !cancelled(), not always(), a cancelled run stops this job too. The sbom
-    # and build-mac checks matter: !cancelled() would otherwise sign after a
-    # failed SBOM or Mac build.
+    # !cancelled(), not always(), a cancelled run stops this job too. The
+    # sbom, build-mac and fh-direct checks matter: !cancelled() would
+    # otherwise sign after a failed SBOM, Mac build or helper vendoring.
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success'
       && needs.sbom.result == 'success' && needs.build-mac.result == 'success'
+      && needs.fh-direct.result == 'success'
       && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped')
     runs-on: windows-2025
     environment: release
@@ -526,6 +551,13 @@ jobs:
           name: release-mac-pkg
           path: ${{ runner.temp }}/mac
 
+      # The fh-direct job's tar, outside the checkout too; finish-release
+      # holds it to the tag's domovoi/fh_direct/vendor.json.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-fh-direct
+          path: ${{ runner.temp }}/fh-direct
+
       # ── always: the Windows Setup, signed by the key in an ssh-agent ────
       - name: Finish the release (finish-release, the key in ssh-agent only)
         env:
@@ -564,7 +596,8 @@ jobs:
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
           # finish-release.sh's Python, named (the tool cache's, put on PATH above).
           python scripts/release/finish_release.py --tag "$TAG" --signing-agent \
-            --sbom-dir "$RUNNER_TEMP/sboms" --provenance --mac-pkg "$RUNNER_TEMP/mac/DomovoiSetup-mac.pkg"
+            --sbom-dir "$RUNNER_TEMP/sboms" --provenance --mac-pkg "$RUNNER_TEMP/mac/DomovoiSetup-mac.pkg" \
+            --fh-direct-tar "$RUNNER_TEMP/fh-direct/domovoi-fh-direct-modules.tar"
           {
             echo "### Released $TAG"
             echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
@@ -663,6 +696,50 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The fast-transfer helper's modules (TRANSPORT.md 1.3 and 11), made from
+  # the dispatched commit while the release waits for approval: no secrets,
+  # a read-only token, no cache. The one script CI's fh-direct job runs too
+  # (domovoi/tests/test_fh_direct_vendor.py keeps both on it), so the tar
+  # attached is the tar CI built and tested the image from.
+  fh-direct:
+    name: the fast-transfer helper's modules (no secrets)
+    needs: plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # Exact, not "20": npm (bundled with Node) writes the tar's files, and the
+          # pin in domovoi/fh_direct/vendor.json came from this one (CI run 47926975290).
+          # The image runs Debian trixie's Node 20.
+          node-version: "20.20.2"
+      - name: domovoi-fh-direct-modules.tar (scripts/dev/fh_direct_vendor.sh, as CI)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fh-direct"
+          bash scripts/dev/fh_direct_vendor.sh "$RUNNER_TEMP/fh-direct/domovoi-fh-direct-modules.tar"
+          {
+            echo "### The fast-transfer helper's modules for $TAG"
+            echo '```'
+            (cd "$RUNNER_TEMP/fh-direct" && sha256sum domovoi-fh-direct-modules.tar)
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-fh-direct
+          path: ${{ runner.temp }}/fh-direct/domovoi-fh-direct-modules.tar
+          if-no-files-found: error
+          retention-days: 3
+
   # The software bills of materials, made from the dispatched commit while
   # the release waits for approval: no secrets, a read-only token, no
   # cache. Standard library Python and Gradle's own API (no SBOM tool is
@@ -683,11 +760,14 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: The server's and the web's SBOMs
+      - name: The server's, the web's and the iPhone's SBOMs
         run: |
           mkdir -p "$RUNNER_TEMP/sboms"
           python3 scripts/release/sbom.py server --tag "$TAG" --out "$RUNNER_TEMP/sboms/domovoi-server.cdx.json"
           python3 scripts/release/sbom.py web --tag "$TAG" --out "$RUNNER_TEMP/sboms/domovoi-web.cdx.json"
+          # What the iPhone app links, from its manifests (no Xcode, no
+          # network): it ships on the App Store, so every release says.
+          python3 scripts/release/sbom.py ios --tag "$TAG" --out "$RUNNER_TEMP/sboms/domovoi-ios.cdx.json"
 
       - name: The app's SBOM (a release that carries the APKs)
         if: needs.plan.outputs.path == 'app'
@@ -789,7 +869,7 @@ jobs:
               if not m:
                   sys.exit(f"::error::a SHA256SUMS line this job doesn't take: {line!r}")
               want[m.group(2)] = m.group(1)
-          for name in ("DomovoiSetup.exe", "domovoi-server.cdx.json", "domovoi-web.cdx.json"):
+          for name in ("DomovoiSetup.exe", "domovoi-server.cdx.json", "domovoi-web.cdx.json", "domovoi-ios.cdx.json"):
               if name not in want:
                   sys.exit(f"::error::SHA256SUMS names no {name}")
           want["SHA256SUMS"] = hashlib.sha256(sums).hexdigest()

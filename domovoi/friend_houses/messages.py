@@ -9,7 +9,12 @@ once. A message leaves the outbox only when the friend acknowledges that it
 stored it. Undelivered messages are retried every few minutes, at once when
 the friend says "I'm back" (an ``IM_BACK`` frame), and fail after
 :data:`OUTBOX_DAYS` days, which the sender sees as "Not delivered"
-(finding 32: never silent loss).
+(finding 32: never silent loss). The first two tries that can't reach a
+friend (since it was last reached, or since the friendship began) go again
+at +30 s and +90 s (:data:`QUICK_RETRY_SEC`), before the 5-minute pass: a
+new friend's onion can take a few minutes to be reachable (Testing r24: the
+first chat to a house that just accepted waited 151-313 s). Share offers
+and shared-list changes ride the same outbox, so they get the same.
 
 **Receiving.** The listener process checks the envelope (size, signature,
 "from this friend to this house") and asks core to store it. :func:`on_message`
@@ -80,6 +85,14 @@ _FLUSHING: dict[bytes, asyncio.Lock] = {}
 _LAST_ANNOUNCED: dict[bytes, float] = {}
 # Friends with a flush already scheduled for the end of their alert gap.
 _GAP_FLUSH: set[bytes] = set()
+#: After a flush that couldn't reach a friend: the waits before the next
+#: tries, by how many failed in a row since it was last reached (the same
+#: first steps as removal notices, goodbye.RETRY_AFTER_SEC); after these,
+#: the service's 5-minute pass.
+QUICK_RETRY_SEC: tuple[float, ...] = (30.0, 90.0)
+# house -> failed flushes in a row since last reached; house -> its waiting retry.
+_FAILS: dict[bytes, int] = {}
+_QUICK: dict[bytes, asyncio.Task] = {}
 #: A held batch read aloud says at most this many of its messages.
 BATCH_READ_MAX = 3
 
@@ -194,68 +207,199 @@ async def _flush_now(house_key: bytes) -> None:
         log.info("Friend Houses: delivering to a friend took too long; next round")
 
 
+#: A wake-up that came while a flush for that friend was running: the
+#: running one goes round again (Testing r17: an offer queued during a
+#: flush waited six minutes, until a chat message flushed it).
+_AGAIN: dict[bytes, bool] = {}
+FLUSH_ROUNDS = 5
+
+#: The round running for a friend and when it began. A friend that says
+#: "I'm back" restarted its Tor: a round begun before that dials or waits on
+#: a route to the old one, which can hang for minutes (cycle 160 retest 3,
+#: item 10: a friend's chat sat 231 s behind one such try). It is dropped
+#: and the friend dialled again at once, on a new circuit (:func:`friend_back`).
+_ROUND: dict[bytes, tuple[asyncio.Task, float]] = {}
+_REDIAL: set[bytes] = set()
+#: A round younger than this is left alone: it began after the friend was
+#: back, or close enough that dropping it gains nothing.
+REDIAL_OLDER_THAN_SEC = 2.0
+
+
+def friend_back(house_key: bytes) -> None:
+    """The friend said "I'm back": a delivery round to it that began before
+    is cancelled and the flush goes round again at once (repeats are safe:
+    the friend de-duplicates on the message id)."""
+    running = _ROUND.get(house_key)
+    if running is None:
+        return
+    task, began = running
+    if task.done() or time.monotonic() - began < REDIAL_OLDER_THAN_SEC:
+        return
+    _REDIAL.add(house_key)
+    _AGAIN[house_key] = True
+    task.cancel()
+
+
 async def flush(house_key: bytes) -> int:
     """Deliver everything queued for one friend. Returns how many went.
-    One flush per friend at a time."""
-    from domovoi.friend_houses import store
-
+    One flush per friend at a time; a call while one runs is never lost:
+    the running one looks at the queue again before it ends."""
     lock = _FLUSHING.setdefault(house_key, asyncio.Lock())
     if lock.locked():
+        _AGAIN[house_key] = True
         return 0
+    total = 0
     async with lock:
-        async with _db() as s:
-            friend = await store.friend_by_house(s, house_key)
-            queued = (await s.execute(text(
-                "SELECT id, msg_id, envelope, attempts FROM friend_houses_messages "
-                "WHERE house_key = :h AND direction = 'out' AND state = 'queued' "
-                "AND expires_at > now() ORDER BY id"), {"h": house_key})).all()
-        from domovoi.friend_houses import shared_lists
+        for _round in range(FLUSH_ROUNDS):
+            _AGAIN[house_key] = False  # cleared before the queue is read
+            _REDIAL.discard(house_key)
+            task = asyncio.ensure_future(_flush_once(house_key))
+            _ROUND[house_key] = (task, time.monotonic())
+            try:
+                # Bounded here too: a caller without its own deadline (a
+                # shared-list change) can't hold this friend's flush lock for
+                # ever on a connection that went quiet (cycle 160, 9b: every
+                # later flush then returned at once, with nothing noted).
+                total += await asyncio.wait_for(task, FLUSH_ONCE_DEADLINE_SEC)
+            except asyncio.CancelledError:
+                # The flush itself was cancelled (a caller's deadline, a
+                # shutdown), even one landing while a redialled round still
+                # closes its session: it stops (R8F-REDIAL-1).
+                current = asyncio.current_task()
+                if house_key not in _REDIAL or (current is not None and current.cancelling()):
+                    _REDIAL.discard(house_key)
+                    raise
+                _REDIAL.discard(house_key)
+                log.info("Friend Houses: a friend is back; dialling it again on a new route")
+                onion = _ONION.get(house_key)
+                if onion is not None:
+                    fc.fresh_route(onion)
+                continue
+            except asyncio.TimeoutError:
+                log.info("Friend Houses: a delivery to a friend stalled; trying again soon")
+                onion = _ONION.get(house_key)
+                if onion is not None:
+                    fc.fresh_route(onion)
+                _unreached(house_key)
+                break
+            finally:
+                if _ROUND.get(house_key, (None,))[0] is task:
+                    _ROUND.pop(house_key, None)
+            if not _AGAIN.get(house_key):
+                break
+    return total
 
-        changes = await shared_lists.queued_envelopes(house_key)
-        if friend is None or friend.state != "active" or not (queued or changes):
-            return 0
-        keys = fid.load()
-        hello = await _service().my_hello()
-        if keys is None or hello is None:
-            return 0
-        sent = 0
-        try:
-            sess = await fc.open_session(
-                _service().socks_path(), onion=fid.onion_address(friend.onion_key), keys=keys,
-                me=hello, friend=fs.Friend(friend.house_key, friend.session_key))
-        except (fc.Unreachable, fs.SessionRefused) as e:
-            await _note_failure([r[0] for r in queued], str(e))
-            return 0
-        from domovoi.friend_houses import presence
 
-        await presence.saw(house_key, sess.peer.statement)
-        try:
-            for row_id, msg_id, env, _attempts in queued:
-                await sess.send(fs.Kind.MESSAGE, bytes(env))
-                kind, body = await _await_ack(sess, bytes(msg_id))
-                if kind is not fs.Kind.MESSAGE_ACK:
+async def _flush_once(house_key: bytes) -> int:
+    from domovoi.friend_houses import store
+
+    async with _db() as s:
+        friend = await store.friend_by_house(s, house_key)
+        queued = (await s.execute(text(
+            "SELECT id, msg_id, envelope, attempts FROM friend_houses_messages "
+            "WHERE house_key = :h AND direction = 'out' AND state = 'queued' "
+            "AND expires_at > now() ORDER BY id"), {"h": house_key})).all()
+    from domovoi.friend_houses import shared_lists
+
+    changes = await shared_lists.queued_envelopes(house_key)
+    from domovoi.friend_houses import shares
+
+    share_envs = await shares.queued_envelopes(house_key)
+    if friend is None or friend.state != "active" or not (queued or changes or share_envs):
+        return 0
+    keys = fid.load()
+    hello = await _service().hello_for(friend)  # this house's address on that friend's shard
+    if keys is None or hello is None:
+        # This house's own address isn't ready (its Tor is starting or
+        # restarting): not a reason to wait for the 5-minute pass. The quick
+        # tries run, and the service flushes everything once Tor is back
+        # (service._reconcile, cycle 160 9b).
+        _unreached(house_key)
+        return 0
+    sent = 0
+    from domovoi.friend_houses import presence as _presence
+
+    # An address it named is tried on its own, never in front of this call
+    # (its time would show); once taken, this flush runs again there.
+    _presence.verify_pending_apart(friend, keys, hello)
+    onion = fid.onion_address(friend.onion_key)
+    _ONION[house_key] = onion
+    try:
+        sess = await fc.open_session(
+            _service().socks_path(), onion=onion, keys=keys,
+            me=hello, friend=fs.Friend(friend.house_key, friend.session_key))
+    except (fc.Unreachable, fs.SessionRefused) as e:
+        await _note_failure([r[0] for r in queued], str(e))
+        _unreached(house_key)
+        return 0
+    from domovoi.friend_houses import presence
+
+    stopped: str | None = None  # why this flush ended before everything went
+    route_bad = False           # ... and whether the circuit itself is to blame
+    try:
+        # Inside the try, so a cancel landing in this write still closes the
+        # session with its BYE (Security, round 8f).
+        await presence.saw(house_key, sess.peer.statement, dialled=getattr(sess, "dialled_onion", None))
+        for row_id, msg_id, env, _attempts in queued:
+            ok, why, route_bad = await _deliver_one(sess, bytes(msg_id), bytes(env))
+            if not ok:
+                stopped = why
+                break
+            async with _db() as s:
+                await s.execute(text(
+                    "UPDATE friend_houses_messages SET state = 'sent', delivered_at = now(), "
+                    "attempts = attempts + 1, last_error = NULL WHERE id = :i"), {"i": row_id})
+            sent += 1
+        # Shared-list changes ride the same session (F4), after the
+        # messages, oldest batch first; each leaves the queue on its ack.
+        if len(queued) == sent:
+            for msg_id, env in changes:
+                ok, why, route_bad = await _deliver_one(sess, msg_id, env)
+                if not ok:
+                    stopped = why
                     break
-                async with _db() as s:
-                    await s.execute(text(
-                        "UPDATE friend_houses_messages SET state = 'sent', delivered_at = now(), "
-                        "attempts = attempts + 1, last_error = NULL WHERE id = :i"), {"i": row_id})
-                sent += 1
-            # Shared-list changes ride the same session (F4), after the
-            # messages, oldest batch first; each leaves the queue on its ack.
-            if len(queued) == sent:
-                for msg_id, env in changes:
-                    await sess.send(fs.Kind.MESSAGE, env)
-                    kind, _ = await _await_ack(sess, msg_id)
-                    if kind is not fs.Kind.MESSAGE_ACK:
+                await shared_lists.mark_sent(msg_id)
+            else:
+                # Share offers and answers (1.6.0) last: small, signed,
+                # and never the photos themselves. The friend's listener
+                # takes a share envelope only after a CAPS saying fast
+                # transfer on THIS connection, and a DFH2 call (or a
+                # DFH1 call without the fallback's check) sends none: so
+                # this house says its CAPS first. Session.send sends one
+                # CAPS per connection at most (a fallback check's CAPS
+                # already counts). queued_envelopes holds shares for a
+                # friend whose own CAPS never said protocol 3.
+                if share_envs:
+                    await asyncio.wait_for(sess.send(fs.Kind.CAPS, await fc.GATE_CAPS(
+                        fs.Friend(friend.house_key, friend.session_key))), SEND_TIMEOUT_SEC)
+                for msg_id, env in share_envs:
+                    ok, why, route_bad = await _deliver_one(sess, msg_id, env)
+                    if not ok:
+                        stopped = why
                         break
-                    await shared_lists.mark_sent(msg_id)
-        except fs.SessionRefused as e:
-            await _note_failure([r[0] for r in queued[sent:]], str(e))
-        finally:
-            await sess.close()
-        if sent:
-            log.info("Friend Houses: delivered %d message(s)", sent)
-        return sent
+                    await shares.mark_sent(msg_id)
+    except (fs.SessionRefused, ConnectionError, OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
+        # The session opened but then broke (a reset, a stuck frame): the
+        # circuit is suspect like any failed dial.
+        stopped = str(e)[:200] or type(e).__name__
+        route_bad = not isinstance(e, fs.SessionRefused) or route_bad
+    finally:
+        await sess.close()
+    if stopped is None or sent:
+        _reached(house_key)  # it answered: the quick tries start over
+    if stopped is not None:
+        # A send in flight when the friend's Tor reloaded (or ours did) lands
+        # here: its row counts as a failed try, the next one is the quick
+        # schedule (+30 s / +90 s, then the 5-minute pass) instead of waiting
+        # for that pass (cycle 160, items 9c and 10: stragglers 6-11 minutes
+        # late), and a stuck circuit is never used again.
+        if route_bad:
+            fc.fresh_route(onion)
+        await _note_failure([r[0] for r in queued[sent:]], stopped)
+        _unreached(house_key)
+    if sent:
+        log.info("Friend Houses: delivered %d message(s)", sent)
+    return sent
 
 
 #: What this house reads from a friend it dialled while it waits for an
@@ -269,6 +413,34 @@ ACK_WAIT_ACCEPTS = frozenset({fs.Kind.MESSAGE_ACK, fs.Kind.MESSAGE_NACK, fs.Kind
 #: pong, a refusal) a friend may send during one wait; past it the wait
 #: ends. The listener's own per-connection idle cap.
 IGNORED_FRAMES_PER_WAIT = 16
+
+
+#: One frame out (a message) must be taken by the connection this fast, and
+#: its ack must come this fast: a stuck circuit shows in under two minutes.
+SEND_TIMEOUT_SEC = 30.0
+ACK_DEADLINE_SEC = 75.0
+#: One friend's whole delivery try (the dial has its own, longer, bound).
+FLUSH_ONCE_DEADLINE_SEC = 270.0
+_ONION: dict[bytes, str] = {}  # house -> the onion its flush last dialled
+
+
+async def _deliver_one(sess: fs.Session, msg_id: bytes, env: bytes) -> tuple[bool, str, bool]:
+    """Send one envelope and wait for its ack. ``(True, "", False)`` when
+    acked; else ``(False, why, route_bad)``: ``route_bad`` when the
+    connection itself went quiet or broke (the circuit is rotated), not
+    when the friend answered with a refusal."""
+    try:
+        await asyncio.wait_for(sess.send(fs.Kind.MESSAGE, env), SEND_TIMEOUT_SEC)
+        kind, _body = await asyncio.wait_for(_await_ack(sess, msg_id), ACK_DEADLINE_SEC)
+    except asyncio.TimeoutError:
+        return False, "timed out waiting for the friend house", True
+    except (fs.SessionRefused, ConnectionError, OSError, asyncio.IncompleteReadError) as e:
+        return False, (str(e)[:200] or "the connection to the friend house broke"), True
+    if kind is fs.Kind.MESSAGE_ACK:
+        return True, "", False
+    if kind is None:
+        return False, "the friend house didn't acknowledge it", True
+    return False, "the friend house refused it", False
 
 
 async def _await_ack(sess: fs.Session, msg_id: bytes) -> tuple[fs.Kind | None, bytes]:
@@ -299,6 +471,45 @@ async def _await_ack(sess: fs.Session, msg_id: bytes) -> tuple[fs.Kind | None, b
                 return None, b""
 
 
+def _reached(house_key: bytes) -> None:
+    _FAILS.pop(house_key, None)
+
+
+def _unreached(house_key: bytes) -> None:
+    """A flush couldn't reach this friend: the next try at +30 s, then
+    +90 s (:data:`QUICK_RETRY_SEC`), then the 5-minute pass."""
+    n = _FAILS.get(house_key, 0)
+    _FAILS[house_key] = n + 1
+    if n >= len(QUICK_RETRY_SEC):
+        return
+    old = _QUICK.get(house_key)
+    if old is not None and not old.done():
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(QUICK_RETRY_SEC[n])
+        if _QUICK.get(house_key) is asyncio.current_task():
+            _QUICK.pop(house_key, None)
+        await _flush_now(house_key)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = _service().spawn(later(), "friend-houses-flush-soon")
+    if isinstance(task, asyncio.Task):
+        _QUICK[house_key] = task
+
+
+def forget_house(house_key: bytes) -> None:
+    """The friendship with this house ended: its failed-try count and any
+    quick retry go, so a new friendship starts with the quick tries."""
+    _FAILS.pop(house_key, None)
+    task = _QUICK.pop(house_key, None)
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
 async def _note_failure(row_ids: list[int], reason: str) -> None:
     if not row_ids:
         return
@@ -319,7 +530,8 @@ async def flush_all() -> None:
             "SELECT house_key FROM friend_houses_messages WHERE direction = 'out' AND state = 'queued' "
             "UNION SELECT sp.house_key FROM friend_houses_space_ops o "
             "JOIN friend_houses_spaces sp ON sp.id = o.space_id "
-            "WHERE o.direction = 'out' AND o.state = 'queued'"))]
+            "WHERE o.direction = 'out' AND o.state = 'queued' "
+            "UNION SELECT house_key FROM friend_share_envelopes WHERE state = 'queued'"))]
     # Friends at once (a few at a time), each with a deadline: one that
     # never acks and keeps the session alive can't hold up the rest (audit
     # R6 FH-15).
@@ -341,19 +553,45 @@ FLUSH_AT_ONCE = 4
 FLUSH_DEADLINE_SEC = 300.0
 
 
+IM_BACK_AT_ONCE = 4
+
+# The friends "I'm back" goes to: close friends, a friend still waiting for
+# this house's new address, and a friend with anything queued to it (a
+# message, a shared-list or album change, a share envelope, plugin mail).
+# Everyone else learns this house is back when it next sends them something.
+_IM_BACK_WHO = (
+    "SELECT id FROM friend_houses_friends f WHERE f.state = 'active' AND ("
+    "f.close OR f.announce_needed "
+    "OR EXISTS (SELECT 1 FROM friend_houses_messages m WHERE m.house_key = f.house_key "
+    "AND m.direction = 'out' AND m.state = 'queued') "
+    "OR EXISTS (SELECT 1 FROM friend_houses_space_ops o JOIN friend_houses_spaces sp ON sp.id = o.space_id "
+    "WHERE sp.house_key = f.house_key AND o.direction = 'out' AND o.state = 'queued') "
+    "OR EXISTS (SELECT 1 FROM friend_share_envelopes e WHERE e.house_key = f.house_key AND e.state = 'queued') "
+    "OR EXISTS (SELECT 1 FROM friend_houses_plugin_outbox po WHERE po.friend_id = f.id))")
+
+
 async def say_im_back() -> None:
-    """Tell every friend this house is online again, so their outboxes
-    flush to it now instead of on their next retry (REVIEW 2.2)."""
+    """Tell the close friends, and any friend this house owes something,
+    that it is online again, so their outboxes flush to it now instead of
+    on their next retry (REVIEW 2.2). Four at a time."""
     from domovoi.friend_houses import store
 
     keys = fid.load()
-    hello = await _service().my_hello()
-    if keys is None or hello is None:
+    if keys is None:
         return
     async with _db() as s:
-        friends = await store.active_friends(s)
+        wanted = {str(r[0]) for r in await s.execute(text(_IM_BACK_WHO))}
+        friends = [f for f in await store.active_friends(s) if f.id in wanted]
+    gate = asyncio.Semaphore(IM_BACK_AT_ONCE)
 
     async def one(f) -> None:
+        async with gate:
+            await tell(f)
+
+    async def tell(f) -> None:
+        hello = await _service().hello_for(f)  # each friend hears its own shard's address
+        if hello is None:
+            return
         try:
             sess = await fc.open_session(
                 _service().socks_path(), onion=fid.onion_address(f.onion_key), keys=keys,
@@ -366,11 +604,9 @@ async def say_im_back() -> None:
             await sess.close()
         from domovoi.friend_houses import presence
 
-        await presence.saw(f.house_key, sess.peer.statement)
+        await presence.saw(f.house_key, sess.peer.statement, dialled=getattr(sess, "dialled_onion", None))
         async with _db() as s:  # it now has this house's current address
-            await s.execute(text(
-                "UPDATE friend_houses_friends SET announce_needed = FALSE WHERE house_key = :h"),
-                {"h": f.house_key})
+            await store.announced(s, f.house_key, f.tell_shard)
 
     await asyncio.gather(*(one(f) for f in friends), return_exceptions=True)
     await flush_all()
@@ -750,9 +986,18 @@ def _more_text(alert: str, name: str, bodies: list[str], phrases: list[str]) -> 
         spoken = (f"Another message from {name}: {safe_to_say(bodies[0], phrases)}" if alert == "read"
                   else f"Another message from {name}.")
     elif alert == "read":
-        said = [safe_to_say(b, phrases).rstrip(" .!?") for b in bodies[:BATCH_READ_MAX]]
-        spoken = f"{n} more messages from {name}: " + ". ".join(t for t in said if t)
-        spoken += f", and {n - BATCH_READ_MAX} more in Friend Houses." if n > BATCH_READ_MAX else "."
+        # The whole line is capped at READ_ALOUD_MAX_CHARS, not each message
+        # (R8M-FRIEND-9): what one friend can have said per gap is bounded.
+        said: list[str] = []
+        room = READ_ALOUD_MAX_CHARS
+        for b in bodies[:BATCH_READ_MAX]:
+            t = safe_to_say(b, phrases, limit=max(room, 0)).rstrip(" .!?") if room > 0 else ""
+            if t:
+                said.append(t)
+                room -= len(t) + 2
+        shown = len(said)
+        spoken = f"{n} more messages from {name}: " + ". ".join(said)
+        spoken += f", and {n - shown} more in Friend Houses." if n > shown else "."
     else:
         spoken = f"{n} more messages from {name}."
     return speakable(sanitize_for_speech(spoken), phrases)

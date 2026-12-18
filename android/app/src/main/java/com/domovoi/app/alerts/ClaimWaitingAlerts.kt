@@ -189,7 +189,7 @@ class ClaimWaitingAlerts(
      */
     suspend fun onBackgroundTick(): String {
         val server = prefs.serverUrl.value.takeIf { it.isNotBlank() } ?: return "no server"
-        if (!runCatching { Discovery.onLan(ctx) }.getOrDefault(false)) return "off lan"
+        if (!Discovery.onLanSettled(ctx)) return "off lan"
         return withTimeoutOrNull(SYNC_BUDGET_MS) {
             safely { asker().pollIfWaiting() }
             val adminPhone = isAdminPhone(

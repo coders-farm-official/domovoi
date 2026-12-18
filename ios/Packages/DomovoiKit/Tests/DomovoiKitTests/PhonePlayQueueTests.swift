@@ -92,6 +92,18 @@ final class PhonePlayQueueTests: XCTestCase {
         for _ in 0..<hops { await Task.yield() }
     }
 
+    /// Waits for a condition rather than a fixed number of hops: on a busy CI
+    /// runner the first page can land after `settle()` returns. Bounded, so a
+    /// read that never lands fails rather than hangs.
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<2_000 {
+            if condition() { return true }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        return condition()
+    }
+
     /// A folder of audio: every track offers a tap, and nothing else does.
     func testOnlyAudioOnDiskOffersToPlay() async {
         let source = QueueSource(
@@ -227,7 +239,8 @@ final class PhonePlayQueueTests: XCTestCase {
         )
         let list = model(source)
         list.start()
-        await settle()
+        let loaded = await eventually { list.playQueue(around: mine) != nil }
+        XCTAssertTrue(loaded, "the folder's first page never landed")
 
         XCTAssertEqual(list.playQueue(around: mine)?.index, 1)
         XCTAssertNil(

@@ -233,7 +233,7 @@ _TAIL_LEAD_RE = re.compile(rf"^{_TAIL_LEAD}(?:\s*[:,]\s*|\s+)")
 # often is, only when it starts as a message does ("that …", "need to tell
 # everyone …"): "make an announcement sound better" is no request.
 _MAKE_ANNOUNCEMENT_RE = re.compile(
-    rf"^{_MAKE_LEAD}make an announcement(?: (?:to|for) (?P<room>{_HOUSE_TARGET}))?(?: for (?:me|us))?"
+    rf"^{_MAKE_LEAD}make (?:an )?announcement(?: (?:to|for) (?P<room>{_HOUSE_TARGET}))?(?: for (?:me|us))?"
     r"(?:(?:,? please)?(?:\s*[?.!,;:]+\s*(?P<message>\S.*))?"
     r"|,? please\s+(?P<after_please>\S.*)"
     rf"|\s+(?P<run_on>(?:that |about |{_TAIL_LEAD}\s)\S.*))\Z"
@@ -254,7 +254,7 @@ _ANNOUNCE_SOMETHING_RE = re.compile(
 _TELL_SOMETHING_RE = re.compile(rf"^{_MAKE_LEAD}tell (?P<room>{_HOUSE_TARGET}) something{_FOR_ME}\Z")
 _HAVE_ANNOUNCEMENT_RE = re.compile(
     r"^(?:(?:i|we)(?: really)? (?:have|got|have got)|(?:i|we)'ve got|(?:i|we)ve got|there's) "
-    rf"an announcement(?: to make)?(?: (?:to|for) (?P<room>{_HOUSE_TARGET}))?{_FOR_ME}\Z"
+    rf"(?:an )?announcement(?: to make)?(?: (?:to|for) (?P<room>{_HOUSE_TARGET}))?{_FOR_ME}\Z"
 )
 #: Every request to make one with nothing to say yet (typed_chat reads a
 #: question-shaped one, "can I announce something?", as the request).
@@ -707,13 +707,20 @@ async def _speaker_name(ctx: Context, session: AsyncSession | None) -> str | Non
 
 
 def _person_as_said(name: str | None, stored: str) -> str:
-    """A person's name said back, and put in front of the message, as the
-    speaker named them ("Sam", for Sam Smith; "Alex" for "alex")."""
-    if name and name != name.lower():
-        return name
-    if house_names.fold(stored) == house_names.fold(name or ""):
+    """A person's name said back, and put in front of the message: the
+    first name as the speaker used it ("Sam", for Sam Smith), else the
+    STORED name. Speech forms of the full name ("Joe Junior", "Amber Bee",
+    a glued "Amberby") are read back as the household writes it ("Joe Jr",
+    "Amber B"), never as heard (testing, 2026-12-07)."""
+    stored = house_names.spoken_name(stored)        # "Joe Jr", never "Joe Jr." (TTS)
+    said_key, stored_key = house_names.person_form(name or ""), house_names.person_form(stored)
+    if not said_key or said_key == stored_key:
         return stored
-    return (name or stored).title()
+    said_words, stored_words = said_key.split(), stored_key.split()
+    if len(said_words) < len(stored_words) and stored_words[:len(said_words)] == said_words:
+        # The leading words of the name: as the speaker said them.
+        return name if name and name != name.lower() else (name or stored).title()
+    return stored
 
 
 def _addressed(person: str, message: str | None, is_to: bool) -> str | None:
@@ -1158,6 +1165,11 @@ class IntercomHandler(Handler):
         message = _match_message(m)
         if _taken_back(message):
             return self._nothing_announced(ctx)
+        if room is None and m.re in (_LET_THEM_KNOW_RE, _TELL_THEM_RE):
+            # "Is Sam home?" … "let them know dinner's ready": Sam (1.6.0).
+            told = await self._to_referent(message, False, ctx, session)
+            if told is not None:
+                return told
         # Words for the listeners ("tell everyone that they should come
         # down"), unless only an announcement was asked for.
         addressed = m.re is not _MAKE_ANNOUNCEMENT_RE
@@ -1193,6 +1205,11 @@ class IntercomHandler(Handler):
         …")."""
         if _taken_back(m.group("message")):
             return self._nothing_announced(ctx)
+        if room is None and m.string.startswith("tell them "):
+            # "Is Sam home?" … "tell them to come down": "Sam, come down".
+            told = await self._to_referent(m.group("message"), True, ctx, session)
+            if told is not None:
+                return told
         line = _instruction(m.group("message"), getattr(ctx, "said", None), await _speaker_name(ctx, session))
         if line is None:
             return await self._ask_what(room, ctx, session)
@@ -1203,6 +1220,33 @@ class IntercomHandler(Handler):
         response = self._build_response(None, line, ctx)
         await _remember_announcement(response, None, ctx, session)
         return response
+
+    async def _to_referent(
+        self, message: str | None, is_to: bool, ctx: Context, session: AsyncSession | None,
+    ) -> Response | None:
+        """"Let them know …" / "tell them …" / "tell them to …" right after
+        a question about someone ("is Sam home?"): the message for that
+        person, as "let Sam know …" sends it (:meth:`_to_person`). None
+        when no recent question named a person of the household
+        (handlers/shared/person_referent.py), when there is nothing to
+        say yet, or when the words name a room ("let them know in the
+        kitchen …"): then "them" is everyone, as before."""
+        if session is None or not message or _pointer(message) is not None:
+            return None
+        if _room_said(message) is not None:
+            return None
+        from domovoi.handlers.shared.person_referent import recent_person
+
+        who = await recent_person(ctx, session)
+        if who is None:
+            return None
+        said = getattr(ctx, "said", None)
+        cleaned = _clean_message(message, said, addressed=True)
+        if not cleaned:
+            return None
+        # Said back as the household stores the name ("Sam", for "is sam home").
+        person = _person_as_said(who.said, who.stored)
+        return await self._to_person(who.person_id, person, _addressed(person, cleaned, is_to), ctx, session)
 
     async def _from_target(
         self, m: re.Match[str], ctx: Context, session: AsyncSession | None, *, room: str | None = None,
@@ -1221,6 +1265,10 @@ class IntercomHandler(Handler):
         else:
             target = (groups.get("target") or "").strip()
             raw_message = groups.get("message") or ""
+        # Speech-to-text often ends a name's abbreviation with its own dot
+        # ("Tell Joe Jr. Dinner's ready"): punctuation straight after the
+        # name isn't part of the message.
+        raw_message = raw_message.lstrip(" .,:;!?")
         if dictation.cancels(raw_message):
             # "tell Bassett House update your stuff, never mind": taken back.
             return Response(text=dictation.CANCELLED_SEND, session_id=ctx.session_id,

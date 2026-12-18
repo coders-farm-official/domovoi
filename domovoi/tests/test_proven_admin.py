@@ -177,7 +177,7 @@ def test_the_admin_steps_name_only_real_places_and_buttons() -> None:
     assert "Settings → Household → Rooms" in by["add_room"].admin
     for words in ("Check for updates", "Update Domovoi", "Restart to apply changes"):
         assert words in by["update"].admin and words in settings_src, words
-    for words in ("Install from zip", "install from GitHub", "fetch & preview"):
+    for words in ("Install from zip", "install from a link", "fetch & preview"):
         assert words in by["plugins"].admin and words in plugins, words
     assert "Delete" in by["delete_files"].admin and ">Delete</Button>" in files
     for words in ("Settings → Voice → Wake words", "Settings → Household → Rooms"):

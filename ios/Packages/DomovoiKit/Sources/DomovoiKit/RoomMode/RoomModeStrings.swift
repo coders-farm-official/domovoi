@@ -206,6 +206,14 @@ public enum RoomModeStrings {
     public static let leaveTitle = "Leave room mode"
     public static let keepThisRoom = "Keep this room"
     public static let forgetThisRoom = "Forget this room"
+
+    // MARK: - a kept room, offered again (RM-06, Android a128ef06)
+
+    public static let useNewCode = "Use a new room code"
+    public static let forgetAskTitle = "Forget this room?"
+    public static let keepIt = "Keep it"
+    /// iOS only: going back found no key for the kept room after all.
+    public static let keptGone = "This phone no longer holds that room's key. Use a new room code from the dashboard."
     public static let setALockExitTitle = "Set a passcode first"
     public static let okay = "OK"
     /// Android's credential-intent subtitle, verbatim (`RoomModeActivity.kt:237`).

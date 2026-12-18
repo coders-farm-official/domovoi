@@ -23,8 +23,9 @@ try {
 
 Push-Location $CoreDir
 try {
-    docker compose up -d postgres
-    docker compose run --rm flyway
+    # Empty input piped in: compose never stops on a question.
+    $null | docker compose up -d postgres
+    $null | docker compose run --rm flyway
 } finally {
     Pop-Location
 }
@@ -47,7 +48,7 @@ if (@("0", "false", "no", "off") -notcontains $ManageSearxng) {
     if (@("always", "sometimes") -contains $InternetPolicy) {
         Push-Location $CoreDir
         try {
-            docker compose up -d searxng
+            $null | docker compose up -d searxng
             if ($LASTEXITCODE -ne 0) { throw "docker compose exited with $LASTEXITCODE" }
         } catch {
             Write-Warning "could not start the search helper (SearXNG): $_. Web answers stay off until it runs: cd domovoi; docker compose up -d searxng"

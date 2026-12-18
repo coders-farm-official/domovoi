@@ -24,6 +24,18 @@ public enum AwayClosed: Error, Equatable, Sendable {
     case timedOut
     /// The phone closed it.
     case closedHere
+    /// This house is pinned as speaking DAC2 and did not answer DAC2 (the
+    /// stream closed before message 2). The phone never says DAC1 to it, so
+    /// this is the end of the attempt: the house may need updating.
+    case dac2Unanswered
+}
+
+/// Which handshake a connection speaks (1.6.0).
+public enum AwayPreface: Equatable, Sendable {
+    /// `DAC1`: classical Noise IK.
+    case classic
+    /// `DAC2`: Noise IK plus ML-KEM-768, hybrid transport keys.
+    case hybrid
 }
 
 /// The house's `ERR` for one request (§5).
@@ -35,7 +47,9 @@ public struct AwayErr: Error, Equatable, Sendable {
     public init(code: String, detail: String = "", retryAfter: Int? = nil) {
         self.code = code
         self.detail = detail
-        self.retryAfter = retryAfter
+        // Whatever made this, the number is whole, 0...a day: nothing
+        // downstream (Date math, Int64 * 1000) can overflow on it.
+        self.retryAfter = retryAfter.map { min(max($0, 0), HouseSeconds.ceiling) }
     }
 
     /// A second `chat.send` while one is still running on this connection
@@ -88,11 +102,25 @@ public actor AwayConnection {
     private let version: String
     private let clock: AwayClock
     private let pingEvery: Double
+    private let preface: AwayPreface
 
     private var transport: NoiseTransport?
     private var frames = AwayFrameReader()
     private var writeChain: Task<Void, Error>?
     private var lastSent: Double = 0
+    /// When the sending key last changed (the clock's time).
+    private var lastRekey: Double = 0
+    /// Messages after which the sending key changes: the house's number.
+    /// A test makes it small to see rekeys without 65,536 messages.
+    private var rekeyFrames = AwayWire.rekeyFrames
+    /// When the handshake completed (the clock's time).
+    public private(set) var openedAt: Double = 0
+    /// How long this connection has been open.
+    public var age: Double { clock.now() - openedAt }
+    func setRekeyFrames(_ n: Int) { rekeyFrames = n }
+    /// How many REKEYs this phone sent and HOUSE_REKEYs it read (the tests).
+    private(set) var rekeysSent = 0
+    private(set) var rekeysReceived = 0
     private var reader: Task<Void, Never>?
     private var pinger: Task<Void, Never>?
     private var nextReq: UInt32 = 0
@@ -121,8 +149,10 @@ public actor AwayConnection {
         housePublicKey: Data,
         version: String,
         clock: AwayClock = .system,
-        pingEvery: Double = AwayWire.pingEverySec
+        pingEvery: Double = AwayWire.pingEverySec,
+        preface: AwayPreface = .classic
     ) {
+        self.preface = preface
         self.stream = stream
         self.phoneKey = phoneKey
         self.housePublicKey = housePublicKey
@@ -138,11 +168,16 @@ public actor AwayConnection {
 
     public var isOpen: Bool { transport != nil && closed == nil }
 
+    /// This connection speaks DAC2 and its hello completed: the transport is
+    /// keyed by ML-KEM as well as X25519.
+    public var isHybrid: Bool { transport?.isHybrid == true }
+
     // MARK: - the handshake
 
     /// Preface, Noise IK message 1 (PHONE_HELLO), message 2 (HOUSE_HELLO).
     /// A house that closes first is ``AwayClosed/silent``.
     public func open(timeout: Double = AwayConnection.handshakeTimeoutSec) async throws -> AwayHouseHello {
+        if preface == .hybrid { return try await openHybrid(timeout: timeout) }
         var hs = try NoiseIK(initiator: true, prologue: AwayWire.prologue, staticKey: phoneKey,
                              remoteStatic: housePublicKey)
         let first = try hs.writeMessage(try AwayWire.phoneHello(version: version))
@@ -181,9 +216,95 @@ public actor AwayConnection {
         if let closed { throw closed }
         transport = try hs.transport()
         hello = houseHello
+        lastRekey = clock.now()
+        openedAt = lastRekey
         reader = Task { [weak self] in await self?.readLoop() }
         pinger = Task { [weak self] in await self?.pingLoop() }
         return houseHello
+    }
+
+    /// DAC2: `DAC2`, Noise IK message 1 (PHONE_HELLO proto 2, the ML-KEM
+    /// version byte, `ek`), message 2 (HOUSE_HELLO proto 2, `ct`), then the
+    /// transport keys from the combiner.
+    ///
+    /// What the caller may rely on: ``AwayClosed/silent`` means exactly that
+    /// the stream ended (or errored) before a complete message 2 arrived, and
+    /// nothing else. A message 2 that arrived and is bad (it doesn't decrypt,
+    /// its hello is wrong, its ciphertext is the wrong size), a first message
+    /// that couldn't be written, a timeout and a missing library are each a
+    /// different failure and never ``AwayClosed/silent``: they are not
+    /// reasons to say DAC1. The ML-KEM handle is freed on every path.
+    private func openHybrid(timeout: Double) async throws -> AwayHouseHello {
+        guard AwayPq.available else { try await fail(.protocolError("this build can't make hybrid connections")) }
+        let kem: AwayPq.KeyPair
+        do {
+            kem = try AwayPq.KeyPair()
+        } catch {
+            try await fail(.protocolError("ML-KEM key generation failed"))
+        }
+        defer { kem.discard() }
+        var hs = try NoiseIK(initiator: true, prologue: AwayWire.prologueHybrid, staticKey: phoneKey,
+                             remoteStatic: housePublicKey, ephemeral: nil, hybrid: true)
+        let first = try hs.writeMessage(try AwayWire.phoneHelloHybrid(version: version, ek: kem.ek))
+        do {
+            try await stream.write(AwayWire.prefaceHybrid + AwayWire.frame(first))
+        } catch {
+            // The first message never went: not "the house closed on it".
+            try await fail(.lost)
+        }
+        lastSent = clock.now()
+        let deadline = Task { [clock, weak self] in
+            try? await clock.sleep(timeout)
+            guard !Task.isCancelled else { return }
+            await self?.handshakeTimedOut()
+        }
+        defer { deadline.cancel() }
+        let second: Data
+        do {
+            second = try await nextFrame()
+        } catch let c as AwayClosed {
+            // Closed (or broken) before a whole message 2: the only silence.
+            try await fail(c == .lost ? .silent : c)
+        } catch let e as AwayWireError {
+            try await fail(.protocolError(e.reason))
+        } catch {
+            try await fail(.silent)
+        }
+        guard second.count == AwayWire.hybridMessage2Size else {
+            try await fail(.protocolError("message 2 has the wrong size"))
+        }
+        var payload: Data
+        do {
+            payload = try hs.readMessage(second)
+        } catch {
+            try await fail(.protocolError("message 2 refused"))
+        }
+        let parsed: (hello: AwayHouseHello, ct: Data)
+        do {
+            parsed = try AwayWire.houseHelloHybrid(payload)
+        } catch {
+            try await fail(.protocolError(error.reason))
+        }
+        payload = Data()
+        let secret: SecretBytes
+        do {
+            secret = try kem.decapsulate(parsed.ct)
+        } catch {
+            try await fail(.protocolError("message 2 refused"))
+        }
+        defer { secret.wipe() }
+        if let closed { throw closed }
+        do {
+            transport = try hs.hybridTransport(secret: secret, ek: kem.ek, ct: parsed.ct)
+        } catch {
+            try await fail(.protocolError("message 2 refused"))
+        }
+        hello = parsed.hello
+        lastRekey = clock.now()
+        openedAt = lastRekey
+        reader = Task { [weak self] in await self?.readLoop() }
+        pinger = Task { [weak self] in await self?.pingLoop() }
+        return parsed.hello
     }
 
     private func handshakeTimedOut() async {
@@ -216,10 +337,28 @@ public actor AwayConnection {
 
     private func write(_ plain: Data) async throws {
         guard closed == nil, transport != nil else { throw closed ?? AwayClosed.lost }
-        let data = try AwayWire.frame(try transport!.encrypt(plain))
+        var wire = Data()
+        do {
+            guard plain.count + NoiseSizes.tag <= NoiseSizes.maxMessage else { throw NoiseError("message too large") }
+            if transport!.isHybrid, rekeyDue() {
+                // The last message under the old key, then the switch
+                // (PQ-HYBRID 2.3): the house rekeys its receiving end when
+                // it has read this one.
+                wire += try AwayWire.frame(try transport!.encrypt(try AwayWire.message(.rekey, req: 0)))
+                try transport!.rekeySend()
+                rekeysSent += 1
+                lastRekey = clock.now()
+            }
+            wire += try AwayWire.frame(try transport!.encrypt(plain))
+        } catch {
+            // A half-done rekey would leave the two ends on different keys.
+            await finish(.protocolError("couldn't encrypt"))
+            throw closed ?? AwayClosed.lost
+        }
         lastSent = clock.now()
         let previous = writeChain
         let stream = self.stream
+        let data = wire
         let next = Task {
             _ = await previous?.result
             try await stream.write(data)
@@ -231,6 +370,12 @@ public actor AwayConnection {
             await finish(closed ?? .lost)
             throw closed ?? AwayClosed.lost
         }
+    }
+
+    /// Whether the sending key is due to change (the house's thresholds).
+    private func rekeyDue() -> Bool {
+        guard let t = transport else { return false }
+        return t.sentSinceRekey >= rekeyFrames || clock.now() - lastRekey >= AwayWire.rekeySeconds
     }
 
     private func pingLoop() async {
@@ -265,7 +410,7 @@ public actor AwayConnection {
                 guard var t = transport else { return }
                 let plain = try t.decrypt(frame)
                 transport = t
-                try await handle(try AwayWire.houseMessage(plain))
+                try await handle(try AwayWire.houseMessage(plain, hybrid: t.isHybrid))
             } catch let e as AwayWireError {
                 await finish(.protocolError(e.reason))
                 return
@@ -279,6 +424,14 @@ public actor AwayConnection {
     private func handle(_ m: AwayMessage) async throws {
         switch m.kind {
         case .pong:
+            return
+        case .houseRekey:
+            // The house's last message under its old key: its sending key
+            // changes now, before the next frame is read.
+            guard var t = transport else { return }
+            try t.rekeyReceive()
+            transport = t
+            rekeysReceived += 1
             return
         case .houseBye:
             let code = (try? AwayWire.houseObject(m.body))?["code"] as? String ?? ""
@@ -305,10 +458,10 @@ public actor AwayConnection {
             let object = try AwayWire.houseObject(m.body)
             p.continuation.yield(.event(m.body))
             let type = object["type"] as? String
-            if type == "done" || type == "error" { end(m.req, nil) }
+            if type == "done" || type == "error" || Self.lastEvent(p.request, type) { end(m.req, nil) }
         case .err:
             let object = (try? AwayWire.houseObject(m.body)) ?? [:]
-            let retry = (object["retry_after"] as? NSNumber).map { $0.intValue }
+            let retry = HouseSeconds.whole(object["retry_after"])
             p.refused = true
             end(m.req, AwayErr(code: object["code"] as? String ?? "internal",
                                detail: object["detail"] as? String ?? "", retryAfter: retry))
@@ -318,12 +471,24 @@ public actor AwayConnection {
     }
 
     /// Whether `EVENT`s follow this `RESP` (loopback.py's `_streams`): every
-    /// `chat.send` (§8 item 3: a repeated `client_id` too), and a
-    /// `chat.stream` that found a reply running.
+    /// `chat.send` (§8 item 3: a repeated `client_id` too), every
+    /// `chat.lookup` (1.6.0), and a `chat.stream` that found a reply running.
     static func eventsFollow(_ request: AwayRequest, _ resp: [String: Any]) -> Bool {
         switch request {
-        case .send: return true
+        case .send, .lookup: return true
+        // Calls from away: `call.listen` and `call.media` stay open.
+        case .callListen, .callMedia: return true
         case .stream: return resp["streaming"] as? Bool == true
+        default: return false
+        }
+    }
+
+    /// The `EVENT` that ends a call request's stream: `listen_ended` on a
+    /// `call.listen`, `ended` on a `call.media`.
+    static func lastEvent(_ request: AwayRequest, _ type: String?) -> Bool {
+        switch request {
+        case .callListen: return type == "listen_ended"
+        case .callMedia: return type == "ended"
         default: return false
         }
     }
@@ -337,7 +502,7 @@ public actor AwayConnection {
     /// How many requests hold a slot (for the tests: nothing may stay held
     /// once its flow has ended).
     public var openRequests: Int { pending.count }
-    public var sendRunning: Bool { pending.values.contains { $0.request.isSend } }
+    public var sendRunning: Bool { pending.values.contains { $0.request.runsReply } }
 
     private func end(_ req: UInt32, _ error: (any Error)?) {
         guard let p = pending.removeValue(forKey: req) else { return }
@@ -363,10 +528,11 @@ public actor AwayConnection {
             guard (declared == nil) == (picture == nil), declared?.size ?? 0 == picture?.count ?? 0 else {
                 throw AwayWireError("the picture and its declaration disagree")
             }
-            if pending.values.contains(where: { $0.request.isSend }) { throw AwayErr.sendRunning }
         } else if picture != nil {
             throw AwayWireError("only chat.send carries a picture")
         }
+        // One reply at a time per device: a send, or a lookup card's answer.
+        if request.runsReply, pending.values.contains(where: { $0.request.runsReply }) { throw AwayErr.sendRunning }
         while pending.count >= AwayWire.maxOpenRequests {
             try await withCheckedThrowingContinuation { slotWaiters.append($0) }
             if let closed { throw closed }
@@ -415,6 +581,10 @@ public actor AwayConnection {
     /// cut short, and closing the stream ends the write that held it.
     public func close() async {
         guard closed == nil else { return }
+        // Before the first suspension: while the BYE is on the wire the
+        // read loop can see the house hang up (or the write fail) and would
+        // call it lost. A close asked for here is always `closedHere`.
+        closingHere = true
         if transport != nil {
             let deadline = Task { [clock, weak self] in
                 try? await clock.sleep(Self.byeWaitSec)
@@ -427,8 +597,12 @@ public actor AwayConnection {
         await finish(.closedHere)
     }
 
-    private func finish(_ why: AwayClosed) async {
+    /// ``close()`` has begun: whatever ends the connection now, it ended here.
+    private var closingHere = false
+
+    private func finish(_ reason: AwayClosed) async {
         guard closed == nil else { return }
+        let why = closingHere ? AwayClosed.closedHere : reason
         closed = why
         pinger?.cancel()
         for (req, _) in pending { end(req, why) }

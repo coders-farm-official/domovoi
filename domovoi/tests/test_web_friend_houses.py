@@ -139,6 +139,24 @@ ROUTES: dict[str, tuple[str, str, dict | None]] = {
     "set-app": ("PUT", "/api/friend-houses/friends/fr0123abcd/apps/games", {"allowed": False}),
     "resume-app": ("POST", "/api/friend-houses/friends/fr0123abcd/apps/games/resume", None),
     "app-notices": ("GET", "/api/friend-houses/apps/notices", None),
+    # Faster direct connections between friend houses (1.6.0): admin only
+    "direct": ("GET", "/api/friend-houses/direct", None),
+    "direct-settings": ("PUT", "/api/friend-houses/direct/settings",
+                        {"enabled": True, "accept_data_use": True}),
+    "direct-friend": ("PUT", "/api/friend-houses/direct/friends/fr0123abcd", {"consent": True}),
+    "direct-test": ("POST", "/api/friend-houses/direct/test", None),
+    "direct-friend-test": ("POST", "/api/friend-houses/direct/friends/fr0123abcd/test", None),
+    # Future-proof connections (1.6.0, PQ-HYBRID 5.4, 3): admin only
+    "allow-classical": ("POST", "/api/friend-houses/friends/fr0123abcd/allow-classical", None),
+    "end-classical": ("DELETE", "/api/friend-houses/friends/fr0123abcd/allow-classical", None),
+    "protection-log": ("GET", "/api/friend-houses/friends/fr0123abcd/protection-log", None),
+    "new-pq-key": ("POST", "/api/friend-houses/protection/new-key", None),
+    # Close friends (1.6.0): the toggle and the note are admin only, the card check is household
+    "close": ("PUT", "/api/friend-houses/friends/fr0123abcd/close", {"close": True}),
+    "check": ("POST", "/api/friend-houses/friends/fr0123abcd/check", None),
+    "close-note": ("POST", "/api/friend-houses/close-note/dismiss", None),
+    # Several hidden addresses (1.6.0): the admin's Advanced detail, never in the friends list.
+    "shards": ("GET", "/api/friend-houses/shards", None),
 }
 _IDS = sorted(ROUTES)
 
@@ -153,6 +171,7 @@ HOUSEHOLD_ROUTES = {
     ("GET", "/api/friend-houses/unread"),
     ("POST", "/api/friend-houses/conversations/{house}/read"), ("POST", "/api/friend-houses/messages"),
     ("GET", "/api/friend-houses/shared-lists"),
+    ("POST", "/api/friend-houses/friends/{friend_id}/check"),
     # Moved from the security tier on 2026-11-23 (starting a share stays admin).
     ("POST", "/api/friend-houses/shared-lists/{space_id}/accept"),
     ("POST", "/api/friend-houses/shared-lists/{space_id}/decline"),
@@ -165,6 +184,21 @@ FRIEND_APPS_ROUTES = {
     ("PUT", "/api/friend-houses/friends/{friend_id}/apps/{slug}"),
     ("POST", "/api/friend-houses/friends/{friend_id}/apps/{slug}/resume"),
     ("GET", "/api/friend-houses/apps/notices"),
+}
+#: Fast transfer (1.6.0): the settings, per friend, and Test.
+DIRECT_ROUTES = {
+    ("GET", "/api/friend-houses/direct"),
+    ("PUT", "/api/friend-houses/direct/settings"),
+    ("PUT", "/api/friend-houses/direct/friends/{friend_id}"),
+    ("POST", "/api/friend-houses/direct/test"),
+    ("POST", "/api/friend-houses/direct/friends/{friend_id}/test"),
+}
+#: Future-proof connections (1.6.0): the 7-day allowance, its log, a new key.
+PROTECTION_ROUTES = {
+    ("POST", "/api/friend-houses/friends/{friend_id}/allow-classical"),
+    ("DELETE", "/api/friend-houses/friends/{friend_id}/allow-classical"),
+    ("GET", "/api/friend-houses/friends/{friend_id}/protection-log"),
+    ("POST", "/api/friend-houses/protection/new-key"),
 }
 # What stays admin, named so a move is a decision, not a slip.
 ADMIN_ROUTES = {
@@ -181,14 +215,29 @@ ADMIN_ROUTES = {
     ("POST", "/api/friend-houses/shared-lists"),
     ("POST", "/api/friend-houses/friends/{friend_id}/block"), ("GET", "/api/friend-houses/blocked"),
     ("DELETE", "/api/friend-houses/blocked/{house}"),
+    ("PUT", "/api/friend-houses/friends/{friend_id}/close"),
+    ("POST", "/api/friend-houses/close-note/dismiss"),
+    ("GET", "/api/friend-houses/shards"),
     *FRIEND_APPS_ROUTES,
+    *DIRECT_ROUTES,
+    *PROTECTION_ROUTES,
 }
+
+
+SHARES_MODULE = "web.backend.api.friend_shares"
+
+
+def _fh_route(r) -> bool:
+    """A Friend Houses route of this router (the share routes of 1.6.0 are
+    pinned on their own below)."""
+    return getattr(r, "path", "").startswith("/api/friend-houses") and \
+        getattr(getattr(r, "endpoint", None), "__module__", "") != SHARES_MODULE
 
 
 def test_every_route_wears_its_tier() -> None:
     seen, household = 0, set()
     for r in iter_route_contexts(web_app.routes):
-        if not getattr(r, "path", "").startswith("/api/friend-houses"):
+        if not _fh_route(r):
             continue
         seen += 1
         deps = {d.call for d in r.dependant.dependencies}
@@ -203,9 +252,61 @@ def test_every_route_wears_its_tier() -> None:
             assert admin_auth.require_admin_security_read in deps, r.path
     assert seen == len(ROUTES)
     assert household == HOUSEHOLD_ROUTES
-    every = {(next(iter(r.methods)), r.path) for r in iter_route_contexts(web_app.routes)
-             if getattr(r, "path", "").startswith("/api/friend-houses")}
+    every = {(next(iter(r.methods)), r.path) for r in iter_route_contexts(web_app.routes) if _fh_route(r)}
     assert every == HOUSEHOLD_ROUTES | ADMIN_ROUTES
+
+
+#: Photos between friend houses (1.6.0, FRIEND-SHARES 5.2): household read,
+#: device (after setup) for answers and sends, admin for settings.
+SHARE_TIERS = {
+    ("GET", "/api/friend-houses/shares"): "read",
+    ("GET", "/api/friend-houses/shares/available"): "read",
+    ("GET", "/api/friend-houses/shares/{share_id}"): "read",
+    ("GET", "/api/friend-houses/shares/events"): "read",
+    ("POST", "/api/friend-houses/shares/seen"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/accept"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/decline"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/later"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/cancel"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/retry"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/approve"): "admin",
+    ("GET", "/api/friend-houses/shares/settings"): "admin_read",
+    ("PUT", "/api/friend-houses/shares/settings"): "admin",
+    ("GET", "/api/friend-houses/shares/senders"): "admin_read",
+    ("DELETE", "/api/friend-houses/shares/senders/{friend_id}/{handle}"): "admin",
+    ("PUT", "/api/friend-houses/direct/friends/{friend_id}/sharing"): "admin",
+    ("GET", "/api/friend-houses/direct/friends/{friend_id}/sharing"): "admin_read",
+    ("POST", "/api/photos/share-preview"): "device",
+    ("POST", "/api/photos/albums/{album_id}/share"): "device",
+    ("DELETE", "/api/photos/albums/{album_id}/share/{friend_id}"): "device",
+    ("POST", "/api/photos/albums/{album_id}/stop-following"): "device",
+    ("POST", "/api/photos/send-to-friend"): "device",
+    ("POST", "/api/photos/items/{item_id}/make-own-copy"): "device",
+    # Files (P3): device tier, and the CSRF header like every Files write.
+    ("POST", "/api/files/send-preview"): "device",
+    ("POST", "/api/files/send-to-friend"): "device",
+}
+
+
+def test_every_share_route_wears_its_tier() -> None:
+    from web.backend.api.csrf_guard import require_requested_with
+
+    want = {"read": admin_auth.require_device_read, "device": admin_auth.require_device_after_setup,
+            "admin": admin_auth.require_admin_security, "admin_read": admin_auth.require_admin_security_read}
+    seen = {}
+    for r in iter_route_contexts(web_app.routes):
+        if getattr(getattr(r, "endpoint", None), "__module__", "") != SHARES_MODULE:
+            continue
+        key = (next(iter(r.methods)), r.path)
+        deps = {d.call for d in r.dependant.dependencies}
+        tier = SHARE_TIERS[key]
+        assert want[tier] in deps, key
+        others = set(want.values()) - {want[tier]}
+        assert not deps & others, key
+        if tier == "admin" or key[1].startswith("/api/files/"):
+            assert require_requested_with in deps, key
+        seen[key] = tier
+    assert seen == SHARE_TIERS
 
 
 @pytest.fixture
@@ -277,7 +378,7 @@ async def test_before_setup_everything_is_501(name, monkeypatch, forwarded) -> N
 
 def _is_household(name: str) -> bool:
     method, path, _ = ROUTES[name]
-    pattern = path.replace(HOUSE, "{house}").replace(SPACE, "{space_id}")
+    pattern = path.replace(HOUSE, "{house}").replace(SPACE, "{space_id}").replace("fr0123abcd", "{friend_id}")
     return (method, pattern) in HOUSEHOLD_ROUTES
 
 

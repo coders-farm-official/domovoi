@@ -2816,8 +2816,8 @@ class AssistantController(
         val message = current.messages.getOrNull(index) ?: return
         val card = message.card?.takeIf { it.kind == CardKind.PERMISSION && it.state == CardState.OPEN } ?: return
         val p = card.phonePermission ?: return
-        // What Android's dialog really left: "approximate" for a precise
-        // request is not the permission the feature needs.
+        // What Android's dialog really left, checked again: the feature
+        // runs only on the permission it needs.
         val held = granted && phone.permission(p) == PermissionState.GRANTED
         if (!held) phone.declined(p)
         if (_state.value.replying) return

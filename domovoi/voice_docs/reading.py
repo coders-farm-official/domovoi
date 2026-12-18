@@ -378,6 +378,8 @@ async def load(rel: str, root: Path | None = None) -> Spoken:
     path = lookup.resolve(rel, root)
     if path is None:
         raise ReadRefused("That document isn't in Documents any more.")
+    if await lookup.from_friend(path, root):
+        raise ReadRefused(lookup.FROM_FRIEND)
     kind = doc_extract.kind_for(path.name)
     if kind is None or path.suffix.lower() not in READABLE_EXTS:
         raise ReadRefused("I can read PDF, Word, OpenDocument and text files aloud, not that kind of file.")

@@ -142,12 +142,18 @@ LIVE_MIC_TIER = [
 # wear the security tier: an admin Bearer, and 501 before setup.
 SECURITY_TIER = [
     ("POST", "/v1/admin/version/pull"),
+    # Putting the program files back to the installed commit after a
+    # refused update (R7F-UPDATE-1): it moves the code on disk, like the pull.
+    ("POST", "/v1/admin/version/put-back"),
     ("POST", "/v1/admin/containers/incidents/{incident_id}/clear"),
     # The re-match (dry run and apply) and the undo of a batch of song
     # recognition's name changes (2026-11-28): library-wide name rewrites
     # the owner approves, so no pre-setup grace.
     ("POST", "/v1/admin/library/enrich/rematch"),
     ("POST", "/v1/admin/library/tag-changes/undo"),
+    # "This is the house now" (1.6.0): undoes a copy mark, so plugins may
+    # take their existing servers back (domovoi/house_copy_routes.py).
+    ("POST", "/v1/admin/docker-names/copy/clear"),
 ]
 
 # The reads beside them: the library's names as they were, and the job.
@@ -158,6 +164,8 @@ SECURITY_READ_TIER = [
     # last warnings and errors. Redacted, but they name rooms and what
     # failed, so nobody on the network reads them before an admin exists.
     ("GET", "/v1/admin/health/recent-problems"),
+    # Names the other house's folder.
+    ("GET", "/v1/admin/docker-names/copy"),
 ]
 
 # ADD-1 — an admin READ: the dashboard cookie may render it, nothing less.
@@ -316,6 +324,7 @@ DEVICE_READS = [
     # tier (test_friend_houses_trust_stays_on_the_security_tier).
     ("GET", "/v1/admin/friend-houses"),
     ("GET", "/v1/admin/friend-houses/friends"),
+    ("POST", "/v1/admin/friend-houses/friends/{friend_id}/check"),
     ("GET", "/v1/admin/friend-houses/conversations"),
     ("GET", "/v1/admin/friend-houses/unread"),
     ("GET", "/v1/admin/friend-houses/conversations/{house}"),
@@ -357,6 +366,9 @@ FRIEND_HOUSES_SECURITY = [
     ("PATCH", "/v1/admin/friend-houses/friends/{friend_id}"),
     ("DELETE", "/v1/admin/friend-houses/friends/{friend_id}"),
     ("PUT", "/v1/admin/friend-houses/friends/{friend_id}/alert"),
+    ("PUT", "/v1/admin/friend-houses/friends/{friend_id}/close"),
+    ("GET", "/v1/admin/friend-houses/shards"),  # this house's hidden addresses: admin only, never in the household's friends list
+    ("POST", "/v1/admin/friend-houses/close-note/dismiss"),
     ("GET", "/v1/admin/friend-houses/conversations/{house}/export"),
     ("DELETE", "/v1/admin/friend-houses/conversations/{house}"),
     ("POST", "/v1/admin/friend-houses/shared-lists"),
@@ -369,6 +381,13 @@ FRIEND_HOUSES_SECURITY = [
     ("PUT", "/v1/admin/friend-houses/friends/{friend_id}/apps/{slug}"),
     ("POST", "/v1/admin/friend-houses/friends/{friend_id}/apps/{slug}/resume"),
     ("GET", "/v1/admin/friend-houses/apps/notices"),
+    # Faster direct connections between friend houses (1.6.0): settings,
+    # per friend, Test (a Test answer carries this house's addresses).
+    ("GET", "/v1/admin/friend-houses/direct"),
+    ("PUT", "/v1/admin/friend-houses/direct/settings"),
+    ("PUT", "/v1/admin/friend-houses/direct/friends/{friend_id}"),
+    ("POST", "/v1/admin/friend-houses/direct/test"),
+    ("POST", "/v1/admin/friend-houses/direct/friends/{friend_id}/test"),
 ]
 
 
@@ -583,6 +602,7 @@ BODIES: dict[str, dict[str, Any]] = {
     "/v1/admin/music/queue/{room_id}/remove": {"song_ids": [1]},
     "/v1/admin/music/queue/{room_id}/move": {"song_id": 1, "to_position": 0},
     "/v1/admin/library/tag-changes/undo": {"batch_id": "6f3e2a1c-5b7d-4c8e-9a0f-1d2c3b4a5e61"},
+    "/v1/admin/version/put-back": {"checkout_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "installed_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 }
 
 GATED_POSTS = DEVICE_TIER + ADMIN_TIER + LIVE_MIC_TIER + SECURITY_TIER

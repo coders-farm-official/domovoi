@@ -356,6 +356,16 @@ namespace Domovoi.Windows
         public static string Report(LimitsBounds b, LimitsChoice defaults, LimitsChoice chosen, LimitsChoice inFile,
                                     LimitsRequest last, string restartState, DateTime utc)
         {
+            return Report(b, defaults, chosen, inFile, last, restartState, utc, null);
+        }
+
+        // chosenFrom: where the household's choice was made last, "dashboard"
+        // or "windows" (Setup's memory page or the tray, MemoryShare.cs);
+        // null when unknown. The page then shows the choice, not its own
+        // older request.
+        public static string Report(LimitsBounds b, LimitsChoice defaults, LimitsChoice chosen, LimitsChoice inFile,
+                                    LimitsRequest last, string restartState, DateTime utc, string chosenFrom)
+        {
             var d = new Dictionary<string, object>();
             d["schema"] = 1;
             d["ram_gb"] = b.RamGb;
@@ -381,6 +391,7 @@ namespace Domovoi.Windows
             // "saved, not read yet" from it, whatever was clamped.
             d["request_at"] = last == null ? null : last.At;
             d["restart"] = restartState ?? "none";
+            d["chosen_from"] = chosenFrom == "dashboard" || chosenFrom == "windows" ? chosenFrom : null;
             d["written_at"] = utc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
             return Json.Serialize(d) + "\n";
         }

@@ -99,6 +99,24 @@ SCENARIOS = {
     }),
     # A preview from a core older than the device tier has no such key.
     "no_device_key": _modal({"device_endpoints": None}),
+    # SDK 1.27 (R7F-WEB-3): device-tier GETs and no by-URL marker anywhere,
+    # the older rule; and the same plugin once it marks its picture route.
+    "device_gets_unmarked": _modal({
+        "device_endpoints": [
+            {"method": "GET", "path": "/history", "module": "domovoi_plugin_demo.web",
+             "function": "history", "process": "web"},
+            {"method": "GET", "path": "/file/{name}", "module": "domovoi_plugin_demo.web",
+             "function": "file", "process": "web"},
+        ],
+    }),
+    "device_gets_marked": _modal({
+        "device_endpoints": [
+            {"method": "GET", "path": "/history", "module": "domovoi_plugin_demo.web",
+             "function": "history", "process": "web"},
+            {"method": "GET", "path": "/file/{name}", "module": "domovoi_plugin_demo.web",
+             "function": "file", "process": "web", "by_url": True},
+        ],
+    }),
 }
 
 
@@ -231,3 +249,26 @@ def test_a_click_on_the_dimmed_page_does_not_close_the_trust_screen(rendered) ->
     assert any(t.startswith("I trust this publisher") and "onClick" in on for t, on in buttons.items()), buttons
     close = [e for e in elements if e["type"] == "IconButton" and e["props"].get("name") == "x"]
     assert close and "onClick" in close[0]["on"], close
+
+
+# ─── R7F-WEB-3: the older picture-link rule, said plainly ─────────────────
+
+OLDER_RULE = "Uses the older picture-link rule"
+
+
+def test_device_gets_without_a_by_url_marker_say_the_older_rule(rendered) -> None:
+    texts = _texts(rendered["device_gets_unmarked"])
+    assert any(OLDER_RULE in t and "can also read this plugin's info" in t for t in texts), texts
+    assert not any("loaded by URL" in t for t in texts), texts
+
+
+def test_a_plugin_that_marks_its_picture_routes_says_which(rendered) -> None:
+    texts = _texts(rendered["device_gets_marked"])
+    assert not any(OLDER_RULE in t for t in texts), texts
+    assert any("GET /api/plugins/demo/file/{name}" in t for t in texts), texts
+    # The note sits on the marked route's line (its own text node there).
+    assert sum("loaded by URL" in t for t in texts) == 1, texts
+
+
+def test_device_mutations_alone_say_nothing_about_the_rule(rendered) -> None:
+    assert not any(OLDER_RULE in t for t in _texts(rendered["device_endpoints"]))

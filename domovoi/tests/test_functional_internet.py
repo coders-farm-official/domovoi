@@ -268,3 +268,34 @@ def test_vt_up_internet_choices(vt, tmp_path) -> None:
     assert pinned["INTERNET_ACCESS"] == "always"
     with pytest.raises(SystemExit):
         vt.build_parser().parse_args(["up", "--internet", "sometimes"])
+
+
+def test_seed_writes_the_answer_before_boot(net, tmp_path) -> None:
+    env = tmp_path / ".env"
+    assert net.seed_env_file(env, "never", None, False) is True
+    assert env.read_text(encoding="utf-8") == "INTERNET_ACCESS=never\n"
+
+
+@pytest.mark.parametrize("answer,pin,existed", [
+    ("unset", None, False),
+    ("never", "always", False),
+    ("never", None, True),
+])
+def test_seed_leaves_things_alone(net, tmp_path, answer, pin, existed) -> None:
+    env = tmp_path / ".env"
+    assert net.seed_env_file(env, answer, pin, existed) is False
+    assert not env.exists()
+
+
+def test_seed_never_overwrites_a_file(net, tmp_path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("OTHER=1\n", encoding="utf-8")
+    assert net.seed_env_file(env, "never", None, False) is False
+    assert env.read_text(encoding="utf-8") == "OTHER=1\n"
+
+
+def test_ft_seeds_before_the_core_starts() -> None:
+    src = (SUITE / "ft.py").read_text(encoding="utf-8")
+    seed = src.index("_internet.seed_env_file(")
+    boot = src.index('core_pid = start_detached([sys.executable, "-c", core_boot(bind)]')
+    assert seed < boot

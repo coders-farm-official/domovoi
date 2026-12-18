@@ -76,7 +76,7 @@ async def _dial_tor(friend: dict[str, Any]) -> fs.Session:
     from domovoi.friend_houses import service
 
     keys = fid.load()
-    hello = await service.my_hello()
+    hello = await service.hello_for(friend)  # this house's address on the friend's own shard
     if keys is None or hello is None:
         raise fc.Unreachable("Friend Houses isn't running")
     return await fc.open_session(service.socks_path(), onion=fid.onion_address(friend["onion_key"]),
@@ -158,20 +158,23 @@ def stop_all() -> None:
 
 async def caps_pass() -> None:
     """Every 5 minutes: friends whose CAPS is due (``caps_needed``, the 3-h
-    refresh, an unknown or due-again protocol) and friends with mail."""
+    refresh and a due-again protocol probe for close friends only, an unknown
+    protocol) and friends with mail. A friend that isn't close is told only
+    when the CAPS changes, when there is mail for it, and on any connection."""
     if not gate_open():
         return
     async with pm._db() as s:
         rows = (await s.execute(text(
             "SELECT id FROM friend_houses_friends f WHERE state = 'active' AND ("
-            "(caps_needed AND (apps_on OR coalesce(peer_proto, 0) >= 2)) "
-            "OR (apps_on AND (caps_sent_at IS NULL OR caps_sent_at < now() - make_interval(secs => CAST(:r AS integer))) "
+            "(caps_needed AND (apps_on OR peer_proto IS NULL OR peer_proto >= 2)) "
+            "OR (apps_on AND f.close AND (caps_sent_at IS NULL "
+            "OR caps_sent_at < now() - make_interval(secs => CAST(:r AS integer))) "
             "AND EXISTS (SELECT 1 FROM friend_houses_plugin_pairs p WHERE p.friend_id = f.id AND p.allowed)) "
             "OR EXISTS (SELECT 1 FROM friend_houses_plugin_outbox o WHERE o.friend_id = f.id))"),
             {"r": CAPS_REFRESH_SEC})).all()
         if not rows:
             # Friends no longer told anything: their stale flag goes quietly.
-            ids = await pm.lock_friends(s, "caps_needed AND NOT apps_on AND coalesce(peer_proto, 0) < 2")
+            ids = await pm.lock_friends(s, "caps_needed AND NOT apps_on AND peer_proto < 2")
             if ids:
                 await s.execute(text(
                     "UPDATE friend_houses_friends SET caps_needed = FALSE WHERE id = ANY(:i)"), {"i": ids})
@@ -190,6 +193,15 @@ class _Sender:
         self.sess: fs.Session | None = None
         self.sess_caps: tuple[str, ...] | None = None   # what this connection's CAPS said
         self.last_used = 0.0
+        self.onion: str | None = None  # the onion this sender last dialled (to rotate its circuit)
+
+    def _route_failed(self) -> None:
+        """A held or half-open connection to the friend went quiet: its next
+        stream gets a new Tor circuit (connect.fresh_route), never the stuck one."""
+        if self.onion is not None:
+            from domovoi.friend_houses import connect as fc
+
+            fc.fresh_route(self.onion)
 
     def start(self) -> None:
         self.task = pm._track(self.run(), "friend-houses-plugin-sender")
@@ -207,6 +219,7 @@ class _Sender:
                 try:
                     wait = await asyncio.wait_for(self.round(), ROUND_SEC + ACK_SEC + CONNECT_SEC)
                 except asyncio.TimeoutError:
+                    self._route_failed()
                     self.drop()
                     wait = 5.0
                 if wait is None and self.sess is None:
@@ -221,8 +234,13 @@ class _Sender:
                             return
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 — woken again later
-            log.exception("Friend Houses: a plugin mail sender failed")
+        except Exception as e:  # noqa: BLE001 — woken again later
+            from domovoi.friend_houses import store
+
+            if store.friend_gone(e):
+                log.info("Friend Houses: a removed friend's plugin mail sender stopped")
+            else:
+                log.exception("Friend Houses: a plugin mail sender failed")
         finally:
             self.drop()
             if _SENDERS.get(self.friend_id) is self:
@@ -243,6 +261,7 @@ class _Sender:
                     "SELECT retry_at FROM friend_houses_plugin_sender WHERE friend_id = :f"),
                     {"f": self.friend_id})).first()
                 caps = await pm.caps_slugs(s, friend) if friend else []
+                waiting = await self._mail_waiting(s) if friend and friend["apps_on"] else False
             if friend is None or friend["state"] != "active":
                 self.drop()
                 return None
@@ -250,7 +269,7 @@ class _Sender:
             if retry_at and retry_at > pm._now():
                 self.drop()
                 return retry_at - pm._now()
-            caps_due = self._caps_due(friend, tuple(caps))
+            caps_due = self._caps_due(friend, tuple(caps), waiting)
             if self.sess is not None and (self.sess_caps != tuple(caps) or friend["caps_needed"]):
                 # A CAPS to send (changed, or due again after a Resume or an
                 # upgrade) needs a new connection: one CAPS each (L14).
@@ -273,19 +292,50 @@ class _Sender:
                 return outcome
         return 0.0  # a round ended with more to send: next round, same connection
 
-    def _caps_due(self, friend: dict[str, Any], caps: tuple[str, ...]) -> bool:
+    async def _mail_waiting(self, s) -> bool:
+        """Mail queued for this friend that could go but for the friend's
+        CAPS: its pair is allowed and not held back."""
+        return bool((await s.execute(text(
+            "SELECT 1 FROM friend_houses_plugin_outbox o JOIN friend_houses_plugin_pairs p "
+            "ON p.friend_id = o.friend_id AND p.slug = o.slug WHERE o.friend_id = :f AND o.state = 'queued' "
+            "AND o.generation = p.generation AND p.allowed "
+            "AND (p.paused_until IS NULL OR p.paused_until <= now()) "
+            "AND (p.pair_retry_at IS NULL OR p.pair_retry_at <= now()) "
+            "AND (p.na_hold_until IS NULL OR p.na_hold_until <= now()) LIMIT 1"),
+            {"f": self.friend_id})).first())
+
+    def _caps_due(self, friend: dict[str, Any], caps: tuple[str, ...], mail_waiting: bool = False) -> bool:
+        """Whether this friend's connection should open to say this house's
+        CAPS. Only close friends are asked on a timer; any other friend when
+        the CAPS changed, or when there is mail and its last word is more
+        than 6 h old (the fresh word the mail waits for, which its house
+        answers with its own CAPS)."""
         now = pm._now()
         proto = friend["peer_proto"]
+        close = bool(friend.get("close", True))
         if not friend["apps_on"]:
-            return bool(friend["caps_needed"] and (proto or 0) >= 2)
+            # The feature words go to every friend (r19), apps or not: one
+            # whose protocol isn't known yet is probed, at most hourly
+            # unless its CAPS is due.
+            if not friend["caps_needed"] or (proto is not None and proto < fs.PROTO):
+                return False
+            return True
+        wanted = close or bool(friend["caps_needed"]) or mail_waiting
         if proto is not None and proto < fs.PROTO:
             probe = pm._ts(friend["probe_at"])
-            return probe is None or now - probe >= PROBE_LEGACY_SEC
+            return wanted and (probe is None or now - probe >= PROBE_LEGACY_SEC)
         if proto is None:
             probe = pm._ts(friend["probe_at"])
-            return probe is None or now - probe >= PROBE_MIN_SEC or friend["caps_needed"]
+            return wanted and (probe is None or now - probe >= PROBE_MIN_SEC or bool(friend["caps_needed"]))
         sent = pm._ts(friend["caps_sent_at"])
-        return bool(friend["caps_needed"]) or (bool(caps) and (sent is None or now - sent >= CAPS_REFRESH_SEC))
+        if friend["caps_needed"]:
+            return True
+        if close and caps and (sent is None or now - sent >= CAPS_REFRESH_SEC):
+            return True
+        # Mail waits on a stale word: ask once, then not again for 10 minutes
+        # (a house answers a CAPS with its own only that often).
+        return bool(mail_waiting and not pm.caps_recent(friend, now)
+                    and (sent is None or now - sent >= pm.CAPS_ANSWER_SEC))
 
     async def _take(self, friend: dict[str, Any]) -> dict[str, Any] | float | None:
         """The next mail, marked in flight; a wait in seconds; or None."""
@@ -343,11 +393,15 @@ class _Sender:
         wait = await self._note_dial()
         if wait:
             return wait
+        self.onion = fid.onion_address(friend["onion_key"])
         try:
-            sess = await asyncio.wait_for(DIAL(friend), CONNECT_SEC)
+            # A little longer than the dial's own bound, so that bound (which
+            # rotates the circuit) is the one that fires.
+            sess = await asyncio.wait_for(DIAL(friend), CONNECT_SEC + 5)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 — unreachable: the friend backs off
+            self._route_failed()
             log.info("Friend Houses: a friend house couldn't be reached for apps: %s", str(e)[:120])
             return await self._friend_backoff()
         _HELD["n"] += 1
@@ -435,7 +489,7 @@ class _Sender:
         from domovoi.friend_houses import service
 
         keys = fid.load()
-        hello = await service.my_hello()
+        hello = await service.hello_for(friend)
         if keys is None or hello is None or self.sess is None:
             await self._requeue(mail["id"])
             return 30.0
@@ -443,13 +497,15 @@ class _Sender:
                              ttl_s=mail["ttl"], epoch=hello.epoch, seq=mail["seq"],
                              sent_at=int(time.time()), msg_id=mail["mail_id"],
                              version=mail.get("version", fe.PLUGIN_BODY_VERSION))
+        self.onion = fid.onion_address(friend["onion_key"])
         try:
-            await self.sess.send(fs.Kind.MESSAGE, env.to_bytes())
+            await asyncio.wait_for(self.sess.send(fs.Kind.MESSAGE, env.to_bytes()), ACK_SEC)
             answer = await pw.await_answer(self.sess, mail["mail_id"], deadline=ACK_SEC)
-        except (ConnectionError, OSError, fs.SessionRefused):
+        except (ConnectionError, OSError, fs.SessionRefused, asyncio.TimeoutError):
             answer = None
         self.last_used = time.monotonic()
         if answer is None:
+            self._route_failed()  # no answer: this circuit is suspect (cycle 160, 9c)
             await self._requeue(mail["id"])
             self.drop()
             return await self._friend_backoff()

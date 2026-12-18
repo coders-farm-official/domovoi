@@ -171,6 +171,11 @@ data class Capabilities(
  *  [Capabilities.EMPTY] (gated screens hidden) until the fetch lands. */
 val LocalCapabilities = staticCompositionLocalOf { Capabilities.EMPTY }
 
+/** Whether the manifest in [LocalCapabilities] really loaded for the active
+ *  server (false: it is the EMPTY of a start, a switch or a failed fetch, and
+ *  says nothing about the house, its version included). */
+val LocalCapabilitiesLoaded = staticCompositionLocalOf { false }
+
 /** A manifest as it loaded, with the server address it came from (Prefs'
  *  `serverUrl` when the fetch began). */
 data class LoadedManifest(val server: String, val caps: Capabilities)

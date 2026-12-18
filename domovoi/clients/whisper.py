@@ -127,12 +127,30 @@ async def transcribe_with_window(client: Any, pcm_bytes: bytes) -> tuple[str, in
     """``client.transcribe`` plus the mel window (seconds) the transcript
     was decoded on — :data:`SHORT_WINDOW_SEC` or :data:`FULL_WINDOW_SEC` —
     when the client says (the real one does; a stub or a test double
-    doesn't, and gets None)."""
-    detailed = getattr(client, "transcribe_with_window", None)
-    if callable(detailed):
-        text, window = await detailed(pcm_bytes)
-        return text, window
-    return await client.transcribe(pcm_bytes), None
+    doesn't, and gets None).
+
+    A VOICE COMMAND's decode (only the satellite turn and the phone's voice
+    turn call this): the household's names go with it as a hint
+    (domovoi/stt_hints.py), and a transcript that is only that hint coming
+    back from near-silence is dropped as blank."""
+    from domovoi import stt_hints
+
+    with stt_hints.for_command() as words:
+        detailed = getattr(client, "transcribe_with_window", None)
+        if callable(detailed):
+            text, window = await detailed(pcm_bytes)
+        else:
+            text, window = await client.transcribe(pcm_bytes), None
+    return _drop_hint_echo(text, words, pcm_bytes), window
+
+
+def _drop_hint_echo(text: str, words: str | None, pcm_bytes: bytes) -> str:
+    from domovoi import stt_hints
+
+    if stt_hints.is_prompt_echo(text, words, pcm_bytes):
+        log.info("Whisper: the transcript was the name hint coming back from near-silence; heard as blank")
+        return ""
+    return text
 
 
 def can_decode_full_window(client: Any) -> bool:
@@ -145,8 +163,13 @@ def can_decode_full_window(client: Any) -> bool:
 async def transcribe_full_window(client: Any, pcm_bytes: bytes) -> tuple[str, int]:
     """``pcm_bytes`` on faster-whisper's own 30 s path whatever its length:
     the second hearing of a short-window transcript (``streaming``). Only
-    for a client :func:`can_decode_full_window` says can."""
-    return await client.transcribe_full_window(pcm_bytes)
+    for a client :func:`can_decode_full_window` says can. A voice
+    command's decode, with the name hint, as :func:`transcribe_with_window`."""
+    from domovoi import stt_hints
+
+    with stt_hints.for_command() as words:
+        text, window = await client.transcribe_full_window(pcm_bytes)
+    return _drop_hint_echo(text, words, pcm_bytes), window
 
 
 class SttUnavailableError(RuntimeError):
@@ -347,6 +370,10 @@ def compression_ratio(text: str) -> float:
     return len(raw) / len(zlib.compress(raw)) if raw else 0.0
 
 
+#: faster-whisper's cap on hotword tokens (max_length 448 // 2 - 1).
+HOTWORD_MAX_TOKENS = 223
+
+
 @dataclass(frozen=True)
 class ShortDecode:
     """One short-window decode, with what faster-whisper would judge it by."""
@@ -473,6 +500,15 @@ class ShortWindowDecoder:
             sample_rate=int(getattr(fe, "sampling_rate", SAMPLE_RATE) or SAMPLE_RATE),
         )
 
+    def prompt_for(self, hotwords: str | None) -> list[int]:
+        """The decoder prompt: with ``hotwords``, ``<|startofprev|>`` and
+        their tokens (at most 223, faster-whisper's cap) before the usual
+        start-of-transcript sequence."""
+        if not hotwords or not hotwords.strip():
+            return self._prompt
+        words = list(self._tok.encode(" " + hotwords.strip()))[: HOTWORD_MAX_TOKENS]
+        return [self._tok.sot_prev, *words, *self._prompt]
+
     def fits(self, pcm_bytes: bytes) -> bool:
         """Whether a capture this long is decoded here."""
         return 0 < len(pcm_bytes) // SAMPLE_WIDTH_BYTES <= self.max_samples
@@ -488,12 +524,14 @@ class ShortWindowDecoder:
         out[:, :content] = feats[:, :content]
         return out
 
-    def decode(self, pcm_bytes: bytes) -> ShortDecode:
+    def decode(self, pcm_bytes: bytes, hotwords: str | None = None) -> ShortDecode:
         """Decode one capture (16 kHz mono int16). Raises whatever
-        CTranslate2 raises; the caller falls back on any exception."""
+        CTranslate2 raises; the caller falls back on any exception.
+        ``hotwords``: words to expect, put in the previous-text slot exactly
+        as faster-whisper's own ``get_prompt`` does for its ``hotwords``."""
         audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
         encoded = self._encode(self.window_features(audio))
-        prompt = self._prompt
+        prompt = self.prompt_for(hotwords)
         result = self._model.generate(
             encoded,
             [prompt],
@@ -725,7 +763,13 @@ class FasterWhisperClient:
         short = self.short_window
         if short is not None and settings.whisper_short_window_enabled and short.fits(pcm_bytes):
             try:
-                result = short.decode(pcm_bytes)
+                from domovoi import stt_hints
+
+                hint = stt_hints.current()
+                try:
+                    result = short.decode(pcm_bytes, hint) if hint else short.decode(pcm_bytes)
+                except TypeError:
+                    result = short.decode(pcm_bytes)      # a decoder that takes no hint
             except Exception as e:
                 log.warning(
                     "Whisper: short-window decode failed (%s: %s); using the 30 s window",
@@ -761,10 +805,27 @@ class FasterWhisperClient:
         # The timestamp tokens are also suppressed: the library's splitter
         # treats two in a row as "move by 0" whatever the option says, so
         # the model must not be able to write them at all.
-        segments, _info = self._model.transcribe(
-            audio, beam_size=5, without_timestamps=True,
-            suppress_tokens=self._suppress_tokens(),
-        )
+        from domovoi import stt_hints
+
+        extra: dict[str, Any] = {}
+        hint = stt_hints.current()
+        if hint:
+            # Only a voice command's decode carries it (stt_hints.for_command):
+            # faster-whisper 1.2.1's hotwords, its previous-text slot.
+            extra["hotwords"] = hint
+        try:
+            segments, _info = self._model.transcribe(
+                audio, beam_size=5, without_timestamps=True,
+                suppress_tokens=self._suppress_tokens(), **extra,
+            )
+        except TypeError:
+            if not extra:
+                raise
+            # A faster-whisper without hotwords (before 1.0): no hint.
+            segments, _info = self._model.transcribe(
+                audio, beam_size=5, without_timestamps=True,
+                suppress_tokens=self._suppress_tokens(),
+            )
         return " ".join(seg.text.strip() for seg in segments).strip()
 
     def _suppress_tokens(self) -> list[int]:

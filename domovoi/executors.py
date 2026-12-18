@@ -56,6 +56,10 @@ POOL_SIZES: dict[str, int] = {
     "downloads": 2,
     # Plugin installs, upgrades and packaging: pip, unzip, hashing.
     "plugins": 2,
+    # Plugin update checks from git links (git ls-remote): one at a time,
+    # and never in the install pool, so a long Check all can't hold an
+    # install up (plugins_runtime/git_source.py).
+    "plugin-checks": 1,
     # Reading the tags inside audio files (domovoi.media_tags): the library
     # and audiobook indexers, a downloaded episode's chapters, the
     # dashboard's cover-art route. Two at a time bounds what crafted files

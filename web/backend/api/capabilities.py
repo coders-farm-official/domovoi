@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/capabilities", tags=["capabilities"])
 
-SERVER_VERSION = "1.5.1"
+SERVER_VERSION = "1.6.0"
 DOMOVOI_API = "1.0.0"
 
 # Static display table for CORE handlers (§8): name → label/tone. Kept
@@ -48,12 +48,14 @@ CORE_HANDLER_DISPLAY: list[dict[str, str]] = [
     {"name": "house_facts",   "label": "House facts",    "tone": "info"},
     {"name": "voice_profile", "label": "Voice Profile",  "tone": "info"},
     {"name": "wifi",          "label": "Wi-Fi",          "tone": "device"},
+    {"name": "guest_wifi",    "label": "Guest Wi-Fi",    "tone": "device"},
     {"name": "voice",         "label": "Voice",          "tone": "device"},
     {"name": "reminder",      "label": "Reminders",      "tone": "info"},
     {"name": "calculator",    "label": "Calculator",     "tone": "info"},
     {"name": "timer",         "label": "Timers",         "tone": "info"},
     {"name": "clock",         "label": "Clock",          "tone": "info"},
     {"name": "calendar",      "label": "Calendar",       "tone": "info"},
+    {"name": "cooking",       "label": "Cooking",        "tone": "info"},
     {"name": "lists",         "label": "Lists",          "tone": "info"},
     {"name": "repeat",        "label": "Repeat",         "tone": "info"},
     {"name": "double_check",  "label": "Double-Check",   "tone": "info"},
@@ -73,6 +75,7 @@ CORE_HANDLER_DISPLAY: list[dict[str, str]] = [
     {"name": "music",         "label": "Music",          "tone": "media"},
     {"name": "media_search",  "label": "Photos & videos", "tone": "media"},
     {"name": "library",       "label": "Library",        "tone": "media"},
+    {"name": "routines",      "label": "Routines",       "tone": "device"},
 ]
 
 # Extra now-playing/history *source* tones the dashboard needs beyond

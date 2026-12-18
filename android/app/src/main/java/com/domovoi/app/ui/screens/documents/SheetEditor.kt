@@ -88,7 +88,7 @@ internal fun SheetEditorOverlay(source: FileSource, libraryId: String, relPath: 
             error = null
         }.onFailure {
             error = if (it is SheetUnsupported || (it.message ?: "").startsWith("415")) "unsupported"
-            else (it.message ?: "load failed")
+            else editorLoadText(it)
         }
         loading = false
     }
@@ -153,7 +153,7 @@ internal fun SheetEditorOverlay(source: FileSource, libraryId: String, relPath: 
                     OutlinedButton(onClick = onClose) { Text("close") }
                 }
                 error != null -> Text(
-                    "Couldn't load: $error",
+                    error ?: "",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Domovoi.colors.err,
                     modifier = Modifier.padding(20.dp),

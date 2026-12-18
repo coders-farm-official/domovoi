@@ -334,6 +334,163 @@
       "note": "action routing guard"
     },
     {
+      "utterance": "call the kitchen",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 calls (CALLS.md 2.4): 'call <room>' is another way to say 'drop in on <room>' (the fast path, when the house has a kitchen)"
+    },
+    {
+      "utterance": "call mom",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 calls: 'call <person>' rings their phones; who X is decides it, never a model"
+    },
+    {
+      "utterance": "ring dad's phone",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 calls: 'ring <person>'s phone' is the person, whatever else shares the name"
+    },
+    {
+      "utterance": "remember to call mom",
+      "handler": "memory",
+      "path": "fast",
+      "tags": ["action"],
+      "note": "1.6.0 calls bait: the anchored call pattern never takes 'remember to call' (the memory path)"
+    },
+    {
+      "utterance": "what's the song called",
+      "handler": "music",
+      "tags": ["action"],
+      "note": "1.6.0 calls bait: 'called' at the end is no call"
+    },
+    {
+      "utterance": "call mom in 10 minutes",
+      "handler": "reminder",
+      "tags": ["action"],
+      "note": "1.6.0 calls bait: a call with a time is a reminder's words, never a call now"
+    },
+    {
+      "utterance": "call amber b",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: a last initial; 'Amber B' as STT writes it (person_names.person_key)"
+    },
+    {
+      "utterance": "call amber bee",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: STT writes the letter's name; it is Amber B"
+    },
+    {
+      "utterance": "call joe jr",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: a suffix (Jr, Sr, II); the exact full name wins over plain Joe"
+    },
+    {
+      "utterance": "ring joe junior's phone",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: a suffix said in full"
+    },
+    {
+      "utterance": "call amber",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: a first name several people share asks 'Amber B or Amber C?'"
+    },
+    {
+      "utterance": "Call Amberby.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT 2026-12-07: 'Call Amber B.' was transcribed glued; it is Amber B"
+    },
+    {
+      "utterance": "Call JoJR.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Joe J R.'; it is Joe Jr"
+    },
+    {
+      "utterance": "Call JoJ or",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Joe J. R.'; it is Joe Jr"
+    },
+    {
+      "utterance": "Call dojr.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT (slow 'Call Joe J R.'): one word nobody is called; answered plainly, never guessed as Joe Jr (the name hint should stop this transcript)"
+    },
+    {
+      "utterance": "Call JoJ or...",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Joe J. R.' trailing off; it is Joe Jr"
+    },
+    {
+      "utterance": "Call Amber be.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Amber B.'; it is Amber B"
+    },
+    {
+      "utterance": "Call Ambly.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: one word nobody is called; never Amber B or Amber C (answered plainly)"
+    },
+    {
+      "utterance": "Call and proceed.",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT dropped 'Amber' from 'Call Amber C.': no name, never a call"
+    },
+    {
+      "utterance": "Call and receive.",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT dropped 'Amber' from 'Call Amber C.': no name, never a call"
+    },
+    {
+      "utterance": "Call Amber Bee, please.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Amber B, please.' with a pause; it is Amber B"
+    },
+    {
+      "utterance": "Call Joe Jr.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Joe Junior.'"
+    },
+    {
+      "utterance": "call the police",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 calls review: not a room or person of the house: the call path leaves it to the rest of the router"
+    },
+    {
+      "utterance": "ring the alarm",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 calls review: not a room or person of the house (a song, an alarm): never a call"
+    },
+    {
+      "utterance": "call the dog",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 calls review: not a room or person of the house: never a call"
+    },
+    {
+      "utterance": "call mom names",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 calls review: more than a name after 'call': never a call"
+    },
+    {
       "utterance": "how is the wifi doing",
       "handler": "wifi",
       "tags": ["action"],
@@ -1893,6 +2050,13 @@
     {"utterance": "announce in office its working and online", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29 owner, away chat: the office only, never every room as the words 'in office ...'"},
     {"utterance": "broadcast to the kitchen dinner is ready", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29: the room said after the verb is where it goes"},
     {"utterance": "Great, announce dinner is ready.", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29: an approval word with its punctuation is filler"},
-    {"utterance": "cool down the room", "handler": null, "tags": ["intercom"], "note": "2026-11-29: no punctuation after 'cool': a word of the request, never filler"}
+    {"utterance": "cool down the room", "handler": null, "tags": ["intercom"], "note": "2026-11-29: no punctuation after 'cool': a word of the request, never filler"},
+    {"utterance": "let's cook banana bread", "handler": "cooking", "path": "fast", "tags": ["action", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: a saved recipe, read a step at a time"},
+    {"utterance": "Start cooking the chili.", "handler": "cooking", "path": "fast", "tags": ["action", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode"},
+    {"utterance": "help me cook lasagna", "handler": "cooking", "path": "fast", "tags": ["action", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode"},
+    {"utterance": "stop cooking", "handler": "cooking", "path": "fast", "tags": ["action", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: ends the room's session"},
+    {"utterance": "how much flour do i need for a cake", "handler": null, "tags": ["qa", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: 'how much X' is the session's only while a room cooks; otherwise a question"},
+    {"utterance": "what are the ingredients in a margarita", "handler": null, "tags": ["qa", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: not the session's ingredients question"},
+    {"utterance": "what's cooking", "handler": null, "tags": ["qa", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: no recipe named, no session started"}
   ]
 }

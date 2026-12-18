@@ -981,3 +981,32 @@ async def test_enroll_allows_non_denylisted_voice(db_session) -> None:
     assert (
         await db_session.execute(text("SELECT count(*) FROM voice_profiles"))
     ).scalar_one() == 1
+
+
+# ─── Phrases that aren't names (2026-12: "Hi Done Cooking") ────────────────
+
+
+@pytest.mark.parametrize("said", (
+    "i'm done cooking", "i'm finished eating", "i'm going home", "i'm back home", "i'm off out",
+    "i'm all set", "i'm ready now", "i'm busy cooking",
+))
+def test_a_non_name_word_and_more_is_not_an_introduction(said: str) -> None:
+    assert _SELF_INTRO_RE.match(said) is None, said
+
+
+@pytest.mark.parametrize("said", (
+    "done", "finished", "cooking", "eating", "frosting", "frosting cupcakes", "sam cooking",
+    "okay", "tired", "hungry", "leaving",
+))
+def test_non_names_and_ing_verbs_are_refused(said: str) -> None:
+    assert _clean_name(said) is None, said
+
+
+@pytest.mark.parametrize(("said", "name"), (
+    ("i'm sam", "Sam"), ("i'm alex", "Alex"), ("i'm mary jo", "Mary Jo"), ("i am irving", "Irving"),
+    ("i'm xiaoming", "Xiaoming"), ("i'm sterling archer", "Sterling Archer"), ("i'm ying", "Ying"),
+))
+def test_real_names_still_introduce(said: str, name: str) -> None:
+    m = _SELF_INTRO_RE.match(said)
+    assert m is not None, said
+    assert _clean_name(m.group("name")) == name

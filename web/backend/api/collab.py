@@ -300,6 +300,12 @@ async def _serve_socket(ws: WebSocket, doc_id: str, token: Optional[str], source
                 rooms.CLOSE_UNSUPPORTED if e.status_code == 415 else rooms.CLOSE_NOT_FOUND,
                 "that document is not available",
             ) from None
+        # A file received from a friend house is never parsed for co-editing
+        # (security F2, review of a5dddfa1c item 4): the editor's gate.
+        try:
+            await documents_api._not_received(target)
+        except HTTPException:
+            raise Refusal(rooms.CLOSE_UNAVAILABLE, documents_api.RECEIVED_NOT_OPENED) from None
         if access == "write" and not await _may_write_path(ws, target):
             access = "read"
         readonly = access != "write"
@@ -410,6 +416,7 @@ async def open_doc(request: Request, path: str = Query(..., max_length=1024)) ->
     what this caller may do with it. ``ws`` is the socket path for the
     y-websocket provider (server URL ``/api/collab``, room = ``doc_id``)."""
     target = _collab_target(path)
+    await documents_api._not_received(target)   # from a friend: never parsed (F2)
     rel = documents_api._rel_of(target)
     row = await store.get_or_create(rel)
     if row.unavailable:
@@ -523,6 +530,7 @@ async def restore(request: Request, req: RestoreRequest) -> dict[str, Any]:
     the editor that made the restore is then asked to save the file."""
     await documents_api._assert_files_policy(request, req.device_id)
     target = _collab_target(req.path)
+    await documents_api._not_received(target)   # from a friend: never parsed (F2)
     documents_api._assert_saveable_name(target)
     rel = documents_api._rel_of(target)
     row = await store.get_by_path(rel)

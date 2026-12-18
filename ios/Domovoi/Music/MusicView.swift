@@ -270,7 +270,7 @@ struct MusicView: View {
                                 // now-playing read already named, so its
                                 // model is the one already synced.
                                 lyrics: player.lyricsRoom.flatMap { roomLyrics[$0] },
-                                rooms: MusicPlayOn.rooms(music.nowPlaying.data, failed: music.nowPlaying.error != nil)
+                                rooms: MusicPlayOn.rooms(music.nowPlaying.data, failed: music.nowPlaying.error != nil, offline: music.offlineRooms)
                             )
                         }
                     }
@@ -338,7 +338,7 @@ struct MusicView: View {
         // the list, so a room that has gone does not leave the tab asking for
         // a queue that cannot answer. **Not a refresh** — the read has its
         // own subscription, and a second request per push is one too many.
-        .onChange(of: music?.castRooms ?? []) { _, rooms in
+        .onChange(of: music?.reportedRooms ?? []) { _, rooms in
             queue?.offer(rooms: rooms, playing: music?.playingRoom)
         }
         // The rooms themselves, not just their names: a room that keeps its
@@ -621,7 +621,9 @@ struct MusicView: View {
         if queue == nil {
             queue = MusicQueueModel(container: model.container, deviceID: deviceID)
         }
-        queue?.start(rooms: music.castRooms, playing: music.playingRoom)
+        // Every reported room: an offline room's queue can still be read and
+        // edited; its rows only lose "play now" (``MusicQueueModel``).
+        queue?.start(rooms: music.reportedRooms, playing: music.playingRoom)
     }
 
     private var header: some View {

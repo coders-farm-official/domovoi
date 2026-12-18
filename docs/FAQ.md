@@ -39,6 +39,7 @@ Short answers to common questions. For a term you don't recognize, see the [Glos
 - [Can I send pictures in chat?](#can-i-send-pictures-in-chat)
 - [Can I ask a chat about a document?](#can-i-ask-a-chat-about-a-document)
 - [Can Domovoi print and scan?](#can-domovoi-print-and-scan)
+- [How do I back up the house, or move it to a new PC?](#how-do-i-back-up-the-house-or-move-it-to-a-new-pc)
 - [How do I ask Domovoi for help?](#how-do-i-ask-domovoi-for-help)
 
 **Plugins**
@@ -369,6 +370,101 @@ The same honesty note as queue access applies: a device tells the server who it
 is, so this settles a household argument rather than stopping someone
 determined.
 
+## Can Domovoi zip and unzip files?
+
+Yes. In **Files**, a row's **⋮** menu has **Compress to .zip** (select several
+rows to zip them together) and, on a .zip, **Extract here**. A zip can be
+locked with a password: it's AES-256, which Windows, macOS and 7-Zip open
+with that password. Domovoi doesn't keep the password, so keep it somewhere
+yourself.
+
+Extract unpacks into a new folder beside the zip, and checks the zip first:
+too big, too many files, a "zip bomb", or a file that would land outside
+that folder, and it refuses with a sentence saying why. Links and hidden
+secret files (keys, `.env`) inside a zip are left out. A locked zip can't be
+checked until it's unpacked, so Files marks it "locked, can't be checked";
+Extract asks for its password. Who may zip and unzip is who may upload in
+that library.
+
+## Why do friends' messages arrive late right after my house restarts?
+
+When your house (or its private connection) restarts, it gets a fresh
+spot on the Tor network, and your friends' houses still remember the old
+one for a little while. Their messages wait and then arrive on their own,
+usually within a minute or two. Nothing is lost.
+
+## Why does a friend show "Last seen" when their house is on?
+
+Since 1.6.0 a house keeps an eye on up to 8 **close friends**: it checks
+them every 10 minutes, so they show **Online** when their house is up.
+Other friends aren't checked on a timer, which keeps the house's Tor
+connection light and tells fewer houses when yours is on. They show **Last
+seen** from the last time you really heard from them (a message, a share, a
+list change), and opening their card checks once. Messages, lists and
+shares to them work exactly the same: they go when their house can be
+reached. An admin chooses close friends on the Friend Houses page with
+**Make close friend**.
+
+## Can I be friends with a house on an older Domovoi?
+
+Yes, with one difference in how you start. A house on Domovoi 1.5 or older
+can't open a friend file made by a 1.6 house (it says the file is "from a
+newer Domovoi"). Ask them to make a friend file and send it to you, and add
+them from it here. After that, messages, shared lists and "Online" work as
+usual; photos and files need both houses on 1.6, and a house on 1.5 isn't
+told when you remove it.
+
+## How many friends can a house have?
+
+150, counting friend requests you've sent and friend files not used yet.
+Each friend's key is listed in your house's private Tor address, and Tor
+limits how big that list can get; past the limit no friend could reach your
+house at all, so Domovoi stops well before it. At 150, adding a friend says
+"This house has reached 150 friends, the most Domovoi supports. Remove a
+friend to add another." A house that had more before 1.6.0 keeps them all.
+
+## Can I send files to a friend's house?
+
+Yes, since 1.6.0, once fast transfer is on for that friend: in **Files**, a
+row's **⋮** menu (or a selection) has **Send to a friend**, in every Files
+tab. A folder goes as one zip. The friend's house accepts it on a card, and
+the files arrive in their Documents → From <your house>. Programs, locked
+zips and old Office files are flagged on both sides, and pictures go without
+their location when the format allows it (JPEG, PNG, WebP).
+
+A file that came from a friend shows **From <friend>** in Files wherever you
+move it. Domovoi doesn't preview, read aloud, print or index it, and doesn't
+offer it for sending on; **Make my own copy** in its **⋮** menu makes a copy
+that's yours. That is a courtesy, not a lock: your friend can make their own
+copy of anything you send, too.
+
+## Can my phone back up its photos and files to Domovoi?
+
+Yes, since 1.6.0, from the Domovoi app: open **Files** on the phone and
+turn on **Phone backup**. Pick the folders to copy (the camera and
+screenshots are suggested first, and you can add others); before the first backup the app shows
+how much each folder holds, how much room your phone has and how much the
+house has.
+
+- It copies **one way**, from the phone to the house. Deleting a photo on
+  the phone never deletes it on the house, and a changed file keeps its
+  earlier version beside it.
+- It works **only at home**, on your home network, and only on a phone
+  that belongs to someone (Settings → Household → Phones & browsers, "This
+  phone belongs to"). Shared screens and guests can't back up.
+- The backups are **the household's**: photos (and any other files) are
+  in Files under Pictures › Phone backups › *person* › *phone*, videos
+  under Videos › Phone backups › *person* › *phone*, where everyone at
+  home can see them. The photos appear in Photos and the videos on Videos.
+- Each person has a limit: the smaller of 50 GB and a tenth of the free
+  space on the house when it's first set. When it's full the app says
+  "You've reached your 50 GB phone backup limit. An admin can change it in
+  Settings → Household → People." That's also where everyone can see how
+  much each person's backups take.
+- On an iPhone: backed up when the phone lets the app run. iPhones decide
+  when an app may work in the background, so a backup can wait until you
+  open the app.
+
 ## Why do long lists load as I scroll?
 
 The Music library, Videos, Files, Audiobooks and Podcasts (shows and each
@@ -498,6 +594,64 @@ To keep it all in the house, answer **No** in Settings → Privacy → Internet:
 Yes, on network printers and scanners, with no drivers: any printer that works with AirPrint, IPP Everywhere or Mopria, and any scanner that works over eSCL ("AirScan"). USB printers and printers that need a maker's driver are not supported. **Settings → Household → Printers & scanners** finds them on your network, adds one by name or address, and prints a test page. **Print** is on PDFs, pictures, text and markdown files and spreadsheets in Files and Documents (a Word or OpenDocument file says "save it as PDF first"); **Scan** puts several pages into one PDF in Documents → Scans. By voice: "print two copies of the lease" (it says the pages and asks first), "how much ink is left", "scan this to Documents".
 
 Everything stays on your network, and printing and scanning keep working when the internet answer is **No**. Domovoi keeps a log of print jobs (which device or room, the document's title, pages, when, which printer) for 90 days; paired devices can read it and an admin can clear it. Limits an admin can change: 100 pages and 20 copies a job, 500 sheets a day for the house.
+
+## How do I give guests the Wi-Fi password?
+
+Set the guest network once in **Settings → Household → Guest Wi-Fi** (an
+admin): its name, security and password. Domovoi makes a card with the name,
+the password and a code a phone's camera joins from. It's on **Home** for
+everyone in the household (press **Show the card**), it prints from there, and
+an admin can press **Show on this screen** on a hallway tablet or a guest's
+browser to keep it up there.
+
+Ask "what's the Wi-Fi password?" and Domovoi won't say it out loud: it asks
+"Should I print the guest Wi-Fi card, or show it on a screen?" ("show" puts it
+on the room's screen for two minutes, when the room has one). The password is
+stored encrypted, with its key in `~/.domovoi` on the server; a whole-house
+backup (Settings → System → Backup & move) carries both.
+
+## How do I back up the house, or move it to a new PC?
+
+Settings → System → **Backup & move** saves the whole house to one file:
+people and their voices, rooms, chats, settings, plugins, and your music,
+videos, pictures, documents, audiobooks and podcasts. Admins only.
+
+1. Plug in a drive, or choose a folder. The page shows how big the backup
+   will be and whether it fits.
+2. Leave **Include the media folders** ticked, or untick it for a small
+   backup of everything else.
+3. Optionally lock it with a password. If you lose that password, nobody
+   can open the backup. Without one, keep the file somewhere only you can
+   reach: it holds everything in the house.
+4. Press **Back up now**. You can stop it; a stopped backup leaves nothing
+   behind.
+
+Domovoi doesn't make backups by itself: make a new one now and then, and
+after big changes. "Is my house OK?" says when the last one was made.
+
+**Moving to a new PC:** install Domovoi there and set up its admin. On
+Home, follow **restore from a backup**, or open Settings → System → Backup
+& move. Plug in the drive, press **Find backups**, choose the backup, type
+its password if it has one, and press **Restore**. Domovoi restarts; sign
+in with the admin password of the house you backed up. Rooms and phones
+find the house again by themselves. A backup made by a newer Domovoi can't
+be restored on an older one: update first.
+
+**Moving a Linux house by copying its data folder by hand?** Remove or
+rename the old data folder before the new one starts for the first time.
+If the old one is still there, the new house decides it is a copy: it takes
+its own Docker identity and its plugins (Jellyfin, Kiwix, RomM) start new,
+empty servers instead of using the existing ones. Once the old folder is
+gone, an admin presses **This is the house now** (Settings → System →
+Health, shown only in that case), and the plugins take their servers back
+the next time Domovoi starts.
+
+- Media files that are on this house but not in the backup are kept;
+  restore never deletes files.
+- The admin sign-in ends during the restore; sign in again with the admin
+  password of the house you backed up.
+- The new PC's media folders can be somewhere else: the library is pointed
+  at them, so each song is listed once after the first scan.
 
 ## How do I ask Domovoi for help?
 

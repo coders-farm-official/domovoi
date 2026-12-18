@@ -1360,17 +1360,62 @@ struct ChatBubbleView: View {
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
 
-    /// A "May I look this up online?" card away from home (core-0099): its
-    /// words, and this line in place of its buttons, which away chat can't
-    /// answer in 1.5.0.
+    /// A "May I look this up online?" card away from home: its words (the
+    /// row's own), then, on a house that answers it from away
+    /// (`lookup_cards`, 1.6.0), its three answers or the answer it got and
+    /// what the house said about one; on an older house (core-0099) the
+    /// line that it works at home, in place of buttons that couldn't work.
     @ViewBuilder
     private var awayLookupLine: some View {
         if !mine, chat.onAway, message.stats?.hasLookupCard == true {
-            Text(AwayStrings.lookupAtHome)
-                .font(.caption)
-                .foregroundStyle(Color.fgMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            if chat.awayLookupCards, let card = chat.awayLookupCard(message) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let why = chat.awayLookupUnanswerable(message) {
+                        Text(why)
+                            .font(.caption)
+                            .foregroundStyle(Color.fgMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if chat.awayLookupAnswerable(message) {
+                        awayLookupAnswer(ChatMoreStrings.allowOnce, ChatMoreLookupRules.once, strong: true)
+                        awayLookupAnswer(ChatMoreStrings.allowInThisChat, ChatMoreLookupRules.chat, strong: false)
+                        awayLookupAnswer(ChatMoreStrings.notNow, ChatMoreLookupRules.no, strong: false)
+                    } else if !card.isPending {
+                        Text(ChatMoreStrings.cardState(card.state))
+                            .font(.caption)
+                            .foregroundStyle(Color.brandInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let line = chat.awayCardLine(for: message) {
+                        Text(line)
+                            .font(.caption)
+                            .foregroundStyle(Color.errInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else {
+                Text(AwayStrings.lookupAtHome)
+                    .font(.caption)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    /// One of the card's answers away; 44 points on the label, as
+    /// ``ChatMoreLookupCardView``'s are.
+    private func awayLookupAnswer(_ label: String, _ decision: String, strong: Bool) -> some View {
+        Button {
+            chat.decideAwayLookup(message, decision: decision)
+        } label: {
+            Text(label)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(strong ? Color.brandInk : Color.fgMuted)
     }
 
     /// Yes / No under a reply that asks a yes/no question (core-0104),

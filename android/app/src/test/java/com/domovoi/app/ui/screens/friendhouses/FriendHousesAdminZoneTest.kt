@@ -99,4 +99,11 @@ class FriendHousesAdminZoneTest {
         try { FhPaths.conversationFile("../friends") } catch (e: IllegalArgumentException) { refused = true }
         assertTrue(refused)
     }
+
+    @Test fun aShareNotificationAsksForThePhotosAndFilesTab() {
+        assertEquals(FhTab.Shares, fhTabForRequest(com.domovoi.app.friendhouses.FH_TAB_SHARES))
+        // A message's notification sends none: the usual tab stays.
+        assertEquals(null, fhTabForRequest(null))
+        assertEquals(null, fhTabForRequest("anything else"))
+    }
 }

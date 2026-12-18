@@ -49,6 +49,37 @@ _DUAL_STACK_LOOPBACK_NAMES = frozenset({
 # (the model's own default applies); "false" / "true" send it.
 QA_THINK_CHOICES = ("default", "false", "true")
 
+# The values of `memory_use` (1.6.0, domovoi/smart_memory.py), first =
+# default: how long the voice models stay loaded in Ollama.
+MEMORY_USE_CHOICES = ("smart", "always_ready", "lowest")
+MEMORY_USE_LABELS = {
+    "smart": "Smart (recommended)",
+    "always_ready": "Always ready",
+    "lowest": "Lowest memory",
+}
+_MEMORY_USE_ALIASES = {
+    "always": "always_ready", "always-ready": "always_ready", "always ready": "always_ready",
+    "ready": "always_ready", "full": "always_ready",
+    "low": "lowest", "lowest-memory": "lowest", "lowest_memory": "lowest",
+    "lowest memory": "lowest", "light": "lowest", "minimal": "lowest",
+    "auto": "smart", "default": "smart", "balanced": "smart",
+}
+
+
+def normalize_memory_use(value: object) -> str:
+    """One of :data:`MEMORY_USE_CHOICES`; never fatal. Blank, or a value
+    that is none of them, reads as the default ("smart")."""
+    text = str(value if value is not None else "").strip().lower()
+    if text in MEMORY_USE_CHOICES:
+        return text
+    if text in _MEMORY_USE_ALIASES:
+        return _MEMORY_USE_ALIASES[text]
+    if text:
+        logging.getLogger(__name__).warning(
+            "MEMORY_USE=%r is not one of %s; using smart", value, ", ".join(MEMORY_USE_CHOICES))
+    return MEMORY_USE_CHOICES[0]
+
+
 # The values of `home_problems_visibility`, first = default. See the field.
 HOME_PROBLEMS_VISIBILITY_CHOICES = ("everyone", "summary", "admins")
 # What an admin plausibly MEANT by a value that isn't one of those — read
@@ -479,8 +510,24 @@ class Settings(BaseSettings):
     # still loading, GPU wedged) must not pin a user-facing voice turn open
     # forever — this bounds the wait so the turn fails gracefully instead.
     ollama_timeout_sec: float = 120.0
+    # "Memory use" (1.6.0, domovoi/smart_memory.py; Settings -> System ->
+    # Health, admins only): how long the two voice models stay loaded.
+    # "smart" (default): during the household's usual talking hours, learned
+    # from voice history, and a short while after each answer otherwise;
+    # "always_ready": ollama_keep_alive below on every call (the behaviour
+    # before 1.6.0); "lowest": two minutes after each answer. Any other
+    # value reads as "smart". Live: read at every model call.
+    memory_use: str = MEMORY_USE_CHOICES[0]
+
+    @field_validator("memory_use", mode="before")
+    @classmethod
+    def _memory_use_known(cls, value: object) -> str:
+        return normalize_memory_use(value)
+
     # How long Ollama keeps a model loaded after its last request, sent as
-    # ``keep_alive`` on every chat call. Ollama's own default is 5 minutes,
+    # ``keep_alive`` on every chat call. Since 1.6.0 this is the "Always
+    # ready" value of ``memory_use`` (and the most any other choice holds a
+    # model: Smart and Lowest memory never ask for longer than this). Ollama's own default is 5 minutes,
     # which on a CPU host (docs/CPU_HOST.md) means the tool router and QA
     # model unload between sporadic household questions and the next one
     # pays the full cold start — model load plus a ~3k-token tool-schema
@@ -840,6 +887,12 @@ class Settings(BaseSettings):
 
     timer_watcher_interval_sec: float = 1.0
 
+    # How often the routine scheduler (1.6.0, domovoi/routines/) looks for
+    # a routine whose time has come. A routine due more than five minutes
+    # ago (the house was off or asleep) is skipped and noted, never run
+    # late (domovoi/routines/scheduler.py).
+    routine_scheduler_interval_sec: float = 10.0
+
     # ─── Timers & reminders: house-wide delivery (V018) ────────────────
     # Every online satellite announces every timer and reminder, unless
     # its room turned on "Only reminders for this device"
@@ -902,6 +955,19 @@ class Settings(BaseSettings):
     # path as before. false = the 30 s path always. Applies on the next
     # transcription.
     whisper_short_window_enabled: bool = True
+    # The household's names as a hint to speech-to-text on voice commands
+    # (domovoi/stt_hints.py, 1.6.0): people's full names and room names,
+    # so "Call Amber C." isn't heard as "Call and proceed.". Never on other
+    # audio; a hint that comes back on silence is dropped. false = no hint.
+    stt_name_hints_enabled: bool = True
+    # Calls from away (1.6.0, domovoi/calls_away.py): an admin's switch for
+    # the house ("Calls from away"); off answers every away call request
+    # calls_away_off. Home calls are unaffected.
+    calls_away_enabled: bool = True
+    # The always-on away ringing link (Android's "Ring this phone when I'm
+    # away") is closed after this many hours and the phone makes a fresh
+    # handshake; a live call is never cut for it.
+    calls_ring_link_max_age_h: float = 24.0
     # The second hearing: a short-window transcript that would go to the
     # tool router (no fast path, not a yes/no, not a plain question) is
     # decoded again on the 30 s path and that text is routed — it is
@@ -1507,10 +1573,6 @@ class Settings(BaseSettings):
     # every 30 min (every 2 h when the internet answer is "sometimes"),
     # backing off after failures; never under "never".
     calendar_feed_tick_sec: float = 300.0
-    # Plugin update checks (domovoi/plugins_runtime/update_check.py): how
-    # often the checker looks for a plugin that is due. Each GitHub-installed
-    # plugin's repo is asked once a day; never under "never".
-    plugin_update_check_tick_sec: float = 3600.0
     # Update notices (domovoi/update_notice.py, 1.5.0): look for a new
     # signed Domovoi release once a day and at start, only when this is on
     # AND the internet answer is Yes (always). Nothing is ever installed by
@@ -1649,6 +1711,10 @@ class Settings(BaseSettings):
     # finishes an open "Delete all voice history" (one a restart cut short)
     # and runs the retention when the last run is a day old.
     voice_history_pruner_interval_sec: float = 3600.0
+    # How often Memory use's tick looks (workers/smart_memory.py): it counts
+    # the talking hours again hourly and loads the models as a block of
+    # them begins.
+    smart_memory_interval_sec: float = 60.0
 
     @field_validator("voice_history_keep", mode="before")
     @classmethod

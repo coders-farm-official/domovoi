@@ -122,9 +122,11 @@ from domovoi.admin_auth import (
     require_device_read,
 )
 from domovoi.config import settings as core_settings
+from domovoi.doc_extract import safe
 from web.backend.api.csrf_guard import require_requested_with
 from web.backend.api.files_security import (
     assert_storable,
+    entry_names,
     is_sensitive_name,
     os_error_detail,
     unstorable_reason,
@@ -309,6 +311,11 @@ def _safe_target(rel_path: str) -> Path:
             status_code=400,
             detail="That path is not inside the Documents folder.",
         )
+    # A name the folders do not hold, reached by another name of the file
+    # (a short name such as ``ID_ED2~1``), would slip every name rule
+    # (R8M-ARCHIVES-1): refused as the Files door refuses it.
+    if entry_names(base, cleaned.split("/")) is None:
+        raise HTTPException(status_code=404, detail="not found")
     return target
 
 
@@ -347,6 +354,25 @@ def _readable_target(rel_path: str) -> Path:
     if _withheld(rel_path, target):
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
     return target
+
+
+#: What the editor answers for a file marked as received from a friend
+#: house (FRIEND-SHARES 2.4 step 3, security F2).
+RECEIVED_NOT_OPENED = ("This file came from a friend's house, so Domovoi doesn't open it here. "
+                       "Download it, or make your own copy first.")
+
+
+async def _not_received(target: Path) -> None:
+    """409 while ``target`` is marked as received and its bytes are the
+    friend's: the house's own parsers (formatted documents, sheets,
+    workbooks, exports) don't read it. The browser still can (``/raw``,
+    under the inline allowlist), and "Make my own copy" lifts it."""
+    from domovoi.friend_houses import received_files
+
+    from web.backend.api.files_security import DOCUMENTS_LIBRARY_ID
+
+    if await received_files.raw_now(DOCUMENTS_LIBRARY_ID, _rel_of(target)):
+        raise HTTPException(status_code=409, detail={"code": "received_item", "message": RECEIVED_NOT_OPENED})
 
 
 def _unique_path(dirpath: Path, name: str) -> Path:
@@ -848,6 +874,10 @@ async def delete_documents(req: DeleteRequest) -> DeleteResult:
     if deleted:
         _listing_changed()
         await _collab_forget(deleted)
+        from web.backend.api.files import _each, _marks
+        from web.backend.api.files_security import DOCUMENTS_LIBRARY_ID
+
+        await _marks(lambda s, rf: _each(rf.drop, s, [(DOCUMENTS_LIBRARY_ID, rel) for rel in deleted]))
     return DeleteResult(deleted=deleted, failed=failed)
 
 
@@ -955,6 +985,8 @@ async def read_text_file(rel_path: str) -> Any:
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    # Testing r17: a received file's text came back with 200 here.
+    await _not_received(target)
     st = target.stat()
     if st.st_size > _TEXT_MAX_BYTES:
         return JSONResponse(
@@ -996,6 +1028,7 @@ async def write_text_file(
     operator's ``~/Documents``."""
     await _assert_files_policy(request, req.device_id)
     target = _safe_target(rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     with _usable_path(rel_path):
         _assert_text_editor_may_write(target)
@@ -1140,9 +1173,12 @@ def _assert_xlsx_fits(target: Path) -> None:
     than ``_XLSX_MAX_INFLATED_BYTES`` in all. A file that is not a zip is
     left for the caller, which refuses it in its own words."""
     try:
+        safe.precheck_zip(target, "workbook")
         with zipfile.ZipFile(target) as z:
             total = sum(info.file_size for info in z.infolist())
-    except (zipfile.BadZipFile, OSError):
+    except safe.TooManyParts as e:
+        raise HTTPException(status_code=413, detail=f"{target.name} can't be opened here. {e}") from e
+    except (zipfile.BadZipFile, OSError, safe.Refused):
         return
     if total > _XLSX_MAX_INFLATED_BYTES:
         raise HTTPException(
@@ -1193,11 +1229,14 @@ def _assert_sheet_save_fits(target: Path) -> None:
             limit = _SHEET_SAVE_MAX_CSV_BYTES
             what = "is"
         else:
+            safe.precheck_zip(target, "workbook")
             with zipfile.ZipFile(target) as z:
                 size = sum(info.file_size for info in z.infolist())
             limit = _SHEET_SAVE_MAX_INFLATED_BYTES
             what = "unpacks to"
-    except (zipfile.BadZipFile, OSError):
+    except safe.TooManyParts as e:
+        raise HTTPException(status_code=413, detail=f"{target.name} can't be saved from the sheet editor. {e} Nothing was changed.") from e
+    except (zipfile.BadZipFile, OSError, safe.Refused):
         return
     if size > limit:
         raise HTTPException(
@@ -1211,9 +1250,10 @@ def _assert_sheet_save_fits(target: Path) -> None:
 
 def _xlsx_unkept_parts(target: Path) -> bool:
     try:
+        safe.precheck_zip(target, "workbook")
         with zipfile.ZipFile(target) as z:
             names = z.namelist()
-    except (zipfile.BadZipFile, OSError):
+    except (zipfile.BadZipFile, OSError, safe.Refused):
         return False
     for n in names:
         if n.startswith(_XLSX_UNKEPT_PREFIXES):
@@ -1352,6 +1392,7 @@ async def read_sheet(rel_path: str) -> dict[str, Any]:
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     return {
         "rel_path": _rel_of(target),
         "rows": await executors.run("sheets", _read_sheet_grid, target),
@@ -1376,6 +1417,7 @@ async def write_sheet(
     runs in the one-thread ``sheets`` pool, never on the event loop."""
     await _assert_files_policy(request, req.device_id)
     target = _safe_target(rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     _assert_sheet_editor_may_write(target)
     if any(len(row) > _SHEET_MAX_COLS for row in req.rows):
@@ -1601,6 +1643,7 @@ async def read_workbook(rel_path: str) -> Response:
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     with _usable_path(rel_path):
         body = await executors.run("sheets", _read_workbook_json, target, _rel_of(target))
     return Response(content=body, media_type="application/json")
@@ -1618,6 +1661,7 @@ async def write_workbook(request: Request, rel_path: str) -> dict[str, Any]:
     and for a rename that would break references, 415 for non-sheet
     targets."""
     target = _safe_target(rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     _assert_sheet_editor_may_write(target)
     raw = await request.body()
@@ -1744,6 +1788,7 @@ async def export_doc(rel_path: str, fmt: Literal["docx"] = Query("docx")) -> Res
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     ext = target.suffix.lower()
     if ext not in (_MARKDOWN_EXTS | _FORMATTED_EXTS | {".txt"}):
         raise HTTPException(status_code=415, detail="docx export is for documents (.html/.md/.txt)")
@@ -1791,6 +1836,7 @@ async def export_sheet(
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     data, media, name = await executors.run("sheets", _sheet_export_bytes, target, fmt)
     return Response(
         content=data,
@@ -2055,6 +2101,7 @@ async def read_doc(rel_path: str) -> dict[str, Any]:
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     fmt = _editor_format(target.suffix)
     with _usable_path(rel_path):
         st = target.stat()
@@ -2081,6 +2128,7 @@ async def write_doc(request: Request, rel_path: str, req: DocWriteRequest) -> Do
     never leaves half a document."""
     await _assert_files_policy(request, req.device_id)
     target = _safe_target(rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     fmt = _editor_format(target.suffix)
     with _usable_path(rel_path):
@@ -2104,6 +2152,7 @@ async def save_doc_as(request: Request, req: DocSaveAsRequest) -> DocumentRow:
     and so on when that name is taken. Nothing existing is overwritten."""
     await _assert_files_policy(request, req.device_id)
     source = _safe_target(req.from_path)
+    await _not_received(source)
     ext = {"html": ".html", "docx": ".docx", "md": ".md"}[req.format]
     with _usable_path(req.from_path):
         _ensure_parent_dir(source)
@@ -2275,6 +2324,7 @@ async def read_drawing(req: DrawingReadRequest) -> dict[str, str]:
         raise HTTPException(status_code=404, detail=f"{req.rel_path} not found")
     if target.suffix.lower() not in _DRAWING_EXTS:
         raise HTTPException(status_code=400, detail="not a drawing file")
+    await _not_received(target)
     return {
         "rel_path": _rel_of(target),
         "content": target.read_text(encoding="utf-8"),
@@ -2286,6 +2336,7 @@ async def write_drawing(request: Request, req: DrawingWriteRequest) -> DocumentR
     """Save an Excalidraw scene / exported SVG into ``documents_dir``."""
     await _assert_files_policy(request, req.device_id)
     target = _safe_target(req.rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     if target.suffix.lower() not in _DRAWING_EXTS:
         raise HTTPException(
             status_code=400, detail="drawing must be .excalidraw or .svg"

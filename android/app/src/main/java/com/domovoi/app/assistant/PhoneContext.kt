@@ -58,9 +58,6 @@ interface PhoneReader {
     fun ringer(): RingerMode? = null
     fun device(): DeviceReading? = null
 
-    /** Location permission. */
-    fun wifiName(): String? = null
-
     /** Location permission. The phone's last known fix, never a fresh
      *  request and never an address lookup (that would go online). */
     fun location(): LocationReading? = null
@@ -93,10 +90,6 @@ interface PhoneLibrary {
 enum class PhonePermission {
     /** "Where am I": approximate location only. */
     LOCATION,
-
-    /** The Wi-Fi network's name, which Android shows only with precise
-     *  location; asked for on its own, with its own reason. */
-    PRECISE_LOCATION,
 
     /** Calling and texting someone by name, without the picker. */
     CONTACTS,
@@ -157,8 +150,6 @@ object PhonePermissions {
     fun reason(p: PhonePermission): String = when (p) {
         PhonePermission.LOCATION -> "To say where you are, Domovoi needs your approximate location. " +
             "It's read on this phone only and never sent anywhere."
-        PhonePermission.PRECISE_LOCATION -> "Android shows the Wi-Fi network's name only to apps with precise location. " +
-            "Domovoi uses it for that alone, on this phone, and never sends it anywhere."
         PhonePermission.CONTACTS -> "To call or text people by name, Domovoi needs to read your contacts. They're read on this " +
             "phone only and never sent anywhere. Without it, you choose the person from your contacts each time."
         PhonePermission.CALENDAR -> "To read this phone's calendar, Domovoi needs the calendar permission. It's read on this " +
@@ -168,7 +159,6 @@ object PhonePermissions {
     /** The card's title. */
     fun title(p: PhonePermission): String = when (p) {
         PhonePermission.LOCATION -> "Allow approximate location?"
-        PhonePermission.PRECISE_LOCATION -> "Allow precise location?"
         PhonePermission.CONTACTS -> "Allow contacts?"
         PhonePermission.CALENDAR -> "Allow the calendar?"
     }

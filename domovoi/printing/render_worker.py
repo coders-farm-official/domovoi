@@ -135,6 +135,11 @@ def prepare(req: dict[str, Any], d: Path) -> dict[str, Any]:
         templates.test_page(out, printer_name=o["printer_name"], model=o["model"], paper=paper,
                             paper_label=o["paper_label"], sides_label=o["sides_label"],
                             color_label=o["color_label"], color=bool(o["color"]))
+    elif kind == "wificard":
+        o = req["wificard"]
+        templates.wifi_card(out, ssid=str(o["ssid"]), password=o.get("password"),
+                            security_label=str(o.get("security_label") or ""), qr=list(o.get("qr") or []),
+                            paper=paper)
     else:
         raise Refused("This kind of file can't be printed.")
 

@@ -632,7 +632,7 @@ from domovoi import ai_features, asking, command_captures, join_problems, lan_ad
 from domovoi import fast_lane
 from domovoi import room_ids
 from domovoi.interim import while_waiting as _interim_while_waiting
-from domovoi import voice_activity
+from domovoi import smart_memory, voice_activity
 from domovoi.admin_auth import TRUSTED_PROXIES, SlidingWindowLimiter, token_sha256
 from domovoi.clients.letta import get_letta_client
 from domovoi.clients.tts import get_tts_client
@@ -2117,9 +2117,19 @@ def _awaits_dropin_ready(sess: Any) -> bool:
     return isinstance(abilities, Abilities) and abilities.allows("dropin_ready") is True
 
 
+def _room_chime_off(other: Any) -> bool:
+    """Whether the leg whose peer is ``other`` must NOT hear the call's
+    chimes: ``other`` is a kids' room listen-in whose room had its chime
+    turned off by an admin (domovoi/kids_listen.py). Every other call,
+    and a listen-in with the chime on (the default), chimes as always."""
+    return getattr(other, "kids_room_chime", True) is False
+
+
 async def _send_dropin_start_chime(sess: Any) -> None:
     """The soft "connected" chime, down the call's own 16 kHz path."""
     from domovoi.dropin_chimes import START_CHIME_PCM
+    if _room_chime_off(getattr(sess, "dropin_peer", None)):
+        return
     try:
         await sess.ws.send_bytes(START_CHIME_PCM)
     except Exception as e:
@@ -2579,6 +2589,9 @@ class StreamSession:
             log.warning("ws %s receive loop ended with %s: %s",
                         self.room_id, type(e).__name__, e)
         finally:
+            # A turn cut off from here on lost its room, not a talk-over:
+            # its history row says so (TURN-28).
+            self._socket_closed = True
             if self.room_display is not None:
                 feed, self.room_display = self.room_display, None
                 await feed.stop()
@@ -4626,6 +4639,10 @@ class StreamSession:
                 if grant.get("role") == "owner":
                     # The room's synced music falls silent for the turn.
                     room_sound.turn_started(self.ws.app, self.room_id)
+                    # The models start loading now, if they aren't, beside
+                    # the listening (Memory use, domovoi/smart_memory.py):
+                    # once per house; a quiet claim never preloads.
+                    smart_memory.preload("wake word")
             return
         if t == "quiet_end":
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
@@ -4678,6 +4695,11 @@ class StreamSession:
             # watched in chat) holds off: this capture counts as voice
             # activity while it is live (domovoi/voice_activity.py).
             voice_activity.watch_capture(self)
+            # A device that doesn't claim: the models start loading here,
+            # if they aren't (domovoi/smart_memory.py; joins a preload a
+            # claim already started). Never for a duplicate capture.
+            if ctrl.get("trigger") in ("wake_word", "push_to_talk", "barge_in"):
+                smart_memory.preload("capture start")
             self.dropped_overflow = False
             self.audio_buf.clear()
             # Latch the trigger now; utterance_end reads it to decide
@@ -5905,6 +5927,54 @@ class StreamSession:
             return
         self._track_history_write(turn_history.close_entry(entry, reason, room_id=self.room_id))
 
+    #: Set once the receive loop has ended: every turn cancelled after
+    #: that lost its room's connection (TURN-28).
+    _socket_closed: bool = False
+
+    def _record_cut_off_turn(
+        self,
+        history: turn_history.HistoryEntry | None,
+        *,
+        transcript: str,
+        trigger: str | None,
+        audio_ms: int,
+        turn_at: datetime,
+        wake_score: float | None = None,
+        wake_word: str | None = None,
+        mic_satellite_id: str | None = None,
+    ) -> None:
+        """A turn cancelled before its answer was recorded: why, in its
+        history row. Before TURN-28 (1.6.0) a turn cancelled before its
+        transcript's row was written left no row at all, so a turn lost to
+        a server paused mid-turn (the satellite gave up, reconnected or
+        spoke again) vanished from the history. Now it leaves one: "no
+        answer" with what was said when it is known, else "unheard"; the
+        reason ``disconnected`` when the room's connection had closed,
+        ``interrupted`` otherwise. A barge-in capture cut off before its
+        transcript leaves none, as a stalled one doesn't (the turn it
+        talked over has its row)."""
+        reason = turn_history.DISCONNECTED if self._socket_closed else turn_history.INTERRUPTED
+        if history is not None:
+            self._close_history_later(history, reason)
+            return
+        if trigger == "barge_in":
+            return
+        if transcript:
+            entry = turn_history.start_entry(
+                room_id=self.room_id, session_id=self.session_id,
+                user_text=transcript, trigger=trigger,
+                audio_ms=audio_ms, at=turn_at, wake_score=wake_score, wake_word=wake_word,
+                satellite_id=self.satellite_id,
+                mic_satellite_id=mic_satellite_id or self.satellite_id,
+            )
+            self._close_history_later(entry, reason)
+            return
+        self._track_history_write(turn_history.record_unheard(
+            room_id=self.room_id, session_id=self.session_id, trigger=trigger,
+            audio_ms=audio_ms, reason=reason, at=turn_at,
+            wake_score=wake_score, wake_word=wake_word,
+        ))
+
     def _settle_history_later(
         self,
         entry: turn_history.HistoryEntry | None,
@@ -6634,10 +6704,16 @@ class StreamSession:
             )
         except asyncio.CancelledError:
             interrupted = True
-            # Talked over before an answer was recorded: the history says
-            # so (an answer recorded meanwhile wins — a streamed one is
-            # recorded even when cut short).
-            self._close_history_later(history, turn_history.INTERRUPTED)
+            # Talked over, or the room's connection closed, before an
+            # answer was recorded: the history says so (an answer recorded
+            # meanwhile wins — a streamed one is recorded even when cut
+            # short). A turn cut off before its row existed still leaves
+            # one (TURN-28).
+            self._record_cut_off_turn(
+                history, transcript=transcript, trigger=trigger, audio_ms=audio_ms,
+                turn_at=turn_at, wake_score=wake_score, wake_word=wake_word,
+                mic_satellite_id=mic_satellite_id,
+            )
             barged = (
                 getattr(self, "_barged_task", None) is not None
                 and self._barged_task is asyncio.current_task()
@@ -7453,6 +7529,19 @@ class StreamSession:
                 await self._end_dropin(ended_by=self.room_id, status="ended")
             return
 
+        if action == "call_person":
+            # "Call Mom" (1.6.0, domovoi/calls.py): ring her phones. The
+            # same backstop as a drop-in: a token-less socket reaches no one.
+            if not self._may_reach_other_rooms("call"):
+                return
+            plan = getattr(response, "call_person", None)
+            if isinstance(plan, dict):
+                from domovoi import calls
+
+                if calls.start_person_call(self.ws.app, self, plan) is None:
+                    log.warning("calls: %s got busy before it could ring; not ringing", self.room_id)
+            return
+
         if action == "request":
             # The initiator's own socket must be a paired one (CORE-11).
             # DropInHandler already refuses aloud; this is the backstop for
@@ -7475,7 +7564,12 @@ class StreamSession:
                 )
                 return
             mode = getattr(settings, "dropin_accept_mode", "auto")
-            if mode in ("confirm", "ring"):
+            # A room whose "Ask first for calls from away and in quiet
+            # hours" is on, in its quiet hours, rings first whatever the
+            # mode (1.6.0, off by default: domovoi/calls_store.py).
+            from domovoi import calls_store
+
+            if mode in ("confirm", "ring") or await calls_store.asks_first_now(target_room):
                 await self._prompt_target_for_dropin(target)
             else:
                 await self._begin_dropin(target)
@@ -7489,6 +7583,22 @@ class StreamSession:
                 # never in active_sessions, so without this the room's
                 # "yeah" would find nobody to connect it to.
                 initiator = self.ws.app.state.pending_dropins.get(initiator_room)
+                # A room's "yes" connects only the caller it was asked about,
+                # and only into the room that was asked (R8-CALLS-1): the
+                # parked caller must be the very object this room's ask
+                # named, and its target must be this room.
+                from domovoi import dropin_common
+
+                ask = dropin_common.ask_for(self.ws.app, self.room_id)
+                if initiator is not None and (
+                    ask is None or ask.get("caller") is not initiator
+                    or getattr(initiator, "target_room", None) != self.room_id
+                ):
+                    log.warning(
+                        "drop-in: %s's yes is not for the caller parked as %s; aborting",
+                        self.room_id, initiator_room,
+                    )
+                    return
             if initiator is None or initiator.dropin_peer is not None:
                 # They hung up (or got into another call) before the target
                 # answered. Same mid-response constraint as above — log
@@ -9503,15 +9613,31 @@ class StreamSession:
             await side._drop_followup_capture(side._utt_id, why="a drop-in started")
 
         # Audit row — best-effort; a logging failure must never break a call.
-        call_id: int | None = None
-        try:
-            from domovoi.db.repositories import DropInCallsRepository
-            async with session_scope() as s:
-                call_id = await DropInCallsRepository(s).start(
-                    self.room_id, peer.room_id
-                )
-        except Exception as e:
-            log.warning("drop-in: failed to record start row: %s", e)
+        # A room → person call already has its row, from when it started
+        # ringing (domovoi/calls.py); a phone's leg says who called
+        # (``call_log_fields``: its kind, person and device, V114).
+        call_id: int | None = next(
+            (getattr(x, "call_log_id", None) for x in (self, peer)
+             if isinstance(getattr(x, "call_log_id", None), int)),
+            None,
+        )
+        if call_id is None:
+            fields: dict[str, Any] = {}
+            caller, callee = self, peer
+            for side, other in ((self, peer), (peer, self)):
+                extra = getattr(side, "call_log_fields", None)
+                if isinstance(extra, dict):
+                    # The phone that placed the call is the row's caller,
+                    # whichever side ran the pairing (testing F-5).
+                    fields, caller, callee = extra, side, other
+            try:
+                from domovoi.db.repositories import DropInCallsRepository
+                async with session_scope() as s:
+                    call_id = await DropInCallsRepository(s).start(
+                        caller.room_id, callee.room_id, **fields
+                    )
+            except Exception as e:
+                log.warning("drop-in: failed to record start row: %s", e)
         self.dropin_call_id = call_id
         peer.dropin_call_id = call_id
 
@@ -9524,6 +9650,16 @@ class StreamSession:
         # Pi can assert/relax its own half-duplex guard.
         fd = app.state.satellite_full_duplex
         started_ok = True
+        # A phone's leg names the room by its Settings name ("Kitchen"), as
+        # the ring does; a room's leg keeps the id with spaces (1.6.0).
+        from domovoi.models import is_phone_room
+
+        phone_sees: dict[str, str] = {}
+        for near, far in ((self, peer), (peer, self)):
+            if is_phone_room(near.room_id) and not is_phone_room(far.room_id):
+                from domovoi.calls_store import room_label_now
+
+                phone_sees[near.room_id] = await room_label_now(far.room_id)
         for near, far in ((self, peer), (peer, self)):
             frame = {
                 "type": "dropin_start",
@@ -9534,6 +9670,26 @@ class StreamSession:
                     fd.get(near.room_id, False) and fd.get(far.room_id, False)
                 ),
             }
+            if near.room_id in phone_sees:
+                frame["peer_label"] = phone_sees[near.room_id]
+            label = getattr(far, "call_peer_label", None)
+            if isinstance(label, str) and label.strip():
+                # A room calling a person (1.6.0): the room's frame names
+                # who answered, not a phone id (CALLS.md 8.1).
+                frame["peer_label"] = label.strip()[:80]
+            if getattr(far, "kids_listen", False) is True:
+                # A kids' room listen-in (1.6.0): the room shows it for the
+                # whole session with whatever it has (domovoi/kids_listen.py
+                # listen_sign): a satellite keeps its steady call light; a
+                # phone or tablet in room mode draws "<listener> is
+                # listening" on its screen. `peer_label` names the listener
+                # too, so an app that doesn't know `listen_in` still shows
+                # "Drop-in with <listener>" rather than a phone id.
+                who = getattr(getattr(far, "listener", None), "person_name", None)
+                who = who.strip()[:80] if isinstance(who, str) and who.strip() else None
+                frame["listen_in"] = True
+                frame["listener"] = who
+                frame["peer_label"] = who or "a phone"
             if _awaits_dropin_ready(near):
                 # It finishes the reply still playing there ("Dropping in on
                 # the kitchen.") before it opens the call, then says
@@ -9572,7 +9728,10 @@ class StreamSession:
 
         # Silence-timeout watchdog: one per call, owned by the initiator.
         timeout = float(getattr(settings, "dropin_silence_timeout_sec", 0) or 0)
-        if timeout > 0:
+        # A kids' room listen-in has none: a sleeping child is silent, and
+        # its own 30-minute limit bounds it (domovoi/kids_listen.py).
+        listen_in = any(getattr(side, "kids_listen", False) is True for side in (self, peer))
+        if timeout > 0 and not listen_in:
             self._dropin_silence_task = asyncio.create_task(
                 self._dropin_silence_watchdog(timeout),
                 name=f"dropin-silence-{self.room_id}",
@@ -9628,8 +9787,8 @@ class StreamSession:
         # force-drain on dropin_end, so the queued chime plays out as the
         # call closes — no server-side sleep needed.
         from domovoi.dropin_chimes import END_CHIME_PCM
-        for sess in (self, peer):
-            if sess.room_id in never_opened:
+        for sess, other in ((self, peer), (peer, self)):
+            if sess.room_id in never_opened or _room_chime_off(other):
                 continue
             try:
                 await sess.ws.send_bytes(END_CHIME_PCM)
@@ -9782,6 +9941,51 @@ class StreamSession:
         async with self._announce_lock:
             await self._prompt_dropin_locked(text)
 
+    async def say_call_line(self, text: str | None, *, pcm: bytes | None = None) -> bool:
+        """A line a call says in this room on its own (1.6.0 calls,
+        domovoi/calls.py): "Mom answered.", "Mom didn't answer.", or with
+        ``pcm`` the ringback (16 kHz). Out of turn, like an announcement,
+        with no chime before it and no question after it. Not said (False)
+        while the room is answering, listening or in a call: a ringback is
+        skipped then, never queued."""
+        if self.dropin_peer is not None:
+            return False
+        abilities = getattr(self, "abilities", None)
+        if abilities is not None and not abilities.allows("announce_after_session_end"):
+            return False
+        async with self._announce_lock:
+            if self._response_task is not None and not self._response_task.done():
+                return False
+            if getattr(self, "utterance_active", False):
+                return False
+            if pcm is not None:
+                audio, sr = pcm, PCM_INPUT_SAMPLE_RATE
+            else:
+                if not text:
+                    return False
+                engine, voice = await resolve_voice(self.ws.app.state.satellite_voice.get(self.room_id))
+                audio, sr = _wav_to_pcm(await get_tts_client().synthesize(text, engine=engine, voice=voice))
+                if not audio:
+                    return False
+            if self._response_task is not None and not self._response_task.done():
+                return False
+            await self.ws.send_text(json.dumps({
+                "type": "response_start",
+                "text": text or "",
+                "matched_handler": "dropin",
+                "matched_path": "call_ringback" if pcm is not None else "call_line",
+                "session_id": str(self.session_id) if self.session_id else None,
+                "online": True,
+                "audio_sample_rate": sr,
+            }))
+            for chunk in _iter_chunks(audio):
+                await self._send_pcm(chunk)
+                self._note_audio_sent(len(chunk), sr)
+            end_frame = {"type": "response_end", "interrupted": False, "expect_followup": False}
+            await self.ws.send_text(json.dumps(end_frame))
+            self._note_response_end(end_frame)
+            return True
+
     async def _prompt_dropin_locked(self, text: str) -> None:
         if self._response_task is not None and not self._response_task.done():
             raise RuntimeError(
@@ -9832,19 +10036,74 @@ class StreamSession:
         """Confirm-mode: park a ``pending_confirmation`` in the target's
         session so its next "yeah" routes to ``DropInHandler.handle_confirmation``,
         then prompt it with a no-wake-word followup. The auto path skips all
-        this (which is why auto is the default)."""
-        await ring_target_for_dropin(self.room_id, target)
+        this (which is why auto is the default).
+
+        The ask ends (testing F-2): after ``dropin_ring_timeout_sec`` with
+        no answer, or at once on a "no", this room hears "The office didn't
+        answer." (the same words for both, as a person call), the asked
+        room's music comes back, and a "yes" after that is refused there."""
+        if await ring_target_for_dropin(self.room_id, target):
+            from domovoi import dropin_common
+
+            ask = dropin_common.ask_for(self.ws.app, target.room_id)
+            if ask is not None:
+                task = asyncio.create_task(self._watch_room_ask(target, ask["id"]),
+                                           name=f"dropin-ask-{self.room_id}")
+                _ASK_WATCHERS.add(task)
+                task.add_done_callback(_ASK_WATCHERS.discard)
+
+    async def _watch_room_ask(self, target: "StreamSession", ask_id: str) -> None:
+        """Wait out an ask this room made; say how it ended if it didn't
+        open a call."""
+        from domovoi import dropin_common
+
+        timeout = float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            ask = dropin_common.ask_for(self.ws.app, target.room_id)
+            if ask is None or ask.get("id") != ask_id or ask.get("outcome") is not None:
+                break
+            await asyncio.sleep(0.2)
+        ask = dropin_common.ask_for(self.ws.app, target.room_id)
+        if ask is None or ask.get("id") != ask_id:
+            return          # a newer ask replaced it
+        if ask.get("outcome") == dropin_common.ASK_ACCEPTED:
+            return
+        if ask.get("outcome") is None:
+            dropin_common.settle_ask(self.ws.app, target.room_id, ask_id, dropin_common.ASK_EXPIRED)
+            # Nobody answered: the asked room's music comes back (a "no"
+            # brings it back on that turn).
+            if target.dropin_peer is None:
+                await target._restore_music_for(target)
+        if self.dropin_peer is None:
+            try:
+                await self.say_call_line(f"The {pretty_room_name(target.room_id)} didn't answer.")
+            except Exception as e:  # noqa: BLE001 — a line the room didn't hear
+                log.debug("drop-in: 'didn't answer' to %s not said (%s)", self.room_id, type(e).__name__)
 
 
 # ─── Ringing a room before a call opens ──────────────────────────────────
 
-
-#: Extra seconds a drop-in ask stays answerable beyond the ring timeout:
-#: the prompt may wait for another announcement and takes time to speak.
-DROPIN_ASK_PROMPT_ALLOWANCE_SEC = 20.0
+_ASK_WATCHERS: set[asyncio.Task[None]] = set()
 
 
-async def ring_target_for_dropin(initiator_room: str, target: "StreamSession") -> bool:
+# The prompt allowance a drop-in ask gets beyond the ring timeout lives in
+# dropin_common (the handler shares it).
+from domovoi.dropin_common import DROPIN_ASK_PROMPT_ALLOWANCE_SEC  # noqa: E402,F401
+
+
+def pretty_room_name(room_id: str) -> str:
+    from domovoi.dropin_common import pretty_room
+
+    return pretty_room(room_id)
+
+
+
+async def ring_target_for_dropin(
+    initiator_room: str, target: "StreamSession", *, caller_label: str | None = None,
+    caller: Any = None,
+) -> bool:
     """Ask ``target``'s room whether it will take a call from
     ``initiator_room``, and open nothing.
 
@@ -9860,12 +10119,21 @@ async def ring_target_for_dropin(initiator_room: str, target: "StreamSession") -
     (``phone_dropin.PhoneDropinSession``) has no session of its own. Only
     the TARGET has to be a real satellite, which it always is.
 
+    ``caller_label``: the person a calling phone belongs to (its device
+    key's claim), said instead of the phone's id (1.6.0).
+
     Returns True when the prompt went out.
     """
     from domovoi.confirmations import request_confirmation
     from domovoi.db.repositories import SessionRepository
 
+    from domovoi import dropin_common
+    from domovoi.models import is_phone_room
+
     peer_label = initiator_room.replace("_", " ")
+    who = caller_label.strip()[:80] if isinstance(caller_label, str) and caller_label.strip() else None
+    # The ask, so it can end (dropin_common: a timeout, a "no", a late "yes").
+    ask_id = dropin_common.note_ask(target.ws.app, target.room_id, initiator_room, caller=caller)
     try:
         async with session_scope() as s:
             repo = SessionRepository(s)
@@ -9880,6 +10148,10 @@ async def ring_target_for_dropin(initiator_room: str, target: "StreamSession") -
                 data={
                     "initiator_room": initiator_room,
                     "peer_label": peer_label,
+                    # A phone is said by its person, never its id (testing F-3).
+                    "caller_label": who,
+                    "phone": is_phone_room(initiator_room),
+                    "ask_id": ask_id,
                     # The ask runs out with the caller's ring (F-2): a "yes"
                     # after this opens nothing (DropInHandler). Stamped
                     # before the prompt waits for the announce lock and is
@@ -9900,6 +10172,7 @@ async def ring_target_for_dropin(initiator_room: str, target: "StreamSession") -
             "drop-in: failed to park confirmation for %s: %s",
             target.room_id, e,
         )
+        dropin_common.settle_ask(target.ws.app, target.room_id, ask_id, dropin_common.ASK_EXPIRED)
         return False
 
     # Free the card so the prompt is audible; a decline auto-resumes
@@ -9909,12 +10182,16 @@ async def ring_target_for_dropin(initiator_room: str, target: "StreamSession") -
         await target.prompt_dropin(
             # Only ever said in a room: the answer cue always follows
             # (domovoi/asking.py).
-            f"The {peer_label} wants to drop in. Should I let them in? {asking.YES_NO}"
+            (f"{who} is calling from a phone. Should I let them in? {asking.YES_NO}" if who
+             else f"Someone is calling from a phone. Should I let them in? {asking.YES_NO}"
+             if is_phone_room(initiator_room)
+             else f"The {peer_label} wants to drop in. Should I let them in? {asking.YES_NO}")
         )
     except Exception as e:
         log.warning(
             "drop-in: prompt to %s failed (busy?): %s", target.room_id, e
         )
+        dropin_common.settle_ask(target.ws.app, target.room_id, ask_id, dropin_common.ASK_EXPIRED)
         # Clear the parked confirmation so a later stray "yes" can't open
         # a call nobody is waiting on, and restore the target's music.
         try:

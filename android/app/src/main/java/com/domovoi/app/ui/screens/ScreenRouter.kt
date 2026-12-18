@@ -79,6 +79,7 @@ private fun RouteContent(route: Route, navigate: (Route) -> Unit, counts: Sideba
         // (ui/components/PluginFrame.kt): "Uses the <plugin> plugin", its
         // publisher and colour. Reached only while the server runs that
         // plugin (visibleWith above; net/Capabilities.kt AppScreenPlugins).
+        Route.Photos -> com.domovoi.app.ui.screens.photos.PhotosScreen()
         Route.Images -> PluginScreenFrame(CAP_IMAGEGEN, route.icon) { ImagesScreen() }
         Route.News -> NewsScreen()
         Route.People -> PeopleScreen()
@@ -86,6 +87,8 @@ private fun RouteContent(route: Route, navigate: (Route) -> Unit, counts: Sideba
         Route.Calendar -> CalendarScreen()
         Route.Lists -> ListsScreen()
         Route.FriendHouses -> com.domovoi.app.ui.screens.friendhouses.FriendHousesScreen(navigate)
+        Route.Routines -> com.domovoi.app.ui.screens.routines.RoutinesScreen()
+        Route.Recipes -> com.domovoi.app.ui.screens.recipes.RecipesScreen()
         Route.Stations -> PluginScreenFrame(CAP_STATIONS, route.icon) { StationsScreen() }
         Route.Files -> SourceSwitchPage(DevicePage.Files, server = { FilesScreen() }, device = { YourDeviceFiles() })
         Route.Settings -> SettingsScreen(navigate)

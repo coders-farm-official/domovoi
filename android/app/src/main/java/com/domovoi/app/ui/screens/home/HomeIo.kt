@@ -42,6 +42,9 @@ internal object HomeApi {
     suspend fun calendar(api: ApiClient, dayStartMs: Long, zone: ZoneId): List<HomeEvent> =
         api.get(calendarPath(dayStartMs, zone)).decode()
 
+    /** "Is my house OK?" (1.6.0): a device read; an older server's 404 is no card. */
+    suspend fun houseCheck(api: ApiClient): HouseCheck = api.get("/api/house-check").decode()
+
 
     /** pause / resume / stop one room — the Music page's transport. */
     suspend fun roomAction(api: ApiClient, room: String, verb: String) {

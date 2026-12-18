@@ -719,6 +719,8 @@ const VoicesPanel = () => {
  *   POST  /api/config/version/pull · git pull --ff-only → { pulled, new_sha, error, notice }
  *   POST  /api/config/version/channel · follow stable or main; HEAD never moves → { ok, changed, channel, error }
  *   POST  /api/config/version/dev-notice/dismiss · the one-time development-channel notice is read → { ok }
+ *   POST  /api/config/version/put-back · after a refused update, the files back to the installed commit
+ *                                    (files_not_installed; an admin's, confirmed) → { ok, message, error, … }
  *   POST  /api/config/version/restart · bounce core+web, or start the update unit → { ok, mode, units, error }
  *   POST  /api/config/version/windows-request · a Windows install: ask the tray for the Windows step → { ok, request, tray }
  *   POST  /api/config/version/windows-request/cancel · withdraw it while nobody at the PC has started it → { ok }
@@ -1413,6 +1415,8 @@ const VersionSection = () => {
   const [fire, node] = useToast();
   const [checking, setChecking] = React.useState(false);
   const [pulling, setPulling] = React.useState(false);
+  // "Put the files back" (files_not_installed) is being sent.
+  const [puttingBack, setPuttingBack] = React.useState(false);
   // The restart under way: 'apply' (Restart to apply changes) or 'plain'
   // (Restart Domovoi); null when there is none.
   const [restarting, setRestarting] = React.useState(null);
@@ -1743,6 +1747,35 @@ const VersionSection = () => {
     }
   };
 
+  // A refused update left the program files at a commit the update unit
+  // never installed (files_not_installed): put them back to the installed
+  // one. An admin's press, confirmed every time; the server moves nothing
+  // by itself, and refuses when the files changed since this read.
+  const putBack = async () => {
+    const f = core && core.files_not_installed;
+    if (!f) return;
+    if (!await askConfirm(
+      `Put the files back to ${f.installed_version}?\n\n` +
+      `The program files on this server are at ${f.checkout_version}, which was never installed. ` +
+      `Domovoi moves them back to the installed version (${shortCommit(f.installed_sha)}). ` +
+      'Nothing else changes, and nothing restarts. If any program file was changed by hand, ' +
+      'Domovoi says so and changes nothing.'
+    )) return;
+    setPuttingBack(true);
+    try {
+      const res = await apiPost('/api/config/version/put-back',
+                                { checkout_sha: f.checkout_sha, installed_sha: f.installed_sha });
+      if (res && res.ok) fire(res.message || `Put back to ${f.installed_version}.`);
+      else fire(`Not put back: ${(res && res.error) || 'unknown'}`);
+    } catch (e) {
+      reportMutationFailure(fire, 'the put-back', e);
+    } finally {
+      setPuttingBack(false);
+      setStatus(null);
+      refreshCore();
+    }
+  };
+
   // The restart itself (confirm, bounce, wait for the server to come back)
   // is restartDomovoiServer in components.jsx, shared with the Plugins
   // page's "restart to finish the upgrade". `plain`: Restart Domovoi, with
@@ -1859,6 +1892,11 @@ const VersionSection = () => {
   // to offer but another check later.
   const badSha = core && core.bad_sha;
   const upstreamIsBad = !!(badSha && status && status.upstream_sha === badSha);
+  // The last update was refused and the checkout is a commit the update
+  // unit never installed (git_version.files_not_installed): the put-back's
+  // offer below.
+  const notInstalled = core && core.files_not_installed && core.files_not_installed.checkout_sha
+    ? core.files_not_installed : null;
   // One action at a time, in the order the operator actually needs them:
   // code already on disk beats fetching more of it, and "check" is only
   // honest when we have no reason to think anything is pending.
@@ -2119,6 +2157,36 @@ const VersionSection = () => {
         </div>
       )}
       {lastUpdate && <LastUpdateWarnings lastUpdate={lastUpdate}/>}
+      {notInstalled && mode !== 'busy' && (
+        // R7F-UPDATE-1: the update was refused, and the checkout is a
+        // commit the update unit never installed. The offer is an admin's;
+        // nothing moves without the press and its confirmation.
+        <div className="version-not-installed" style={{ padding: '0 16px 12px', fontSize: 12, color: 'var(--warn-ink)',
+                                                       display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <span>
+            The program files on this computer are at a version that wasn’t installed
+            (<span className="mono">{notInstalled.checkout_version}</span>).{' '}
+            {notInstalled.running_installed
+              ? 'The house is still running the installed version, but a restart would use these files.'
+              : 'Domovoi is already running these files: it restarted after they changed.'}
+            {notInstalled.installed_present
+              ? <React.Fragment>{' '}Put the files back to the installed version
+                  (<span className="mono">{notInstalled.installed_version}</span>)?</React.Fragment>
+              : <React.Fragment>{' '}This server’s copy of the code doesn’t hold the installed version
+                  (<span className="mono">{notInstalled.installed_version}</span>), so the files can’t be put back from here.</React.Fragment>}
+            {notInstalled.installed_present && !admin && ' An admin can put them back here.'}
+          </span>
+          {notInstalled.installed_present && admin && (
+            <span>
+              <Button variant="secondary" icon="rotate-ccw" onClick={putBack}
+                      disabled={puttingBack || pulling || !!restarting}
+                      title="moves the program files back to the version the update installed; asks first, restarts nothing">
+                {puttingBack ? 'Putting back…' : 'Put the files back'}
+              </Button>
+            </span>
+          )}
+        </div>
+      )}
       {codePending && mode !== 'busy' && (
         <div style={{ padding: '0 16px 12px', fontSize: 12, color: 'var(--warn-ink)' }}>
           New code is on disk but this process is still running the old
@@ -2601,8 +2669,19 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
     // group here says what it is and links there, no second control.
     const keepVoice = list.find((f) => f.name === 'voice_history_keep');
     // "Updates" is the About & updates card's own checkbox.
+    // "Memory use" is Health's own card (1.6.0): a pointer here, no second control.
+    const memoryUse = list.find((f) => f.name === 'memory_use');
     const grouped = _groupBy(list.filter((f) => f.group !== 'Internet' && f.group !== 'Paths' && f.group !== 'Updates'
-                                               && f.name !== 'voice_history_keep'));
+                                               && f.name !== 'voice_history_keep' && f.name !== 'memory_use'));
+    if (memoryUse && !grouped[memoryUse.group || 'Models']) grouped[memoryUse.group || 'Models'] = [];
+    const memoryUseLine = memoryUse && (
+      <div key="memory-use-pointer" className="config-memory-use-pointer" style={{ fontSize: 13, padding: '6px 0 8px' }}>
+        <span style={{ fontWeight: 500 }}>{memoryUse.label}: </span>
+        <span>{(memoryUse.choice_labels || {})[memoryUse.value] || memoryUse.value}</span>
+        <span style={{ color: 'var(--fg-muted)' }}> · change it in </span>
+        <a href="#settings/health/memory-use" className="home-link">Settings → System → Health → Memory use</a>
+      </div>
+    );
     if (keepVoice && !grouped[keepVoice.group || 'Privacy']) grouped[keepVoice.group || 'Privacy'] = [];
     const keepVoiceLine = keepVoice && (
       <div key="keep-voice-history-pointer" className="config-keep-voice-pointer" style={{ fontSize: 13, padding: '6px 0 8px' }}>
@@ -2624,6 +2703,7 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
         <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em',
                       color: 'var(--fg-muted)', fontWeight: 600, marginBottom: 2 }}>{group}</div>
         {keepVoice && group === (keepVoice.group || 'Privacy') && keepVoiceLine}
+        {memoryUse && group === (memoryUse.group || 'Models') && memoryUseLine}
         {grouped[group].map(f => (f.name === 'acoustid_api_key'
           ? <AcoustidKeyField key={f.name} f={f} value={valueOf(f)} internetOff={internetOff}
                               marked={marked === f.name} onChange={v => setEdit(f.name, v)}/>
@@ -4373,6 +4453,11 @@ const TuneDomovoiCard = ({ items, rooms, minClips, onRecordStart, onRecordStop, 
   );
 };
 
+/* The heads-up before a wake word trains (Memory use, 1.6.0:
+ * domovoi/smart_memory.py borrows the memory while it runs). */
+const WAKE_TRAIN_MEMORY_NOTE = 'Training needs about 24 GB of memory while it runs. Domovoi gives it back '
+  + 'when it’s done. Answers may be slower until then.';
+
 const WakeWordsPanel = () => {
   // Live clip-count/status updates ride the net-new `wake_words.changed`
   // channel (the streaming clip-write, the trainer, and these CRUD routes all
@@ -4441,12 +4526,10 @@ const WakeWordsPanel = () => {
   };
   const startTraining = (w) =>
     guard(() => apiPost(`/api/wake-words/${w.id}/train`, {}), `training “${w.name}”…`);
-  // A CPU training takes over an hour and slows voice: ask first.
+  // Training borrows memory while it runs (1.6.0, Memory use), and on a
+  // CPU it takes long and slows voice: a heads-up first, every time.
   const [cpuAskFor, setCpuAskFor] = React.useState(null);
-  const train = (w) => {
-    if (cpuTrainer) { setCpuAskFor(w); return undefined; }
-    return startTraining(w);
-  };
+  const train = (w) => { setCpuAskFor(w); return undefined; };
   const trainStop = (w) =>
     guard(() => apiPost(`/api/wake-words/${w.id}/train/stop`, {}), `stopping “${w.name}”…`);
   const rename = (w, name) =>
@@ -4552,16 +4635,18 @@ const WakeWordsPanel = () => {
             on the trainer’s synthetic voices alone: none of your recordings go into it.</div>
           <div>“{copyAskFor.name}” and its model stay as they are, so you can push either one to a
             room and compare.</div>
+          <div data-train-memory-note="">{WAKE_TRAIN_MEMORY_NOTE}</div>
           {cpuTrainer && <div>This server trains on the CPU: about {trainerEst.minutes_per_word} minutes,
             and voice answers more slowly until it finishes.</div>}
         </TrainerConfirmDialog>
       )}
       {cpuAskFor && (
-        <TrainerConfirmDialog title={`Train “${cpuAskFor.name}” on the CPU?`} busy={false}
-                              confirmLabel="Train" onCancel={() => setCpuAskFor(null)}
+        <TrainerConfirmDialog title={cpuTrainer ? `Train “${cpuAskFor.name}” on the CPU?` : `Train “${cpuAskFor.name}”?`}
+                              busy={false} confirmLabel="Train" onCancel={() => setCpuAskFor(null)}
                               onConfirm={() => { const w = cpuAskFor; setCpuAskFor(null); startTraining(w); }}>
-          <div>This server trains on the CPU: about {trainerEst.minutes_per_word} minutes,
-            and voice answers more slowly until it finishes.</div>
+          <div data-train-memory-note="">{WAKE_TRAIN_MEMORY_NOTE}</div>
+          {cpuTrainer && <div>This server trains on the CPU: about {trainerEst.minutes_per_word} minutes,
+            and voice answers more slowly until it finishes.</div>}
         </TrainerConfirmDialog>
       )}
       {node}
@@ -6682,12 +6767,12 @@ const CapturesPanel = () => {
 const SETTINGS_GROUPS = [
   // "Rooms & devices" until 2026-11-09: its old address still opens it.
   { id: 'household', label: 'Household', icon: 'house', aliases: ['rooms-and-devices'],
-    sections: ['rooms', 'people', 'phones-and-browsers', 'home-location', 'calendars', 'media-folders', 'music-mix', 'queue-history', 'printers', 'friend-houses'] },
+    sections: ['rooms', 'people', 'phones-and-browsers', 'home-location', 'guest-wifi', 'calendars', 'media-folders', 'music-mix', 'queue-history', 'printers', 'friend-houses'] },
   { id: 'voice', label: 'Voice', icon: 'audio-lines', sections: ['wake-words', 'voices', 'greetings'] },
   { id: 'chat-and-ai', label: 'Chat & AI', icon: 'sparkles', sections: ['models', 'search', 'chat', 'photos-and-videos'] },
   { id: 'privacy', label: 'Privacy', icon: 'shield', sections: ['internet', 'keep-voice-history', 'command-recordings', 'listening-history'] },
   { id: 'documents', label: 'Documents', icon: 'file-text', sections: ['fonts'] },
-  { id: 'system', label: 'System', icon: 'server', sections: ['about', 'offline-kit', 'health', 'away-chat', 'app-layout', 'advanced', 'support-sessions'] },
+  { id: 'system', label: 'System', icon: 'server', sections: ['about', 'backup', 'offline-kit', 'health', 'away-chat', 'app-layout', 'advanced', 'support-sessions'] },
 ];
 
 const SETTINGS_SECTIONS = [
@@ -6709,6 +6794,11 @@ const SETTINGS_SECTIONS = [
   { id: 'home-location', label: 'Home location', optional: true,
     sub: 'The town weather answers and local news are for.',
     words: 'news location town city weather home place local' },
+  // guest_wifi.jsx registers it (1.6.0): the guest network's card, its
+  // QR code, printing it and the screens that show it.
+  { id: 'guest-wifi', label: 'Guest Wi-Fi', optional: true,
+    sub: 'Your guest network’s name and password as a card with a code phones join from: on Home, on a screen, printed.',
+    words: 'wifi wi-fi guest guests network password ssid qr code join card print visitors wlan wireless' },
   // calendar.jsx registers it (1.3.0): calendars by link and phones' shared
   // calendars, read-only.
   { id: 'calendars', label: 'Calendars', optional: true,
@@ -6787,6 +6877,11 @@ const SETTINGS_SECTIONS = [
   { id: 'about', label: 'About & updates',
     sub: 'What Domovoi is, its name on your network, the version it runs, and its updates.',
     words: 'about version update updates upgrade check pull restart channel stable main release manual licence licences license fingerprint network name local domovoi.local mdns hostname address bonjour' },
+  // backup.jsx registers it (1.6.0): the whole house to one file on a
+  // drive, and restoring one on a new PC (admin).
+  { id: 'backup', label: 'Backup & move', optional: true, aliases: ['backups', 'restore', 'move'],
+    sub: 'Save the whole house to one file on a drive you choose, or restore one on a new PC.',
+    words: 'backup backups back up restore move moving new pc computer migrate copy drive usb export archive password encrypt' },
   // offline_kit.jsx registers it (1.5.0): a USB stick for a house with
   // no internet (admin).
   { id: 'offline-kit', label: 'Offline kit', optional: true, aliases: ['kit'],
@@ -6827,6 +6922,7 @@ const SETTINGS_SEARCH_ITEMS = [
   { label: 'Update from an offline kit', section: 'about', mark: 'offline-update', words: 'offline kit usb stick update no internet newer kit' },
   { label: 'Admin account', section: 'advanced', mark: 'admin', words: 'admin password sign in sign out claim setup' },
   { label: 'Containers', section: 'health', mark: 'containers', words: 'container containers guard incident tamper music player image rebuild' },
+  { label: 'Memory use', section: 'health', mark: 'memory-use', words: 'memory ram vmmem smart always ready lowest keep loaded unload talking hours' },
 ];
 
 // A bare #settings: the phone's list of groups; a desktop shows About.
@@ -6920,6 +7016,8 @@ const settingsSearchIndex = (groups, fields) => {
       }
       // "Keep voice history" is its own section in Privacy (1.5.0).
       if (f.name === 'voice_history_keep' && shown.has('keep-voice-history')) return;
+      // "Memory use" is Health's card (1.6.0): the search item above finds it.
+      if (f.name === 'memory_use' && shown.has('health')) return;
       // The media paths are edited in Household → Media folders.
       if (f.group === 'Paths' && shown.has('media-folders')) {
         out.push({ key: `media-folders/${f.name}`, label: f.label, where: shown.get('media-folders'),

@@ -134,8 +134,8 @@ class RoutesTest {
         assertEquals(
             listOf(
                 NavEntry.Item(Route.Chat),
-                NavEntry.Group(media, listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Stations, Route.Images)),
-                NavEntry.Group(tools, listOf(Route.News, Route.Calendar, Route.Lists, Route.Files)),
+                NavEntry.Group(media, listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Photos, Route.Stations, Route.Images)),
+                NavEntry.Group(tools, listOf(Route.News, Route.Calendar, Route.Lists, Route.Routines, Route.Recipes, Route.Files)),
             ),
             navTree(visible(both, shared = false)),
         )
@@ -144,17 +144,17 @@ class RoutesTest {
         assertFalse(tools.openByDefault)
     }
 
-    @Test fun withoutThePluginsMediaHoldsTheCoreFour() {
+    @Test fun withoutThePluginsMediaHoldsTheCoreFive() {
         onDeviceAssistant = { true }
         assertEquals(
-            listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos),
+            listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Photos),
             group(navTree(visible(Capabilities.EMPTY, false)), "media")!!.routes,
         )
         // The plugin pages' groups are data, a parameter of the resolver.
         assertEquals(mapOf(Route.Stations to "media", Route.Images to "media"), PluginNavGroups)
         val t = navTree(visible(both, false), pluginGroups = mapOf(Route.Stations to "tools"))
-        // Members keep the default order: Stations (position 5) leads News (7).
-        assertEquals(listOf(Route.Stations, Route.News, Route.Calendar, Route.Lists, Route.Files), group(t, "tools")!!.routes)
+        // Members keep the default order: Stations (position 6) leads News (8).
+        assertEquals(listOf(Route.Stations, Route.News, Route.Calendar, Route.Lists, Route.Routines, Route.Recipes, Route.Files), group(t, "tools")!!.routes)
         // A plugin group no group has: the page is top level, at its position.
         assertTrue(NavEntry.Item(Route.Images) in t)
     }
@@ -172,10 +172,10 @@ class RoutesTest {
         onDeviceAssistant = { true }
         assertEquals(
             listOf(
-                NavEntry.Group(media, listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Stations, Route.Images)),
+                NavEntry.Group(media, listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Photos, Route.Stations, Route.Images)),
                 // Tools keeps Calendar and Lists (the kitchen tablet's
                 // shopping list is the point of it).
-                NavEntry.Group(tools, listOf(Route.Calendar, Route.Lists)),
+                NavEntry.Group(tools, listOf(Route.Calendar, Route.Lists, Route.Routines, Route.Recipes)),
             ),
             navTree(visible(both, shared = true)),
         )
@@ -192,13 +192,13 @@ class RoutesTest {
         assertEquals("Watch & listen", m.group.label)
         // Listed first, in the listed order; the unmentioned members after, in default order.
         assertEquals(
-            listOf(Route.Files, Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Stations, Route.Images),
+            listOf(Route.Files, Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Photos, Route.Stations, Route.Images),
             m.routes,
         )
         // Keeps the default group's icon and open-by-default.
         assertEquals(media.icon, m.group.icon)
         assertTrue(m.group.openByDefault)
-        assertEquals(listOf(Route.News, Route.Calendar, Route.Lists), group(t, "tools")!!.routes)
+        assertEquals(listOf(Route.News, Route.Calendar, Route.Lists, Route.Routines, Route.Recipes), group(t, "tools")!!.routes)
         assertEquals(listOf(NavEntry.Item(Route.Chat), m, group(t, "tools")), t)
     }
 
@@ -217,10 +217,10 @@ class RoutesTest {
         assertEquals(NavGroupInfo("kids", "Kids"), kids.group)
         assertEquals(listOf(Route.Videos, Route.Stations), kids.routes)
         // Music's first mention (Media) wins over top.
-        assertEquals(listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Images), group(t, "media")!!.routes)
-        assertEquals(listOf(Route.News, Route.Lists, Route.Files), group(t, "tools")!!.routes)
+        assertEquals(listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Photos, Route.Images), group(t, "media")!!.routes)
+        assertEquals(listOf(Route.News, Route.Lists, Route.Routines, Route.Recipes, Route.Files), group(t, "tools")!!.routes)
         // Sorted by default position: chat 0, media (music 1), kids (videos 4),
-        // tools (news 7), calendar 8.
+        // tools (news 8), calendar 9.
         assertEquals(
             listOf(NavEntry.Item(Route.Chat), group(t, "media"), kids, group(t, "tools"), NavEntry.Item(Route.Calendar)),
             t,
@@ -237,8 +237,9 @@ class RoutesTest {
         assertEquals(
             listOf(
                 NavEntry.Item(Route.Chat),
-                NavEntry.Group(media, listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Stations, Route.Images)),
-                NavEntry.Item(Route.News), NavEntry.Item(Route.Calendar), NavEntry.Item(Route.Lists), NavEntry.Item(Route.Files),
+                NavEntry.Group(media, listOf(Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Photos, Route.Stations, Route.Images)),
+                NavEntry.Item(Route.News), NavEntry.Item(Route.Calendar), NavEntry.Item(Route.Lists),
+                NavEntry.Item(Route.Routines), NavEntry.Item(Route.Recipes), NavEntry.Item(Route.Files),
             ),
             navTree(visible(both, false), o),
         )
@@ -255,9 +256,9 @@ class RoutesTest {
         assertEquals("lists", NavKeys[Route.Lists])
         assertEquals(Route.Lists, routeForNavKey("lists"))
         assertEquals("tools", DefaultNav.groupOf[Route.Lists])
-        assertEquals(listOf(Route.News, Route.Calendar, Route.Lists, Route.FriendHouses, Route.Files), WorkspaceRoutes.takeLast(5))
+        assertEquals(listOf(Route.News, Route.Calendar, Route.Lists, Route.FriendHouses, Route.Routines, Route.Recipes, Route.Files), WorkspaceRoutes.takeLast(7))
         assertEquals(
-            listOf(Route.News, Route.Calendar, Route.Lists, Route.Files),
+            listOf(Route.News, Route.Calendar, Route.Lists, Route.Routines, Route.Recipes, Route.Files),
             group(navTree(visible(Capabilities.EMPTY, false)), "tools")!!.routes,
         )
         // A bar choice, as Calendar is; on no launcher of the local shell
@@ -285,7 +286,7 @@ class RoutesTest {
             NavOverrideGroup("tools", "Things", listOf("files", "calendar")),
         ))
         val t = navTree(visible(Capabilities.EMPTY, false), withTools)
-        assertEquals(listOf(Route.Files, Route.Calendar, Route.News, Route.Lists), group(t, "tools")!!.routes)
+        assertEquals(listOf(Route.Files, Route.Calendar, Route.News, Route.Lists, Route.Routines, Route.Recipes), group(t, "tools")!!.routes)
         assertEquals("Things", group(t, "tools")!!.group.label)
 
         val noTools = NavOverride(
@@ -299,6 +300,7 @@ class RoutesTest {
                 NavEntry.Item(Route.Chat),
                 group(u, "media"),
                 NavEntry.Item(Route.News), NavEntry.Item(Route.Calendar), NavEntry.Item(Route.Lists),
+                NavEntry.Item(Route.Routines), NavEntry.Item(Route.Recipes),
             ),
             u,
         )
@@ -424,5 +426,19 @@ class RoutesTest {
         assertEquals(listOf(Route.Music, Route.Videos, Route.Files), localTabs())
         assertTrue(Route.Chat.visibleWith(Capabilities(features = mapOf(FEATURE_AI to false))))
         assertTrue(Route.Chat.visibleWith(Capabilities.EMPTY))
+    }
+
+    // ─── Photos (1.6.0) ─────────────────────────────────────────────────
+
+    @Test fun photosIsInMediaAfterVideos() {
+        assertEquals("photos", NavKeys[Route.Photos])
+        assertEquals(Route.Photos, routeForNavKey("photos"))
+        assertEquals("media", DefaultNav.groupOf[Route.Photos])
+        assertEquals(WorkspaceRoutes.indexOf(Route.Videos) + 1, WorkspaceRoutes.indexOf(Route.Photos))
+        // Core: ungated, and on a shared screen too (its people are not).
+        assertNull(Route.Photos.requiredCapability())
+        assertTrue(Route.Photos.visibleOn(Capabilities.EMPTY, shared = true))
+        assertTrue(Route.Photos in EverythingRoutes)
+        assertNull(settingsTabFor(Route.Photos))
     }
 }

@@ -21,6 +21,13 @@ public enum Route: String, CaseIterable, Sendable {
     case podcasts = "Podcasts"
     case audiobooks = "Audiobooks"
     case videos = "Videos"
+    /// The household's photos (1.6.0, the web's `#photos`, Android 1ff2f0d7
+    /// `Route.Photos`): photos only (videos are on ``videos``), the timeline,
+    /// albums, the folders in Pictures and, while faces are on and not on a
+    /// shared screen, the People tab, the Faces page of old
+    /// (`Domovoi/Photos/`). There is no Faces route: a saved bar naming one
+    /// drops it (``PhoneBar/decode(_:)``). Core, so ungated.
+    case photos = "Photos"
     case images = "Images"
     case news = "News"
     /// Not on the sidebar or Home's grid since the nav regroup: navigating
@@ -46,6 +53,13 @@ public enum Route: String, CaseIterable, Sendable {
     /// launcher, and not rendered, unless `GET /api/friend-houses` says it
     /// is on there (``Capabilities/friendHouses``, ``FriendHousesGate``).
     case friendHouses = "FriendHouses"
+    /// Routines (1.6.0, the web's `#routines`): the list, Run now and each
+    /// one's log; making and changing them stays on the dashboard. Tools,
+    /// beside Lists. Core, so ungated.
+    case routines = "Routines"
+    /// Recipes (1.6.0, the web's `#recipes`): the dashboard's page for now,
+    /// which this screen opens. Tools.
+    case recipes = "Recipes"
     case stations = "Stations"
     case files = "Files"
     case settings = "Settings"
@@ -90,6 +104,8 @@ public enum Route: String, CaseIterable, Sendable {
         case .podcasts: return "mic.fill"
         case .audiobooks: return "book.fill"
         case .videos: return "film.fill"
+        // Android's `PhotoLibrary`.
+        case .photos: return "photo.on.rectangle"
         case .images: return "wand.and.stars"
         case .news: return "newspaper.fill"
         case .people: return "person.2.fill"
@@ -98,6 +114,9 @@ public enum Route: String, CaseIterable, Sendable {
         case .lists: return "checklist"
         // Android's `HolidayVillage` (two houses); the nearest Apple ships.
         case .friendHouses: return "house.and.flag.fill"
+        // The dashboard's `workflow` and `chef-hat`; the nearest Apple ships.
+        case .routines: return "point.3.filled.connected.trianglepath.dotted"
+        case .recipes: return "fork.knife"
         case .stations: return "antenna.radiowaves.left.and.right"
         case .files: return "folder.fill"
         case .settings: return "gearshape.fill"
@@ -137,14 +156,14 @@ public let sharedScreenHidden: Set<Route> = [.people, .chat, .files, .news]
 
 /// The web sidebar's "workspace" section, in its default order: Chat, then
 /// Media's members (the radio plugin's Stations and the image plugin's Images
-/// after the core four), then Tools' (`Routes.kt:160`, the nav regroup). This
+/// after the core five), then Tools' (`Routes.kt:160`, the nav regroup). This
 /// order is each route's sort position in ``navTree(_:override:defaults:pluginGroups:)``.
 /// Home, Settings and the manual are deliberately out of it, and so is People:
 /// it is a Settings section.
 public let workspaceRoutes: [Route] = [
     .chat,
-    .music, .podcasts, .audiobooks, .videos, .stations, .images,
-    .news, .calendar, .lists, .friendHouses, .files,
+    .music, .podcasts, .audiobooks, .videos, .photos, .stations, .images,
+    .news, .calendar, .lists, .friendHouses, .routines, .recipes, .files,
 ]
 
 /// The phone bar's default, left to right: home · music · videos · chat

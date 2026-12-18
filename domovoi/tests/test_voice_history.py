@@ -305,7 +305,7 @@ async def test_the_retention_deletes_exactly_what_is_older_than_the_setting(vh) 
     assert job is not None and job["state"] == "done" and job["kind"] == "retention"
     assert job["deleted"] == {
         "conversation_log": 2, "intents_log": 2, "sessions_deleted": 1,
-        "sessions_trimmed": 2, "satellite_log_lines": 1,
+        "sessions_trimmed": 2, "satellite_log_lines": 1, "call_log": 0,
     }
     assert await _context(idle) is None
     assert await _context(live) == {

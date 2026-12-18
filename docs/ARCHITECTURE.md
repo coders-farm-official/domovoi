@@ -185,11 +185,17 @@ prose:
    set). Phone samples are only added on purpose ("my name is …" said into
    the chat mic), never learned. One name, one person: no enrolment path
    (a satellite's or the chat mic's "my name is …", a "this is my friend
-   …" introduction, the People page's rename) makes a second person with
-   a name someone already has without asking; at a satellite "my name is
-   X" for an existing X asks "Is that you?" — yes adds this voice to X, no
-   adds a new X — and two people who share a name are never guessed
-   between (`domovoi/handlers/voice_profile.py`).
+   …" introduction, the People page's rename, face naming) makes a second
+   person with a full name someone already has (1.6.0: case, Unicode case
+   folding, NFC and spacing aside; `PeopleRepository.create`/`rename`); at
+   a satellite "my name is X" for an existing X asks "Is that you?" — yes
+   adds this voice to X, no is told to add a last initial or a nickname —
+   and two people who share a name are never guessed between
+   (`domovoi/handlers/voice_profile.py`). A name said aloud is matched as
+   speech writes it (`person_names.person_key`: "Amber Bee" is Amber B,
+   "Joe Junior" is Joe Jr); an exact full name wins ("Joe" is Joe, not Joe
+   Jr), and a first name several people share is asked ("Amber B or Amber
+   C?").
 4. **Chat-mode bypass.** If the session is in conversational chat mode, the
    turn skips the command router entirely and goes to the Letta agent (or ends
    the chat on an exit phrase). Command mode pays only one session-context
@@ -292,12 +298,14 @@ map (from `domovoi/handlers/__init__.py`):
 | 106 | `help_desk` | "How do I …" about Domovoi itself, answered from its own manual (§6, "The help desk"); no earlier band has a "how do I" pattern |
 | 110 | `voice_profile` | "I'm Sarah" before any greedy capture |
 | 120 | `wifi` | "Fix the wifi" wins over any future "fix" |
+| 121 | `guest_wifi` | "What's the Wi-Fi password?": never says it, offers to print or show the guest Wi-Fi card; before printing's "print …" |
 | 130 | `voice` | Device-control cluster near the top |
 | 140 | `reminder` | Before timer ("remind" collision) |
 | 150 | `calculator` | Digit-anchored, well before media |
 | 160 | `timer` | |
 | 170 | `clock` | |
 | 175 | `calendar` | After clock ("what's tomorrow" is the date); before library's "do I have X" ("anything on Friday") |
+| 177 | `cooking` | Cooking mode (1.6.0): "let's cook banana bread", "stop cooking", anchored on "cook"/"cooking". Its session's "next", "repeat", "go back", "how much flour" are not fast paths: the router asks `handlers/cooking.py` `session_fast_path` first, and it answers only while that room (or chat) cooks |
 | 178 | `lists` | The household's lists (V048): "add X to my to-do list", "what's on the shopping list", "cross X off". Every pattern ends on the word "list" (or starts with "cross off" / "tick off"), so playlists, the queue and the library are never poached; "play list" / "song list" are declined. Before documents' "read me the X" |
 | 180 | `repeat` | Clusters with double_check |
 | 190 | `double_check` | Owns "verify" / "are you sure" |

@@ -217,8 +217,9 @@ extension RoomEngine {
             worker.async { [self] in switchWakeWord(slug, threshold: threshold, words: words) }
         case .wakeModelsChanged:
             worker.async { [self] in refreshModels() }
-        case let .dropinStart(peerRoom, peerLabel, rate, fullDuplex, awaitReady):
-            onDropinStart(peerRoom: peerRoom, peerLabel: peerLabel, sampleRate: rate, fullDuplex: fullDuplex, awaitReady: awaitReady)
+        case let .dropinStart(peerRoom, peerLabel, rate, fullDuplex, awaitReady, listenIn, listener):
+            onDropinStart(peerRoom: peerRoom, peerLabel: peerLabel, sampleRate: rate, fullDuplex: fullDuplex,
+                          awaitReady: awaitReady, listenIn: listenIn, listener: listener)
         case .dropinEnd:
             onDropinEnd()
         case let .display(feed):
@@ -385,13 +386,26 @@ extension RoomEngine {
         maybeStartMusic()
     }
 
-    func onDropinStart(peerRoom: String?, peerLabel: String?, sampleRate: Int, fullDuplex: Bool, awaitReady: Bool) {
+    func onDropinStart(
+        peerRoom: String?, peerLabel: String?, sampleRate: Int, fullDuplex: Bool, awaitReady: Bool,
+        listenIn: Bool = false, listener: String? = nil
+    ) {
         // Never open the mic-while-playing on a phone without an echo
         // canceller, whatever the core says (the Pi's defence in depth).
         guard Self.acceptsDropin(echoCanceller: parts.echoCanceller, fullDuplex: fullDuplex) else {
             dropin.cancel()
             send(RoomProtocol.dropinEnd)
             return
+        }
+        // A kids' room listen-in (1.6.0): the room screen says who is
+        // listening from now on, before the call itself opens (a reply still
+        // playing comes first with `await_ready`), until `dropin_end` or the
+        // socket closes. Nothing here can take it down early.
+        if listenIn {
+            update {
+                $0.listenIn = true
+                $0.listener = KidsListenStrings.cleanName(listener)
+            }
         }
         // With `await_ready` the reply announcing the call plays out first
         // (at most 8 s), then the call opens and `dropin_ready` goes out;
@@ -425,6 +439,12 @@ extension RoomEngine {
     }
 
     func onDropinEnd() {
+        // The listen-in sign goes with the call's end, whether or not the
+        // call had opened yet.
+        update {
+            $0.listenIn = false
+            $0.listener = nil
+        }
         let left: Bool = dropin.exclusive {
             // A call still waiting for its announcement is dropped too.
             dropin.cancel()
@@ -465,7 +485,12 @@ extension RoomEngine {
             dropin.cancel()
             if inCall { leaveCall() }
         }
-        update { $0.peerRoom = nil }
+        update {
+            $0.peerRoom = nil
+            // The socket closed: nobody can be listening through it.
+            $0.listenIn = false
+            $0.listener = nil
+        }
         // What the server said about this room is not known any more.
         displayChannel.update { _ in nil }
         closed?.complete(true)

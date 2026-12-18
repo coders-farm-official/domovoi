@@ -97,6 +97,9 @@
   <script type="text/babel" data-presets="react" src="videos.jsx"></script>
   <!-- Photos and Faces (1.5.0): after videos.jsx, whose player a video hit opens. -->
   <script type="text/babel" data-presets="react" src="photos.jsx"></script>
+  <!-- Photos organizing (1.6.0): Timeline, Favorites, Albums, Places, Memories, More like this. -->
+  <script type="text/babel" data-presets="react" src="photos_organize.jsx"></script>
+  <script type="text/babel" data-presets="react" src="friend_shares.jsx"></script>
   <script type="text/babel" data-presets="react" src="chat_documents.jsx"></script>
   <script type="text/babel" data-presets="react" src="chat_drafts.jsx"></script>
   <script type="text/babel" data-presets="react" src="chat_lookups.jsx"></script>
@@ -110,6 +113,8 @@
   <script type="text/babel" data-presets="react" src="satellites.jsx"></script>
   <script type="text/babel" data-presets="react" src="calendar.jsx"></script>
   <script type="text/babel" data-presets="react" src="lists.jsx"></script>
+  <script type="text/babel" data-presets="react" src="routines.jsx"></script>
+  <script type="text/babel" data-presets="react" src="recipes.jsx"></script>
   <script type="text/babel" data-presets="react" src="plugins.jsx"></script>
   <!-- Printers and scanners: the Settings tab (PrintersPanel), the Print
        dialog and the Scan sheet that Files / Documents open. Before
@@ -119,16 +124,23 @@
   <script type="text/babel" data-presets="react" src="fonts.jsx"></script>
   <!-- Settings → Household → Home location (registers its panel). -->
   <script type="text/babel" data-presets="react" src="home_location.jsx"></script>
+  <script type="text/babel" data-presets="react" src="guest_wifi.jsx"></script>
   <!-- Settings → Household → Media folders (registers its panel). -->
   <script type="text/babel" data-presets="react" src="media_folders.jsx"></script>
   <script type="text/babel" data-presets="react" src="music_mix.jsx"></script>
+  <script type="text/babel" data-presets="react" src="phone_backup.jsx"></script>
+  <!-- Calls (1.6.0): a person's ringing switches, a room's ask-first, the call list. -->
+  <script type="text/babel" data-presets="react" src="calls.jsx"></script>
   <script type="text/babel" data-presets="react" src="media_understanding.jsx"></script>
   <script type="text/babel" data-presets="react" src="queue_history.jsx"></script>
+  <!-- Settings → System → Backup & move (registers its panel). -->
+  <script type="text/babel" data-presets="react" src="backup.jsx"></script>
   <script type="text/babel" data-presets="react" src="offline_kit.jsx"></script>
   <script type="text/babel" data-presets="react" src="away_chat.jsx"></script>
   <!-- Settings → Household → Friend Houses (registers its panel). Its
        "Apps with this friend" pieces load first and stay hidden. -->
   <script type="text/babel" data-presets="react" src="friend_apps.jsx"></script>
+  <script type="text/babel" data-presets="react" src="friend_direct.jsx"></script>
   <script type="text/babel" data-presets="react" src="friend_houses.jsx"></script>
   <script type="text/babel" data-presets="react" src="settings.jsx"></script>
   <!-- Files is a multi-library browser. It MUST load before doc_editor.jsx /
@@ -138,6 +150,7 @@
        helpers files.jsx exports). models.jsx defines ModelsPanel, a Settings
        tab. -->
   <script type="text/babel" data-presets="react" src="files.jsx"></script>
+  <script type="text/babel" data-presets="react" src="files_archive.jsx"></script>
   <script type="text/babel" data-presets="react" src="doc_editor.jsx"></script>
   <!-- Co-editing: window.DomovoiCollab (plain script; loads vendor/yjs on first use) and its UI. -->
   <script src="/collab.js"></script>
@@ -195,6 +208,8 @@
       satellites: () => window.SettingsPage,
       calendar: () => window.CalendarPage,
       lists: () => window.ListsPage,
+      routines: () => window.RoutinesPage,
+      recipes: () => window.RecipesPage,
       files: () => window.FilesPage,
       plugins: () => window.PluginsPage,
       settings: () => window.SettingsPage,

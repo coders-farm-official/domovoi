@@ -43,6 +43,14 @@ public enum DropInStrings {
         room.replacingOccurrences(of: "_", with: " ")
     }
 
+    /// The call sheet's title: the room's name from Settings ("Bench
+    /// Room"), never its id ("bench") when a name is known (Testing 160,
+    /// K-1); the id read as words otherwise.
+    public static func title(room: String, name: String?) -> String {
+        if let name = KidsListenStrings.cleanName(name), name != room { return name }
+        return spoken(room)
+    }
+
     /// **iOS only.** The server's ring mode (`dropin_accept_mode='ring'`)
     /// sends `dropin_ringing` first and opens no audio in either direction
     /// until somebody in the room says yes on their own satellite
@@ -94,5 +102,20 @@ public enum DropInStrings {
         case "setup_required": return "the house has no administrator yet — finish setup on the dashboard"
         default: return "refused: \(code)"
         }
+    }
+
+    /// ``refusal(_:)`` with the room's name for the one code that needs it:
+    /// `kids_room` (1.6.0), a drop-in to a kids' room, which only a listen-in
+    /// reaches (docs/API_REFERENCE.md §3.13c). `room` is the room's name from
+    /// Settings; nil falls back to its id, read as words.
+    public static func refusal(_ code: String, room: String?) -> String {
+        guard code == "kids_room" else { return refusal(code) }
+        let name = KidsListenStrings.cleanName(room) ?? "This room"
+        return kidsRoom(name)
+    }
+
+    /// `kids_room`'s words.
+    public static func kidsRoom(_ room: String) -> String {
+        "\(room) is a kids' room. Only its parents or an admin can listen in, from the Listen in screen."
     }
 }

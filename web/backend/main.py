@@ -42,6 +42,7 @@ from web.backend.api import capabilities as capabilities_api
 from web.backend.api import chat as chat_api
 from web.backend.api import collab as collab_api
 from web.backend.api import help as help_api
+from web.backend.api import house_copy as house_copy_api
 from web.backend.api import recent_problems as recent_problems_api
 from web.backend.api import config as config_api
 from web.backend.api import containers as containers_api
@@ -52,11 +53,17 @@ from web.backend.api import device_moves as device_moves_api
 from web.backend.api import audiobooks as audiobooks_api
 from web.backend.api import documents as documents_api
 from web.backend.api import files as files_api
+from web.backend.api import files_archive as files_archive_api
 from web.backend.api import fonts as fonts_api
 from web.backend.api import friend_houses as friend_houses_api
 from web.backend.api import away as away_api
 from web.backend.api import offline_kit as offline_kit_api
 from web.backend.api import printers as printers_api
+from web.backend.api import guest_wifi as guest_wifi_api
+from web.backend.api import phone_backup as phone_backup_api
+from web.backend.api import kids_rooms as kids_rooms_api
+from web.backend.api import calls as calls_api
+from web.backend.api import house_backup as house_backup_api
 from web.backend.api import files_security
 from web.backend.api import greetings as greetings_api
 from web.backend.api import images as images_api
@@ -68,8 +75,10 @@ from web.backend.api import music_artists as music_artists_api
 from web.backend.api import music_genres as music_genres_api
 from web.backend.api import lyrics as lyrics_api
 from web.backend.api import lists as lists_api
+from web.backend.api import recipes as recipes_api
 from web.backend.api import music_queue as music_queue_api
 from web.backend.api import music_groups as music_groups_api
+from web.backend.api import routines as routines_api
 from web.backend.api import library_tools as library_tools_api
 from web.backend.api import nav_layout as nav_layout_api
 from web.backend.api import news as news_api
@@ -91,6 +100,8 @@ from web.backend.api import media_details as media_details_api
 from web.backend.api import media_search as media_search_api
 from web.backend.api import media_understanding as media_understanding_api
 from web.backend.api import faces as faces_api
+from web.backend.api import photos_organize as photos_organize_api
+from web.backend.api import friend_shares as friend_shares_api
 from web.backend.api import music_mix as music_mix_api
 from web.backend.api import home_location as home_location_api
 from web.backend.api import videos as videos_api
@@ -233,6 +244,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     contract. Start order: poll loop first (so emit_for_channel is
     operational), then listen task; reverse on shutdown.
     """
+    # The internet answer as THIS process reads it (its own environment
+    # and domovoi/.env), said once at boot like the core's.
+    from domovoi import egress as _egress
+
+    log.info("internet answer: %s", _egress.describe_policy())
+
     # Pillow's picture-size limit, set explicitly for this whole process,
     # plugins included (domovoi/image_safety.py; delta review S7, OPS-16).
     from domovoi import image_safety
@@ -340,6 +357,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     if not settings.use_stubs:
         model_slot_client.install()
+    # Memory use (domovoi/smart_memory.py): this process's model calls (the
+    # text chat, a plugin's) read the live choice from the core's snapshot;
+    # its own settings copy goes stale when Settings saves it.
+    from domovoi import smart_memory
+    from web.backend.domovoi_client import get_cached_snapshot
+
+    smart_memory.set_mode_reader(lambda: (get_cached_snapshot() or {}).get("memory_use"))
+    # ... and never counts the talking hours itself: it doesn't hear voice
+    # history being deleted, so it uses the default hours (the core counts).
+    smart_memory.set_counts_hours(False)
 
     # The short address (web/backend/short_address.py): port 80 hands a
     # browser over to this port, when port 80 is free and the admin's
@@ -359,6 +386,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         model_slot_client.uninstall()
+        smart_memory.set_mode_reader(None)
         await short_address.SERVICE.stop()
         await chat_doc_jobs.shutdown()
         await chat_api.stop_unsent_sweeper()
@@ -517,6 +545,9 @@ app.include_router(media_details_api.router)
 # Faces and people (1.5.0): household views and trains, admin merges named
 # people; guests and shared screens get nothing.
 app.include_router(faces_api.router)
+# Photos organizing (1.6.0): Timeline, Favorites, Albums (household or
+# "Only me"), Places, Memories, More like this. Guests get nothing.
+app.include_router(photos_organize_api.router)
 app.include_router(home_location_api.router)
 # Groups (V060): /api/music/groups — named sets of rooms and the shared
 # queues; its own literal prefix, proxied to the core.
@@ -524,6 +555,8 @@ app.include_router(music_groups_api.router)
 # Listen along (1.5.0): /api/music/listen — a paired phone plays a room's
 # music itself; proxied to the core like the groups.
 app.include_router(music_groups_api.listen_router)
+# Routines (1.6.0): /api/routines, proxied to the core, which runs them.
+app.include_router(routines_api.router)
 # Lyrics (V021): the household tier's synced-lyrics reads. Its own module,
 # like the names above, so /api/music/lyrics/* and the /lyrics leaves stay
 # clear of music_api's /library/{track_id} matchers.
@@ -565,6 +598,8 @@ app.include_router(satellites_api.router)
 app.include_router(satellites_api.timers_router)
 app.include_router(calendar_api.router)
 app.include_router(lists_api.router)
+# Tools → Recipes (1.6.0): the recipe library; imports go through the core.
+app.include_router(recipes_api.router)
 app.include_router(config_api.router)
 app.include_router(short_address_api.router)
 app.include_router(playlists_api.router)
@@ -578,15 +613,26 @@ app.include_router(documents_api.router)
 app.include_router(collab_api.router)
 app.include_router(files_api.router)
 app.include_router(files_api.blocks_router)
+app.include_router(files_archive_api.router)
 # The editors' fonts: /api/fonts* and the /fonts/<family>/<file> files
 # (bundled under web/static/fonts, added ones under FONTS_DIR), before the
 # static mount so an added family is found too.
 app.include_router(fonts_api.router)
 # Printers, printing and scanning: proxies to the core's /v1/printers, /v1/print, /v1/scan.
 app.include_router(printers_api.router)
+app.include_router(guest_wifi_api.router)
+# Phone backup (1.6.0): paired phones copy folders to Pictures/Phone backups.
+app.include_router(phone_backup_api.router)
+# Kids' rooms (1.6.0): settings and the listen log; listening is the core's /v1/kids-listen.
+app.include_router(kids_rooms_api.router)
+# Calls (1.6.0): ring keys, ringing choices, ask-first, the call log.
+app.include_router(calls_api.router)
+app.include_router(house_backup_api.router)
 app.include_router(offline_kit_api.router)
 # Friend Houses: proxies to the core's /v1/admin/friend-houses (security tier at both hops).
 app.include_router(friend_houses_api.router)
+# Photos between friend houses (1.6.0, P2): shares, album sharing, send to a friend.
+app.include_router(friend_shares_api.router)
 # Away chat (1.5.0): the phone's setup on the home network, System's list
 # and switch, and the core's relay for requests from away.
 app.include_router(away_api.router)
@@ -616,10 +662,19 @@ async def _claim_refused(request, exc):  # noqa: ANN001 — FastAPI's handler si
 
 
 app.add_exception_handler(claim_requests_api.ClaimRefused, _claim_refused)
+
+
+# A phone-backup refusal: {"detail", "code", ...} (web/backend/api/phone_backup.py).
+async def _backup_refused(request, exc):  # noqa: ANN001 — FastAPI's handler signature
+    return phone_backup_api.refusal_response(exc)
+
+
+app.add_exception_handler(phone_backup_api.BackupRefused, _backup_refused)
 app.include_router(help_api.router)
 # Settings → System → Health → Recent problems: this process's and the
 # core's last warnings and errors, an admin read.
 app.include_router(recent_problems_api.router)
+app.include_router(house_copy_api.router)
 app.include_router(models_api.router)
 app.include_router(news_api.router)
 app.include_router(stats_api.router)

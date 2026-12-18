@@ -59,6 +59,24 @@ object Discovery {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
+    /**
+     * [onLan] for a background tick (the alarm that woke the phone): right
+     * after a wake the system may not have an active network, or its
+     * capabilities, ready yet, so a first "no" is not believed until it has
+     * been asked again [retries] times, [pauseMs] apart. Only a "no" waits;
+     * a "yes" returns at once. [check] throwing counts as "no".
+     */
+    suspend fun settledOnLan(retries: Int = 2, pauseMs: Long = 600, check: () -> Boolean): Boolean {
+        var left = retries
+        while (true) {
+            if (runCatching(check).getOrDefault(false)) return true
+            if (left-- <= 0) return false
+            kotlinx.coroutines.delay(pauseMs)
+        }
+    }
+
+    suspend fun onLanSettled(context: Context): Boolean = settledOnLan { onLan(context) }
+
     /** The device's site-local IPv4, e.g. "192.168.1.57". */
     fun localIpv4(): String? = runCatching {
         NetworkInterface.getNetworkInterfaces().asSequence()

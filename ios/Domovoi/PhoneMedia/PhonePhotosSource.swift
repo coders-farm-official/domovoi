@@ -27,9 +27,12 @@ import UIKit
 ///   library is flat, newest first, which is what the filter and the paging
 ///   are for. Albums are a `PHAssetCollection` walk and a second level of
 ///   navigation; the absence is stated rather than stubbed.
-/// * **No size on a row.** `PHAssetResource` has no public byte count — the
-///   only way to one is `value(forKey: "fileSize")`, which is private API and
-///   is not shipping in this app. So ``PhoneMediaItem/sizeBytes`` is nil for
+/// * **No size on a row.** `PHAssetResource` has no public byte count before
+///   iOS 27 (`dataSize`, which this app can't build against until its SDK is
+///   27 or later) — the only way to one is `value(forKey: "fileSize")`, which
+///   is private API and is not shipping in this app, or reading every byte
+///   of every asset (`requestData`), which for an iCloud library is
+///   downloading it. So ``PhoneMediaItem/sizeBytes`` is nil for
 ///   every asset and the meta line says nothing about size. It used to
 ///   matter, because a 64 MiB ceiling had to be applied to the bytes after
 ///   they arrived; since D43 there is no ceiling, so a missing size costs a
@@ -222,7 +225,7 @@ struct PhonePhotosSource: PhoneMediaReading {
     /// back to a name built from its identifier and its kind, because a row
     /// with no name at all is a row nobody can tell from the next one.
     private static func filename(of asset: PHAsset) -> String {
-        if let original = PHAssetResource.assetResources(for: asset).first?.originalFilename,
+        if let original = PhoneAssetResourcePick.resource(of: asset, version: .original)?.originalFilename,
            !original.isEmpty {
             return original
         }
@@ -244,8 +247,12 @@ struct PhonePhotosSource: PhoneMediaReading {
             throw PhoneMediaError.unreadable(name: item.name)
         }
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+        // The original as shot, picked BY TYPE (`.photo` / `.video`): the
+        // order of `assetResources(for:)` is not documented, and `.first`
+        // could be a Live Photo's movie or an edit's render (HEIC-ON-PHONE
+        // I.7).
         guard let asset = assets.firstObject,
-              let resource = PHAssetResource.assetResources(for: asset).first
+              let resource = PhoneAssetResourcePick.resource(of: asset, version: .original)
         else { throw PhoneMediaError.unreadable(name: item.name) }
 
         let options = PHAssetResourceRequestOptions()
@@ -284,7 +291,7 @@ struct PhonePhotosSource: PhoneMediaReading {
     /// the fetch and the resource lookup are synchronous and only the
     /// resource — which `writeData` takes — reaches the continuation.
     ///
-    /// The file is this app's own copy, so it is ``PhoneUploadFile/spooled(_:)``:
+    /// The file is this app's own copy, so it is ``PhoneUploadFile/spooled(_:uti:)``:
     /// deleted when the upload is finished with it. There is no security
     /// scope here — a photo-library asset is reached through PhotoKit, not
     /// through a bookmark.
@@ -293,13 +300,43 @@ struct PhonePhotosSource: PhoneMediaReading {
             throw PhoneMediaError.unreadable(name: item.name)
         }
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+        // The original as shot, picked BY TYPE (`.photo` / `.video`): the
+        // order of `assetResources(for:)` is not documented, and `.first`
+        // could be a Live Photo's movie or an edit's render (HEIC-ON-PHONE
+        // I.7).
         guard let asset = assets.firstObject,
-              let resource = PHAssetResource.assetResources(for: asset).first
+              let resource = PhoneAssetResourcePick.resource(of: asset, version: .original)
         else { throw PhoneMediaError.unreadable(name: item.name) }
 
+        return try await Self.spool(resource, name: item.name)
+    }
+
+    /// An edited still's edit (`.fullSizePhoto`, what the person sees now),
+    /// for an upload into Pictures, which sends it beside the original as
+    /// `<stem>-edited.jpg` (``PhoneUploadCompanions``). Nil for a video, for
+    /// a photo nobody edited (`hasAdjustments`), and for an edit PhotoKit has
+    /// no render of. Fetched with `isNetworkAccessAllowed`, since the edit may
+    /// have been made on another device.
+    func editFileURL(of item: PhoneMediaItem) async throws -> PhoneUploadFile? {
+        guard case .asset(let identifier) = item.origin else { return nil }
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject,
+              asset.mediaType == .image, asset.hasAdjustments,
+              let render = PhoneAssetResourcePick.resource(
+                  in: PHAssetResource.assetResources(for: asset), type: .fullSizePhoto
+              )
+        else { return nil }
+        return try await Self.spool(render, name: render.originalFilename.isEmpty ? item.name : render.originalFilename)
+    }
+
+    /// One resource written to a file of this app's own, deleted when the
+    /// upload lets go of it, with the type PhotoKit gave it (a ProRAW's
+    /// `com.adobe.raw-image` is how Pictures knows to get a JPEG copy).
+    ///
+    /// **No `PHAsset` crosses an `await`**: only the resource reaches the
+    /// continuation.
+    private static func spool(_ resource: PHAssetResource, name: String) async throws -> PhoneUploadFile {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
-        let name = item.name
         let url = PhoneUploadSpool.fileURL(in: try PhoneUploadSpool.directory(), for: name)
         // `writeData` refuses a path that already exists ("file already
         // exists"), and the random stem makes that all but impossible — so
@@ -320,7 +357,7 @@ struct PhonePhotosSource: PhoneMediaReading {
                 }
             )
         }
-        return .spooled(url)
+        return .spooled(url, uti: resource.uniformTypeIdentifier)
     }
 }
 

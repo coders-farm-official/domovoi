@@ -327,16 +327,21 @@ struct MusicRoomCard: View {
 
     // MARK: - idle
 
-    /// A room with nothing playing, and the one thing worth offering it.
+    /// A room with nothing playing, and the one thing worth offering it —
+    /// unless no device there is connected (MUS-17/21): then why nothing can
+    /// play, and no "play something".
     private var idle: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(MusicStrings.nothingPlayingIn(room: room.roomID))
+        let offline = music.offlineRooms.contains(room.roomID)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(offline ? MusicStrings.roomOffline(room.roomID) : MusicStrings.nothingPlayingIn(room: room.roomID))
                 .font(.footnote)
                 .foregroundStyle(Color.fgMuted)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                HomeLink(MusicStrings.playSomething) {
-                    music.playSomething(in: room.roomID)
+                if !offline {
+                    HomeLink(MusicStrings.playSomething) {
+                        music.playSomething(in: room.roomID)
+                    }
                 }
                 Spacer(minLength: 0)
                 queueButton

@@ -407,6 +407,17 @@ public final class AdminSession: Sendable {
         try await calling { l in try await block(Self.bearer(l), l.server) }
     }
 
+    /// `headers` (from ``call(_:)``) are still this phone's live session for
+    /// the active server: false once it has signed out, lapsed, or moved to
+    /// another server. A call that waited after ``call(_:)`` handed it the
+    /// headers asks this again just before it goes
+    /// (``DomovoiClient/raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:sendIf:)``'s
+    /// `sendIf`), so a Bearer never leaves after the sign-out.
+    func holds(_ headers: [String: String]) -> Bool {
+        guard let l = liveForActive() else { return false }
+        return Self.bearer(l) == headers
+    }
+
     /// An admin action a screen asks for (design §1: "a tap after the hour
     /// but within the day asks for the biometric, then acts"). Android's
     /// `act` (`AdminSession.kt`, bd5c4b5e).

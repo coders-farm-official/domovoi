@@ -43,7 +43,7 @@ class FriendHousesNavTest {
         assertEquals("Friend houses", Route.FriendHouses.label)
         val tree = navTree(WorkspaceRoutes.filter { it.visibleOn(on, false) })
         val group = tree.filterIsInstance<NavEntry.Group>().first { it.group == tools }
-        assertEquals(listOf(Route.News, Route.Calendar, Route.Lists, Route.FriendHouses, Route.Files), group.routes)
+        assertEquals(listOf(Route.News, Route.Calendar, Route.Lists, Route.FriendHouses, Route.Routines, Route.Recipes, Route.Files), group.routes)
         assertNull(Route.FriendHouses.requiredCapability())
         assertNull(settingsTabFor(Route.FriendHouses))
         // A server screen: not in the local shell.

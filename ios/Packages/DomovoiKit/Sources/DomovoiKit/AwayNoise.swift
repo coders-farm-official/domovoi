@@ -133,6 +133,18 @@ public struct NoiseCipherState: Sendable {
         return Data([UInt8](box.ciphertext) + [UInt8](box.tag))
     }
 
+    /// Noise's `Rekey()` (spec 11.3): `k = ENCRYPT(k, 2^64-1, "", zeros(32))[:32]`.
+    /// The nonce counter carries on. Only the hybrid channel uses it.
+    mutating func rekey() throws(NoiseError) {
+        guard let key else { throw NoiseError("rekey without a key") }
+        guard let n = try? ChaChaPoly.Nonce(data: NoiseCrypto.nonce(Self.reserved)),
+              let box = try? ChaChaPoly.seal(Data(count: 32), using: SymmetricKey(data: key), nonce: n,
+                                             authenticating: Data()) else {
+            throw NoiseError("rekey failed")
+        }
+        self.key = Data([UInt8](box.ciphertext).prefix(32))
+    }
+
     mutating func decrypt(ad: Data, _ ciphertext: Data) throws(NoiseError) -> Data {
         guard let key else { return ciphertext }
         guard counter < Self.reserved else { throw NoiseError("channel exhausted") }
@@ -214,6 +226,10 @@ public struct NoiseIK: Sendable {
     private var ss: NoiseSymmetricState
     private var step = 0
     private var result: (NoiseCipherState, NoiseCipherState)?
+    /// A hybrid (DAC2) handshake: Split() is never run; the keys come from
+    /// ``hybridTransport(secret:ek:ct:)`` instead.
+    private let hybrid: Bool
+    private var finished = false
 
     public init(
         initiator: Bool,
@@ -222,6 +238,19 @@ public struct NoiseIK: Sendable {
         remoteStatic: Data? = nil,
         ephemeral: NoiseKeyPair? = nil
     ) throws(NoiseError) {
+        try self.init(initiator: initiator, prologue: prologue, staticKey: staticKey, remoteStatic: remoteStatic,
+                      ephemeral: ephemeral, hybrid: false)
+    }
+
+    init(
+        initiator: Bool,
+        prologue: Data,
+        staticKey: NoiseKeyPair,
+        remoteStatic: Data? = nil,
+        ephemeral: NoiseKeyPair? = nil,
+        hybrid: Bool
+    ) throws(NoiseError) {
+        self.hybrid = hybrid
         if initiator {
             guard let remoteStatic, remoteStatic.count == NoiseSizes.dh else {
                 throw NoiseError("the initiator must know the responder's static key")
@@ -238,9 +267,12 @@ public struct NoiseIK: Sendable {
         self.ss = state
     }
 
-    public var complete: Bool { result != nil }
+    public var complete: Bool { finished }
 
     public var handshakeHash: Data { ss.h }
+
+    /// Noise's final chaining key, for the hybrid combiner only.
+    fileprivate var chainingKeyForCombiner: Data { ss.ck }
 
     private var myTurn: Bool { (step % 2 == 0) == initiator }
 
@@ -273,7 +305,10 @@ public struct NoiseIK: Sendable {
 
     private mutating func finishIfDone() {
         step += 1
-        if step == Self.messages.count { result = ss.split() }
+        if step == Self.messages.count {
+            finished = true
+            if !hybrid { result = ss.split() }
+        }
     }
 
     public mutating func writeMessage(_ payload: Data = Data()) throws(NoiseError) -> Data {
@@ -326,10 +361,30 @@ public struct NoiseIK: Sendable {
 
     /// The two encrypted directions, once the handshake is complete.
     public func transport() throws(NoiseError) -> NoiseTransport {
+        guard !hybrid else { throw NoiseError("a hybrid handshake has no classical keys") }
         guard let (c1, c2) = result else { throw NoiseError("handshake not complete") }
         return initiator
             ? NoiseTransport(send: c1, recv: c2, handshakeHash: ss.h)
             : NoiseTransport(send: c2, recv: c1, handshakeHash: ss.h)
+    }
+}
+
+extension NoiseIK {
+    /// The channel keyed by the hybrid combiner instead of Split() (DAC2):
+    /// `secret` is the KEM secret, `ek` and `ct` the two ML-KEM values the
+    /// handshake carried. Its ``NoiseTransport/handshakeHash`` is `h_pq`.
+    func hybridTransport(secret: SecretBytes, ek: Data, ct: Data) throws(NoiseError) -> NoiseTransport {
+        guard hybrid, complete else { throw NoiseError("handshake not complete") }
+        let keys = try AwayPq.combine(secret: secret, ck: chainingKeyForCombiner, h: handshakeHash, ek: ek, ct: ct)
+        defer {
+            keys.callerToAnswerer.wipe()
+            keys.answererToCaller.wipe()
+        }
+        let i2r = NoiseCipherState(key: keys.callerToAnswerer.data)
+        let r2i = NoiseCipherState(key: keys.answererToCaller.data)
+        return initiator
+            ? NoiseTransport(send: i2r, recv: r2i, handshakeHash: keys.hPq, hybrid: true)
+            : NoiseTransport(send: r2i, recv: i2r, handshakeHash: keys.hPq, hybrid: true)
     }
 }
 
@@ -338,16 +393,39 @@ public struct NoiseTransport: Sendable {
     private var send: NoiseCipherState
     private var recv: NoiseCipherState
     public let handshakeHash: Data
+    /// Keyed by the hybrid combiner (DAC2): it rekeys.
+    public let isHybrid: Bool
+    /// Messages sent since the sending key last changed (the REKEY message
+    /// itself counts, as the house counts it).
+    public private(set) var sentSinceRekey = 0
 
-    init(send: NoiseCipherState, recv: NoiseCipherState, handshakeHash: Data) {
+    init(send: NoiseCipherState, recv: NoiseCipherState, handshakeHash: Data, hybrid: Bool = false) {
         self.send = send
         self.recv = recv
         self.handshakeHash = handshakeHash
+        self.isHybrid = hybrid
+    }
+
+    /// The sending key changes now (call right after sending REKEY, the last
+    /// message under the old key).
+    mutating func rekeySend() throws(NoiseError) {
+        guard isHybrid else { throw NoiseError("only a hybrid channel rekeys") }
+        try send.rekey()
+        sentSinceRekey = 0
+    }
+
+    /// The receiving key changes now (call right after reading the house's
+    /// REKEY, the last message under its old key).
+    mutating func rekeyReceive() throws(NoiseError) {
+        guard isHybrid else { throw NoiseError("only a hybrid channel rekeys") }
+        try recv.rekey()
     }
 
     public mutating func encrypt(_ plaintext: Data) throws(NoiseError) -> Data {
         guard plaintext.count + NoiseSizes.tag <= NoiseSizes.maxMessage else { throw NoiseError("message too large") }
-        return try send.encrypt(ad: Data(), plaintext)
+        let out = try send.encrypt(ad: Data(), plaintext)
+        sentSinceRekey += 1
+        return out
     }
 
     public mutating func decrypt(_ ciphertext: Data) throws(NoiseError) -> Data {

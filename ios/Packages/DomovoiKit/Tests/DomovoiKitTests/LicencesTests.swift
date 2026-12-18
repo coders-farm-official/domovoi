@@ -134,6 +134,8 @@ final class LicencesTests: XCTestCase {
         XCTAssertEqual(["onnxruntime/LICENSE", "onnxruntime/ThirdPartyNotices.txt"], onnx?.notices)
         let tor = Licences.rule(for: "domovoi-tor")
         XCTAssertEqual(["domovoi-tor/THIRD-PARTY-LICENSES.txt"], tor?.notices)
+        let calls = Licences.rule(for: "domovoi-calls")
+        XCTAssertEqual(["domovoi-calls/THIRD-PARTY-LICENSES.txt"], calls?.notices)
     }
 
     // ---- the card and the list stay together -------------------------------

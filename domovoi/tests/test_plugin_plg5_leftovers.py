@@ -604,6 +604,51 @@ def test_the_web_process_checks_the_tree_hash_before_importing(tmp_path, monkeyp
     assert not loader_mod.code_imported(slug)
 
 
+@pytest.mark.parametrize("source", ["zip", "github", "git"])
+async def test_a_changed_file_is_refused_for_every_installed_source_in_the_core(
+    tmp_path, monkeypatch, source
+):
+    """Security D10: an install from any git host is held to its confirmed
+    files exactly like a zip or GitHub one."""
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = f"plgfive_src_{source}"
+    root = _plugin(installed, slug)
+    manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    tree_hash.record(installed, slug, "1.0.0", tree_hash.installed_tree_hash(root))
+    (root / f"domovoi_plugin_{slug}" / "core.py").write_text(
+        "raise SystemExit('tampered code ran')\n", encoding="utf-8"
+    )
+
+    problem = await loader_mod.LOADER.install_tree_problem(
+        slug, root, manifest, version="1.0.0", install_source=source
+    )
+    assert problem and "changed since it was installed" in problem
+    # A dev registration of the same folder is the developer's copy.
+    assert await loader_mod.LOADER.install_tree_problem(
+        slug, root, manifest, version="1.0.0", install_source="dev"
+    ) is None
+
+
+@pytest.mark.parametrize("source", ["zip", "github", "git"])
+def test_a_changed_file_is_refused_for_every_installed_source_in_the_web_process(
+    tmp_path, monkeypatch, source
+):
+    from web.backend.plugin_host import PluginHost
+
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = f"plgfive_websrc_{source}"
+    root = _plugin(installed, slug)
+    tree_hash.record(installed, slug, "1.0.0", tree_hash.installed_tree_hash(root))
+    (root / f"domovoi_plugin_{slug}" / "web.py").write_text(
+        "raise SystemExit('tampered web code ran')\n", encoding="utf-8"
+    )
+    host = PluginHost()
+    host._mount_one(_web_row(root, slug, source=source))
+    assert "changed since it was installed" in host.load_errors[slug]
+    assert str(root) not in sys.path
+    assert not loader_mod.code_imported(slug)
+
+
 def test_the_web_process_never_records_a_missing_hash(tmp_path, monkeypatch):
     from web.backend.plugin_host import PluginHost
 

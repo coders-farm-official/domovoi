@@ -3,7 +3,7 @@ import Foundation
 /// The phone's Up next calls (API_REFERENCE §3.5f, device tier;
 /// `UpNextApi.kt`). Each names the server it is for (`server`: the address
 /// the session lives on) and is never sent once the app talks to another
-/// one (``DomovoiClient/raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:)``'s
+/// one (``DomovoiClient/raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:sendIf:)``'s
 /// `onlyTo`). One request each: nothing here chains a second call on an
 /// answer.
 ///

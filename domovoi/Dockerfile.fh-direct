@@ -1,0 +1,38 @@
+# The fast-transfer helper ("faster direct connections between friend
+# houses", domovoi/fh_direct/): the small program that owns one UDP port and
+# carries photos and files straight between two friend houses, encrypted.
+# Tor carries only the coordination; this carries the bulk data.
+#
+# The core builds this image itself, from a context it makes
+# (domovoi/friend_houses/direct_runtime.py): this file, the helper's
+# sources (app/src, package.json, package-lock.json) and node_modules.tar,
+# the helper's dependencies as the release vendored them (built in CI from
+# the lockfile with `npm ci --ignore-scripts`, integrity hashes checked,
+# its SHA-256 in the release's SHA256SUMS). The house never runs npm.
+# Node.js, miniupnpc (`upnpc`) and libnatpmp (`natpmpc`) come from Debian,
+# so their security fixes arrive as Debian publishes them. Same pinned base
+# as Dockerfile.tor and Dockerfile.fh-listener.
+#
+# The container (direct_runtime.run_args) needs host networking (UPnP
+# discovery is LAN multicast, and a bridge's NAT would rewrite the port the
+# hole punch relies on), so everything else is shut: a read-only root, no
+# capabilities, no new privileges, Docker's default seccomp, a memory cap,
+# a non-root user, and only the two staging folders mounted (the outbox
+# read-only).
+FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends nodejs miniupnpc natpmpc \
+    && rm -rf /var/lib/apt/lists/*
+
+# ADD unpacks a local tar: node_modules/ lands in /opt/fh-direct.
+ADD node_modules.tar /opt/fh-direct/
+COPY app/ /opt/fh-direct/
+RUN chmod -R a+rX,go-w /opt/fh-direct
+
+LABEL org.domovoi.role="friend-houses-direct"
+
+USER 10001:10001
+WORKDIR /opt/fh-direct
+ENTRYPOINT ["node", "--disallow-code-generation-from-strings", "/opt/fh-direct/src/main.js"]

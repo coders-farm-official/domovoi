@@ -104,6 +104,12 @@ class OpenSourceLicencesTest {
             assertTrue(t.contains("option-ext") && t.contains("Mozilla Public License"))
             assertTrue(t.contains("async_executors 0.7.0: LICENSE") && t.contains("free and unencumbered software released into the public domain"))
         }
+        // Calls from away's native library: the four libraries' own files.
+        File(dir, OpenSourceLicences.DOMOVOI_CALLS_NOTICE).readText().let { t ->
+            listOf("libsodium (ISC): LICENSE", "libuv (MIT", "libudx (Apache-2.0): LICENSE", "libudx (Apache-2.0): NOTICE")
+                .forEach { assertTrue(it, t.contains(it)) }
+            assertTrue(t.contains("libopus 1.5.2 (BSD-3-Clause)"))
+        }
     }
 
     /** The parts the assistant plan names, each with its licence. */

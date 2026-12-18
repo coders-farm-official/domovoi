@@ -24,6 +24,7 @@ class MicOwnership {
     enum class Owner(val label: String) {
         ROOM_MODE("room mode"),
         DROP_IN("a drop-in call"),
+        LISTEN_IN("listening in on a kids' room"),
         CHAT_MIC("the chat mic"),
         ASSISTANT("a phone chat"),
     }

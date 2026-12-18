@@ -39,7 +39,9 @@ import com.domovoi.app.LocalToast
 import com.domovoi.app.friendhouses.FhBlockedHouse
 import com.domovoi.app.friendhouses.FhConversation
 import com.domovoi.app.friendhouses.FhFriend
+import com.domovoi.app.friendhouses.FhFriends
 import com.domovoi.app.friendhouses.FhRequest
+import com.domovoi.app.friendhouses.fhUnfriendedKey
 import com.domovoi.app.friendhouses.FriendHousesAdminApi
 import com.domovoi.app.friendhouses.fhProblem
 import com.domovoi.app.net.AdminSession
@@ -69,9 +71,17 @@ import java.time.LocalDate
 /** The tabs this phone shows: the household's two, and the admin one while
  *  this phone holds admin (signed in, or kept today) and is not a shared
  *  screen. */
-fun fhTabsFor(admin: AdminSession.State, shared: Boolean): List<FhTab> =
-    if (admin is AdminSession.State.SignedOut || shared) listOf(FhTab.Messages, FhTab.Shared)
-    else listOf(FhTab.Messages, FhTab.Shared, FhTab.Connections)
+/** The tab a notification's [com.domovoi.app.friendhouses.EXTRA_FH_TAB] asks for; null (any other value) keeps the usual one. */
+fun fhTabForRequest(extra: String?): FhTab? =
+    if (extra == com.domovoi.app.friendhouses.FH_TAB_SHARES) FhTab.Shares else null
+
+fun fhTabsFor(admin: AdminSession.State, shared: Boolean, shares: Boolean = false): List<FhTab> = buildList {
+    add(FhTab.Messages)
+    add(FhTab.Shared)
+    // Photos and files (1.6.0): only where the server has them.
+    if (shares) add(FhTab.Shares)
+    if (admin !is AdminSession.State.SignedOut && !shared) add(FhTab.Connections)
+}
 
 object FhAdminWords {
     const val SUB = "Requests, friends and blocked houses, as admin on this phone."
@@ -146,7 +156,12 @@ internal fun fhConversationsByFriend(friends: List<FhFriend>, inbox: List<FhConv
 }
 
 @Composable
-internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
+internal fun FriendsAndConnectionsTab(
+    onChanged: () -> Unit,
+    /** Changes when a friend house removed this one ([fhUnfriendedKey]):
+     *  the friends are read again, and that friend is gone from the list. */
+    reloadKey: String? = null,
+) {
     val app = LocalApp.current
     val context = LocalContext.current
     val toast = LocalToast.current
@@ -154,8 +169,13 @@ internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
     val adminApi = remember(app) { FriendHousesAdminApi(app.api) }
     val state by app.admin.state.collectAsState()
     val live = state is AdminSession.State.SignedIn
+    // The close toggles and the one-time note are the admin's, and never on a shared screen.
+    val controls = fhAdminControls(state, com.domovoi.app.net.LocalSharedScreen.current)
     var requests by remember { mutableStateOf<List<FhRequest>?>(null) }
-    var friends by remember { mutableStateOf<List<FhFriend>>(emptyList()) }
+    var roster by remember { mutableStateOf(FhFriends()) }
+    val friends = roster.friends
+    val groups = fhFriendGroups(roster)
+    val full = fhFriendsFull(roster)
     var blocked by remember { mutableStateOf<List<FhBlockedHouse>>(emptyList()) }
     var inbox by remember { mutableStateOf<List<FhConversation>>(emptyList()) }
     /** A copy fetched and waiting for the file picker. */
@@ -176,7 +196,7 @@ internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
             val (r, b) = if (viaAct) app.admin.act(read) else app.admin.call(read)
             requests = r
             blocked = b
-            friends = app.friendHouses.api.friends()
+            roster = app.friendHouses.api.roster()
             inbox = runCatching { app.friendHouses.api.inbox().conversations }.getOrDefault(emptyList())
             problem = null
         } catch (e: CancellationException) {
@@ -190,7 +210,7 @@ internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
         }
     }
 
-    LaunchedEffect(live, tick) { if (live) load(viaAct = false) }
+    LaunchedEffect(live, tick, reloadKey) { if (live) load(viaAct = false) }
     // The admin sign-in ended (R7-APP3-8): what it read goes off screen.
     LaunchedEffect(live) { if (!live) { requests = null; blocked = emptyList() } }
 
@@ -271,20 +291,37 @@ internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
                 if (reqs.isEmpty()) FhPlain(FhAdminWords.NO_REQUESTS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                 reqs.forEachIndexed { i, r ->
                     if (i > 0) HorizontalDivider(color = Domovoi.colors.border)
-                    RequestRow(r, busy, change = ::change)
+                    RequestRow(r, busy, full = full, max = roster.friendMax ?: 0, change = ::change)
                 }
             }
             val (withMessages, former) = fhConversationsByFriend(friends, inbox)
             DomovoiCard(Modifier.fillMaxWidth()) {
                 Text("Friends", style = MaterialTheme.typography.titleSmall, color = Domovoi.colors.fg)
+                if (controls && fhShowCloseNote(roster, controls)) {
+                    CloseNote(roster.closeMax ?: 0, busy) {
+                        change("dismiss") { h, srv -> adminApi.dismissCloseNote(h, srv); FhCloseWords.GOT_IT }
+                    }
+                }
                 if (friends.isEmpty()) FhPlain(FhAdminWords.NO_FRIENDS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
-                friends.forEachIndexed { i, f ->
-                    if (i > 0) HorizontalDivider(color = Domovoi.colors.border)
-                    FriendAdminRow(f, busy, adminApi, change = ::change)
+                val row: @Composable (FhFriend, Boolean) -> Unit = { f, divider ->
+                    if (divider) HorizontalDivider(color = Domovoi.colors.border)
+                    FriendAdminRow(f, busy, adminApi, groups = groups, controls = controls, change = ::change)
                     if (f.house in withMessages) {
                         ConversationActions(f.name.ifBlank { "this house" }, busy,
                             onSave = { saveCopy(f.house, f.name) }, onDelete = { deleteConversation(f.house) })
                     }
+                }
+                if (groups.enabled && friends.isNotEmpty()) {
+                    FhPlain(groups.header.orEmpty(), style = MaterialTheme.typography.titleSmall, color = Domovoi.colors.fg, modifier = Modifier.padding(top = 8.dp))
+                    groups.fullLine?.let { FhPlain(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted) }
+                    if (groups.close.isEmpty()) FhPlain(FhCloseWords.NONE_YET, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+                    groups.close.forEachIndexed { i, f -> row(f, i > 0) }
+                    if (groups.others.isNotEmpty()) {
+                        FhPlain(FhCloseWords.FRIENDS, style = MaterialTheme.typography.titleSmall, color = Domovoi.colors.fg, modifier = Modifier.padding(top = 12.dp))
+                    }
+                    groups.others.forEachIndexed { i, f -> row(f, i > 0) }
+                } else {
+                    friends.forEachIndexed { i, f -> row(f, i > 0) }
                 }
             }
             if (former.isNotEmpty()) {
@@ -317,6 +354,8 @@ internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
 private fun RequestRow(
     r: FhRequest,
     busy: Boolean,
+    full: Boolean,
+    max: Int,
     change: (String, suspend (Map<String, String>, String) -> String) -> Unit,
 ) {
     val app = LocalApp.current
@@ -328,12 +367,17 @@ private fun RequestRow(
             r.direction == "in" && r.state == "waiting" -> {
                 FhPlain(FhAdminWords.incoming(r))
                 r.code?.let { FhPlain("Code $it. Optional: call them and check they see the same code.", style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted) }
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it.take(60) }, singleLine = true, enabled = !busy,
-                    label = { Text("what do you call them?") }, modifier = Modifier.fillMaxWidth(),
-                )
+                // At the friend limit the sentence stands in for the add controls.
+                if (full) {
+                    FhPlain(FhCloseWords.friendCap(max), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+                } else {
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it.take(60) }, singleLine = true, enabled = !busy,
+                        label = { Text("what do you call them?") }, modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(enabled = !busy && name.isNotBlank(), onClick = {
+                    if (!full) TextButton(enabled = !busy && name.isNotBlank(), onClick = {
                         change("accept") { h, srv -> adminApi.accept(r.id, name, h, srv); "friends now" }
                     }) { Text("accept", color = Domovoi.colors.brand) }
                     TextButton(enabled = !busy, onClick = { confirm = true }) { Text("decline", color = Domovoi.colors.fgMuted) }
@@ -365,15 +409,45 @@ private fun FriendAdminRow(
     f: FhFriend,
     busy: Boolean,
     adminApi: FriendHousesAdminApi,
+    groups: FhFriendGroups,
+    controls: Boolean,
     change: (String, suspend (Map<String, String>, String) -> String) -> Unit,
 ) {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
     var removing by remember { mutableStateOf(false) }
     var blocking by remember { mutableStateOf(false) }
+    var check by remember(f.id) { mutableStateOf<FhCheck>(FhCheck.Idle) }
+    var checkProblem by remember(f.id) { mutableStateOf<String?>(null) }
     val name = f.name.ifBlank { "this house" }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         FhPlain(name, modifier = Modifier.weight(1f), maxLines = 1)
         TextButton(enabled = !busy, onClick = { removing = true }) { Text("remove", color = Domovoi.colors.fgMuted) }
         TextButton(enabled = !busy, onClick = { blocking = true }) { Text("block", color = Domovoi.colors.err) }
+    }
+    // Whether the friend's house is on. A friend that isn't close is looked
+    // at only when asked: pressing the line runs one check (it can take
+    // minutes, so the screen stays usable; leaving the screen cancels it).
+    fhPresenceLine(f, check)?.let { line ->
+        val canCheck = fhCanCheck(f, groups, check)
+        TextButton(
+            enabled = canCheck, onClick = {
+                checkProblem = null
+                scope.launch {
+                    (fhRunCheck(app.friendHouses.api, f.id) { check = it } as? FhCheckOutcome.Problem)?.let { checkProblem = it.text }
+                }
+            },
+        ) { Text(line, color = Domovoi.colors.fgMuted, style = MaterialTheme.typography.bodySmall) }
+    }
+    checkProblem?.let { FhPlain(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.warn) }
+    if (controls && groups.canToggle(f)) {
+        TextButton(enabled = !busy, onClick = {
+            val make = !f.close
+            change("close friend") { h, srv ->
+                adminApi.setClose(f.id, make, h, srv)
+                if (make) FhCloseWords.CLOSE_DONE else FhCloseWords.NOT_CLOSE_DONE
+            }
+        }) { Text(if (f.close) FhCloseWords.NOT_CLOSE else FhCloseWords.MAKE_CLOSE, color = Domovoi.colors.brand) }
     }
     if (removing) {
         ConfirmDialog(
@@ -392,6 +466,15 @@ private fun FriendAdminRow(
                 FhAdminWords.blocked(name, moving)
             }
         }
+    }
+}
+
+/** The one-time note about the close friends picked on upgrade (admin). */
+@Composable
+private fun CloseNote(max: Int, busy: Boolean, onGotIt: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FhPlain(FhCloseWords.note(max), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fg, modifier = Modifier.weight(1f))
+        TextButton(enabled = !busy, onClick = onGotIt) { Text(FhCloseWords.GOT_IT, color = Domovoi.colors.brand) }
     }
 }
 

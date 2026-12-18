@@ -52,6 +52,9 @@ public enum RoomStatusText {
     /// The sentence under the ring, or nil when the ring says it all.
     public static func detail(_ s: RoomStatus?, running: Bool, wakeWord: String) -> String? {
         guard let s, running else { return notListening }
+        // A kids' room listen-in (1.6.0) wins over every other line: someone
+        // is hearing this room, and the room must always say so.
+        if s.listenIn { return KidsListenStrings.listeningInStatus(s.listener) }
         if s.muted { return mutedLine }
         if s.micBlocked { return micBlocked }
         if let stop = s.stoppedByIOS, let line = iosStop(stop) { return line }
@@ -144,6 +147,22 @@ public enum RoomStatusText {
     public static let keepOrForget =
         "Keep this room to come back to it later, or forget it: its key is deleted from this phone, and the room "
             + "stays on the dashboard until you remove it there."
+
+    // MARK: - a kept room, offered again (RM-06, 1.6.0)
+
+    /// The setup screen's heading when this phone kept a room.
+    public static func keptTitle(_ name: String?) -> String { "Back to \(theRoom(name))?" }
+
+    public static func keptBody(_ name: String?) -> String {
+        "This phone kept \(theRoom(name)) when it left room mode. Go back to it with the same key, or use a new "
+            + "room code from the dashboard. If the room was removed on the dashboard, it waits for approval again."
+    }
+
+    /// The button that goes back to the kept room.
+    public static func keptBack(_ name: String?) -> String { "Go back to \(theRoom(name))" }
+
+    public static let keptForget =
+        "Its key is deleted from this phone. The room stays on the dashboard until you remove it there."
 
     // MARK: - where the phone is, in household words (1.5.0)
     //

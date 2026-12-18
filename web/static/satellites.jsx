@@ -535,6 +535,8 @@ const SAT_NO_ANSWER_WHY = {
   timed_out: 'timed out',
   error: 'something went wrong',
   interrupted: 'interrupted',
+  // TURN-28 (1.6.0): the room's connection closed mid-turn.
+  disconnected: 'the room lost its connection',
   restarted: 'Domovoi restarted',
   speech_off: 'speech recognition is off',
 };
@@ -557,9 +559,11 @@ const satSeconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 // What was said: the transcript, or that speech recognition never made it out.
 const SatTurnSaid = ({ c }) => {
   if (satTurnStatus(c) === 'unheard') {
+    // Cut off before speech recognition finished (TURN-28): not a mishearing.
+    const cut = c.no_answer_reason === 'interrupted' || c.no_answer_reason === 'disconnected';
     return (
       <div style={{ fontSize: 13, marginBottom: 4, fontStyle: 'italic', color: 'var(--fg-muted)' }}>
-        couldn’t make out what was said{typeof c.audio_ms === 'number' ? ` · ${satSeconds(c.audio_ms)} recording` : ''}
+        {cut ? 'cut off before it was heard' : 'couldn’t make out what was said'}{typeof c.audio_ms === 'number' ? ` · ${satSeconds(c.audio_ms)} recording` : ''}
       </div>
     );
   }
@@ -1382,10 +1386,32 @@ const RoomVoicePicker = ({ s, fire, refresh }) => {
   );
 };
 
+// The kids' rooms (1.6.0) by id → name, for the drop-in picker: a call
+// can't reach one (the server refuses with `kids_room`), so the picker
+// leaves them out and the refusal is said in words. Admin read; without
+// it the map is empty and the server's refusal is still put in words.
+const useKidsRoomNames = () => {
+  const admin = useAdminSignedIn();
+  const { data } = useApiObject(admin ? '/api/kids-rooms' : null, { quiet: true });
+  return React.useMemo(() => {
+    const out = {};
+    for (const r of (data && data.rooms) || []) out[r.room_id] = r.name || r.room_id;
+    return out;
+  }, [data]);
+};
+
+// The server's `kids_room` refusal of a drop-in, in words.
+const kidsRoomRefusal = (names, ids) => {
+  const hit = ids.find((id) => names[id]);
+  const who = hit ? names[hit] : ids.length > 1 ? 'One of these rooms' : ids[0];
+  return `${hit || ids.length === 1 ? `The ${who}` : who} is a kids’ room. Only its parents or an admin can listen in, from the phone app.`;
+};
+
 const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   const waiting = s.status === 'waiting';
   const [msg, setMsg] = React.useState('');
   const [peer, setPeer] = React.useState('');
+  const kidsNames = useKidsRoomNames();
   const np = s.now_playing;
   // Offline: nothing reaches the room, so no song is shown as playing in it
   // (S2-14). Paused stays: the queue is where it was.
@@ -1428,8 +1454,11 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   // (full_duplex), and not already in a call. The server re-checks all
   // of this and refuses with a clear reason, but pre-filtering keeps the
   // dropdown honest.
+  // A kids' room is never offered: only its parents or an admin reach it,
+  // by listening in from the phone app.
   const peers = (sats || []).filter(
     p => p.room_id !== s.room_id && p.status === 'online' && p.full_duplex && !p.in_call_with
+      && !kidsNames[p.room_id]
   );
   const startDropIn = async () => {
     if (!peer) { fire('pick a room to drop in on'); return; }
@@ -1439,6 +1468,10 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
       fire(`dropping in: ${satSaid(s)} → ${peer}`);
       setPeer('');
     } catch (e) {
+      if (e && e.detail && e.detail.detail === 'kids_room') {
+        fire(kidsRoomRefusal(kidsNames, [peer, s.room_id]), { tone: 'warn' });
+        return;
+      }
       reportMutationFailure(fire, 'drop-in', e);
     }
   };
@@ -1554,6 +1587,10 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
           <div className="mono" style={{ fontSize: 11, color: 'var(--fg-faint)' }}>
             this room's mic can't do drop-in — it needs an echo-cancelling array (XVF3800)
           </div>
+        ) : kidsNames[s.room_id] ? (
+          <div className="kids-no-dropin" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+            This is a kids’ room, so drop-in calls can’t start here. Its parents or an admin can listen in, from the phone app.
+          </div>
         ) : (
           <div style={{ display: 'flex', gap: 8 }}>
             <select value={peer} onChange={e => setPeer(e.target.value)}
@@ -1572,6 +1609,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         <div className="mono" style={{ fontSize: 11, color: 'var(--fg-faint)', marginTop: 6 }}>
           live two-way audio — say "hang up" or use the button to end
         </div>
+        {typeof window.RoomCallHistory === 'function' && <window.RoomCallHistory room={s.room_id}/>}
       </div>
 
       <div style={{ padding: '12px 16px', display: 'grid', gridTemplateColumns: '110px 1fr', rowGap: 8, fontSize: 12, borderBottom: '1px solid var(--border-soft)' }}>
@@ -2286,6 +2324,205 @@ const RoomQuietHoursSettings = ({ room, fire }) => {
         </div>
       )}
       <div className="mono" style={{ fontSize: 11, color: 'var(--fg-faint)', marginTop: 6 }}>{SAT_QUIET_HELP}</div>
+    </div>
+  );
+};
+
+/* ---- Kids' room (1.6.0, domovoi/kids_room.py) ------------------------
+ * Admins mark this room as a kids' room, pick its parents, turn the chime
+ * off or on, and allow a parent's phone linked after they were picked.
+ * Listening itself is in the phone app. The listen log shows here to
+ * anyone the server lets read it (admins, and household members not
+ * marked as children); only admins can clear it. */
+const KIDS_WHY_NOT = {
+  no_device_key: 'hasn’t finished registering with the house',
+  shared_screen: 'is a shared screen',
+  parent_device_unconfirmed: 'was linked after you picked them: not allowed yet',
+};
+const KIDS_END = {
+  ended: 'ended', time_limit: 'ended at 30 minutes', not_allowed: 'stopped: no longer allowed',
+  not_kids_room: 'stopped: no longer a kids’ room',
+  room_ended: 'the room hung up', did_not_start: 'didn’t connect', failed: 'failed',
+};
+const KIDS_REFUSED = {
+  not_allowed: 'not a parent here', parent_device_unconfirmed: 'phone not allowed yet',
+  shared_screen: 'a shared screen', device_key_missing: 'unregistered phone',
+};
+const kidsWhen = (iso) => (iso ? new Date(iso).toLocaleString() : '');
+// What the room sees while someone listens, from the core's live word on
+// its device (`listen_sign`, domovoi/kids_listen.py). A device with no
+// light can still be listened to (owner, 2026-12-07); the screen and tray
+// parts are said only for a device that has them.
+const kidsSignText = (sign, chime) => {
+  const chimeOn = chime ? ', and the chime still plays' : '';
+  const chimeLone = chime ? ' The chime still plays.' : ' The chime is off, so nothing in the room shows it.';
+  if (sign === 'light') return 'The satellite’s light stays on while someone listens.';
+  if (sign === 'screen') return `This room’s device has no light. Listening shows on its screen${chimeOn}.`;
+  if (sign === 'tray') return `This room’s device has no light. Its tray icon shows the microphone is live while the tray app runs${chimeOn}.`;
+  if (sign === 'none') return `This room’s device has no light and no screen to show listening.${chimeLone}`;
+  return 'This room’s device is offline, so nobody can listen now. Once it’s back, this card says how listening shows there.';
+};
+const kidsWho = (e) => {
+  const who = e.person_name || (e.as_admin ? 'An admin' : 'Someone');
+  const on = e.device_name ? ` on ${e.device_name}` : '';
+  return `${who}${e.person_name && e.as_admin ? ' (admin)' : ''}${on}`;
+};
+const kidsLabelStyle = { fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em',
+                         color: 'var(--fg-muted)', fontWeight: 600, marginBottom: 6 };
+const kidsRowStyle = { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, padding: '3px 0' };
+
+const KidsListenLog = ({ room, fire }) => {
+  const { data, error, refresh } = useApiObject('/api/kids-rooms/log?limit=200', { quiet: true });
+  const [busy, setBusy] = React.useState(false);
+  if (error || !data) return null;
+  const rows = (data.entries || []).filter((e) => e.kind === 'cleared' || e.room_id === room);
+  if (!data.can_clear && !rows.some((e) => e.kind !== 'cleared')) return null;
+  const clear = async () => {
+    if (busy) return;
+    if (!await askConfirm('Clear the listen log for every kids’ room? Sessions still running stay, and a line saying you cleared it is kept.')) return;
+    setBusy(true);
+    try {
+      const r = await apiDelete('/api/kids-rooms/log');
+      fire(`Cleared ${r && typeof r.cleared === 'number' ? r.cleared : 0} entries`);
+      refresh();
+    } catch (e) { reportMutationFailure(fire, 'clear the listen log', e); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="kids-listen-log" style={{ marginTop: 12 }}>
+      <div style={kidsLabelStyle}>who listened</div>
+      {rows.length === 0 && <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Nobody has listened yet.</div>}
+      {rows.map((e) => (
+        <div key={e.id} style={{ fontSize: 12, padding: '4px 0', borderBottom: '1px solid var(--border-soft)' }}>
+          {e.kind === 'cleared' ? (
+            <span style={{ color: 'var(--fg-muted)' }}>
+              {kidsWho(e)} cleared the log ({e.cleared_count} {e.cleared_count === 1 ? 'entry' : 'entries'}), {kidsWhen(e.ended_at)}
+            </span>
+          ) : e.kind === 'refused' ? (
+            <span style={{ color: 'var(--warn-ink)' }}>
+              {kidsWho(e)} tried to listen and was refused ({KIDS_REFUSED[e.end_reason] || e.end_reason}), {kidsWhen(e.started_at)}
+            </span>
+          ) : (
+            <span>
+              <strong>{kidsWho(e)}</strong> listened from {kidsWhen(e.started_at)}
+              {e.live ? <span style={{ color: 'var(--err-ink)', fontWeight: 600 }}> · listening now</span>
+                : <> to {kidsWhen(e.ended_at)} ({KIDS_END[e.end_reason] || ((e.end_reason || '').startsWith('ended_by:') ? 'ended by ' + e.end_reason.slice(9) : e.end_reason)})</>}
+              {e.renewals > 0 && ` · renewed ${e.renewals}×`}
+              {e.chime === false && ' · no chime'}
+            </span>
+          )}
+        </div>
+      ))}
+      {data.can_clear && (
+        <div style={{ marginTop: 8 }}>
+          <Button variant="ghost" icon="trash-2" disabled={busy} onClick={clear}>Clear the listen log</Button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const KidsRoomSettings = ({ room, admin, fire }) => {
+  const { data, error, refresh } = useApiObject(admin ? '/api/kids-rooms' : null, { quiet: true });
+  const [busy, setBusy] = React.useState(false);
+  if (!admin) {
+    return (
+      <div className="kids-room-settings" style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-soft)' }}>
+        <KidsListenLog room={room} fire={fire}/>
+      </div>
+    );
+  }
+  const cfg = data ? (data.rooms || []).find((r) => r.room_id === room) || null : null;
+  const people = data ? data.people || [] : [];
+  const parentIds = cfg ? cfg.parents.map((p) => p.person_id) : [];
+  const path = `/api/kids-rooms/${encodeURIComponent(room)}`;
+  const run = async (fn, verb, said) => {
+    if (busy) return;
+    setBusy(true);
+    try { await fn(); if (said) fire(said); refresh(); }
+    catch (e) { reportMutationFailure(fire, verb, e); }
+    finally { setBusy(false); }
+  };
+  const save = (next, verb, said) => run(() => apiPut(path, {
+    enabled: true, chime: cfg ? cfg.chime : true, parents: parentIds, ...next,
+  }), verb, said);
+  const toggleRoom = async (on) => {
+    if (!on && !await askConfirm(`Stop treating the ${room} as a kids’ room? Its parents list goes, and ordinary drop-in calls can reach it again.`)) return;
+    save({ enabled: on }, on ? 'mark this as a kids’ room' : 'unmark this kids’ room',
+         on ? `${room} is a kids’ room now` : `${room} is an ordinary room now`);
+  };
+  const toggleParent = (id, on) => save(
+    { parents: on ? [...parentIds, id] : parentIds.filter((p) => p !== id) }, 'change who can listen');
+  const allow = (p) => run(() => apiPost(`${path}/parents/${p.person_id}/allow-devices`),
+                           'allow their devices', `${p.name}’s devices can listen now`);
+  const setChild = (p, on) => run(() => apiPut(`/api/kids-rooms/people/${p.id}/child`, { is_child: on }),
+                                  'change who is a child');
+
+  return (
+    <div className="kids-room-settings" style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-soft)' }}>
+      <div style={kidsLabelStyle}>kids’ room</div>
+      {error && !data && <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 6 }}>couldn’t read this setting: {String(error.message || error)}</div>}
+      <label style={{ ...kidsRowStyle, cursor: busy ? 'default' : 'pointer' }}>
+        <input type="checkbox" checked={!!cfg} disabled={busy || !data} onChange={(e) => toggleRoom(e.target.checked)}/>
+        This is a kids’ room
+      </label>
+      {cfg && (
+        <>
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)', margin: '8px 0 4px' }}>
+            Who can listen in from the phone app: any admin, and these parents.
+          </div>
+          {people.filter((p) => !p.is_child).map((p) => {
+            const chosen = cfg.parents.find((x) => x.person_id === p.id);
+            const waiting = chosen ? chosen.devices.filter((d) => d.why_not === 'parent_device_unconfirmed') : [];
+            return (
+              <div key={p.id} style={{ padding: '2px 0' }}>
+                <label style={{ ...kidsRowStyle, cursor: busy ? 'default' : 'pointer' }}>
+                  <input type="checkbox" checked={!!chosen} disabled={busy} onChange={(e) => toggleParent(p.id, e.target.checked)}/>
+                  {p.name}
+                </label>
+                {chosen && (
+                  <div style={{ margin: '0 0 4px 24px', fontSize: 12, color: 'var(--fg-muted)' }}>
+                    {chosen.devices.length === 0 && <div>No phone linked to {p.name} yet.</div>}
+                    {chosen.devices.map((d) => (
+                      <div key={d.device_id}>
+                        {d.name || d.device_id}: {d.can_listen ? 'can listen' : `can’t listen (${KIDS_WHY_NOT[d.why_not] || d.why_not})`}
+                      </div>
+                    ))}
+                    {waiting.length > 0 && (
+                      <Button variant="ghost" icon="check" disabled={busy} onClick={() => allow(chosen)}>
+                        Allow {p.name}’s devices
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <label style={{ ...kidsRowStyle, marginTop: 8, cursor: busy ? 'default' : 'pointer' }}>
+            <input type="checkbox" checked={cfg.chime} disabled={busy}
+                   onChange={(e) => save({ chime: e.target.checked }, 'change the chime',
+                                         e.target.checked ? 'The room will hear a chime' : 'No chime in this room')}/>
+            Play a chime in the room when someone starts or stops listening
+          </label>
+          <div className="kids-listen-sign" style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 6, lineHeight: 1.5 }}>
+            {kidsSignText(cfg.listen_sign, cfg.chime)}
+          </div>
+          <div className="mono" style={{ fontSize: 11, color: 'var(--fg-faint)', marginTop: 6, lineHeight: 1.5 }}>
+            Listening ends after {data.limit_minutes || 30} minutes unless it’s renewed. Nothing is recorded. It works on the home network only. Ordinary drop-in calls can’t reach this room.
+          </div>
+          <div style={{ ...kidsLabelStyle, marginTop: 12 }}>children</div>
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 4 }}>
+            Children can’t be parents here and can’t read the listen log.
+          </div>
+          {people.map((p) => (
+            <label key={p.id} style={{ ...kidsRowStyle, cursor: busy ? 'default' : 'pointer' }}>
+              <input type="checkbox" checked={p.is_child} disabled={busy} onChange={(e) => setChild(p, e.target.checked)}/>
+              {p.name} is a child
+            </label>
+          ))}
+        </>
+      )}
+      <KidsListenLog room={room} fire={fire}/>
     </div>
   );
 };
@@ -4969,7 +5206,10 @@ const RoomDrawer = ({ room, row = null, rooms = [], sats = [], admin, focus = nu
           {shown === 'notes'         && <RoomNotesBody room={roomId}/>}
           {shown === 'timers'        && <RoomTimersBody room={roomId} fire={fire}/>}
           {shown === 'settings'      && <RoomQuietHoursSettings room={roomId} fire={fire}/>}
+          {shown === 'settings'      && typeof window.RoomCallsSettings === 'function'
+                                     && <window.RoomCallsSettings room={roomId} admin={admin} fire={fire}/>}
           {shown === 'settings'      && <SatCaptureControl s={row} fire={fire} refresh={refresh}/>}
+          {shown === 'settings'      && room && <KidsRoomSettings room={roomId} admin={admin} fire={fire}/>}
           {shown === 'satellites' && opened && (
             <SatDeviceView sat={opened} room={room} roomRow={row} sats={sats} fire={fire} refresh={refresh}
                            onBack={list.length > 1 || room ? () => setOpenSat(null) : null} onClose={onClose}/>

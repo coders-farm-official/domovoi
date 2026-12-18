@@ -44,7 +44,7 @@ import Synchronization
 ///
 ///  - ``prepare(_:)`` is `async` and **takes or refreshes the proof**. The
 ///    client calls it once, in the async entry point, before the task
-///    starts — ``DomovoiClient/perform(_:mode:wsUpgrade:)`` and
+///    starts — ``DomovoiClient/perform(_:mode:wsUpgrade:sendIf:)`` and
 ///    ``DomovoiClient/checkDeviceToken(_:onlyTo:)`` both do — and only for a
 ///    request aimed at the ACTIVE SERVER, so a sweep, a radio stream and a
 ///    room still probe nothing. Note "the active server" and not "a request
@@ -238,14 +238,21 @@ public final class IdentityGate: TokenGate {
     /// **not** for a rotation, which on iOS is not a scene-phase change
     /// anyway (`.inactive`/`.background` is the line to watch, so the Kotlin's
     /// "not for a rotation" caveat is simply not a hazard here).
+    /// Whether the app is in the background right now, by this gate's own
+    /// mark: set by ``appBackgrounded()``, cleared by ``appForegrounded()``.
+    /// A holder built while the app is off screen starts off screen from it.
+    public var isBackgrounded: Bool { state.withLock { $0.backgroundedAt != nil } }
+
     public func appBackgrounded() {
         state.withLock { $0.backgroundedAt = clock() }
+        fire(.leftForeground)
     }
 
     /// The app is back on screen. After a spell in the background — any
     /// spell: the phone may have moved — every server proves itself again
     /// before the next token-bearing request. The first start is not a return.
     public func appForegrounded() {
+        defer { fire(.returnedToForeground) }
         let since: Int64? = state.withLock { state in
             guard let at = state.backgroundedAt else { return nil }
             state.backgroundedAt = nil
@@ -253,13 +260,63 @@ public final class IdentityGate: TokenGate {
             return at
         }
         guard let since else { return }
+        fire(.epochChanged)
         log("back in the foreground after \((clock() - since) / 1000) s; the server will have to prove its identity again")
     }
 
     private func bump(_ reason: String) {
         state.withLock { $0.epoch += 1 }
+        fire(.epochChanged)
         log(reason)
     }
+
+    // ---- who is told when a proof ends ---------------------------------------
+
+    /// Why a holder of a token-bearing page or address must let go.
+    public enum Event: Sendable, Equatable {
+        /// Every proof taken before this is stale: the network changed, a pin
+        /// was replaced, or the app came back after a spell in the background.
+        case epochChanged
+        /// The app is leaving the screen, at the point ``appBackgrounded()``
+        /// marks (before it can be suspended).
+        case leftForeground
+        /// ``appForegrounded()`` was called: the app is on screen again. Fired
+        /// after ``epochChanged`` when the return bumped the epoch.
+        case returnedToForeground
+    }
+
+    private struct Listeners {
+        var sinks: [Int: @Sendable (Event) -> Void] = [:]
+        var next = 1
+    }
+    private let listeners = Mutex(Listeners())
+
+    /// Be told whenever a proof ends for a reason the gate itself knows (the
+    /// cases of ``Event``). The 10-minute lapse is not one: nothing happens
+    /// at that moment, and its holders keep their own timer
+    /// (``ProofLease``). Called on whatever thread the cause came on; hop to
+    /// your own. Remove with ``removeEventSink(_:)``.
+    @discardableResult
+    public func onEvent(_ sink: @escaping @Sendable (Event) -> Void) -> Int {
+        listeners.withLock { l in
+            let token = l.next
+            l.next += 1
+            l.sinks[token] = sink
+            return token
+        }
+    }
+
+    public func removeEventSink(_ token: Int) {
+        listeners.withLock { _ = $0.sinks.removeValue(forKey: token) }
+    }
+
+    private func fire(_ event: Event) {
+        let sinks = listeners.withLock { Array($0.sinks.values) }
+        for sink in sinks { sink(event) }
+    }
+
+    /// The epoch, for a test that has to say a proof ended.
+    public var currentEpoch: Int64 { state.withLock { $0.epoch } }
 
     // ---- the async half: take or refresh the proof --------------------------
 
@@ -327,14 +384,33 @@ public final class IdentityGate: TokenGate {
         }
     }
 
-    private func attempt(_ base: ServerURL, _ key: String) async throws -> IdentityVerdict {
+    /// A **new** proof now, whether or not the cached one still stands, so a
+    /// holder of a token-bearing address can renew before the old one lapses
+    /// and the new one counts from here. True only when the server proved
+    /// itself (the token may go); a probe that fails leaves the old verdict
+    /// to run out on its own and answers false.
+    public func renew(_ base: ServerURL) async -> Bool {
+        let key = Self.pinKey(base)
+        do {
+            let verdict = try await probes.coalesced(key + "#renew", log: log) { [self] in
+                try await attempt(base, key, force: true)
+            }
+            return verdict.admitsToken
+        } catch {
+            return false
+        }
+    }
+
+    private func attempt(_ base: ServerURL, _ key: String, force: Bool = false) async throws -> IdentityVerdict {
+        var skipCache = force
         for _ in 0..<Self.proofAttempts {
             let generation = state.withLock { $0.epoch }
             let net = network()
             let now = clock()
-            if let entry = state.withLock({ $0.verdicts[key] }), holds(entry, generation, net, now) {
+            if !skipCache, let entry = state.withLock({ $0.verdicts[key] }), holds(entry, generation, net, now) {
                 return entry.verdict
             }
+            skipCache = false
             let verdict: IdentityVerdict
             do {
                 verdict = try await ask(base, key)

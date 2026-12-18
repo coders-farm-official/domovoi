@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Now Playing widget (widget/NowPlayingWidget.kt). One widget,
+     resizable: wide by default (four cells by one: art, words, buttons,
+     progress); narrowed below 200dp it is small (the art and play/pause).
+     No periodic update: it is redrawn when the media session changes, and
+     its progress moves only while something plays
+     (widget/NowPlayingWidgets.kt). -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/now_playing_widget_description"
+    android:initialLayout="@layout/now_playing_widget_wide"
+    android:minWidth="250dp"
+    android:minHeight="40dp"
+    android:minResizeWidth="40dp"
+    android:minResizeHeight="40dp"
+    android:previewImage="@drawable/now_playing_widget_preview"
+    android:previewLayout="@layout/now_playing_widget_preview"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

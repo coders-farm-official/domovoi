@@ -28,6 +28,12 @@ can't write a Windows file, so the choice goes through DomovoiHost
   a couple of minutes offline). :func:`status` says whether the VM runs on
   what ``.wslconfig`` says (``pending``), from the VM's own MemTotal and
   processor count.
+* **A choice made on Windows.** Setup's memory page and the tray's
+  "Memory ... change" set the memory limit on the Windows side
+  (windows/common/MemoryShare.cs). DomovoiHost then reports
+  ``chosen_from: "windows"``, and takes a request from here again only once
+  it is newer than that choice; :func:`status` then shows the choice, not
+  this core's older request.
 
 On a Linux box there is no such ceiling here (:func:`status` answers
 ``available: false``): the programs share the machine with nothing else
@@ -137,7 +143,11 @@ def read_report() -> dict[str, Any] | None:
     restart = doc.get("restart") if doc.get("restart") in RESTART_STATES else "none"
     written = doc.get("written_at")
     seen = doc.get("request_at")
+    chosen_from = doc.get("chosen_from")
     return {
+        # Where the choice was made last: "dashboard", "windows" (Setup or
+        # the tray) or None (a DomovoiHost from before 1.6.0).
+        "chosen_from": chosen_from if chosen_from in ("dashboard", "windows") else None,
         # The `at` of the request DomovoiHost last read (taken, clamped or
         # refused): how the page knows it has been seen.
         "request_at": seen if isinstance(seen, str) and _AT_RE.fullmatch(seen) else None,
@@ -209,6 +219,11 @@ def status(*, report: dict[str, Any] | None = None, running: dict[str, Any] | No
     pending_mem = not memory_matches(file_mem, running.get("memory_gb"))
     run_cpu = running.get("processors")
     pending_cpu = bool(file_cpu and run_cpu and file_cpu != run_cpu)
+    # A choice made on Windows after this core's request (which DomovoiHost
+    # has read): that request is history, and the page shows the choice.
+    if report.get("chosen_from") == "windows" and request and report.get("request_at") == request.get("at"):
+        request = None
+        from_disk = False
     # The core asked for something DomovoiHost hasn't read yet (it reads
     # every 30 s while Domovoi runs): by the request's `at`, which the
     # report echoes, since a clamped request's numbers never match.
@@ -242,6 +257,7 @@ def status(*, report: dict[str, Any] | None = None, running: dict[str, Any] | No
         "request_problem": report["request_problem"],
         "restart": report["restart"],
         "reported_at": report["reported_at"],
+        "chosen_from": report.get("chosen_from"),
         "warn_below_gb": WARN_BELOW_GB,
         "training_gb": TRAINING_GB,
     }

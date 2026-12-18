@@ -172,15 +172,23 @@ class PhoneQuestionsTest {
         assertEquals(null, PhoneQuestion.RINGER.permission)
     }
 
-    /** Approximate for "where am I"; precise, asked on its own, only for
-     *  the Wi-Fi name. */
-    @Test fun locationPrecision() = runBlocking {
+    /** Approximate location only, for "where am I" (owner, 2026-12-07): no
+     *  permission the chat asks for is precise location, and Android's
+     *  dialog is only ever asked for these. */
+    @Test fun locationIsApproximateOnly() {
         assertEquals(PhonePermission.LOCATION, PhoneQuestion.WHERE_AM_I.permission)
-        assertEquals(PhonePermission.PRECISE_LOCATION, PhoneQuestion.WIFI_NAME.permission)
-        val phone = FakePhone().also { it.permissions[PhonePermission.LOCATION] = PermissionState.GRANTED }
-        assertEquals(PhoneAnswer.Ask(PhonePermission.PRECISE_LOCATION, PhoneQuestion.WIFI_NAME), PhoneQuestions.answer(PhoneQuestion.WIFI_NAME, inputs(phone)))
-        assertTrue(PhonePermissions.reason(PhonePermission.PRECISE_LOCATION).contains("Wi-Fi"))
-        assertFalse(PhonePermissions.reason(PhonePermission.LOCATION).contains("Wi-Fi"))
+        assertEquals(null, PhoneQuestion.WIFI_NAME.permission)
+        assertEquals(listOf(PhonePermission.LOCATION, PhonePermission.CONTACTS, PhonePermission.CALENDAR), PhonePermission.entries)
+        assertEquals(listOf("android.permission.ACCESS_COARSE_LOCATION"), AppPhoneContext.androidPermissions(PhonePermission.LOCATION))
+        val asked = PhonePermission.entries.flatMap { AppPhoneContext.androidPermissions(it) }.toSet()
+        assertEquals(
+            setOf("android.permission.ACCESS_COARSE_LOCATION", "android.permission.READ_CONTACTS", "android.permission.READ_CALENDAR"),
+            asked,
+        )
+        PhonePermission.entries.forEach { p ->
+            assertFalse(p.name, PhonePermissions.reason(p).contains("Wi-Fi"))
+            assertFalse(p.name, PhonePermissions.title(p).contains("precise", ignoreCase = true))
+        }
     }
 
     @Test fun theSleepTimer() {
@@ -218,18 +226,30 @@ class PhoneQuestionsTest {
         assertTrue(where.text.startsWith("I can't see where the phone is"))
     }
 
-    @Test fun offWifiTheNetworksNameNeedsNoAsking() = runBlocking {
-        val phone = FakePhone().also { it.reader.network = NetworkReading(NetworkKind.MOBILE) }
-        val a = PhoneQuestions.answer(PhoneQuestion.WIFI_NAME, inputs(phone))
-        assertEquals(PhoneAnswer.Said("You're not on Wi-Fi: you're on mobile data."), a)
-        assertFalse(phone.reader.reads.contains("wifi"))
+    /** The app can't see the Wi-Fi network's name (it holds no precise
+     *  location), and says so plainly: never a permission card, never a
+     *  setting to turn on that would change nothing. */
+    @Test fun theWifiNameIsSaidPlainlyToBeUnseen() = runBlocking {
+        val phone = FakePhone()   // every permission still askable
+        val onWifi = PhoneQuestions.answer(PhoneQuestion.WIFI_NAME, inputs(phone))
+        assertEquals(PhoneAnswer.Said("You're on Wi-Fi, but I can't see the network's name. Android's Wi-Fi settings show it."), onWifi)
+        phone.reader.network = NetworkReading(NetworkKind.MOBILE)
+        assertEquals(PhoneAnswer.Said("You're not on Wi-Fi: you're on mobile data."), PhoneQuestions.answer(PhoneQuestion.WIFI_NAME, inputs(phone)))
+        phone.reader.network = null
+        val unknown = PhoneQuestions.answer(PhoneQuestion.WIFI_NAME, inputs(phone)) as PhoneAnswer.Said
+        assertEquals("I can't see the Wi-Fi network's name. Android's Wi-Fi settings show it.", unknown.text)
+        for (text in listOf((onWifi as PhoneAnswer.Said).text, unknown.text)) {
+            assertFalse(text, text.contains("precise", ignoreCase = true))
+            assertFalse(text, text.contains("permission", ignoreCase = true))
+            assertFalse(text, text.contains("settings for Domovoi"))
+        }
+        // Granting everything there is changes nothing: there is no name to read.
+        assertEquals(onWifi, PhoneQuestions.answer(PhoneQuestion.WIFI_NAME, inputs(granted())))
+        assertTrue(phone.declinedList.isEmpty())
     }
 
-    @Test fun withLocationTheNetworkAndThePlace() {
+    @Test fun withLocationThePlace() {
         val phone = granted()
-        assertEquals("You're on the Wi-Fi network \"HomeNet\".", say(PhoneQuestion.WIFI_NAME, phone))
-        phone.reader.wifi = null
-        assertTrue(say(PhoneQuestion.WIFI_NAME, phone).contains("precise location"))
         assertEquals(
             "The phone's last location is 47.6062° N, 122.3321° W (to about 20 m). I can't turn that into an address without the internet.",
             say(PhoneQuestion.WHERE_AM_I, phone),

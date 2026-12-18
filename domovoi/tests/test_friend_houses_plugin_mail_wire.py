@@ -83,7 +83,9 @@ async def test_loopback_nacks_each_reason(house, tmp_path, monkeypatch) -> None:
         full = await pair.mail("games", b'{"a":"2"}')
         assert full.reason is fs.Nack.FULL and full.retry_after == pm.FULL_RETRY_SEC
         # unavailable: paused (the time left), or not loaded yet
-        await q("UPDATE friend_houses_plugin_pairs SET paused_until = now() + interval '1 hour'")
+        # On the core's own clock (pm._now), which the answer is measured by: the
+        # database's now() can be a second off it, and the bound is exact.
+        await q("UPDATE friend_houses_plugin_pairs SET paused_until = to_timestamp(:t)", t=pm._now() + 3600)
         paused = await pair.mail("games", b'{"a":"3"}')
         assert paused.reason is fs.Nack.UNAVAILABLE and 3500 < paused.retry_after <= 3601
         # rate: the listener's buckets
@@ -171,7 +173,7 @@ async def test_sender_caps_first_then_mail_acked_and_caps_needed_cleared(house, 
         await _round()
         assert await q("SELECT 1 FROM friend_houses_plugin_outbox") == []
         caps = [e for e in pair.events if e["event"] == "caps"]
-        assert caps and caps[0]["apps"] == "games" and pair.events.index(caps[0]) < \
+        assert caps and caps[0]["apps"] == "core_unfriend,games" and pair.events.index(caps[0]) < \
             pair.events.index(core.seen[0])
         f = await q("SELECT caps_needed, caps_sent_at IS NOT NULL, peer_proto FROM friend_houses_friends")
         assert f == [(False, True, 2)]
@@ -185,7 +187,9 @@ async def test_l13b_the_remaining_ttl_goes_on_the_wire_and_too_little_expires_he
     pair, core = await _sender_pair(tmp_path, house, monkeypatch, [])
     try:
         await pm.send("games", "fa", b'{"a":"1"}', ttl_s=3600)
-        await q("UPDATE friend_houses_plugin_outbox SET expires_at = now() + interval '100 seconds'")
+        # The sender measures the time left on the core's clock (pm._now), so
+        # the expiry is set on it too (the database's now() can be a second off).
+        await q("UPDATE friend_houses_plugin_outbox SET expires_at = to_timestamp(:t)", t=pm._now() + 100)
         await _round()
         env = bytes.fromhex(core.seen[0]["envelope"])
         from domovoi.friend_houses import envelope as fe
@@ -193,7 +197,7 @@ async def test_l13b_the_remaining_ttl_goes_on_the_wire_and_too_little_expires_he
         body = fe.parse(env, sender=pair.a.house_key, recipient=pair.b.house_key).plugin
         assert 95 <= body.ttl_s <= 100
         await pm.send("games", "fa", b'{"a":"2"}')
-        await q("UPDATE friend_houses_plugin_outbox SET expires_at = now() + interval '10 seconds'")
+        await q("UPDATE friend_houses_plugin_outbox SET expires_at = to_timestamp(:t)", t=pm._now() + 10)
         await _round()
         assert len(core.seen) == 1 and await q("SELECT 1 FROM friend_houses_plugin_outbox") == []
     finally:
@@ -741,3 +745,14 @@ async def test_l13d_a_decoded_image_stays_in_the_row_across_a_restart(house, tmp
     await pm.recover_after_start()
     assert (await q("SELECT image_png, state FROM friend_houses_plugin_inbox")) == [(png, "decoded")]
     assert "octet_length(image_png)" in pm._BYTES["inbox"]     # it counts toward the inbox's bytes
+
+
+async def test_9c_a_plugin_sender_that_loses_its_route_rotates_the_onions_circuit() -> None:
+    from domovoi.friend_houses import connect as fc
+
+    sender = ps._Sender("f-route")
+    sender._route_failed()  # nothing dialled yet: nothing to rotate, no error
+    sender.onion = fid.onion_address(bytes([0x5C]) * 32)
+    before = fc.isolation_for(sender.onion)
+    sender._route_failed()
+    assert fc.isolation_for(sender.onion) != before

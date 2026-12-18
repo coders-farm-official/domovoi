@@ -26,9 +26,11 @@ final class DomovoiTorLibraryTests: XCTestCase {
     private static let files = [
         "DomovoiTor.xcframework/Info.plist",
         "DomovoiTor.xcframework/ios-arm64/Headers/domovoi_tor.h",
+        "DomovoiTor.xcframework/ios-arm64/Headers/domovoi_tor_pq.h",
         "DomovoiTor.xcframework/ios-arm64/Headers/module.modulemap",
         "DomovoiTor.xcframework/ios-arm64/libdomovoi_tor.a",
         "DomovoiTor.xcframework/ios-arm64_x86_64-simulator/Headers/domovoi_tor.h",
+        "DomovoiTor.xcframework/ios-arm64_x86_64-simulator/Headers/domovoi_tor_pq.h",
         "DomovoiTor.xcframework/ios-arm64_x86_64-simulator/Headers/module.modulemap",
         "DomovoiTor.xcframework/ios-arm64_x86_64-simulator/libdomovoi_tor.a",
     ]
@@ -57,7 +59,9 @@ final class DomovoiTorLibraryTests: XCTestCase {
     }
 
     /// The package downloads the recorded zip, from the release named for the
-    /// Arti that built it (BUILD-INFO.txt, the crate's Cargo.lock).
+    /// Arti that built it (BUILD-INFO.txt, the crate's Cargo.lock), with an
+    /// optional suffix for a rebuild on the same Arti (`-pq1`): the same rule
+    /// as release-assets.sh and the SBOM.
     func testThePackageFetchesTheRecordedZipFromThisArtisRelease() throws {
         let manifest = try String(contentsOf: Self.vendor.appendingPathComponent("Package.swift"), encoding: .utf8)
         let zip = try XCTUnwrap(try sums()["DomovoiTor.xcframework.zip"])
@@ -66,8 +70,12 @@ final class DomovoiTorLibraryTests: XCTestCase {
         let arti = try XCTUnwrap(value("arti-client: ", in: info))
         let lock = try String(contentsOf: Self.repo.appendingPathComponent("native/domovoi-tor/Cargo.lock"), encoding: .utf8)
         XCTAssertTrue(lock.contains("name = \"arti-client\"\nversion = \"\(arti)\""), "BUILD-INFO.txt's Arti is not Cargo.lock's")
-        XCTAssertTrue(manifest.contains(
-            "let release = \"https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-\(arti)\""))
+        let prefix = "let release = \"https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-"
+        let line = try XCTUnwrap(manifest.split(separator: "\n").first { $0.hasPrefix(prefix) }, "Package.swift has no release line")
+        let tag = String(line.dropFirst(prefix.count).dropLast())
+        XCTAssertTrue(line.hasSuffix("\""), String(line))
+        XCTAssertNotNil(tag.range(of: "^\(NSRegularExpression.escapedPattern(for: arti))(-[a-z0-9]+)?$", options: .regularExpression),
+                        "release tag domovoi-tor-arti-\(tag) is not for Arti \(arti)")
     }
 
     /// The xcframework on this Mac: the one `DOMOVOI_TOR_XCFRAMEWORK` names
@@ -101,9 +109,11 @@ final class DomovoiTorLibraryTests: XCTestCase {
     func testTheHeaderIsTheCratesAndTheModuleIsDomovoiTorFFI() throws {
         let base = try xcframework()
         let header = try Data(contentsOf: Self.repo.appendingPathComponent("native/domovoi-tor/include/domovoi_tor.h"))
+        let pqHeader = try Data(contentsOf: Self.repo.appendingPathComponent("native/domovoi-tor/include/domovoi_tor_pq.h"))
         for slice in ["ios-arm64", "ios-arm64_x86_64-simulator"] {
             let headers = base.appendingPathComponent("DomovoiTor.xcframework/\(slice)/Headers")
             XCTAssertEqual(try Data(contentsOf: headers.appendingPathComponent("domovoi_tor.h")), header, slice)
+            XCTAssertEqual(try Data(contentsOf: headers.appendingPathComponent("domovoi_tor_pq.h")), pqHeader, slice)
             let map = try String(contentsOf: headers.appendingPathComponent("module.modulemap"), encoding: .utf8)
             XCTAssertTrue(map.contains("module DomovoiTorFFI"), slice)
         }

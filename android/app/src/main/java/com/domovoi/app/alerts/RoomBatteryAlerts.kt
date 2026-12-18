@@ -362,7 +362,7 @@ class RoomBatteryAlerts(
     /** The background sync's tick: one read when on the home network. Never throws. */
     suspend fun onBackgroundTick() {
         if (!started) return
-        if (!runCatching { Discovery.onLan(ctx) }.getOrDefault(false)) return
+        if (!Discovery.onLanSettled(ctx)) return
         safely("battery warnings tick") { engine.refresh() }
     }
 

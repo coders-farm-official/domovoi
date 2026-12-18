@@ -39,7 +39,10 @@ public final class PrintingFilesOffer {
     /// What one row's menu offers: ``PrintingOffer/print``, the server's
     /// "save it as PDF first" sentence, or nothing at all.
     public func offer(for entry: FileEntry) -> PrintingOffer {
-        printingOffer(name: entry.name, isDir: entry.isDir, printers: data)
+        // A file from a friend house is never printed here: the house
+        // doesn't read it (the dashboard's row has no Print for it either).
+        guard !entry.isReceived else { return .none }
+        return printingOffer(name: entry.name, isDir: entry.isDir, printers: data)
     }
 
     /// Whether the header offers `scan`. See

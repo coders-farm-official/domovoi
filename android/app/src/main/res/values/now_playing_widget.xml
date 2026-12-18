@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Now Playing home-screen widget (widget/NowPlayingWidgets.kt): its
+     words and colours. The colours are the app's (ui/theme/Color.kt), light
+     here and dark in values-night: one amber accent, on play/pause. -->
+<resources>
+    <string name="now_playing_widget_label">Now playing</string>
+    <string name="now_playing_widget_description">What Domovoi is playing on this phone, or in the room it is playing to, with the buttons that fit it. Tap it to open the player.</string>
+    <string name="now_playing_nothing">Nothing playing</string>
+    <string name="now_playing_room_mode">This phone is a room</string>
+    <string name="now_playing_untitled">Untitled</string>
+    <string name="now_playing_artwork">Cover</string>
+    <string name="now_playing_play">Play</string>
+    <string name="now_playing_pause">Pause</string>
+    <string name="now_playing_stop">Stop</string>
+    <string name="now_playing_previous">Previous</string>
+    <string name="now_playing_next">Next</string>
+    <string name="now_playing_back">Back %1$d seconds</string>
+    <string name="now_playing_forward">Forward %1$d seconds</string>
+    <string name="now_playing_preview_title">Song title</string>
+    <string name="now_playing_preview_subtitle">Artist</string>
+
+    <color name="now_playing_widget_bg">#FFFFFFFF</color>
+    <color name="now_playing_widget_fg">#FF181611</color>
+    <color name="now_playing_widget_fg_muted">#FF58554F</color>
+    <color name="now_playing_widget_sunken">#FFF5F3F0</color>
+    <color name="now_playing_widget_track">#FFE6E4E1</color>
+    <color name="now_playing_widget_brand">#FFF2A618</color>
+    <color name="now_playing_widget_brand_fg">#FF281600</color>
+</resources>

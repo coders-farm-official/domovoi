@@ -71,10 +71,11 @@ public enum MusicPlayOn {
 
     /// The rooms a now-playing read offers: its rooms when the newest read
     /// answered, none while the house isn't answering (a stale list would
-    /// offer rooms the phone cannot reach).
-    public static func rooms(_ nowPlaying: [NowPlayingRoom]?, failed: Bool) -> [String] {
+    /// offer rooms the phone cannot reach). A room with no device connected
+    /// (`offline`, MUS-17/21) is no place to send the queue.
+    public static func rooms(_ nowPlaying: [NowPlayingRoom]?, failed: Bool, offline: Set<String> = []) -> [String] {
         guard !failed, let nowPlaying else { return [] }
-        return MusicPage.castRooms(nowPlaying)
+        return MusicPage.playableRooms(MusicPage.castRooms(nowPlaying), offline: offline)
     }
 }
 
@@ -86,6 +87,8 @@ public enum MusicPlayOn {
 public final class PlayOnRooms {
 
     public let nowPlaying: ApiRead<[NowPlayingRoom]>
+    /// The rooms with no device connected (MUS-17/21).
+    public let offline: OfflineRooms
 
     private let container: AppContainer
     private var eventSink: Int?
@@ -96,21 +99,26 @@ public final class PlayOnRooms {
         nowPlaying = ApiRead(in: container, eventTypes: MusicModel.nowPlayingEvents) {
             try await client.get("/api/music/now-playing", as: [NowPlayingRoom].self)
         }
+        offline = OfflineRooms(container: container)
     }
 
     /// The rooms to offer (``MusicPlayOn/rooms(_:failed:)``).
     public var rooms: [String] {
-        MusicPlayOn.rooms(nowPlaying.data, failed: nowPlaying.error != nil)
+        MusicPlayOn.rooms(nowPlaying.data, failed: nowPlaying.error != nil, offline: offline.names)
     }
 
     /// The sheet is up.
     public func start() {
         if eventSink == nil {
             eventSink = container.onStateEvent { [weak self] event in
-                Task { @MainActor in self?.nowPlaying.received(event) }
+                Task { @MainActor in
+                    self?.nowPlaying.received(event)
+                    self?.offline.received(event)
+                }
             }
         }
         nowPlaying.refresh()
+        offline.refresh()
     }
 
     /// The sheet is gone.
@@ -120,5 +128,6 @@ public final class PlayOnRooms {
             self.eventSink = nil
         }
         nowPlaying.stop()
+        offline.stop()
     }
 }

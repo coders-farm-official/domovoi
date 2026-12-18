@@ -35,6 +35,9 @@ struct LocalShellView: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// Calls from away (C2/C3): the rooms to call, while the gate shows it.
+    @Environment(AwayCallsModel.self) private var awayCalls: AwayCallsModel?
+
     /// This phone's own settings, open in place of the shell
     /// (``LocalSettingsView`` says why in place and not as a sheet).
     @State private var settingsOpen = false
@@ -108,6 +111,7 @@ struct LocalShellView: View {
             // 2026-11-19).
             if showsRoomModeEntry { RoomModeEntryLine() }
             if offersAwayChat { AwayChatEntry { awayChatOpen = true } }
+            if awayIsAway(model.screen), let awayCalls { AwayCallRoomsCard(calls: awayCalls) }
             TabView(selection: $model.localSelection) {
                 ForEach(model.localShellTabs, id: \.self) { route in
                     tab(route)

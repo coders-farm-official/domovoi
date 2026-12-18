@@ -23,6 +23,9 @@ class TimerBootReceiver : BroadcastReceiver() {
         // Room mode: nothing household is re-armed on a room phone.
         if (HouseholdLock.roomModeActive) return
         val app = context.applicationContext as? DomovoiApplication ?: return
+        // "Ring this phone at home" comes back after a reboot or an update
+        // when the person had it on (calls/; both are allowed to start it).
+        if (intent.action != ExactAlarms.ACTION_GRANT_CHANGED) runCatching { app.container.calls.ensureRunning() }
         val pending = goAsync()
         receiverScope.launch {
             try {

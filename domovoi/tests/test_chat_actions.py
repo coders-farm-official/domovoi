@@ -941,6 +941,7 @@ async def test_a_message_for_someone_from_away_is_read_back_then_announced(
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setitem(away_api._CORE, "heard", True)  # a core that has answered (R8-DAC2-1 web)
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
     away_keys.reset_bridge_secret()
     secret = away_keys.bridge_secret()
@@ -1528,6 +1529,7 @@ async def test_an_away_send_reaches_the_house_as_its_phone(away_db, monkeypatch,
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setitem(away_api._CORE, "heard", True)  # a core that has answered (R8-DAC2-1 web)
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
     away_keys.reset_bridge_secret()
     secret = away_keys.bridge_secret()
@@ -1618,6 +1620,7 @@ async def test_an_away_send_on_a_live_house_ends_with_its_reply(
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setitem(away_api._CORE, "heard", True)  # a core that has answered (R8-DAC2-1 web)
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
     web.down = core == "down"
     web.status = core if isinstance(core, int) else None
@@ -1683,6 +1686,7 @@ async def test_the_owners_polite_announce_from_away_is_read_back_then_broadcast(
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setitem(away_api._CORE, "heard", True)  # a core that has answered (R8-DAC2-1 web)
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
     away_keys.reset_bridge_secret()
     secret = away_keys.bridge_secret()
@@ -2274,8 +2278,12 @@ async def test_remember_to_is_a_memory_typed_and_by_voice(db_session, open_gate,
         viewer=Viewer(device_id=owned),
     )
     voice = await _say("remember to water the plants", person_id=alex)
-    assert typed["reply"] == "I'll remember: call Mom." and typed["matched_handler"] == "memory"
-    assert voice.text == "I'll remember: water the plants." and voice.matched_handler == "memory"
+    # Then the reminder offer (1.6.0, domovoi/tests/test_voice_chat_160.py).
+    assert typed["reply"] == "I'll remember: call Mom. Should I remind you at a time?"
+    assert typed["matched_handler"] == "memory"
+    assert voice.text == ("I'll remember: water the plants. Should I remind you at a time? "
+                          "Say a time, or no.")
+    assert voice.matched_handler == "memory"
     async with SessionLocal() as s:
         bodies = (await s.execute(text("SELECT body FROM memories WHERE person_id = :p ORDER BY id"),
                                   {"p": alex})).scalars().all()

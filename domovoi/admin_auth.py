@@ -2459,7 +2459,9 @@ async def run_while_admitted(
 
     ``still``, when given, is a no-argument coroutine function that answers
     the recheck instead (a socket whose admission is not one device-tier
-    result, such as the dashboard's state socket).
+    result, such as the dashboard's state socket). It may answer a string
+    instead of False: the socket is then closed 1008 with that reason (a
+    kids' room listen-in names its own cause, ``not_allowed``).
 
     Before CORE-44 only plugin sockets were re-checked: a drop-in opened
     with a household token kept carrying the room's microphone after the
@@ -2498,6 +2500,10 @@ async def run_while_admitted(
                     return
                 continue
             failures = 0
+            if isinstance(ok, str):
+                log.info("%s closed: %s", what, ok)
+                await _end(1008, ok[:120])
+                return
             if not ok:
                 log.info("%s closed: its credential no longer opens it", what)
                 await _end(1008, "household device token or admin session required")
@@ -2590,8 +2596,10 @@ DEVICE_TOKEN_QUERY = "device_token"
 # Scope (R7F-WEB-2): the cookie opens only the GET/HEAD routes behind
 # :func:`require_device_media` — the ones a page loads BY URL (pictures,
 # posters, streams, raw serves, exports, downloads; the set is pinned by
-# domovoi/tests/test_media_cookie.py) — plus plugin ``@device_endpoint``
-# GETs for now (domovoi/webkit.py explains why). It never opens a JSON
+# domovoi/tests/test_media_cookie.py) — plus a plugin's
+# ``@device_endpoint(by_url=True)`` GETs, and every device-tier GET of a
+# plugin that marks none (per plugin, SDK 1.27: domovoi/webkit.py
+# enforce_route_tier). It never opens a JSON
 # read the dashboard fetches with its headers (:func:`require_device_read`),
 # a write, or any other gate.
 #

@@ -151,6 +151,9 @@ struct RoomsView: View {
 
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Kids' room listen-in (1.6.0), the shell's (``AppShellView``).
+    @Environment(KidsListenModel.self) private var listen: KidsListenModel?
+
     var body: some View {
         content
             // **Both halves in `onAppear`/`onDisappear`, which is a change
@@ -314,6 +317,11 @@ struct RoomsView: View {
                 // Devices asking to join (1.5.0): only while this phone
                 // holds admin (``JoinRequestsCard``).
                 JoinRequestsCard(model: model)
+                // Kids' rooms this phone may listen to, and the listen log
+                // (1.6.0). Nothing at all when there is neither.
+                if let listen {
+                    KidsListenCard(listen: listen)
+                }
                 // The roster, always: a room is pushed on top of this screen
                 // now (D56), so this one stays mounted underneath rather
                 // than being swapped for the detail.

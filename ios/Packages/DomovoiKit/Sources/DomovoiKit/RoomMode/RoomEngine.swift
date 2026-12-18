@@ -417,6 +417,8 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             $0.micOpen = false
             $0.musicPlaying = false
             $0.peerRoom = nil
+            $0.listenIn = false
+            $0.listener = nil
         }
         let conts = watchers.withLock { w -> [AsyncStream<RoomStatus>.Continuation] in
             let c = Array(w.conts.values)

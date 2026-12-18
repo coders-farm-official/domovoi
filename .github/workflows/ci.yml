@@ -25,6 +25,27 @@
 #            deterministic property tests in the pytest shards are.
 #   web      any change beyond docs: the .jsx compile + duplicate globals,
 #            and web/openapi.json and the manual's content file up to date.
+#   fh-direct any change beyond docs: the fast-transfer helper
+#            (domovoi/fh_direct/): its lockfile checked (permissive licences,
+#            no DHT or relay packages), its Node tests, and its image built
+#            from the core's own context and run (domovoi/Dockerfile.fh-direct).
+#   fh-natlab the helper, the lab or core's fast-transfer rules changed:
+#            two friend houses behind simulated NATs (Linux network
+#            namespaces and iptables, as root on the runner), one pair per
+#            network situation of TRANSPORT.md section 5, each connecting or
+#            failing with the right reason (scripts/dev/fh_direct_natlab/).
+#   fh-listener any change beyond docs: the Friend Houses listener's image
+#            built from the core's own context (domovoi/Dockerfile.fh-listener,
+#            the pinned hash-locked cryptography), its ML-KEM self-check run
+#            inside it, and the shared vector file's invalid keys refused there
+#            (design note PQ-HYBRID 6.1).
+#   native-tor  native/ (or the shared vectors, or a workflow) changed:
+#            the phones' Rust library (native/domovoi-tor): cargo test
+#            (ML-KEM-768 known answers, the hybrid combiner, the Tor
+#            pipe's races), libcrux's `kyber` feature proven off, and a
+#            cargo check for Android (the JNI code compiles only there).
+#            The apps still ship the published binaries; this job builds
+#            nothing that ships.
 #   harness  scripts/linux/ changed: the bash harnesses in their pinned
 #            Linux containers (scripts/dev/run-linux-harness.sh all).
 #   android  the app or a file its build reads changed: unit tests and a
@@ -50,7 +71,7 @@
 #            installer the way release.yml's build-mac job does (mac/build.sh,
 #            a development build, nothing published), so the release's
 #            build is proven before release day.
-#   sbom     any change beyond docs: the release's three SBOMs
+#   sbom     any change beyond docs: the release's four SBOMs
 #            (scripts/release/sbom.py, the app's through Gradle), made the
 #            way release.yml makes them, so a release never finds them
 #            broken. An artifact (`domovoi-sboms`), never published.
@@ -107,6 +128,11 @@ jobs:
       ios: ${{ steps.filter.outputs.ios }}
       # For the mac job: mac/ or a workflow changed.
       mac: ${{ steps.filter.outputs.mac }}
+      # For the native-tor job: native/, the shared vectors or a workflow changed.
+      native: ${{ steps.filter.outputs.native }}
+      # For the fh-natlab job: the helper, the lab, core's fast-transfer rules
+      # and wire, or this workflow changed.
+      natlab: ${{ steps.filter.outputs.natlab }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,7 +145,7 @@ jobs:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          all() { for k in code harness android android_apk windows ios mac; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
+          all() { for k in code harness android android_apk windows ios mac native natlab; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
           if [ "$EVENT" != push ] && [ "$EVENT" != pull_request ]; then all "started by $EVENT"; exit 0; fi
           case "$BEFORE" in ''|0000000000000000000000000000000000000000) all "no previous commit to compare with"; exit 0 ;; esac
           if ! git fetch -q --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
@@ -151,6 +177,8 @@ jobs:
             echo "windows=$(has '^(windows/|domovoi/lan_name/|\.github/workflows/)')"
             echo "ios=$(has '^(ios/|native/|\.github/workflows/)')"
             echo "mac=$(has '^(mac/|\.github/workflows/)')"
+            echo "native=$(has '^(native/|domovoi/tests/vectors/|\.github/workflows/)')"
+            echo "natlab=$(has '^(domovoi/fh_direct/|scripts/dev/fh_direct_natlab/|domovoi/friend_houses/direct(_service|_wire)?\.py$|\.github/ci-natlab-requirements\.txt$|\.github/workflows/ci\.yml$)')"
           } >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
@@ -517,6 +545,190 @@ jobs:
           python scripts/manual/build_manual.py
           git diff --stat --exit-code -- web/static/manual-content.json \
             || { echo "::error file=web/static/manual-content.json::out of date: run python scripts/manual/build_manual.py and commit it"; exit 1; }
+
+  fh-direct:
+    name: fast-transfer helper (lockfile, tests, image)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # Exact, not "20": npm (bundled with Node) writes the tar's files, and the
+          # pin in domovoi/fh_direct/vendor.json came from this one (CI run 47926975290).
+          # The image runs Debian trixie's Node 20.
+          node-version: "20.20.2"
+      # TRANSPORT.md 1.2 and 11: only the connection and encryption layer
+      # ships; the packages carrying a public DHT, its bootstrap nodes or a
+      # relay never do, and every licence in the tree is permissive. The
+      # release's fh-direct job runs this same script, so the tar CI builds
+      # the image from is the one the release attaches, and both are held to
+      # the SHA-256 in domovoi/fh_direct/vendor.json that houses trust.
+      - name: Vendor node_modules.tar, as the release does (lockfile check, npm ci --ignore-scripts, nothing banned, libopus built, the pin)
+        run: bash scripts/dev/fh_direct_vendor.sh domovoi/fh_direct/node_modules.tar
+      # The vendored tar, for test houses (testvm) to seed without building
+      # libopus themselves; a house checks it against vendor.json's pin
+      # before use, so only a tar matching the pin is ever taken.
+      - name: Upload the vendored tar (domovoi-fh-direct-modules.tar)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: domovoi-fh-direct-modules
+          path: domovoi/fh_direct/node_modules.tar
+          if-no-files-found: error
+          retention-days: 7
+      - name: The helper's tests (real UDP sockets on loopback)
+        working-directory: domovoi/fh_direct
+        run: npm test
+      # The tar just made, handed in as it is (build_context): the pin may
+      # not name it yet, and the script above already held it to the pin.
+      - name: Build the image from the core's own build context
+        run: |
+          python3 -c 'import sys; sys.path.insert(0, "."); from domovoi.friend_houses import direct_runtime as d; sys.stdout.buffer.write(d.build_context(d.VENDOR_TAR.read_bytes()))' \
+            | docker build --memory 2g -t domovoi-fh-direct:ci -
+      - name: The image has its tools, and the helper answers
+        run: |
+          docker run --rm --memory 256m --memory-swap 256m --entrypoint sh domovoi-fh-direct:ci -c 'command -v upnpc && command -v natpmpc && node --version'
+          out=$( (echo '{"id":1,"op":"hello"}'; sleep 3) | docker run -i --rm --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges --memory 256m --memory-swap 256m \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=8m domovoi-fh-direct:ci --port 6372)
+          echo "$out"
+          echo "$out" | grep -q '"ev":"hello"' || { echo "::error::the helper didn't answer hello"; exit 1; }
+      # call.test.js includes Opus under the entrypoint's own
+      # --disallow-code-generation-from-strings (a child node started so);
+      # it must not skip here, where our libopus build is vendored.
+      - name: The helper's tests inside the image (Debian's Node.js, the vendored modules)
+        run: |
+          out=$(docker run --rm --network none --memory 1g --memory-swap 1g \
+            -v "$PWD/domovoi/fh_direct/test:/opt/fh-direct/test:ro" --entrypoint node domovoi-fh-direct:ci \
+            --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js /opt/fh-direct/test/pq.test.js /opt/fh-direct/test/call.test.js 2>&1) \
+            || { echo "$out"; exit 1; }
+          echo "$out"
+          if echo "$out" | grep -q "opus is not vendored here"; then
+            echo "::error::the Opus tests skipped inside the image: node_modules/.libopus/opus.wasm is missing"; exit 1
+          fi
+
+  # TRANSPORT.md 13 (P1): two houses behind two simulated NATs connect, or
+  # fail with the right reason, in every row of section 5 that can be
+  # simulated. Network namespaces need root: the runner's sudo, on a
+  # throwaway VM. The helper runs from the lockfile's node_modules on the
+  # runner's Node (the image's tests are the fh-direct job's); the driver
+  # imports core's own candidate list, step order and wire code.
+  fh-natlab:
+    name: fast-transfer helper behind simulated NATs
+    needs: changes
+    if: needs.changes.outputs.natlab == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20" # the Node.js Debian trixie ships in the image
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the helper from the lockfile (integrity hashes checked, no install scripts)
+        working-directory: domovoi/fh_direct
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install SQLAlchemy for the core import (pinned, hash-checked)
+        run: python -m pip install --require-hashes -r .github/ci-natlab-requirements.txt
+      - name: The tools the lab uses
+        run: |
+          ip -V
+          sudo iptables --version
+          sudo ip6tables --version
+          node --version
+          python --version
+          uname -r
+      - name: The NAT matrix (namespaces and iptables, as root)
+        run: |
+          # sudo drops the environment: the job summary's path goes along by hand.
+          sudo env "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" "$(command -v python)" -I \
+            scripts/dev/fh_direct_natlab/natlab.py --node "$(command -v node)"
+
+  native-tor:
+    name: phones' Rust library (cargo test)
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native/domovoi-tor
+    env:
+      # native/domovoi-tor/README.md, "Pins".
+      RUST_VERSION: "1.100.1"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The pinned Rust (rustup is on the runner)
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
+          rustup override set "$RUST_VERSION"
+          rustc --version && cargo --version
+      - name: cargo test (Cargo.lock as committed)
+        run: cargo test --locked
+      # PQ-HYBRID.md 6.2: FIPS 203 ML-KEM only, never round-3 Kyber, whatever
+      # another crate in the tree asks for (features unify across the graph).
+      - name: libcrux-ml-kem is the pinned one, with kyber off, on every target
+        run: |
+          tree=$(cargo tree --locked --target all -e features -i libcrux-ml-kem)
+          echo "$tree"
+          echo "$tree" | grep -q '^libcrux-ml-kem v0\.0\.12' || { echo "::error::libcrux-ml-kem isn't 0.0.12"; exit 1; }
+          if echo "$tree" | grep -q 'feature "kyber"'; then echo "::error::libcrux-ml-kem's kyber feature is on"; exit 1; fi
+      - name: The Android build type-checks (its JNI code compiles only for Android)
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          [ -n "$ndk" ] && [ -d "$ndk" ] || { echo "::error::no Android NDK on the runner"; exit 1; }
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo check --locked --lib --target aarch64-linux-android
+
+  fh-listener:
+    name: Friend Houses listener image (pinned cryptography, ML-KEM)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The listener's pins match the lock
+        run: python3 scripts/dev/fh_listener_requirements.py --check
+      - name: Build the image from the core's own build context
+        run: |
+          python3 -c 'import sys; sys.path.insert(0, "."); from domovoi.friend_houses import listener_runtime as l; sys.stdout.buffer.write(l.context_tar())' \
+            | docker build --memory 2g -t domovoi-fh-listener:ci -
+      - name: The ML-KEM self-check passes inside it, and invalid keys are refused
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --memory 256m --memory-swap 256m --entrypoint /opt/fh-venv/bin/python3 domovoi-fh-listener:ci \
+            -I -m domovoi.friend_houses.pq --selfcheck
+          docker run --rm --network none --read-only --cap-drop ALL --memory 256m --memory-swap 256m \
+            -v "$PWD/domovoi/tests/vectors:/vectors:ro" --entrypoint /opt/fh-venv/bin/python3 domovoi-fh-listener:ci \
+            -I -c 'import json; from domovoi.friend_houses import pq
+          d = json.load(open("/vectors/pq_hybrid.json"))
+          for v in d["invalid_ek"]:
+              try:
+                  pq.encapsulate(bytes.fromhex(v["ek"]))
+              except pq.PQRefused:
+                  continue
+              raise SystemExit("accepted an invalid key: " + v["why"])
+          for v in d["mlkem768"]:
+              priv, ek = pq.from_seed(bytes.fromhex(v["d"] + v["z"]))
+              assert ek.hex() == v["ek"] and pq.decapsulate(priv, bytes.fromhex(v["ct"])).hex() == v["ss"]
+          print("vectors ok")'
 
   harness:
     name: bash harnesses
@@ -980,11 +1192,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The server's and the web's SBOMs
+      - name: The server's, the web's and the iPhone's SBOMs
         run: |
           mkdir -p "$RUNNER_TEMP/sboms"
           python3 scripts/release/sbom.py server --out "$RUNNER_TEMP/sboms/domovoi-server.cdx.json"
           python3 scripts/release/sbom.py web --out "$RUNNER_TEMP/sboms/domovoi-web.cdx.json"
+          python3 scripts/release/sbom.py ios --out "$RUNNER_TEMP/sboms/domovoi-ios.cdx.json"
       - name: The app's SBOM
         working-directory: android
         run: |
@@ -1023,7 +1236,7 @@ jobs:
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

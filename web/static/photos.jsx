@@ -64,6 +64,11 @@ const PHOTOS_PAGE_SIZE = 40;
 // The page's two tabs (#photos/all, #photos/people); People only while
 // faces are shown here (PhotosPage).
 const PHOTOS_TABS = [{ id: 'all', label: 'Photos' }, { id: 'people', label: 'People' }];
+// The organizing views' addresses (1.6.0, photos_organize.jsx), known to the
+// route tab so a click on Favorites, Albums or Places isn't rewritten back to
+// #photos before that page takes over (PHO-22). Never drawn as tabs here.
+const PHOTOS_ORG_ROUTES = ['favorites', 'albums', 'album', 'places', 'place', 'similar'].map((id) => ({ id, label: id }));
+const PHOTOS_ROUTE_TABS = PHOTOS_TABS.concat(PHOTOS_ORG_ROUTES);
 
 // The People view an address names, from what follows #photos/people:
 // [] | ['person', id] | ['group', id] | ['hidden'].
@@ -117,19 +122,25 @@ const photosFromPersonItem = (it) => ({
  * details). Its label is the file's name, never a caption. A video also
  * gets an "Info" button over its corner (its details); a photo opens its
  * details by a tap on the tile itself. */
-const PhotosTile = ({ item, onOpen, onInfo }) => {
+const PhotosTile = ({ item, onOpen, onInfo, selecting = false, selected = false }) => {
   const video = item.kind === 'video';
   // A picture not made yet (204) loads when the worker says it is saved.
   const thumb = useMediaThumb(video ? photosPosterUrl(item.library_id, item.path)
                                     : photosThumbUrl(item.library_id, item.path));
   return (
     <div className="photos-tile-wrap">
-      <button type="button" className="photos-tile" onClick={() => onOpen(item)}
-              aria-label={`${video ? 'play' : 'open'} ${item.name}`}>
+      <button type="button" className={`photos-tile${selected ? ' photos-tile-selected' : ''}`} onClick={() => onOpen(item)}
+              aria-pressed={selecting ? selected : undefined}
+              aria-label={`${selecting ? (selected ? 'unselect' : 'select') : (video ? 'play' : 'open')} ${item.name}`}>
         <span className="photos-tile-img">
           <img src={thumb.src} onError={thumb.onError}
                style={thumb.waiting ? { visibility: 'hidden' } : undefined}
                alt="" loading="lazy" decoding="async" draggable={false}/>
+          {selecting && (
+            <span className="photos-tile-check" aria-hidden="true">
+              <Icon name={selected ? 'check' : 'square'} size={16}/>
+            </span>
+          )}
           {video && (
             <span className="photos-tile-badge">
               <Icon name="play" size={12}/>
@@ -141,7 +152,7 @@ const PhotosTile = ({ item, onOpen, onInfo }) => {
           <span className="photos-muted">{photosDay(item.taken_at)}</span>
         </span>
       </button>
-      {video && onInfo && item.id != null && (
+      {video && onInfo && item.id != null && !selecting && (
         <button type="button" className="photos-tile-info" title="Info"
                 aria-label={`info about ${item.name}`} onClick={() => onInfo(item)}>
           <Icon name="info" size={14}/><span>Info</span>
@@ -310,6 +321,7 @@ const PhotosDetails = ({ item, onClose, onPlayAt }) => {
           {a.vision_model && <PhotosFact label="Vision model"><span className="mono">{a.vision_model}</span></PhotosFact>}
         </dl>
         {d.missing && <div className="photos-muted">This file wasn’t there at the last look at the folder.</div>}
+        {typeof PhotosOrgDetailsExtras === 'function' && <PhotosOrgDetailsExtras item={item} d={d} onClose={onClose}/>}
 
         {!u.on && (
           <div className="photos-details-note">
@@ -425,7 +437,7 @@ const PhotosDetails = ({ item, onClose, onPlayAt }) => {
  * opens. `list` is a usePagedList whose items are already in the tile
  * shape. A video's tile plays it; its Info button (on the tile and in the
  * player) opens its details, whose moments play it from there. */
-const PhotosGrid = ({ list, noun = 'photos and videos' }) => {
+const PhotosGrid = ({ list, noun = 'photos and videos', sel = null, footer = undefined }) => {
   const [open, setOpen] = React.useState(null);
   const [playing, setPlaying] = React.useState(null);
   const asVideo = (item) => ({ library_id: item.library_id, rel: item.path, name: item.name });
@@ -443,9 +455,13 @@ const PhotosGrid = ({ list, noun = 'photos and videos' }) => {
   return (
     <>
       <div className="photos-grid">
-        {list.items.map((it) => <PhotosTile key={it.key} item={it} onOpen={pick} onInfo={info}/>)}
+        {list.items.map((it) => (
+          <PhotosTile key={it.key} item={it} onInfo={info}
+                      onOpen={sel && sel.selecting ? (x) => sel.toggle(x.id) : pick}
+                      selecting={!!(sel && sel.selecting)} selected={!!(sel && sel.selected.has(it.id))}/>
+        ))}
       </div>
-      <PagedListFooter list={list} noun={noun}/>
+      {footer !== undefined ? footer : <PagedListFooter list={list} noun={noun}/>}
       {open && <PhotosDetails item={open} onClose={() => setOpen(null)}
                               onPlayAt={open.kind === 'video' && canPlay ? playAt(open) : null}/>}
       {playing && canPlay && (
@@ -470,16 +486,16 @@ const photosTotals = (mu) => {
 };
 
 /* Why the grid is empty, said plainly, when the catalogue has no photo to
- * list: understanding is off (the catalogue only walks the folders while
- * it is on), or on and the first look at the folders hasn't finished.
+ * list: the first look at the folders hasn't found one yet (1.6.0: the
+ * catalogue walks the folders with understanding off too, and says so).
  * Either way, Files has the pictures meanwhile. */
 const PhotosNotReady = ({ mu, admin }) => {
   const s = (mu && mu.settings) || {};
   const files = <a className="home-link" href="#files">Files</a>;
   if (!s.enabled) {
     return (
-      <Empty title="understanding photos and videos is off"
-             sub={`Domovoi lists your photos here, and finds them by what is in them, once it is on. ${admin ? 'Turn it on' : 'An admin turns it on'} in Settings. Your pictures are in Files meanwhile.`}
+      <Empty title="no photos found yet"
+             sub={`Domovoi looks through Pictures and the other media folders every hour and lists your photos here by date. Videos are on the Videos page. Understanding photos and videos is off, so it doesn’t search by what is in them; ${admin ? 'turn it on' : 'an admin turns it on'} in Settings. Files shows the folders as they are.`}
              action={<><PhotosSettingsLink/> · {files}</>}/>
     );
   }
@@ -497,10 +513,12 @@ const PhotosNotReady = ({ mu, admin }) => {
 const PhotosProgressLine = ({ mu, admin }) => {
   const s = (mu && mu.settings) || {};
   const t = photosTotals(mu);
+  // A shared screen never matches towns (search drops place words there).
+  const shared = useSharedScreen();
   if (!s.enabled) {
     return (
       <div className="photos-progress" role="status">
-        <span>Understanding is off: these are listed by date, and found by their file names.</span>
+        <span>Understanding is off: these are listed by date, and found by their file names{s.places && !shared ? ' and towns' : ''}.</span>
         {admin ? <>{' '}<PhotosSettingsLink/></> : <span> An admin turns it on in Settings.</span>}
       </div>
     );
@@ -526,14 +544,25 @@ const PhotosLibrary = ({ guest }) => {
     { quiet: true, eventTypes: ['media_understanding.changed'] });
   const [q, setQ] = React.useState('');
   const [asked, setAsked] = React.useState('');
+  // Photos only (owner, 2026-12-06): videos live on the Videos page.
+  const kind = 'image';
+  // Photos organizing (1.6.0, photos_organize.jsx): the Timeline (date
+  // taken, newest first, with a month jump), "On this day" and select
+  // mode. Without that file the page is the search grid it was.
+  const org = typeof PHOTOS_ORG_TIMELINE === 'object' ? PHOTOS_ORG_TIMELINE : null;
+  const [month, setMonth] = React.useState('');
+  const sel = typeof usePhotosOrgSelect === 'function' ? usePhotosOrgSelect() : null;
 
-  // Every catalogued photo is listed at once, looked at or not (the search
-  // with no words is the catalogue, newest first); what understanding
-  // works out only adds to the tiles as it lands. Photos only: a video the
-  // server sends anyway is left off (it is on the Videos page).
+  // Every catalogued photo is listed at once, looked at or not (the
+  // Timeline, or the search with no words: the catalogue, newest first);
+  // what understanding works out only adds to the tiles as it lands.
+  // Photos only: a video the server sends anyway is left off (it is on the
+  // Videos page).
   const totals = photosTotals(mu);
   const ready = !!(mu && totals.total > 0);
-  const path = ready ? `/api/media/search?q=${encodeURIComponent(asked)}&kind=image` : null;
+  let path = null;
+  if (ready && org && !asked) path = org.path(kind, month);
+  else if (ready) path = `/api/media/search?q=${encodeURIComponent(asked)}&kind=${kind}`;
   const raw = usePagedList(path, { pageSize: PHOTOS_PAGE_SIZE, key: (h) => h.id, quiet: true });
   const list = { ...raw, items: raw.items.map(photosFromHit).filter((it) => it.kind !== 'video') };
 
@@ -555,12 +584,15 @@ const PhotosLibrary = ({ guest }) => {
         <Button type="submit" variant="primary" icon="search">Search</Button>
         {asked && <Button type="button" icon="x" onClick={clear}>clear</Button>}
       </form>
+      {org && !asked && <PhotosOrgMemoriesStrip sel={sel}/>}
+      {org && !asked && <PhotosOrgMonthJump kind={kind} month={month} onMonth={setMonth}/>}
+      {sel && <PhotosOrgSelectBar sel={sel} items={list.items}/>}
       {!list.loading && !list.error && list.items.length === 0 && (
         asked
           ? <Empty title="nothing found" sub="Try other words, or a time like “last summer” or “2023”."/>
           : <Empty title="no photos yet" sub="Put them in the Pictures library. Videos are on the Videos page." action={videos}/>
       )}
-      <PhotosGrid list={list} noun="photos"/>
+      <PhotosGrid list={list} sel={sel} noun="photos"/>
     </>
   );
 };
@@ -574,7 +606,7 @@ const PhotosPage = () => {
   const guest = useGuestViewer();
   const shared = useSharedScreen();
   const facesOn = useFacesPage();
-  const [tab, setTab, rest] = useRouteTab('photos', PHOTOS_TABS, 'all');
+  const [tab, setTab, rest] = useRouteTab('photos', typeof PhotosOrgTabs === 'function' ? PHOTOS_ROUTE_TABS : PHOTOS_TABS, 'all');
   const peopleShown = !!facesOn && !guest && !shared;
   const onPeople = peopleShown && tab === 'people';
   return (
@@ -582,11 +614,16 @@ const PhotosPage = () => {
       <PageHeader title="Photos"
                   sub={onPeople ? 'the people in your photos and videos; only this household sees them'
                                 : 'your photos, by what is in them and when'}/>
-      {peopleShown && (
-        <div className="photos-tabs">
-          <Tabs tabs={PHOTOS_TABS} value={onPeople ? 'people' : 'all'} onChange={setTab}/>
-        </div>
-      )}
+      {/* One tab strip. With photos organizing (1.6.0, photos_organize.jsx)
+          it is Timeline · Favorites · Albums · People · Places, People under
+          the same rule as here; without it, Photos · People. */}
+      {typeof PhotosOrgTabs === 'function' && !guest
+        ? <PhotosOrgTabs at={onPeople ? 'people' : 'timeline'}/>
+        : peopleShown && (
+          <div className="photos-tabs">
+            <Tabs tabs={PHOTOS_TABS} value={onPeople ? 'people' : 'all'} onChange={setTab}/>
+          </div>
+        )}
       {onPeople ? <PhotosPeople rest={rest}/> : <PhotosLibrary guest={guest}/>}
     </div>
   );
@@ -751,15 +788,29 @@ const FacesOverview = ({ admin, go }) => {
         {groups.length === 0
           ? <div className="photos-muted">{more ? 'no unnamed groups' : 'no unnamed groups yet'}</div>
           : (
-            <div className="faces-cards">
-              {groups.map((g) => (
-                <a key={g.group_id} className="faces-card" href={peopleHref({ at: 'group', id: g.group_id })}
-                   onClick={(e) => { e.preventDefault(); go({ at: 'group', id: g.group_id }); }}>
-                  <FacesPersonThumb groupId={g.group_id}/>
-                  <span className="photos-muted">{photosCount(g.faces)} faces</span>
-                </a>
-              ))}
-            </div>
+            <>
+              {/* Faces in photos from a friend house (1.6.0, owner question
+                  17): under their own "From <friend>" heading, never mixed
+                  with this house's people until someone names them. */}
+              {[null, ...Array.from(new Set(groups.map((g) => g.from_friend).filter(Boolean)))].map((from) => {
+                const these = groups.filter((g) => (g.from_friend || null) === from);
+                if (!these.length) return null;
+                return (
+                  <React.Fragment key={from || 'own'}>
+                    {from && <div className="label">From {from}</div>}
+                    <div className="faces-cards">
+                      {these.map((g) => (
+                        <a key={g.group_id} className="faces-card" href={peopleHref({ at: 'group', id: g.group_id })}
+                           onClick={(e) => { e.preventDefault(); go({ at: 'group', id: g.group_id }); }}>
+                          <FacesPersonThumb groupId={g.group_id}/>
+                          <span className="photos-muted">{photosCount(g.faces)} faces</span>
+                        </a>
+                      ))}
+                    </div>
+                  </React.Fragment>
+                );
+              })}
+            </>
           )}
         <div className="faces-row">
           <Button icon={more ? 'chevron-up' : 'chevron-down'} onClick={() => setMore(!more)}>

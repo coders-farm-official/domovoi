@@ -457,7 +457,9 @@ async def test_runs_broken_off_after_the_nonce_close_the_friend_file(tmp_path, c
             assert await run_to_the_nonce()
         assert not await run_to_the_nonce()  # closed: no nonce any more
         events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
-        assert events == [{"event": "invite_closed", "invite": f.invite_id.hex()}]
+        # each broken-off run is reported (core keeps the count: R8M-STRANGER-5)
+        used = {"event": "try_used", "invite": f.invite_id.hex()}
+        assert events == [used] * fp.ABANDONED_MAX + [{"event": "invite_closed", "invite": f.invite_id.hex()}]
 
         # The asking side: an inviter that sends its nonce and then hangs up
         # leaves a refusal marked as past the nonces.
@@ -516,7 +518,10 @@ async def _open_run(port, b_keys, f, invite_id=None):
     return w, nonce
 
 
-async def test_parallel_runs_on_one_friend_file_get_only_its_tries(tmp_path, capsys) -> None:
+async def test_parallel_runs_on_one_friend_file_get_only_one_try_at_a_time(tmp_path, capsys) -> None:
+    """Since Testing r21 (F-9) one run on a friend file at a time: two runs
+    finishing at once gave the two houses different codes. Parallel runs
+    get one try between them, never more than the file's tries."""
     from domovoi.friend_houses import listener as fl
 
     a_keys, f = _file(tmp_path)
@@ -530,7 +535,7 @@ async def test_parallel_runs_on_one_friend_file_get_only_its_tries(tmp_path, cap
         for w, _ in runs:
             w.close()
         await asyncio.sleep(0.1)
-    assert sum(got) == fp.ABANDONED_MAX
+    assert sum(got) == 1 <= fp.ABANDONED_MAX
 
 
 async def test_one_friend_file_cannot_spend_anothers_budget(tmp_path, monkeypatch) -> None:

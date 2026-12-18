@@ -174,21 +174,41 @@ from domovoi.db.session import SessionLocal, engine
 #   * `plugins` and `registered_values` — registry data owned by core boot /
 #     plugin registration, not by individual tests.
 TABLES_TO_TRUNCATE = [
+    # The house's Docker identity and adoption decisions (V106).
+    "house_identity",
+    "docker_adoptions",
+    # Whole-house backups made (V099).
+    "house_backups",
+    # The household's recipes (V100).
+    "recipes",
+    # The guest Wi-Fi card and the screens that show it (V096).
+    "guest_wifi",
+    "guest_wifi_screens",
     # Friend Houses (V066, V067): friends, friend files, requests, the epoch.
     "friend_houses_friends",
     "friend_houses_invites",
     "friend_houses_requests",
     "friend_houses_state",
+    "friend_houses_pq_log",  # V103: allowances without the hybrid protocol
     "friend_houses_messages",
     "friend_houses_spaces",
     "friend_houses_space_ops",
     "friend_houses_space_items",
     "friend_houses_blocked",
+    # V117: no foreign key, so no CASCADE reaches it; a goodbye left by one
+    # test made store.address_clash refuse the next test's friend statement
+    # (test_pq_hybrid_db, CI on ce87abe32).
+    "friend_houses_goodbyes",
     # Plugin mail (V084); they cascade from the friend row too.
     "friend_houses_plugin_pairs",
     "friend_houses_plugin_outbox",
     "friend_houses_plugin_inbox",
     "friend_houses_plugin_sender",
+    # Fast transfer (V098): the per-friend rows cascade from the friend;
+    # the attempt log and the daily counts don't.
+    "friend_houses_direct_friends",
+    "friend_houses_direct_attempts",
+    "friend_houses_direct_usage",
     "timers",
     # The fires ledger (V018). A fire one test left in a room made the next
     # test's "cancel the timer" there an acknowledgement ("Okay.", nothing
@@ -307,6 +327,21 @@ TABLES_TO_TRUNCATE = [
     "shared_queues",
     # Listen along (V089): the phones listening to a room's music.
     "music_listeners",
+    # Routines (V097) and their run log.
+    "routine_runs",
+    "routines",
+    # Phone backup (V101): limits, phones, folders, the manifest, uploads.
+    "phone_backup_uploads",
+    "phone_backup_files",
+    "phone_backup_folders",
+    "phone_backup_devices",
+    "phone_backup_limits",
+    # Kids' room listen-in (V102): the listen log, parents, kids' rooms.
+    "kids_listen_log",
+    "kids_room_parents",
+    "kids_rooms",
+    # Calls (V114): each person's ringing choices.
+    "call_prefs",
 ]
 
 
@@ -360,6 +395,25 @@ def fast_path_winner(transcript: str) -> str | None:
     return None
 
 
+_FH_BASELINE: list = []
+
+
+@pytest.fixture(autouse=True)
+def _reset_friend_houses_state():
+    """Every module-level container, lock and stateful object of
+    domovoi.friend_houses goes back to how it stood at import after each
+    test (domovoi/tests/fh_state_reset.py). Test-side only: three CI
+    failures on 2026-12-17 were state one test left for the next (a goodbye
+    row, clashing addresses, hybrid._HOUSE). The guard test
+    test_friend_houses_state_reset.py fails on anything it doesn't cover."""
+    if not _FH_BASELINE:
+        from domovoi.tests.fh_state_reset import Baseline
+
+        _FH_BASELINE.append(Baseline())
+    yield
+    _FH_BASELINE[0].restore()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_admin_config_dir(tmp_path, monkeypatch):
     """Point the admin-auth config dir (setup-code.txt home) at a tmp
@@ -399,6 +453,26 @@ def _isolate_command_captures(tmp_path, monkeypatch):
     other test opted in must never write household-speech-shaped files
     into the developer's real ~/.domovoi/captures."""
     monkeypatch.setattr(settings, "command_captures_dir", str(tmp_path / "command-captures"))
+
+
+@pytest.fixture(autouse=True)
+def _friend_houses_quick_retries_off(monkeypatch):
+    """Friend Houses' quick retries after a failed delivery or fast-transfer
+    CAPS (+30 s, +90 s; Testing r24) are off unless a test turns them on:
+    a test's fake friend that can't be reached would otherwise sleep them
+    out in every suite that drains its background work. Fresh counts too."""
+    from domovoi.friend_houses import direct_service, messages
+
+    monkeypatch.setattr(messages, "QUICK_RETRY_SEC", ())
+    monkeypatch.setattr(messages, "_FAILS", {})
+    monkeypatch.setattr(messages, "_QUICK", {})
+    monkeypatch.setattr(direct_service, "CAPS_RETRY_SEC", ())
+    monkeypatch.setattr(direct_service, "_CAPS_RETRY", {})
+    from domovoi.friend_houses import friending
+
+    monkeypatch.setattr(friending, "QUICK_RETRY_SEC", ())
+    monkeypatch.setattr(friending, "_QUICK_FAILS", {})
+    monkeypatch.setattr(friending, "_QUICK", {})
 
 
 @pytest.fixture(autouse=True)
@@ -495,6 +569,29 @@ def _no_groups():
     _reset()
     yield
     _reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_routine_words():
+    """No test starts with another test's routine names in the routines
+    handler's fast paths (domovoi/routines/triggers.py keeps them in
+    memory, as the core does)."""
+    from domovoi.routines import triggers
+
+    triggers.clear()
+    yield
+    triggers.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_cooking_sessions():
+    """No test starts in another test's cooking session (domovoi/recipes/
+    cooking.py keeps them in memory, as the core does)."""
+    from domovoi.recipes import cooking
+
+    cooking.clear()
+    yield
+    cooking.clear()
 
 
 def _armed_loop_watchdog() -> bool:
@@ -670,6 +767,31 @@ async def db_session():
     async with SessionLocal() as s:
         yield s
         await s.rollback()
+    await _back_to_pre_setup()
+
+
+async def _back_to_pre_setup() -> None:
+    """Leave the house as it was found: no admin. Every other table a test
+    wrote waits for the next ``db_session`` to empty it, but an admin row
+    changes what the NEXT test may do even when that test never asks for
+    the database: it ends the pre-setup grace, so every device-tier route
+    (``/api/devices/register`` first) answers 401. The chat tests that
+    register their own device (chat_devices.DeviceTestClient) take no
+    db_session and failed together, "X-Device-Token or admin session
+    required", whenever test_calls' or test_kids_room's web-route test (or
+    test_house_facts' recordings test) was the last db_session test their
+    xdist worker ran before them (CI #160). The same three deletes as
+    admin_auth.reset_admin, and only when there is something to delete
+    (most tests leave no admin; a DELETE of nothing still writes WAL)."""
+    async with engine.begin() as conn:
+        claimed = (await conn.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM admin_auth) OR EXISTS (SELECT 1 FROM admin_sessions) "
+            "OR EXISTS (SELECT 1 FROM admin_phone_grants)"
+        ))).scalar_one()
+        if claimed:
+            await conn.execute(text("DELETE FROM admin_sessions"))
+            await conn.execute(text("DELETE FROM admin_phone_grants"))
+            await conn.execute(text("DELETE FROM admin_auth"))
 
 
 # ─── pytest -n (pytest-xdist) and the known-failures summary ────────────────

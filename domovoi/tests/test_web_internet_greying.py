@@ -6,7 +6,8 @@ Each page reads the answer once from ``GET /api/config`` (its
 ``needs internet · Settings → Privacy → Internet`` title:
 
 * Models: Install (catalog cards and pull-by-name);
-* Plugins: install from GitHub (a zip install stays);
+* Plugins: install from a link stays open, saying only a repo on the home
+  network can be used (the server decides, 1.6.0); a zip install stays;
 * News: "poll now";
 * Satellites → prepare media: **Refresh caches** (Prepare stays);
 * Radio Stations: **Import FCC FM**, the online-stations scope (the page
@@ -95,7 +96,7 @@ def _scenarios(answer: str) -> dict:
             "setup": SETUP,
             "api": {**cfg, "GET /api/plugins": {"plugins": []}, "GET /api/config/version": {}},
             "script": ("h.render();"
-                       " const gh = h.find({ type: 'input', placeholder: 'https://github.com/org/repo[@ref]' });"
+                       " const gh = h.find({ type: 'input', placeholder: 'https://host/owner/repo[@tag]' });"
                        f" return {{ fetch: {_button('fetch & preview')}, zip: {_button('Install from zip')},"
                        "  gh: gh && h.plain(gh).props, calls: h.calls.length };"),
         },
@@ -188,10 +189,13 @@ def test_whisper_sizes_not_on_disk_are_greyed_under_never(driven) -> None:
     assert off["notOnDisk"] == on["notOnDisk"] == 1    # said on every answer
 
 
-def test_plugins_github_is_greyed_and_zip_stays(driven) -> None:
+def test_plugins_link_says_lan_only_and_zip_stays(driven) -> None:
+    """Under never a link on the home network still installs (the server
+    decides, before git runs), so the box stays open and says so."""
     off, on = driven["plugins_never"], driven["plugins_unset"]
-    assert _greyed(off["fetch"])
-    assert off["gh"]["disabled"] is True
+    lan_only = "internet access is off: only a repo on your home network can be used"
+    assert off["fetch"].get("title") == lan_only
+    assert not off["gh"].get("disabled") and off["gh"].get("title") == lan_only
     assert not off["zip"].get("disabled")             # a zip install needs no internet
     assert on["fetch"].get("title") != NEEDS and not on["gh"].get("disabled")
     assert off["calls"] == on["calls"] == 0

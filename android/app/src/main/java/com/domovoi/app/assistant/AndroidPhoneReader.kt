@@ -14,7 +14,6 @@ import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
@@ -31,8 +30,7 @@ import java.time.ZoneOffset
 /**
  * The phone's own readings for a phone chat (PhoneReader), each read when it
  * is asked and only then. None opens a connection or asks a server: the
- * network readings are ConnectivityManager's and WifiManager's view of the
- * phone's own link (NoNetworkTest names exactly which classes may be read
+ * network readings are ConnectivityManager's view of the phone's own link (NoNetworkTest names exactly which classes may be read
  * here). The location is the last fix Android already has, never a fresh
  * request, never turned into an address (that would go online).
  *
@@ -111,17 +109,8 @@ class AndroidPhoneReader(context: Context) : PhoneReader {
         DeviceReading(Build.MANUFACTURER, Build.MODEL, Build.VERSION.RELEASE, Build.VERSION.SDK_INT, info.totalMem)
     }.getOrNull()
 
-    /** Android names the Wi-Fi network only to an app with precise
-     *  location; "<unknown ssid>" otherwise. */
-    @Suppress("DEPRECATION")
-    override fun wifiName(): String? = runCatching {
-        if (!has(Manifest.permission.ACCESS_FINE_LOCATION)) return null
-        val ssid = ctx.getSystemService(WifiManager::class.java)?.connectionInfo?.ssid ?: return null
-        ssid.removeSurrounding("\"").takeIf { it.isNotBlank() && it != WifiManager.UNKNOWN_SSID && it != "<unknown ssid>" }
-    }.getOrNull()
-
     override fun location(): LocationReading? = runCatching {
-        if (!has(Manifest.permission.ACCESS_FINE_LOCATION) && !has(Manifest.permission.ACCESS_COARSE_LOCATION)) return null
+        if (!has(Manifest.permission.ACCESS_COARSE_LOCATION)) return null
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
         @Suppress("MissingPermission")
         val best = lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }

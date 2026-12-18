@@ -34,6 +34,7 @@ Every route that reaches this is admin-only, GETs included (finding 10).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import time
@@ -46,6 +47,7 @@ from domovoi import off_answers
 from domovoi.friend_houses import connect as fc
 from domovoi.friend_houses import friend_file as ff
 from domovoi.friend_houses import identity as fid
+from domovoi.friend_houses import limits
 from domovoi.friend_houses import pairing as fp
 from domovoi.friend_houses import presence
 from domovoi.friend_houses import session as fs
@@ -65,6 +67,14 @@ class FriendingError(Exception):
     """Something a person can fix; the message says how."""
 
 
+class FriendsFull(FriendingError):
+    """This house has :data:`limits.MAX_FRIENDS` friends, counting the
+    requests it sent and the friend files it handed out (HTTP 409)."""
+
+    def __init__(self) -> None:
+        super().__init__(limits.FRIENDS_FULL_WORDS)
+
+
 def _db():
     from domovoi.db.session import session_scope
 
@@ -75,6 +85,19 @@ def _service():
     from domovoi.friend_houses import service
 
     return service
+
+
+def _pq_ready() -> bool:
+    """Whether this house speaks the hybrid protocols now (the service's
+    word; a service without one, as in a test, is classical)."""
+    ready = getattr(_service(), "pq_ready", None)
+    return bool(ready()) if callable(ready) else False
+
+
+async def _hello_pq(peer):
+    """The DFH2 hello on ``peer``'s shard (a request or friend row)."""
+    hello = getattr(_service(), "hello_pq_for", None)
+    return await hello(peer) if callable(hello) else None
 
 
 def _new_id(prefix: str) -> str:
@@ -141,9 +164,11 @@ def _days(days: object) -> int:
 
 async def make_invite(*, days: int | None = None, label: str | None = None,
                       created_by: str | None = None) -> dict[str, Any]:
-    """Make a friend file. Returns the invite, with ``file`` (text and a
-    download name) when the pairing address is ready, which on a first run
-    can take a few minutes (the Tor image is built)."""
+    """Make a friend file. Returns the invite at once, with ``file`` (text
+    and a download name) when the pairing address is ready; otherwise the
+    page asks again (:func:`invite_with_file`) until it is: up to a minute
+    while Tor's next reload is due, a few minutes on a first run (the Tor
+    image is built)."""
     _require_on()
     days = _days(days) if days is not None else await invite_days_default()
     label = ff.clean_name(label)[:80] if label else None
@@ -151,11 +176,16 @@ async def make_invite(*, days: int | None = None, label: str | None = None,
         if len(await store.open_invites(s)) >= MAX_OPEN_INVITES:
             raise FriendingError(
                 f"There are already {MAX_OPEN_INVITES} unused friend files. Cancel one first.")
+        if await store.is_full(s):
+            raise FriendsFull()
         invite_id = secrets.token_hex(16)
+        # A house that speaks the hybrid pairing hands out v3 files only
+        # (PQ-HYBRID 2.4); the version is the invite's, signed in its file.
         await store.insert_invite(s, invite_id=invite_id, label=label, days=days,
-                                  created_by=created_by)
+                                  created_by=created_by,
+                                  version=ff.VERSION_PQ if _pq_ready() else ff.VERSION)
         await _set_notice(s, None)  # a new file answers a "file closed" notice
-    await _service().reconcile_within(60.0)
+    await _service().apply_soon()  # Tor follows in the background (r24)
     log.info("Friend Houses: made a friend file (%d days)", days)
     return await invite_with_file(invite_id)
 
@@ -176,8 +206,11 @@ async def invite_with_file(invite_id: str) -> dict[str, Any]:
         return out
     f = ff.make(keys, pairing_onion=pairing, invite_id=bytes.fromhex(invite_id),
                 expires_day=int(row["expires_at"].timestamp() // 86400) + 1,
-                name=await house_name())
-    out["file"] = {"text": f.to_text(), "filename": ff.filename_for(f.name)}
+                name=await house_name(), version=int(row.get("version") or ff.VERSION))
+    # A v3 file (hybrid pairing) says "from a newer Domovoi" on a house before
+    # 1.6.0; such a house can still make a file this one opens (retest 3, 8).
+    out["file"] = {"text": f.to_text(), "filename": ff.filename_for(f.name),
+                   "older_houses_cannot_use": f.version >= ff.VERSION_PQ}
     return out
 
 
@@ -195,7 +228,7 @@ async def cancel_invite(invite_id: str) -> bool:
     async with _db() as s:
         done = await store.cancel_invite(s, invite_id)
     if done:
-        await _service().reconcile()
+        await _service().apply_soon()  # Tor follows in the background (r24)
     return done
 
 
@@ -255,22 +288,28 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
     request_id = _new_id("r")
     async with _db() as s:
         if await store.friend_by_house(s, f.house_key):
-            raise FriendingError("You're already friends with that house.")
+            raise FriendingError(STILL_FRIENDS)
         if await store.request_by_house(s, "out", f.house_key):
             raise FriendingError("You've already asked that house. Wait for them to accept.")
+        if await store.is_full(s):
+            raise FriendsFull()
         if await store.session_key_taken(s, f.session_key):
             # A file naming a key a friend (or another request) already
             # uses would take that friend's place in the listener's list
             # and lock it out (audit R6 FH-11). No honest file does that.
             raise FriendingError("That friend file clashes with a friend house you already have. "
                                  "Ask for a new one.")
+        # The key given to that house goes on the lowest hidden address with
+        # room, and the request names that address: the friend made from it
+        # stays on it (FRIEND-SHARDS).
+        shard = await store.assign_shard(s)
         await store.insert_request(
             s, id=request_id, direction="out", state="unsent", house_key=f.house_key,
             session_key=f.session_key, their_name=f.name, local_name=name,
             invite_id=f.invite_id.hex(), reach_public=reach.public, reach_gift=reach.private,
-            friend_file=f.to_text(), days=min(days, MAX_DAYS + ACCEPT_GRACE_DAYS))
+            friend_file=f.to_text(), days=min(days, MAX_DAYS + ACCEPT_GRACE_DAYS), shard=shard)
     log.info("Friend Houses: friend file imported; asking %s", f.fingerprint)
-    await _service().reconcile_within(60.0)
+    await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()
     return {"id": request_id, "state": "unsent"}
 
@@ -278,7 +317,7 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
 async def deliver_request(row: dict[str, Any]) -> bool:
     """Try once to send an outgoing request. True when it arrived."""
     keys = fid.load()
-    hello = await _service().my_hello()
+    hello = await _service().hello_for(row)  # the shard this request holds its key on
     if keys is None or hello is None:
         return False
     try:
@@ -292,11 +331,32 @@ async def deliver_request(row: dict[str, Any]) -> bool:
             async with _db() as s:
                 await store.update_request(s, row["id"], last_error=reason)
         return False
+    statement = hello.statement
+    if f.version >= ff.VERSION_PQ:
+        # A v3 file is asked with the hybrid pairing only: this house must
+        # speak it too (its v2 statement goes in the request).
+        hello2 = await _hello_pq(row)
+        if hello2 is None:
+            reason = PQ_FILE_ERROR
+            if row["last_error"] != reason:
+                async with _db() as s:
+                    await store.update_request(s, row["id"], last_error=reason)
+            return False
+        statement = hello2.statement
     try:
-        r, w = await fc.open_stream(_service().socks_path(), onion=f.pairing_address)
-        code = await fp.ask(r, w, file=f, keys=keys, statement=hello.statement,
+        r, w = await fc.open_stream(_service().socks_path(), onion=f.pairing_address,
+                                    timeout=try_timeout(row["id"]), own_cut=True)
+        code = await fp.ask(r, w, file=f, keys=keys, statement=statement,
                             reach_private=row["reach_gift"], name=await house_name())
         w.close()
+    except fp.PairingFull:
+        # The other house is at its friend limit: shown on the request, and
+        # tried again later (it may have made room).
+        async with _db() as s:
+            await store.update_request(s, row["id"], attempts=row["attempts"] + 1,
+                                       last_error=limits.OTHER_HOUSE_FULL_WORDS)
+        _unreached(row["id"], "the other house is full", what="a friend request")
+        return False
     except (fc.Unreachable, fp.PairingRefused) as e:
         stop = isinstance(e, fp.PairingRefused) and e.after_nonces
         async with _db() as s:
@@ -311,7 +371,11 @@ async def deliver_request(row: dict[str, Any]) -> bool:
                                            last_error=str(e)[:200])
         if stop:
             log.warning("Friend Houses: a friend request was broken off partway; not retrying it")
+            _reached(row["id"])
+        else:
+            _unreached(row["id"], str(e), what="a friend request")
         return False
+    _reached(row["id"])
     async with _db() as s:
         # Sent: the file and our copy of the key we gave them are no longer needed.
         await store.update_request(s, row["id"], state="sent", code=code, friend_file=None,
@@ -321,6 +385,8 @@ async def deliver_request(row: dict[str, Any]) -> bool:
     return True
 
 
+PQ_FILE_ERROR = ("This friend file needs this house's future-proof connections, which aren't "
+                 "working right now. Restart Domovoi, or update it if this keeps happening.")
 STOPPED_ERROR = ("Stopped: the other house broke off partway through. Withdraw this "
                  "request and import the friend file again, or ask for a new one.")
 
@@ -346,24 +412,98 @@ async def on_request(event: dict[str, Any]) -> None:
         return
     from domovoi.friend_houses import blocking
 
+    own = fid.load()
+    if own is not None and statement.house_key == own.house_key:
+        log.warning("Friend Houses: a request naming this house's own key was dropped")
+        return
     if await blocking.is_blocked(statement.house_key):
         log.info("Friend Houses: a request from a blocked house was dropped")
         return
     async with _db() as s:
-        if not await store.use_invite(s, invite_id):
+        # A request on a file that is itself a place held (so the open
+        # files are not counted) is refused only by a house already at its
+        # limit. The listener normally answered "full" already.
+        if await store.is_full(s, invites=False) and await store.friend_by_house(s, statement.house_key) is None:
+            log.info("Friend Houses: a friend request was dropped: this house is at its friend limit")
+            return
+        # A house this one counts as a friend asks again on a file still
+        # open here, with another code: a new pairing, so on its side the
+        # old friendship is over (its removal notice was lost: Testing
+        # r22). The core cannot know that from the listener's word alone
+        # (R8M-STRANGER-3): the request is listed beside the friend, the
+        # file stays open, and an admin's accept replaces the old friendship.
+        friend = await store.friend_by_house(s, statement.house_key)
+        replaces = (friend is not None and friend.code != code
+                    and await store.invite_open(s, invite_id))
+    async with _db() as s:
+        invite_row = await store.invite(s, invite_id)
+        if replaces:
+            if not await store.invite_open(s, invite_id):
+                return
+        elif not await store.use_invite(s, invite_id):
             log.info("Friend Houses: a request on a used or closed friend file was dropped")
             return
-        if await store.friend_by_house(s, statement.house_key) or \
-                await store.request_by_house(s, "in", statement.house_key):
+        if not replaces and await store.friend_by_house(s, statement.house_key):
             log.info("Friend Houses: a repeat request from a known house was dropped")
             return
+        earlier = await store.request_by_house(s, "in", statement.house_key)
+        if earlier is not None:
+            if earlier["code"] == code:
+                log.info("Friend Houses: a repeat request from a known house was dropped")
+                return
+            await store.delete_request(s, earlier["id"])  # an earlier request, replaced by this pairing
         await store.insert_request(
             s, id=_new_id("r"), direction="in", state="waiting", house_key=statement.house_key,
             session_key=statement.session_key, statement=statement.to_bytes(),
             their_name=their_name, code=code, invite_id=invite_id,
-            reach_private=reach_private, days=REQUEST_WAIT_DAYS)
+            reach_private=reach_private, days=REQUEST_WAIT_DAYS,
+            shard=invite_row["shard"] if invite_row else 0)  # the address the friend file reserved
     log.info("Friend Houses: a friend request arrived (%s)", fid.fingerprint(statement.house_key))
     await _service().reconcile()  # the invite is used: maybe no pairing onion now
+
+
+SHARD_KEY_LOST_NOTICE = ("One of this house's hidden addresses came back with a new key, as if its key "
+                         "file was lost (a backup restored without it, say). Friends on it are being told "
+                         "the new address, but until they have heard it they can't reach this house. "
+                         "Check that the backup you restored includes every address folder.")
+
+
+async def note_shard_onions(onions: dict[int, bytes], *, moved: Any = None) -> list[int]:
+    """Remember each hidden address this house runs, and say so when one
+    comes back as a different onion than the one remembered: its key file
+    was lost (a backup restored without it), so the friends on it hold a
+    dead address. They are marked to be told the new one, and the page shows
+    a notice (the same honesty as a missing hybrid key). ``moved``: the shards
+    this house moved on purpose (a block; one number or several): not a loss. Returns the shards
+    found lost."""
+    lost: list[int] = []
+    async with _db() as s:
+        current = await store.household_settings(s)
+        known = dict(current.get("shard_onions") or {})
+        for m in ([] if moved is None else [moved] if isinstance(moved, int) else moved):
+            known.pop(str(m), None)  # a new address on purpose: remember the new one
+        for n, onion in sorted(onions.items()):
+            now = onion.hex()
+            before = known.get(str(n))
+            if before is not None and before != now:
+                lost.append(n)
+            known[str(n)] = now
+        if lost:
+            await s.execute(text(
+                "UPDATE friend_houses_friends SET announce_needed = TRUE, "
+                "move_acked_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_acked_at END, "
+                "move_ready_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_ready_at END, "
+                "move_loaded_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_loaded_at END "
+                "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"), {"sh": lost})
+            current["notice"] = {"kind": "shard_key_lost", "text": SHARD_KEY_LOST_NOTICE,
+                                 "at": datetime.now(timezone.utc).isoformat()}
+        if known != (current.get("shard_onions") or {}) or lost:
+            current["shard_onions"] = known
+            await store.save_household_settings(s, current)
+    if lost:
+        log.warning("Friend Houses: hidden address(es) %s came back with a new key; friends on them "
+                    "are being told", lost)
+    return lost
 
 
 INVITE_CLOSED_NOTICE = ("A friend file was closed after repeated failed tries. "
@@ -408,6 +548,52 @@ async def on_invite_closed(event: dict[str, Any]) -> None:
         log.warning("Friend Houses: %s", INVITE_CLOSED_NOTICE)
 
 
+_TRIES_KEY = "invite_tries"
+
+
+async def invite_tries(s) -> dict[str, int]:
+    """The tries at each open friend file's code already used (kept here,
+    so a listener start doesn't give them back: R8M-STRANGER-5)."""
+    raw = (await store.household_settings(s)).get(_TRIES_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): int(v) for k, v in raw.items() if isinstance(v, int) and not isinstance(v, bool)}
+
+
+async def on_try_used(event: dict[str, Any]) -> None:
+    """The listener's ``try_used`` event: a run on a friend file broke off
+    after this house's nonce went out, one look at the code. Counted per
+    file, kept in the database; at :data:`pairing.ABANDONED_MAX` the file is
+    closed for good (the listener tells too, ``invite_closed``)."""
+    invite_id = str(event.get("invite", ""))
+    if len(invite_id) != 32:
+        return
+    async with _db() as s:
+        if not await store.invite_open(s, invite_id):
+            return
+        current = await store.household_settings(s)
+        tries = current.get(_TRIES_KEY)
+        tries = dict(tries) if isinstance(tries, dict) else {}
+        # Files that are no longer open take their count with them.
+        open_ids = {i["id"] for i in await store.open_invites(s)}
+        tries = {k: v for k, v in tries.items() if k in open_ids}
+        tries[invite_id] = min(int(tries.get(invite_id, 0)) + 1, fp.ABANDONED_MAX)
+        current[_TRIES_KEY] = tries
+        await store.save_household_settings(s, current)
+        used_up = tries[invite_id] >= fp.ABANDONED_MAX
+    if used_up:
+        await on_invite_closed({"invite": invite_id})
+    else:
+        _service().listener_files_soon()
+
+
+#: Refusing a friend file or a request from a house that is still a friend
+#: HERE. That house may have removed this one and its notice never reached
+#: it (testing, 2026-12-12): say what to do, never a dead end.
+STILL_FRIENDS = ("That house is still one of your friend houses here. If it removed you, "
+                 "remove it here too, then add it again.")
+
+
 # ─── 4. accepting (house A) ───────────────────────────────────────────────
 
 
@@ -423,28 +609,50 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
         statement = fid.AddressStatement.parse(row["statement"])
         if statement is None:
             raise FriendingError("That request is damaged; ask them to send a new one.")
-        already = await store.friend_by_house(s, statement.house_key) is not None
+        old_friend = await store.friend_by_house(s, statement.house_key)
+        # The house asked again with another code, on a file still open
+        # here: on its side the old friendship is over, so the admin's
+        # accept replaces it (R8M-STRANGER-3; Testing r22).
+        replaces = (old_friend is not None and old_friend.code != row["code"]
+                    and row["invite_id"] is not None)
+        already = old_friend is not None and not replaces
         if already:
             # Both houses imported each other's files and theirs accepted
             # first: already friends (this used to be a 500, R6 FH-11).
             await store.delete_request(s, request_id)
     if already:
-        raise FriendingError("You're already friends with that house.")
+        raise FriendingError(STILL_FRIENDS)
+    if replaces:
+        log.warning("Friend Houses: a friend house asked to be friends again and was accepted; its old "
+                    "friendship here was removed")
+        await drop_friend(old_friend.id)
     async with _db() as s:
+        if replaces:
+            await store.use_invite(s, row["invite_id"])
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
             raise FriendingError("That house's address clashes with another friend house's. "
                                  "Ask them for a new friend file.")
+        if await store.is_full(s, except_house=statement.house_key):
+            raise FriendsFull()
+        # The friend lands on the address its friend file reserved (the
+        # request's shard) while that has room, else the lowest with room.
+        shard = await store.assign_shard(s, preferred=row["shard"], except_request=request_id)
         # Our own request to the same house is done with (R6 FH-11).
         await store.delete_requests_for(s, statement.house_key, "out")
         await store.insert_friend(
             s, id=friend_id, house_key=statement.house_key, session_key=statement.session_key,
             onion_key=statement.onion_key, statement=statement.to_bytes(),
             statement_at=statement.issued_at, reach_public=gift.public,
-            reach_private=row["reach_private"], local_name=name, code=row["code"], added_by=by)
+            reach_private=row["reach_private"], local_name=name, code=row["code"], added_by=by,
+            shard=shard)
         await store.update_request(s, request_id, state="accepted", local_name=name,
                                    reach_public=gift.public, reach_gift=gift.private)
     await _new_friend(name)
-    await _service().reconcile_within(60.0)
+    from domovoi.friend_houses import back_lookup
+
+    back_lookup.note_friend_added(statement.house_key)   # our accept may meet a locked-out onion
+    back_lookup.note_readd(statement.house_key)          # ... and the reconcile may restart for it
+    await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()
     return {"friend_id": friend_id, "name": name}
 
@@ -458,7 +666,7 @@ async def withdraw(request_id: str) -> bool:
             return False
         done = await store.delete_request(s, request_id)
     if done:
-        await _service().reconcile()  # withdraw their reach key from Tor
+        await _service().apply_soon()  # their reach key leaves Tor in the background
     return done
 
 
@@ -474,16 +682,25 @@ async def decline(request_id: str) -> bool:
 async def deliver_accept(row: dict[str, Any]) -> bool:
     """Tell the asking house it was accepted. True when it arrived."""
     keys = fid.load()
-    hello = await _service().my_hello()
     statement = fid.AddressStatement.parse(row["statement"] or b"")
-    if keys is None or hello is None or statement is None or row["reach_gift"] is None:
+    if statement is None:
+        return False
+    # The new friend hears this house's address on the shard it is on.
+    async with _db() as s:
+        friend_row = await store.friend_by_house(s, statement.house_key)
+    hello = await _service().hello_for(friend_row if friend_row is not None else row)
+    if keys is None or hello is None or row["reach_gift"] is None:
         return False
     friend = fs.Friend(statement.house_key, statement.session_key)
+    began = time.monotonic()
+    stage = "connecting"   # for the log line of a failed try (retest 11: one went unexplained)
     try:
         sess = await fc.open_session(_service().socks_path(), onion=statement.onion, keys=keys,
                                      me=hello, friend=friend)
         try:
+            stage = f"connected after {time.monotonic() - began:.1f} s, sending the accept"
             await sess.send(fs.Kind.ACCEPT, row["reach_gift"])
+            stage = f"accept sent after {time.monotonic() - began:.1f} s, waiting for its answer"
             kind, _ = await sess.recv(timeout=60)
             if kind is not fs.Kind.ACCEPT_OK:
                 raise fs.SessionRefused("no confirmation")
@@ -493,50 +710,114 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
         async with _db() as s:
             await store.update_request(s, row["id"], attempts=row["attempts"] + 1,
                                        last_error=str(e)[:200])
+        _unreached(row["id"], f"{e}; {stage}; {time.monotonic() - began:.1f} s in all", what="an accept")
         return False
+    _reached(row["id"])
     async with _db() as s:
         await store.delete_request(s, row["id"])  # the gift is gone with it
+        friend_row = await store.friend_by_house(s, statement.house_key)
     log.info("Friend Houses: the accept reached the new friend")
+    if friend_row is not None:
+        _caps_soon(friend_row.id, delay=CAPS_AFTER_ACCEPT_SEC)
     return True
+
+
+#: The accepting house's CAPS waits this long after its accept arrived, so
+#: the asking house has made it a friend in its listener first.
+CAPS_AFTER_ACCEPT_SEC = 10.0
+
+
+def _caps_soon(friend_id: str, *, delay: float = 0.0) -> None:
+    """This house's CAPS (with its feature words) to a brand-new friend now,
+    not at the next 5-minute pass (Testing r20: the word took 42 s to 4
+    minutes, and a removal in those first minutes sent nothing)."""
+    from domovoi.friend_houses import plugin_sender
+
+    async def go() -> None:
+        if delay:
+            await asyncio.sleep(delay)
+        plugin_sender.wake(friend_id)
+
+    try:
+        _service().spawn(go(), "friend-houses-caps-new-friend")
+    except Exception:  # noqa: BLE001 — the 5-minute pass sends it
+        pass
 
 
 # ─── 5. accepted (house B) ────────────────────────────────────────────────
 
 
-async def on_accepted(event: dict[str, Any]) -> None:
-    """The listener's ``accepted`` event: the house B asked has accepted."""
+async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
+    """The listener's ``accepted`` event: the house B asked has accepted.
+    True when it is settled (made a friend, a repeat, or dropped on
+    purpose, each logged): the listener then sends ACCEPT_OK. An exception
+    means it wasn't, and the accepting house tries again (Testing r26 F2).
+    ``settled`` (async, optional) is awaited once the new friend is
+    committed, before Tor's reconcile, which can take longer than the
+    listener waits for the answer."""
     try:
         statement = fid.AddressStatement.parse(bytes.fromhex(event["statement"]))
         gift = bytes.fromhex(event["reach_private"])
     except (KeyError, ValueError, TypeError):
         log.warning("Friend Houses: a malformed accept event was dropped")
-        return
+        return True
     if statement is None or len(gift) != 32:
-        return
+        log.warning("Friend Houses: an accept with a bad statement or key was dropped")
+        return True
     from domovoi.friend_houses import blocking
 
     if await blocking.is_blocked(statement.house_key):
-        return
+        log.info("Friend Houses: an accept from a blocked house was dropped")
+        return True
     async with _db() as s:
         existing = await store.friend_by_house(s, statement.house_key)
         if existing is not None:
-            return  # a repeat accept (our ACCEPT_OK was lost): already friends
+            return True  # a repeat accept (our ACCEPT_OK was lost): already friends
         row = await store.request_by_house(s, "out", statement.house_key)
+        if row is not None and row["state"] == "unsent" and row["session_key"] == statement.session_key:
+            # Our own request is still being sent: the other house saw it and
+            # accepted before deliver_request recorded it as sent (retest 6:
+            # an accept 0.4 s after the request was seen came about 26 s
+            # before that, was dropped as matching nothing and answered
+            # "stored", and this house never listed the friend). Not settled:
+            # the accepting house sends it again, by then onto a sent request.
+            log.info("Friend Houses: an accept came before this house finished sending its "
+                     "request; it will be sent again")
+            return False
         if row is None or row["state"] != "sent" or row["session_key"] != statement.session_key:
             log.info("Friend Houses: an accept that matches no request was dropped")
-            return
+            return True
         name = row["local_name"] or row["their_name"] or "A friend house"
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
-            log.warning("Friend Houses: an accept naming another friend's address was dropped")
-            return
+            # Not "stored": the accepting house keeps trying, and its page
+            # shows the friendship isn't made yet (R8M-FRIEND-6).
+            log.warning("Friend Houses: an accept naming another friend's address was not taken")
+            return False
+        # The key given to that house sits on the request's shard, and the
+        # request's statement named that shard's onion: the friend stays there.
+        shard = await store.assign_shard(s, preferred=row["shard"], except_request=row["id"])
         await store.insert_friend(
             s, id=_new_id("f"), house_key=statement.house_key, session_key=statement.session_key,
             onion_key=statement.onion_key, statement=statement.to_bytes(),
             statement_at=statement.issued_at, reach_public=row["reach_public"],
-            reach_private=gift, local_name=name, code=row["code"], added_by="accepted")
+            reach_private=gift, local_name=name, code=row["code"], added_by="accepted", shard=shard)
+        if shard != row["shard"]:
+            # Never in practice (the place was held): if it happens the friend
+            # knows the other address, so it is told this one.
+            await s.execute(text("UPDATE friend_houses_friends SET announce_needed = TRUE "
+                                 "WHERE house_key = :h"), {"h": statement.house_key})
         await store.delete_requests_for(s, statement.house_key)  # both directions (R6 FH-11)
+        new_id = (await store.friend_by_house(s, statement.house_key)).id
+    if settled is not None:
+        await settled()
     await _new_friend(name)
+    from domovoi.friend_houses import back_lookup
+
+    back_lookup.note_friend_added(statement.house_key)
+    back_lookup.note_readd(statement.house_key)
     await _service().reconcile()
+    _caps_soon(new_id)
+    return True
 
 
 # ─── friends ──────────────────────────────────────────────────────────────
@@ -640,19 +921,70 @@ async def recent_changes(days: int = 7) -> list[dict[str, Any]]:
             "WHERE apps_on AND state = 'active' AND apps_on_at > now() - make_interval(days => :d) "
             "UNION ALL SELECT 'shared_list', f.local_name, sp.title, sp.created_at "
             "FROM friend_houses_spaces sp JOIN friend_houses_friends f ON f.id = sp.friend_id "
-            "WHERE sp.origin = 'us' AND sp.state = 'active' "
+            "WHERE sp.origin = 'us' AND sp.state = 'active' AND sp.kind = 'list' "
             "AND sp.created_at > now() - make_interval(days => :d) "
             "ORDER BY 4 DESC LIMIT 20"), {"d": days})).all()
     return [{"kind": r[0], "friend": r[1], "list": r[2], "at": r[3].isoformat()} for r in rows]
 
 
 async def list_friends() -> list[dict[str, Any]]:
+    """The friends. ``protection`` (1.6.0, PQ-HYBRID 8): null, or the
+    friend's future-proof state for its card (the badge, an admin's
+    allowance, or "Can't connect safely"), with its words."""
+    from domovoi.friend_houses import hybrid
+
     async with _db() as s:
         rows = await store.active_friends(s)
+        pins = await hybrid.all_friends_pq(s)
+    by_house = {p.house_key: p for p in pins.values()}
+    ready = _pq_ready()
     return [{"id": f.id, "name": f.local_name, "fingerprint": fid.fingerprint(f.house_key),
              "house": f.house_key.hex(), "alert": f.alert, **presence.view(f.last_seen_at),
              "code": f.code, "verified": f.verified_at is not None,
-             "added_at": f.added_at.isoformat() if f.added_at else None} for f in rows]
+             "added_at": f.added_at.isoformat() if f.added_at else None, "close": f.close,
+             "protection": hybrid.card(by_house.get(f.house_key), ready=ready)} for f in rows]
+
+
+async def shards_view() -> list[dict[str, Any]]:
+    """This house's hidden addresses, for an admin's detail only (the
+    friends list is read by the whole household, so it never carries
+    these): ``[{"shard", "onion", "friends", "size", "moving"}]``. ``onion`` is the
+    address Tor runs now, or None while that one isn't running (an empty
+    address is kept but not served). Shard 0 is always listed."""
+    from domovoi.friend_houses import service
+
+    async with _db() as s:
+        counts = await store.shard_summary(s)
+        leaving = await store.shard_moving(s)
+    onions = service.shard_onions()
+    numbers = sorted({0} | set(counts) | set(onions) | set(leaving))
+    # ``moving``: friends being moved off this address (they hold a key on it
+    # until they have called in on their new one; shard_move.py).
+    return [{"shard": n, "onion": fid.onion_address(onions[n]) if n in onions else None,
+             "friends": counts.get(n, 0), "size": limits.SHARD_SIZE, "moving": leaving.get(n, 0)}
+            for n in numbers]
+
+
+async def friend_limits() -> dict[str, Any]:
+    """What the friends list says about the limits: ``close_max``,
+    ``friend_count`` (friends, requests sent and friend files out),
+    ``friend_max`` and ``close_note`` (the one-time note after an update
+    that had more than 8 friends)."""
+    async with _db() as s:
+        return {"close_max": limits.CLOSE_MAX, "friend_count": await store.friend_count(s),
+                "friend_max": limits.MAX_FRIENDS, "close_note": await store.close_note(s)}
+
+
+async def set_close(friend_id: str, close: bool) -> str:
+    """Make a friend close or not: "ok", "unknown" or "full" (see
+    :func:`store.set_close`)."""
+    async with _db() as s:
+        return await store.set_close(s, friend_id, close)
+
+
+async def dismiss_close_note() -> None:
+    async with _db() as s:
+        await store.clear_close_note(s)
 
 
 async def list_requests() -> list[dict[str, Any]]:
@@ -678,15 +1010,56 @@ async def rename(friend_id: str, local_name: str) -> bool:
 
 
 async def unfriend(friend_id: str) -> bool:
-    """Remove a friend. The listener refuses it from the next connection;
-    Tor's key is withdrawn at the next (batched) reload."""
-    from domovoi.friend_houses import plugin_mail
+    """Remove a friend. The friend's house is told (owner, 2026-12-08:
+    goodbye.py) before anything here is torn down: its shares end and it
+    hears, then the "removed you" notice is tried for a few seconds while
+    its keys are still here (and waits up to a week if it's offline). Then
+    the friend is dropped as before: the listener refuses it from the next
+    connection; Tor's key is withdrawn at the next (batched) reload."""
+    from domovoi.friend_houses import goodbye, shares
 
+    # Photos and files on the way stop now, and the friend hears it while it
+    # is still a friend (FRIEND-SHARES 3.5).
+    await shares.before_unfriend(friend_id)
+    async with _db() as s:
+        row = await store.friend(s, friend_id)
+    try:
+        queued = await goodbye.queue(friend_id) if row is not None else False
+    except Exception as e:  # noqa: BLE001 — a removal never fails for its notice
+        log.warning("Friend Houses: the removal notice couldn't be queued (%s)", type(e).__name__)
+        queued = False
+    done = await drop_friend(friend_id)
+    # The notice (or, removed before its CAPS came, this house's CAPS so it
+    # answers with its word) goes in the background: the removal returns at
+    # once (Testing r21: ~2 minutes for an unreachable friend). Its keys
+    # stay with the queued notice, so it can still be reached.
+    if queued:
+        _service().spawn(goodbye.send_now(row.house_key), "friend-houses-goodbye-send")
+    elif queued is None:
+        _service().spawn(goodbye.say_caps(row.house_key), "friend-houses-goodbye-caps")
+    return done
+
+
+async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcile_after: float = 0.0) -> bool:
+    """The friend goes from this house (a removal here, or the friend's own
+    notice that it removed this house). What already arrived stays."""
+    from domovoi.friend_houses import plugin_mail, shares
+
+    if removed_by_them:
+        await shares.before_unfriend(friend_id, tell=False)
     async with _db() as s:
         # The row is deleted below: lock it FOR UPDATE first, so the delete
         # is never an upgrade (plugin_mail's lock order).
         await plugin_mail.lock_friend_for_delete(s, friend_id)
         row = await store.friend(s, friend_id)
+        if row is not None:
+            # Its tag joins the ended ones: a late notice for it is told
+            # from one for a later friendship (goodbye.on_event).
+            from domovoi.friend_houses import goodbye, identity
+
+            keys = identity.load()
+            if keys is not None:
+                await goodbye.note_ended(s, row.house_key, goodbye.tag_for(row, keys.house_key))
         # Apps with friends (§6.9): the closure in the same transaction; the
         # friend row's delete then cascades to its pairs, mail and sender.
         pairs = await plugin_mail.close_pairs(s, friend_id=friend_id) if row is not None else []
@@ -695,17 +1068,155 @@ async def unfriend(friend_id: str) -> bool:
             # An accept still waiting to be delivered goes too (R6 FH-11).
             await store.delete_requests_for(s, row.house_key)
     if done:
-        log.warning("Friend Houses: a friend house was removed")
+        log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")
         await plugin_mail.after_close(pairs)
-        await _service().reconcile()
+        from domovoi.friend_houses import direct_service, messages
+
+        # Fast transfer's and the outbox's memory of this friendship go
+        # with it, so a re-friend starts clean (Testing r24).
+        direct_service.forget_friend(friend_id)
+        if row is not None:
+            messages.forget_house(row.house_key)
+        # The listener's files were rewritten just above (it refuses the
+        # friend from its next frame); Tor's key goes with a reconcile in the
+        # background. A removal never waits on one (Testing r22: a reconcile
+        # waits up to a minute to batch Tor reloads, or on a slow listener
+        # restart, and the removal took 17-67 s). After a notice from them
+        # it waits a moment more, so the ack leaves first (r20).
+        async def later() -> None:
+            if reconcile_after > 0:
+                await asyncio.sleep(reconcile_after)
+            await _service().reconcile()
+
+        _service().spawn(later(), "friend-houses-reconcile-after-removal")
     return done
 
 
 # ─── retries ──────────────────────────────────────────────────────────────
 
 
+_DELIVERING = {"lock": None, "again": False}
+
+#: A request or accept that couldn't reach the other house goes again on its
+#: own ladder, not only at the 5-minute pass: +30, +60, +120 s, then every
+#: 120 s, for about 11 minutes in all; after that the 5-minute pass takes
+#: it. Per request row. (Testing r25 M2: Tor reloads or restarts around an
+#: accept, and the friendship showed ~5.5 min later; retest 9: a new
+#: house's pairing address took ~4.5 min to be reachable, and the request
+#: then waited for the next 5-minute pass, 304 s in all.) Every try is one
+#: deliver_pending pass under its lock, so dials never stack: a try asked
+#: for while a pass (or a 180 s dial) runs makes that pass go once more.
+RETRY_LADDER_SEC: tuple[float, ...] = (30.0, 60.0, 120.0, 120.0, 120.0, 120.0, 120.0)
+QUICK_RETRY_SEC: tuple[float, ...] = RETRY_LADDER_SEC
+_QUICK_FAILS: dict[str, int] = {}
+_QUICK: dict[str, asyncio.Task] = {}
+
+#: How long one try of a REQUEST (its dial to the other house's pairing
+#: address) may dial before it counts as a failed try and the ladder above
+#: takes over: 45 s, then 90 s, then the full dial. Escalating, so a slow
+#: but working rendezvous on a slow Tor is not cut short on every try. A
+#: cut-short try is a time-out of this house's own (not one of Tor's), so it
+#: never counts toward "Tor looks stuck"; it does give the next try a new
+#: circuit (connect.fresh_route). An ACCEPT's dial is never cut: it goes to
+#: the friend's house onion, which back_lookup watches, and cutting it would
+#: hide the restart signal a locked-out lookup needs (Security, push B;
+#: design-notes/1.6.0/READD-RESTART.md covers the accept side).
+DIAL_TRY_SEC: tuple[float, ...] = (45.0, 90.0, fc.CONNECT_TIMEOUT_SEC)
+
+
+def try_timeout(row_id: str) -> float:
+    """This try's dial limit, by how many tries of the row failed so far."""
+    n = _QUICK_FAILS.get(row_id, 0)
+    return DIAL_TRY_SEC[min(n, len(DIAL_TRY_SEC) - 1)]
+
+
+def _reached(row_id: str) -> None:
+    _QUICK_FAILS.pop(row_id, None)
+    task = _QUICK.pop(row_id, None)
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+_WHY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,;:'()-")
+
+
+#: connect.dial's refusal while this house's DFH2 readiness is still unknown.
+NOT_READY_FOR_DFH2 = "this house isn't ready for DFH2 yet"
+
+
+def _why_words(why: str) -> str:
+    """A failure's reason for the log. Every reason that reaches it is this
+    house's own wording (the Unreachable, SessionRefused and PairingRefused
+    texts in connect, session and pairing are fixed strings, a local SOCKS
+    code number or a local frame kind's name; none carries what the other
+    house sent). As a backstop it is cut to plain ASCII letters, digits and
+    a few marks, 160 of them: no newline or control character gets through."""
+    return "".join(c for c in why if c in _WHY_CHARS)[:160] or "no reason given"
+
+
+def _unreached(row_id: str, why: str = "", *, what: str = "a request or accept") -> None:
+    """One more failed try for this request or accept: the next pass at
+    the next quick-retry time, while there is one. The log says why
+    (retest 11: a first accept failed with no reason anywhere once its row
+    was gone)."""
+    n = _QUICK_FAILS.get(row_id, 0)
+    _QUICK_FAILS[row_id] = n + 1
+    if n >= len(QUICK_RETRY_SEC):
+        log.info("Friend Houses: %s didn't get through (%s); the regular pass tries it again",
+                 what, _why_words(why))
+        return
+    old = _QUICK.get(row_id)
+    if old is not None and not old.done():
+        log.info("Friend Houses: %s didn't get through (%s); a try is already due", what, _why_words(why))
+        return
+
+    if why.startswith(NOT_READY_FOR_DFH2):
+        # Retest 13: this try goes again when this house speaks DFH2
+        # (service._pq_changed), usually within seconds; the timer is the
+        # latest it waits. Saying only "in 30 s" read as a 30 s wait.
+        log.info("Friend Houses: %s didn't get through (%s); it will be tried again as soon as this house "
+                 "speaks DFH2, at the latest in %d s", what, _why_words(why), int(QUICK_RETRY_SEC[n]))
+    else:
+        log.info("Friend Houses: %s didn't get through (%s); it will be tried again in %d s",
+                 what, _why_words(why), int(QUICK_RETRY_SEC[n]))
+
+    async def later() -> None:
+        await asyncio.sleep(QUICK_RETRY_SEC[n])
+        if _QUICK.get(row_id) is asyncio.current_task():
+            _QUICK.pop(row_id, None)
+        _service().schedule_deliveries()
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = _service().spawn(later(), "friend-houses-deliver-soon")
+    if isinstance(task, asyncio.Task):
+        _QUICK[row_id] = task
+
+
 async def deliver_pending() -> None:
-    """One pass: send unsent requests, deliver unsent accepts, drop expired."""
+    """One pass: send unsent requests, deliver unsent accepts, drop expired.
+    Never two at once (Testing r21, F-9: the import's pass and the retry
+    pass both asked the same friend file; both pairings completed at the
+    other house's listener, which kept the first code, while this house
+    kept the code of whichever finished last, and the two houses' codes
+    differed). A pass asked for while one runs runs once more after it."""
+    lock = _DELIVERING["lock"]
+    if lock is None:
+        lock = _DELIVERING["lock"] = asyncio.Lock()
+    if lock.locked():
+        _DELIVERING["again"] = True
+        return
+    async with lock:
+        while True:
+            _DELIVERING["again"] = False
+            await _deliver_pending_once()
+            if not _DELIVERING["again"]:
+                break
+
+
+async def _deliver_pending_once() -> None:
     async with _db() as s:
         dropped = await store.drop_expired(s)
         outgoing = await store.requests(s, direction="out", states=("unsent",))
@@ -725,9 +1236,11 @@ async def on_event(event: dict[str, Any]) -> None:
         if kind == "request":
             await on_request(event)
         elif kind == "accepted":
-            await on_accepted(event)
+            await on_accepted(event)  # the service answers these itself (_accept_and_answer)
         elif kind == "invite_closed":
             await on_invite_closed(event)
+        elif kind == "try_used":
+            await on_try_used(event)
     except Exception:  # noqa: BLE001 — one bad event never stops the others
         log.exception("Friend Houses: handling a %s event failed", kind)
 

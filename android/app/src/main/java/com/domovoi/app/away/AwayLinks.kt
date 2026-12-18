@@ -18,6 +18,19 @@ object AwayLinks {
         sessions += WeakReference(s)
     }
 
+    private val goneListeners = CopyOnWriteArrayList<(String) -> Unit>()
+
+    /** [listener] is told the house [server] is gone for away chat (forgotten,
+     *  unpaired, its enrolment removed or left, or it said revoked / away_off):
+     *  what the app holds only for that house (unsent messages) goes. */
+    fun onHouseGone(listener: (String) -> Unit) {
+        goneListeners += listener
+    }
+
+    fun houseGone(server: String) {
+        for (l in goneListeners) runCatching { l(server) }
+    }
+
     fun stopAll() {
         for (ref in sessions) runCatching { ref.get()?.let { it.stopNow(); it.forgetHeld() } }
         sessions.removeAll { it.get() == null }

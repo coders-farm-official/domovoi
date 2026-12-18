@@ -260,6 +260,11 @@ def _register_core_reapply_hooks() -> None:
         "ollama_tool_keep_alive", "ollama_num_ctx", "ollama_tool_num_ctx",
     ):
         reapply.on_reapply(field, schedule_llm_warmup)
+    # Memory use (domovoi/smart_memory.py): the loaded models get the new
+    # choice's keep-alive at once, and load now when it wants them ready.
+    from domovoi import smart_memory as _smart_memory
+
+    reapply.on_reapply("memory_use", _smart_memory.on_mode_change)
     reapply.on_reapply("log_level", _reapply_log_level)
     # The AI switch (domovoi/ai_features.py): settings takes the value the
     # save left in .env, where both processes read it (a failed write
@@ -392,10 +397,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     image_safety.configure_pillow()
 
+    # Plugin git work folders a stopped or killed core left behind, before
+    # any route can start a new one (domovoi/plugins_runtime/git_source.py).
+    from domovoi.plugins_runtime import git_source
+
+    git_source.sweep_at_start()
+
     # Which library signs and checks signatures here, said once at boot:
     # INFO with the cryptography and OpenSSL versions, ERROR on an install
     # without it (then nothing is signed; domovoi/crypto_backend.py).
     crypto_backend.backend()
+
+    # The internet answer and where it came from, said once at boot, so a
+    # log shows whether a download at start was allowed (retest 5, step 8).
+    from domovoi import egress as _egress
+
+    log.info("internet answer: %s", _egress.describe_policy())
 
     # Domovoi's own help (the manual, FAQ, troubleshooting) as the first
     # lookup source (domovoi/lookup.py, SDK 1.8): local, always on.
@@ -587,6 +604,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # leaves its half-made image and maybe its package container, removed
     # here (domovoi/kit_builder/jobs.py). In the background, off the loop.
     if not settings.use_stubs:
+        # A restore cut short by a restart leaves its staging folder
+        # (domovoi/house_backup/jobs.py); removed off the loop.
+        from domovoi.house_backup import jobs as house_backup_jobs
+
+        app.state.house_backup_tidy_task = asyncio.create_task(
+            asyncio.to_thread(house_backup_jobs.tidy_at_start), name="house-backup-tidy")
         from domovoi.kit_builder import jobs as kit_jobs
 
         app.state.offline_kit_tidy_task = asyncio.create_task(
@@ -618,6 +641,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     container_guard_engine.reset_guard(container_guard_engine.ContainerGuard())
     container_guard_engine.get_guard().compose_services()
+
+    # This house's Docker names (domovoi/docker_names.py, SDK 1.27): its
+    # identity, and the decisions about the bare-named containers an older
+    # core left (Friend Houses' adopted when they mount this house's
+    # folder). BEFORE the music players warm, Friend Houses reconciles or
+    # any plugin loads: nothing may name a container before the house
+    # knows its names. Not under stubs: no container is made there, and
+    # the suite's pinned names are the bare ones.
+    if not settings.use_stubs:
+        from domovoi import docker_names
+
+        await docker_names.boot(use_docker=True)
 
     # MPD: ensure the image exists and restart any rooms provisioned
     # in past runs so a Pi reconnect doesn't have to wait for a fresh
@@ -876,6 +911,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the socket closes; a ringing caller is NOT in active_dropins,
     # because no bridge exists yet.
     app.state.pending_dropins = {}
+    # Calls (1.6.0, domovoi/calls.py): the phones' ringing lines, the rooms
+    # ringing a person, the audio sockets they wait for. Memory only: when
+    # a phone could be rung is never written anywhere.
+    from domovoi import calls as _calls
+
+    _calls.registry(app)
+    # No call survives a restart: a call-log row a crash left open is closed
+    # as failed, so the history never shows a call "live" forever.
+    try:
+        from domovoi import calls_store as _calls_store
+
+        async with session_scope() as _s:
+            _closed = await _calls_store.close_open_calls(_s)
+        if _closed:
+            log.info("calls: closed %d call(s) left open by the last run", _closed)
+    except Exception as _e:  # noqa: BLE001 — the history's tidiness never blocks a start
+        log.warning("calls: open call rows not closed at start (%s)", type(_e).__name__)
 
     # ── Core background work — the declarative worker registry (§4.5) ──
     # Worker start/stop is data, not hand-wired code: every core
@@ -889,16 +941,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # implementation, tested once (dossier §7 inv. 5).
     #
     # Registration order is the canonical start order (shutdown reverses it):
-    #   timer_watcher → playback_state_sweeper → media_plays_pruner →
+    #   timer_watcher → routine_scheduler → playback_state_sweeper → media_plays_pruner →
     #   up_next_extender → music_listens_pruner →
     #   memory_extractor → lyrics_index → news_fetcher → wake_word_trainer →
-    #   podcast_feed_poller → calendar_feed_refresher → plugin_update_check →
+    #   podcast_feed_poller → calendar_feed_refresher →
     #   audiobook_indexer →
     #   room_book_positions →
     #   command_capture_pruner → support_session_pruner →
     #   acquisition_budget_sweeper → guests_seen_pruner →
     #   printer_status → print_jobs →
-    #   print_history → voice_history_pruner → container_guard →
+    #   print_history → voice_history_pruner → smart_memory → container_guard →
     #   media_catalog → media_understanding → scan_reader →
     #   listenbrainz_fetch →
     #   library_alias_fetch → lyrics_scan → lyrics_fetch →
@@ -925,6 +977,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.timer_delivery = TimerDelivery(app)
     WORKERS.add_worker(TimerWatcher(app=app), owner="core")
+    # Scheduled routines (1.6.0, domovoi/routines/scheduler.py), on the same
+    # runner as the timers: a DB poll that claims each time once.
+    from domovoi.workers.routine_scheduler import RoutineScheduler
+
+    WORKERS.add_worker(RoutineScheduler(app=app), owner="core")
     WORKERS.add_worker(PlaybackStateSweeper(app), owner="core")
     WORKERS.add_worker(MediaPlaysPruner(), owner="core")
     # The listening history (V051, Up next P1): each room's songs as they
@@ -949,11 +1006,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.workers.calendar_feed_refresher import CalendarFeedRefresher
 
     WORKERS.add_worker(CalendarFeedRefresher(), owner="core")
-    # Plugin update checks: a GitHub-installed plugin's repo, once a day,
-    # api.github.com only, never under "never" (workers/plugin_update_check.py).
-    from domovoi.workers.plugin_update_check import PluginUpdateChecker
-
-    WORKERS.add_worker(PluginUpdateChecker(), owner="core")
+    # No plugin update worker (owner decision 2026-12-09): plugin update
+    # checks run only when an admin clicks Check for updates or Check all
+    # (domovoi/plugins_runtime/update_check.py, git_source.py).
     # Update notices (1.5.0): a new signed Domovoi release, looked for once
     # a day and at start, only under the internet answer Yes and with
     # "Check for updates by itself" ticked (workers/update_notice_check.py).
@@ -1003,6 +1058,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.workers.voice_history_pruner import VoiceHistoryPruner
 
     WORKERS.add_worker(VoiceHistoryPruner(), owner="core")
+    # Memory use: Smart (1.6.0): the talking hours counted again, and the
+    # models loaded as a block of them begins (domovoi/smart_memory.py).
+    from domovoi.workers.smart_memory import SmartMemoryWorker
+
+    WORKERS.add_worker(SmartMemoryWorker(), owner="core")
     # The container guard's checks (domovoi/container_guard/): failures and
     # signs of tampering in the containers Domovoi expects.
     from domovoi.workers.container_guard import ContainerGuardWorker
@@ -1184,9 +1244,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Load the voice models into Ollama in the background, now that plugin
     # handlers are registered and the router's tool list is final — so the
     # first question after a restart doesn't pay the cold start. Never
-    # blocks boot (domovoi/llm_warmup.py).
+    # blocks boot (domovoi/llm_warmup.py). Memory use (1.6.0,
+    # domovoi/smart_memory.py) decides whether: inside the household's
+    # talking hours or in Always ready, so they are counted first; and
+    # they are forgotten whenever voice history is deleted.
+    from domovoi import smart_memory as _smart_memory
     from domovoi.llm_warmup import cancel_warm_up, schedule_warm_up
 
+    _smart_memory.subscribe_forgets()
+    if not settings.use_stubs:
+        await _smart_memory.refresh_hours()
     schedule_warm_up("boot")
     # The model queue (voice first) and how many answers at once, checked
     # again every few minutes (domovoi/model_slots.py). Not under stubs:
@@ -1347,6 +1414,18 @@ from domovoi.printing.routes import router as printing_router  # noqa: E402
 
 app.include_router(printing_router)
 
+# The guest Wi-Fi card (domovoi/guest_wifi_routes.py): household read and
+# print, admin set-up and chosen screens.
+from domovoi.guest_wifi_routes import router as guest_wifi_router  # noqa: E402
+
+app.include_router(guest_wifi_router)
+
+# Recipes and cooking mode (domovoi/recipes/routes.py): add a recipe from a
+# link (the one outbound fetch, on request), and a room's cooking step.
+from domovoi.recipes.routes import router as recipes_router  # noqa: E402
+
+app.include_router(recipes_router)
+
 # Reading scans (domovoi/scan_reader/routes.py): "What does it say?".
 from domovoi.scan_reader.routes import router as scan_reader_router  # noqa: E402
 
@@ -1357,6 +1436,11 @@ app.include_router(scan_reader_router)
 from domovoi.music_groups_routes import router as music_groups_router  # noqa: E402
 
 app.include_router(music_groups_router)
+
+# Routines (1.6.0, domovoi/routines/): make, change and run them.
+from domovoi.routines.routes import router as routines_router  # noqa: E402
+
+app.include_router(routines_router)
 
 # A room's player fetching a remote stream or file through the core (SDK
 # 1.17, domovoi/player_relay.py): open, the one-use token is the credential.
@@ -1376,17 +1460,42 @@ from domovoi.identity_backup_routes import router as identity_backup_router  # n
 
 app.include_router(identity_backup_router)
 
+# Whole-house backup and move (1.6.0, domovoi/house_backup/): admin-only
+# routes, and the "last backup" line of "Is my house OK?".
+from domovoi import house_backup  # noqa: E402
+from domovoi.house_backup.routes import router as house_backup_router  # noqa: E402
+
+app.include_router(house_backup_router)
+house_backup.register()
+
 # Away chat (1.5.0, domovoi/away/routes.py): the web says the phones
 # changed, and asks whether the away onion is up.
 from domovoi.away.routes import router as away_router  # noqa: E402
 
 app.include_router(away_router)
 
+# Faster direct connections between friend houses (1.6.0,
+# domovoi/friend_houses/direct_routes.py): settings, per friend, Test.
+from domovoi.friend_houses.direct_routes import router as fh_direct_router  # noqa: E402
+
+app.include_router(fh_direct_router)
+
+# Photos between friend houses (1.6.0, P2; domovoi/friend_houses/share_routes.py).
+from domovoi.friend_houses.share_routes import router as fh_share_router  # noqa: E402
+
+app.include_router(fh_share_router)
+
 # Recent problems (Settings → System → Health): this process's last
 # warnings and errors, an admin read (domovoi/recent_problems_routes.py).
 from domovoi.recent_problems_routes import router as recent_problems_router  # noqa: E402
 
 app.include_router(recent_problems_router)
+
+# "This is the house now": an admin undoes a wrong copy mark once the old
+# data folder is gone (domovoi/house_copy_routes.py).
+from domovoi.house_copy_routes import router as house_copy_router  # noqa: E402
+
+app.include_router(house_copy_router)
 
 # The model queue: the web's hold on a slot, and the Models page's status
 # line (domovoi/model_slots_routes.py).
@@ -1568,6 +1677,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
             # The web forwards the client's address (X-Forwarded-For): a
             # keyless caller's announcements count against it.
             caller_addr=admin_auth_mod.request_source(request),
+            # The chat path's guest rule (no household credential at all):
+            # a guest's typed turn never runs a routine (handlers/routines.py).
+            guest=await admin_auth_mod.request_is_guest(request),
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})
@@ -3437,6 +3549,12 @@ def _room_media_snapshot() -> dict[str, Any]:
     return room_media.snapshot()
 
 
+def _listen_signs() -> dict[str, str]:
+    from domovoi.kids_listen import listen_sign
+
+    return {room: listen_sign(sess) for room, sess in app.state.active_sessions.items()}
+
+
 @app.get("/v1/admin/snapshot", dependencies=[Depends(require_device_read)])
 async def admin_snapshot() -> dict[str, Any]:
     """Process-state snapshot for the web UI's poll loop.
@@ -3603,6 +3721,11 @@ async def admin_snapshot() -> dict[str, Any]:
             sid for sid, sess in (getattr(app.state, "active_satellites", None) or {}).items()
             if "mic_dsp" in satellite_abilities.session_abilities(sess).names
         ),
+        # How each connected room device shows a kids' room listen-in
+        # (1.6.0, domovoi/kids_listen.py listen_sign): "light", "screen",
+        # "tray" or "none", by room (the device a listen-in reaches). Read
+        # by the kids' room card, which says plainly what the room will see.
+        "satellite_listen_sign": _listen_signs(),
         # Per-room active TTS voice (what each Pi reported via voice_status),
         # so the web UI can show which voice a device is actually speaking in.
         # None for a room means it's on the registry default.
@@ -3642,6 +3765,10 @@ async def admin_snapshot() -> dict[str, Any]:
         # its 1.5 s poll, so the change reaches every open page without a
         # restart. Carries nothing else from the config.
         "home_problems_visibility": settings.home_problems_visibility,
+        # "Memory use" (smart / always_ready / lowest), for the web's own
+        # model calls (the text chat, a plugin's): its settings copy goes
+        # stale on a save. The choice only, never the learned hours.
+        "memory_use": settings.memory_use,
         # Whether a guest (no household credential) may use a playing
         # room's queue and transport (domovoi/guest_queue.py). Live here for the same
         # reason: the web hop refuses a guest itself while it is off, and
@@ -3767,6 +3894,17 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="drop-in is disabled")
 
     code = dropin_feasibility(app, body.initiator_room, body.target_room)
+    if code == OK:
+        # A kids' room (1.6.0) is reached only by a listen-in from a
+        # parent's or an admin's phone (/v1/kids-listen), never a call.
+        # Either side: a call started from here opens BOTH rooms'
+        # microphones, and nobody in the "initiator" room asked for it.
+        from domovoi import kids_room
+
+        for room in (body.target_room, body.initiator_room):
+            if await kids_room.is_kids_room(room):
+                code = "kids_room"
+                break
     if code != OK:
         status = {
             "same_room": 400,
@@ -3781,7 +3919,12 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     if initiator is None or target is None:  # raced since feasibility check
         raise HTTPException(status_code=404, detail="room not connected")
 
-    if getattr(settings, "dropin_accept_mode", "auto") == "ring":
+    from domovoi import calls_store
+
+    # Ring mode rings; so does a target room whose "Ask first for calls
+    # from away and in quiet hours" is on, in its quiet hours (1.6.0).
+    if (getattr(settings, "dropin_accept_mode", "auto") == "ring"
+            or await calls_store.asks_first_now(body.target_room)):
         await initiator._prompt_target_for_dropin(target)
         return {
             "status": "ringing",
@@ -3806,13 +3949,28 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     # Device tier, like the start above.
     dependencies=[Depends(require_device)],
 )
-async def admin_dropin_end(body: _AdminDropInEndBody) -> dict[str, Any]:
+async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[str, Any]:
     """Hang up whatever drop-in ``room_id`` is in (Feature 4). 404 when the
-    room isn't in a call."""
+    room isn't in a call. A kids' room listen-in (1.6.0) ends only for
+    someone who may listen to that room, or an admin (403 with the kids'
+    room code), and the listen log names who ended it (R8-KIDS-2)."""
     sessions: dict[str, Any] = app.state.active_sessions
     sess = sessions.get(body.room_id)
     if sess is None or sess.dropin_peer is None:
         raise HTTPException(status_code=404, detail="room not in a call")
+    peer = sess.dropin_peer
+    if getattr(peer, "kids_listen", False):
+        from domovoi import kids_room
+        from domovoi.db.session import session_scope
+
+        async with session_scope() as s:
+            who = await kids_room.listener_from(request, s)
+            code = None
+            if not who.admin:
+                _, code = await kids_room.authorize(s, peer.room.room_id, who)
+        if code is not None:
+            raise HTTPException(status_code=403, detail=code)
+        peer.end_reason = kids_room.ended_by_reason(who)
     peer_room = sess.dropin_peer.room_id
     await sess._end_dropin(ended_by=body.room_id, status="ended")
     return {"ended": True, "peer": peer_room}
@@ -4174,6 +4332,27 @@ async def updates_notice() -> dict[str, Any]:
     return await update_notice.notice()
 
 
+@app.get(
+    "/v1/house-check",
+    # The device tier's read half, like the update notice it includes: a
+    # paired phone or browser, or an admin; never an unpaired guest.
+    dependencies=[Depends(require_device_read)],
+)
+async def house_check_read(request: Request) -> dict[str, Any]:
+    """The house check, "is my house OK?" (1.6.0, domovoi/house_check.py): ``{ok, summary,
+    problems, notes, checks, admin, checked_at}`` from what the house
+    already knows. An admin's answer (a live sign-in, the dashboard cookie,
+    or the pre-setup grace) adds the numbers and reasons Health keeps for
+    an admin; everyone else gets the plain words."""
+    from domovoi import house_check
+
+    try:
+        admin = await check_admin_request(request) in ("ok", "cookie-only", "pre-setup")
+    except Exception:  # noqa: BLE001 — can't tell: the household's answer
+        admin = False
+    return await house_check.gather(request.app, admin=admin)
+
+
 @app.post(
     "/v1/admin/version/pull",
     # Security tier: this changes the code on disk that the core and
@@ -4231,6 +4410,36 @@ async def admin_version_dev_notice_dismiss() -> dict[str, Any]:
     signed" notice (git_version.dev_channel_migration) has been read: it
     doesn't come back. Changes nothing else. Answers ``{ok: true}``."""
     return await git_version.dev_notice_dismiss()
+
+
+class _PutBackBody(BaseModel):
+    # Both commits the Version card showed (files_not_installed): the
+    # put-back goes ahead only while they are still what it would do.
+    checkout_sha: str = Field(..., min_length=40, max_length=64)
+    installed_sha: str = Field(..., min_length=40, max_length=64)
+
+
+@app.post(
+    "/v1/admin/version/put-back",
+    # Security tier, like the pull: it moves the code on disk that this
+    # process and /v1/satellite-code serve from. Bearer-only; 501 until an
+    # admin password exists.
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
+    """After a refused update left the program files at a commit the
+    update unit never installed (``files_not_installed`` in
+    ``GET /v1/admin/version``), put them back to the one it last applied
+    (``git_version.put_back_files``: ``git reset --keep``, as the service
+    user). Only on this request, never by itself. Answers ``{ok, changed,
+    sha, version, message, error, restart_needed}``; refused with ``ok:
+    false`` and the reason, nothing changed, when the files no longer match
+    what the card showed, while a restart or update is under way, or while
+    tracked files have local changes. Restarts nothing.
+
+    Not held by the container guard's freeze: it moves the files back to
+    the version the update unit installed, never to new code."""
+    return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
 
 
 @app.post(
@@ -4868,6 +5077,10 @@ _FH_HOUSEHOLD = [Depends(admin_auth_mod.require_device_after_setup)]
 
 
 def _fh_error(e: Exception) -> HTTPException:
+    from domovoi.friend_houses import friending
+
+    if isinstance(e, friending.FriendsFull):
+        return HTTPException(status_code=409, detail=str(e))
     return HTTPException(status_code=400, detail=str(e))
 
 
@@ -4905,6 +5118,11 @@ async def admin_friend_houses_status() -> dict[str, Any]:
 
     out["house_name"] = await friending.house_name()
     out["unread"] = await messages.unread_total()
+    # Photos between friend houses (1.6.0): offers waiting here and arrivals
+    # nobody has looked at, beside the messages' count.
+    from domovoi.friend_houses import shares as fh_shares
+
+    out["shares_unread"] = await fh_shares.unread()
     out["invite_days"] = await friending.invite_days_default()
     out["changes"] = await friending.recent_changes()  # new friends, shared lists (R6 FH-8)
     out["notice"] = await friending.notice()  # e.g. a friend file closed after failed tries
@@ -5045,7 +5263,115 @@ async def admin_friend_houses_friends() -> dict[str, Any]:
     from domovoi.friend_houses import friending, messages
 
     return {"friends": await friending.list_friends(),
-            "quiet_hours": await messages.quiet_hours_now()}
+            "quiet_hours": await messages.quiet_hours_now(),
+            **await friending.friend_limits()}
+
+
+@app.get("/v1/admin/friend-houses/shards", dependencies=_FH_READ)
+async def admin_friend_houses_shards() -> dict[str, Any]:
+    """This house's hidden addresses and how full each is (an admin's detail
+    under "Advanced" on the page). Admin only: the friends list is read by
+    the whole household and never carries these. Each: ``shard``, ``onion``
+    (null while that address isn't running), ``friends`` and ``size``."""
+    from domovoi.friend_houses import friending
+
+    return {"shards": await friending.shards_view()}
+
+
+class _FhCloseBody(BaseModel):
+    close: bool
+
+
+@app.put("/v1/admin/friend-houses/friends/{friend_id}/close", dependencies=_FH_WRITE)
+async def admin_friend_houses_close(friend_id: str, body: _FhCloseBody) -> dict[str, Any]:
+    """Make a friend a close friend (watched for "online", told "I'm back")
+    or not. At most 8 are close."""
+    from domovoi.friend_houses import friending, limits
+
+    done = await friending.set_close(friend_id, body.close)
+    if done == "unknown":
+        raise HTTPException(status_code=404, detail="No such friend house.")
+    if done == "full":
+        raise HTTPException(status_code=409, detail=limits.CLOSE_FULL_WORDS)
+    return {"ok": True, "close": body.close}
+
+
+@app.post("/v1/admin/friend-houses/friends/{friend_id}/check", dependencies=_FH_HOUSEHOLD)
+async def admin_friend_houses_check(friend_id: str, request: Request) -> dict[str, Any]:
+    """Is this friend's house on right now? One connect and ping, at most
+    once per friend per 10 minutes (inside that, the answer is what is
+    already known and ``checked`` is false)."""
+    from domovoi.friend_houses import presence
+
+    # Each device gets its own share of the house-wide budget (R8-SHARDMOVE-6).
+    out = await presence.check_one(friend_id, caller=admin_auth_mod.request_source(request))
+    if out is None:
+        raise HTTPException(status_code=404, detail="No such friend house.")
+    return out
+
+
+@app.post("/v1/admin/friend-houses/close-note/dismiss", dependencies=_FH_WRITE)
+async def admin_friend_houses_dismiss_close_note() -> dict[str, Any]:
+    from domovoi.friend_houses import friending
+
+    await friending.dismiss_close_note()
+    return {"ok": True}
+
+
+@app.post("/v1/admin/friend-houses/friends/{friend_id}/allow-classical", dependencies=_FH_WRITE)
+async def admin_friend_houses_allow_classical(friend_id: str) -> dict[str, Any]:
+    """"Allow without future-proof protection" for one friend whose house
+    went back to an older Domovoi (design note PQ-HYBRID 5.4): DFH1 calls
+    with it work for at most 7 days, or until its next DFH2 handshake.
+    Logged; the friend's card says so while it lasts. Never clears the
+    friend's pinned ML-DSA commitment or statement version. 400 for a
+    friend whose security key changed (no override there)."""
+    from domovoi.friend_houses import hybrid
+
+    try:
+        return await hybrid.allow_classical(friend_id, by="admin")
+    except hybrid.AllowanceError as e:
+        raise _fh_error(e) from e
+
+
+@app.delete("/v1/admin/friend-houses/friends/{friend_id}/allow-classical", dependencies=_FH_WRITE)
+async def admin_friend_houses_end_classical(friend_id: str) -> dict[str, Any]:
+    """End an allowance early (logged)."""
+    from domovoi.friend_houses import hybrid
+
+    if not await hybrid.end_classical(friend_id, by="admin"):
+        raise HTTPException(status_code=404, detail="No allowance for that friend house.")
+    return {"ended": True}
+
+
+@app.get("/v1/admin/friend-houses/friends/{friend_id}/protection-log", dependencies=_FH_READ)
+async def admin_friend_houses_protection_log(friend_id: str) -> dict[str, Any]:
+    """Who allowed this friend without future-proof protection, when, and
+    when it ended (newest first)."""
+    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import hybrid, store
+
+    async with session_scope() as s:
+        row = await store.friend(s, friend_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such friend house.")
+    return {"log": await hybrid.log_for(row.house_key)}
+
+
+@app.post("/v1/admin/friend-houses/protection/new-key", dependencies=_FH_WRITE)
+async def admin_friend_houses_new_pq_key() -> dict[str, Any]:
+    """"Make a new key" after this house's future-proof (ML-DSA) key went
+    missing (PQ-HYBRID 3): friends that saw the old key must friend this
+    house again. 409 when no key is missing."""
+    from domovoi.friend_houses import hybrid
+    from domovoi.friend_houses import service as friend_houses_service
+
+    if hybrid.house_state().get("problem") != "key_missing":
+        raise HTTPException(status_code=409, detail="This house's key isn't missing.")
+    if not await hybrid.make_new_key():
+        raise HTTPException(status_code=409, detail="Friend Houses isn't set up on this house.")
+    friend_houses_service.listener_files_soon(onion=True)
+    return {"made": True}
 
 
 @app.post("/v1/admin/friend-houses/friends/{friend_id}/verified", dependencies=_FH_WRITE)
@@ -5190,8 +5516,9 @@ async def admin_friend_houses_unread() -> dict[str, Any]:
     """How many messages in the house inbox are unread, and nothing else:
     for Home's "needs attention" (no names, no text)."""
     from domovoi.friend_houses import messages
+    from domovoi.friend_houses import shares as fh_shares
 
-    return {"unread": await messages.unread_total()}
+    return {"unread": await messages.unread_total(), "shares": (await fh_shares.unread())["total"]}
 
 
 @app.get("/v1/admin/friend-houses/conversations/{house}", dependencies=_FH_HOUSEHOLD)
@@ -7254,6 +7581,21 @@ async def admin_delete_satellite(
                     "room device offline before retiring the room"
                 ),
             )
+    # The music player FIRST (DKR-4): it is removed only when it is provably
+    # this house's own and Docker answers; otherwise the purge is refused
+    # here, before any of the satellite's records change, so a refused
+    # retirement leaves the room exactly as it was (and no mpd_rooms row
+    # outlives a retired room).
+    removed_mpd: dict[str, bool] = {}
+    if purge and provisioned is not None:
+        from domovoi import mpd_provisioner
+
+        try:
+            removed_mpd = await mpd_provisioner.remove_room(room_id)
+        except mpd_provisioner.RetireRefused as e:
+            raise HTTPException(status_code=409 if e.kind == "not_ours" else 503,
+                                detail=str(e)) from None
+    async with session_scope() as s:
         removed_meta = await SatellitesRepository(s).delete(room_id)
         removed_pairing = await SatellitePairingRepository(s).reset_pairing(room_id)
         removed_approval = False
@@ -7269,12 +7611,6 @@ async def admin_delete_satellite(
     from domovoi import support_sessions
 
     await support_sessions.get_manager(app).end_for_satellite(room_id, "removed")
-    removed_mpd = {}
-    if purge and provisioned is not None:
-        from domovoi import mpd_provisioner
-
-        removed_mpd = await mpd_provisioner.remove_room(room_id)
-
     # Command recordings are not history: they exist to tune this room's
     # listening, and a room that is gone has nothing left to tune. Its
     # opt-in goes too, so a new satellite reusing the name starts off.
@@ -7599,6 +7935,17 @@ async def _after_moves(moves: list[tuple[str, str]]) -> list[str]:
     reg = room_devices.registry(app)
     live: list[str] = []
     for sid, room in moves:
+        before = reg.satellites.get(sid)
+        if (before is not None and before.room_id != room
+                and getattr(before, "dropin_peer", None) is not None):
+            # A call the device is in ends before it moves, under its old
+            # room's id: a call doesn't follow a device into another room
+            # (a kids' room's rules are the room's), and active_dropins
+            # keeps no stale row (R8M-ROOMS-2).
+            try:
+                await before._end_dropin(ended_by="system")
+            except Exception as e:  # noqa: BLE001 — the move goes on
+                log.warning("rooms: ending %s's call before its move failed: %s", sid, e)
         sess = reg.moved(sid, room)
         if sess is not None:
             live.append(sid)
@@ -10204,6 +10551,33 @@ async def admin_memory() -> dict[str, Any]:
     return await host_memory.cached_snapshot()
 
 
+@app.get(
+    "/v1/admin/memory-use",
+    # Admin READ: the learned talking hours say when people are home
+    # (docs/SECURITY_PRIVACY.md), so no member, guest, shared screen,
+    # plugin or phone sees them. The choice is saved through the config
+    # write path (POST /v1/admin/config, admin security).
+    dependencies=[Depends(require_admin_read)],
+)
+async def admin_memory_use() -> dict[str, Any]:
+    """Settings -> System -> Health -> Memory use (domovoi/smart_memory.py):
+    the choice, the learned talking hours (or "still learning"), what each
+    voice model is kept for now, the smaller tool model Lowest memory can
+    use (offered for download only after an admin says yes), the Windows
+    ceiling Lowest memory offers, and "using X GB now, up to Y GB"."""
+    from domovoi import host_limits, smart_memory
+
+    out = smart_memory.status()
+    out["numbers"] = await smart_memory.numbers()
+    out["smaller_model"] = await smart_memory.smaller_model()
+    try:
+        limits = await asyncio.to_thread(host_limits.status)
+    except Exception:  # noqa: BLE001 - no offer without the Windows report
+        limits = None
+    out["ceiling_offer"] = smart_memory.ceiling_offer(limits)
+    return out
+
+
 class HostLimitsBody(BaseModel):
     # None: automatic (the installer's value). Whole numbers only; the
     # bounds are this PC's, from DomovoiHost's report (domovoi/host_limits.py).
@@ -11239,6 +11613,44 @@ async def room_audio(ws: WebSocket, satellite_id: str) -> None:
     await RoomAudioSession(ws, satellite_id, get_playout(app)).run()
 
 
+async def _phone_caller(ws: WebSocket) -> tuple[str | None, dict[str, Any]]:
+    """``(person name or None, the call log's fields)`` for a phone that
+    calls a room: its device key's device and that device's claim. Best
+    effort: nothing proven, nothing named."""
+    from domovoi import calls_store
+
+    fields: dict[str, Any] = {"kind": "phone_room"}
+    try:
+        async with session_scope() as s:
+            if not await calls_store.has_tables(s):
+                return None, {}
+            dev = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+    except Exception as e:  # noqa: BLE001 — an unnamed caller
+        log.debug("drop-in: the calling phone couldn't be named (%s)", type(e).__name__)
+        return None, fields
+    if dev is not None and dev.shared_screen:
+        # A shared screen cannot call a room (CALLS.md 2.2): the caller refuses it.
+        return None, {**fields, "shared_screen": True}
+    if dev is None:
+        return None, fields
+    fields["caller_device_id"] = dev.device_id
+    fields["caller_person_id"] = dev.person_id
+    return dev.person_name, fields
+
+
+def _phone_leg_id(raw_phone_id: str | None, device_id: str | None) -> str:
+    """A phone leg's id in ``active_dropins``: ``phone-<device>`` for a
+    device the server proved (by its key), else ``phone-anon-<the query's
+    id>``, an id of another kind, so a caller without a key can never hold
+    a keyed device's id (R8M-ROOMS-3). Never a room's id: the prefix."""
+    if device_id:
+        return f"phone-{device_id}"
+    raw = raw_phone_id or "phone"
+    if raw.startswith("phone-"):
+        raw = raw[len("phone-"):]
+    return f"phone-anon-{raw}"
+
+
 @app.websocket("/v1/dropin/{room_id}")
 async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     """Drop-in-only stream for phones — joins the existing intercom bridge
@@ -11290,6 +11702,14 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
         )
         return
 
+    from domovoi import kids_room
+
+    if await kids_room.is_kids_room(room_id):
+        # A kids' room (1.6.0): only /v1/kids-listen reaches it, with its
+        # own rules (parents and admins, the chime, the light, the log).
+        await _refuse_ws(ws, "kids_room", f"/v1/dropin/{room_id}: a kids' room")
+        return
+
     from domovoi.phone_voice import PHONE_ID_RE
 
     raw_phone_id = ws.query_params.get("phone_id")
@@ -11298,19 +11718,337 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     if raw_phone_id is not None and raw_phone_id != "" and not PHONE_ID_RE.match(raw_phone_id):
         await _refuse_ws(ws, "bad_phone_id", f"/v1/dropin/{room_id}: phone_id is not a device id")
         return
-    phone_id = raw_phone_id or "phone"
-    # Namespace the id so a phone can never collide with (or masquerade
-    # as) a real room in the active_dropins registry.
-    if not phone_id.startswith("phone-"):
-        phone_id = f"phone-{phone_id}"
+    # Who is calling (1.6.0): a keyed phone's person, said to a rung room
+    # and kept in the call log. A phone without a key still calls, as before.
+    caller_label, log_fields = await _phone_caller(ws)
+    if log_fields.get("shared_screen"):
+        # A shared screen cannot open a room's microphone, at home or away
+        # (CALLS.md 2.2; the away path refuses it as "not_a_member").
+        await _refuse_ws(ws, "not_a_member", f"/v1/dropin/{room_id}: a shared screen cannot call a room")
+        return
+    keyed_device = log_fields.get("caller_device_id")
+    # A keyed phone's id comes from who its key proves it is, never from the
+    # query: it cannot claim another device's id (R8-CALLS-1). A phone with
+    # no key gets an id of its own kind, so it can never hold
+    # phone-<device>, the id the house uses for a keyed device's calls, and
+    # keep that phone from calling (R8M-ROOMS-3).
+    phone_id = _phone_leg_id(raw_phone_id, keyed_device)
     if phone_id in ws.app.state.active_sessions:
         await _refuse_ws(ws, "bad_phone_id", f"/v1/dropin/{room_id}: phone_id names a room")
         return
-    session = PhoneDropinSession(ws, phone_id=phone_id, target_room=room_id)
-    # CORE-44: the credential that opened the call is read again every 30 s;
-    # a rotated token, a sign-out or an idled-out session ends it (1008).
+    # At most 20 calls into rooms an hour from one phone (CALLS.md 8.4),
+    # counted by its device when its key names one, else by its phone_id.
+    from domovoi import calls as calls_mod
+
+    if not calls_mod.registry(ws.app).phone_may_call(str(log_fields.get("caller_device_id") or phone_id)):
+        await _refuse_ws(ws, "rate", f"/v1/dropin/{room_id}: too many calls from one phone")
+        return
+    session = PhoneDropinSession(ws, phone_id=phone_id, target_room=room_id,
+                                 caller_label=caller_label, call_log_fields=log_fields)
+
+    async def _still() -> bool | str:
+        # CORE-44: the credential that opened the call is read again every
+        # 30 s; a rotated token, a sign-out or an idled-out session ends it
+        # (1008). And what the upgrade checked about the room and the
+        # caller still holds (R8M-ROOMS-2): the room didn't become a kids'
+        # room, a keyed phone's key still names that device, not a shared
+        # screen.
+        if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
+            return False
+        if await kids_room.is_kids_room(room_id):
+            return "kids_room"
+        if keyed_device:
+            # Read directly, so a database error counts as a failed check
+            # (three in a row end the call), never as a changed device.
+            from domovoi import calls_store
+
+            async with session_scope() as s:
+                now = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+            if now is None or now.device_id != keyed_device:
+                return "device_changed"
+            if now.shared_screen:
+                return "not_a_member"
+        return True
+
     await admin_auth_mod.run_while_admitted(
-        ws, verdict, session.run(), what=f"drop-in {phone_id}->{room_id}")
+        ws, verdict, session.run(), what=f"drop-in {phone_id}->{room_id}", still=_still)
+
+
+@app.websocket("/v1/kids-listen/{room_id}")
+async def kids_listen(ws: WebSocket, room_id: str) -> None:
+    """Kids' room listen-in (1.6.0): a parent's or an admin's phone hears
+    a kids' room and can talk back, for 30 minutes at a time. Wire
+    protocol and refusal codes: docs/API_REFERENCE.md, "Kids' room
+    listen-in"; the rules: domovoi/kids_room.py and domovoi/kids_listen.py.
+
+    Gates, in order, each closing 1008 before anything opens: the room id;
+    ``Origin``; a caller on the public internet (a listen-in is for the home
+    network; the away path never carries one); the live-microphone device
+    tier (household token or admin Bearer; nothing before setup); then
+    WHO: the device key (``X-Domovoi-Device-Key``) and its person's claim,
+    or a live admin Bearer on a keyed device, against the room's parents.
+    A refusal from a keyed device is written to the listen log.
+
+    While it runs, every 30 s, the credential that opened it AND the
+    listener's right to this room are read again; either failing ends it.
+    """
+    from domovoi import kids_room, net_safety
+    from domovoi.kids_listen import KidsListenSession
+
+    if not room_ids.is_room_id(room_id):
+        await _refuse_ws(ws, "bad_room_id", f"/v1/kids-listen/{room_id!r} is not a room id")
+        return
+    if not origin_allowed(ws.headers.get("origin")):
+        await _refuse_ws(
+            ws, "cross_origin",
+            f"/v1/kids-listen/{room_id} from Origin {ws.headers.get('origin')!r}",
+        )
+        return
+    peer = ws.client.host if ws.client else ""
+    # Fail closed (R8-KIDS-3): an empty or unreadable address is not home.
+    if not net_safety.is_home_peer(peer):
+        await _refuse_ws(ws, "not_home_network", f"/v1/kids-listen/{room_id} from a public address")
+        return
+    verdict = await admin_auth_mod.live_mic_websocket_admission(ws)
+    if verdict == "setup_required":
+        await _refuse_ws(ws, "setup_required", f"/v1/kids-listen/{room_id} before first-run admin setup")
+        return
+    if verdict not in ("ok", "admin"):
+        await _refuse_ws(ws, "unauthorized", f"/v1/kids-listen/{room_id} without a household credential")
+        return
+
+    from domovoi.phone_voice import PHONE_ID_RE
+
+    raw_phone_id = ws.query_params.get("phone_id")
+    if raw_phone_id is not None and raw_phone_id != "" and not PHONE_ID_RE.match(raw_phone_id):
+        await _refuse_ws(ws, "bad_phone_id", f"/v1/kids-listen/{room_id}: phone_id is not a device id")
+        return
+    try:
+        async with session_scope() as s:
+            who = await kids_room.listener_from(ws, s)
+            room, code = await kids_room.authorize(s, room_id, who)
+            if room is not None and code is not None:
+                await kids_room.log_refused(s, room, who, code)
+    except Exception as e:  # noqa: BLE001 — can't check: refused
+        log.warning("kids-listen %s: the check couldn't run (%s)", room_id, type(e).__name__)
+        await _refuse_ws(ws, "unavailable", f"/v1/kids-listen/{room_id}: check failed")
+        return
+    if code is not None or room is None:
+        await _refuse_ws(ws, code or kids_room.NOT_KIDS_ROOM, f"/v1/kids-listen/{room_id}: {code}")
+        return
+    # The leg's id is the device the server just proved, never the query's
+    # (R8M-ROOMS-3); the query's id only names a caller with no device.
+    phone_id = _phone_leg_id(raw_phone_id, who.device_id)
+    if phone_id in ws.app.state.active_sessions:
+        await _refuse_ws(ws, "bad_phone_id", f"/v1/kids-listen/{room_id}: phone_id names a room")
+        return
+
+    session = KidsListenSession(ws, phone_id=phone_id, room=room, listener=who)
+
+    async def _still() -> bool | str:
+        if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
+            session.end_reason = "not_allowed"
+            return False
+        if await session.still_allowed():
+            return True
+        # The listener lost the right to this room (a parent taken off it,
+        # the room unmarked): the phone heard `listen_stopped` with the
+        # code and words; the close reason is the same code.
+        return session.stopped_code or False
+
+    await admin_auth_mod.run_while_admitted(
+        ws, verdict, session.run(), what=f"kids listen-in {phone_id}->{room_id}", still=_still)
+
+
+# ─── Calls (1.6.0, phase C1: ringing at home) ────────────────────────────
+
+
+async def _calls_gate(ws: WebSocket, what: str) -> tuple[str, Any] | None:
+    """The gates every calls socket shares, in order, each closing 1008
+    before anything opens: ``Origin``; a caller on the public internet
+    (calls at home are for the home network); the live-microphone device
+    tier (household token or admin Bearer, nothing before setup); the
+    device key of a claimed, non-shared device holding a ring key; and the
+    device not being locked out for failed proofs. Returns ``(verdict,
+    device)`` or None when refused. ``what`` is the log's name for the
+    socket: never a device id or a call id."""
+    from domovoi import calls, calls_store, net_safety
+
+    if not origin_allowed(ws.headers.get("origin")):
+        await _refuse_ws(ws, "cross_origin", f"{what} from another Origin")
+        return None
+    # Fails closed: an address that can't be read isn't home. The web's
+    # ring-key route uses the same rule (net_safety.is_home_peer).
+    if not net_safety.is_home_peer(ws.client.host if ws.client else None):
+        await _refuse_ws(ws, "not_home_network", f"{what} not from the home network")
+        return None
+    verdict = await admin_auth_mod.live_mic_websocket_admission(ws)
+    if verdict == "setup_required":
+        await _refuse_ws(ws, "setup_required", f"{what} before first-run admin setup")
+        return None
+    if verdict not in ("ok", "admin"):
+        await _refuse_ws(ws, "unauthorized", f"{what} without a household credential")
+        return None
+    try:
+        async with session_scope() as s:
+            dev = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+    except Exception as e:  # noqa: BLE001 — can't check: refused
+        log.warning("%s: the check couldn't run (%s)", what, type(e).__name__)
+        await _refuse_ws(ws, "unavailable", f"{what}: check failed")
+        return None
+    code = calls_store.listen_refusal(dev)
+    if code is not None:
+        await _refuse_ws(ws, code, f"{what}: {code}")
+        return None
+    assert dev is not None
+    if calls.registry(ws.app).limiter.locked_for(dev.device_id) > 0:
+        await _refuse_ws(ws, "too_many_tries", f"{what}: locked out after failed proofs")
+        return None
+    return verdict, dev
+
+
+@app.websocket("/v1/calls/listen")
+async def calls_listen(ws: WebSocket) -> None:
+    """A phone's line for being rung at home (1.6.0 calls, phase C1). Wire
+    protocol: docs/API_REFERENCE.md, "Calls"; the rules: domovoi/calls.py.
+
+    After the shared gates (:func:`_calls_gate`) the house sends a
+    challenge and the phone signs it with its ring key within 10 seconds;
+    anything else closes 4401 ``ring_key_proof`` and counts toward the
+    lockout. Then ``{"type": "listening"}``, and ``ring`` /
+    ``ring_cancel`` events as rooms call this phone's person; the phone
+    answers with ``answer`` / ``decline`` frames. One line per phone: a
+    newer one ends the older. Every 30 s the credential, the device key,
+    its claim and its ring key are read again; any change ends the line.
+    Nothing records when a line was open."""
+    from domovoi import calls, calls_store
+
+    gate = await _calls_gate(ws, "calls listen")
+    if gate is None:
+        return
+    verdict, dev = gate
+    reg = calls.registry(ws.app)
+    fingerprint = calls.house_fingerprint()
+    if fingerprint is None:
+        await _refuse_ws(ws, "identity_unavailable", "calls listen: no server identity")
+        return
+    await ws.accept()
+    proof = await calls.prove(ws, context=calls.LISTEN_CONTEXT, subject=dev.device_id,
+                              ring_key=dev.ring_key, fingerprint=fingerprint)
+    if proof != calls.PROOF_OK:
+        # Only a signature that arrived and didn't verify counts toward the
+        # lockout; a dropped or late handshake doesn't.
+        if proof == calls.PROOF_BAD:
+            reg.limiter.fail(dev.device_id)
+        try:
+            await ws.close(code=calls.CLOSE_PROOF, reason=calls.PROOF_REASON)
+        except Exception:  # noqa: BLE001 — already gone
+            pass
+        return
+    reg.limiter.ok(dev.device_id)
+    line = calls.ListenLine(device_id=dev.device_id, person_id=int(dev.person_id),
+                            person_name=dev.person_name, ws=ws)
+    old = reg.add_line(line)
+    if old is not None:
+        # A home socket closes; an away line's request ends (R8M-ROOMS-6:
+        # it had no socket, and its phone went on thinking it listened).
+        from domovoi import calls_away
+
+        await calls_away.close_line(old, "replaced")
+    await line.send({"type": "listening", "calls": 1,
+                     "ring_timeout_sec": int(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30)})
+
+    async def _still() -> bool | str:
+        if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
+            return False
+        # The same key must still name the same device, claimed by the
+        # same person, holding the same ring key.
+        async with session_scope() as s:
+            now = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+        if (now is None or calls_store.listen_refusal(now) is not None or now.device_id != dev.device_id
+                or now.person_id != dev.person_id or now.ring_key != dev.ring_key):
+            return "device_changed"
+        return True
+
+    try:
+        await admin_auth_mod.run_while_admitted(ws, verdict, calls.run_line(reg, line), what="calls listen",
+                                                still=_still)
+    finally:
+        reg.remove_line(line)
+
+
+@app.websocket("/v1/calls/{call_id}/audio")
+async def calls_audio(ws: WebSocket, call_id: str) -> None:
+    """The answering phone's call audio (1.6.0 calls): 16 kHz mono int16
+    PCM both ways, as ``/v1/dropin``. The call id alone never opens it: the
+    shared gates (:func:`_calls_gate`), the device that ANSWERED, within
+    10 seconds of the answer, once, and the ring-key proof over the call id
+    (context ``domovoi-calls-audio-v1``). The id never reaches a log line:
+    this route logs ``/v1/calls/{call_id}/audio`` and uvicorn's line is
+    rewritten (domovoi/calls.py CallIdLogFilter)."""
+    from domovoi import calls, calls_store
+
+    what = "calls audio /v1/calls/{call_id}/audio"
+    if not calls.valid_call_id(call_id):
+        await _refuse_ws(ws, "bad_call_id", f"{what}: not a call id")
+        return
+    gate = await _calls_gate(ws, what)
+    if gate is None:
+        return
+    verdict, dev = gate
+    reg = calls.registry(ws.app)
+    fingerprint = calls.house_fingerprint()
+    if fingerprint is None:
+        await _refuse_ws(ws, "identity_unavailable", f"{what}: no server identity")
+        return
+    # Used up here, before the proof: one socket per call id, whatever
+    # happens next.
+    call = reg.reserve_audio(call_id, dev.device_id)
+    if call is None:
+        await _refuse_ws(ws, "no_such_call", f"{what}: no answered call for this phone")
+        return
+    if calls.phone_leg_id(dev.device_id) in ws.app.state.active_dropins:
+        # The phone is already in a call under this id: a second leg would
+        # take its place in active_dropins, and the first call would drop
+        # off the dashboard's live list (R8M-ROOMS-3).
+        reg.fail_audio(call)
+        await _refuse_ws(ws, "busy", f"{what}: this phone is already in a call")
+        return
+    await ws.accept()
+    proof = await calls.prove(ws, context=calls.AUDIO_CONTEXT, subject=call_id, ring_key=dev.ring_key,
+                              fingerprint=fingerprint)
+    if proof != calls.PROOF_OK:
+        if proof == calls.PROOF_BAD:
+            reg.limiter.fail(dev.device_id)
+        reg.fail_audio(call)
+        try:
+            await ws.close(code=calls.CLOSE_PROOF, reason=calls.PROOF_REASON)
+        except Exception:  # noqa: BLE001 — already gone
+            pass
+        return
+    reg.limiter.ok(dev.device_id)
+    if not reg.audio_proven(call):
+        try:
+            await ws.send_text(json.dumps({"type": "error", "code": "call_gone"}))
+            await ws.close(code=1008, reason="call_gone")
+        except Exception:  # noqa: BLE001 — already gone
+            pass
+        return
+    session = calls.CallAudioSession(ws, phone_id=calls.phone_leg_id(dev.device_id), call=call)
+
+    async def _still() -> bool | str:
+        # The credential, and (as the waiting line does) the same key still
+        # naming the same device, claimed by the same person (R8M-ROOMS-2).
+        if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
+            return False
+        async with session_scope() as s:
+            now = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+        if (now is None or calls_store.listen_refusal(now) is not None or now.device_id != dev.device_id
+                or now.person_id != dev.person_id):
+            return "device_changed"
+        return True
+
+    await admin_auth_mod.run_while_admitted(ws, verdict, session.run(), what="call audio", still=_still)
 
 
 def ws_max_message_bytes() -> int:

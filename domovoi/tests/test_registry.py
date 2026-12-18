@@ -30,12 +30,15 @@ CORE_BANDS = {
     "house_facts": 107,
     "voice_profile": 110,
     "wifi": 120,
+    "guest_wifi": 121,
     "voice": 130,
     "reminder": 140,
     "calculator": 150,
     "timer": 160,
     "clock": 170,
     "calendar": 175,
+    # 1.6.0: "let's cook banana bread", "stop cooking".
+    "cooking": 177,
     "lists": 178,
     "repeat": 180,
     "double_check": 190,
@@ -58,6 +61,8 @@ CORE_BANDS = {
     "media_search": 305,
     "library": 310,
     # 900 reserved: a media-provider plugin's greedy `^find (.+)$` catch-all.
+    # Routines (1.6.0): a routine's exact words, after everything else.
+    "routines": 905,
 }
 
 VALID_TONES = {"neutral", "media", "device", "info", "comms"}
@@ -142,12 +147,13 @@ def test_fast_paths_are_normalized_and_compiled() -> None:
             # a regex whose match also asks the cached title index whether
             # the turn is a document's (handlers/documents.py, D7 review),
             # or Friend Houses' friend-led one (the friend names it last read),
-            # or the intercom's "tell <a name the house knows> …".
+            # or the intercom's "tell <a name the house knows> …", or the
+            # drop-in's "call <a name>" (1.6.0 calls).
             assert isinstance(fp.pattern, re.Pattern) or (
                 h.plugin_slug is None
                 and type(fp.pattern).__name__ in (
-                    "_ClaimingPattern", "GroupPlacePattern", "_FriendLed", "_KnownTarget",
-                    "_RoomNamed")
+                    "_CallPattern", "_ClaimingPattern", "GroupPlacePattern", "_FriendLed", "_KnownTarget",
+                    "_RoomNamed", "_TimeInARoom")
                 and isinstance(fp.pattern.pattern, str)
             ), (h.name, fp.pattern)
             assert callable(fp.method)
@@ -219,6 +225,7 @@ def test_choice_kinds_are_confirmation_kinds_with_a_reply_handler() -> None:
     }
     assert core_choices == {
         "music": {"core.music_choice"},
+        "dropin": {"core.call_which"},
         "music_alias": {"core.alias_target"},
         "voice_profile": {
             "core.phone_voice_add", "core.room_voice_add", "core.forget_me",
@@ -234,11 +241,14 @@ def test_choice_kinds_are_confirmation_kinds_with_a_reply_handler() -> None:
             "core.letter_author", "core.letter_dictation",
         },
         "memory": {"core.forget_what"},
+        # 1.6.0: "Should I print the guest Wi-Fi card, or show it on a screen?"
+        "guest_wifi": {"core.guest_wifi_offer"},
         # N20: "announce that" with nothing to point at: "What should I announce?"
         "intercom": {"core.intercom_what"},
         # M2: "How long should it be?" / "What time should it go off?" (ask_detail).
         "timer": {"core.timer_how_long"},
-        "reminder": {"core.alarm_what_time", "core.reminder_what_when"},
+        # 1.6.0: "remember to call mom" … "Should I remind you at a time?"
+        "reminder": {"core.alarm_what_time", "core.reminder_what_when", "core.remind_at_offer"},
     }
 
 
@@ -254,10 +264,12 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
         },
         "double_check": {"core.self_doubt_offer", "core.prefs_offer"},
         "memory": {"core.pending_memory_offer", "core.forget_what"},
-        "music": {"core.music_choice", "core.music_room_or_title"},
+        "music": {"core.music_choice", "core.music_room_or_title",
+                  "core.music_generic_or_title"},
         "playlist": {"core.playlist_choice", "core.playlist_add_choice"},
         "news": {"core.news_fetch", "core.news_fetch_topics", "core.news_read_article"},
-        "dropin": {"core.dropin_invite"},
+        "dropin": {"core.dropin_invite", "core.call_which"},
+        "house_facts": {"core.house_check_details"},
         "friend_houses": {"core.friend_houses_send", "core.friend_houses_body"},
         "music_alias": {"core.alias_replace", "core.alias_target"},
         "voice": {"core.voice_download"},
@@ -274,10 +286,14 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
             "core.letter_author", "core.letter_dictation",
         },
         "media_search": {"core.media_send"},
+        "guest_wifi": {"core.guest_wifi_offer", "core.guest_wifi_print", "core.guest_wifi_show"},
         # N20: "What should I announce?", and typed chat's read-back of the reply.
         "intercom": {"core.intercom_what", "core.intercom_confirm", "core.intercom_tale"},
         "timer": {"core.timer_how_long"},
-        "reminder": {"core.alarm_what_time", "core.reminder_what_when"},
+        # 1.6.0: "remember to call mom" … "Should I remind you at a time?"
+        "reminder": {"core.alarm_what_time", "core.reminder_what_when", "core.remind_at_offer"},
+        # 1.6.0: a cooking step's "Should I set a 25 minute timer?"
+        "cooking": {"core.cooking_timer"},
     }
     for name, kinds in expected.items():
         assert set(HANDLER_BY_NAME[name].confirmation_kinds) == kinds

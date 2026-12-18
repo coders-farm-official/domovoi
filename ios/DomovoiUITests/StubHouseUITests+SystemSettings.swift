@@ -466,7 +466,7 @@ extension StubHouseUITests {
         )
         XCTAssertTrue(
             startingWith(app, SystemSettingsStringsUnderTest.roomModeOpening).exists,
-            "the privacy card does not carry room mode's sentence (PrivacyCard.kt:65-66)"
+            "the privacy card does not carry room mode's sentence (privacyPoints' room-mode sentence)"
         )
         for absent in SystemSettingsStringsUnderTest.droppedPrivacyClauses {
             XCTAssertEqual(
@@ -1176,14 +1176,14 @@ enum SystemSettingsStringsUnderTest {
 
     /// ``SystemSettingsPrivacy/storage``'s opening — the iOS wording.
     static let storageOpening = "What the app keeps stays in its own storage on this phone"
-    /// The clause from Android's sentence (`PrivacyCard.kt:45`) that is **not**
+    /// The clause from Android's storage sentence (`privacyPoints`) that is **not**
     /// true of an iPhone build: there is no app-wide backup opt-out and no API
     /// to keep `UserDefaults` out of a backup.
     static let androidBackupClause = "outside cloud backups and phone-to-phone transfers"
     /// ``SystemSettingsPrivacy/noAnalytics``, verbatim from Android.
     static let noAnalytics = "There is no analytics, advertising or crash-reporting service in the app."
     /// Features this app does not have, which Android's points promise
-    /// (`PrivacyCard.kt:60-64`, the phone chats'). A claim about one of them
+    /// (`privacyPoints`, the phone chats'). A claim about one of them
     /// is the same fault as a control that cannot act. Room mode's sentence
     /// is back with room mode (I7), and it does not say "microphone".
     static let droppedPrivacyClauses = ["phone chats", "microphone"]

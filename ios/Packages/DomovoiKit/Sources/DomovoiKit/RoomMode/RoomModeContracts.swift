@@ -147,6 +147,11 @@ public struct RoomStatus: Equatable, Sendable {
     /// `room` frame; 1.5.0); nil before that, or from an older core. The
     /// screen says its name, never its id.
     public var place: RoomPlace?
+    /// A kids' room listen-in is on (1.6.0): from `dropin_start` with
+    /// `listen_in: true` until `dropin_end` or the socket closes.
+    public var listenIn: Bool
+    /// Who listens (`dropin_start`'s `listener`); nil: someone.
+    public var listener: String?
 
     public init(
         link: RoomLink = .connecting,
@@ -160,7 +165,9 @@ public struct RoomStatus: Equatable, Sendable {
         peerRoom: String? = nil,
         musicPlaying: Bool = false,
         stoppedByIOS: RoomMicStop? = nil,
-        place: RoomPlace? = nil
+        place: RoomPlace? = nil,
+        listenIn: Bool = false,
+        listener: String? = nil
     ) {
         self.link = link
         self.phase = phase
@@ -174,6 +181,8 @@ public struct RoomStatus: Equatable, Sendable {
         self.musicPlaying = musicPlaying
         self.stoppedByIOS = stoppedByIOS
         self.place = place
+        self.listenIn = listenIn
+        self.listener = listener
     }
 }
 

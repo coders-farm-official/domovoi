@@ -191,7 +191,16 @@ def docker_command(p: Pins, arch: str, raw: Path, name: str | None = None) -> li
     return [*_nice(), "docker", "run", "--rm", "--name", name or container_name(arch),
             "--platform", f"linux/{arch}",
             "--security-opt", "no-new-privileges", "--cpu-shares", "128",
+            *_house_labels(),
             "-v", f"{raw}:/out", IMAGE, "sh", "-c", script(p, arch, _owner())]
+
+
+def _house_labels() -> list[str]:
+    """The house's label (domovoi/docker_names.py). The name is already
+    unique per run (a random part), so it needs no house suffix."""
+    from domovoi import docker_names
+
+    return docker_names.label_args()
 
 
 # ─── laying the download out as repositories ─────────────────────────────

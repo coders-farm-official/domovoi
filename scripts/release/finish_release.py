@@ -109,15 +109,24 @@ every check has passed):
    the two ``.sig`` files.
    Then, with ``--sbom-dir DIR`` (the release workflow's ``sbom`` job makes
    them with scripts/release/sbom.py), the software bills of materials,
-   CycloneDX JSON: ``domovoi-server.cdx.json`` and ``domovoi-web.cdx.json``
+   CycloneDX JSON: ``domovoi-server.cdx.json``, ``domovoi-web.cdx.json``
+   and ``domovoi-ios.cdx.json`` (what the iPhone app links, 1.6.0)
    always, ``domovoi-android.cdx.json`` exactly when the release carries
    the APKs (path a). Each must name this release (the app's: the
-   versionName android/release.json names). Without ``--sbom-dir`` (a
+   versionName android/release.json names; the iPhone's: the tag's
+   ``ios/project.yml`` MARKETING_VERSION, its own version). Without ``--sbom-dir`` (a
    local run) the release has none.
+   Then, with ``--fh-direct-tar FILE`` (the release workflow's ``fh-direct``
+   job makes it with scripts/dev/fh_direct_vendor.sh, as CI does), the
+   fast-transfer helper's JavaScript modules, ``domovoi-fh-direct-modules.tar``.
+   When the tag's ``domovoi/fh_direct/vendor.json`` pins a SHA-256 (the one
+   every house of that version trusts), the file must be exactly it, or the
+   run stops; a tag that pins none yet gets it attached with a warning
+   (no house of that version uses it). Without the option the release has none.
 3. One ``SHA256SUMS`` (LF line endings) for every asset: the APKs (from
    the manifest; path a only), the Setup and its signatures and manifest, the tray,
-   the satellite Setup, the Mac package and its signatures when given, and
-   the SBOMs.
+   the satellite Setup, the Mac package and its signatures when given, the
+   SBOMs, and the fast-transfer helper's modules when given.
 4. The release notes, in the house order (docs/CONTRIBUTING.md,
    "Releasing"): first a Download section, each file a direct link on
    the release with what it is for (the Linux one-liner copied from the
@@ -268,10 +277,20 @@ MAC_BUILD_RECORD = "DomovoiSetup-mac.build.json"
 MAC_BUILD_KIND = "domovoi-mac-setup-build"
 #: The software bills of materials (scripts/release/sbom.py ASSET_NAMES),
 #: CycloneDX JSON, attached by --sbom-dir; the app's only with its APKs.
+#: The iPhone's (1.6.0) always: the iPhone ships on the App Store, so its
+#: SBOM says what the iPhone app at the release's commit links.
 SERVER_SBOM_ASSET = "domovoi-server.cdx.json"
 WEB_SBOM_ASSET = "domovoi-web.cdx.json"
 ANDROID_SBOM_ASSET = "domovoi-android.cdx.json"
-SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, ANDROID_SBOM_ASSET)
+IOS_SBOM_ASSET = "domovoi-ios.cdx.json"
+SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, ANDROID_SBOM_ASSET, IOS_SBOM_ASSET)
+#: The fast-transfer helper's vendored JavaScript modules (1.6.0,
+#: domovoi/friend_houses/direct_vendor.py ASSET), attached by --fh-direct-tar
+#: and held to the tag's pin, FH_DIRECT_PIN.
+FH_DIRECT_ASSET = "domovoi-fh-direct-modules.tar"
+FH_DIRECT_PIN = "domovoi/fh_direct/vendor.json"
+#: The SBOMs every release carries (the app's joins them with the APKs).
+ALWAYS_SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, IOS_SBOM_ASSET)
 #: The build provenance's Sigstore bundle (in-toto statement, JSON Lines),
 #: which the release workflow's attest job makes AFTER this script and its
 #: publish-provenance job attaches to the release and, when the app
@@ -485,6 +504,7 @@ class Release:
     notes_anchor: str | None = None   # this release's section of RELEASE_NOTES.md (:func:`notes_anchor`)
     mac_setup_sha256: str | None = None       # DomovoiSetup-mac.pkg, when --mac-pkg gave one
     mac_signatures: dict[str, str] | None = None  # its signature files -> their SHA-256
+    fh_direct_sha256: str | None = None  # domovoi-fh-direct-modules.tar, when --fh-direct-tar gave one
     #: The release's three Highlights (docs/release/<tag>.md), from 1.5.0 on:
     #: right after Download on the page. None or [] = no section.
     highlights: list[str] | None = None
@@ -765,9 +785,15 @@ def body(rel: Release) -> str:
                 files.append(f"| {name} | {what} | `{rel.mac_signatures[name]}` |")
     for name, what in ((SERVER_SBOM_ASSET, "the Python packages a server installs (SBOM, CycloneDX)"),
                        (WEB_SBOM_ASSET, "the dashboard's bundled browser libraries (SBOM, CycloneDX)"),
-                       (ANDROID_SBOM_ASSET, "the libraries inside the Android app (SBOM, CycloneDX)")):
+                       (ANDROID_SBOM_ASSET, "the libraries inside the Android app (SBOM, CycloneDX)"),
+                       (IOS_SBOM_ASSET, "the libraries the iPhone app links, at this release's commit "
+                                        "(SBOM, CycloneDX)")):
         if rel.sboms and name in rel.sboms:
             files.append(f"| {name} | {what} | `{rel.sboms[name]}` |")
+    if rel.fh_direct_sha256:
+        files.append(f"| {FH_DIRECT_ASSET} | the fast-transfer helper's JavaScript modules, made from its lockfile; "
+                     "a server downloads it and checks it against the SHA-256 its own code pins | "
+                     f"`{rel.fh_direct_sha256}` |")
     if rel.setup_built:
         how = (f"It was built from the tag's own files by `windows/build.ps1 -Pin {rel.tag}`, which sets its pins "
                "(`windows/installer/pins.iss`) to that commit; nothing else differs from the tag.")
@@ -847,7 +873,31 @@ def sums_text(rel: Release) -> str:
     for name in SBOM_ASSETS:
         if rel.sboms and name in rel.sboms:
             lines.append(f"{rel.sboms[name]}  {name}")
+    if rel.fh_direct_sha256:
+        lines.append(f"{rel.fh_direct_sha256}  {FH_DIRECT_ASSET}")
     return "\n".join(lines) + "\n"
+
+
+def check_fh_direct_pin(pin_text: bytes | None, sha256: str, size: int) -> str | None:
+    """--fh-direct-tar against the tag's vendor.json. None when the file
+    is the pinned one or the tag has no vendor.json; a warning when the
+    tag pins none yet; raises ValueError when the tag pins other bytes or
+    the pin can't be read."""
+    if pin_text is None:
+        return None
+    try:
+        pin = json.loads(pin_text.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise ValueError(f"the tag's {FH_DIRECT_PIN} can't be read: {e}") from None
+    if not isinstance(pin, dict) or pin.get("asset") != FH_DIRECT_ASSET:
+        raise ValueError(f"the tag's {FH_DIRECT_PIN} names no {FH_DIRECT_ASSET}")
+    if pin.get("sha256") is None:
+        return (f"the tag's {FH_DIRECT_PIN} pins no {FH_DIRECT_ASSET} yet, so no server of this version uses the "
+                f"one attached (SHA-256 {sha256}, {size} bytes)")
+    if pin.get("sha256") != sha256 or pin.get("size") != size:
+        raise ValueError(f"{FH_DIRECT_ASSET} is SHA-256 {sha256}, {size} bytes; the tag's {FH_DIRECT_PIN} pins "
+                         f"{pin.get('sha256')}, {pin.get('size')} bytes, which every server of this version trusts")
+    return None
 
 
 # ─── versions and pins ───────────────────────────────────────────────────
@@ -1087,11 +1137,75 @@ def _digest(asset: dict[str, Any]) -> str | None:
     return d[len("sha256:"):] if d.startswith("sha256:") else None
 
 
+def _dac2_floor_check(t: Tools, rev: str) -> None:
+    """R8M-ROOT-2: an app carrying the DAC2 handshake must not be released
+    under the version at which the house starts pinning it. The same check
+    release.yml's plan job runs (scripts/release/check_dac2_floor.py), here
+    on the files of ``rev`` itself, so the fallback (owner's PC) path stops
+    too. A commit with no DAC2 file at all (a release from before the
+    handshake) has nothing to hold to a floor."""
+    import importlib.util
+    import tempfile
+
+    spec = importlib.util.spec_from_file_location("check_dac2_floor", Path(__file__).with_name("check_dac2_floor.py"))
+    chk = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(chk)  # type: ignore[union-attr]
+    wire = "domovoi/away/wire.py"
+    paths = [wire, *(p for p, _rx, _m in chk.APPS.values()), *(m for _p, _rx, m in chk.APPS.values())]
+    with tempfile.TemporaryDirectory(prefix="domovoi-dac2-") as tmp:
+        found = 0
+        for rel_path in paths:
+            data = t.git_bytes("show", f"{rev}:{rel_path}")
+            if data is None:
+                continue
+            found += 1
+            dest = Path(tmp) / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        if found == 0 or not any((Path(tmp) / m).exists() for _p, _rx, m in chk.APPS.values()):
+            return
+        try:
+            bad = chk.problems(Path(tmp))
+        except (OSError, SystemExit, ValueError, SyntaxError) as e:
+            bad = [f"the DAC2 floor can't be checked at {rev[:12]}: {e}"]
+    if bad:
+        die("the DAC2 floor check (scripts/release/check_dac2_floor.py) fails at "
+            f"{rev[:12]}: " + "; ".join(bad))
+
+
+def _calls_pin_check(t: Tools, rev: str) -> None:
+    """R8M-CALLSNATIVE-1: never a release with a calls library STAGED (its
+    sources at ``rev``, the apps still pinning the published one). The same
+    check release.yml runs (scripts/release/check_calls_pin.py), on the
+    files of ``rev``. A commit with no calls library has nothing to hold."""
+    import importlib.util
+    import tempfile
+
+    spec = importlib.util.spec_from_file_location("check_calls_pin", Path(__file__).with_name("check_calls_pin.py"))
+    chk = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(chk)  # type: ignore[union-attr]
+    with tempfile.TemporaryDirectory(prefix="domovoi-calls-pin-") as tmp:
+        for rel_path in [chk.SOURCES, *(p for p, _rx in chk.PINS.values())]:
+            data = t.git_bytes("show", f"{rev}:{rel_path}")
+            if data is None:
+                if rel_path == chk.SOURCES:
+                    return
+                continue
+            dest = Path(tmp) / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        bad = chk.problems(Path(tmp))
+    if bad:
+        die("the calls library pin check (scripts/release/check_calls_pin.py) fails at "
+            f"{rev[:12]}: " + "; ".join(bad))
+
+
 def _check_published_apks(release: dict[str, Any], apks: list[dict[str, Any]], tag: str | None = None) -> None:
     assets = {a["name"]: a for a in release.get("assets") or []}
     allowed = ({e["file"] for e in apks} | {SETUP_ASSET, TRAY_ASSET, SATELLITE_SETUP_ASSET, SUMS_ASSET, *SIGNATURE_ASSETS}
                | {MAC_SETUP_ASSET, *MAC_SIGNATURE_ASSETS}
-               | {SERVER_SBOM_ASSET, WEB_SBOM_ASSET} | ({ANDROID_SBOM_ASSET} if apks else set())
+               | set(ALWAYS_SBOM_ASSETS) | ({ANDROID_SBOM_ASSET} if apks else set())
+               | {FH_DIRECT_ASSET}
                | ({provenance_asset(tag)} if tag else set()))
     unknown = sorted(set(assets) - allowed)
     if unknown:
@@ -1301,14 +1415,16 @@ def publish_app_release(t: Tools, stage: Path, *, tag: str, app_tag: str, apks: 
           + (f"; {tag} is still Latest" if server_latest else ""))
 
 
-def _stage_sboms(src: Path, stage: Path, *, version: str, app: dict[str, Any], with_apks: bool) -> dict[str, str]:
-    """--sbom-dir: the server's and the web's SBOM always, the app's exactly
-    when the release carries the APKs, each CycloneDX JSON naming this
-    release (the app's: the versionName android/release.json names),
+def _stage_sboms(src: Path, stage: Path, *, version: str, app: dict[str, Any], with_apks: bool,
+                 ios_version: str | None = None) -> dict[str, str]:
+    """--sbom-dir: the server's, the web's and the iPhone's SBOM always, the
+    app's exactly when the release carries the APKs, each CycloneDX JSON
+    naming this release (the app's: the versionName android/release.json
+    names; the iPhone's: ``ios_version``, the tag's MARKETING_VERSION),
     copied into the stage. Name -> SHA-256."""
     if not src.is_dir():
         die(f"no folder {src} (--sbom-dir)")
-    want = sorted([SERVER_SBOM_ASSET, WEB_SBOM_ASSET, *([ANDROID_SBOM_ASSET] if with_apks else [])])
+    want = sorted([*ALWAYS_SBOM_ASSETS, *([ANDROID_SBOM_ASSET] if with_apks else [])])
     there = sorted(p.name for p in src.iterdir() if p.is_file())
     if want != there:
         die(f"--sbom-dir holds {', '.join(there) or 'nothing'}; this release takes exactly {', '.join(want)}"
@@ -1323,7 +1439,8 @@ def _stage_sboms(src: Path, stage: Path, *, version: str, app: dict[str, Any], w
         if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX":
             die(f"{name} is not a CycloneDX SBOM")
         named = ((doc.get("metadata") or {}).get("component") or {}).get("version")
-        expect = str(app.get("version_name")) if name == ANDROID_SBOM_ASSET else version
+        expect = (str(app.get("version_name")) if name == ANDROID_SBOM_ASSET
+                  else ios_version if name == IOS_SBOM_ASSET else version)
         if named != expect:
             die(f"{name} describes version {named!r}, not {expect!r}: an SBOM from another release?")
         (stage / name).write_bytes(data)
@@ -1503,6 +1620,16 @@ def sign_setup(stage: Path, setup: Path, *, tag: str, version: str, tag_commit: 
     return {name: sha256_file(stage / name) for name in sig_assets}
 
 
+def ios_version_at(t: Tools, rev: str) -> str | None:
+    """The iPhone app's MARKETING_VERSION in ``rev``'s ios/project.yml (its
+    own version, which the iPhone SBOM names), or None."""
+    raw = t.git_bytes("show", f"{rev}:ios/project.yml")
+    if raw is None:
+        return None
+    found = re.findall(r'^\s*MARKETING_VERSION:\s*"?([0-9][0-9.]*)"?\s*$', raw.decode("utf-8", "replace"), re.M)
+    return found[0] if len(found) == 1 else None
+
+
 def _pyproject_version_at(t: Tools, rev: str) -> str | None:
     raw = t.git_bytes("show", f"{rev}:pyproject.toml")
     try:
@@ -1619,16 +1746,22 @@ def plan(t: Tools, repo: Path, tag_arg: str | None = None) -> dict[str, Any]:
         doc.update(path="app" if app_changed else "server", sign_app=app_changed, finish_at=head)
         if app_changed:
             doc["app"] = {"version_name": name, "version_code": code}
+        _dac2_floor_check(t, head)
+        _calls_pin_check(t, head)
         return doc
 
     if on_github == head:
         app_changed = _manifest_at(t, head).get("tag") == tag
         doc.update(path="app" if app_changed else "server", sign_app=False, finish_at=head)
+        _dac2_floor_check(t, head)
+        _calls_pin_check(t, head)
         return doc
     parent = t.git("rev-parse", "--verify", "--quiet", f"{on_github}^", check=False).strip()
     if (parent == head and t.git("diff", "--name-only", head, on_github).split() == ["android/release.json"]
             and _manifest_at(t, on_github).get("tag") == tag):
         doc.update(path="app", sign_app=False, finish_at=on_github)
+        _dac2_floor_check(t, on_github)
+        _calls_pin_check(t, on_github)
         return doc
     die(f"the tag {tag} on GitHub is {on_github[:12]}, which is neither HEAD {head[:12]} nor its "
         "android/release.json commit: nothing for this run to make or finish")
@@ -1675,8 +1808,11 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
                     help="sign with the release key an ssh-agent holds (SSH_AUTH_SOCK) instead of a key file: "
                     "the release workflow's way, which never prompts")
     ap.add_argument("--sbom-dir", metavar="DIR",
-                    help="attach the SBOMs in DIR (scripts/release/sbom.py): the server's and the web's, and the "
-                    "app's exactly when this release carries the APKs")
+                    help="attach the SBOMs in DIR (scripts/release/sbom.py): the server's, the web's and the "
+                    "iPhone's, and the app's exactly when this release carries the APKs")
+    ap.add_argument("--fh-direct-tar", metavar="FILE",
+                    help=f"attach the fast-transfer helper's modules ({FH_DIRECT_ASSET}, made by "
+                    "scripts/dev/fh_direct_vendor.sh), held to the tag's domovoi/fh_direct/vendor.json")
     ap.add_argument("--provenance", action="store_true",
                     help="the release workflow attests every file after this run: say how to check it in the notes")
     ap.add_argument("--plan", metavar="FILE",
@@ -1734,6 +1870,8 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
         tag_commit = head
     else:
         tag_commit = t.git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}").strip()
+    _dac2_floor_check(t, tag_commit)
+    _calls_pin_check(t, tag_commit)
     rel = _manifest_at(t, tag_commit)
     if not rel:
         die("the tag's android/release.json names no release: android/scripts/release.ps1 makes the first one")
@@ -1989,10 +2127,29 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
             "(--signing-key or --signing-agent). Nothing was published.")
 
     # The SBOMs the release workflow made (--sbom-dir), checked to be this release's.
-    sboms = (_stage_sboms(Path(args.sbom_dir), stage, version=version, app=rel, with_apks=bool(apks))
-             if args.sbom_dir else None)
+    sboms = None
+    if args.sbom_dir:
+        ios_version = ios_version_at(t, tag_commit)
+        if ios_version is None:
+            die("the tag's ios/project.yml names no MARKETING_VERSION: the iPhone SBOM can't be checked")
+        sboms = _stage_sboms(Path(args.sbom_dir), stage, version=version, app=rel, with_apks=bool(apks),
+                             ios_version=ios_version)
     if sboms:
         say(f"the SBOMs: {', '.join(sboms)}")
+
+    # The fast-transfer helper's modules (--fh-direct-tar), held to the tag's pin.
+    staged_fh = stage / FH_DIRECT_ASSET
+    if args.fh_direct_tar:
+        fh_src = Path(args.fh_direct_tar).resolve()
+        if not fh_src.is_file():
+            die(f"no fast-transfer helper modules at {args.fh_direct_tar}")
+        shutil.copyfile(fh_src, staged_fh)
+        try:
+            warning = check_fh_direct_pin(t.git_bytes("show", f"{tag_commit}:{FH_DIRECT_PIN}"),
+                                          sha256_file(staged_fh), staged_fh.stat().st_size)
+        except ValueError as e:
+            die(str(e))
+        say(f"warning: {warning}" if warning else f"{FH_DIRECT_ASSET}: the one the tag pins")
 
     # 3 and 4. SHA256SUMS and the notes. --------------------------------------
     if args.since and not t.git_ok("rev-parse", "--verify", "--quiet", f"refs/tags/{args.since}"):
@@ -2008,7 +2165,8 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
                    linux_install=linux_install_line((t.git_bytes("show", f"{tag_commit}:docs/LINUX_HOST.md")
                                                      or b"").decode("utf-8", "replace")),
                    mac_setup_sha256=sha256_file(staged_mac) if staged_mac.is_file() else None,
-                   mac_signatures=mac_signatures)
+                   mac_signatures=mac_signatures,
+                   fh_direct_sha256=sha256_file(staged_fh) if staged_fh.is_file() else None)
     current = (t.git_bytes("show", f"{tag_commit}:docs/RELEASE_NOTES.md") or b"").decode("utf-8")
     info.notes_anchor = notes_anchor(current, version)
     if hand is None and highlights_required(version):
@@ -2055,7 +2213,8 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
                *([staged_sat] if info.satellite_setup_sha256 else []),
                *([staged_mac] if info.mac_setup_sha256 else []),
                *([stage / n for n in MAC_SIGNATURE_ASSETS] if mac_signatures else []),
-               *(stage / n for n in SBOM_ASSETS if sboms and n in sboms), stage / SUMS_ASSET]
+               *(stage / n for n in SBOM_ASSETS if sboms and n in sboms),
+               *([staged_fh] if info.fh_direct_sha256 else []), stage / SUMS_ASSET]
 
     stable_push = f"{tag_commit}:refs/heads/stable"
     if app_changed:

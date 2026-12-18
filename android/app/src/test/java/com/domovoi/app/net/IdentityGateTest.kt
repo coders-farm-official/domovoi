@@ -1,6 +1,7 @@
 package com.domovoi.app.net
 
 import kotlinx.coroutines.runBlocking
+import android.os.SystemClock
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -79,13 +80,13 @@ class IdentityGateTest {
 
         fun healthBody(challenge: String?): String {
             val s = seed ?: return """{"status":"ok","stt":"ok"}"""
-            val pub = Ed25519.publicKey(s)
+            val pub = TestEd25519.publicKey(s)
             val b64 = Base64.getEncoder()
             val identity = buildString {
                 append("""{"algorithm":"ed25519","public_key":"${b64.encodeToString(pub)}",""")
                 append(""""fingerprint":"${ServerIdentity.fingerprintOf(pub)}"""")
                 if (challenge != null) {
-                    val sig = Ed25519.sign(s, ServerIdentity.healthMessage(challenge))
+                    val sig = TestEd25519.sign(s, ServerIdentity.healthMessage(challenge))
                     append(""","challenge":"$challenge","signature":"${b64.encodeToString(sig)}"""")
                 }
                 append("}")
@@ -96,7 +97,7 @@ class IdentityGateTest {
         val url: String get() = server.url("/").toString().trimEnd('/')
         fun probes() = requests.filter { it.path.orEmpty().startsWith("/api/health") }
         fun reads() = requests.filter { it.path == "/api/timers" }
-        fun fingerprint(): String = ServerIdentity.fingerprintOf(Ed25519.publicKey(seed!!))
+        fun fingerprint(): String = ServerIdentity.fingerprintOf(TestEd25519.publicKey(seed!!))
     }
 
     private class Pins : IdentityGate.PinStore {
@@ -128,13 +129,17 @@ class IdentityGateTest {
             probe = { base, challenge -> IdentityGate.httpProbe(Discovery.client(api.http, 1000), base, challenge) },
             pins = pins,
             network = { net },
-            clock = { now },
+            monotonicMs = { now },
             log = { log += it },
         )
         api = ApiClient({ fake.url }, { token }, gate)
     }
 
-    @After fun down() = fake.server.shutdown()
+    @After fun down() {
+        fake.server.shutdown()
+        Clocks.elapsedMs = { SystemClock.elapsedRealtime() }
+        Clocks.wallMs = { System.currentTimeMillis() }
+    }
 
     private fun read() = runBlocking { api.get("/api/timers") }
 
@@ -175,7 +180,7 @@ class IdentityGateTest {
         // person said yes: Prefs pinned it then. The first network the phone
         // meets afterwards has a rogue at the address, proving its own key.
         pins.book[key()] = ServerIdentity.Pin(
-            java.util.Base64.getEncoder().encodeToString(Ed25519.publicKey(fake.seed!!)), fake.fingerprint(),
+            java.util.Base64.getEncoder().encodeToString(TestEd25519.publicKey(fake.seed!!)), fake.fingerprint(),
         )
         pins.decided += key()
         fake.seed = hex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
@@ -416,6 +421,38 @@ class IdentityGateTest {
         assertEquals(3, fake.reads().size)
     }
 
+    @Test fun movingTheWallClockNeitherStretchesNorCutsAProofButElapsedTimeDoes() {
+        // The gate as the app builds it: no clock passed, so it reads the
+        // elapsed-time clock. Wall and elapsed are driven apart here.
+        var elapsed = 5_000L
+        var wall = 1_700_000_000_000L
+        Clocks.elapsedMs = { elapsed }
+        Clocks.wallMs = { wall }
+        gate = IdentityGate(
+            probe = { base, challenge -> IdentityGate.httpProbe(Discovery.client(api.http, 1000), base, challenge) },
+            pins = pins,
+            network = { net },
+            log = { log += it },
+        )
+        api = ApiClient({ fake.url }, { token }, gate)
+        read()
+        assertEquals(1, fake.probes().size)
+        elapsed += IdentityGate.VERDICT_TTL_MS - 1
+        wall -= 86_400_000L
+        read()
+        assertEquals("a wall clock set back does not extend the proof", 1, fake.probes().size)
+        elapsed += 1
+        wall -= 86_400_000L
+        read()
+        assertEquals("ten minutes of elapsed time expire it, whatever the date says", 2, fake.probes().size)
+        wall += 365L * 86_400_000L
+        read()
+        assertEquals("a wall clock set forward does not expire the proof", 2, fake.probes().size)
+        elapsed += IdentityGate.VERDICT_TTL_MS
+        read()
+        assertEquals(3, fake.probes().size)
+    }
+
     @Test fun comingBackToTheForegroundAfterASpellInTheBackgroundProvesAgain() {
         read()
         // The first start is not a return from the background.
@@ -451,7 +488,7 @@ class IdentityGateTest {
             },
             pins = pins,
             network = { net },
-            clock = { now },
+            monotonicMs = { now },
             log = { log += it },
         )
         api = ApiClient({ fake.url }, { token }, gate)

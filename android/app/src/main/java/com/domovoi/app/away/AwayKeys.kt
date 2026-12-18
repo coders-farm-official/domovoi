@@ -39,6 +39,10 @@ data class AwayEnrolment(
      *  [AwayText.starting]); from the enrolment's answer, a status read at
      *  home, or `ready` once a connection worked. */
     val state: String? = null,
+    /** Wall-clock ms the house was last heard coming up (`starting` /
+     *  `publishing`); null with any other state. A coming-up [state] with no
+     *  time (kept by an older build) counts as long expired. */
+    val stateAt: Long? = null,
 ) {
     fun torPrivateBytes(): ByteArray = Base64.getDecoder().decode(torPrivate)
     fun noisePrivateBytes(): ByteArray = Base64.getDecoder().decode(noisePrivate)
@@ -49,6 +53,21 @@ data class AwayEnrolment(
 
     /** Never the keys, and never the onion address (logs; core-0078). */
     override fun toString(): String = "AwayEnrolment(port $port, proto $proto, state $state)"
+}
+
+/**
+ * "This house speaks DAC2", pinned (docs/FRIEND_HOUSES_WIRE.md "Away chat:
+ * DAC2"): from a verified v2 document or a completed DAC2 handshake, and
+ * sticky against a re-check or a connection: those never clear it or swap
+ * its commitment. It is cleared with the enrolment: by every wipe of it
+ * (unpairing, a new household token, forgetting the server, turning chat
+ * from away off) and by enrolling again, which starts it over. Setting up
+ * again at home is how a legitimately changed house is pinned afresh.
+ * [commit]: the document's `pq_id_commitment`, once one was seen; from then
+ * on a different one is refused.
+ */
+data class AwayPin(val commit: String? = null) {
+    override fun toString(): String = "AwayPin"
 }
 
 /** A fresh pair of key pairs, before the house has answered. */

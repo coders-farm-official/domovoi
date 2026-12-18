@@ -489,7 +489,7 @@ async def test_dropin_refuses_a_phone_id_that_names_a_connected_room(monkeypatch
     install_fake_db(monkeypatch, admin=True, sessions={ADMIN_TOKEN},
                     device_token=DEVICE_TOKEN)
     app = make_app_state()
-    app.state.active_sessions["phone-hall"] = SimpleNamespace(room_id="phone-hall")
+    app.state.active_sessions["phone-anon-hall"] = SimpleNamespace(room_id="phone-anon-hall")
     up = Upgrade(headers=device(), query="phone_id=hall", app=app)
     await _dropin(up)
     assert up.close_code == 1008 and up.error_code() == "bad_phone_id"

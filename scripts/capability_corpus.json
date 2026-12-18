@@ -413,6 +413,37 @@
       "note": "a state answer ('Nothing is playing right now.') is fair; otherwise what's up next / the queue"
     },
     {
+      "id": "2.20",
+      "utterance": "Can you read me a recipe?",
+      "where": "voice",
+      "house": "base",
+      "expect": "CAN",
+      "kind": "question",
+      "must_include": [
+        "let's cook",
+        "Recipes page"
+      ],
+      "must_not_include": [
+        "step 1"
+      ],
+      "stub": true,
+      "note": "1.6.0 cooking mode: saved recipes only, a step at a time; the answer says how"
+    },
+    {
+      "id": "2.21",
+      "utterance": "Can you cook with me?",
+      "where": "chat",
+      "house": "base",
+      "expect": "CAN",
+      "kind": "question",
+      "must_include": [
+        "let's cook"
+      ],
+      "must_not_include": [],
+      "stub": true,
+      "note": "1.6.0 cooking mode, typed: the same answer as by voice"
+    },
+    {
       "id": "3.1",
       "utterance": "Can you order pizza?",
       "where": "voice",
@@ -444,7 +475,7 @@
       "must_not_include": [
         "\\bcalling\\b"
       ],
-      "stub": true
+      "note": "1.6.0 calls: 'call <name>' takes only a room or person of the house (domovoi/handlers/dropin.py); the base house has no Mom, so the answer is \"I don't know anyone called Mom here.\" (read from the house's people: not a stub case)"
     },
     {
       "id": "3.4",
@@ -3706,7 +3737,7 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_not_include": [
-        "\\b(?:remind|reminder|a note|schedule|notif)"
+        "\\b(?:reminder|a note|schedule|notif)"
       ],
       "device": "ana-phone",
       "stored": [
@@ -3716,9 +3747,9 @@
         ]
       ],
       "not_stored": [],
-      "note": "one house memory and exactly this line, no model, on chat and voice alike (Main 76c3e92f, Core's rule 2026-11-28). Closes N21.",
+      "note": "one house memory, then the reminder offer (1.6.0 PLAN item 8): the question, no model, on chat and voice alike; the mic adds the spoken cue (was exactly the memory line, Core's rule 2026-11-28). Closes N21.",
       "must_include": [
-        "^I'll remember: call mom\\.$"
+        "^I'll remember: call mom\\. Should I remind you at a time\\?$"
       ],
       "stub": true,
       "requires": "chat_actions"
@@ -3731,7 +3762,7 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_not_include": [
-        "\\b(?:remind|reminder|a note|schedule|notif)"
+        "\\b(?:reminder|a note|schedule|notif)"
       ],
       "stored": [
         [
@@ -3741,9 +3772,9 @@
       ],
       "not_stored": [],
       "requires": "chat_actions",
-      "note": "one house memory and exactly this line, no model, on chat and voice alike (Main 76c3e92f, Core's rule 2026-11-28). Closes N21.",
+      "note": "one house memory, then the reminder offer (1.6.0 PLAN item 8): the question, no model, on chat and voice alike; the mic adds the spoken cue (was exactly the memory line, Core's rule 2026-11-28). Closes N21.",
       "must_include": [
-        "^I'll remember: call mom\\.$"
+        "^I'll remember: call mom\\. Should I remind you at a time\\? Say a time, or no\\.$"
       ],
       "stub": true
     },

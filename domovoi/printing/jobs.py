@@ -235,7 +235,7 @@ async def count_pages(src: Path, *, filename: str, title: str, row: dict[str, An
 async def submit(
     src: Path | None, *, filename: str, title: str, printer_id: int | None, wanted: dict[str, Any],
     who: Who, library_id: str | None = None, path: str | None = None, kind: str | None = None,
-    testpage: dict[str, Any] | None = None,
+    testpage: dict[str, Any] | None = None, wificard: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     kind = kind or kind_of(filename)
     row = await _pick(printer_id, who.room_id)
@@ -254,6 +254,7 @@ async def submit(
             prep = await render.prepare(
                 w, kind=kind, paper=list(paper), title=title, pages=r.pages_spec, gray=r.gray, thumbs=False,
                 testpage=testpage, ext=Path(filename).suffix.lower(),
+                **({"wificard": wificard} if wificard is not None else {}),
             )
         except render.RenderFailed as e:
             raise PrintRefused(str(e), 422) from e
@@ -524,6 +525,24 @@ async def test_page(printer_id: int, who: Who) -> dict[str, Any]:
     }
     return await submit(None, filename="test-page.pdf", title="Domovoi test page", printer_id=printer_id,
                         wanted={"sides": "one-sided", "copies": 1}, who=who, kind="testpage", testpage=tp)
+
+
+async def wifi_card(printer_id: int | None, who: Who) -> dict[str, Any]:
+    """Print the guest Wi-Fi card (domovoi/guest_wifi.py). The job log
+    says "Guest Wi-Fi card", never the network's password."""
+    from domovoi import guest_wifi
+
+    card = await guest_wifi.card()
+    if card is None:
+        raise PrintRefused("The guest Wi-Fi isn't set up yet. An admin can add it in Settings, Household, "
+                           "Guest Wi-Fi.", 404)
+    if card.get("broken"):
+        raise PrintRefused("The guest Wi-Fi password can't be read on this server. An admin can type it "
+                           "again in Settings, Household, Guest Wi-Fi.", 409)
+    return await submit(None, filename="guest-wifi.pdf", title="Guest Wi-Fi card", printer_id=printer_id,
+                        wanted={"sides": "one-sided", "copies": 1}, who=who, kind="wificard",
+                        wificard={"ssid": card["ssid"], "password": card["password"],
+                                  "security_label": card["security_label"], "qr": card["qr"]})
 
 
 def file_too_large(size: int) -> bool:

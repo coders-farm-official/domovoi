@@ -94,12 +94,141 @@ def _safe_segment(room_id: str) -> str:
     return cleaned or "unknown"
 
 
-def _container_name(room_id: str) -> str:
+# room_id -> the container name its mpd_rooms row holds. A room keeps the
+# name it was made with: an older core's bare ``domovoi-mpd-<room>`` (the
+# row is the record that adopts it, domovoi/docker_names.py) or, for a room
+# made since 1.6.0, ``domovoi-mpd-<room>-<house suffix>``.
+_room_containers: dict[str, str] = {}
+
+
+def _bare_container_name(room_id: str) -> str:
     return f"{settings.mpd_container_prefix}{_safe_segment(room_id)}"
 
 
-def _volume_name(room_id: str) -> str:
-    return f"{settings.mpd_volume_prefix}{_safe_segment(room_id)}-data"
+def _container_name(room_id: str) -> str:
+    """The room's container: the name its row holds when this process has
+    read it, else the name a NEW room gets (suffixed with the house's)."""
+    known = _room_containers.get(room_id)
+    if known:
+        return known
+    from domovoi import docker_names
+
+    return docker_names.docker_name(_bare_container_name(room_id))
+
+
+def forget_container_names() -> None:
+    """The house took a new Docker identity (domovoi/docker_names.py, a
+    copy of another house): every container name this process remembers
+    names the original house's players. Forget them, and stop a warm retry
+    that would start one."""
+    global _warm_retry_task
+    _room_containers.clear()
+    _room_volumes.clear()
+    _port_problems.clear()
+    _ownership_problems.clear()
+    _doubt_not_made.clear()
+    _doubt_remakes.clear()
+    _later_notes.clear()
+    _conf_pending.clear()
+    _conf_pending_since.clear()
+    _conf_quiet_since.clear()
+    task = _warm_retry_task
+    if task is not None and not task.done():
+        task.cancel()
+    _warm_retry_task = None
+
+
+def _note_container(room_id: str, container: str | None) -> None:
+    if container:
+        _room_containers[str(room_id)] = str(container)
+
+
+# room_id -> the data volume its mpd_rooms row records (V107), when it isn't
+# the one the player's name gives: a room whose player was made again under
+# this house's new Docker identity keeps its old volume (a volume can't be
+# renamed), and with it its queue, playlists and database.
+_room_volumes: dict[str, str] = {}
+
+
+def note_volume(room_id: str, volume: str | None) -> None:
+    if volume:
+        _room_volumes[str(room_id)] = str(volume)
+
+
+async def _load_room_volumes() -> None:
+    """Read every recorded room volume (best effort: a database without the
+    column, or a test's stand-in, leaves the derived names)."""
+    from domovoi.db.session import session_scope
+
+    try:
+        async with session_scope() as s:
+            rows = (await s.execute(text(
+                "SELECT room_id, volume_name FROM mpd_rooms WHERE volume_name IS NOT NULL"))).all()
+        for row in rows:
+            room, volume = row[0], row[1]
+            if isinstance(room, str) and isinstance(volume, str):
+                note_volume(room, volume)
+    except Exception as e:  # noqa: BLE001
+        log.debug("mpd: recorded room volumes not read: %s", e)
+
+
+def derived_volume_name(room_id: str, container: str) -> str:
+    """The volume a room's player named ``container`` gets when none is
+    recorded: ``<prefix><room>-data`` plus the player's suffix, if any."""
+    bare = f"{settings.mpd_volume_prefix}{_safe_segment(room_id)}-data"
+    tail = container[len(_bare_container_name(room_id)):]
+    return bare + tail if re.fullmatch(r"-[0-9a-f]{8}", tail or "") else bare
+
+
+def _volume_name(room_id: str, container: str | None = None) -> str:
+    """The room's data volume. A room whose container has the house's
+    suffix (made since 1.6.0) has a suffixed volume too; one an older core
+    made keeps its bare volume, so its playlists and state stay where they
+    are. ``container`` None: the room's known container (or a new one's)."""
+    from domovoi import docker_names
+
+    recorded = _room_volumes.get(str(room_id))
+    if recorded:
+        return recorded
+    bare = f"{settings.mpd_volume_prefix}{_safe_segment(room_id)}-data"
+    name = container or _container_name(room_id)
+    sfx = docker_names.suffix()
+    if sfx and name.endswith("-" + sfx):
+        return docker_names.docker_name(bare)
+    return bare
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
+
+
+def _volume_labels() -> list[str]:
+    """A volume's labels: the house's only, never the home stamp (a volume's
+    labels can't change, and one that would is never made)."""
+    from domovoi import docker_names
+
+    return docker_names.volume_label_args()
+
+
+async def _label_new_volume(volume_name: str) -> None:
+    """Create a new room's suffixed volume with the house's label before
+    the first ``-v`` creates it bare. An existing volume is left exactly as
+    it is (``volume create`` of an existing name changes nothing); a refusal
+    is logged, never raised (the run below still makes it)."""
+    from domovoi import docker_names
+
+    sfx = docker_names.suffix()
+    if not sfx or not volume_name.endswith("-" + sfx):
+        return
+    try:
+        rc, _, err = await _run_docker("volume", "create", *_volume_labels(), volume_name, timeout=30.0)
+    except Exception as e:  # noqa: BLE001
+        rc, err = 1, str(e)
+    if rc != 0:
+        log.warning("music player volume %s not created with the house label: %s",
+                    volume_name, err.strip()[:200])
 
 
 # ─── Docker subprocess helpers ────────────────────────────────────────────
@@ -205,9 +334,244 @@ async def _control_port_host_ip(name: str) -> str | None:
 
 
 async def _start_container(name: str) -> None:
+    from domovoi import docker_names
+
+    if name in docker_names.held_containers():
+        raise RuntimeError(f"{name} is held back until its room's older player is settled")
     rc, _, err = await _run_docker("start", "--", name, timeout=30.0)
     if rc != 0:
+        _note_port_problem(name, err)
         raise RuntimeError(f"docker start {name}: {err.strip()[:200]}")
+    await _check_ports(name)
+
+
+# container -> why its room's ports aren't published, for Health
+# (docker_names.problems()). A player running without its ports is never
+# left so: it is stopped and said.
+_port_problems: dict[str, str] = {}
+
+
+def port_problems() -> list[str]:
+    return list(_port_problems.values())
+
+
+def _note_port_problem(name: str, err: str) -> None:
+    if "port is already allocated" in err or "address already in use" in err.lower():
+        m = re.search(r"Bind for ([0-9.\[\]:]+:\d+)", err)
+        where = m.group(1) if m else "one of its ports"
+        _port_problems[name] = (
+            f"The music player {name} can't start: {where} is already taken (often by an older "
+            "player of the same room still running). Find it with docker ps, and remove the one "
+            "that isn't this house's current player.")
+        log.error("%s", _port_problems[name])
+
+
+async def _check_ports(name: str) -> None:
+    """After a start: every port the player asks for is published. One that
+    runs without them (Docker started it but couldn't bind) is stopped and
+    said on Health, never left silently unreachable."""
+    rc, out, _ = await _run_docker("inspect", "-f", "{{json .NetworkSettings.Ports}}", "--", name,
+                                   timeout=15.0)
+    try:
+        ports = json.loads(out) if rc == 0 else None
+    except ValueError:
+        ports = None
+    if not isinstance(ports, dict):
+        return                                  # can't tell: as before
+    missing = sorted(k for k, v in ports.items() if not v)
+    if not missing:
+        _port_problems.pop(name, None)
+        return
+    await _run_docker("stop", "-t", "10", "--", name, timeout=40.0)
+    _port_problems[name] = (
+        f"The music player {name} started without its ports ({', '.join(missing)} not published: "
+        "another container probably holds them), so it was stopped again. Find the container "
+        "holding the room's ports with docker ps, and remove it if it isn't this house's current "
+        "player.")
+    log.error("%s", _port_problems[name])
+    raise RuntimeError(f"{name} started without its ports ({', '.join(missing)})")
+
+
+# ─── only this house's own players are stopped, removed, remade or started ─
+#
+# A restored copy of a house on the same machine shares its original's
+# container names until it takes an identity of its own
+# (domovoi/docker_names.py). While that is unclear, its start once removed
+# the original's RUNNING player and made it again for the copy's music
+# folder (DKR-4). Every path below that stops, removes, makes again or
+# starts an existing container asks first: provably this house's own
+# (docker_names.player_refusal) or left exactly as it is, said on Health
+# (docker_names.problems()) with what an admin can do.
+
+# container -> why it was left alone, for Health.
+_ownership_problems: dict[str, str] = {}
+
+
+def ownership_problems() -> list[str]:
+    return list(_ownership_problems.values())
+
+
+# Players whose Health line is there only because a copy question was open
+# (docker_names.create_refusal): not made, or not made again. When the
+# minute look settles the question (docker_names.check_home_copy) their
+# lines go: the missing ones are made then (doubt_settled), a remake waits
+# for the next start, as at boot.
+_doubt_not_made: set[str] = set()
+# name -> (room, what was held back): see _later_notes.
+_doubt_remakes: dict[str, tuple[str, str]] = {}
+
+# name -> a soft Health line: a remake the doubt held back waits for the
+# next restart (the room meanwhile plays as before). Goes once it is made.
+_later_notes: dict[str, str] = {}
+
+
+def later_notes() -> list[str]:
+    return list(_later_notes.values())
+
+
+def later_line(room: str, name: str, what: str) -> str:
+    """``what``: the act held back, as note_left_alone words it."""
+    if what.startswith("making it again "):
+        why = what[len("making it again "):]
+    elif what == "moving it to the rebuilt image":
+        why = "on the rebuilt image"
+    else:
+        why = what
+    return (f"{room}'s music player ({name}) is made again at the next restart, {why}; until "
+            "then it plays as before.")
+
+
+async def doubt_settled() -> dict[str, list[str]]:
+    """The copy question was settled while the core runs: the lines it left
+    go, and every room whose player is MISSING gets one now, as a music
+    command's heal would make it (:func:`_reconcile_room`: held for the
+    guard, never while frozen or busy). A player that exists is left as it
+    is: one that wasn't made again (another music folder, mpd.conf, image)
+    is made again at the next start, as at boot, and the log says so.
+    Returns ``{"made": [...], "later": [...], "failed": [...]}``; never
+    raises."""
+    from domovoi.db.session import session_scope
+
+    out: dict[str, list[str]] = {"made": [], "later": [], "failed": []}
+    for name in _doubt_not_made | set(_doubt_remakes):
+        _ownership_problems.pop(name, None)
+    _doubt_not_made.clear()
+    out["later"] = sorted(_doubt_remakes)
+    for name, (room, what) in _doubt_remakes.items():
+        _later_notes[name] = later_line(room, name, what)
+    _doubt_remakes.clear()
+    if out["later"]:
+        log.info("music players %s are made again at the next start (a copy question held "
+                 "them back; it is settled)", ", ".join(out["later"]))
+    try:
+        async with session_scope() as s:
+            rows = (await s.execute(text(
+                "SELECT room_id, control_port, http_port, container_name FROM mpd_rooms "
+                "ORDER BY created_at"))).all()
+    except Exception as e:  # noqa: BLE001 — the next music command heals them
+        log.warning("music players not made after the copy question was settled: %s", e)
+        return out
+    for room_id, ctrl, http, container in rows:
+        try:
+            if await _presence(str(container)):
+                continue
+            outcome = await _reconcile_room(str(room_id), int(ctrl), int(http), str(container))
+        except Exception as e:  # noqa: BLE001 — the next music command tries again
+            log.warning("music player for room=%s not made after the copy question was "
+                        "settled: %s", room_id, e)
+            out["failed"].append(str(room_id))
+            continue
+        if outcome == "created":
+            log.warning("music player for room=%s made now that the copy question is settled",
+                        room_id)
+            out["made"].append(str(room_id))
+    return out
+
+
+class OwnershipUnknown(RuntimeError):
+    """Docker can't say whose a container is right now (an inspect that
+    failed or timed out): nothing is done to it, and the caller tries again
+    later (the warm's retry, the mpd.conf sweeper, the next start)."""
+
+
+async def _presence(name: str) -> bool:
+    """Whether container ``name`` exists: True, False on Docker's clear "No
+    such container", :class:`OwnershipUnknown` on any other answer (a
+    timeout, a daemon that isn't answering): never guessed as missing."""
+    try:
+        rc, _, err = await _run_docker("inspect", "-f", "{{.State.Status}}", name, timeout=10.0)
+    except Exception as e:  # noqa: BLE001 — a timeout says nothing
+        raise OwnershipUnknown(f"Docker didn't say whether {name} exists ({str(e)[:120]})") from e
+    if rc == 0:
+        return True
+    if "no such" in err.lower():
+        return False
+    raise OwnershipUnknown(f"Docker didn't say whether {name} exists ({err.strip()[:120]})")
+
+
+async def _container_labels(name: str) -> dict[str, str] | None:
+    """Container ``name``'s labels; None when Docker can't say."""
+    rc, out, _ = await _run_docker("inspect", "-f", "{{json .Config.Labels}}", name, timeout=10.0)
+    if rc != 0:
+        return None
+    try:
+        found = json.loads(out.strip() or "null") or {}
+    except ValueError:
+        return None
+    if not isinstance(found, dict):
+        return None
+    return {str(k): str(v) for k, v in found.items()}
+
+
+def ownership_line(name: str, what: str, why: str) -> str:
+    """The Health line for a player left alone: which, why, what to do."""
+    return (
+        f"Domovoi left the music player {name} exactly as it is instead of {what}: {why}. "
+        "If this house is a copy of another Domovoi on this machine (restored from its backup), "
+        "stop this house's core and give it a Docker identity of its own (python -m "
+        "domovoi.docker_names new-identity; docs/LINUX_HOST.md, \"A copy of a house on the same "
+        f"machine\"). If {name} is this house's own player, remove it (docker rm -f {name}) and "
+        "Domovoi makes it again at its next start.")
+
+
+def not_made_line(name: str, why: str) -> str:
+    """The Health line for a room player that wasn't made."""
+    return (
+        f"Domovoi didn't make the music player {name}: {why}. Its room has no music until it is "
+        "made. If this house is a copy of another Domovoi on this machine (restored from its "
+        "backup), stop this house's core and give it a Docker identity of its own (python -m "
+        "domovoi.docker_names new-identity; docs/LINUX_HOST.md, \"A copy of a house on the same "
+        "machine\"); once the doubt is settled, Domovoi makes the player at its next start.")
+
+
+def note_left_alone(name: str, what: str, why: str) -> None:
+    _ownership_problems[name] = ownership_line(name, what, why)
+    _warn_hourly(f"own:{name}", "%s", _ownership_problems[name])
+
+
+async def _ours_to_touch(name: str, what: str) -> bool:
+    """Whether container ``name`` is provably this house's own, so it may
+    be ``what`` (stopped, removed, made again, started). When it isn't, it
+    is left exactly as it is and Health says so; when Docker can't say
+    whose it is, it is left alone and :class:`OwnershipUnknown` raised, so
+    the caller tries again later instead of counting it done."""
+    from domovoi import docker_names
+
+    try:
+        found = await _container_labels(name)
+    except Exception as e:  # noqa: BLE001 — a timeout says nothing
+        found = None
+        _warn_hourly(f"own-unread:{name}", "docker inspect %s: %s", name, e)
+    if found is None:
+        _warn_hourly(f"own-unread:{name}", "music player %s left as it is instead of %s for now: "
+                     "Docker can't say whose it is; tried again later", name, what)
+        raise OwnershipUnknown(f"Docker can't say whose {name} is yet")
+    why = docker_names.player_refusal(found)
+    if why is None:
+        _ownership_problems.pop(name, None)
+        return True
+    note_left_alone(name, what, why)
+    return False
 
 
 async def _pin_startup_volume(control_port: int) -> None:
@@ -393,6 +757,7 @@ async def _own_data_volume(image: str, volume_name: str, user: str) -> None:
         "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
         "--read-only", "--memory", "64m", "--pids-limit", "16",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=room-player-volume",
+        *_house_labels(),
         "-v", f"{volume_name}:/var/lib/mpd",
         "--entrypoint", "chown",
         image, "-R", "-h", user, "/var/lib/mpd",
@@ -422,8 +787,28 @@ async def _create_container(
     for host_path, container_sub in await asyncio.to_thread(_nested_mountpoints, music_dir):
         extra_mounts += ["-v", f"{host_path.as_posix()}:/music/{container_sub}:ro"]
 
+    from domovoi import docker_names
+
+    if name in docker_names.held_containers():
+        # Its room waits for its older player's data (docker_names
+        # settle_room_players): never a new, empty player meanwhile.
+        raise RuntimeError(f"{name} is held back until its room's older player is settled")
+    # Every room player is made here (the warm, a music command's heal, the
+    # warm's retry, a new room, a remake): nothing while the house can't
+    # tell whether it is a copy, so it never takes another copy's name.
+    why_not = docker_names.create_refusal()
+    if why_not is not None:
+        _ownership_problems[name] = not_made_line(name, why_not)
+        _doubt_not_made.add(name)
+        _warn_hourly(f"not-made:{name}", "%s", _ownership_problems[name])
+        raise RuntimeError(f"{name} not made: {why_not}")
     user = run_user()
+    await _label_new_volume(volume_name)
     await _own_data_volume(image, volume_name, user)
+    if name in docker_names.held_containers():
+        # Held while the awaits above ran (its room's data is being moved):
+        # checked again right before the player is made.
+        raise RuntimeError(f"{name} is held back until its room's older player is settled")
     rc, _, err = await _run_docker(
         "run", "-d",
         # The image is Domovoi's own local build: never fetch a same-named
@@ -445,11 +830,27 @@ async def _create_container(
         # Which mpd.conf this container was made with: a later change to
         # the file makes it again (_conf_verdict).
         "--label", f"{CONF_LABEL}={conf_fingerprint()}",
+        *_house_labels(),
         image,
         timeout=60.0,
     )
     if rc != 0:
+        # Docker may leave the container made but not started (a port that
+        # couldn't be bound): remove it, so nothing starts it later without
+        # its ports. Never when the name was already taken: that container
+        # isn't the one this run made (another copy of the house may have
+        # made it meanwhile).
+        _note_port_problem(name, err)
+        if "is already in use" not in err and "Conflict." not in err:
+            await _run_docker("rm", "-f", "--", name, timeout=30.0)
         raise RuntimeError(f"docker run {name}: {err.strip()[:500]}")
+    # This house made it: whatever it once left alone under this name (an
+    # admin removed it, as the Health line said) is no longer said.
+    _ownership_problems.pop(name, None)
+    _doubt_not_made.discard(name)
+    _doubt_remakes.pop(name, None)
+    _later_notes.pop(name, None)        # made again: the restart it waited for came
+    await _check_ports(name)
 
 
 async def _ensure_container(
@@ -472,10 +873,39 @@ async def _ensure_container(
     ``mpd.conf`` is made again, or, while its room plays, left for later
     (:func:`_conf_verdict`); only the core's start and the sweeper's retry
     ask for it."""
+    from domovoi import docker_names
+
+    if name in docker_names.held_containers():
+        # Its room waits for its older player's data (docker_names
+        # settle_room_players): neither made nor started meanwhile.
+        raise RuntimeError(f"{name} is held back until its room's older player is settled")
     state = await _container_state(name)
+    # Whether the existing container is provably this house's own: asked
+    # once, only before something would stop, remove, remake or start it
+    # (the Health line names the first of those it was kept from).
+    owned: dict[str, bool] = {}
+
+    async def ours(what: str) -> bool:
+        if "v" not in owned:
+            owned["v"] = await _ours_to_touch(name, what)
+        return owned["v"]
+
+    async def remake_ok(what: str) -> bool:
+        # A remake removes and then MAKES: never begun while this house may
+        # make nothing (the running player is left as it is, still playing).
+        if not await ours(what):
+            return False
+        why_not = docker_names.create_refusal()
+        if why_not is not None:
+            note_left_alone(name, what, why_not)
+            _doubt_remakes[name] = (room_id or name, what)
+            return False
+        return True
+
     if state is not None:
         host_ip = await _control_port_host_ip(name)
-        if host_ip is not None and host_ip != _CONTROL_BIND:
+        if (host_ip is not None and host_ip != _CONTROL_BIND
+                and await remake_ok("making it again with its control port on this machine only")):
             # Created by an older provisioner that published the control
             # port on every interface. Port bindings can't be edited in
             # place, so recreate it; the named data volume survives, so the
@@ -512,7 +942,7 @@ async def _ensure_container(
                 if had is not None and not _same_dir(had, host_path.as_posix()):
                     why = f"has {had} at /music/{sub}, but that folder is now {host_path.as_posix()}"
                     break
-        if why is not None:
+        if why is not None and await remake_ok("making it again for the new music folder"):
             log.warning("MPD container %s %s; recreating it (data volume kept)", name, why)
             rc, _, err = await _run_docker("rm", "-f", name, timeout=30.0)
             if rc != 0:
@@ -522,6 +952,16 @@ async def _ensure_container(
         verdict, had = await _conf_verdict(room_id, name, state, control_port,
                                            overdue=conf_overdue)
         if verdict == "recreate":
+            try:
+                if not await remake_ok("making it again with the new mpd.conf"):
+                    verdict = "not-ours"
+            except OwnershipUnknown:
+                verdict = "defer: Docker can say whose the player is"
+        if verdict == "not-ours":
+            _conf_pending.pop(room_id, None)    # not this house's to remake: never retried
+            _conf_quiet_since.pop(room_id, None)
+            _conf_pending_since.pop(room_id, None)
+        elif verdict == "recreate":
             await _stop_and_remove(name)
             state = None
             _conf_pending.pop(room_id, None)
@@ -554,6 +994,8 @@ async def _ensure_container(
         # ever changes between starts is the image tag, which we keep stable.
         # The nested mounts' placeholders first: one removed since the
         # container was made fails the start (_nested_mountpoints).
+        if not await ours("starting it"):
+            raise RuntimeError(f"{name} is not provably this house's own player: left as it is")
         await asyncio.to_thread(_nested_mountpoints, music_dir)
         await _start_container(name)
     # The container was just created or (re)started — re-assert the mixer
@@ -702,6 +1144,7 @@ async def _stop_and_remove(name: str) -> None:
     rc, _, err = await _run_docker("rm", "-f", name, timeout=30.0)
     if rc != 0:
         raise RuntimeError(f"docker rm -f {name}: {err.strip()[:200]}")
+    _port_problems.pop(name, None)       # gone: what it couldn't bind is no longer said
 
 
 def conf_pending() -> dict[str, tuple[int, int, str]]:
@@ -753,7 +1196,7 @@ async def retry_conf_pending() -> str | None:
                 await _ensure_container(
                     name=container, image=settings.mpd_image_tag, control_port=ctrl,
                     http_port=http, music_dir=settings.music_dir,
-                    volume_name=_volume_name(room_id), room_id=room_id, check_conf=True,
+                    volume_name=_volume_name(room_id, container), room_id=room_id, check_conf=True,
                     conf_overdue=overdue,
                 )
             if room_id not in _conf_pending:
@@ -840,6 +1283,7 @@ async def recreate_rooms(why: str) -> list[dict]:
     path stays /srv/media/music but the folder behind it changed
     (domovoi/media_folders.py). Each room is held for the container guard
     while it is replaced. A room that fails is named in the answer."""
+    from domovoi import docker_names
     from domovoi.db.session import session_scope
 
     async with session_scope() as s:
@@ -850,15 +1294,32 @@ async def recreate_rooms(why: str) -> list[dict]:
     for room_id, ctrl, http, container in rows:
         entry = {"room": room_id, "error": None}
         try:
-            with _room_hold(room_id, why):
-                rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
-                if rc != 0 and "No such container" not in err:
-                    raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
-                await _ensure_container(
-                    name=container, image=settings.mpd_image_tag, control_port=int(ctrl), http_port=int(http),
-                    music_dir=settings.music_dir, volume_name=_volume_name(room_id),
-                    room_id=room_id,
-                )
+            async with _room_lock(room_id):
+                with _room_hold(room_id, why):
+                    if not await _room_recorded(room_id, container):
+                        entry["error"] = "the room was retired meanwhile"
+                        out.append(entry)
+                        continue
+                    # Removed only on a clear "this house's own"; a clear
+                    # "missing" needs no removal; anything Docker can't say
+                    # does nothing (the error names the room).
+                    if await _presence(container):
+                        if not await _ours_to_touch(container, "making it again for the moved media folders"):
+                            raise RuntimeError(
+                                f"{container} is not provably this house's own player: left as it is")
+                        if docker_names.create_refusal() is not None:
+                            note_left_alone(container, "making it again for the moved media folders",
+                                            docker_names.create_refusal() or "")
+                            _doubt_remakes[container] = (room_id, "making it again for the moved media folders")
+                            raise RuntimeError(f"{container} not made again: this house may make nothing yet")
+                        rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
+                        if rc != 0 and "No such container" not in err:
+                            raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
+                    await _ensure_container(
+                        name=container, image=settings.mpd_image_tag, control_port=int(ctrl), http_port=int(http),
+                        music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
+                        room_id=room_id,
+                    )
         except Exception as e:  # noqa: BLE001 - the other rooms still move
             log.warning("music player for room=%s not recreated (%s): %s", room_id, why, e)
             entry["error"] = str(e)[:300]
@@ -1009,6 +1470,7 @@ async def rebuild_image() -> dict:
     from contextlib import ExitStack
 
     from domovoi.container_guard import holds
+    from domovoi import docker_names
     from domovoi.container_guard.engine import note_mpd_image
     from domovoi.db.session import session_scope
 
@@ -1034,17 +1496,30 @@ async def rebuild_image() -> dict:
             for room_id, ctrl, http, container in rows:
                 entry = {"room": room_id, "recreated": False, "error": None}
                 try:
-                    running = await _container_image(container)
-                    if running is not None and running != image_id:
-                        rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
-                        if rc != 0:
-                            raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
-                        entry["recreated"] = True
-                    await _ensure_container(
-                        name=container, image=tag, control_port=int(ctrl), http_port=int(http),
-                        music_dir=settings.music_dir, volume_name=_volume_name(room_id),
-                        room_id=room_id,
-                    )
+                    async with _room_lock(room_id):
+                        if not await _room_recorded(room_id, container):
+                            entry["error"] = "the room was retired meanwhile"
+                            rooms.append(entry)
+                            continue
+                        running = await _container_image(container)
+                        if running is not None and running != image_id:
+                            if not await _ours_to_touch(container, "moving it to the rebuilt image"):
+                                raise RuntimeError(
+                                    f"{container} is not provably this house's own player: left as it is")
+                            if docker_names.create_refusal() is not None:
+                                note_left_alone(container, "moving it to the rebuilt image",
+                                                docker_names.create_refusal() or "")
+                                _doubt_remakes[container] = (room_id, "moving it to the rebuilt image")
+                                raise RuntimeError(f"{container} not made again: this house may make nothing yet")
+                            rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
+                            if rc != 0:
+                                raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
+                            entry["recreated"] = True
+                        await _ensure_container(
+                            name=container, image=tag, control_port=int(ctrl), http_port=int(http),
+                            music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
+                            room_id=room_id,
+                        )
                 except Exception as e:  # noqa: BLE001 — the other rooms still move
                     log.warning("music player for room=%s not moved to the rebuilt image: %s", room_id, e)
                     entry["error"] = str(e)[:300]
@@ -1068,6 +1543,7 @@ async def warm_known_rooms() -> int:
     from domovoi.db.session import session_scope
 
     rooms_warmed = 0
+    await _load_room_volumes()
     async with session_scope() as session:
         result = await session.execute(
             text(
@@ -1078,21 +1554,38 @@ async def warm_known_rooms() -> int:
         rows = result.all()
 
     failed: list[tuple[str, int, int, str]] = []
+    from domovoi import docker_names
+
+    held = docker_names.held_containers()
     for room_id, ctrl, http, container in rows:
         mpd_module._room_ports[room_id] = (int(ctrl), int(http))
+        _note_container(room_id, container)
+        if container in held:
+            # Started by docker_names once its older player is settled.
+            log.info("music player for room=%s waits for its older player to be settled", room_id)
+            continue
         try:
-            with _room_hold(room_id, "starting"):
-                await _ensure_container(
-                    name=container,
-                    image=settings.mpd_image_tag,
-                    control_port=int(ctrl),
-                    http_port=int(http),
-                    music_dir=settings.music_dir,
-                    volume_name=_volume_name(room_id),
-                    check_music_mount=True,
-                    room_id=room_id,
-                    check_conf=True,
-                )
+            # Every make takes the room's lock and re-checks its row inside it
+            # (_room_lock): a purge in the first seconds after boot either waits
+            # for this warm (and removes what it made) or runs first.
+            async with _room_lock(room_id):
+                if not await _room_recorded(room_id, container):
+                    log.info("music player for room=%s not warmed: the room is no longer recorded "
+                             "as %s", room_id, container)
+                    mpd_module._room_ports.pop(room_id, None)    # retired meanwhile
+                    continue
+                with _room_hold(room_id, "starting"):
+                    await _ensure_container(
+                        name=container,
+                        image=settings.mpd_image_tag,
+                        control_port=int(ctrl),
+                        http_port=int(http),
+                        music_dir=settings.music_dir,
+                        volume_name=_volume_name(room_id, container),
+                        check_music_mount=True,
+                        room_id=room_id,
+                        check_conf=True,
+                    )
             rooms_warmed += 1
         except Exception as e:
             log.warning("failed to warm MPD for room=%s: %s", room_id, e)
@@ -1127,6 +1620,9 @@ async def warm_known_rooms() -> int:
 #   host namespaces or Docker socket, the provisioner's restart policy and
 #   mounts (container_guard.detect.room_player_shape); started by its ID,
 #   so the container judged is the one started;
+# * starts only this house's own player (docker_names.player_refusal: not
+#   another house's or another copy's, nothing unstamped while a copy check
+#   is unclear); anything else is left as it is, said on Health;
 # * refuses while a tamper incident freezes risky operations, and when the
 #   freeze can't be read (fails closed);
 # * leaves a room alone while another operation holds it (a warm, a retire,
@@ -1157,6 +1653,11 @@ def reset_self_heal() -> None:
     global _warm_retry_task
     _heal_last.clear()
     _heal_tasks.clear()
+    _ROOM_LOCKS.clear()
+    _ownership_problems.clear()
+    _doubt_not_made.clear()
+    _doubt_remakes.clear()
+    _later_notes.clear()
     _conf_pending.clear()
     _conf_quiet_since.clear()
     _conf_pending_since.clear()
@@ -1290,6 +1791,12 @@ async def start_stopped_room(
                      "container %s (%s) for room=%s not started: %s",
                      obs.name, obs.id[:12], room_id, problem)
         return "refused"
+    from domovoi import docker_names
+
+    whose = docker_names.player_refusal(obs.labels)
+    if whose is not None:
+        note_left_alone(obs.name.lstrip("/"), "starting it", whose)
+        return "refused"
     with _room_hold(room_id, "starting again"):
         await asyncio.to_thread(_nested_mountpoints, settings.music_dir)
         await _start_container(obs.id)
@@ -1343,7 +1850,7 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
     does; a stopped one is started by :func:`start_stopped_room` (all its
     checks); a running one is left exactly as it is: never recreated here,
     whatever it mounts or binds (that is the warm's call, at the core's
-    next start). Returns ``"created"``, ``"started"``, ``"running"`` or
+    next start). Returns ``"created"``, ``"started"``, ``"running"``, ``"retired"`` (no longer recorded: nothing made) or
     what :func:`start_stopped_room` said (``"frozen"``, ``"busy"``,
     ``"refused"``, ...); raises when Docker refuses."""
     busy = room_busy(room_id)
@@ -1354,14 +1861,25 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
         return "frozen"
     obs = await _inspect_room(container)
     if obs is None:
-        with _room_hold(room_id, "being created again"):
-            if await _container_state(container) is not None:
-                return "running"          # appeared meanwhile: someone else's start
-            await _create_container(
-                name=container, image=settings.mpd_image_tag, control_port=ctrl,
-                http_port=http, music_dir=settings.music_dir,
-                volume_name=_volume_name(room_id),
-            )
+        # The room's lock from the re-check of its row through the docker run:
+        # a retirement waits for this make (and then removes the new player) or
+        # runs first (and the re-check finds no row). Never an orphan.
+        async with _room_lock(room_id):
+            with _room_hold(room_id, "being created again"):
+                if await _container_state(container) is not None:
+                    return "running"          # appeared meanwhile: someone else's start
+                if not await _room_recorded(room_id, container):
+                    # Retired (or renamed) since the caller read its rooms: a
+                    # player made now would hold ports the allocator may hand
+                    # to another room.
+                    log.info("music player for room=%s not made: the room is no longer recorded "
+                             "as %s", room_id, container)
+                    return "retired"
+                await _create_container(
+                    name=container, image=settings.mpd_image_tag, control_port=ctrl,
+                    http_port=http, music_dir=settings.music_dir,
+                    volume_name=_volume_name(room_id, container),
+                )
         await _after_start(room_id, ctrl)
         return "created"
     if obs.running:
@@ -1371,6 +1889,38 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
     if outcome == "started":
         await _after_start(room_id, ctrl)
     return outcome
+
+
+# room_id -> its lock: held by whatever MAKES the room's player (from the
+# re-check of its mpd_rooms row through the docker run: the warm, its retry,
+# a heal, doubt_settled, ensure_room, the moved media folders' and the image
+# rebuild's remakes) and by its
+# retirement (remove_room), so the two never interleave (DKR-4d re-run: a
+# retire between the re-check and the run left an orphan player holding the
+# room's ports). Nothing holding one takes another: a make and a retire
+# call only the docker and database helpers, never each other, and the
+# guard's and a heal's starts (start_stopped_room) take none.
+_ROOM_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _room_lock(room_id: str) -> asyncio.Lock:
+    lock = _ROOM_LOCKS.get(str(room_id))
+    if lock is None:
+        lock = _ROOM_LOCKS[str(room_id)] = asyncio.Lock()
+    return lock
+
+
+async def _room_recorded(room_id: str, container: str) -> bool:
+    """Whether ``mpd_rooms`` still records ``room_id`` with this player,
+    read right before one is made. Raises when the database can't say (the
+    caller makes nothing then, and tries again)."""
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        stored = (await s.execute(
+            text("SELECT container_name FROM mpd_rooms WHERE room_id = :r"), {"r": room_id}
+        )).scalar()
+    return stored is not None and str(stored) == str(container)
 
 
 async def retry_warm(
@@ -1402,6 +1952,8 @@ async def retry_warm(
             if outcome in ("started", "created"):
                 log.warning("music player for room=%s %s on try %d after the core's start",
                             room_id, outcome, attempt)
+            elif outcome == "retired":
+                continue                      # retired meanwhile: nothing left to start
             elif outcome != "running":
                 log.warning("music player for room=%s not started (%s; try %d of %d)",
                             room_id, outcome, attempt, len(delays))
@@ -1474,8 +2026,24 @@ async def _heal(room_id: str) -> bool:
     return await _wait_for_mpd(settings.mpd_host, int(ctrl), timeout=5.0)
 
 
+class RetireRefused(RuntimeError):
+    """A room's retirement refused before anything changed: ``kind`` is
+    ``"not_ours"`` (its player isn't provably this house's own: Health says
+    why to an admin) or ``"docker"`` (Docker didn't answer: try again)."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+RETIRE_NOT_OURS = ("Not retired: its music player isn't provably this house's own (an admin can "
+                   "see why in Health).")
+RETIRE_DOCKER = ("Not retired: Docker isn't answering about its music player. Nothing changed; "
+                 "try again.")
+
+
 async def remove_room(room_id: str) -> dict[str, bool]:
-    """Retire a room's MPD instance: stop and remove its container, drop its
+    """Retire a room's MPD instance: remove its container, drop its
     ``mpd_rooms`` row, and release the ports back to the pool.
 
     The VOLUME is deliberately kept. It holds that ROOM's music state -
@@ -1484,41 +2052,77 @@ async def remove_room(room_id: str) -> dict[str, bool]:
     for the same room should inherit it. Deleting it is irreversible and
     nobody has asked for it.
 
-    Best-effort on the docker half: a container that is already gone, or a
-    docker daemon that is not running, must not stop the row from being
-    removed - otherwise a room name stays claimed forever by a container
-    that no longer exists.
+    All or nothing (DKR-4): the container is removed only when it is
+    provably this house's own, and the row only once the container is gone
+    (or Docker clearly says there is none). Otherwise it raises
+    :class:`RetireRefused` before anything changed, so the caller (the
+    satellite purge, which calls this FIRST) changes nothing either: no row
+    is kept behind for a retired room. A refusal because Docker didn't
+    answer is a Health line until a retirement of that room gets through.
     """
     from domovoi.db.session import session_scope
 
     removed_container = False
     name = _container_name(room_id)
-    with _room_hold(room_id, "being removed"):
-        try:
-            state = await _container_state(name)
-            if state is not None:
-                await _run_docker("rm", "-f", name)
-                removed_container = True
-        except Exception as e:  # noqa: BLE001 - see docstring
-            log.warning("mpd: could not remove container for room %s: %s", room_id, e)
-
+    try:
         async with session_scope() as s:
-            result = await s.execute(
-                text("DELETE FROM mpd_rooms WHERE room_id = :r"), {"r": room_id}
-            )
-            removed_row = bool(result.rowcount)
-        # And this process's own memory of it. Left behind, the next connect
-        # of a room with the same id took the cached ports, started a
-        # container and wrote no mpd_rooms row - so the next retire found no
-        # row, left that container running, and the ports looked free to
-        # the allocator (2026-10-13, found by the Windows satellite's e2e).
-        from domovoi.clients import mpd as mpd_module
+            stored = (await s.execute(
+                text("SELECT container_name FROM mpd_rooms WHERE room_id = :r"), {"r": room_id}
+            )).scalar()
+        if stored:
+            name = str(stored)
+    except Exception as e:  # noqa: BLE001 — the name this process knows (still judged below)
+        log.warning("mpd: room %s's container name not read: %s", room_id, e)
 
-        mpd_module._room_ports.pop(room_id, None)
-        mpd_module._clients.pop(room_id, None)
-        _conf_pending.pop(room_id, None)
-        _conf_quiet_since.pop(room_id, None)
-        _conf_pending_since.pop(room_id, None)
+    def docker_down(why: str) -> RetireRefused:
+        _ownership_problems[name] = (
+            f"Domovoi couldn't retire the room {room_id}: Docker didn't answer about its music "
+            f"player {name} ({why[:120]}), so nothing was removed and the room is still set up. "
+            "Check that Docker is running, then retire the room again.")
+        log.error("%s", _ownership_problems[name])
+        return RetireRefused("docker", RETIRE_DOCKER)
+
+    # The same lock a make holds (_reconcile_room, ensure_room): a make
+    # under way finishes first, and its player is removed here.
+    async with _room_lock(room_id):
+        with _room_hold(room_id, "being removed"):
+            try:
+                present = await _presence(name)
+                if present and not await _ours_to_touch(name, "removing it with its room"):
+                    raise RetireRefused("not_ours", RETIRE_NOT_OURS)
+            except OwnershipUnknown as e:
+                raise docker_down(str(e)) from e
+            if present:
+                try:
+                    rc, _, err = await _run_docker("rm", "-f", name)
+                except Exception as e:  # noqa: BLE001 — a timeout says nothing
+                    rc, err = 1, str(e)
+                if rc != 0 and "no such" not in err.lower():
+                    raise docker_down(err.strip() or f"docker rm exited {rc}")
+                removed_container = True
+            _ownership_problems.pop(name, None)
+
+            async with session_scope() as s:
+                result = await s.execute(
+                    text("DELETE FROM mpd_rooms WHERE room_id = :r"), {"r": room_id}
+                )
+                removed_row = bool(result.rowcount)
+            # And this process's own memory of it. Left behind, the next connect
+            # of a room with the same id took the cached ports, started a
+            # container and wrote no mpd_rooms row - so the next retire found no
+            # row, left that container running, and the ports looked free to
+            # the allocator (2026-10-13, found by the Windows satellite's e2e).
+            from domovoi.clients import mpd as mpd_module
+
+            mpd_module._room_ports.pop(room_id, None)
+            mpd_module._clients.pop(room_id, None)
+            _room_volumes.pop(room_id, None)
+            _port_problems.pop(name, None)
+            _later_notes.pop(name, None)
+            _room_containers.pop(room_id, None)
+            _conf_pending.pop(room_id, None)
+            _conf_quiet_since.pop(room_id, None)
+            _conf_pending_since.pop(room_id, None)
     log.info(
         "mpd: retired room=%s (container=%s row=%s)",
         room_id, removed_container, removed_row,
@@ -1529,8 +2133,10 @@ async def remove_room(room_id: str) -> dict[str, bool]:
 async def ensure_room(room_id: str) -> tuple[int, int]:
     """Provision (or reuse) the MPD daemon for ``room_id`` — see
     :func:`_ensure_room`; held for the container guard while it runs."""
-    with _room_hold(room_id, "starting"):
-        return await _ensure_room(room_id)
+    # A retirement waits for this, as for any make (_room_lock).
+    async with _room_lock(room_id):
+        with _room_hold(room_id, "starting"):
+            return await _ensure_room(room_id)
 
 
 async def _ensure_room(room_id: str) -> tuple[int, int]:
@@ -1552,7 +2158,7 @@ async def _ensure_room(room_id: str) -> tuple[int, int]:
     cached = mpd_module._room_ports.get(room_id)
     container = _container_name(room_id)
     music_dir = settings.music_dir
-    volume = _volume_name(room_id)
+    volume = _volume_name(room_id, container)
 
     if cached is not None:
         ctrl, http = cached
@@ -1579,13 +2185,18 @@ async def _ensure_room(room_id: str) -> tuple[int, int]:
         )
         existing = (await session.execute(
             text(
-                "SELECT control_port, http_port "
+                "SELECT control_port, http_port, container_name "
                 "FROM mpd_rooms WHERE room_id = :r"
             ),
             {"r": room_id},
         )).first()
         if existing is not None:
             ctrl, http = int(existing[0]), int(existing[1])
+            if len(existing) > 2 and existing[2]:
+                # The room keeps the name it was made with (an older
+                # core's bare one included): never renamed.
+                container = str(existing[2])
+                volume = _volume_name(room_id, container)
             await session.execute(
                 text(
                     "UPDATE mpd_rooms "
@@ -1643,4 +2254,5 @@ async def _ensure_room(room_id: str) -> tuple[int, int]:
         )
 
     mpd_module._room_ports[room_id] = (ctrl, http)
+    _note_container(room_id, container)
     return ctrl, http

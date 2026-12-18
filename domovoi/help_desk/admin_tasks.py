@@ -118,7 +118,7 @@ TASKS: tuple[AdminTask, ...] = (
         "plugins",
         re.compile(rf"\b(?:{_YOU}|{_ASK}) (?:install|add|get) (?:a |new |more |some )?plugins?\b"),
         "Yes, on the dashboard: an admin installs plugins from the Plugins page.",
-        "On the dashboard's Plugins page: press Install from zip, or use install from GitHub and "
+        "On the dashboard's Plugins page: press Install from zip, or use install from a link and "
         "press fetch & preview. Read the trust screen before you go on: a plugin runs with full "
         "access to your server, so install only from publishers you trust. Plugins add nothing to "
         "the phone apps.",

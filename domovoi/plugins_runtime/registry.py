@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domovoi.db.session import session_scope
 
 VALID_STATUS = frozenset({"ok", "degraded", "load_error", "uninstalled"})
-VALID_INSTALL_SOURCE = frozenset({"bundled", "zip", "github", "dev"})
+VALID_INSTALL_SOURCE = frozenset({"bundled", "zip", "github", "git", "dev"})
 
 
 @dataclass(frozen=True)

@@ -449,6 +449,9 @@ async def thread_from_document(body: FromDocument, viewer: Viewer = VIEWER) -> A
     target = documents_api._readable_target(body.rel_path)
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"{body.rel_path} not found")
+    # A file received from a friend house is never read for its text here
+    # (FRIEND-SHARES 2.4 step 3, security F2): make your own copy first.
+    await documents_api._not_received(target)
     name = _clean_name(target.name, "")
     kind, refusal = _kind_or_refusal(name)
     if refusal is not None:

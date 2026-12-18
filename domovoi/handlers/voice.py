@@ -79,6 +79,7 @@ _CURRENT_RE = re.compile(
     r"^(?:"
     r"(?:what|which) voice are you (?:using|speaking (?:in|with)|in)"
     r"|what(?:'s| is) your (?:current )?voice"
+    r"|what voice is (?:this|that)"
     r"|who(?:'s| is) (?:talking|speaking)(?: right now)?"
     r")$"
 )

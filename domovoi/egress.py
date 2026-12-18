@@ -230,12 +230,15 @@ def internet_turned_off() -> bool:
 def override_policy(value: str | None) -> Iterator[None]:
     """Pin the answer for a block (tests and the egress harness).
     Nestable; the innermost wins. ``None`` adds no override at this
-    level. The value goes through :func:`normalize_policy`."""
-    _overrides.append(None if value is None else normalize_policy(value))
+    level. The value goes through :func:`normalize_policy`. The exit
+    pops the list it pushed to, even if a test swapped the module's list
+    meanwhile."""
+    stack = _overrides
+    stack.append(None if value is None else normalize_policy(value))
     try:
         yield
     finally:
-        _overrides.pop()
+        stack.pop()
 
 
 # ─── Where a URL goes ─────────────────────────────────────────────────────
@@ -462,6 +465,26 @@ def spoken_offline_reply(cant: str, *, admin: bool = False) -> str:
     if internet_turned_off():
         line = off_answers.with_turn_on(line, off_answers.INTERNET, admin=admin)
     return line
+
+
+def describe_policy() -> str:
+    """The answer and where it came from, for the boot log: "never (from
+    the INTERNET_ACCESS environment variable)", "always (from
+    domovoi/.env)", "unanswered (no INTERNET_ACCESS set)". An override
+    (tests, harness) says so."""
+    for value in reversed(_overrides):
+        if value is not None:
+            return f"{value or 'unanswered'} (pinned by an override)"
+    raw = _environ_value(os.environ)
+    if raw is not None:
+        value = normalize_policy(raw) or "unanswered"
+        shown = "empty" if not raw.strip() else repr(raw)
+        return f"{value} (from the INTERNET_ACCESS environment variable, {shown}; it shadows domovoi/.env)"
+    path = Path(config_env_writer._ENV_FILE)
+    raw = _env_file_value(path)
+    if raw is None:
+        return f"unanswered (no INTERNET_ACCESS in the environment or in {path})"
+    return f"{normalize_policy(raw) or 'unanswered'} (from {path})"
 
 
 def apply_process_env() -> bool:

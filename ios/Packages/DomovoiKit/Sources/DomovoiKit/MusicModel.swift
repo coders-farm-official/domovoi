@@ -48,6 +48,8 @@ public final class MusicModel {
 
     public let stats: ApiRead<LibraryStats>
     public let nowPlaying: ApiRead<[NowPlayingRoom]>
+    /// The rooms with no device connected (MUS-17/21).
+    public let offline: OfflineRooms
 
     // MARK: - what the person has chosen
 
@@ -124,6 +126,7 @@ public final class MusicModel {
             try await client.get("/api/music/now-playing", as: [NowPlayingRoom].self)
         }
         self.library = Self.pager(for: MusicLibraryQuery(), in: container)
+        self.offline = OfflineRooms(container: container)
 
         // The tick goes back to zero when a now-playing answer lands, because
         // the server's `elapsed_sec` is canonical and the tick is additive on
@@ -164,7 +167,21 @@ public final class MusicModel {
     /// The rooms any "play in a room" control may offer.
     public var rooms: [NowPlayingRoom] { nowPlaying.data ?? [] }
 
-    public var castRooms: [String] { MusicPage.castRooms(rooms) }
+    /// Every room now-playing reported: the room cards, their transport and
+    /// the room queue tab (a room's queue can be read and edited while it is
+    /// offline).
+    public var reportedRooms: [String] { MusicPage.castRooms(rooms) }
+
+    /// The rooms no device is connected in (MUS-17/21, ``OfflineRooms``):
+    /// none until the server has said.
+    public var offlineRooms: Set<String> { offline.names }
+
+    /// The rooms a Play may go to: the reported ones without the offline
+    /// ones (MUS-17/21). Every "play in a room" control reads this.
+    public var castRooms: [String] { MusicPage.playableRooms(reportedRooms, offline: offlineRooms) }
+
+    /// Rooms exist, but none can play: what a Play says instead.
+    public var noRoomCanPlay: Bool { !reportedRooms.isEmpty && castRooms.isEmpty }
 
     public var playingCount: Int { MusicPage.playingCount(rooms) }
 
@@ -235,6 +252,7 @@ public final class MusicModel {
         }
         stats.refresh()
         nowPlaying.refresh()
+        offline.refresh()
         // `resume` before the test for a reset, because the branch that keeps
         // the rows is the branch that would otherwise come back unkeyed:
         // ``Pager/stop()`` left the server registry and only a read rejoins.
@@ -255,6 +273,7 @@ public final class MusicModel {
         }
         stats.stop()
         nowPlaying.stop()
+        offline.stop()
         library.stop()
     }
 
@@ -263,6 +282,7 @@ public final class MusicModel {
     public func received(_ event: StateEvent) {
         stats.received(event)
         nowPlaying.received(event)
+        offline.received(event)
         library.received(event)
     }
 
@@ -270,6 +290,7 @@ public final class MusicModel {
     public func serverChanged() {
         stats.serverChanged()
         nowPlaying.serverChanged()
+        offline.serverChanged()
         library.serverChanged()
         seenSources = []
     }

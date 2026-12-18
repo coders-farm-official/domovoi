@@ -209,6 +209,8 @@ fun satTurnUnanswered(c: SatTurn): String? = when (c.status ?: "answered") {
         "timed_out" -> "no answer — timed out"
         "error" -> "no answer — something went wrong"
         "interrupted" -> "no answer — interrupted"
+        // TURN-28 (1.6.0): the room's connection closed mid-turn.
+        "disconnected" -> "no answer — the room lost its connection"
         "restarted" -> "no answer — Domovoi restarted"
         "speech_off" -> "no answer — speech recognition is off"
         else -> "no answer"
@@ -217,10 +219,13 @@ fun satTurnUnanswered(c: SatTurn): String? = when (c.status ?: "answered") {
 }
 
 /** What was said: the transcript in quotes, or that speech recognition
- *  never made it out (with the recording's length when known). */
+ *  never made it out (with the recording's length when known). A turn cut
+ *  off before speech recognition finished (TURN-28: `interrupted` or
+ *  `disconnected`) says so: it wasn't a mishearing. */
 fun satTurnSaid(c: SatTurn): String =
     if (c.status == "unheard") {
-        "couldn’t make out what was said" +
+        (if (c.no_answer_reason == "interrupted" || c.no_answer_reason == "disconnected") "cut off before it was heard"
+        else "couldn’t make out what was said") +
             (c.audio_ms?.let { " · " + String.format(java.util.Locale.ROOT, "%.1f", it / 1000.0) + " s recording" } ?: "")
     } else {
         "“${c.user_text ?: ""}”"

@@ -66,6 +66,9 @@ class PlaybackService : MediaSessionService() {
         addSession(session!!)
         player.addListener(buttonsFollowTheItem)
         showButtons()
+        // The Now Playing widget mirrors this session: its player, and the
+        // skip buttons shown with it (widget/NowPlayingWidgets.kt).
+        com.domovoi.app.widget.NowPlayingWidgets.follow(this, player)
         followListenAlong()
     }
 
@@ -89,6 +92,7 @@ class PlaybackService : MediaSessionService() {
                 if (s.player !== want) {
                     s.player.removeListener(buttonsFollowTheItem)
                     s.player = want
+                    com.domovoi.app.widget.NowPlayingWidgets.follow(this@PlaybackService, want)
                     if (want === container.player.sessionPlayer) {
                         want.addListener(buttonsFollowTheItem)
                         shownButtons = null
@@ -96,6 +100,7 @@ class PlaybackService : MediaSessionService() {
                     } else {
                         shownButtons = emptyList()
                         s.setMediaButtonPreferences(emptyList())
+                        com.domovoi.app.widget.NowPlayingWidgets.buttonsShown(emptyList())
                     }
                 }
                 (want as? com.domovoi.app.listenalong.ListenAlongPlayer)?.refresh()
@@ -126,20 +131,41 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** The seconds the skip back on show goes ([SessionMedia.skipSeconds]):
+     *  a book's 30, an episode's 15. */
+    private var shownBackSec = 0
+
     private fun showButtons() {
         val controller = (application as DomovoiApplication).container.player
-        val want = SessionMedia.buttons(controller.current, casting = controller.target.value is PlayTarget.Room)
-        if (want == shownButtons) return
+        val item = controller.current
+        val want = SessionMedia.buttons(item, casting = controller.target.value is PlayTarget.Room)
+        val backSec = SessionMedia.skipSeconds(SessionMedia.Button.SkipBack, item)
+        if (want == shownButtons && backSec == shownBackSec) return
         shownButtons = want
-        session?.setMediaButtonPreferences(want.map(::commandButton))
+        shownBackSec = backSec
+        com.domovoi.app.widget.NowPlayingWidgets.buttonsShown(want)
+        session?.setMediaButtonPreferences(want.map { commandButton(it, item) })
     }
 
-    private fun commandButton(button: SessionMedia.Button): CommandButton {
+    /** A skip button with the seconds it moves for [item], on its icon and in
+     *  its spoken name. */
+    private fun commandButton(button: SessionMedia.Button, item: PlayItem?): CommandButton {
+        val sec = SessionMedia.skipSeconds(button, item)
         val builder = when (button) {
-            SessionMedia.Button.SkipBack ->
-                CommandButton.Builder(CommandButton.ICON_SKIP_BACK_15).setDisplayName("back 15 seconds")
-            SessionMedia.Button.SkipForward ->
-                CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30).setDisplayName("forward 30 seconds")
+            SessionMedia.Button.SkipBack -> CommandButton.Builder(
+                when (sec) {
+                    30 -> CommandButton.ICON_SKIP_BACK_30
+                    15 -> CommandButton.ICON_SKIP_BACK_15
+                    else -> CommandButton.ICON_SKIP_BACK
+                },
+            ).setDisplayName("back $sec seconds")
+            SessionMedia.Button.SkipForward -> CommandButton.Builder(
+                when (sec) {
+                    30 -> CommandButton.ICON_SKIP_FORWARD_30
+                    15 -> CommandButton.ICON_SKIP_FORWARD_15
+                    else -> CommandButton.ICON_SKIP_FORWARD
+                },
+            ).setDisplayName("forward $sec seconds")
         }
         return builder.setSessionCommand(SessionCommand(button.action, Bundle.EMPTY)).build()
     }
@@ -189,6 +215,9 @@ class PlaybackService : MediaSessionService() {
         letGo()
         serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         session?.player?.removeListener(buttonsFollowTheItem)
+        // No session now: the widget shows what is left (the queue with play,
+        // or nothing playing).
+        com.domovoi.app.widget.NowPlayingWidgets.follow(this, null)
         session?.release()
         session = null
         super.onDestroy()

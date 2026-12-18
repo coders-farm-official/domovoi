@@ -132,6 +132,7 @@ def told(monkeypatch):
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setitem(away_api._CORE, "heard", True)  # a core that has answered (R8-DAC2-1 web)
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
 
 
@@ -273,3 +274,107 @@ async def test_no_readable_identity_enrols_nothing(away_db, told, monkeypatch) -
         async with session_scope() as s:
             assert await away_store.stored_keys(s, p["id"], current=False) is None
         assert (await c.get("/api/away/phones", headers=admin)).json()["log"] == []
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_house_still_starting_signs_no_v1_document(away_db, told, monkeypatch) -> None:
+    """R8-DAC2-1: while the house can speak DAC2 but isn't ready, enrolling
+    says "starting" (nothing stored) and a status answer carries no
+    signature, so a phone never reads a v1 document as "can't"."""
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        out = await enroll(c, p)  # ready house: signed, as before
+        assert out["signed"]["doc"]["kind"] == "away_enroll"
+        monkeypatch.setitem(away_api._CORE, "pq_pending", True)
+        r = await c.get("/api/away/status", headers=p["headers"])
+        assert r.json()["enrolled"] is True and "signed" not in r.json()
+        r = await c.post("/api/away/enroll", json=p["body"], headers=p["headers"])
+        assert r.status_code == 503 and r.json()["code"] == "starting"
+        monkeypatch.setitem(away_api._CORE, "pq_pending", False)
+        assert "signed" in (await c.get("/api/away/status", headers=p["headers"])).json()
+
+
+def _first_phone_core(monkeypatch, *, settles: bool):
+    """A core that says "pending, idle" before the first phone is enrolled
+    (nothing runs the listener yet), and after the web told it: still
+    pending once, then ready (``settles``) or pending for good."""
+    calls = {"n": 0, "told": 0}
+    for key in ("pq", "pq_pending", "pq_idle", "heard"):  # put back after the test
+        monkeypatch.setitem(away_api._CORE, key, away_api._CORE[key])
+
+    async def tell(_request):
+        calls["told"] += 1
+        return True
+
+    async def state(_device):
+        calls["n"] += 1
+        away_api._CORE["heard"] = True
+        if calls["told"] == 0:
+            away_api._CORE.update(pq=False, pq_pending=True, pq_idle=True)
+        elif settles and calls["n"] >= 3:
+            away_api._CORE.update(pq=True, pq_pending=False, pq_idle=False)
+        else:
+            away_api._CORE.update(pq=False, pq_pending=True, pq_idle=False)
+        return "starting", None
+
+    async def quick(_seconds):
+        return None
+
+    monkeypatch.setattr(away_api, "tell_core", tell)
+    monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setattr(away_api.asyncio, "sleep", quick)
+    monkeypatch.setattr(away_api, "PQ_FIRST_WAIT_SEC", 0.05 if not settles else 30.0)
+    monkeypatch.setattr(si, "pq_id_commitment", lambda *_a, **_k: "Y29tbWl0")
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_the_first_phone_is_answered_with_a_v2_document_once_the_house_speaks_dac2(away_db, monkeypatch) -> None:
+    """R8M-HANDSHAKES-5: no listener runs before the first enrolment, so the
+    answer waits for it and is signed for what the house speaks."""
+    _first_phone_core(monkeypatch, settles=True)
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        out = await enroll(c, p)
+        assert out["proto"] == 2 and out["signed"]["doc"]["proto"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_set_up_again_answered_503_leaves_the_earlier_keys_as_they_were(away_db, monkeypatch) -> None:
+    """Security, round 8f: "nothing was set up" must be true for a phone that
+    had keys already: the row (keys and time) is put back exactly."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from sqlalchemy import text
+
+    _first_phone_core(monkeypatch, settles=True)
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        await enroll(c, p)
+        async with session_scope() as s:
+            before = dict((await s.execute(text("SELECT * FROM away_phones WHERE device_id = :d"),
+                                           {"d": p["id"]})).mappings().one())
+        _first_phone_core(monkeypatch, settles=False)
+        p["body"] = {**p["body"], "tor_auth_pub": tor_auth_pub(),
+                     "noise_pub": b64url(public_bytes(X25519PrivateKey.generate()))}
+        r = await c.post("/api/away/enroll", json=p["body"], headers=p["headers"])
+        assert r.status_code == 503 and r.json()["code"] == "starting"
+        async with session_scope() as s:
+            after = dict((await s.execute(text("SELECT * FROM away_phones WHERE device_id = :d"),
+                                          {"d": p["id"]})).mappings().one())
+        assert after == before
+
+
+@pytest.mark.asyncio
+async def test_the_first_phone_keeps_nothing_when_the_house_never_says(away_db, monkeypatch) -> None:
+    _first_phone_core(monkeypatch, settles=False)
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        r = await c.post("/api/away/enroll", json=p["body"], headers=p["headers"])
+        assert r.status_code == 503 and r.json()["code"] == "starting"
+        async with session_scope() as s:
+            assert await away_store.is_enrolled(s, p["id"]) is False

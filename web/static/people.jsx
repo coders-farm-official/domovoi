@@ -64,6 +64,7 @@ const ConfirmForget = ({ person, sessionCount, turnCount, open, onClose, onConfi
             <li><span className="mono" style={{ color: 'var(--fg)' }}>{person.voice_profile_count}</span> voice profile{person.voice_profile_count === 1 ? '' : 's'}</li>
             <li>what they said: <span className="mono" style={{ color: 'var(--fg)' }}>{turnCount}{turnCount >= PERSON_TURNS_FETCHED ? '+' : ''}</span> conversation turn{turnCount === 1 ? '' : 's'}{sessionCount > 0 && <> in <span className="mono" style={{ color: 'var(--fg)' }}>{sessionCount}</span> session{sessionCount === 1 ? '' : 's'}</>}, with Domovoi's answers</li>
             <li>their memories, favorites and preferences</li>
+            <li>their photo hearts and their “Only me” photo albums (the albums only: the photos stay in Pictures; albums they made for everyone at home stay)</li>
           </ul>
           <p style={{ margin: 0, marginBottom: 12, fontSize: 12, color: 'var(--fg-muted)' }}>
             Turns where someone else said their name stay: Domovoi goes by who was speaking.
@@ -267,13 +268,12 @@ const PersonVoiceRelearn = ({ person, voiceId }) => {
 
 /* ---- Same name as somebody else ---------------------------- */
 /*
- * One name, one person (handlers/voice_profile.py): voice enrolment makes
- * a second person with a name only when told to (a "no" to "I already know
- * someone called X. Is that you?"), and the rename below refuses one
- * someone else has (409). People who share a name (that "no", an
- * enrolment from before the rule, a parent and child) are flagged here, because when
- * the name is said Domovoi won't guess which of them is meant — "my name
- * is …" and "who am I" both send the speaker to this page.
+ * One name, one person (PeopleRepository.create / rename, 1.6.0): no path
+ * adds or renames a person to a name someone else has, whatever its case.
+ * People who already share a name (from before the rule, "Joe" and "joe")
+ * keep working and are flagged here, because when the name is said
+ * Domovoi won't guess which of them is meant — "my name is …", "who am
+ * I" and "call …" all send the speaker to this page.
  */
 const PersonNamesakes = ({ person }) => (
   <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-soft)',
@@ -286,7 +286,8 @@ const PersonNamesakes = ({ person }) => (
       When someone says “my name is {person.name}”, Domovoi won’t guess which one they are.
       If these are the same person, forget the extra one (below); they can then say
       “my name is {person.name}” wherever Domovoi doesn’t know their voice yet.
-      If they are different people, rename one of them.
+      If they are different people, rename one of them (add a last initial or a nickname):
+      until then neither can be called by voice (“call {person.name}”).
     </div>
   </div>
 );
@@ -781,6 +782,12 @@ const ProfileTab = ({ person, lastTurn, samples, voiceRooms, voiceMatches, voice
       <PersonListening person={person} listens={listens} fire={fire} onChanged={onDeviceChanged}/>
 
       {typeof window.PersonMusicMix === 'function' && <window.PersonMusicMix person={person} fire={fire}/>}
+
+      {/* Calls (1.6.0): whether rooms can ring this person (calls.jsx). */}
+      {typeof window.PersonCalls === 'function' && <window.PersonCalls person={person} fire={fire}/>}
+
+      {/* Phone backup (1.6.0): use, limit, phones and folders (phone_backup.jsx). */}
+      {typeof window.PersonPhoneBackup === 'function' && <window.PersonPhoneBackup person={person} fire={fire}/>}
 
       <div style={{ padding: 16, borderBottom: '1px solid var(--border-soft)' }}>
         <div className="label" style={{ marginBottom: 6 }}>notes</div>

@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.Uri
 import com.domovoi.app.AppContainer
 import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.apiErrorMessage
 import com.domovoi.app.net.DeleteResult
 import com.domovoi.app.net.DomovoiJson
+import com.domovoi.app.net.FriendPicture
 import com.domovoi.app.net.ImportResult
 import com.domovoi.app.net.MoveResult
 import com.domovoi.app.net.UploadResult
@@ -36,7 +38,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Request
-import java.io.IOException
 
 /** What the text editor gets for a file. */
 internal sealed interface TextLoad {
@@ -220,6 +221,25 @@ internal class ServerFileSource(private val app: AppContainer) : FileSource {
     // server address another app would open without the token.
     override fun openFile(context: Context, libraryId: String, entry: FileEntry, report: (String) -> Unit): Boolean {
         val name = ServerFileTransfer.saveName(entry.rel, entry.isDir)
+        // A friend house's picture: size from the listing before any byte is
+        // fetched (over the limit, only Save is offered), the same ceiling
+        // again while it streams, and only ever handed to another app.
+        // A friend's SVG is saved, never previewed or handed to a viewer.
+        if (isReceived(entry) && FriendPicture.isSvg(entry.name)) {
+            download(context, libraryId, entry, report)
+            return true
+        }
+        if (isReceived(entry) && entry.kind == "image") {
+            if (FriendPicture.verdict(entry.size) == FriendPicture.Verdict.TooBig) {
+                report(FriendPicture.TOO_BIG)
+                return true
+            }
+            ServerFileTransfer.open(
+                context, app, imagesRawPath(libraryId, entry.rel), name, mimeFor(entry.name), report,
+                maxBytes = FriendPicture.MAX_BYTES,
+            )
+            return true
+        }
         when {
             // A Documents file the editors don't take (PDF, .doc...): opened
             // in the app that views it.
@@ -248,8 +268,13 @@ internal class ServerFileSource(private val app: AppContainer) : FileSource {
     override suspend fun import(sourceLibraryId: String, entry: FileEntry, target: FileLibrary): ImportResult =
         importFile(app, sourceLibraryId, entry.rel, target.id, "")
 
+    // Into Pictures, a HEIC also gets its JPEG copy beside it (backup/UploadCopy.kt).
     override suspend fun upload(context: Context, libraryId: String, path: String, uris: List<Uri>): UploadResult =
-        uploadFiles(context, app, libraryId, path, uris)
+        if (libraryId == com.domovoi.app.ui.screens.photos.PICTURES_LIBRARY) {
+            com.domovoi.app.backup.uploadIntoPictures(context, app, libraryId, path, uris)
+        } else {
+            uploadFiles(context, app, libraryId, path, uris)
+        }
 
     override suspend fun delete(libraryId: String, entry: FileEntry): DeleteResult =
         deleteFiles(app, libraryId, listOf(entry.rel), recursive = entry.isDir)
@@ -272,7 +297,11 @@ internal class ServerFileSource(private val app: AppContainer) : FileSource {
                     }.getOrNull()
                     TextLoad.Unpreviewable(reason ?: "binary")
                 }
-                !resp.isSuccessful -> throw IOException("${resp.code} ${resp.message}")
+                // The house's own refusal, with its body, so the editor
+                // shows its sentence (a received file's 409), never "409 Conflict".
+                !resp.isSuccessful -> throw ApiException(
+                    resp.code, apiErrorMessage(resp.code, resp.message, body), body = body.take(4096),
+                )
                 else -> TextLoad.Ready(
                     runCatching {
                         DomovoiJson.parseToJsonElement(body).jsonObject["text"]?.jsonPrimitive?.contentOrNull

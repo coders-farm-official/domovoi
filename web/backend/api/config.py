@@ -43,7 +43,7 @@ from web.backend.schemas import ConfigResponse, ConfigUpdateRequest
 
 router = APIRouter(prefix="/api", tags=["config"])
 
-WEB_VERSION = "1.5.1"
+WEB_VERSION = "1.6.0"
 
 # The core's git calls that reach the update server (the check, the pull,
 # a channel switch) each stop at their own timeout, and one route can run
@@ -418,6 +418,22 @@ async def updates_notice(request: Request):
     )
 
 
+@router.get(
+    "/house-check",
+    # The device tier's read half at both hops, like the update notice it
+    # includes: a paired phone or browser, or an admin; never a guest.
+    dependencies=[Depends(require_device_read)],
+)
+async def house_check(request: Request):
+    """The house check, "is my house OK?" (1.6.0): Home's card and Health's summary. Proxy
+    of the core's ``GET /v1/house-check`` (``{ok, summary, problems,
+    notes, checks, admin, checked_at}``); the core decides, from the
+    forwarded credential, whether the answer carries an admin's numbers."""
+    return bridge_response(
+        *await get_admin("/v1/house-check", headers=auth_forward_headers(request))
+    )
+
+
 @router.post(
     "/config/version/check",
     # Device tier at both hops: the core's /v1/admin/version/check is on
@@ -509,6 +525,32 @@ async def pull_version(request: Request):
     return bridge_response(
         *await post_admin(
             "/v1/admin/version/pull", {}, headers=auth_forward_headers(request),
+            timeout=_VERSION_GIT_TIMEOUT_SEC,
+        )
+    )
+
+
+class VersionPutBackRequest(BaseModel):
+    checkout_sha: str = Field(..., min_length=40, max_length=64)
+    installed_sha: str = Field(..., min_length=40, max_length=64)
+
+
+@router.post(
+    "/config/version/put-back",
+    # Security tier at both hops, like the pull: it moves the code on disk.
+    dependencies=[Depends(require_admin_security)],
+)
+async def put_back_version(body: VersionPutBackRequest, request: Request):
+    """Settings → About & updates's "Put the files back": after a refused
+    update left the program files at a commit the update unit never
+    installed, move them back to the one it last applied. Only on this
+    request, after the card's confirmation; ``checkout_sha`` and
+    ``installed_sha`` are the two commits the card showed. Proxy of the
+    core's ``POST /v1/admin/version/put-back`` → ``{ok, changed, sha,
+    version, message, error, restart_needed}``."""
+    return bridge_response(
+        *await post_admin(
+            "/v1/admin/version/put-back", body.model_dump(), headers=auth_forward_headers(request),
             timeout=_VERSION_GIT_TIMEOUT_SEC,
         )
     )

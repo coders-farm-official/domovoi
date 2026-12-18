@@ -43,9 +43,12 @@ def test_no_friends_means_no_main_onion_in_the_config() -> None:
                                      friends=2, open_invites=1))
     assert "hs-main" in both and "unix:/run/fh/listen/main.sock" in both
     for text in (only_invites, both):
-        assert "SocksPort unix:/run/fh/socks" in text
+        assert "SocksPort 0" in text     # the serving Tor has none (R8M-STRANGER-2)
         assert "ControlPort" not in text  # no control port, ever
         assert "SocksPort 9050" not in text
+    client = tc.render_client_torrc(tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=1))
+    assert "SocksPort unix:/run/fh/socks OnionTrafficOnly" in client and "HiddenService" not in client
+    assert "ControlPort" not in client
 
 
 def test_an_onion_appearing_is_a_restart_never_a_reload() -> None:
@@ -56,7 +59,11 @@ def test_an_onion_appearing_is_a_restart_never_a_reload() -> None:
     assert tc.plan_change(off, invites) == "start"
     assert tc.plan_change(invites, friends) == "restart"  # first friend: S1 finding 1
     assert tc.plan_change(friends, friends) == "reload"   # client list changed
-    assert tc.plan_change(friends, tc.Wanted(True, True, False)) == "restart"
+    # The pairing onion is open on purpose: a friend file made, used or
+    # withdrawn is a reload, never a restart (Testing r23).
+    assert tc.plan_change(friends, tc.Wanted(True, True, False)) == "reload"
+    assert tc.plan_change(tc.Wanted(True, True, False), friends) == "reload"
+    assert tc.plan_change(friends, invites) == "restart"  # the main onion goes
     assert tc.plan_change(friends, off) == "stop"
 
 
@@ -64,7 +71,7 @@ def test_the_folder_writes_tors_key_formats(tmp_path) -> None:
     folder = tc.TorFolder(tmp_path)
     folder.ensure()
     reach = tc.ReachKey.generate()
-    folder.authorize("f1", reach.public)
+    folder.authorize("f1", reach.public, 0)
     auth = (tmp_path / "data/hs-main/authorized_clients/f1.auth").read_text()
     assert auth == f"descriptor:x25519:{tc.tor_b32(reach.public)}\n"
     assert len(tc.tor_b32(reach.public)) == 52
@@ -73,11 +80,11 @@ def test_the_folder_writes_tors_key_formats(tmp_path) -> None:
     folder.hold_key_for("f1", onion, reach.private)
     line = (tmp_path / "data/clientauth/f1.auth_private").read_text()
     assert line == f"{fid.onion_address(onion)[:-6]}:descriptor:x25519:{tc.tor_b32(reach.private)}\n"
-    folder.deauthorize("f1")
+    folder.deauthorize("f1", 0)
     folder.drop_key_for("f1")
     assert folder.authorized() == set()
     with pytest.raises(ValueError):
-        folder.authorize("../escape", reach.public)
+        folder.authorize("../escape", reach.public, 0)
 
 
 def test_a_stray_key_file_name_is_ignored(tmp_path) -> None:
@@ -106,7 +113,7 @@ def test_key_files_are_written_through_a_fresh_temp_name(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(tc.os, "open", spy)
     folder.write_torrc(tc.Wanted(True, False, True))
-    (path, flags), = opened
+    (_client_path, _client_flags), (path, flags) = opened   # the client Tor's torrc first
     assert path != str(fixed) and flags & os.O_EXCL
     assert flags & getattr(os, "O_NOFOLLOW", 0) == getattr(os, "O_NOFOLLOW", 0)
     assert fixed.read_text() == "planted" and victim.read_text() == "keep"
@@ -178,6 +185,46 @@ async def test_socks_refusals_read_as_plain_words() -> None:
         with pytest.raises(fc.Unreachable, match="client authorization missing"):
             await fc.socks_connect(reader, writer, onion)
         writer.close()
+
+
+async def test_socks_with_an_isolation_token_authenticates_with_it() -> None:
+    seen: list = []
+    onion = fid.onion_address(bytes(range(32)))
+
+    async def handler(reader, writer):
+        assert await reader.readexactly(3) == b"\x05\x01\x02"   # username/password only
+        writer.write(b"\x05\x02")
+        ver, ulen = await reader.readexactly(2)
+        user = await reader.readexactly(ulen)
+        plen = (await reader.readexactly(1))[0]
+        await reader.readexactly(plen)
+        seen.append((ver, user.decode(), plen))
+        writer.write(b"\x01\x00")
+        head = await reader.readexactly(5)
+        host = await reader.readexactly(head[4])
+        await reader.readexactly(2)
+        seen.append(host.decode())
+        writer.write(bytes([5, 0, 0, 1]) + b"\x00" * 6)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    async with server:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+        await fc.socks_connect(reader, writer, onion, isolation="abc123")
+        writer.close()
+    assert seen == [(1, "abc123", 1), onion]
+
+
+def test_a_failure_moves_that_onion_to_a_new_circuit_and_only_that_one() -> None:
+    a = fid.onion_address(bytes(range(32)))
+    b = fid.onion_address(bytes(range(1, 33)))
+    first_a, first_b = fc.isolation_for(a), fc.isolation_for(b)
+    assert fc.isolation_for(a) == first_a            # normal sends reuse the open circuit
+    assert first_a != first_b                        # each friend has its own
+    fc.fresh_route(a)
+    assert fc.isolation_for(a) != first_a            # after a failure: a fresh one
+    assert fc.isolation_for(b) == first_b
 
 
 async def test_socks_refuses_anything_but_an_onion() -> None:
@@ -319,3 +366,183 @@ def test_admitting_closes_the_oldest_unfinished_handshake_first() -> None:
     assert fl._admit(1, 8, waiting, 2) and a.closed and not b.closed  # too many waiting
     assert fl._admit(8, 8, waiting, 4) and b.closed                    # every slot taken
     assert not fl._admit(8, 8, deque(), 4)                             # all past the handshake
+
+
+# ─── Testing r19 (r18 note): a stuck Tor client is restarted ─────────────
+
+
+async def test_a_stretch_of_nothing_but_tor_timeouts_restarts_tor_and_an_offline_friend_doesnt(monkeypatch) -> None:
+    import time
+
+    from domovoi.friend_houses import service
+    from domovoi.friend_houses import tor_runtime as rt
+
+    restarts: list[int] = []
+
+    async def restart(roles=("serve", "client")):
+        restarts.append(1)
+        assert tuple(roles) == (rt.CLIENT,)   # the calls go out through the client Tor
+
+    monkeypatch.setattr(rt, "restart", restart)
+    monkeypatch.setattr(service, "_TOR_RESTARTED", {"at": -1e9})
+    monkeypatch.setattr(fc, "_TOR", {"since": None, "failures": 0})
+    # It restarts through the guarded restart: Friend Houses on and running.
+    from types import SimpleNamespace
+
+    from domovoi.friend_houses import back_lookup
+
+    back_lookup._reset_for_tests()
+    monkeypatch.setattr(service, "_LOCK", asyncio.Lock())
+    monkeypatch.setattr(service, "_STATE", {**service._STATE, "status": "on",
+                                            "applied": SimpleNamespace(run=True)})
+    t0 = time.monotonic() - fc.TOR_STUCK_AFTER_SEC - 1
+    # An offline friend answers quickly: never counted.
+    for _ in range(10):
+        fc.tor_failed("onion descriptor not found", now=t0)
+    await service._tor_watch()
+    assert not fc.tor_looks_stuck() and restarts == []
+    # Time-outs, but one call got through since: not stuck.
+    for _ in range(5):
+        fc.tor_failed("timed out", now=t0)
+    fc.tor_ok()
+    await service._tor_watch()
+    assert restarts == []
+    # Ten minutes of nothing but time-outs: restarted once, then not again
+    # for half an hour.
+    for _ in range(fc.TOR_STUCK_FAILURES):
+        fc.tor_failed("onion introduction timed out", now=t0)
+    assert fc.tor_looks_stuck()
+    await service._tor_watch()
+    assert restarts == [1] and not fc.tor_looks_stuck()
+    for _ in range(fc.TOR_STUCK_FAILURES):
+        fc.tor_failed("timed out", now=t0)
+    await service._tor_watch()
+    assert restarts == [1]
+
+
+
+# ─── Testing r22: Docker busy or slow, said plainly ──────────────────────
+
+
+async def test_a_listener_removal_already_in_progress_is_waited_for_not_reported(monkeypatch) -> None:
+    from domovoi.friend_houses import listener_runtime as lrt
+
+    calls: list = []
+
+    async def docker(*args, timeout=60.0, stdin=None):
+        calls.append(args[0])
+        if args[0] == "rm":
+            return 1, "", "Error response from daemon: removal of container x is already in progress"
+        return (0, "abc", "") if calls.count("inspect") < 3 else (1, "", "No such object")
+
+    monkeypatch.setattr(lrt, "_docker", docker)
+    monkeypatch.setattr(lrt, "container", lambda: "domovoi-fh-listener-x")
+    await lrt.remove()                     # no DockerFailed
+    assert calls[0] == "rm" and calls.count("inspect") == 3
+
+
+async def test_a_slow_docker_during_a_reconcile_is_one_plain_warning(monkeypatch, caplog) -> None:
+    import logging
+
+    from domovoi.friend_houses import service
+    from domovoi.friend_houses.tor_runtime import DockerFailed
+
+    async def slow():
+        raise DockerFailed("docker kill took longer than 15 s")
+
+    retried: list = []
+    monkeypatch.setattr(service, "_reconcile", slow)
+    monkeypatch.setattr(service, "_retry_reconcile_later", lambda: retried.append(1))
+    monkeypatch.setattr("domovoi.friend_houses.direct_service.schedule_reconcile", lambda: None)
+    caplog.set_level(logging.INFO)
+    await service.reconcile()
+    assert retried == [1]
+    assert "took longer than 15 s" in caplog.text and "Traceback" not in caplog.text
+    assert not any(r.exc_info for r in caplog.records)
+
+
+
+# ─── Testing r23: the listener's CAPS memory follows the friendship ──────
+
+
+def test_a_house_whose_entry_changed_has_its_next_caps_reported(tmp_path, monkeypatch) -> None:
+    """A CAPS identical to the last one reported for a house is reported
+    only within the hourly budget; that memory used to outlive the
+    friendship, so a re-friended house's first CAPS never reached core
+    (while its PING was answered). An entry change starts it afresh."""
+    import json as _json
+    import time as _time
+
+    from domovoi.friend_houses import plugin_wire as pw
+
+    keys = fid.create(tmp_path / "k.json")
+    them = fid.create(tmp_path / "t.json")
+    state = fl.State(tmp_path, keys, pq_ok=False)
+    path = tmp_path / fl.FRIENDS_FILE
+
+    def write(entry):
+        path.write_text(_json.dumps({them.session_key.hex(): entry}), encoding="utf-8")
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))   # a new mtime
+        state.peers()
+
+    monkeypatch.setattr(pw, "CAPS_PER_HOUR", 2)
+    write({"house": them.house_key.hex(), "pending": False})
+    caps = pw.Caps(4, ("core_unfriend",))
+    assert state.caps_reportable(them.house_key, caps)
+    assert state.caps_reportable(them.house_key, caps) and state.caps_reportable(them.house_key, caps)
+    assert not state.caps_reportable(them.house_key, caps)      # a true repeat, over budget
+    # Removed, asked again, friends again: each change starts afresh.
+    path.write_text("{}", encoding="utf-8")
+    os.utime(path, ns=(_time.time_ns(), _time.time_ns() + 2_000_000))
+    state.peers()
+    write({"house": them.house_key.hex(), "pending": False})
+    assert state.caps_reportable(them.house_key, caps)
+
+
+
+# ─── the test-only [rend]info log switch (Security, 2026-12-16) ──────────
+
+
+def test_the_rend_log_switch_off_leaves_the_torrc_as_it_was(monkeypatch) -> None:
+    w = tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=(0,),
+                  away_on=True, away_phones=1)
+    monkeypatch.delenv(tc.REND_INFO_LOG_ENV, raising=False)
+    off = tc.render_torrc(w)
+    assert "[rend]" not in off and "SafeLogging" not in off
+    for other in ("0", "yes", "true", " 2 "):
+        monkeypatch.setenv(tc.REND_INFO_LOG_ENV, other)
+        assert tc.render_torrc(w) == off and not tc.warn_if_test_rend_log()
+
+
+def test_the_rend_log_switch_on_adds_exactly_one_fixed_line_to_the_serving_tor(monkeypatch, caplog) -> None:
+    w = tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=(0,),
+                  away_on=True, away_phones=1)
+    monkeypatch.delenv(tc.REND_INFO_LOG_ENV, raising=False)
+    off, client_off = tc.render_torrc(w), tc.render_client_torrc(w)
+    monkeypatch.setenv(tc.REND_INFO_LOG_ENV, "1")
+    on = tc.render_torrc(w)
+    added = [line for line in on.splitlines() if line not in off.splitlines()]
+    assert added == ["Log [rend]info stdout"] and len(on.splitlines()) == len(off.splitlines()) + 1
+    assert "SafeLogging" not in on
+    assert tc.render_client_torrc(w) == client_off           # never the client Tor's
+    caplog.set_level("WARNING")
+    assert tc.warn_if_test_rend_log() and "only for test houses" in caplog.text
+
+
+def test_main_onion_and_bridges_stay_restarts_everything_else_reloads() -> None:
+    """plan_change for every pair Security reads (AWAY-RESTART-STALL)."""
+    def w(*, friends=1, shards=(0,), phones=0, invites=0, disguise=()):
+        return tc.wanted(enabled=True, internet_policy="always", friends=friends, open_invites=invites,
+                         shards=shards, away_on=True, away_phones=phones, disguise=disguise)
+
+    none = w(friends=0, phones=1)                 # Tor runs for away alone
+    assert tc.plan_change(none, w(phones=1)) == "restart"                     # main onion coming
+    assert tc.plan_change(w(phones=1), none) == "restart"                     # main onion going
+    assert tc.plan_change(w(), w(disguise=("UseBridges 1",))) == "restart"    # bridges
+    assert tc.plan_change(w(), w(shards=(0, 1))) == "reload"                  # shard coming
+    assert tc.plan_change(w(shards=(0, 1)), w()) == "reload"                  # shard going
+    assert tc.plan_change(w(), w(phones=1)) == "reload"                       # away coming
+    assert tc.plan_change(w(phones=1), w()) == "reload"                       # away going
+    assert tc.plan_change(w(), w(invites=1)) == "reload"                      # pairing
+    assert tc.plan_change(w(friends=0, invites=1), w(phones=1)) == "restart"  # main coming wins

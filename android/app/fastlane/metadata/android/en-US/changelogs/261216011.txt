@@ -1,0 +1,7 @@
+Domovoi 1.6.0
+
+- Rooms can ring this phone at home: "Domovoi, call Mom." Answer or decline from the notification
+- Ring this phone when you are away, if you turn it on (uses more battery)
+- Listen in on a kids' room from a parent's phone, 30 minutes at a time, behind your unlock
+- Chat from away stays sealed against a later downgrade
+- Security fixes and library updates

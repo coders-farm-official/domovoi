@@ -400,11 +400,7 @@ final class IntegrationMusicQueueTests: XCTestCase {
     }
 
     private func settleUntil(_ done: @MainActor () -> Bool, _ what: String, line: UInt = #line) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled", line: line)
+        await settleOnWall(done, what, line: line)
     }
 
     private func bodies(_ matching: (String) -> Bool) -> [[String: Any]] {

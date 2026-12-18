@@ -1,18 +1,21 @@
 import DomovoiKit
 import SwiftUI
 
-/// Music's `playlists` tab: the house's playlists, and one tap to play one.
+/// Music's `playlists` tab: "new playlist" first, then the house's
+/// playlists, and one tap to play one.
 ///
 /// `PlaylistsTab.kt`. The server pins Favorites on top (`playlists.py:82`)
 /// and this does **not** re-sort — a client that sorted again would disagree
 /// with the dashboard about which playlist is first.
 ///
+/// **"new playlist"** (core-0218, the web's PlaylistsTab): the button opens
+/// the web's form in place (name, description, emoji); `create`
+/// makes an empty playlist with the add-to-playlist sheet's route and opens
+/// it (``MusicNewPlaylistModel``). A taken name, no answer and any refusal
+/// are said under the form, which keeps the typing.
+///
 /// ### What is not, and why there is no control for it
 ///
-/// * **A `+` to create a playlist from here.** Android has none either: a
-///   playlist is created from a track's add-to-playlist sheet
-///   (`AddToPlaylistSheet.kt:116`), because a playlist created empty is a
-///   row nobody comes back to. The empty state says so in words.
 /// * **A row's `play` with no room online.** ``MusicPlaylistsModel/play(_:rooms:)``
 ///   refuses a room the server never reported, so with none the button is
 ///   absent and the row still opens the sheet — the rule the library row's
@@ -29,6 +32,14 @@ struct MusicPlaylistsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            newPlaylistButton
+            if playlists.newPlaylist.open {
+                MusicNewPlaylistForm(form: playlists.newPlaylist) {
+                    Task {
+                        if let made = await playlists.createPlaylist() { onOpen(made) }
+                    }
+                }
+            }
             if playlists.isFirstLoad {
                 ProgressView()
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -66,6 +77,86 @@ struct MusicPlaylistsView: View {
                 .padding(.vertical, 24)
             }
         }
+    }
+
+    /// The web's toolbar: the count, and "new playlist" ("cancel" while the
+    /// form is open).
+    private var newPlaylistButton: some View {
+        let open = playlists.newPlaylist.open
+        return HStack(spacing: 8) {
+            if let count = playlists.count {
+                Text(MusicMoreStrings.playlistsCount(count))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.fgMuted)
+            }
+            Spacer(minLength: 0)
+            Button { playlists.newPlaylist.toggle() } label: {
+                Label(open ? MusicMoreStrings.cancel : MusicMoreStrings.newPlaylist,
+                      systemImage: open ? "xmark" : "plus")
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.brandInk)
+            .font(.subheadline.weight(.semibold))
+        }
+    }
+}
+
+/// The new-playlist form: the web's `PlaylistForm` (name, description,
+/// emoji, and a preview of the badge; no cover color, as on Android), and
+/// `create`.
+struct MusicNewPlaylistForm: View {
+
+    @Bindable var form: MusicNewPlaylistModel
+    let onCreate: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(MusicMoreStrings.newPlaylist)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            TextField(MusicMoreStrings.namePlaceholder, text: $form.name)
+                .textFieldStyle(.roundedBorder)
+                .submitLabel(.done)
+                .onSubmit { if form.mayCreate { onCreate() } }
+                .onChange(of: form.name) { _, now in
+                    let cut = String(now.prefix(MusicNewPlaylistModel.nameMax))
+                    if cut != now { form.name = cut }
+                }
+                .accessibilityLabel(MusicMoreStrings.namePlaceholder)
+            TextField(MusicMoreStrings.descriptionPlaceholder, text: $form.description)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(MusicMoreStrings.descriptionPlaceholder)
+            HStack(spacing: 12) {
+                TextField(MusicMoreStrings.emojiPlaceholder, text: $form.emoji)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 72)
+                    .multilineTextAlignment(.center)
+                    .onChange(of: form.emoji) { _, now in
+                        let clamped = MusicMoreStrings.clampEmojiLength(now)
+                        if clamped != now { form.emoji = clamped }
+                    }
+                    .accessibilityLabel(MusicMoreStrings.emojiPlaceholder)
+                // What the playlist will look like.
+                MusicPlaylistBadge(playlist: form.preview)
+                Spacer(minLength: 0)
+            }
+            if let trouble = form.error {
+                Text(trouble)
+                    .font(.footnote)
+                    .foregroundStyle(Color.errInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(action: onCreate) {
+                Label(form.busy ? "\(MusicMoreStrings.create)…" : MusicMoreStrings.create, systemImage: "plus")
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(InkOutlineButtonStyle())
+            .disabled(!form.mayCreate)
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

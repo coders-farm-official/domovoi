@@ -11,7 +11,9 @@ the next reload. **Block** goes further:
 2. **Refused for good.** The house goes on a blocked list. A friend request
    (from a new friend file) or an accept from it is dropped without a word,
    and this house won't send it one, until an admin unblocks it.
-3. **A new address.** This house's onion is deleted and Tor makes a new one.
+3. **A new address.** The onion the blocked house used is deleted and Tor
+   makes a new one (a house with several hidden addresses, FRIEND-SHARDS,
+   moves only that one: the friends on the others keep theirs).
    The blocked house is left with an address that no longer exists, so it
    can't even knock (and can't keep narrowing down this house's Tor guard,
    finding 25). The remaining friends learn the new address from the signed
@@ -59,7 +61,10 @@ async def is_blocked(house_key: bytes) -> bool:
 
 
 async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True) -> dict[str, Any]:
-    from domovoi.friend_houses import messages, plugin_mail, store
+    from domovoi.friend_houses import messages, plugin_mail, shares, store
+
+    # Shares stop at once; a blocked house isn't told anything.
+    await shares.before_unfriend(friend_id, tell=False)
 
     async with _db() as s:
         # plugin_mail's lock order: the friend rows first, in id order (the
@@ -83,13 +88,22 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
                         {"h": friend.house_key})
         await store.delete_friend(s, friend_id)
         if new_address:
+            # Only the friends on the blocked house's address learn a new one.
             await s.execute(text(
-                "UPDATE friend_houses_friends SET announce_needed = TRUE WHERE state = 'active'"))
+                "UPDATE friend_houses_friends SET announce_needed = TRUE "
+                "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"),
+                {"sh": sorted({friend.shard, *([] if friend.moving_from is None else [friend.moving_from])})})
     await plugin_mail.after_close(pairs)
+    from domovoi.friend_houses import direct_service
+
+    direct_service.forget_friend(friend_id)  # an unblock and re-friend starts clean
+    messages.forget_house(friend.house_key)
     deleted = 0 if keep_messages else await messages.delete_conversation(friend.house_key)
     log.warning("Friend Houses: a friend house was blocked%s",
                 "; moving this house to a new address" if new_address else "")
-    moved = await _service().move_to_new_address() if new_address else False
+    # A friend blocked mid-move knew both of its addresses: both get new onions.
+    also = () if friend.moving_from is None else (friend.moving_from,)
+    moved = await _service().move_to_new_address(friend.shard, *also) if new_address else False
     if not moved:
         await _service().reconcile()
     return {"blocked": True, "new_address": moved, "messages_deleted": deleted}

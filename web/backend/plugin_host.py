@@ -96,6 +96,10 @@ CORE_NAV: dict[str, int] = {
     "calendar": 40,
     # The household's lists (V048), in Tools beside Calendar.
     "lists": 42,
+    # Routines (1.6.0), in Tools after Lists.
+    "routines": 43,
+    # Recipes (1.6.0), in Tools after Lists (and Routines).
+    "recipes": 44,
     "files": 45,
     "plugins": 95,
     "settings": 100,
@@ -156,6 +160,9 @@ _WEB_BACKEND_CORE_IMPORTS = (
     # Wake-word tuning (the household's own copy of the published word):
     # the wake-words router imports it lazily inside request handlers.
     "domovoi.wake_tuning",
+    # Files compress/extract (1.6.0): files_archive imports the WinZip AES
+    # reader/writer lazily, inside the compress and extract handlers.
+    "domovoi.zip_aes",
     # Satellite-media prepare (SAT-1) bakes this server's Ed25519 fingerprint
     # into the image, so the WEB process signs and therefore needs the
     # identity module, the crypto backend it signs through, and the
@@ -174,6 +181,9 @@ _WEB_BACKEND_CORE_IMPORTS = (
     # Capabilities, Files and the satellite surfaces ask what kind of host
     # this is (WSL sees no removable drives).
     "domovoi.host_kind",
+    # Memory use (1.6.0): the import route rings its cache-trim doorbell,
+    # and the SDK's model requests ask it for their keep-alive, lazily.
+    "domovoi.smart_memory",
     # The music room-cast path resolves MPD_HTTP_BASE=auto lazily
     # (``from domovoi import lan_address`` inside the handler). It only
     # worked because satellite_adoption happened to import it first.
@@ -254,6 +264,13 @@ _WEB_BACKEND_CORE_IMPORTS = (
     "domovoi.kit_builder.wheels",
     "domovoi.satellite_linux",
     "domovoi.kit_rooms",
+    # Files and a file received from a friend house (1.6.0, FRIEND-SHARES
+    # P3): Files keeps the received mark right on every write, and the
+    # thumbnails, the editor and printing read it. Only these two pure
+    # modules: nothing that loads the house's keys or the share wire
+    # (shares, share_files) is preloaded; "Make my own copy" goes to the core.
+    "domovoi.friend_houses.received_files",
+    "domovoi.friend_houses.file_flags",
 )
 
 
@@ -492,6 +509,23 @@ class PluginHost:
             return None
         return Path(r["install_dir"]) / "web" / "static"
 
+    def effective_status(self, slug: str) -> str | None:
+        """The plugin's status as the household should read it: the
+        registry's (the core writes it; ``load_error`` when the CORE
+        refused the load), except that a plugin THIS process refused to
+        mount (its web module failed to import, or a load check refused
+        its routes: ``load_errors``) reads ``load_error`` too, even while
+        the core loaded its half fine. Its web routes all 404 then, so
+        "ok" would be wrong; the reason is ``web_load_error``. Other
+        statuses (``uninstalled``, an existing ``load_error``) stand."""
+        r = self.rows.get(slug)
+        if r is None:
+            return None
+        status = r["status"]
+        if status in ("ok", "degraded") and self.load_errors.get(slug):
+            return "load_error"
+        return status
+
     def page_route_errors(self, slug: str) -> list[str]:
         """One message per declared page whose route the shell owns
         (F-026). Such pages are left out of the frontend manifest and the
@@ -525,7 +559,7 @@ class PluginHost:
                 raise HTTPException(
                     status_code=404, detail=f"plugin {slug!r} is not enabled"
                 )
-            await enforce_route_tier(request)
+            await enforce_route_tier(request, slug)
             self._refuse_if_ai_off(slug, request)
 
         return gate
@@ -573,14 +607,16 @@ class PluginHost:
             # be installed/<slug> itself, hold the files the confirm
             # recorded (looked up by the row's version, the record taken
             # from beside installed/), and loses its __pycache__ folders
-            # before the import. Only the core records a missing hash;
-            # this process reads.
+            # before the import. That holds for every installed source,
+            # any git host included; only bundled and dev are not checked
+            # (Security D10). Only the core records a missing hash; this
+            # process reads.
             source = row.get("install_source")
             if source != "dev":
                 shadowing = top_level_module_errors(Path(install_dir))
                 if shadowing:
                     raise RuntimeError("; ".join(shadowing))
-            if source in ("zip", "github"):
+            if source not in ("bundled", "dev"):
                 problem = tree_hash.check_install(
                     slug, str(row.get("version") or ""), Path(install_dir),
                     installed=tree_hash.installed_root(), record_missing=False,
@@ -598,6 +634,9 @@ class PluginHost:
             assert self.app is not None
             from domovoi.webkit import (
                 WEBSOCKET_UNSUPPORTED,
+                by_url_conflicts,
+                plugin_opts_into_by_url,
+                set_plugin_by_url_rule,
                 tier_conflicts,
                 ungated_routes,
                 unlisted_tier_routes,
@@ -612,6 +651,14 @@ class PluginHost:
                 raise RuntimeError(
                     "route(s) carry both @open_endpoint and @device_endpoint: "
                     + "; ".join(conflicts)
+                )
+            # SDK 1.27's by-URL marker only means something on a device-tier
+            # GET; anywhere else it is refused like a tier conflict.
+            misplaced = by_url_conflicts(ctx.routers)
+            if misplaced:
+                raise RuntimeError(
+                    "@device_endpoint(by_url=True) on a route that is not a "
+                    "device-tier GET: " + "; ".join(misplaced)
                 )
             # The dashboard process serves no plugin websocket: this gate
             # is HTTP-only (its dependency takes a Request). A plugin page
@@ -643,6 +690,9 @@ class PluginHost:
                     "does not list — put @device_endpoint / @open_endpoint "
                     "directly on the route function: " + "; ".join(unlisted)
                 )
+            # The per-plugin by-URL rule (SDK 1.27): decided from the whole
+            # package's walk, so this mount and the core's agree.
+            set_plugin_by_url_rule(slug, plugin_opts_into_by_url(ctx.routers, package_dir))
             from fastapi import Depends
 
             for router in ctx.routers:
@@ -998,7 +1048,7 @@ async def plugins_manifest() -> dict[str, Any]:
 
 
 @router.get("/plugins/{slug}/static/{path:path}")
-async def plugin_static(slug: str, path: str) -> FileResponse:
+async def plugin_static(slug: str, path: str, request: Request) -> FileResponse:
     """Serve a plugin's ``web/static`` assets. Containment-checked so a
     crafted path can't escape the plugin's static dir.
 
@@ -1013,6 +1063,9 @@ async def plugin_static(slug: str, path: str) -> FileResponse:
     script per page load, answered 304 with no body until the operator
     actually upgrades the plugin. That is the whole cost of a plugin
     upgrade being visible on the next reload rather than next week.
+
+    A pre-compressed file (``.gz``, ``.br``, ``.unityweb``) goes out
+    labelled with its ``Content-Encoding`` — see the section below.
     """
     root = HOST.static_root(slug)
     if root is None or not HOST.enabled(slug):
@@ -1025,6 +1078,152 @@ async def plugin_static(slug: str, path: str) -> FileResponse:
         raise HTTPException(status_code=400, detail="path escapes plugin static dir")
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"no such asset: {path}")
+    encoding = _precompressed_encoding(target)
+    if encoding is None:
+        return FileResponse(
+            str(target), headers={"Cache-Control": PLUGIN_ASSET_CACHE_CONTROL}
+        )
+    return _precompressed_response(request, root, target, encoding)
+
+
+# ─── Pre-compressed plugin assets (1.6.0) ─────────────────────────────────
+#
+# A Unity WebGL build ships its framework, code and data compressed
+# (Build/X.framework.js.gz, X.wasm.br, X.data.unityweb, ...). Served as
+# plain bytes, the browser can't run them, and Unity's own answer to that —
+# its JavaScript "decompression fallback" — starts the framework from a
+# blob: URL, which the dashboard's CSP (script-src without blob:) refuses
+# on purpose. So this route labels them: the stored bytes go out unchanged
+# with ``Content-Encoding`` naming how they are compressed and
+# ``Content-Type`` naming what they are underneath, and the browser
+# decompresses them itself, as it does any compressed response.
+#
+# Nothing re-compresses them on the way out: this process has no gzip
+# middleware (domovoi/tests/test_web_plugin_static_encoding.py holds that).
+
+#: Content-Type of the file underneath the compression, by its own suffix.
+#: Deliberately a fixed table rather than ``mimetypes`` (which reads the
+#: Windows registry): ``X-Content-Type-Options: nosniff`` is on every
+#: response, so a script labelled anything but a JavaScript type is
+#: refused, and wasm streaming compilation wants exactly application/wasm.
+_UNDERLYING_TYPES: dict[str, str] = {
+    ".js": "application/javascript",
+    ".mjs": "application/javascript",
+    ".wasm": "application/wasm",
+    ".json": "application/json",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".html": "text/html; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+_GZIP_MAGIC = b"\x1f\x8b"
+#: Unity writes this comment into the first metadata block of a brotli
+#: stream it calls .unityweb (brotli itself has no magic number).
+_UNITY_BROTLI_MARKER = b"UnityWeb Compressed Content (brotli)"
+
+
+def _precompressed_encoding(target: Path) -> str | None:
+    """``"gzip"``, ``"br"`` or None (serve the file as it is).
+
+    ``.gz`` is gzip and ``.br`` brotli by name. ``.unityweb`` is Unity's
+    name for EITHER, so it is sniffed: the gzip magic (1f 8b) makes it
+    gzip, Unity's brotli marker makes it brotli, and anything else (an
+    uncompressed .unityweb) is served unlabelled. A ``.tar.gz`` stays a
+    plain download (``application/gzip``, no encoding) so a browser saves
+    the archive rather than unpacking it into a .tar.
+    """
+    name = target.name.lower()
+    if name.endswith(".gz"):
+        return None if name.endswith(".tar.gz") else "gzip"
+    if name.endswith(".br"):
+        return "br"
+    if name.endswith(".unityweb"):
+        try:
+            with target.open("rb") as fh:
+                head = fh.read(64)
+        except OSError:
+            return None
+        if head.startswith(_GZIP_MAGIC):
+            return "gzip"
+        if _UNITY_BROTLI_MARKER in head:
+            return "br"
+    return None
+
+
+def _underlying_type(target: Path) -> str:
+    """``X.js.gz`` → application/javascript, ``X.wasm.br`` → application/
+    wasm; ``X.data.gz``, a bare ``X.unityweb`` or anything unknown →
+    application/octet-stream."""
+    inner = Path(target.name.rsplit(".", 1)[0])
+    return _UNDERLYING_TYPES.get(inner.suffix.lower(), "application/octet-stream")
+
+
+def _accepts_br(request: Request) -> bool:
+    """True when the request's Accept-Encoding allows brotli (``br`` or
+    ``*``, with a q-value above zero)."""
+    header = request.headers.get("accept-encoding", "")
+    for part in header.split(","):
+        token, _, params = part.strip().partition(";")
+        if token.strip().lower() not in ("br", "*"):
+            continue
+        q = 1.0
+        for p in params.split(";"):
+            key, _, value = p.strip().partition("=")
+            if key.strip().lower() == "q":
+                try:
+                    q = float(value)
+                except ValueError:
+                    q = 0.0
+        if q > 0:
+            return True
+    return False
+
+
+def _precompressed_response(
+    request: Request, root: Path, target: Path, encoding: str
+) -> FileResponse:
+    """The labelled response for a pre-compressed asset.
+
+    gzip goes out unconditionally — every browser accepts it. Brotli only
+    when the request's Accept-Encoding allows it; otherwise the plain file
+    beside it (``X.js`` for ``X.js.br``) when the plugin ships one, else
+    406. That matters on an ordinary LAN install: browsers advertise br
+    only over HTTPS, so a dashboard on plain http:// never gets brotli —
+    the plugin guide says to ship gzip for that reason. Every brotli
+    answer, including the fallback and the 406, carries ``Vary:
+    Accept-Encoding``, because what comes back for that URL depends on it.
+    ``FileResponse`` keeps its ETag, Last-Modified and byte ranges (a range
+    counts bytes of the compressed file, which is what HTTP means by it).
+    """
+    headers = {"Cache-Control": PLUGIN_ASSET_CACHE_CONTROL}
+    if encoding == "br":
+        headers["Vary"] = "Accept-Encoding"
+        if not _accepts_br(request):
+            plain = _plain_sibling(root, target)
+            if plain is not None:
+                return FileResponse(str(plain), headers=headers)
+            raise HTTPException(
+                status_code=406,
+                detail="this asset is brotli-compressed and the request does "
+                "not accept br",
+                headers=headers,
+            )
+    headers["Content-Encoding"] = encoding
     return FileResponse(
-        str(target), headers={"Cache-Control": PLUGIN_ASSET_CACHE_CONTROL}
+        str(target), media_type=_underlying_type(target), headers=headers
     )
+
+
+def _plain_sibling(root: Path, target: Path) -> Path | None:
+    """The uncompressed file next to ``target`` (its name minus the last
+    suffix), held to the same containment check as the request path."""
+    stem = target.name.rsplit(".", 1)[0]
+    if not stem:
+        return None
+    plain = (target.parent / stem).resolve(strict=False)
+    try:
+        plain.relative_to(root)
+    except ValueError:
+        return None
+    return plain if plain.is_file() else None

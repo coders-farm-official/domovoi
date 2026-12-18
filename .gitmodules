@@ -25,3 +25,15 @@
 [submodule "android/native/sherpa-onnx/deps/simple-sentencepiece"]
 	path = android/native/sherpa-onnx/deps/simple-sentencepiece
 	url = https://github.com/pkufool/simple-sentencepiece
+[submodule "native/domovoi-calls/third_party/libsodium"]
+	path = native/domovoi-calls/third_party/libsodium
+	url = https://github.com/jedisct1/libsodium
+[submodule "native/domovoi-calls/third_party/opus"]
+	path = native/domovoi-calls/third_party/opus
+	url = https://github.com/xiph/opus
+[submodule "native/domovoi-calls/third_party/libuv"]
+	path = native/domovoi-calls/third_party/libuv
+	url = https://github.com/libuv/libuv
+[submodule "native/domovoi-calls/third_party/libudx"]
+	path = native/domovoi-calls/third_party/libudx
+	url = https://github.com/holepunchto/libudx

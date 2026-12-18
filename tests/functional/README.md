@@ -290,6 +290,12 @@ that on a PC with a real house. `CORE_FIXED_CONTAINERS` in
 `_plugin_guard.py` is the list; `test_functional_plugin_containers.py`
 fails when the core gains a fixed container name that is not on it.
 
+Whole-house backup and restore `docker exec` into the container named by
+`DOMOVOI_PG_CONTAINER`, which defaults to the real house's
+`domovoi-postgres`. Both tools set it to the run's own throwaway Postgres,
+and the guard refuses a run where it would be unset or `domovoi-postgres`
+(`CORE_NAMED_CONTAINERS`), `--env` included, unless `--allow-fixed-containers`.
+
 ### Tiny ZIM fixture
 
 `fixtures/tiny.zim` (under 2 KB) is a ZIM archive for the Kiwix plugin's
@@ -309,7 +315,7 @@ cd tests/functional
 python ft.py up --with-core
 python ft.py seed all
 python ft.py status          # open the dashboard URL it prints in a browser
-python ft.py room --room ft-kitchen --token <token printed by seed> --seconds 60
+python ft.py room --room ft-kitchen --token seeded --seconds 60
 python ft.py down
 ```
 

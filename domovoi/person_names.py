@@ -47,6 +47,133 @@ _LETTER_WORDS = {
     "zee": "z", "zed": "z",
 }
 
+# ─── A person's name as speech says it (1.6.0) ───────────────────────────
+#
+# "Call Amber B", "tell Joe Junior …", "my name is Amber Bee": speech writes
+# a one-letter part as the letter's name ("bee", "b.") and a suffix several
+# ways ("Jr", "junior", "the second"). person_key gives the spoken form and
+# the stored name one key: NFC, case folding, punctuation and spacing aside;
+# a letter's name AFTER the first word is that letter; a suffix is its one
+# form. The first word is never read as a letter ("Jay", "Dee" are names).
+# Uniqueness of stored names is stricter (PeopleRepository.name_key: an
+# identical full name only); this is for finding who was MEANT.
+
+_SUFFIXES = {
+    "jr": "jr", "junior": "jr", "sr": "sr", "senior": "sr",
+    "ii": "ii", "2nd": "ii", "iii": "iii", "3rd": "iii", "iv": "iv", "4th": "iv",
+}
+_ORDINAL_SUFFIX = {"second": "ii", "third": "iii", "fourth": "iv"}
+
+
+def person_key(name: str | None) -> str:
+    """The key a person's name and a spoken form of it share: "Amber B",
+    "amber b.", "Amber Bee" → "amber b"; "Joe Jr.", "joe junior" → "joe jr";
+    "Joe the Second", "Joe II" → "joe ii"."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFC", name or "").casefold()
+    text = text.replace("’", "'").replace("'", "")
+    words = re.sub(r"[^\w ]+", " ", text).split()
+    if not words:
+        return ""
+    out = [words[0]]
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "the" and i + 1 < len(words) and words[i + 1] in _ORDINAL_SUFFIX:
+            out.append(_ORDINAL_SUFFIX[words[i + 1]])
+            i += 2
+            continue
+        if w == "double" and i + 1 < len(words) and words[i + 1] in ("you", "u"):
+            out.append("w")
+            i += 2
+            continue
+        if w in _SUFFIXES:
+            out.append(_SUFFIXES[w])
+        elif w in _LETTER_WORDS:
+            out.append(_LETTER_WORDS[w])
+        else:
+            out.append(w)
+        i += 1
+    return unicodedata.normalize("NFC", " ".join(out))
+
+
+_SUFFIX_DOT_RE = re.compile(r"\b(jr|sr|[a-z])\.(?=[\s,]|$)", re.IGNORECASE)
+
+
+def spoken_name(name: str | None) -> str:
+    """A stored name as a reply says it: the dot after a suffix or an
+    initial goes ("Joe Jr." → "Joe Jr", "Amber B." → "Amber B"), so
+    text-to-speech says no stray dot or pause in "Joe Jr, dinner's ready"."""
+    return _SUFFIX_DOT_RE.sub(r"\1", " ".join((name or "").split()))
+
+
+# ─── A name speech glued together (testing, 2026-12-07) ──────────────────
+#
+# Whisper runs a short last part into the first name: "Amber B" is heard
+# "Amberby", "Joe J R" is heard "JoJR". glued_people undoes exactly that and
+# nothing more: one heard word (dots and spaces dropped) that is a
+# household person's FIRST name with that SAME person's one extra part
+# glued on, the part said as a letter ("by", "bee", "b", "see", …) or a
+# suffix ("jr", "sr", "ii"). A first name ending in a silent "e" may lose it
+# ("Jo" + "JR" for Joe Jr). Nothing else: never a different person's whole
+# name, never a part that person doesn't have.
+
+#: How speech writes a letter on its own, beyond its name (_LETTER_WORDS).
+_GLUE_LETTERS = {**_LETTER_WORDS, "by": "b", "bi": "b", "ce": "c", "de": "d", "ge": "g", "pe": "p", "te": "t",
+                 "ve": "v", "ze": "z"}
+_GLUE_SUFFIXES = {"jr": "jr", "junior": "jr", "sr": "sr", "senior": "sr", "ii": "ii", "iii": "iii", "iv": "iv"}
+
+
+def _glue_letter(piece: str) -> str | None:
+    if len(piece) == 1 and piece.isalpha():
+        return piece
+    return _GLUE_LETTERS.get(piece) or ("r" if piece == "or" else None)
+
+
+def _glue_tail(tail: str) -> str | None:
+    """The one extra part a glued tail is: a letter ("by", "see", "b") or a
+    suffix, also spelled as two letters ("jr", "j" + "or" for "J. R.",
+    "jay" + "are"), else None."""
+    if tail in _GLUE_SUFFIXES:
+        return _GLUE_SUFFIXES[tail]
+    letter = _glue_letter(tail)
+    if letter is not None:
+        return letter
+    for cut in range(1, len(tail)):
+        a, b = _glue_letter(tail[:cut]), _glue_letter(tail[cut:])
+        if a and b and a + b in _GLUE_SUFFIXES:
+            return _GLUE_SUFFIXES[a + b]
+    return None
+
+
+def glued_people(heard: str, people: Iterable[tuple[int, str]]) -> list[tuple[int, str]]:
+    """The household people ``heard`` could be with a last part glued on
+    ("Amberby" → Amber B, "Jojr" / "Jo J. R." → Joe Jr). Empty when it is
+    none of them; more than one when two people could match (the caller
+    asks which)."""
+    import unicodedata
+
+    word = unicodedata.normalize("NFC", heard or "").casefold()
+    word = re.sub(r"[\s.\-'’,]+", "", word)
+    if len(word) < 3 or not word.isalpha():
+        return []
+    out: list[tuple[int, str]] = []
+    for pid, name in people:
+        parts = person_key(name).split()
+        if len(parts) != 2:
+            continue
+        first, extra = parts
+        heads = {first}
+        if first.endswith("e") and len(first) > 2:
+            heads.add(first[:-1])
+        for head in heads:
+            if word.startswith(head) and len(word) > len(head) and _glue_tail(word[len(head):]) == extra:
+                out.append((int(pid), name))
+                break
+    return out
+
+
 #: A name has at least this many letters to count as spelled.
 MIN_SPELLED_LETTERS = 2
 #: The longest name taken from a reply, in words.

@@ -77,8 +77,9 @@ private fun hkdf(chainingKey: ByteArray, ikm: ByteArray, outputs: Int): List<Byt
 }
 
 /** One direction of an encrypted channel: a key and a message counter. */
-class NoiseCipher internal constructor(private val key: ByteArray?) {
+class NoiseCipher internal constructor(private var key: ByteArray?) {
     private var nonce = 0L
+    private var dead = false
 
     val hasKey: Boolean get() = key != null
 
@@ -86,22 +87,42 @@ class NoiseCipher internal constructor(private val key: ByteArray?) {
         for (i in 0 until 8) b[4 + i] = (n ushr (8 * i)).toByte()
     }
 
-    private fun aead(encrypt: Boolean, ad: ByteArray, input: ByteArray): ByteArray {
+    private fun aead(encrypt: Boolean, ad: ByteArray, input: ByteArray, n: Long = nonce): ByteArray {
         val c = ChaCha20Poly1305()
-        c.init(encrypt, AEADParameters(KeyParameter(key), NOISE_TAG * 8, nonceBytes(nonce), ad))
+        c.init(encrypt, AEADParameters(KeyParameter(key), NOISE_TAG * 8, nonceBytes(n), ad))
         val out = ByteArray(c.getOutputSize(input.size))
         var n = c.processBytes(input, 0, input.size, out, 0)
         n += c.doFinal(out, n)
         return if (n == out.size) out else out.copyOf(n)
     }
 
+    /** Noise's Rekey() (spec 11.3): k = ENCRYPT(k, 2^64-1, "", zeros(32))[:32].
+     *  The counter carries on. The old key is zeroed. */
+    internal fun rekey() {
+        if (dead) throw NoiseException("channel closed")
+        val old = key ?: throw NoiseException("no key to rekey")
+        val out = aead(true, ByteArray(0), ByteArray(32), -1L)
+        key = out.copyOf(32)
+        old.fill(0)
+        out.fill(0)
+    }
+
+    /** Zero the key; this cipher refuses everything afterwards. */
+    internal fun wipe() {
+        key?.fill(0)
+        key = null
+        dead = true
+    }
+
     fun encrypt(ad: ByteArray, plaintext: ByteArray): ByteArray {
+        if (dead) throw NoiseException("channel closed")
         key ?: return plaintext
         if (nonce == -1L) throw NoiseException("channel exhausted")
         return aead(true, ad, plaintext).also { nonce++ }
     }
 
     fun decrypt(ad: ByteArray, ciphertext: ByteArray): ByteArray {
+        if (dead) throw NoiseException("channel closed")
         key ?: return ciphertext
         if (nonce == -1L) throw NoiseException("channel exhausted")
         val plain = try {
@@ -240,8 +261,40 @@ class NoiseIK(
         return payload
     }
 
+    /** The final chaining key (for the combiner). Key material: internal. */
+    internal val chainingKey: ByteArray get() = ss.ck.copyOf()
+
+    private var taken = false
+
+    /**
+     * The hybrid channel (DAC2): the transport keys come from the combiner
+     * ([HybridCombiner]) instead of Split(). The Split keys are zeroed
+     * unused. [ssKem] is the caller's to zero, right after this returns.
+     */
+    internal fun hybridTransport(ssKem: ByteArray, ek: ByteArray, ct: ByteArray, label: String): NoiseTransport {
+        val (c1, c2) = result ?: throw NoiseException("handshake not complete")
+        if (taken) throw NoiseException("transport already made")
+        taken = true
+        c1.wipe(); c2.wipe()
+        val ck = ss.ck.copyOf()
+        val k = try {
+            HybridCombiner.combine(ssKem, ck, ss.h, ek, ct, label)
+        } finally {
+            ck.fill(0)
+        }
+        lastHPq = k.hPq
+        return if (initiator) NoiseTransport(NoiseCipher(k.kI2r), NoiseCipher(k.kR2i), true)
+        else NoiseTransport(NoiseCipher(k.kR2i), NoiseCipher(k.kI2r), true)
+    }
+
+    /** h_pq of the last [hybridTransport] (not secret; the vector test). */
+    internal var lastHPq: ByteArray? = null
+        private set
+
     /** The two encrypted directions, once the handshake is complete. */
     fun transport(): NoiseTransport {
+        if (taken) throw NoiseException("transport already made")
+        taken = true
         val (c1, c2) = result ?: throw NoiseException("handshake not complete")
         return if (initiator) NoiseTransport(c1, c2) else NoiseTransport(c2, c1)
     }
@@ -255,10 +308,38 @@ class NoiseIK(
 /** The encrypted channel after the handshake: one counter per direction.
  *  Not thread-safe: the connection encrypts and writes under one lock, and
  *  reads on one reader. */
-class NoiseTransport internal constructor(private val send: NoiseCipher, private val recv: NoiseCipher) {
+class NoiseTransport internal constructor(
+    private val send: NoiseCipher,
+    private val recv: NoiseCipher,
+    /** DAC2: keyed by the hybrid combiner; rekeys. */
+    val hybrid: Boolean = false,
+) {
+    /** Frames encrypted since the last [rekeySend] (a REKEY counts). */
+    var sentSinceRekey = 0
+        private set
+
+    /** The last frame under the old key was sent: switch the sending key. */
+    internal fun rekeySend() {
+        check(hybrid) { "only a hybrid channel rekeys" }
+        send.rekey()
+        sentSinceRekey = 0
+    }
+
+    /** The other side's REKEY was just read: switch the receiving key. */
+    internal fun rekeyRecv() {
+        check(hybrid) { "only a hybrid channel rekeys" }
+        recv.rekey()
+    }
+
+    /** Zero both keys; the channel refuses everything afterwards. */
+    internal fun wipe() {
+        send.wipe()
+        recv.wipe()
+    }
+
     fun encrypt(plaintext: ByteArray): ByteArray {
         if (plaintext.size + NOISE_TAG > NOISE_MAX_MESSAGE) throw NoiseException("message too large")
-        return send.encrypt(ByteArray(0), plaintext)
+        return send.encrypt(ByteArray(0), plaintext).also { sentSinceRekey++ }
     }
 
     fun decrypt(ciphertext: ByteArray): ByteArray {

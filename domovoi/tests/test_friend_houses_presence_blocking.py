@@ -39,24 +39,30 @@ async def house(tmp_path, monkeypatch, db_session):
     monkeypatch.setattr(settings, "friend_houses_enabled", True, raising=False)
     monkeypatch.setattr(egress, "policy", lambda: "always")
     calls: list[str] = []
+    monkeypatch.setattr(fid, "valid_onion_key", lambda k: True)   # the fixtures' onions are made up
+    for held in (fp.PENDING, fp._HELD_AT, fp._TRIED_AT):
+        held.clear()
 
-    async def my_hello():
+    async def hello_for(peer):
         return fs.Hello(us.address_statement(bytes([8]) * 32, int(time.time())), b"\x01" * 8)
 
-    async def reconcile():
+    async def reconcile(*_why):
         calls.append("reconcile")
 
     async def reconcile_within(timeout=60.0):
         calls.append("reconcile")
         return True
 
-    async def move():
+    async def apply_soon():
+        calls.append("reconcile")
+
+    async def move(shard=0):
         calls.append("move")
         return True
 
-    fake = SimpleNamespace(my_hello=my_hello, socks_path=lambda: tmp_path / "socks",
+    fake = SimpleNamespace(hello_for=hello_for, socks_path=lambda: tmp_path / "socks",
                            schedule_reconcile=lambda: calls.append("schedule_reconcile"),
-                           reconcile=reconcile, reconcile_within=reconcile_within,
+                           reconcile=reconcile, reconcile_within=reconcile_within, apply_soon=apply_soon,
                            move_to_new_address=move, schedule_deliveries=lambda: None,
                            pairing_onion=lambda: bytes([7]) * 32,
                            spawn=lambda coro, name: coro.close())
@@ -100,6 +106,9 @@ async def test_heard_from_means_online(house) -> None:
 async def test_a_newer_statement_moves_the_friend_and_an_older_one_doesnt(house) -> None:
     new_onion = bytes([9]) * 32
     await fp.saw(house.them.house_key, house.them.address_statement(new_onion, 200).to_bytes())
+    # Only a claim until this house has called it and been answered there.
+    assert (await _friend(house.them.house_key)).onion_key == ONION_A
+    await fp.saw(house.them.house_key, house.them.address_statement(new_onion, 200).to_bytes(), dialled=new_onion)
     assert (await _friend(house.them.house_key)).onion_key == new_onion
     assert "schedule_reconcile" in house.calls  # Tor's key file names the onion
     await fp.saw(house.them.house_key, house.them.address_statement(ONION_A, 150).to_bytes())
@@ -217,8 +226,93 @@ async def test_blocking_an_unknown_friend(house) -> None:
 
 async def test_fh13_a_friend_cant_take_another_friends_onion(house) -> None:
     await fp.saw(house.them.house_key, house.them.address_statement(ONION_B, 500).to_bytes())
-    assert (await _friend(house.them.house_key)).onion_key == ONION_A  # the Joneses' onion: ignored
-    assert "schedule_reconcile" not in house.calls
+    assert (await _friend(house.them.house_key)).onion_key == ONION_A  # the Joneses' onion: not taken
+    # ... and not taken when it "answers" there either: it is another friend's.
+    await fp.saw(house.them.house_key, house.them.address_statement(ONION_B, 500).to_bytes(), dialled=ONION_B)
+    assert (await _friend(house.them.house_key)).onion_key == ONION_A
+
+
+# ─── R8M-FRIEND-2, -5, -6: a named address is a claim until reached there ──
+
+
+async def _state(house) -> tuple:
+    f = await _friend(house.them.house_key)
+    return (bytes(f.onion_key), house.them.house_key in fp.PENDING)
+
+
+async def test_friend_2_naming_a_friends_onion_looks_like_naming_a_stranger_to_the_friend(house) -> None:
+    """What this house keeps and does after a statement must not depend on
+    whether the onion named is another friend's."""
+    stranger = bytes([0x31]) * 32
+    await fp.saw(house.them.house_key, house.them.address_statement(ONION_B, 500).to_bytes())
+    named_friend = await _state(house)
+    fp.PENDING.clear()
+    fp._HELD_AT.clear()
+    await fp.saw(house.them.house_key, house.them.address_statement(stranger, 500).to_bytes())
+    assert await _state(house) == named_friend == (ONION_A, True)
+
+
+async def test_friend_6_a_friend_naming_another_houses_onion_first_holds_nothing(house) -> None:
+    held = bytes([0x32]) * 32            # the onion a house still to be added will have
+    await fp.saw(house.them.house_key, house.them.address_statement(held, 500).to_bytes())
+    async with fp._db() as s:
+        assert not await store.address_clash(s, house.other.house_key, held, house.other.session_key)
+
+
+async def test_friend_5_a_second_new_address_inside_the_hour_is_not_looked_at(house) -> None:
+    one, two = bytes([0x33]) * 32, bytes([0x34]) * 32
+    await fp.saw(house.them.house_key, house.them.address_statement(one, 200).to_bytes())
+    house.calls.clear()
+    await fp.saw(house.them.house_key, house.them.address_statement(two, 300).to_bytes())
+    assert fp.PENDING[house.them.house_key][0].onion_key == one and house.calls == []   # no reload asked
+    await fp.saw(house.them.house_key, house.them.address_statement(one, 400).to_bytes())  # the same: refreshed
+    assert fp.PENDING[house.them.house_key][0].issued_at == 400 and house.calls == []
+    fp._HELD_AT[house.them.house_key] -= fp.NEW_ADDRESS_EVERY_SEC + 1
+    await fp.saw(house.them.house_key, house.them.address_statement(two, 500).to_bytes())
+    assert fp.PENDING[house.them.house_key][0].onion_key == two and house.calls == ["schedule_reconcile"]
+
+
+def test_only_an_ed25519_point_is_an_onion_key() -> None:
+    assert not fid.valid_onion_key(bytes([5]) * 32) and not fid.valid_onion_key(b"\x01" * 31)
+    assert not fid.valid_onion_key(b"\xff" * 32)
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    real = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    assert fid.valid_onion_key(real)
+
+
+async def test_a_held_address_is_taken_only_after_this_house_reached_the_friend_there(house, monkeypatch) -> None:
+    new = bytes([0x35]) * 32
+    friend = await _friend(house.them.house_key)
+    await fp.saw(house.them.house_key, house.them.address_statement(new, 200).to_bytes())
+    assert (await _friend(house.them.house_key)).onion_key == ONION_A
+    dialled: list[str] = []
+
+    class _Sess:
+        def __init__(self, onion):
+            self.dialled_onion = fid.parse_onion(onion)
+            self.peer = SimpleNamespace(statement=house.them.address_statement(new, 200).to_bytes())
+
+        async def close(self):
+            pass
+
+    async def unreachable(socks, *, onion, keys, me, friend, timeout=0):
+        dialled.append(onion)
+        raise fc.Unreachable("no")
+
+    monkeypatch.setattr(fc, "open_session", unreachable)
+    assert not await fp.verify_pending(friend, object(), object())
+    assert dialled == [fid.onion_address(new)] and (await _friend(house.them.house_key)).onion_key == ONION_A
+
+    async def reached(socks, *, onion, keys, me, friend, timeout=0):
+        return _Sess(onion)
+
+    monkeypatch.setattr(fc, "open_session", reached)
+    assert not await fp.verify_pending(friend, object(), object())     # too soon after the last try
+    fp._TRIED_AT.clear()
+    assert await fp.verify_pending(friend, object(), object())
+    assert (await _friend(house.them.house_key)).onion_key == new and house.them.house_key not in fp.PENDING
 
 
 async def test_fh13_the_database_refuses_two_friends_on_one_onion(house) -> None:

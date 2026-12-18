@@ -121,13 +121,26 @@ internal enum class SettingsSection(
 ) {
     Rooms("rooms", "Rooms", SettingsGroup.Household,
         "Each room's device: status, announcements, and each room's details.",
-        "satellite satellites pi speaker microphone room announce wifi", listOf("satellites")),
+        "satellite satellites pi speaker microphone mic room announce announcement wifi wi-fi " +
+            // What each room's own page holds (NAV-04: "quiet" found nothing).
+            "quiet hours night silent silence do not disturb dnd volume loud sensitivity timers reminders alarms " +
+            "drop in intercom call display screen brightness kiosk battery upgrade group groups approve approval " +
+            "join use this phone room mode",
+        listOf("satellites")),
     People("people", "People", SettingsGroup.Household,
         "Who lives here: each person's profile, what Domovoi remembers, and their conversations.",
-        "people person family member members household voice profile enrolled memory conversations denylist"),
+        "people person persons family member members household voice voices profile enrolled enrol enroll speaker " +
+            "recognize recognise who memory memories forget rename samples conversations denylist"),
     PhonesAndBrowsers("phones-and-browsers", "Phones & browsers", SettingsGroup.Household,
         "Which server this phone talks to, and who's listening. The household's other phones and browsers are on the dashboard.",
-        "connection server pair pairing household token phone device identity trust", listOf("connection")),
+        "connection server pair pairing unpair household token phone device devices identity trust whose owner " +
+            "shared screen tablet forget name address",
+        listOf("connection")),
+    // 1.6.0: set on the dashboard by an admin; the card itself is on Home.
+    GuestWifi("guest-wifi", "Guest Wi-Fi", SettingsGroup.Household,
+        "Your guest network's name and password as a card with a code phones join from: on Home, on a screen, printed.",
+        "wifi wi-fi guest guests network password ssid qr code join card print visitors wlan wireless",
+        dashboard = "guest-wifi"),
     MusicMix("music-mix", "Music mix", SettingsGroup.Household,
         "How Up next picks the songs that follow: discovery or favorites, close or wandering, autoplay, repeats, similar artists.",
         "music mix up next autoplay shuffle discovery favorites favourites wander similar artists popularity listenbrainz repeats radio station",
@@ -138,6 +151,11 @@ internal enum class SettingsSection(
     PhoneCalendars("phone-calendars", "Phone calendars", SettingsGroup.Household,
         "Show this phone's calendars on the household calendar, read-only. Off until you turn it on.",
         "calendar calendars share sharing events google microsoft outlook samsung agenda"),
+    // Calls (1.6.0): "Ring this phone at home" and the person's own
+    // ringing choices (CallsPanel). A person's, so not on a shared screen.
+    Calls("calls", "Calls", SettingsGroup.Household,
+        "Let the rooms ring this phone at home, and say when they may ring you.",
+        "call calls ring ringing rung phone answer decline incoming don't do not disturb dnd quiet rooms can ring me"),
     AdminOnPhone("admin-on-phone", "Admin on this phone", SettingsGroup.Household,
         "Sign in as the admin here, for an hour or for the rest of the day behind your fingerprint or face.",
         "admin administrator sign in signin password fingerprint face biometric approve approvals day"),
@@ -146,7 +164,7 @@ internal enum class SettingsSection(
         "wake word hey hello train", dashboard = "wake-words"),
     Voices("voices", "Voices", SettingsGroup.Voice,
         "How this phone speaks: your Domovoi's voice, downloaded once, or the phone's own.",
-        "voice speak tts piper pronounce", listOf("voice")),
+        "voice speak speaking tts piper pronounce pronunciation say", listOf("voice")),
     Greetings("greetings", "Greetings", SettingsGroup.Voice,
         "What a room says when it hears the wake word, before it listens.",
         "greeting hello chime", dashboard = "greetings"),
@@ -175,13 +193,14 @@ internal enum class SettingsSection(
         listOf("voice-history", "recordings"), dashboard = "recordings"),
     About("about", "About & updates", SettingsGroup.System,
         "What Domovoi is, the user manual, this app's version and updates, and this phone's problem reports.",
-        "about version update updates manual licences privacy problem reports"),
+        "about version update updates upgrade manual licence licences license licenses open source privacy problem reports " +
+            "crash bug feedback"),
     Health("health", "Health", SettingsGroup.System,
         "Every check on your Domovoi this phone can see, green or not.",
         "health status problems check containers incident server database"),
     AppLayout("app-layout", "App layout", SettingsGroup.System,
         "The tabs along the bottom of this phone, left to right.",
-        "phone bar tabs bottom bar layout", listOf("phonebar")),
+        "phone bar tabs bottom bar layout menu navigation reorder", listOf("phonebar", "phone-bar")),
     Advanced("advanced", "Advanced", SettingsGroup.System,
         "The admin account and every setting of the Domovoi server — on the dashboard.",
         "advanced configuration config admin password settings", listOf("server", "configuration"),
@@ -198,7 +217,7 @@ internal enum class SettingsSection(
  *  things, as ui/shell/Routes.kt SharedScreenHidden leaves People off every
  *  launcher. Presentational, like the rest of the shared view. */
 internal val SharedScreenHiddenSections: Set<SettingsSection> =
-    setOf(SettingsSection.People, SettingsSection.PhoneCalendars, SettingsSection.AdminOnPhone)
+    setOf(SettingsSection.People, SettingsSection.PhoneCalendars, SettingsSection.Calls, SettingsSection.AdminOnPhone)
 
 internal fun SettingsSection.shownOn(shared: Boolean): Boolean = !(shared && this in SharedScreenHiddenSections)
 
@@ -314,6 +333,7 @@ fun SettingsScreen(navigate: (Route) -> Unit) {
                     SettingsSection.MusicMix -> MusicMixPanel()
                     SettingsSection.Printers -> PrintersPanel()
                     SettingsSection.PhoneCalendars -> PhoneCalendarsPanel()
+                    SettingsSection.Calls -> CallsPanel()
                     SettingsSection.AdminOnPhone -> AdminPanel()
                     SettingsSection.AppLayout -> PhoneBarPanel()
                     SettingsSection.Voices -> VoicePanel()

@@ -31,8 +31,15 @@ import com.domovoi.app.net.UploadResult
 import com.domovoi.app.net.decode
 import com.domovoi.app.net.failureText
 import com.domovoi.app.net.filesBrowsePath
+import com.domovoi.app.net.parseUploadReply
 import com.domovoi.app.net.rememberApi
-import com.domovoi.app.net.uploadContentUri
+import com.domovoi.app.net.savedNames
+import com.domovoi.app.net.sendContentUri
+import com.domovoi.app.backup.UploadCopy
+import com.domovoi.app.backup.headOf
+import com.domovoi.app.backup.sendUploadCopy
+import com.domovoi.app.backup.uploadCopyText
+import com.domovoi.app.backup.wantsUploadCopy
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.screens.files.FileBrowse
 import com.domovoi.app.ui.screens.files.FileEntry
@@ -52,7 +59,8 @@ import java.io.FileNotFoundException
  * server's rows carry Download. Music goes to the server's Music library,
  * a video to its Videos library (Documents on a server without one), any
  * other file through the send-home sheet, where the person picks the library
- * and folder. The server's own rules decide what is allowed — a device an
+ * and folder. A HEIC/HEIF sent into Pictures also gets a JPEG copy beside it
+ * (backup/UploadCopy.kt). The server's own rules decide what is allowed — a device an
  * admin blocked, a read-only library — and the button says so up front
  * rather than on the first failed tap.
  */
@@ -200,9 +208,10 @@ internal fun uploadFailureText(name: String, e: Throwable): String {
     }
 }
 
-/** The toast for a finished upload. */
-internal fun uploadDoneText(name: String, dest: UploadDest, r: UploadResult): String {
+/** The toast for a finished upload; [copy], a HEIC's JPEG copy into Pictures. */
+internal fun uploadDoneText(name: String, dest: UploadDest, r: UploadResult, copy: UploadCopy = UploadCopy.NotNeeded): String {
     val parts = StringBuilder(if (r.saved > 0) "uploaded \"$name\" to ${dest.where}" else "nothing was uploaded")
+    uploadCopyText(copy)?.let { parts.append(' ').append(it) }
     if (r.skipped > 0) parts.append(" · ${r.skipped} skipped")
     if (r.reindexTriggered) parts.append(" · indexing…")
     return parts.toString()
@@ -270,11 +279,22 @@ internal class DeviceUploader(
         val appContext = context.applicationContext
         app.scope.launch {
             runCatching {
-                uploadContentUri(appContext, app, path, fields, uri, name) { pct ->
+                val sent = sendContentUri(appContext, app, path, fields, uri, name) { pct ->
                     // Reported from the upload's IO thread; state is written on main.
                     app.scope.launch { app.uploads.update(key, pct) }
                 }
-            }.onSuccess { toast(uploadDoneText(name, to, it)) }
+                val result = parseUploadReply(sent.reply)
+                // A HEIC into Pictures: its JPEG copy beside it (backup/UploadCopy.kt).
+                val copy = when {
+                    to !is UploadDest.Library || result.saved == 0 -> UploadCopy.NotNeeded
+                    !wantsUploadCopy(to.libraryId, headOf(appContext, sent.readUri)) -> UploadCopy.NotNeeded
+                    else -> sendUploadCopy(
+                        appContext, app, to.libraryId, to.path, sent.readUri,
+                        savedNames(sent.reply).firstOrNull() ?: sent.name,
+                    )
+                }
+                result to copy
+            }.onSuccess { (result, copy) -> toast(uploadDoneText(name, to, result, copy)) }
                 .onFailure { e ->
                     if (e is CancellationException) return@onFailure
                     toast(uploadFailureText(name, e))

@@ -23,13 +23,13 @@ from domovoi.tests.conftest import requires_db
 
 def test_play_favorites_regex() -> None:
     assert _PLAY_FAVORITES_RE.match("play my favorites")
-    assert not _PLAY_FAVORITES_RE.match("play favorites")
+    assert _PLAY_FAVORITES_RE.match("play favorites")
     assert not _PLAY_FAVORITES_RE.match("play my favorite song")
 
 
 def test_shuffle_favorites_regex() -> None:
     assert _SHUFFLE_FAVORITES_RE.match("shuffle my favorites")
-    assert not _SHUFFLE_FAVORITES_RE.match("shuffle favorites")
+    assert _SHUFFLE_FAVORITES_RE.match("shuffle favorites")
 
 
 def test_play_playlist_regex() -> None:

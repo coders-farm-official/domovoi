@@ -32,7 +32,7 @@ import com.domovoi.app.ui.theme.Domovoi
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RoomQueueSheet(room: String, onDismiss: () -> Unit) {
-    val rq = rememberRoomQueue(listOf(room), room)
+    val rq = rememberRoomQueue(listOf(room), room, rememberOfflineRooms())
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

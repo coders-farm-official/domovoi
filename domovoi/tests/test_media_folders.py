@@ -467,6 +467,8 @@ async def test_a_player_on_another_music_folder_is_made_again(monkeypatch) -> No
             return 0, "running\n", ""
         if args[0] == "inspect" and ".Mounts" in args[2]:
             return 0, "/srv/old-music\n", ""
+        if args[0] == "inspect" and "Config.Labels" in args[2]:
+            return 0, "{}\n", ""                       # an older core's bare player: ours
         if args[0] == "inspect":
             return 0, "127.0.0.1\n", ""
         return 0, "", ""

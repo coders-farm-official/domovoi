@@ -1,0 +1,4 @@
+module DomovoiCallsFFI {
+    header "domovoi_calls.h"
+    export *
+}

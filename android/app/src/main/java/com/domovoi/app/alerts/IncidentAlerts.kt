@@ -118,7 +118,7 @@ class IncidentAlerts(
 
     /** The background sync's tick (TimerSyncReceiver). Never throws. */
     suspend fun onBackgroundTick(): IncidentTick =
-        engine.backgroundTick(onLan = runCatching { Discovery.onLan(ctx) }.getOrDefault(false))
+        engine.backgroundTick(onLan = Discovery.onLanSettled(ctx))
 
     private suspend fun safely(what: String, block: suspend () -> Unit) {
         try {

@@ -269,16 +269,21 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     /// Away chat can't answer its buttons in 1.5.0 (core-0099).
     public let hasLookupCard: Bool
 
+    /// The card itself, for away chat (1.6.0): at home ``ChatMoreModel``
+    /// reads its own copy; away, the history's row is all there is.
+    public let lookupCard: ChatMoreLookupCard?
+
     /// A new chat's first reply with AI off starts with the house's AI-off
     /// line itself (core-0103): shown as it is, never added again.
     public let aiOffNotice: Bool
 
     public init(errorCode: String? = nil, windowFromId: Int64? = nil, yesNo: Bool = false,
-                hasLookupCard: Bool = false, aiOffNotice: Bool = false) {
+                hasLookupCard: Bool = false, aiOffNotice: Bool = false, lookupCard: ChatMoreLookupCard? = nil) {
         self.errorCode = errorCode
         self.windowFromId = windowFromId
         self.yesNo = yesNo
-        self.hasLookupCard = hasLookupCard
+        self.hasLookupCard = hasLookupCard || lookupCard != nil
+        self.lookupCard = lookupCard
         self.aiOffNotice = aiOffNotice
     }
 
@@ -298,6 +303,7 @@ public struct ChatStats: Equatable, Sendable, Decodable {
         yesNo = (try? values.decodeIfPresent(Bool.self, forKey: .yesNo)) == true
             && (try? values.decodeIfPresent(Bool.self, forKey: .expectFollowup)) == true
         hasLookupCard = values.contains(.lookupCard) && (try? values.decodeNil(forKey: .lookupCard)) == false
+        lookupCard = hasLookupCard ? (try? values.decodeIfPresent(ChatMoreLookupCard.self, forKey: .lookupCard)) ?? nil : nil
         aiOffNotice = (try? values.decodeIfPresent(Bool.self, forKey: .aiOffNotice)) == true
     }
 }
@@ -487,12 +493,18 @@ public struct ChatMessageList: Equatable, Sendable, Decodable {
     /// The house's AI switch, as ``ChatThreadList/aiOff`` (core-0103).
     public let aiOff: Bool?
     public let aiOffNotice: String?
+    /// Away chat's history (1.6.0): this house answers a lookup card's
+    /// buttons over away chat (`chat.lookup`). False from an older house,
+    /// and at home, where the card is answered by its own route.
+    public let lookupCards: Bool
 
-    public init(messages: [ChatMessage] = [], thread: ChatThread? = nil, aiOff: Bool? = nil, aiOffNotice: String? = nil) {
+    public init(messages: [ChatMessage] = [], thread: ChatThread? = nil, aiOff: Bool? = nil, aiOffNotice: String? = nil,
+                lookupCards: Bool = false) {
         self.messages = messages
         self.thread = thread
         self.aiOff = aiOff
         self.aiOffNotice = aiOffNotice
+        self.lookupCards = lookupCards
     }
 
     public init(from decoder: any Decoder) throws {
@@ -501,12 +513,14 @@ public struct ChatMessageList: Equatable, Sendable, Decodable {
         thread = try? values.decodeIfPresent(ChatThread.self, forKey: .thread)
         aiOff = try? values.decodeIfPresent(Bool.self, forKey: .aiOff)
         aiOffNotice = try? values.decodeIfPresent(String.self, forKey: .aiOffNotice)
+        lookupCards = (try? values.decodeIfPresent(Bool.self, forKey: .lookupCards)) == true
     }
 
     enum CodingKeys: String, CodingKey {
         case messages, thread
         case aiOff = "ai_off"
         case aiOffNotice = "ai_off_notice"
+        case lookupCards = "lookup_cards"
     }
 }
 

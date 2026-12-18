@@ -1884,6 +1884,10 @@ case_cache_trim_installed_once() {
   check "the unit runs the root-owned copy" grep -qx 'ExecStart=/usr/bin/python3 -I -S /usr/local/lib/domovoi-cache-trim/cache-trim.py' "$units/domovoi-cache-trim.service"
   check "daemon-reload" called "systemctl daemon-reload"
   check "the timer enabled and started" called "systemctl enable --now domovoi-cache-trim.timer"
+  # Memory use (1.6.0): the trim right after a big job.
+  check "the path unit" cmp -s "$units/domovoi-cache-trim-now.path" "$HERE/../units/domovoi-cache-trim-now.path"
+  check "the path unit enabled" called "systemctl enable --now domovoi-cache-trim-now.path"
+  check "the doorbell folder" test -d "$OSROOT/var/lib/domovoi-cache-trim/request"
   check "an ok step" step_is cache-trim ok
   check "where it sits" eq "$(step_names)" "signature cache-trim stop-services start-services health searxng"
   : >"$STATE/calls.log"
@@ -4201,7 +4205,7 @@ case_signed_head_verifies_as_root_before_anything_runs() {
   check "and who" eq "$(sig_field signer)" '"owner@example.invalid"'
   check "and that it is enforced" eq "$(sig_field enforced)" true
   check "root verified HEAD itself" called "git -c advice.graftFileDeprecated=false -c safe.directory=$REPO -c gpg.ssh.allowedSignersFile=$CASE/keys/allowed_signers"
-  check "with the programs pinned" called "-c gpg.ssh.program=ssh-keygen -c gpg.program=gpg"
+  check "with the programs pinned" called "-c gpg.ssh.program=ssh-keygen -c gpg.program=false"
   check "and verify-commit on the exact HEAD" called "verify-commit $sha_b"
   check "not through runuser" not_called "runuser -u tester -- git -c safe.directory"
   check "the signers file was judged" called "stat -c %u %a $CASE/keys/allowed_signers"

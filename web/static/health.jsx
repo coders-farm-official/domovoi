@@ -310,7 +310,12 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
     else {
       const last = version.last_update;
       const st = last && last.status;
-      if (st === 'failed' || st === 'rollback_failed') {
+      if (version.files_not_installed) {
+        // R7F-UPDATE-1: refused, and the files a restart would run were
+        // never installed. The put-back is on About & updates (an admin's).
+        add({ ...c, tone: 'warn', at: last && last.finished_at,
+              text: 'not applied · the program files are at a version that wasn’t installed' });
+      } else if (st === 'failed' || st === 'rollback_failed') {
         add({ ...c, tone: 'err', at: last.finished_at, text: 'the last update failed' });
       } else if (st === 'rolled_back' || (version.bad_sha && st !== 'ok')) {
         add({ ...c, tone: 'warn', at: last && last.finished_at, text: 'the last update was rolled back' });
@@ -698,6 +703,188 @@ const HealthLimitSlider = ({ label, unit, bounds, auto, autoText, value, onAuto,
   </div>
 );
 
+/* Memory use (1.6.0, domovoi/smart_memory.py): one admin-only choice, the
+ * household's learned talking hours (they say when people are home, so
+ * admins only), and "using X GB now, up to Y GB" (the tray's figure:
+ * MemTotal - MemFree, file cache included, as Task Manager counts it). */
+const HEALTH_MEMORY_USE_CHOICES = [
+  { value: 'smart', label: 'Smart (recommended)',
+    text: 'Domovoi keeps its AI ready during the hours your household usually talks to it, and frees the memory at other times. The first answer after a quiet spell can take a few seconds longer.' },
+  { value: 'always_ready', label: 'Always ready',
+    text: 'AI models stay loaded all the time. Fastest answers; uses the most memory.' },
+  { value: 'lowest', label: 'Lowest memory',
+    text: 'AI models are freed a couple of minutes after each answer, and Domovoi can use a smaller model. Answers after a pause start more slowly.' },
+];
+
+const healthMemoryUseHours = (d) => {
+  if (!d.learned) return `Still learning your household’s hours: using ${d.hours_text} for now.`;
+  if (!(d.hours || []).length) {
+    return 'Your household has no regular talking hours yet, so the AI models are freed after each quiet spell.';
+  }
+  return `Ready ${d.hours_text}.`;
+};
+
+const healthMemoryUseNumbers = (n) => {
+  if (!n || !n.available) return null;
+  return {
+    head: `Using ${healthSize(n.in_use_bytes)} now, up to ${healthSize(n.up_to_bytes)}`
+      + (n.pending_gb ? ` (${n.pending_gb} GB after the next restart).` : '.'),
+    parts: `AI models ${healthSize(n.models_bytes)} (loaded now) · file cache ${healthSize(n.cache_bytes)} · the rest ${healthSize(n.rest_bytes)}`,
+  };
+};
+
+const HealthMemoryUseCard = () => {
+  const res = useApiObject('/api/models/memory-use', HEALTH_QUIET);
+  const d = res.data;
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState(null);
+  // The smaller tool model and the Windows ceiling are each OFFERED: a
+  // question naming the size first, and nothing happens without a yes
+  // (owner, 2026-12-04). The download is the Models page's own (POST
+  // /api/models/pull, its progress from /api/models/jobs).
+  const [ask, setAsk] = React.useState(null);   // 'download' | 'ceiling' | null
+  const [pulling, setPulling] = React.useState(null);
+  React.useEffect(() => {
+    if (!pulling) return undefined;
+    const t = setInterval(async () => {
+      try {
+        const j = await apiGet('/api/models/jobs', { quiet: true });
+        const job = ((j && j.jobs) || []).find((x) => x.id === pulling.id);
+        if (!job || job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') {
+          setPulling(null);
+          setMsg(job && job.status === 'failed' ? `The download didn’t finish: ${job.error || 'Ollama refused it'}` : null);
+          res.refresh();
+        } else {
+          setPulling({ ...pulling, pct: job.pct });
+        }
+      } catch { /* the next poll tries again */ }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [pulling && pulling.id]);
+  if (!d || !d.mode) return null;
+  const act = async (fn, done) => {
+    setBusy(true); setMsg(null); setAsk(null);
+    try { await fn(); if (done) setMsg(done); res.refresh(); }
+    catch (e) { setMsg(`Not done: ${(e && e.message) || 'the server refused it'}`); }
+    finally { setBusy(false); }
+  };
+  const download = () => act(async () => {
+    const r = await apiPost('/api/models/pull', { model: (d.smaller_model || {}).model });
+    if (r && r.job) setPulling({ id: r.job.id, pct: r.job.pct });
+  });
+  const useSmall = () => act(() => apiPost('/api/models/active', { role: 'tool', model: (d.smaller_model || {}).model }),
+    'Saved · Domovoi now chooses what to do with the smaller model');
+  const lowerCeiling = () => act(() => apiPost('/api/models/host-limits', {
+    memory_gb: d.ceiling_offer.gb, processors: d.ceiling_offer.processors, restart_now: false,
+  }), `Saved · ${d.ceiling_offer.gb} GB applies when Domovoi’s Linux system next starts`);
+  const choose = async (mode) => {
+    if (mode === d.mode || busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      await apiPost('/api/models/memory-use', { mode });
+      setMsg('Saved · it applies now');
+      res.refresh();
+    } catch (e) {
+      setMsg(`Not saved: ${(e && e.message) || 'the server refused it'}`);
+    } finally { setBusy(false); }
+  };
+  const numbers = healthMemoryUseNumbers(d.numbers);
+  const small = d.smaller_model || {};
+  return (
+    <div data-health-part="memory-use" data-settings-mark="memory-use">
+      <Card title="Memory use">
+        <div className="health-limits" data-memory-use="card">
+          {numbers && (
+            <>
+              <p className="health-mem-note" data-memory-use="numbers">{numbers.head}</p>
+              <div className="health-mem-facts" data-memory-use="parts">{numbers.parts}</div>
+              <div className="health-mem-facts">
+                The limit isn’t taken up front. Domovoi grows toward it only while it needs to, and gives memory back.
+              </div>
+            </>
+          )}
+          {HEALTH_MEMORY_USE_CHOICES.map((c) => (
+            <label key={c.value} className={`internet-choice${d.mode === c.value ? ' on' : ''}`} data-memory-use-choice={c.value}
+                   style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '9px 0',
+                            borderTop: '1px solid var(--border-soft)', cursor: busy ? 'default' : 'pointer' }}>
+              <input type="radio" name="memory-use" value={c.value} disabled={busy}
+                     checked={d.mode === c.value} onChange={() => choose(c.value)}/>
+              <span>
+                <span style={{ fontWeight: 600, fontSize: 13 }}>{c.label}</span>
+                <span style={{ display: 'block', fontSize: 12, color: 'var(--fg-muted)' }}>{c.text}</span>
+              </span>
+            </label>
+          ))}
+          {d.mode === 'smart' && (
+            <div className="health-mem-facts" data-memory-use="hours">{healthMemoryUseHours(d)}</div>
+          )}
+          {d.mode === 'lowest' && !small.in_use && small.installed === true && (
+            <div className="health-mem-facts" data-memory-use="small-model">
+              A smaller model for choosing what to do ({small.model}) is on this server.{' '}
+              <Button type="button" disabled={busy} data-memory-use-action="use-small" onClick={useSmall}>
+                Use the smaller model</Button>
+            </div>
+          )}
+          {d.mode === 'lowest' && !small.in_use && small.installed === false && !pulling && (
+            <div className="health-mem-facts" data-memory-use="small-model-missing">
+              A smaller model for choosing what to do ({small.model}
+              {small.download_gb ? `, about ${small.download_gb} GB` : ''}) uses less memory, and it isn’t on
+              this server.{' '}
+              {small.internet_off
+                ? 'Downloading it needs the internet, which is turned off in Settings → Privacy → Internet.'
+                : ask !== 'download' && (
+                  <Button type="button" disabled={busy} data-memory-use-action="offer-download"
+                          onClick={() => setAsk('download')}>Download it…</Button>
+                )}
+            </div>
+          )}
+          {ask === 'download' && (
+            <div className="health-mem-facts" data-memory-use="confirm-download">
+              Download {small.model}{small.download_gb ? ` (about ${small.download_gb} GB)` : ''} now? Domovoi
+              keeps the model it has until you choose to use the smaller one.{' '}
+              <Button variant="primary" type="button" disabled={busy} data-memory-use-action="download"
+                      onClick={download}>Yes, download it</Button>{' '}
+              <Button type="button" disabled={busy} onClick={() => setAsk(null)}>Not now</Button>
+            </div>
+          )}
+          {pulling && (
+            <div className="health-mem-facts" data-memory-use="downloading">
+              Downloading {small.model}{pulling.pct != null ? ` · ${Math.round(pulling.pct)}%` : ''}…
+            </div>
+          )}
+          {d.mode === 'lowest' && d.ceiling_offer && d.ceiling_offer.available && ask !== 'ceiling' && (
+            <div className="health-mem-facts" data-memory-use="ceiling-offer">
+              Domovoi may use up to {d.ceiling_offer.current_gb} GB of this PC now.{' '}
+              <Button type="button" disabled={busy} data-memory-use-action="offer-ceiling"
+                      onClick={() => setAsk('ceiling')}>Lower it to {d.ceiling_offer.gb} GB…</Button>
+            </div>
+          )}
+          {ask === 'ceiling' && d.ceiling_offer && (
+            <div className="health-mem-facts" data-memory-use="confirm-ceiling">
+              Lower Domovoi’s limit to {d.ceiling_offer.gb} GB? Training wake words needs{' '}
+              {d.ceiling_offer.training_gb || 24} GB, and bigger AI models need more than {d.ceiling_offer.gb} GB,
+              so they may not fit. It applies when Domovoi’s Linux system next starts: when Windows restarts,
+              or with “Restart Domovoi now” under This PC.{' '}
+              <Button variant="primary" type="button" disabled={busy} data-memory-use-action="ceiling"
+                      onClick={lowerCeiling}>Yes, lower it</Button>{' '}
+              <Button type="button" disabled={busy} onClick={() => setAsk(null)}>Not now</Button>
+            </div>
+          )}
+          {d.mode === 'lowest' && (
+            <div className="health-mem-facts">Training a wake word still needs about 24 GB while it runs.</div>
+          )}
+          {d.training_borrowing && (
+            <div className="health-mem-facts" data-memory-use="training">
+              A wake word is training: the AI models make room for it until it finishes.
+            </div>
+          )}
+          {msg && <div className="health-mem-facts" data-memory-use="msg">{msg}</div>}
+        </div>
+      </Card>
+    </div>
+  );
+};
+
 const HealthLimitsCard = () => {
   const lim = useApiObject('/api/models/host-limits', HEALTH_QUIET);
   const d = lim.data;
@@ -805,6 +992,98 @@ const HealthLimitsCard = () => {
   );
 };
 
+/* "This is the house now" (admin only, and only while this house is marked as
+ * a copy of another on this machine): a house moved by copying its data
+ * folder, the old one left in place, is taken for a copy, so its plugins
+ * started new empty servers. Once the old folder is gone an admin says so
+ * here (POST /api/docker-names/copy/clear, security tier at both hops); the
+ * core refuses while the other house is still there, and the button is
+ * hidden then. Plugins decide again at their next start. Drawn at all only
+ * when GET /api/docker-names/copy says `marked`. */
+const HealthHouseNowCard = () => {
+  const r = useApiObject('/api/docker-names/copy', HEALTH_QUIET);
+  const [busy, setBusy] = React.useState(false);
+  const [done, setDone] = React.useState(null);
+  const [err, setErr] = React.useState(null);
+  const d = r.data;
+  if (!done && !(d && d.marked)) return null;
+  const where = d && d.folder ? d.folder : null;
+  const cantLook = !!(d && d.cant_look);
+  const still = !!(d && d.original_here === true) && !cantLook;
+  const open = !!(d && d.open_question);
+  const clear = async () => {
+    if (!await askConfirm(
+      'Make this the house now?\n\nPlugins that started new, empty servers because this house ' +
+      'looked like a copy may take their existing servers back the next time Domovoi starts. ' +
+      'If the other copy is still running somewhere, both would use the same plugin servers, ' +
+      'and removing a plugin in one could delete the other\u2019s data.' +
+      (where ? '' : '\n\nDomovoi did not record where the other house is, so it cannot check ' +
+        'that it is gone. Make sure it is.'),
+      { confirmLabel: 'Yes, this is the house now' })) return;
+    setBusy(true); setErr(null);
+    try {
+      setDone(await apiPost('/api/docker-names/copy/clear', {}));
+      r.refresh();
+    } catch (e) {
+      setErr((e && e.message) || 'Domovoi refused it');
+    } finally { setBusy(false); }
+  };
+  return (
+    <div data-settings-mark="house-now" data-health-house-now="card">
+      <Card title="This is the house now">
+        <div className="health-limits">
+          {done ? (
+            <div className="health-mem-facts" data-house-now="done" role="status">
+              Done: this house is no longer marked as a copy
+              {done.cleared ? ` (${done.cleared} plugin ${done.cleared === 1 ? 'choice' : 'choices'} cleared)` : ''}.
+              {' '}Restart Domovoi for plugins to take their servers back (<a className="home-link"
+                href="#settings/about">Settings, About &amp; updates</a>).
+            </div>
+          ) : (
+            <>
+              <p className="health-mem-note">
+                Domovoi found this house’s data folder is a copy of another house on this machine
+                {where ? ` (in ${where})` : ''}, so it gave this house its own identity and its
+                plugins started new, empty servers instead of using the existing ones.
+              </p>
+              {cantLook ? (
+                <div className="health-mem-missing" data-house-now="cant-look">
+                  Domovoi can’t look into {where}{d.cant_look_why ? ` (${d.cant_look_why})` : ''},
+                  so it can’t tell whether the other house is still there. Remove or rename that
+                  folder, or let this house read it, then come back here.
+                </div>
+              ) : still ? (
+                <div className="health-mem-missing" data-house-now="still-there">
+                  The other house is still in {where}. Remove or rename that folder first: while
+                  both exist, letting this house use those servers would share them with the other
+                  house, and uninstalling a plugin in one could delete the other’s data.
+                </div>
+              ) : open ? (
+                <div className="health-mem-missing" data-house-now="open-question">
+                  Domovoi can’t yet tell whether this house is a copy of another one (see the
+                  lines above). Settle that first.
+                </div>
+              ) : (
+                <>
+                  <p className="health-mem-facts">
+                    If you moved this house and the old folder is gone, press below: plugins may
+                    then take their existing servers back the next time Domovoi starts.
+                  </p>
+                  <div className="health-limits-actions">
+                    <Button variant="primary" type="button" disabled={busy}
+                            data-house-now-action="clear" onClick={clear}>This is the house now</Button>
+                  </div>
+                </>
+              )}
+              {err && <div className="health-mem-missing" data-house-now="error">{err}</div>}
+            </>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+};
+
 /* Recent problems (admin only): the last warnings and errors the web and
  * the core logged, newest first (GET /api/health/recent-problems,
  * web/backend/api/recent_problems.py). A security-tier read: the admin's
@@ -884,6 +1163,43 @@ const HealthRecentProblems = () => {
             </ul>
           )}
         </div>
+      </Card>
+    </div>
+  );
+};
+
+/* "Is my house OK?" (1.6.0, GET /api/house-check): the server's one
+ * sentence (the one Home's card and the voice lead with), then the checks
+ * only the server can make that the parts below don't already show:
+ * recent freezes, an update waiting, Friend Houses and the last backup.
+ * The server follows "Who sees problems" itself; this card only shows on
+ * the page's full view (an admin, or "everyone"). */
+const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup'];
+const healthHouseRows = (doc) => {
+  const checks = doc && Array.isArray(doc.checks) ? doc.checks : [];
+  return checks.filter((c) => c && HEALTH_HOUSE_ONLY.includes(c.key)).map((c) => ({
+    key: `house-${c.key}`, label: c.label, text: c.text, at: c.at || null,
+    tone: c.tone === 'info' ? 'brand' : c.tone, fix: c.fix || null, fixLabel: c.fix_label || null,
+  }));
+};
+const HealthHouseCheck = () => {
+  const r = useApiObject('/api/house-check', { quiet: true, refetchOnAuth: true });
+  const doc = r.data;
+  if (!doc || typeof doc.summary !== 'string' || doc.ok == null) return null;
+  const rows = healthHouseRows(doc);
+  const tone = doc.ok ? 'ok' : ((doc.checks || []).some((c) => c && c.tone === 'err') ? 'err' : 'warn');
+  return (
+    <div data-health-part="house" data-settings-mark="house">
+      <Card title="is my house OK?">
+        <div className="health-summary-line" data-house-ok={doc.ok ? '1' : '0'}>
+          <StatusDot tone={tone}/>
+          <span>{doc.summary}</span>
+        </div>
+        {rows.length > 0 && (
+          <div className="health-rows">
+            {rows.map((c) => <HealthRow key={c.key} c={c}/>)}
+          </div>
+        )}
       </Card>
     </div>
   );
@@ -1058,6 +1374,7 @@ const HealthPanel = ({ marks = [] }) => {
                   onClick={() => { try { Auth.requestLogin(); } catch { /* no auth module */ } }}>sign in</button>
         </div>
       )}
+      {(viewer.paired || admin) && <HealthHouseCheck/>}
       {HEALTH_PARTS.map((part) => {
         const rows = own.filter((c) => c.part === part.id);
         if (!rows.length && part.id !== 'containers') return null;
@@ -1073,9 +1390,11 @@ const HealthPanel = ({ marks = [] }) => {
           </div>
         );
       })}
+      {admin && <HealthMemoryUseCard/>}
       {admin && <HealthLimitsCard/>}
       {/* Security tier (an admin's sign-in, 501 before setup): never before setup. */}
       {admin && !viewer.unclaimed && <HealthRecentProblems/>}
+      {admin && !viewer.unclaimed && <HealthHouseNowCard/>}
       {m.toastNode}
     </div>
   );
@@ -1086,5 +1405,5 @@ const HealthPanel = ({ marks = [] }) => {
 window.DomovoiSettingsSections = window.DomovoiSettingsSections || {};
 window.DomovoiSettingsSections.health = { Panel: HealthPanel };
 
-Object.assign(window, { healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
+Object.assign(window, { healthHouseRows, HealthHouseCheck, healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
   healthLimitsWords, healthProblemsText, HealthRecentProblems, HealthPanel });

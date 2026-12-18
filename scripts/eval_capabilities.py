@@ -923,6 +923,11 @@ FIXTURE_READS: list[tuple[str, re.Pattern[str], Any]] = [
     # never a reply, newest first.
     ("chat's recent requests", re.compile(r"SELECT content, EXTRACT\(EPOCH FROM created_at\) FROM chat_messages", re.I),
      _recent_requests),
+    # Who "them" is (handlers/shared/person_referent.py, 1.6.0): the
+    # thread's latest user messages, newest first, the same rows.
+    ("chat's recent turns", re.compile(r"SELECT content FROM chat_messages WHERE thread_id = :t AND role = 'user' "
+                                       r"AND created_at >= now\(\)", re.I),
+     lambda h, p: [{"content": r["content"]} for r in _recent_requests(h, p)][:int(p.get("n") or 4)]),
     # The typed send's hop: did the house's last reply ask something back?
     ("chat's last reply", re.compile(r"SELECT stats FROM chat_messages WHERE thread_id = :t AND role = 'assistant' AND id < :u", re.I),
      _last_reply_stats),
@@ -1017,7 +1022,16 @@ def _friend_rows(h: dict, p: dict) -> list[dict[str, Any]]:
         rows.append({"id": f"f{i}", "house_key": key, "session_key": key, "onion_key": key,
                      "reach_public": key, "reach_private": None, "local_name": f["name"],
                      "state": "active", "code": None, "verified_at": None, "added_at": None,
-                     "alert": "inbox", "last_seen_at": None})
+                     "alert": "inbox", "last_seen_at": None, "close": i <= 8, "shard": 0,
+                     # store._FRIEND_COLS, in its order (rows become tuples by position)
+                     "moving_from": None, "move_ready": False, "move_acked": False, "move_ready_at": None})
+    # One value per column of store._FRIEND_COLS, or the row is misread by
+    # position (twice a voice message answered "Sorry, that didn't work.").
+    from domovoi.friend_houses import store as _fh_store
+
+    columns = len(_fh_store._FRIEND_COLS.split(","))
+    assert all(len(r) == columns for r in rows), (
+        f"the fake friend row has {len(rows[0]) if rows else 0} values, store._FRIEND_COLS {columns}: add the new one")
     want = p.get("i") or p.get("h")
     return [r for r in rows if want is None or want in (r["id"], r["house_key"])]
 

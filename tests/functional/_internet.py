@@ -13,6 +13,7 @@ Stdlib only.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Mapping
 
 
@@ -28,6 +29,23 @@ INTERNET_SWITCH = {"on": "always", "off": "never"}
 
 CONFIG_PATH = "/v1/admin/config"
 INTERNET_PATH = "/v1/admin/internet"
+
+
+def seed_env_file(path: Path, answer: str, pin: str | None, existed_at_up: bool) -> bool:
+    """Write ``INTERNET_ACCESS=<answer>`` into the throwaway core's settings
+    file BEFORE it boots, so a fresh core never runs with the answer unset
+    (it fetched a Piper voice and the wake word in that window). The settings
+    file is the same place the admin config API saves the answer, so it is
+    not pinned: ``ft.py internet on|off`` and the dashboard still change it.
+    Only when the run is about to create that file (never over one that
+    existed at `up`), never for ``unset``, never over an ``--env`` pin.
+    Returns whether it wrote."""
+    if pin is not None or answer == "unset" or existed_at_up or Path(path).exists():
+        return False
+    if answer not in INTERNET_CHOICES:
+        raise ValueError(f"internet answer must be one of {', '.join(INTERNET_CHOICES)} (got {answer!r})")
+    Path(path).write_text(f"{INTERNET_ENV_KEY}={answer}\n", encoding="utf-8", newline="\n")
+    return True
 
 
 def internet_config_body(answer: str) -> dict | None:

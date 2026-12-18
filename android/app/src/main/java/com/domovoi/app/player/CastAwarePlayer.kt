@@ -160,10 +160,11 @@ class CastAwarePlayer(
         if (room == null) super.seekToDefaultPosition(mediaItemIndex)
     }
 
-    /** Skip back [SessionMedia.SKIP_BACK_MS]: the notification's skip button,
-     *  a headset's or a car's rewind. Not the ExoPlayer's own 5 s. */
+    /** Skip back [SessionMedia.skipBackMs] (a book 30 s, an episode 15 s):
+     *  the notification's skip button, a headset's or a car's rewind. Not
+     *  the ExoPlayer's own 5 s. */
     override fun seekBack() {
-        if (seekableHere) super.seekTo((currentPosition - SessionMedia.SKIP_BACK_MS).coerceAtLeast(0L))
+        if (seekableHere) super.seekTo((currentPosition - seekBackIncrement).coerceAtLeast(0L))
     }
 
     /** Skip forward [SessionMedia.SKIP_FORWARD_MS], never past the end. */
@@ -174,7 +175,7 @@ class CastAwarePlayer(
         super.seekTo(if (end != C.TIME_UNSET && end > 0) minOf(to, end) else to)
     }
 
-    override fun getSeekBackIncrement(): Long = SessionMedia.SKIP_BACK_MS
+    override fun getSeekBackIncrement(): Long = SessionMedia.skipBackMs(controller.current)
 
     override fun getSeekForwardIncrement(): Long = SessionMedia.SKIP_FORWARD_MS
 

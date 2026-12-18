@@ -34,13 +34,16 @@ over the onion.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 
 from domovoi import admin_auth, chat_access, server_identity
 from domovoi.admin_auth import (
@@ -107,10 +110,14 @@ async def _caller(request: Request, s: Any) -> tuple[str, str] | JSONResponse:
     return device_id, chat_access.device_key_hash(presented)
 
 
-async def tell_core(request: Request | None) -> bool:
-    """Ask the core to apply the phones and the setting now (its watch
-    would within a minute anyway). Best effort; False when it didn't
-    answer."""
+#: When the core didn't answer, it is asked again after these delays (s),
+#: so a change never waits for the core's 30 s watch (retest 9, item 3a;
+#: Security: the 5 s give-up left it to the watch).
+TELL_CORE_RETRY_SEC: tuple[float, ...] = (2.0, 5.0, 10.0)
+_RETRYING: dict[str, Any] = {"task": None}
+
+
+async def _post_reconcile() -> bool:
     import httpx
 
     headers = await service_auth_headers()
@@ -118,9 +125,50 @@ async def tell_core(request: Request | None) -> bool:
         async with httpx.AsyncClient(timeout=5.0) as client:
             r = await client.post(f"{domovoi_url().rstrip('/')}/v1/away/reconcile", headers=headers)
         return r.status_code == 200
-    except Exception as e:  # noqa: BLE001 — the core's watch catches up
+    except Exception as e:  # noqa: BLE001 — asked again below, and the core's watch catches up
         log.info("away chat: the core wasn't told (%s)", type(e).__name__)
         return False
+
+
+async def _tell_core_again() -> None:
+    """Ask again on :data:`TELL_CORE_RETRY_SEC` until the core answers."""
+    for delay in TELL_CORE_RETRY_SEC:
+        await asyncio.sleep(delay)
+        if await _post_reconcile():
+            log.info("away chat: the core was told on a later try")
+            return
+
+
+async def tell_core(request: Request | None) -> bool:
+    """Ask the core to apply the phones and the setting now. Best effort:
+    False when it didn't answer, and then it is asked again in the
+    background a few times (one retry run at a time; each asks for the
+    newest state, since the core reads the database itself)."""
+    if await _post_reconcile():
+        return True
+    running = _RETRYING["task"]
+    if running is None or running.done():
+        _RETRYING["task"] = asyncio.get_running_loop().create_task(_tell_core_again(),
+                                                                   name="away-tell-core-again")
+    return False
+
+
+#: What the core last said about the hybrid protocol (``pq`` in
+#: ``/v1/away/state``): only then are the signed documents v2 (PQ-HYBRID 5.3).
+#: How long the first phone's enrolment waits for the house to say it speaks
+#: DAC2 (or can't), R8M-HANDSHAKES-5.
+PQ_FIRST_WAIT_SEC = 45.0
+
+_CORE: dict[str, bool] = {"pq": False, "calls": False, "pq_pending": False, "pq_idle": False, "heard": False}
+
+
+def _pq_unsettled() -> bool:
+    """Whether this web process may not sign a v1 away document yet: the
+    core hasn't answered it since it started (``heard``), or said the house
+    can speak DAC2 but isn't ready (R8-DAC2-1). Until then it answers as for
+    "starting": a phone never reads a house it hasn't heard from as one that
+    "can't" (Security, R8-DAC2-1 web gap)."""
+    return not _CORE["heard"] or _CORE["pq_pending"]
 
 
 async def core_state(device_id: str) -> tuple[str | None, int | None]:
@@ -139,6 +187,16 @@ async def core_state(device_id: str) -> tuple[str | None, int | None]:
                                  params={"device": device_id}, headers=headers)
         if r.status_code == 200:
             said = r.json()
+            _CORE["pq"] = said.get("pq") is True
+            _CORE["calls"] = said.get("calls") is True
+            # The house can speak DAC2 but isn't ready yet (R8-DAC2-1): no
+            # v1 document is signed meanwhile, so a phone never reads a
+            # house that is only starting as one that "can't".
+            _CORE["pq_pending"] = said.get("pq_pending") is True and not _CORE["pq"]
+            # Pending only because no listener runs yet (no phone is
+            # enrolled): the first enrolment starts it (R8M-HANDSHAKES-5).
+            _CORE["pq_idle"] = said.get("pq_idle") is True and _CORE["pq_pending"]
+            _CORE["heard"] = True
             state = said.get("state")
             if state not in STATES:
                 return None, None
@@ -192,11 +250,31 @@ def _signed(identity: server_identity.ServerIdentity, kind: str, device_id: str,
     import time
 
     tor_auth_pub, noise_pub = keys
+    # v2 (DAC2, the -v2 context) only while the core says the house speaks
+    # it and its ML-DSA commitment exists; otherwise exactly 1.5.0's document.
+    commitment = server_identity.pq_id_commitment(identity.path) if _CORE["pq"] else None
     doc = server_identity.away_doc(
         kind, device_id=device_id, noise_pub=away_keys.b64url(noise_pub), tor_auth_pub=tor_auth_pub,
-        onion=onion, port=PORT, house_noise_pub=house_noise_pub, proto=wire.PROTO,
-        issued_at=int(time.time()), challenge=challenge)
+        onion=onion, port=PORT, house_noise_pub=house_noise_pub,
+        proto=wire.PROTO_PQ if commitment else wire.PROTO,
+        issued_at=int(time.time()), challenge=challenge, pq_id_commitment=commitment,
+        # "calls": 1 in the status document while the house carries calls
+        # from away (CALLS.md 8.2); the enrolment document never says it.
+        calls=kind == server_identity.AWAY_STATUS_KIND and _CORE["calls"])
     return identity.signed_away(doc)
+
+
+def _signed_proto(signed: dict[str, Any]) -> int:
+    """The ``proto`` inside a signed envelope's document (1, or 2 for a v2
+    document), so the top-level answer can never disagree with it."""
+    import json as _json
+
+    doc = signed.get("doc")
+    if isinstance(doc, str):
+        doc = _json.loads(doc)
+    if isinstance(doc, dict) and isinstance(doc.get("proto"), int):
+        return int(doc["proto"])
+    return wire.PROTO
 
 
 @router.post(
@@ -210,7 +288,9 @@ def _signed(identity: server_identity.ServerIdentity, kind: str, device_id: str,
         401: {"description": '{"code": "device_key_required"}, or the device tier\'s own answer'},
         403: {"description": '{"code": "lan_only"}: not called from the home network'},
         409: {"description": '{"code": "away_off" | "internet_off" | "guest"}'},
-        503: {"description": '{"code": "identity_unavailable"}: the server identity key can\'t be read, '
+        503: {"description": '{"code": "starting"}: the house can speak DAC2 but is still starting, so '
+                             'nothing was enrolled (a v1 answer would read as "can\'t"); or '
+                             '{"code": "identity_unavailable"}: the server identity key can\'t be read, '
                              'so nothing was enrolled (the answer must be signed)'},
     },
 )
@@ -220,8 +300,9 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
     authorization: 52 characters of upper-case base32; Noise static: 43
     characters of base64url); the answer is the away onion, its port, the
     house's away Noise key, the protocol number and whether the onion is
-    ``ready``, still ``starting`` (the first phone's enrolment restarts
-    Tor; later ones ride a batched reload) or ``publishing`` (Tor has the
+    ``ready``, still ``starting`` (the first phone's enrolment brings the
+    away onion in, by a reload or Tor's start; later ones ride a batched
+    reload) or ``publishing`` (Tor has the
     new key, and the onion's descriptor carrying it is on its way: about a
     minute; ``seconds_left`` then estimates how long, else null).
 
@@ -236,6 +317,11 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
     noise = away_keys.unb64url(body.noise_pub, 32) if isinstance(body.noise_pub, str) else None
     if tor_raw is None or noise is None or tor_raw == noise or noise == bytes(32):
         return _refused(400, "bad_key", "a key has the wrong shape or length, or the two keys are the same")
+    if not away_store.tor_auth_usable(tor_raw):
+        # A small-order point would give Tor an all-zero secret for this
+        # phone, so the away onion's descriptor could be read by anyone with
+        # its address (Security, 2026-12-16).
+        return _refused(400, "bad_key", "the phone's Tor key can't be used; make a new one")
     if _bad_challenge(body.challenge):
         return _refused(400, "bad_challenge", "the challenge is too long or has characters that can't be signed")
     # Before anything is stored: an answer the app can't verify is one it
@@ -249,6 +335,11 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
         if isinstance(caller, JSONResponse):
             return caller
         device_id, key_hash = caller
+        await core_state(device_id)  # refreshes what the core says about DAC2
+        if _pq_unsettled() and not (_CORE["heard"] and _CORE["pq_idle"]):
+            return _refused(503, "starting", "the house is still starting; nothing was set up, try again "
+                                             "in a few minutes")
+        first_pq_wait = _CORE["pq_idle"]
         state = await away_store.house_state(s)
         if state != "on":
             detail = ("an admin turned Chat from away off for the house" if state == "away_off"
@@ -256,6 +347,14 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
             return _refused(409, state, detail)
         if await away_store.noise_taken(s, noise, device_id):
             return _refused(400, "bad_key", "that key is already in use")
+        # The row as it was, put back exactly if the first-phone wait below
+        # ends in a 503 ("nothing was set up"): its keys and its time, so an
+        # enrolment that didn't count still doesn't (Security, round 8f).
+        # Read under the same first_pq_wait the wait below runs under: a
+        # refresh of _CORE in between must not leave the row unsaved.
+        earlier = (await s.execute(text("SELECT * FROM away_phones WHERE device_id = :d"),
+                                   {"d": device_id})).mappings().first() if first_pq_wait else None
+        earlier = dict(earlier) if earlier is not None else None
         replaced = await away_store.enroll(s, device_id, key_hash, body.tor_auth_pub, noise)
         line = await away_store.note_enrolment(s, device_id, replaced)
         # Read back: the signature covers the keys as the house stored them.
@@ -268,17 +367,41 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
              "set it up again (new keys)" if line["kind"] == "set_up_again" else "turned it on")
     await tell_core(request)
     state, left = await core_state(device_id)
+    if first_pq_wait:
+        # The first phone: the house starts speaking DAC2 only now (its
+        # listener starts with this enrolment), so the answer waits, a
+        # bounded time, for "ready" or an explicit "can't" and is signed
+        # for what the house speaks. Neither: nothing is kept (R8M-HANDSHAKES-5).
+        deadline = time.monotonic() + PQ_FIRST_WAIT_SEC
+        while _pq_unsettled() and time.monotonic() < deadline:
+            await asyncio.sleep(1.0)
+            state, left = await core_state(device_id)
+        if _pq_unsettled():
+            async with session_scope() as s:
+                if earlier is None:
+                    await away_store.revoke(s, device_id)
+                else:
+                    cols = [c for c in earlier if c != "device_id"]
+                    await s.execute(text(
+                        "UPDATE away_phones SET " + ", ".join(f"{c} = :{c}" for c in cols) + " WHERE device_id = :device_id"),
+                        earlier)
+            await tell_core(request)
+            return _refused(503, "starting", "the house is still starting; nothing was set up, try again "
+                                             "in a few minutes")
     onion = away_keys.onion_address(seed)
     house_pub = away_keys.b64url(away_keys.noise_public(house_key))
+    signed = _signed(identity, server_identity.AWAY_ENROLL_KIND, device_id, stored, onion, house_pub,
+                     body.challenge)
     return {
         "onion": onion,
         "port": PORT,
         "house_noise_pub": house_pub,
-        "proto": wire.PROTO,
+        # The same protocol the signed document says (2 for a v2 document):
+        # the phones require every top-level field to match it.
+        "proto": _signed_proto(signed),
         "state": state if state in ("ready", "publishing") else "starting",
         "seconds_left": left if state == "publishing" else None,
-        "signed": _signed(identity, server_identity.AWAY_ENROLL_KIND, device_id, stored, onion, house_pub,
-                          body.challenge),
+        "signed": signed,
     }
 
 
@@ -348,7 +471,8 @@ async def status(
         # Enrolled means both were made at its enrolment; should either be
         # unreadable (or the identity), the answer goes unsigned, which the
         # app treats as "can't check": never a signature over a guess.
-        if identity is not None and house_key is not None and seed is not None:
+        if identity is not None and house_key is not None and seed is not None \
+                and not _pq_unsettled():
             answer["signed"] = _signed(
                 identity, server_identity.AWAY_STATUS_KIND, found[0], stored,
                 away_keys.onion_address(seed), away_keys.b64url(away_keys.noise_public(house_key)),
@@ -367,12 +491,20 @@ async def list_phones() -> dict[str, Any]:
     (``current``: false once the device lost the key it enrolled with, or
     became a shared screen). ``log``: one line per enrolment and key
     replacement, newest first (``{at, device_id, name, kind}``, ``kind``
-    ``enrolled`` or ``set_up_again``), so a surprise enrolment is seen."""
+    ``enrolled`` or ``set_up_again``), so a surprise enrolment is seen.
+    ``pq`` per phone: ``protected``, ``needs_update`` or null
+    (``away_store.phone_pq``)."""
     async with session_scope() as s:
         on = await away_store.setting_on(s)
         house = await away_store.house_state(s)
         phones = await away_store.list_for_admin(s)
         lines = await away_store.enrolment_log(s)
+    if phones:
+        await core_state(phones[0]["device_id"])  # refreshes _CORE["pq"]: does the house speak DAC2 now
+    house_pq = _CORE["heard"] and _CORE["pq"]
+    for p in phones:
+        p["pq"] = away_store.phone_pq(house_pq=house_pq, current=p["current"],
+                                      pinned=p.pop("_pinned"), dac2=p.pop("_dac2"))
     return {"on": on, "house": house, "phones": phones, "log": lines}
 
 

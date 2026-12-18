@@ -304,11 +304,28 @@ public final class DomovoiClient: Sendable {
     /// gate: not in room mode, only the active server itself (its exact
     /// scheme, host and port: never the drop-in socket's other port), only a
     /// key route, and the key THAT server issued. Nil: none goes.
-    func deviceKeyCandidate(for url: ServerURL, path: String) -> String? {
+    ///
+    /// Two exceptions, both for an upgrade this app built (`wsUpgrade`), to
+    /// the active server's own HOST on another port — the token's own rule
+    /// for an upgrade (``TokenScope/admits(_:_:wsUpgrade:)``), narrowed to
+    /// these paths:
+    /// - calls (1.6.0): the call sockets (`/v1/calls/…`), which the core
+    ///   serves on its own port and refuses without the device key;
+    /// - the kids' room listen-in socket (1.6.0, `WS /v1/kids-listen/{room}`):
+    ///   the core decides who listens from the device key, and it listens on
+    ///   the core's port of the same host, as the drop-in socket does.
+    func deviceKeyCandidate(for url: ServerURL, path: String, wsUpgrade: Bool = false) -> String? {
         if lock.roomModeActive { return nil }
         let raw = book.activeServer()
-        guard let base = TokenScope.baseOf(raw), TokenScope.sameServer(base, url) else { return nil }
-        guard DeviceKeyRoutes.carries(path) else { return nil }
+        let callSocket = wsUpgrade && (path == "/v1/calls" || path.hasPrefix("/v1/calls/"))
+        guard let base = TokenScope.baseOf(raw) else { return nil }
+        if TokenScope.sameServer(base, url) {
+            guard DeviceKeyRoutes.carries(path) || DeviceKeyRoutes.kidsListenSocket(path) else { return nil }
+        } else {
+            guard wsUpgrade, TokenScope.sameHost(base, url),
+                  (callSocket && DeviceKeyRoutes.carries(path)) || DeviceKeyRoutes.kidsListenSocket(path)
+            else { return nil }
+        }
         // A claim ask's own calls present the INACTIVE key it was handed
         // (``presenting(pendingKey:under:_:)``), in place of the active one,
         // and only under that ask's own path.
@@ -439,6 +456,23 @@ public final class DomovoiClient: Sendable {
         await prepareIdentity(for: parsed, wsUpgrade: wsUpgrade)
     }
 
+    /// A **new** proof for `address`, even while the cached one stands, and
+    /// whether the token may go afterwards. What a holder of a token-bearing
+    /// address calls to renew before its proof lapses, and what it calls
+    /// instead of ``prepareIdentity(forAddress:wsUpgrade:)`` when the address
+    /// it is about to build must count its ten minutes from now. False when
+    /// there is nothing to prove (room mode, unpaired, a wait) or the server
+    /// did not prove itself.
+    public func renewIdentity(forAddress address: String) async -> Bool {
+        guard let parsed = ServerURL.parseAllowingWebSocket(address) else { return false }
+        switch tokenDecision(for: parsed, wsUpgrade: false) {
+        case .ask(let base, _, _):
+            return await gate.renew(base)
+        case .bare, .unpaired, .wait:
+            return false
+        }
+    }
+
     // ---- making a request --------------------------------------------------
 
     /// Whether and how a request may carry the token.
@@ -470,12 +504,19 @@ public final class DomovoiClient: Sendable {
     /// Returns the body, the response, and the token the FIRST hop carried
     /// (nil when it carried none), which is what ``TokenHealth`` needs to
     /// know whether an answer is about a token this phone sent.
+    ///
+    /// `sendIf`: asked once more after the last wait before the request goes,
+    /// and nothing is sent when it says no (``heldBack``). A caller whose
+    /// headers stop being good during that wait (an admin's Bearer after a
+    /// sign-out, ``ChatCaller``) says so here rather than before it.
     func perform(
         _ request: URLRequest,
         mode: TokenMode = .scoped,
-        wsUpgrade: Bool = false
+        wsUpgrade: Bool = false,
+        sendIf: (@Sendable () -> Bool)? = nil
     ) async throws(DomovoiError) -> (body: Data, response: HTTPURLResponse, sentToken: String?) {
         let ready = try await prepare(request, mode: mode, wsUpgrade: wsUpgrade)
+        if let sendIf, !sendIf() { throw DomovoiError.unreachable(Self.heldBack) }
         let data: Data
         let response: URLResponse
         do {
@@ -686,15 +727,17 @@ public final class DomovoiClient: Sendable {
         trackPairing: Bool = true,
         timeout: TimeInterval? = nil,
         headers: [String: String] = [:],
-        onlyTo: String? = nil
+        onlyTo: String? = nil,
+        sendIf: (@Sendable () -> Bool)? = nil
     ) async throws(DomovoiError) -> Data {
         try await rawAnswer(
             method: method, path: path, body: body, contentType: contentType,
-            trackPairing: trackPairing, timeout: timeout, headers: headers, onlyTo: onlyTo
+            trackPairing: trackPairing, timeout: timeout, headers: headers, onlyTo: onlyTo,
+            sendIf: sendIf
         ).body
     }
 
-    /// ``raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:)``
+    /// ``raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:sendIf:)``
     /// with the response kept, for a caller that reads a header (a cover's
     /// `ETag`). `alsoAccept` names statuses outside 2xx that are answers
     /// rather than failures here: a `304 Not Modified` to an `If-None-Match`.
@@ -707,7 +750,8 @@ public final class DomovoiClient: Sendable {
         timeout: TimeInterval? = nil,
         headers: [String: String] = [:],
         onlyTo: String? = nil,
-        alsoAccept: Set<Int> = []
+        alsoAccept: Set<Int> = [],
+        sendIf: (@Sendable () -> Bool)? = nil
     ) async throws(DomovoiError) -> (body: Data, response: HTTPURLResponse) {
         // Read ONCE: the `onlyTo` check and the address the request goes to
         // must be the same reading of the active server, or a switch between
@@ -747,7 +791,7 @@ public final class DomovoiClient: Sendable {
         }
         if let timeout { request.timeoutInterval = timeout }
 
-        let (data, response, _) = try await perform(request)
+        let (data, response, _) = try await perform(request, sendIf: sendIf)
         guard (200...299).contains(response.statusCode) || alsoAccept.contains(response.statusCode) else {
             let text = Self.text(data)
             let pairing = isPairingRefusalFromOurServer(status: response.statusCode, body: text)
@@ -799,6 +843,10 @@ public final class DomovoiClient: Sendable {
     /// Why a call made for one server was not sent to another (``raw``'s
     /// `onlyTo`).
     public static let serverChanged = "the server changed; not sent"
+
+    /// Why a call whose `sendIf` said no by the time it would have gone was
+    /// not sent (``perform(_:mode:wsUpgrade:sendIf:)``).
+    public static let heldBack = "no longer allowed to go; not sent"
 
     /// Kotlin's `parse`: a blank body is JSON null, which decodes into an
     /// optional and fails anything else.
@@ -1033,7 +1081,7 @@ public final class DomovoiClient: Sendable {
             // The state socket's device key (1.5.0): with the token, or for an
             // unpaired phone once the server has proved itself; decided at
             // every connect, like the token.
-            guard let key = deviceKeyCandidate(for: parsed, path: target.path) else { return nil }
+            guard let key = deviceKeyCandidate(for: parsed, path: target.path, wsUpgrade: true) else { return nil }
             switch outcome {
             case .send: return key
             case .bare:

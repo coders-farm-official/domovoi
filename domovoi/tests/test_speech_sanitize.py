@@ -69,7 +69,8 @@ def test_line_leading_structure_stripped() -> None:
         ("Family 👨‍👩‍👧‍👦 time", "Family time"),  # ZWJ sequence
         ("Flag 🇺🇸 day", "Flag day"),
         ("Star ⭐ rating", "Star rating"),
-        ("Arrow → there", "Arrow there"),
+        ("Arrow →", "Arrow"),
+        ("→ there", "there"),
     ],
 )
 def test_emoji_removed(raw: str, expected: str) -> None:
@@ -128,3 +129,34 @@ def test_idempotent() -> None:
 def test_plain_text_unchanged() -> None:
     plain = "It's 3:47 PM. Your timer has 5 minutes left."
     assert sanitize_for_speech(plain) == plain
+
+
+# ─── Path arrows: said as ", then" (the screen keeps the arrow) ─────────────
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("Settings → Household → Rooms", "Settings, then Household, then Rooms"),
+        ("Settings→Privacy", "Settings, then Privacy"),
+        ("Open Settings, → Privacy.", "Open Settings, then Privacy."),
+        ("Go here ➡️ now", "Go here, then now"),
+        ("Settings → Household → People, then Voice history",
+         "Settings, then Household, then People, then Voice history"),
+    ],
+)
+def test_path_arrow_said_as_then(raw: str, expected: str) -> None:
+    assert sanitize_for_speech(raw) == expected
+    assert sanitize_for_speech(expected) == expected
+
+
+def test_friend_houses_off_answer_spoken_form() -> None:
+    """The off-state answer keeps its arrows for the screen (Response.text)
+    and is said with "then" (every spoken path runs this scrub in TTS)."""
+    from domovoi import off_answers
+
+    text = off_answers.with_turn_on("Friend Houses is off.", off_answers.FRIEND_HOUSES)
+    assert "Settings → Household → Friend Houses" in text
+    said = sanitize_for_speech(text)
+    assert "→" not in said
+    assert said == "Friend Houses is off. An admin can turn it on in Settings, then Household, then Friend Houses."

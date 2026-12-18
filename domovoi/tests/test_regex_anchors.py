@@ -100,6 +100,7 @@ _PARSERS = (
     "domovoi/host_memory.py", "domovoi/container_guard/compose.py", "domovoi/printing/templates.py",
     "domovoi/printing/capabilities.py", "domovoi/richdoc/word.py", "domovoi/richdoc/markdown_word.py", "domovoi/satellite_media/fetchers.py",
     "domovoi/plugins_runtime/lockfile.py", "domovoi/streaming.py",
+    "domovoi/recipes/parse.py", "domovoi/routines/triggers.py",
     "web/backend/api/documents.py", "web/backend/api/files_security.py",
     "plugins/radio/domovoi_plugin_radio/handlers/",
     "scripts/manual/", "scripts/release/sbom.py", "scripts/release/finish_release.py",

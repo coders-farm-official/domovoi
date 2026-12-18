@@ -732,7 +732,7 @@ final class AlertsRulesTests: XCTestCase {
     /// get wrong: a moved mark with no time drops the stored time, and starting
     /// over forgets this server's posted timers and nobody else's.
     func testTheDefaultsStoreKeepsEachBookPerServer() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "alerts.tests.\(UUID().uuidString)"))
+        let defaults = MemoryUserDefaults()
         let books = AlertsDefaultsBookStore(defaults: defaults, prefix: "alerts.test.")
 
         books.setFiresSeen("aaaa1111", id: 9, at: Self.nowISO)
@@ -770,8 +770,11 @@ final class AlertsRulesTests: XCTestCase {
     ///
     /// Written against a **second** store over the same defaults with another
     /// prefix, so the assertion is "this store's keys, and nobody else's".
+    /// The defaults are ``MemoryUserDefaults`` (its comment says why), which
+    /// also lets the case name every key left, so a book that no accessor
+    /// reads back cannot survive unseen.
     func testForgettingEverythingLeavesNoBookAndNoNeighboursBook() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "alerts.tests.\(UUID().uuidString)"))
+        let defaults = MemoryUserDefaults()
         let books = AlertsDefaultsBookStore(defaults: defaults, prefix: "alerts.test.")
         let neighbour = AlertsDefaultsBookStore(defaults: defaults, prefix: "alerts.other.")
 
@@ -797,6 +800,15 @@ final class AlertsRulesTests: XCTestCase {
         XCTAssertEqual(["aaaa1111|4|1"], neighbour.alerted(), "another store's books stay")
         XCTAssertEqual(9, neighbour.firesSeen("aaaa1111"))
         XCTAssertTrue(neighbour.hintDismissed)
+
+        let written: Set<String> = [
+            "alerted", "fires_seen", "fires_seen_at", "help_seen",
+            "incidents_notified", "incidents_withdrawn", "hint_dismissed",
+        ]
+        XCTAssertEqual(
+            Set(written.map { "alerts.other." + $0 }), defaults.keys,
+            "only the neighbour's books are left, every one of them"
+        )
     }
 
     /// The mirror's file: it round-trips, a corrupt one is an empty book

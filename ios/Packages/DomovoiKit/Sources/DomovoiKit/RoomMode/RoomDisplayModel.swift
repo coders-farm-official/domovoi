@@ -83,27 +83,70 @@ public enum RoomDisplayModel {
         public var timersFirst: Bool
         /// Photo and video results asked for here (1.5.0); nil: none.
         public var media: Media? = nil
+        /// The guest Wi-Fi card, shown here by voice (1.6.0); nil: none.
+        public var guestWifi: GuestWifi? = nil
+        /// The recipe step cooking here (1.6.0); nil: none.
+        public var cooking: Cooking? = nil
 
         /// Anything for the second column of a landscape screen.
         public var hasCards: Bool {
             ringing != nil || nowPlaying != nil || !timers.isEmpty || nextAlarm != nil || media != nil
+                || guestWifi != nil || cooking != nil
         }
 
         /// Something on screen counts down or moves on: the display redraws
         /// every second while this holds, once a minute otherwise. Results
         /// count: they go when their time is up, not a minute later.
         public var ticks: Bool {
-            ringing != nil || !timers.isEmpty || nowPlaying != nil || media != nil
+            ringing != nil || !timers.isEmpty || nowPlaying != nil || media != nil || guestWifi != nil
+        }
+    }
+
+    /// The step a recipe is on, in large type (1.6.0, the kiosk's DpCooking
+    /// at phone size, Android's `CookingCard`): "Banana bread · Step 3 of 7
+    /// · Bake" over the step's words, then what the cook can say.
+    public struct Cooking: Equatable, Sendable {
+        public var recipeID: Int64
+        /// "Banana bread · Step 3 of 7 · Bake" (the title and section when known).
+        public var heading: String
+        public var text: String
+        /// What a screen reader hears.
+        public var description: String { "\(heading). \(text)" }
+    }
+
+    /// What the cook can say, the kiosk's words (shared with Android).
+    public static let cookingHint = "Say \"next\", \"repeat\", \"go back\" or \"stop cooking\"."
+
+    /// "Banana bread · Step 3 of 7 · Bake".
+    public static func cookingHeading(title: String, step: Int, of: Int, section: String?) -> String {
+        [title.isEmpty ? nil : title, "Step \(step) of \(of)", section].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The guest Wi-Fi card (the dashboard's room screen at phone size):
+    /// the QR code, the network's name and its password in large type.
+    public struct GuestWifi: Equatable, Sendable {
+        public var ssid: String
+        public var password: String?
+        public var qr: [String]?
+        /// What a screen reader hears: the name and the password, or that
+        /// none is needed.
+        public var description: String {
+            "\(GuestWifiStrings.title). \(GuestWifiStrings.network): \(ssid). "
+                + (password.map { "\(GuestWifiStrings.password): \($0)" } ?? GuestWifiStrings.noPassword)
         }
     }
 
     /// The results card (the dashboard kiosk's DpMedia at phone size): the
     /// spoken answer, up to six tiles, and "and more" when there are more.
+    /// A tile is the picture and its date only (owner, 2026-12-06): no AI
+    /// caption here, as on the web's Photos grid. (Chat's video cards keep
+    /// theirs: there it answers what was asked.)
     public struct Media: Equatable, Sendable {
         public var id: Int64
         public var said: String
         public var tiles: [MediaTile]
-        /// "and more on the Photos page"; nil when all are shown.
+        /// "and more on the Photos page" (or the Videos page, or both,
+        /// by what was found); nil when all are shown.
         public var more: String?
     }
 
@@ -112,18 +155,28 @@ public enum RoomDisplayModel {
         public var video: Bool
         /// "0:42": a video's best moment, on its tile; nil: none.
         public var at: String?
-        /// "Might show: …", plain text; nil: no caption.
-        public var caption: String?
         /// "Jul 14, 2025", the phone's own way; nil: unknown.
         public var date: String?
+        /// The accessible label: "photo" or "video at 0:42", and the date.
+        /// Never the caption.
         public var description: String
     }
 
-    /// "and more on the Photos page" (the results not sent are there).
-    public static let mediaMore = "and more on the Photos page"
-
-    /// A caption as every screen draws it: a guess, plain text.
-    public static func mightShow(_ caption: String) -> String { "Might show: \(caption)" }
+    /// "and more on …": the page the rest are on, in the server's words
+    /// (`media_understanding/ask.py` `_where`: the Photos page lists photos
+    /// only, the Videos page the videos, owner 2026-12-06). Read from the
+    /// kinds sent, as the server reads the kinds it found.
+    public static func mediaMore(_ kinds: Set<RoomMediaKind>) -> String {
+        let page: String
+        if kinds == [.video] {
+            page = "the Videos page"
+        } else if kinds.contains(.video) {
+            page = "the Photos and Videos pages"
+        } else {
+            page = "the Photos page"
+        }
+        return "and more on \(page)"
+    }
 
     /// `2025-07-14` → "Jul 14, 2025" (the phone's medium date); nil for
     /// anything that is not a date.
@@ -153,14 +206,15 @@ public enum RoomDisplayModel {
                 // Whole seconds, as the kiosk's time badge rounds them.
                 let at = item.atS.map { countdown(Int64(max(0, $0).rounded()) * 1000) }
                 let video = item.kind == .video
-                let caption = item.caption.map(mightShow)
                 let first = video ? "video" + (at.map { " at \($0)" } ?? "") : "photo"
+                // No caption, on the tile or in its label: the picture and
+                // its date (core-0221).
                 return MediaTile(
-                    thumb: item.thumb, video: video, at: at, caption: caption, date: date,
-                    description: ([first] + [caption, date].compactMap { $0 }).joined(separator: ", ")
+                    thumb: item.thumb, video: video, at: at, date: date,
+                    description: ([first] + [date].compactMap { $0 }).joined(separator: ", ")
                 )
             },
-            more: m.more || m.count > m.items.count ? mediaMore : nil
+            more: m.more || m.count > m.items.count ? mediaMore(Set(m.items.map(\.kind))) : nil
         )
     }
 
@@ -284,7 +338,15 @@ public enum RoomDisplayModel {
             moreTimers: max(0, timers.count - maxTimersShown),
             nextAlarm: nextAlarm,
             timersFirst: timers.first.map { $0.1 < urgentTimerMS } ?? false,
-            media: (feed?.media).flatMap { since < $0.expiresInMS ? media($0, locale: i.locale) : nil }
+            media: (feed?.media).flatMap { since < $0.expiresInMS ? media($0, locale: i.locale) : nil },
+            guestWifi: (feed?.guestWifi).flatMap {
+                since < $0.expiresInMS ? GuestWifi(ssid: $0.ssid, password: $0.password, qr: $0.qr) : nil
+            },
+            cooking: (feed?.cooking).map {
+                Cooking(recipeID: $0.recipeID,
+                        heading: cookingHeading(title: $0.title, step: $0.step, of: $0.of, section: $0.section),
+                        text: $0.text)
+            }
         )
     }
 

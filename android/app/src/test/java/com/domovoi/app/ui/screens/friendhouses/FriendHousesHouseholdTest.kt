@@ -44,6 +44,18 @@ class FriendHousesHouseholdTest {
         assertEquals(listOf(FhTab.Messages, FhTab.Shared), fhTabsFor(signedIn, shared = true))
     }
 
+    /** 1.6.0: photos and files are a tab only where the server has
+     *  shares (its status counts them), before the admin one. */
+    @Test fun thePhotosAndFilesTabIsThereOnlyWithShares() {
+        val out = com.domovoi.app.net.AdminSession.State.SignedOut
+        val signedIn = com.domovoi.app.net.AdminSession.State.SignedIn("http://192.168.1.20:6369", null)
+        assertEquals(listOf(FhTab.Messages, FhTab.Shared, FhTab.Shares), fhTabsFor(out, shared = false, shares = true))
+        assertEquals("photos & files", FhTab.Shares.label)
+        assertEquals(listOf(FhTab.Messages, FhTab.Shared, FhTab.Shares, FhTab.Connections), fhTabsFor(signedIn, shared = false, shares = true))
+        assertEquals(listOf(FhTab.Messages, FhTab.Shared, FhTab.Shares), fhTabsFor(signedIn, shared = true, shares = true))
+        assertEquals(listOf(FhTab.Messages, FhTab.Shared), fhTabsFor(out, shared = false, shares = false))
+    }
+
     /** The admin zone, a conversation's save and delete, and starting a
      *  share: none of them is on the household screen, as a control or as
      *  words standing in for one; save and delete are in the admin tab. */

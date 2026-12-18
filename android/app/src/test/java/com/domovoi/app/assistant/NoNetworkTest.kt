@@ -78,11 +78,11 @@ class NoNetworkTest {
     }
 
     /** A phone chat's readings (N1): whether the phone is on Wi-Fi or mobile
-     *  data, the Wi-Fi network's name, a contacts lookup's address (a
-     *  content: Uri). Reading them opens no connection. */
+     *  data, a contacts lookup's address (a content: Uri). Reading them opens
+     *  no connection. Not the Wi-Fi network's name: the app holds no precise
+     *  location, so the reader never asks WifiManager for it. */
     private val phoneReaderMayRead = setOf(
         "android/net/ConnectivityManager", "android/net/Network", "android/net/NetworkCapabilities", "android/net/Uri", "android/net/Uri\$Builder",
-        "android/net/wifi/WifiManager", "android/net/wifi/WifiInfo",
     )
 
     /** The hand-offs name the other app's address (tel:, smsto:, geo:, a

@@ -295,8 +295,12 @@ def ring_mode(monkeypatch):
     monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 2.0, raising=False)
     rung: list[tuple[str, str]] = []
 
-    async def fake_ring(initiator_room, target):
+    async def fake_ring(initiator_room, target, *, caller=None, **_named):
+        from domovoi import dropin_common
+
         rung.append((initiator_room, target.room_id))
+        # The real one notes the ask, naming the calling phone's own session.
+        dropin_common.note_ask(target.ws.app, target.room_id, initiator_room, caller=caller)
         return True
 
     import domovoi.streaming as streaming_mod
@@ -381,4 +385,90 @@ async def test_phone_call_in_auto_mode_still_opens_immediately(quiet_dropin):
     assert app.state.pending_dropins == {}
 
     phone.ws.feed_text({"type": "dropin_end"})
+    await asyncio.wait_for(task, timeout=2)
+
+
+# ─── R8-CALLS-1: a room's yes connects only the caller it was asked about ──
+
+
+async def test_a_second_socket_with_a_parked_id_is_refused_and_the_first_stays(
+    quiet_dropin, ring_mode
+):
+    app = make_app(fd={"kitchen": True})
+    pi = StreamSession(FakeWS(app), "kitchen")
+    app.state.active_sessions["kitchen"] = pi
+    first, first_task = await _ringing_phone(app, ring_mode)
+    assert app.state.pending_dropins["phone-test"] is first
+
+    second = PhoneDropinSession(FakeWS(app), phone_id="phone-test", target_room="kitchen")
+    await asyncio.wait_for(second.run(), timeout=2)
+
+    assert any('"initiator_busy"' in t for t in second.ws.sent_text)
+    assert second.ws.closed
+    # The first caller still waits, parked, and the room was rung only once.
+    assert app.state.pending_dropins["phone-test"] is first
+    assert ring_mode == [("phone-test", "kitchen")]
+    assert not first_task.done()
+    first.ws.closed = True          # the waiting caller hangs up
+    await asyncio.wait_for(first_task, timeout=2)
+    assert "phone-test" not in app.state.pending_dropins
+
+
+async def test_cleanup_only_removes_its_own_parked_entry(quiet_dropin, ring_mode):
+    app = make_app(fd={"kitchen": True})
+    app.state.active_sessions["kitchen"] = StreamSession(FakeWS(app), "kitchen")
+    first, first_task = await _ringing_phone(app, ring_mode)
+    # An unrelated entry under the same id (another object) is never removed
+    # by this caller's cleanup.
+    other = object()
+    app.state.pending_dropins["phone-test"] = other
+    first.ws.closed = True
+    await asyncio.wait_for(first_task, timeout=2)
+    assert app.state.pending_dropins["phone-test"] is other
+
+
+async def _accept(room, phone_id):
+    from domovoi.models import Response
+
+    await room._handle_dropin_action(
+        Response(text="Okay.", dropin_action="accept", dropin_room=phone_id))
+
+
+async def test_a_yes_from_another_room_does_not_connect_the_phone(quiet_dropin, ring_mode):
+    app = make_app(fd={"kitchen": True, "office": True})
+    kitchen = StreamSession(FakeWS(app), "kitchen")
+    office = StreamSession(FakeWS(app), "office")
+    app.state.active_sessions.update({"kitchen": kitchen, "office": office})
+    phone, task = await _ringing_phone(app, ring_mode)       # asks the kitchen
+    from domovoi import dropin_common
+
+    # The office has an ask of its own that names the same id (it was
+    # forged or stale): the caller's target is still the kitchen.
+    dropin_common.note_ask(app, "office", "phone-test", caller=phone)
+    await _accept(office, "phone-test")
+    await asyncio.sleep(0.1)
+    assert phone.dropin_peer is None and office.dropin_peer is None
+    assert app.state.active_dropins == {}
+    # The room that was asked can still say yes.
+    await _accept(kitchen, "phone-test")
+    await asyncio.sleep(0.2)
+    assert phone.dropin_peer is kitchen and kitchen.dropin_peer is phone
+    phone.ws.feed_text({"type": "dropin_end"})
+    await asyncio.wait_for(task, timeout=2)
+
+
+async def test_a_yes_for_another_caller_with_the_same_id_connects_nobody(quiet_dropin, ring_mode):
+    app = make_app(fd={"kitchen": True})
+    kitchen = StreamSession(FakeWS(app), "kitchen")
+    app.state.active_sessions["kitchen"] = kitchen
+    phone, task = await _ringing_phone(app, ring_mode)
+    # Whoever now holds the id is not the caller the room was asked about.
+    intruder = PhoneDropinSession(FakeWS(app), phone_id="phone-test", target_room="kitchen")
+    app.state.pending_dropins["phone-test"] = intruder
+    await _accept(kitchen, "phone-test")
+    await asyncio.sleep(0.1)
+    assert intruder.dropin_peer is None and phone.dropin_peer is None
+    assert kitchen.dropin_peer is None
+    app.state.pending_dropins["phone-test"] = phone
+    phone.ws.closed = True
     await asyncio.wait_for(task, timeout=2)

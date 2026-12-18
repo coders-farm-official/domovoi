@@ -96,25 +96,42 @@ public struct SettingsSection: Equatable, Sendable {
 
 public extension SettingsSection {
 
-    /// The eighteen sections, in the Kotlin's declaration order — which is
+    /// The sections, in the Kotlin's declaration order — which is
     /// the order they are listed in, so it is not incidental.
     static let all: [SettingsSection] = [
         SettingsSection(
             key: "rooms", label: "Rooms", group: .household,
             sub: "Each room's device: status, announcements, and each room's details.",
-            words: "satellite satellites pi speaker microphone room announce wifi",
+            // What each room's own page holds (NAV-04: "quiet" found
+            // nothing), the Kotlin's words (a128ef06).
+            words: "satellite satellites pi speaker microphone mic room announce announcement wifi wi-fi "
+                + "quiet hours night silent silence do not disturb dnd volume loud sensitivity timers reminders alarms "
+                + "drop in intercom call display screen brightness kiosk battery upgrade group groups approve approval "
+                + "join use this phone room mode",
             aliases: ["satellites"]
         ),
         SettingsSection(
             key: "people", label: "People", group: .household,
             sub: "Who lives here: each person's profile, what Domovoi remembers, and their conversations.",
-            words: "people person family member members household voice profile enrolled memory conversations denylist"
+            words: "people person persons family member members household voice voices profile enrolled enrol enroll speaker "
+                + "recognize recognise who memory memories forget rename samples conversations denylist"
         ),
         SettingsSection(
             key: "phones-and-browsers", label: "Phones & browsers", group: .household,
             sub: "Which server this phone talks to, and who's listening. The household's other phones and browsers are on the dashboard.",
-            words: "connection server pair pairing household token phone device identity trust",
+            words: "connection server pair pairing unpair household token phone device devices identity trust whose owner "
+                + "shared screen tablet forget name address",
             aliases: ["connection"]
+        ),
+        // 1.6.0: the guest network's card. An admin sets it on the
+        // dashboard, so the section links there; the household sees the card
+        // on Home. Android's words (the dashboard's, with a straight
+        // apostrophe).
+        SettingsSection(
+            key: "guest-wifi", label: "Guest Wi-Fi", group: .household,
+            sub: "Your guest network's name and password as a card with a code phones join from: on Home, on a screen, printed.",
+            words: "wifi wi-fi guest guests network password ssid qr code join card print visitors wlan wireless",
+            dashboard: "guest-wifi"
         ),
         // Up next 1.3.0 (8230ccd2): the household's mix, read-only on a
         // phone, and the person's own for the phone that is theirs.
@@ -151,7 +168,7 @@ public extension SettingsSection {
         SettingsSection(
             key: "voices", label: "Voices", group: .voice,
             sub: "How this phone speaks: your Domovoi's voice, downloaded once, or the phone's own.",
-            words: "voice speak tts piper pronounce",
+            words: "voice speak speaking tts piper pronounce pronunciation say",
             aliases: ["voice"]
         ),
         SettingsSection(
@@ -201,7 +218,8 @@ public extension SettingsSection {
         SettingsSection(
             key: "about", label: "About & updates", group: .system,
             sub: "What Domovoi is, the user manual, this app's version and updates, and this phone's problem reports.",
-            words: "about version update updates manual licences privacy problem reports"
+            words: "about version update updates upgrade manual licence licences license licenses open source privacy problem reports "
+                + "crash bug feedback"
         ),
         SettingsSection(
             key: "health", label: "Health", group: .system,
@@ -211,8 +229,8 @@ public extension SettingsSection {
         SettingsSection(
             key: "app-layout", label: "App layout", group: .system,
             sub: "The tabs along the bottom of this phone, left to right.",
-            words: "phone bar tabs bottom bar layout",
-            aliases: ["phonebar"]
+            words: "phone bar tabs bottom bar layout menu navigation reorder",
+            aliases: ["phonebar", "phone-bar"]
         ),
         SettingsSection(
             key: "advanced", label: "Advanced", group: .system,

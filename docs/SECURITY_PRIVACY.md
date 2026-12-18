@@ -252,6 +252,13 @@ socket is closed `1008`; if the database can't answer three checks in a
 row it is closed `1011` (CORE-44, round 6). Before that only the upgrade
 was checked, and an open call kept carrying the room's microphone until
 it was hung up or fell silent.
+A call from away (a phone's direct link, not a socket) is held to the
+same bound: every 30 seconds, and at once when the phone's away connection
+closes, the house reads again whether the phone is still a household
+member's own, its away enrolment still counts (a rotated household token,
+a changed device key or dropped away keys end it) and away chat is still
+on; if not, the call ends, and three reads the database can't answer end
+it too (R8M-ROOMS-1).
 
 **The chat mic.** A push-to-talk turn from the app's chat screen
 (`POST /v1/phone/voice`, reached through the dashboard's
@@ -422,10 +429,18 @@ server; only a URL on another Domovoi (the server switcher) still carries
 `?device_token=`, since a SameSite=Strict cookie does not ride a
 cross-site `<img>`. The phone apps still send `?device_token=` until their
 loaders move. No other gate reads the cookie: `require_device_read` and
-every write ignore it. **For now, plugin device-tier GETs take it too**
-(a plugin cannot yet mark which of its reads a page loads by URL), so the
-cookie also opens plugins' household reads until that marker exists. Like
-every cookie, it reaches every port of the host.
+every write ignore it. **Plugins, per plugin:** a plugin that marks the
+GETs its pages load by URL (`@device_endpoint(by_url=True)`, SDK 1.27) has
+only those take the cookie; its other device-tier GETs take the household
+read gate, which the cookie does not open. The install preview lists the
+marked routes ("loaded by URL"), and both processes refuse a plugin whose
+runtime marker is not on that list. A plugin that marks nothing keeps the
+older rule, every device-tier GET on the cookie, so an older plugin build
+keeps working; the release after 1.6.0 removes that older rule, and from
+then on only marked GETs open with the cookie. Image Gen marks its picture file; Sleep marks its two web
+streams and also its core sounds-files read, because its web relay calls
+that route forwarding the caller's credential, so the cookie opens that
+one JSON read too. Like every cookie, it reaches every port of the host.
 
 **Reading what the household said is for paired devices only.** Every turn
 anybody speaks to Domovoi is written down (`conversation_log`), and so is
@@ -469,6 +484,22 @@ drop-in socket, the log pull) were gated already. The dashboard asks an
 unpaired browser to pair when one of these is refused and shows the
 history once it has; the Android app sends the token on every request
 anyway.
+
+**Is my house OK? reads, it never collects (1.6.0).** "Is my house OK?"
+(1.6.0: Home's card, the top of Settings → System → Health, and the
+voice and typed answer; `GET /api/house-check`,
+`domovoi/house_check.py`) collects and stores nothing new: it reads the
+state Health, the loop watchdog, the container guard, the update notice
+and Friend Houses already keep, each check bounded to 5 s. It is the
+device tier's read (a paired phone or browser, or an admin; never a
+guest), and it follows the household's "Who sees problems" setting
+(`home_problems_visibility`) on the server, the voice included: under
+`summary` a household member hears only how many things need attention,
+under `admins` nothing. The numbers and reasons Health shows only an
+admin (how full the disk is, why the server froze, why Friend Houses
+stopped) are in an admin's answer only. A room is never an admin, so the
+voice says the household's words. Whether a friend's house was heard
+from lately is a count, never a name.
 
 **Where the server's memory goes is an admin read (2026-11-10).**
 Settings → System → Health's memory row (`GET /api/models/memory`, and the
@@ -670,7 +701,18 @@ and the `.ssh`, `.gnupg`, `.aws` and `.kube` folders, dotenv variants
 encrypted files (`*.gpg`) and VPN profiles (`*.ovpn`). Every segment of a
 path is asked about, as sent and as resolved, so nothing inside such a
 folder is served either (`.ssh/config`), and neither is a harmless-looking
-name that links to one. The list is a backstop, not a vault: keep secrets
+name that links to one. The rule judges the name a folder **holds**, not
+the spelling that was asked for (R8M-ARCHIVES-1): on a FAT drive and on
+NTFS a file also answers to an 8.3 short name (`DOMOVO~1.TAR`,
+`ID_ED2~1`) that no name on the list matches. `safe_join`, which every
+read and write of a library path passes (and the Documents door's own
+resolver), looks each existing segment up in its parent's listing
+(`os.scandir` gives long names only) and answers `404` when the spelling
+sent is not an entry there (compared with case folded, because some file
+systems ignore case); `has_sensitive_segment` then applies the list to the
+entry's own name, and an upload that would overwrite a file by its short
+name is refused. One listing per existing segment per request, nothing
+kept between requests. The list is a backstop, not a vault: keep secrets
 out of the Documents folder. The music library has a door of its own, the dashboard's music
 upload (`POST /api/music/library/upload`), and since 2026-10-08 it asks the
 same block before writing a byte (WEB-12), identifying the caller the same
@@ -1662,6 +1704,19 @@ object or a graft. Said plainly:
   last applied may restart as it is. An install that asks for `stable`
   when the repository has no `stable` branch is refused; it never falls
   back to `main`.
+- **A refusal leaves the checkout where it found it** (R7F-UPDATE-1).
+  Root runs nothing of a refused commit, but the core runs its Python
+  from the checkout, so after a `git pull` by hand a restart outside the
+  update unit (a reboot, systemd starting a core that ended) would run
+  code that was never verified as root. From 1.6.0 the Version card says
+  so while the last update was refused and HEAD is not the commit the
+  unit last applied, and offers **Put the files back**: an admin's, at
+  the security tier (Bearer only, 501 before setup), confirmed every
+  time, never automatic. The core does it as the service user
+  (`git reset --keep` to the commit in root's `applied_sha`), and
+  refuses while tracked files have local changes. It is no new power:
+  the service user can already move its own checkout; the offer only
+  makes the safe direction one press for the household.
 - **A hand-made install checks no signature.** `git clone` and then
   `provision.sh` by hand trusts that clone, the same as running any script
   from it. Nothing checks that the commit is a signed release. `install.sh`
@@ -1807,6 +1862,7 @@ admin tier is code execution and configuration, not day-to-day use.
 | **Renaming a person** (who voice identification calls them, and the name "my name is …" finds them by) | Dashboard: `PATCH /api/people/{id}`. A name someone else already has is refused (`409`): one name, one person. | Pre-setup grace. Beside deleting one: it changes who the household's history, memories and favorites answer to. |
 | **Satellite restart, screen and config push** (bounces the Pi's service, drives its panel, rewrites its `config.toml`) | Dashboard: `POST /api/satellites/{room_id}/restart`, `POST /api/satellites/{room_id}/display`, `PATCH /api/satellites/{room_id}/config`. The core routes behind them (`/v1/admin/satellite/restart`, `/display`, `/{room_id}/config`) carry the same tier. | Pre-setup grace. Both hops name the tier, so the refusal lands at the first one rather than after the dashboard has already accepted the call. |
 | **Pulling new code, and clearing a tamper incident** (the pull moves the code on disk that the core runs and serves to satellites, and on an install no one has claimed yet it would move a pinned Windows install to upstream's tip; clearing the last open tamper incident lifts the container guard's freeze) | Core: `POST /v1/admin/version/pull`, `POST /v1/admin/containers/incidents/{id}/clear`. Dashboard: `POST /api/config/version/pull`, `POST /api/containers/incidents/{id}/clear`. | **Fails closed** — 501 until setup (delta review N5, 2026-10-16; both had the pre-setup grace before). Acknowledging a failure and running a check now stay on the admin tier with the grace. |
+| **Putting the program files back after a refused update** (1.6.0, R7F-UPDATE-1: moves the checkout back to the commit the update unit last applied, `git reset --keep` as the service user; offered only while the last update was refused and HEAD is not that commit) | Core: `POST /v1/admin/version/put-back`. Dashboard: `POST /api/config/version/put-back` (About & updates's **Put the files back**). | **Fails closed** — 501 until setup; an admin Bearer only (not the household token, not the cookie alone), and `X-Requested-With` on the dashboard hop like every write. Only on that request, after a confirmation, with both commits the card showed; never automatic. Refused while tracked files have local changes, while a restart or update is under way, or when the files moved since the card read them. Logged as a warning in the core's log (Settings → System → Health's recent problems). |
 | **Library sweeps** (long server-side jobs) | Dashboard: `POST /api/music/library/reindex`, `POST /api/music/library/enrich`, `POST /api/music/library/enrich/repair`. The version *check* beside the code pull is device tier — it fetches and reports, it never moves HEAD — and so is the version *read* (`GET /v1/admin/version`, `GET /api/config/version`), because beside the running commit it carries the update unit's last run, its error text included, and whether this host can restart itself (CORE-21). | Pre-setup grace. |
 | **Song recognition's re-match and undo** (put a file's own names back on tracks song recognition renamed, library-wide, after the owner approved the dry run's list; undo a batch of name changes; 1.5.0) | Core: `POST /v1/admin/library/enrich/rematch`, `POST /v1/admin/library/tag-changes/undo` (security tier); `GET /v1/admin/library/enrich/rematch/status` and `GET /v1/admin/library/tag-changes` (security reads, Bearer only). Dashboard: the same under `/api/music/library/`. The one-time repair (`POST .../enrich/repair` without a body) is retired: `410`. | **Fails closed** — 501 until setup. |
 | **Plugin mutations on the default tier** (every non-GET plugin route its author did not mark `@device_endpoint` or `@open_endpoint`) | Core: `/v1/plugins/<slug>/…`. Dashboard: `/api/plugins/<slug>/…`. For the bundled radio plugin that is the FCC bulk import (`POST /api/plugins/radio/fcc-import` and the core route it forwards to) — a long server-side job, like the library sweeps; its everyday mutations are device tier (above). | Pre-setup grace. |
@@ -2262,6 +2318,60 @@ the household token the browser stores.
 What the install flow *does* do (verified in
 `domovoi/plugins_runtime/installer.py`):
 
+- **Plugins from any git host (1.6.0)** go through one wrapper,
+  `domovoi/plugins_runtime/git_source.py`, for the install, the upgrade and
+  **Check for updates** (`git ls-remote`) alike:
+  - *The link* is rebuilt from its parts (https, the lower-case ASCII host,
+    punycode for a non-ASCII name, port, path) and only that reaches git. A
+    user name or password, control characters, spaces, backslashes, `%`
+    encodings, a query or fragment, and anything starting with `-` are
+    refused; the ref must be a branch or a tag of that repository, from an
+    allow-list of characters (no pull-request heads, no bare commit ids).
+  - *The egress decision comes before git runs*, by the one address rule
+    (`net_safety.is_public_address`): with the internet answered **No**, a
+    host that isn't on this network as written is refused with no DNS
+    lookup; otherwise the name is resolved once, every address home-network
+    is the home network, every address public is the internet (refused
+    under **No**), and a mix is refused. git is pinned to that address
+    (`http.curloptResolve`), with redirects, packfile URIs and bundle URIs
+    off, so it connects nowhere else; a git older than 2.37 (which would
+    ignore the pin) is refused.
+  - *git runs hardened*: by absolute path, with an environment built from
+    nothing (no proxy variables, no user or system config, an empty HOME,
+    no prompt, no askpass, no credential helper, no LFS), `-c` options for
+    https only, certificate checks on, `fsckObjects` on, `protectHFS` /
+    `protectNTFS` on, no submodules, an empty hooks folder, no maintenance,
+    `--git-dir` naming its temp repo on every call and `--` before every
+    link and ref. Nothing is checked out: `git archive` packs the fetched
+    commit into a zip for the ordinary staging, which refuses links and
+    bad names; our own `info/attributes` cancels the repo's
+    `export-ignore`, `export-subst`, `ident`, `eol` and filters. Object
+    sizes are read from their headers before anything is unpacked; the
+    work folder is measured while git runs; time caps kill the whole
+    process tree; git's own messages (which carry the remote's words) are
+    never shown or logged: the page gets fixed sentences.
+  - *The trust screen* names the host: "From GitHub", "From GitLab", "From
+    Codeberg"; for any other host "Domovoi doesn't know this host. Install
+    only from people you trust: the plugin's code runs on your house."; for
+    a repo on the home network "This repo is on your home network (<host>).
+    Install only code you trust: it runs on your house." It shows the
+    fetched commit beside what was staged: the staged content is what is
+    hashed and trusted, the commit says where it came from.
+  - *Updates are decided by commit*: the repo's newest version tag (an
+    annotated tag by the commit it points to) against the commit
+    installed, and a tag that now names another commit is said plainly.
+  - *Accepted on purpose*: an admin can point the house at any https
+    service on the home network (an admin already decides what code runs
+    on the house; git speaks only its own protocol there, and a service
+    that isn't a git repo reads "couldn't fetch that link"). The house's
+    own git is exposed to the repos it fetches from (we require 2.37 or
+    newer and keep git's risky features off, but a fault in git itself is
+    the house's exposure). And an update comes from whoever controls that
+    address today: a lapsed domain or a taken-over host can serve a new
+    version. Until signed tags exist nothing ties an update to the source
+    you installed from; "the tag moved" covers only the same tag. Private
+    repos and stored credentials are not supported yet.
+
 - **Two-step install.** Staging (zip validation with symlink/path-traversal
   rejection, manifest parse, an **inert pip dry-run** that resolves the full
   transitive dependency set without installing anything) is separated from
@@ -2292,11 +2402,13 @@ What the install flow *does* do (verified in
   plugin if one is missing from it: a marker set by hand, or applied by a
   call rather than a decorator, is a load error, never a route the screen
   did not show.
-- **Update checks never install anything.** For a plugin installed from
-  GitHub the core asks `api.github.com` once a day (and when an admin
-  presses **check for updates**) for the repo's newest `vX.Y.Z` release;
-  a zip install is asked about only when its manifest's homepage is a
-  GitHub repo and an admin asks. No token or credential is sent, no other
+- **Update checks run only when an admin asks, and never install
+  anything** (owner decision 2026-12-09: no daily check, nothing at boot;
+  the house contacts nothing about plugins until someone presses **Check
+  for updates** or **Check all**, and each answer says when it was made).
+  For a plugin installed from GitHub the core asks `api.github.com` for
+  the repo's newest `vX.Y.Z` release; a zip install is asked about only
+  when its manifest's homepage is a GitHub repo. No token or credential is sent, no other
   host is contacted (a redirect elsewhere is refused), nothing is asked
   with the internet answered **No**, and a private or unreachable repo
   reads "can't check for updates", never "up to date". **Update to
@@ -2634,7 +2746,9 @@ All of it on hardware you own. Locations, verified against the code:
 | **Postgres: listening history** (V051 `music_listens`, `music_room_listeners`, 2026-11-12) | One row per library song each room, browser and phone played: the song id, the room or device id, when, how long, how it ended, and the person it was for (or the household); and, per room, whose its music is now. Kept 1 year by default, 90 days, or not at all ("Keep listening history"); see [Listening history](#listening-history-whats-kept-for-how-long-who-clears-it). |
 | **Postgres: chat** (`chat_threads`, `chat_messages`, V034–V039; `help_deliveries`, V035) | The home-server chats of the dashboard and the app: each thread's title, whether you or the chat model named it, whether it is archived, and every message (what was typed or, for a chat-mic turn, transcribed; the dictation of a letter taken by voice; the reply; the model; the device it came from; who the voice was recognized as). A reply that looked something up keeps the search words or page address, the sources shown under it and whether the internet was used, and the thread keeps whether "Allow in this chat" is on. A message that carried documents keeps a one-line summary of each (name, kind, pages, word count, notes); a reply answered from documents keeps the passages the model was given, with their text; a reply about a letter photo keeps the text read from the photo beside it. A long summary's per-part notes (`chat_doc_jobs`, V038) are kept only until the summary is finished, or while a stopped one waits to carry on. Drafts (`chat_drafts`, `chat_draft_versions`, V039) keep every version of a letter or other document the chat wrote: the text, the instruction that produced it, whether the model or a person wrote it, the model, the files saved from it, and the device (and person, when known) that made it. A voice photo search sent to a phone ("Do you want them on your phone?") leaves a `help_deliveries` row: the person, the chat and its title, no text (voice help wrote these too before 1.5.0; it no longer sends anything). **Kept until the thread is deleted** (any paired device can delete one): there is no age limit, and "Keep voice history" does not touch chat. Deleting a thread removes its messages, document jobs, drafts and delivery rows; copies in the pre-update database dumps and in a rolled-back database (the rows above) stay until those are replaced. |
 | **`~/.domovoi/chat_uploads/` on the server** | Pictures sent into a home-server chat, letter photos included (the upload and the smaller copy the vision model was sent; up to 20 MB each and 4 a message) and, under `documents/`, the documents attached to a chat or copied in by "Ask about this document" (PDF, Word, OpenDocument, Excel, CSV, text or markdown; up to 100 MB each and 4 a message): the original as `<token><ext>` and the text read from it as `<token>-parts.json`, under random names. They go with the thread they belong to; a document picked in the composer and never sent is cleared out after an hour. Readable by a paired device only. See [Documents in chat](#documents-in-chat). |
-| **Postgres: photos and videos** (V078 `media_items`, `media_frames`, `media_segments`, `media_summaries`, `media_faces`, `face_groups`, `face_denylist`, 1.5.0) | What Domovoi works out about the photos and videos in Pictures and Videos, once an admin turns it on: per file its path, size, a fingerprint, the date taken, a caption, tags, text found, a video's transcript with times and summary; with faces on, each face's box and 128-number embedding and the groups and names; with places on, a photo's GPS position and town. `face_denylist` holds anonymous patterns of people who asked to be forgotten and is kept when faces are turned off. See [Photos and videos](#photos-and-videos-understanding-the-library). |
+| **Postgres: photos and videos** (V078 `media_items`, `media_frames`, `media_segments`, `media_summaries`, `media_faces`, `face_groups`, `face_denylist`, 1.5.0) | What Domovoi works out about the photos and videos in Pictures and Videos, once an admin turns it on: per file its path, size, a fingerprint, the date taken, a caption, tags, text found, a video's transcript with times and summary; with faces on, each face's box and 128-number embedding and the groups and names; with places on, a photo's GPS position and town. Since 1.6.0 (V105) also the albums (`photo_albums`, `photo_album_items`; household or one person's), each person's favorites (`photo_favorites`) and the memberships of files in excluded folders (`photo_parked`, by path), see [Photos organizing](#photos-organizing-albums-favorites-places-memories). `face_denylist` holds anonymous patterns of people who asked to be forgotten and is kept when faces are turned off. See [Photos and videos](#photos-and-videos-understanding-the-library). |
+| **Postgres: the guest Wi-Fi card** (V096 `guest_wifi`, `guest_wifi_screens`, 1.6.0) and **`~/.domovoi/secret-box.key`** | The guest network's name, security and whether it is hidden; its password sealed with AES-256-GCM under the key in `secret-box.key` (0600), never as text. The screens an admin chose to show it on: a label, when it was chosen and last read the card, and the sha256 of that browser's key. Kept until an admin removes it. See [The guest Wi-Fi card](#the-guest-wi-fi-card-160). |
+| **Postgres: recipes** (V100 `recipes`, 1.6.0) | The household's recipes: name, ingredients, steps, times, how much it makes, notes, and for one added from a link the link, the site's name, the author it names and its picture (at most 1 MB). Kept until someone in the household deletes it. Which recipe a room is cooking, and its step, is kept in the core's memory only and goes after "stop cooking", six idle hours or a restart. See [Recipes and cooking](#recipes-and-cooking-160). |
 | **`domovoi/.env` in the repo checkout** | Settings changed from the dashboard's Settings page, persisted as plain text — **including secrets** (e.g. `ACOUSTID_API_KEY`, which the dashboard writes and never reads back: Settings → Advanced shows an admin only whether one is set). Protect it like `~/.domovoi/plugins/`. No value written there may hold a newline or another control character (the configuration page refuses it, and the writer refuses it for every key): the core reads a quoted newline as part of the value, but a line-based reader would see a second setting, which a value could smuggle past the core. The update unit (root) reads it through the checkout's own reader, as the core does. |
 | **Postgres: guests** (V023 `guests_seen`, `guest_bans`, `room_queue_items.guest_*`, 2026-10-10) | `guests_seen`: one row per (self-asserted browser id, source address) that a GUEST (no household credential) changed the music from — the id, the address, the user agent, the room, the last action, first and last seen. Written by the core each time it lets a guest act; at most 10 rows per address (newest kept), and a row not seen for 30 days is deleted by the core's hourly `guests_seen_pruner` worker. `guest_bans`: the admin's bans (an id and/or an address, an optional note), kept until lifted. `room_queue_items.guest_device_id` / `guest_source`: which guest queued an entry, gone with the entry's provenance row. All three are read only by an admin (`GET /api/music/guests`, `/api/music/guest-bans`, the admin's queue read); a guest never sees them. No transcript, no recording. |
 | **Postgres: satellite health** (V022 `satellite_health`, `satellite_outages`, 2026-10-09) | One row per health sample a satellite sends (about one a minute: its memory, fds, CPU, temperature and throttle flags, uptime, mic frames/s, queue depths, link rate and SSID, NetworkManager state, whether its gateway and this core answered; a spare laptop or phone may add its battery level and charging state and whether its mic is blocked), pruned to 24 h per room; and the last 20 outage reports per room (what the satellite's previous process life wrote down before it died: its last sample, the failed connects it saw, the self-check actions it took, why it exited). Numbers and short strings — never a transcript, a recording or a person. Household data on the device-read tier (`GET /v1/admin/satellite/{room}/health`): a paired device learns the room's SSID, uptime, whether a turn or call is open right now, and whether anyone has been reconnecting it, nothing more. The `/v1/admin/snapshot` (device read since security review round 7) carries only when the latest sample and report arrived, never their content. Written only from a session whose `hello` matched the room's pairing token. |
@@ -2661,6 +2775,12 @@ it and link there) and Settings → Privacy → **Command recordings** (the opt-
 recordings, below; it was called "Voice history" before 1.5.0, and its old address
 `#settings/voice-history` still opens it). Chat is not voice history: a
 home-server chat is kept until it is deleted (see [Data at rest](#data-at-rest)).
+
+Names as a hint to speech-to-text: with each voice command's audio the house
+also sends the household's people's names and the rooms' names to the speech
+service (the home one it already sends the audio to), so it spells them right.
+Nothing else goes with them, nothing logs them, and the `stt_name_hints_enabled` setting (on by
+default) turns it off.
 
 | | |
 |---|---|
@@ -2974,6 +3094,23 @@ and migration V018.
 | **"Only reminders for this device"** (per satellite, default off) | A row in `timer_own_only_rooms` turns it on: that satellite then announces only the timers and reminders set on it; the room a timer was set in always announces its own. Read open (`GET /api/satellites/{room}/timer-announcements`, and `timers_own_only` on every roster row) — anyone in the house may see how a room behaves, like `capture_commands`. Written on the **device tier** (`PUT` with the household token or an admin Bearer, plus the `X-Requested-With` header every write needs; the dashboard cookie alone is `403`), like volume and the room label, because it only changes what a room *says* — on, the room says less; off, the default, it announces every room's timers. It is neither a privacy control (command recording, which records audio, is the admin security tier) nor device configuration (the satellite config push rewrites the Pi and is admin), and the Android app, which holds only the household token, carries the same switch. |
 | **The dashboard's alert** | A card per fire in the corner of every open dashboard page, until dismissed (dismissals are per browser, kept in its own storage) or 30 minutes on. No browser notification and no sound: a plain-http LAN page is not a secure context, and Web Push would need a third-party push service. |
 | **What it sends anywhere** | Nothing new. No Web Push, no FCM: the phone learns of a fire over its existing socket to the Domovoi server while the app is open, from a background check it makes to that same server about every 15 minutes while it is not (two reads with the household token, from an alarm, not a service), or from its own alarm. **The background check goes only over Wi-Fi or Ethernet**: it sends the household token, usually as plain http to the server's private address, and off Wi-Fi it asks nothing (the timers already on the phone still ring). **On any network, the token goes out only after the server at the saved address has proved its identity** — a token-less `GET /api/health?challenge=` whose signed answer must match the key this phone pinned (see "Trusting a server before talking to it"): on a foreign Wi-Fi that reuses the home subnet, or a hotspot redirecting the port, whatever answers there gets that probe and, failing it, nothing — not from the background check, not from the open app's socket and reachability loop, not from a ringing alarm's confirm (which has no Wi-Fi gate and so used to send the token over mobile data too). Before 2026-10-08 the token went to whatever held the address, and the phone did not remember which network it was paired on. |
+
+## Routines (house-wide, admin-made)
+
+A routine (1.6.0, `domovoi/routines/`, migration V097) does several things
+the house already does, in order, when someone says its words, presses
+**run now**, or its time comes.
+
+| | |
+|---|---|
+| **Who makes and changes them** | An admin: creating, changing and deleting take `require_admin_mutation` (an admin Bearer; the dashboard cookie alone is `403`), with the pre-setup grace like the other daily-surface admin writes. A routine can act in every room on a schedule, so it is the house's setting, not one person's. |
+| **Who runs them** | The household: **run now** is device tier (the household token or an admin Bearer), and saying a routine's words works in any room, as any command does. A guest (no household credential) can't read or run one: a guest's typed chat turn naming a routine is answered "Only the household can run routines" and nothing runs (`Context.guest`, from `admin_auth.request_is_guest` on the chat's hop). A step does no more than the same words said in that room would; a routine grants nothing. |
+| **What the steps can do** | Only the fixed list the house offers (stop the music, set the volume, say something, read today's calendar and weather, play something, stop phones listening along, set a timer or a reminder) plus the steps an installed plugin registers. A core step runs as its spoken equivalent through the router's fast path, checked first to land on the handler it expects; no step ever asks a language model, and a step can't start another routine. Conditions are a fixed set of facts (the time, the day, whether music plays in a room, whether anyone has talked to Domovoi lately); there are no expressions and no code. |
+| **"Someone home"** | Domovoi can't tell who is home, and a routine doesn't pretend to: its nearest condition is "someone has (or nobody has) talked to Domovoi in the last N hours", read from the conversation log (a yes or no only; nothing about who or what). |
+| **What is stored** | Each routine's name, phrases, room, schedules, conditions and steps (the words of a "say something" step and a reminder's message included). The run log keeps the newest 20 runs per routine: when, how it was started (voice, chat, button, schedule), the room it was said in, and each step's outcome in plain words. No transcript and no person is kept in the log; each step's own command lands in `intents_log` and `conversation_log` as that command would (marked `utterance_trigger = 'routine'`). Deleting a routine deletes its log. |
+| **Who reads them** | The household tier (`require_device_read`): the household token, an admin Bearer or the dashboard cookie. Don't put anything private in a routine you wouldn't want every paired device to read. |
+| **What leaves the house** | Nothing new. A "today's calendar and weather" step reads the weather only when the internet answer allows it, through the same lookup as asking for the weather; a plugin's step does whatever that plugin does. |
+| **Schedules** | The Domovoi server's clock. Each scheduled time is claimed once in the database before it runs, so a restart, a suspend or a second core never runs it twice; a time more than five minutes old when the house sees it is logged as missed and never run late. |
 
 ## The web menu layout (house-wide, admin)
 
@@ -3553,8 +3690,81 @@ Faces and places have their own sections below.
   keeps every row (security review 2026-11-23, M10; V080). A file whose
   only change is its modified time, with the same fingerprint, keeps its
   results; a file moved to another library is matched by fingerprint and
-  keeps them too. Excluding a folder deletes its results. Turning faces
+  keeps them too. Excluding a folder deletes its results (its album memberships and hearts are kept aside and come back when it is included again: [Photos organizing](#photos-organizing-albums-favorites-places-memories)). Turning faces
   or places off deletes theirs (below).
+
+## Photos organizing: albums, favorites, places, memories
+
+Photos organizing (1.6.0; `web/backend/api/photos_organize.py`,
+`domovoi/media_understanding/organize.py`) adds a Timeline, Favorites,
+Albums, Places, "On this day" and "More like this" to Media → Photos.
+
+* **Albums live only in the database** (`photo_albums`,
+  `photo_album_items`, V105): the files are never moved, copied or
+  changed. An album is the whole household's by default, or **"Only me"**
+  (private to the person who made it, from a phone or browser that proved
+  it is theirs with its device key). A private album hides the *album*:
+  its name, cover and which photos are in it. The photos themselves stay
+  in Pictures, which the household already sees.
+* **Private means private, the admin included.** Anyone but the owner (any
+  other person, an unlinked browser, a shared screen, a device that only
+  *says* it is the owner's, and the admin) gets `404` for it, the same
+  answer as an album that doesn't exist, and its membership shows up in no
+  other answer: album lists and counts, a photo's albums and details, More
+  like this, "On this day" (on Photos or Home), search. This is stricter
+  than private chats on purpose: faces and places give an admin management
+  powers, not reading powers over one person's things. Deleting a person
+  deletes their private albums (never files) and keeps the household
+  albums they made.
+* **Favorites are each person's own** (`photo_favorites`, person and
+  photo). Only a phone or browser that is someone's can heart; the
+  household sees who liked a photo and can browse "Liked by …"; guests and
+  shared screens never see who liked what.
+* **Guests get no photos** (`401` on every route). **Shared screens** get
+  the Timeline, "On this day" and household albums only: no Favorites, no
+  Places, no place in any answer, and More like this without people or
+  places.
+* **Who changes albums** (owner, 2026-12-03): shared screens and browsers
+  that aren't anyone's only look. Making an album and adding or taking out
+  photos is a person's own linked phone or browser (or an admin); renaming,
+  changing the cover or deleting is the album's maker or an admin; only the
+  maker makes it "Only me", only its owner makes it everyone's again.
+  Enforced by the server (`403`).
+* **Places** follow "Use photo locations" (off by default): towns and "at
+  home" (within 10 km of the Home location, worked out inside the query),
+  never a coordinate; `409` while locations are off. No map view: a map
+  would need map tiles, and none are fetched.
+* **"On this day"** uses a photo's own EXIF date (never the file's time),
+  names the year, a household album and (places on, not a shared screen)
+  the town; never a person. Its Home card is off until an admin turns it
+  on, and is never shown to a guest or on a shared screen.
+* **More like this** runs only while "Understand photos and videos" and the
+  house's AI features are on (the button is hidden otherwise, the route
+  answers `409`). Its signals are the photo's tags and words, the albums
+  the caller may see, people (faces on, not a shared screen), the town
+  (places on, not a shared screen) and the date. Paging sends the ids
+  already shown; a forged list can only hide photos from its own sender.
+* **With "Understand photos and videos" off** (owner, 2026-12-03),
+  everything that needs no AI still runs: the hourly file walk (by
+  `stat()`), the fingerprint (to keep a moved file's albums), the photo's
+  own date and, with locations on, its EXIF position and town, at the
+  same capped read rate. Descriptions, tags, text, faces and More like this
+  wait for the switch.
+* **Removing a file removes it from albums and Favorites**: a delete
+  through Files, or a file gone past the walker's grace. **Excluding a
+  folder** is not a delete: its files' memberships and hearts are kept
+  aside with the file's path, size and fingerprint (`photo_parked`) and come
+  back only to the same file (same size and fingerprint) when the folder is
+  included again, wherever in the library it now is: a different file saved
+  under the old name joins no album and nobody's favorites. A file deleted
+  through Files while its folder was excluded drops them for good.
+* **With "Understand photos and videos" off**, nothing worked out earlier
+  is shown or searched: Photos, a photo's or video's details (captions,
+  tags, text, frames, transcript, summary, faces) and search, which then
+  matches file and folder names, plus the town (EXIF GPS and the offline
+  town list, no AI) while locations are on. Voice and chat say it is off.
+* **Photos search** (`/api/media/search`, the phones' Timeline and search)
+  no longer lists a file that vanished but is still in its grace period.
 
 ## Faces and people
 
@@ -3816,6 +4026,11 @@ that enrolment off and sets away chat up again. And **every enrolment and
 every key replacement writes a line** admins see on System → Chat from
 away ("Away chat was turned on for Pixel 8, 21:31", "…set up again"),
 with each phone's last setup time, so a surprise one is seen and removed.
+Per phone the house also keeps whether its last away connection used the
+future-proof handshake (one yes or no, no time), which that page shows as
+"Chat from away is future-proof on this phone." or "This phone needs an
+app update for future-proof protection."; setting the phone up again
+clears it.
 What's left, accepted for 1.5.0: someone on the home network at setup
 who also intercepts every later status check at home can keep keys of
 their own enrolled for that phone until its first clean check (or an
@@ -3933,8 +4148,12 @@ company server in between
 (Settings, `friend_houses_enabled`). While it's off, nothing runs and
 nothing connects: no keys are made, no image is built, no daemon starts.
 
-**How houses reach each other.** Each house runs C tor in a container the
-core builds itself (`domovoi-tor`; docs/CONTAINER_GUARD.md). A house is
+**How houses reach each other.** Each house runs C tor in two containers
+the core builds itself, from one image (docs/CONTAINER_GUARD.md): the
+**serving** Tor (`domovoi-tor`) runs this house's onions and has no SOCKS
+port at all, and the **client** Tor (`domovoi-fh-torclient`) dials friends
+through its SOCKS socket with the keys this house holds for their onions,
+and runs no onion of its own (1.6.0, R8M-STRANGER-2). A house is
 an onion service with client authorization: only its friends hold a key
 that lets them find it at all. The Tor network carries the connection, so
 neither house learns the other's IP address and no Coders Farm server is
@@ -3944,7 +4163,12 @@ about the network, not an absolute one. The container's only openings are
 unix sockets in a folder it shares with the core: no control port and no
 TCP port, so nothing else on the box or the LAN can use it as a proxy.
 The internet answer "never" **stops the container**, not just Domovoi's
-calls.
+calls. The container has no restart policy, so Docker can't bring it back
+by itself (after a reboot, say) with an old answer: only the core starts
+it, with the settings in force at that moment. A Tor that crashes is
+started again by the core within a minute, unless the answer is now
+"never" or Friend Houses is off; after 5 crashes in 10 minutes the core
+stops trying and the Friend Houses page says so.
 The installer also fences the container's network off with firewall rules,
 so it can reach the internet but not this server's own ports or the rest of
 the home network (docs/LINUX_HOST.md, "Friend Houses' firewall"). The
@@ -3964,18 +4188,30 @@ the core like the Tor image (`domovoi/Dockerfile.fh-listener`: the same
 pinned Debian base, Debian's Python and cryptography, and only the
 listener's own modules). The container has **no network at all**, a
 read-only root, no capabilities, no new privileges, no variables from the
-core's environment and no logs kept by Docker. It sees three things: the
-house keys and the listener's files (the friend list, this house's hello,
-the open friend files), both read-only, and the folder its two sockets
-live in, which holds nothing else (Tor's SOCKS socket is elsewhere). So a
+core's environment and no logs kept by Docker. It sees three things: a
+reduced key file and the listener's files (the friend list, this house's
+hello, the open friend files), both read-only, and the folder its two sockets
+live in, which holds nothing else. The serving Tor resolves those sockets
+in its own view, and that view holds no SOCKS socket and no control port;
+the client Tor, which has the SOCKS socket and the friends' keys, never
+mounts the listener's folder. So nothing the listener can place there, a
+link included, leads a Tor to a way out (R8M-STRANGER-2). So a
 defect in the listener can't read the database, the settings or the
 house's files, can't change who is a friend, and can't reach the network:
 the most it can do is say something false to the core over its pipe, and
 the core checks every event again before acting on it. The container ends
 with the core, and the guard pins its image (docs/CONTAINER_GUARD.md).
-What a defect there could still read is the house keys, which the
-listener needs to answer the handshake; and it shares the kernel with the
-rest of the server, like any container.
+What a defect there could still read is the house's session key and
+public key, which the listener needs to answer the handshake, and one
+secret per open friend file (the core derives each from the house key and
+lists it in the file's entry): the key file the container is given has
+neither the house's signing seed nor its ML-DSA seed, so a taken-over
+listener can't sign anything as this house. It shares the kernel with the
+rest of the server, like any container. The core also doesn't take the
+listener's word for what ends a friendship or uses up a friend file: a
+`request` event naming a house that is already a friend only lists the
+request beside the friend, and the admin's accept replaces the old
+friendship.
 
 What the listener parses is small and bounded. Most frames have a fixed
 size and layout. Since 1.5.0 two don't: a friend's `CAPS` (at most 1,059
@@ -4105,8 +4341,9 @@ with **every piece of text as `FriendText`**, on every delivery.
   for). The plugin's `sdk.speech` lines get the same filter and cap.
 
 **Limits that keep one house from swamping this one.** A friend can send
-at most 60 messages an hour (text and list changes only: plugin mail
-never spends it); plugin mail has budgets of its own, each a sustained rate
+at most 30 messages in any 5 minutes and 300 an hour (text and list changes
+only: plugin mail never spends it; over either, a message is refused and the
+friend's house keeps it and sends it again later); plugin mail has budgets of its own, each a sustained rate
 plus a burst: 2,400 an hour per friend and app (burst 120), 3,600 an hour
 per friend over all its apps (180), 16 MiB an hour per friend (1 MiB),
 7,200 an hour for the whole house (360), and 64 MiB an hour of it
@@ -4129,7 +4366,14 @@ until it expires (1–30 days). Nothing happens unless an admin here
 accepts. While any file is unused, the house runs a second, open onion
 service for requests (the pairing address), rate-limited and answering
 only for open files; it is deleted, and a new address made for the next
-file, as soon as none is left. The file's secret isn't stored: it is
+file, as soon as none is left. That address is open by design, so it can
+be flooded: at most 4 callers wait to name a file, and a fifth closes the
+oldest, so someone who knows the address (it is in every friend file made
+while it lives) and opens connections faster than a real asker's first
+message can arrive keeps real requests out for as long as they keep at it.
+Nothing is stored or shown, and the asking house simply tries again
+(R8M-STRANGER-6); an open service with no proof-of-work can't fully avoid
+it. The file's secret isn't stored: it is
 derived from the house key when needed, so a database dump can't be used
 to answer a file. Making, listing and cancelling files, and everything that changes who is
 trusted or what the house does (accepting, alert levels, marking a code
@@ -4151,7 +4395,9 @@ except by a 1-in-1,000,000 chance per try, and the tries are limited by
 the 20 requests an hour above and by the file's expiry. A request broken
 off after the two houses' random values are out counts as a try: the
 inviting house closes the friend file after three (runs in parallel
-included: each holds a try until it ends), and the asking house
+included: each holds a try until it ends; the core keeps each file's count
+in its database and lists it for the listener, so a listener restart
+doesn't give the tries back), and the asking house
 stops retrying on its own after one and says so (withdraw and import the
 file again, or ask for a new one). Comparing codes
 (by phone, in person) is optional; a friend shows "Not verified" until
@@ -4196,8 +4442,8 @@ the friend's house keeps this house's signed messages.
 The connection uses fresh keys each time, so a stolen house key doesn't
 unlock recorded traffic. A message waits in the sender's outbox until the
 friend confirms it is stored, and is shown as "Not delivered" after 7
-days. A friend can send at most 60 messages an hour, and keep at most
-5,000 in this house's inbox.
+days. A friend can send at most 30 messages in any 5 minutes and 300 an
+hour, and keep at most 5,000 in this house's inbox.
 
 **What a new message does** is set per friend by an admin, and starts at
 the least intrusive: only the inbox. It can be turned up to announce who
@@ -4207,13 +4453,37 @@ unlock the door" can't wake a speaker in the next room), loosely (respelled,
 spaced out or in look-alike letters) and as the last step, on the whole
 sentence about to be said, after the speech cleaner has nothing left to
 change; the text is cut
-at 400 characters, and one friend's announcements are spaced a minute
-apart. Rooms in quiet hours stay quiet. Anyone in the room hears what is
+at 400 characters (the whole line, however many messages it carries, R8M-FRIEND-9),
+and one friend's announcements are spaced a minute apart. Rooms in quiet hours stay quiet. Anyone in the room hears what is
 read aloud, which is why it isn't the default. Message text never goes
 to the chat model.
 
 Removing a friend keeps the conversation, marked "no longer a friend", so
 it can be read or exported before it is deleted.
+
+**Removing tells the other house (1.6.0).** Before anything here is torn
+down, this house sends the friend one signed notice (an envelope of its own
+kind, signed under its own context, with no content but its version): the
+other house learns only that this house removed it, and when (it already
+knows who this house is). It drops the friendship on its side and shows
+"<house> removed you as a friend"; messages, shared photos and files that
+already arrived stay at both houses, and shares still on their way end. The
+notice is tried for a few seconds while the friend's keys are still here;
+an offline friend gets it when it comes back, for at most seven days, during
+which this house keeps only what reaching that one house takes (its keys,
+Tor's client key for its onion, how it accepts calls, and the signed
+notice), never a way for it to reach this house. Only a house that said it
+reads the notice gets it (each house says so to its friends whatever is
+turned on); an older house is never sent it (it couldn't read it) and sees
+no error. A notice from a house that isn't a
+current friend, one for an earlier friendship with the same house, or one
+that arrives again, changes nothing: each notice names the friendship it
+ends. A friend removed in the friendship's first moments, before its house
+said it reads the notice, keeps a way to call this house for at most 24
+hours, for saying that only (nothing else it sends is taken), so the
+notice can follow; after 24 hours the notice is dropped and that way in
+closes. **Blocking
+sends nothing.**
 
 **Blocking** is removing, plus three things. The house's key is kept on a
 blocked list, and anything signed by it is refused: it can't ask to be a
@@ -4227,11 +4497,65 @@ it is kept. Unblocking only lifts the refusal: the house is not a friend
 again until it asks with a new friend file and an admin accepts.
 
 **Presence.** Friends show as "Online" when this house has heard from them
-in the last 15 minutes (a message, a list change, or a check it makes every
-10 minutes on friends it hasn't heard from), and otherwise "Last seen" with
-a time. It says only that the other house is running and reachable, never
-who is home. The check is the same kind of call a message makes, so a
-friend learns no more than it already could by sending one.
+in the last 15 minutes, and otherwise "Last seen" with a time. It says only
+that the other house is running and reachable, never who is home. Since
+1.6.0 the house checks only its **close friends** (up to 8, picked by an
+admin): every 10 minutes for any it hasn't heard from. Other friends are
+never checked on a timer; the house connects to one only to send something,
+to tell it a new address, or once when someone opens its card (at most once
+every 10 minutes). So fewer friends learn when this house is on, and its
+Tor connection does far less work. When the house starts it tells only its
+close friends it's back (and friends it has something waiting for), four at
+a time. A check is the same kind of call a message makes, so a friend
+learns no more than it already could by sending one.
+
+**At most 150 friends.** The house's friends-only Tor address admits only
+friends: each friend's key is listed, encrypted, in the address's published
+descriptor, and Tor limits a descriptor's size. Measured on the real Tor
+network, 368 friends fit on one address with Tor's default 3 introduction
+points (fewer with more); at 369 Tor stops publishing the descriptor and no
+friend can reach the house at all. Domovoi stops well short of that: at most 150 friends,
+counting requests sent and friend files not used yet. Adding one more is
+refused with "This house has reached 150 friends, the most Domovoi supports.
+Remove a friend to add another.", and a house asking to be friends is told
+the house is full. A house that already has more keeps every friend and
+can't add another until it's below 150. A test keeps the friends' address
+at Tor's default introduction points, since more would lower the limit.
+
+**Several hidden addresses, 64 friends each.** To spread that limit, a house
+keeps its friends over several friends-only addresses of its own ("shards"),
+64 friends each, each with its own key and its own list of friends' keys. The
+first is the house's address from before; another is made only when every
+earlier one is full (and the 150 cap above stays, so a house reaches a second
+address only past 64 friends). A friend's key sits on its own address (and,
+while it is being moved, on the one it is leaving too), and a friend is only
+ever told the address this house wants it on: no connection carries the
+signed statement of an address the friend is not meant to use, whichever
+address's socket it called on. **A friend's new address is a claim until this
+house has reached the friend there** (R8M-FRIEND-2, -5, -6): a signed statement
+naming another address is held, this house calls that address itself, and only
+a session there that proves the friend (its own key) makes it the friend's
+address; until then the old one stays in use, whether or not the named address
+belongs to another friend, so what a friend can see after naming an address
+does not depend on this house's other friends, and a friend cannot hold an
+address that is another house's. A friend may have one new address looked at
+an hour (each one costs a Tor key file and a reload), and an address that is
+not a valid onion key is never written to Tor's key folder. An accept that
+names another friend's address is answered "not stored", so the accepting
+house keeps trying and its page shows the friendship isn't made yet. Nothing
+on the wire changes, so friends on any earlier version see an ordinary
+address. Each address's key is in the whole-house backup; if one comes back
+missing after a restore, its friends are told the new address and the Friend
+Houses page says so. Admins can see the addresses, shut by default, under
+"Advanced" at the bottom of the page; nobody else is shown them. A house that
+has more friends on one address than it holds moves the extra ones, a few at a
+time and only on the house's own decision. The friend is told the new
+address only two minutes after the reload that included its key (a time, not
+a check: the house knows the signal was delivered, not that Tor serves the
+key yet). Its key is on both addresses until it has called in on the new one,
+or for seven days after it was told, and then comes off the old one. A friend
+that was never told is put back on its old address after seven days, and is
+not picked again for seven days.
 
 **By voice.** "Any messages?" says how many are new and from which friend
 houses, never the text. "Read my messages" reads them aloud (five at a
@@ -4265,7 +4589,8 @@ only touch the one list its share is linked to here. A list a friend
 offers waits for someone in the household to accept it, and declining
 tells nobody. Text a
 friend adds to a list is cleaned, cut at 200 characters, and has every
-wake phrase taken out before it is stored, because the Lists voice
+wake phrase taken out before it is stored (off the core's event loop, and
+for at most 12,000 characters of one friend's batch; R8M-FRIEND-3), because the Lists voice
 handler reads items aloud. Either house can stop sharing at any time;
 both keep their copy.
 
@@ -4280,6 +4605,358 @@ both keep their copy.
 - Encryption is **between houses**, not end to end between people: the
   admins and the software of both houses can read what's stored there.
 
+### Photos between friend houses (1.6.0)
+
+A household album, or a few selected photos, can be shared with a friend
+house over fast transfer. What protects each side:
+
+* **Only pixels and a date leave.** The sending house rebuilds each photo
+  from its pixels (orientation applied, colour converted, the ICC profile
+  dropped) and writes exactly one detail into the new file: the date taken,
+  to the minute, as a UTC time (the time zone the camera was set to, which
+  can show where a photo was taken, is read to find the moment and never
+  kept or sent; R8M-FRIEND-8). GPS and every location field, camera make, model and
+  serial numbers, maker notes, the embedded thumbnail (which can show the
+  uncropped original), XMP (face names, edit history), IPTC, text chunks,
+  comments and the file name never travel. Tests feed photos carrying each
+  of these and read the output with our own parser.
+* **Photo ids** are `HMAC(house secret, friend's house key, SHA-256 of the
+  original, resize flag)`, cut to 16 bytes: stable for one friend (so a
+  photo isn't sent twice), different for every friend (two friends can't
+  compare ids), and never the original's hash.
+* **The offer** is a small signed envelope over Tor, under its own signing
+  context (`domovoi-fh-share-v1`), charged to fast transfer's signalling
+  budget, never people's messages'. It names the sender as their house
+  names them ("<person> at <friend>"): the house signs it, not the person.
+  The photos move only over fast transfer, never over Tor.
+* **Who:** a linked adult or an admin shares and sends; children, shared
+  screens and unlinked browsers never. With face recognition on, a photo
+  showing someone marked as a child waits for an admin's OK, and so does a
+  photo the face check has not scanned yet (no face rows is not the same as
+  no faces). In a shared album such a photo is left out of the offer until
+  it has been scanned, then goes if no child shows. A picture sent as a file,
+  or inside a folder, goes through the same check (a picture is told the same
+  way as when its location is cut out: by its name, else by what its first
+  bytes say); one the house does not catalogue as a photo (in Documents or on
+  a drive) cannot be checked, so it waits for an admin's OK too. Pictures
+  inside an archive (a .zip file the person picks) are not looked at: the
+  check sees the archive as one file. Adding photos to an album that is already
+  shared with a friend house needs the same right as sharing (the "Only
+  admins may share" setting, and the responsibility notice), and the record
+  names the person who added them. A private album is shared only by its
+  owner. The receiving house's admin allows each new
+  sender once; then linked adults accept. Children can't accept.
+* **Passing on:** a received photo, a "From <friend>" album or an album
+  that follows a friend's has no send control, and the server refuses a
+  request of only received photos (`409 received_item`) on every send
+  path; an album holding received photos sends only the house's own. This
+  is Domovoi not offering it, not a promise it can't happen: a person can
+  "Make my own copy", and anyone can photograph a screen. Each send sheet
+  says the friend can make their own copy of anything sent.
+* **Arriving:** core checks the share's index against the signed offer
+  (and every item's size in it against the size in the offer that was
+  accepted: a different size, or an item the offer did not have, stops the
+  share) and each finished file against the index, then decodes it only in a
+  decode-only container (no network, read-only, no capabilities, a memory
+  cap, a time limit per photo, the 40-megapixel cap checked from the header
+  before anything is decoded) in one of two fixed slots the container
+  guard expects, running only the image the core built and recorded. Only
+  raw pixels come out; core checks the
+  buffer is exactly width × height × channels bytes and encodes the stored
+  file itself, with the date from the signed offer when it is sane. Folder
+  names that come from the friend (their name, their album's title) are
+  cleaned like file names. Received photos' thumbnails and understanding
+  run on this house's rebuilt file.
+* **One way:** only the sharing house's album changes apply; a friend's add
+  or remove for an album it doesn't own is refused and logged. A photo
+  deleted here is never sent again, and the sender isn't told.
+* **Faces** of received photos are grouped only among themselves, never
+  named or suggested as one of this house's people (so they can't link to a
+  child's rules by accident), are never sent anywhere, and are deleted with
+  the photos or when the friendship ends.
+* **Logged:** each share (direction, friend, purpose, sending person or the
+  name the friend gave, counts, bytes, who accepted, declined or cancelled
+  it and when, the signed offer) and its items (date-based name, type,
+  size, final SHA-256, where it landed). Never internet addresses, keys,
+  tokens or contents. Kept like Friend Houses history.
+* **Speed:** the household's "use at most N Mbit/s" applies to the photos
+  this house sends.
+* **Staging:** prepared photos wait in the helper's outbox, which the
+  helper mounts read-only (a test pins the mount options); partial files in its inbox are deleted when a
+  share ends, expires (14 days without progress) or is cancelled.
+
+### Files between friend houses (1.6.0)
+
+Any file or folder in Files can be sent to a friend house over fast
+transfer (⋮ "Send to a friend"; never from the Music, Videos or other
+library pages). What protects each side:
+
+* **Who:** the same people as photos: a linked adult or an admin sends;
+  children, shared screens and unlinked browsers never. The route answers
+  `404` while the feature is off for the caller, so it isn't discoverable.
+* **What goes:** each file as it is, from a snapshot in the helper's
+  read-only outbox (a hard link on the same disk, else a copy). A folder
+  goes as one zip made by the house's own writer: links and devices are
+  left out, and so are secret-shaped names (`.ssh`, `.env`, key files),
+  counted on the sheet. JPEG, PNG and WebP go **without their location**
+  by default (the GPS block is cut out of EXIF, XMP, IPTC and PNG text are
+  dropped, the picture data is copied byte for byte); HEIC, camera RAW,
+  TIFF and videos keep theirs, and the sheet says "Keeps its location"
+  before anything is sent. The cleaner runs when the sheet is made, so a
+  `.jpg` that is really something else says "Keeps its location"; a file
+  the sheet promised to clean goes cleaned or not at all. A JPEG ends where
+  its main picture ends: a second picture, a motion photo's video or a
+  gain map after it (each can carry its own location) doesn't go. A
+  folder's files are opened without following links at the moment they
+  are zipped. File names travel (they are what the friend sees); folder
+  paths and library names don't.
+* **Program flags** (shown to both sides, the receiver's check counts):
+  by name (`.exe .dll .bat .cmd .ps1 .vbs .js .jar .apk .msi .lnk .scr
+  .com .sh .app .docm .xlsm .pptm .hta .wsf .reg .url .desktop .pkg .dmg
+  .iso .img .vhd .xll .dotm .xltm .potm .ppam .xlam .one`), by content
+  (MZ/PE, ELF, Mach-O thin and fat, `#!`), an Office file with macros
+  (`vbaProject.bin`), a zip holding any of these (read through SafeZip,
+  never unpacked); "Locked zip: can't be checked", "Contains a zip: can't
+  be fully checked", and "Old Office file: can't be checked" for `.doc
+  .xls .ppt`. Flags inform; they don't block.
+* **Receiving:** a share bigger than this house's limits, or one that
+  would take the disk under its floor (5% or 10 GB) once the shares
+  already accepted and not yet arrived are counted too, is refused before
+  anyone sees it, and the sender is told why. The floor also holds while
+  bytes arrive: the disk is looked at again as data comes in, and a share
+  that would go under it pauses (its progress is kept) until there is room. Otherwise a card waits for a
+  person: each item with its flags, where it lands, the free space after,
+  and "Domovoi checks the size and the type, not what's inside". An admin
+  can let a friend's files in without asking up to N GB a share (off by
+  default), never for a flagged item or a sender not allowed yet. That
+  decision is made before anything moves, on the names and on the flags
+  the sender's house reports, so a locked zip, a zip inside a zip or a
+  program under an innocent name can come in without asking; it is
+  flagged by its content when it lands, and is never opened. Each
+  finished file is re-hashed against the signed index, checked for
+  programs again, named cleanly (no paths, device names, control or bidi
+  characters, leading dots; at most 100 bytes; " (2)" on a clash) and
+  moved into Documents → From <friend>, mode 0644: never executable,
+  never opened.
+* **The received mark** (`friend_received_files`) follows the file through
+  Files' moves; a zip, an import or an extract made from a marked file is
+  marked too; a Files write whose mark can't be written is undone (a move
+  put back, a zip, import or extract removed), and an arriving file's
+  mark is committed on its own before any of its bytes are at a path in a
+  library (the file is written under a hidden name beside its place and
+  renamed in whole; if anything fails the file and the mark both go), so
+  no other part of the house can see the bytes before it can see the mark
+  (R8M-FRIEND-1). Paths are compared in NFC and lower
+  case, so a volume that ignores case or folds Unicode (a Mac's APFS, FAT,
+  exFAT and NTFS drives) can't reach a marked file by another spelling. While a file is marked and its bytes are the friend's, the
+  house's own readers stay away **wherever it is**: no thumbnail or video
+  poster is made, the media catalogue leaves it out (no understanding, no
+  faces), the music indexer doesn't read its tags, and reading aloud,
+  printing, "Ask about this document", co-editing and the Documents
+  editor's server-side parsers refuse it; the audiobook indexer doesn't
+  read a received book. The web print route knows which Files file it
+  prints only from what the page sends with the bytes: Files hides Print on
+  a received file, and the route refuses one it is told about, but bytes
+  sent without that note are printed like any upload. A person opens it in their own browser,
+  under the inline allowlist, or downloads it. Only "Make my own copy" makes
+  an unmarked copy. Photos received as photos (rebuilt from pixels here)
+  are marked too, for sending on, but the house reads them like its own.
+* **Nothing a friend sent renders on the dashboard's origin:** Files'
+  download is always an attachment with `nosniff`, and now also with
+  `Content-Security-Policy: sandbox` for any type the inline allowlist
+  doesn't vouch for; Documents' and Images' raw serves use the allowlist.
+  A test serves a received `.html`, `.svg` and `.xml` through each route
+  and checks none renders inline.
+* **Passing on** is a courtesy, not a lock, exactly as for photos: every
+  send path leaves marked files out (`409 received_item` when only those
+  were picked), and the sheet says the friend can make their own copy of
+  anything sent.
+* **Logged:** the share and its items (name, type, size, final SHA-256,
+  flag, where it landed), as for photos. Never contents.
+
+### Faster direct connections between friend houses (1.6.0)
+
+"Fast transfer" lets two friend houses connect straight to each other over
+the internet for bulk data (photos and files, from later 1.6.0 releases),
+instead of through Tor, which is too slow for them
+(`domovoi/friend_houses/direct*.py`, the helper in `domovoi/fh_direct/`).
+It is **off** until an admin turns it on, and then off per friend until
+an admin turns it on for that friend.
+
+**What Tor still does, and what it doesn't.** Tor carries only the
+coordination: small `DIRECT` frames on the existing friend session
+(protocol 3), parsed in the listener's container (size, then header, then
+type, then exact length) and again in core. Bulk data never goes over
+Tor, and never falls back to it: when no direct link can be made, the page
+says why and waits. There is no relay or hole-punch service of any kind,
+no public directory, and nothing run by Coders Farm.
+
+**What the friend learns.** A direct link needs each house to know the
+other's internet address, which shows roughly where a house is and which
+internet provider it uses. So, besides turning fast transfer on:
+
+- an admin must accept a **data-use warning** first (a monthly data cap
+  counts what is sent and received);
+- for each friend, an admin must agree that **this friend's house may see
+  this house's internet address**. Addresses are sent only when both houses
+  have agreed, only inside the authenticated Tor session, and only for an
+  attempt one of the two houses started. Taking the consent back stops new
+  attempts at once and ends a live one.
+
+`STATUS` frames tell a friend whether fast transfer is on for them, whether
+consent is given, and what kind of router this house has (UPnP or not,
+"keeps the port", carrier NAT): never an address.
+
+**Who else learns the address.** To learn its own public address, the
+helper asks two servers from an editable list (by default only
+`stun.nextcloud.com` and `stun.freeswitch.org`, run by open-source projects;
+no big-company servers), only when a Test or an attempt needs it. They see
+this house's address and the time, nothing else. **Don't ask outside
+servers** (off by default) stops that; Domovoi then uses only UPnP, a port
+forward and a guess. Nobody else learns anything: no directory, no
+announcement, and the helper sends UDP only to the router (UPnP/NAT-PMP,
+SSDP on the home network), a STUN server during its lookup, and a friend's
+addresses during a live attempt. Anything else is refused inside the
+helper.
+
+**The router.** With UPnP on (the default), the helper asks the router to
+open one UDP port (6372 by default, changeable), only to this computer,
+**only while a Test or a transfer runs**, with a one-hour lease as a
+backstop, and removes it after (owner decision, 2026-12-02). Never TCP,
+never a range. A port forward made by hand is never required.
+
+**The socket.** Only the router mapping is limited to a Test or a transfer.
+The helper's own UDP socket is bound on all interfaces from the moment fast
+transfer is turned on until it is turned off (or the internet answer is
+"No"), so a device on the home network can always send to that port in the
+meantime; a packet that is not a probe with the right MAC, or a reply to a
+question the helper asked, gets no answer.
+
+**The direct link.** For each attempt each house makes a fresh key pair
+and a random 32-byte token half, sent over Tor. The link is UDX (reliable
+streams over UDP) with secret-stream on top (a Noise handshake, then
+XChaCha20-Poly1305 on every byte). Each side refuses the link unless the
+other's key is exactly the one sent over Tor for this attempt, and the
+first message each side sends is an HMAC of both token halves over the
+handshake hash. Hole-punch probes carry only a MAC'd attempt id and a
+counter; a probe with a wrong MAC gets no answer at all, so to a scanner
+the port looks closed, and an answer is never larger than the probe. At
+most 16 address pairs and 4,000 probes per attempt; no "try harder" probe
+spray (owner decision, 2026-12-02). The keys and tokens are forgotten when
+the attempt ends.
+
+**What arrives is checked.** Data moves in 1 MiB chunks, each hashed with
+SHA-256 against a hash list whose own hash came over Tor; a damaged chunk
+is asked for again, and three bad copies of one chunk (or 64 in a share)
+end the share. Every chunk is compressed in transit, and decompression is
+capped at the chunk's declared size. Daily limits (defaults: 20 GB a day
+from each friend, 50 GB a day into the house, 50 GB a day out, of which one
+friend may use at most half; an admin changes them; a friend that asks again
+for a share already sent more than 10 times ends it, R8M-FRIEND-4) and at most one attempt per friend, four per house and 30 an
+hour per friend bound what a friend can make this house do.
+A sending house never has more than one chunk read and unsent per link,
+whatever order a friend's requests arrive in; requests that pile up on a
+link are held back by the transport's own window, and a friend that keeps
+sending past a fixed backlog has its link ended.
+
+**The helper's box.** `domovoi-fh-direct` is the only Domovoi container
+with **host networking** (UPnP discovery is LAN multicast, and a Docker
+bridge would rewrite the port). That is its biggest exposure, so it
+otherwise has nothing: a non-root user, a read-only root, every capability
+dropped, no new privileges, Docker's default seccomp, a 256 MB memory cap
+with no swap, no database and no keys, and only its two staging folders
+(the outbox read-only). Its JavaScript dependencies are pinned in a
+lockfile with integrity hashes, every licence is permissive, and CI fails
+if a package that carries a public directory or a relay ever enters the
+tree. The house never runs npm: the release vendors the modules
+(`domovoi-fh-direct-modules.tar`, made by the same script in CI and in the
+release and listed in its SHA256SUMS), and a house uses that file only
+when its SHA-256 is the one its own code pins
+(`domovoi/fh_direct/vendor.json`); until then the page says fast transfer
+isn't available yet. On a Windows house the helper's UDP port gets one
+Hyper-V firewall rule, from any address, added by Setup or an update while
+fast transfer is on. Turning fast transfer off does not remove it at once
+(DomovoiHost isn't an administrator): it goes at the **next update or Setup
+run**, or now with `Remove-NetFirewallHyperVRule -Name Domovoi-FastTransfer-6372`
+as an administrator. Nothing of Domovoi's listens on that port while the
+helper is stopped
+([WINDOWS_HOST.md](WINDOWS_HOST.md#fast-transfers-firewall-rule)). The
+internet answer "No" stops the helper. A Mac house shows fast transfer as
+not available yet: there the helper would have to run on the Mac itself,
+outside the VM.
+
+**What is logged and stored.** Per attempt: the friend, the purpose, which
+step worked or the reason it failed, bytes, and NAT labels ("keeps port",
+"carrier NAT"), kept 90 days (`friend_houses_direct_attempts`), plus daily
+byte counts. **Never** an internet address, a key, a token or any data: log
+lines pass a redaction filter as a backstop. Addresses appear only live on
+the Test screen, and in the text for a helper only when the person ticks
+"include my addresses".
+
+### Future-proof connections (1.6.0, post-quantum hybrid)
+
+Someone could record encrypted traffic today and keep it until a large
+quantum computer can break X25519, the key exchange Friend Houses and away
+chat rest on ("record now, decrypt later"). Since 1.6.0, every connection
+between two upgraded houses (and between an upgraded house and an upgraded
+phone app) also runs a post-quantum key exchange, **ML-KEM-768** (FIPS 203),
+and mixes both secrets into the session keys, so breaking X25519 alone is
+not enough. People see it as a **"Future-proof"** badge on a friend's card,
+with "What does this mean?" one tap away; nothing is shown for a friend that
+hasn't updated yet. It is always on, with no switch. The byte layouts are in
+[FRIEND_HOUSES_WIRE.md](FRIEND_HOUSES_WIRE.md).
+
+- **What it protects:** what houses say to each other after the handshake
+  (messages, shared lists, plugin mail, fast-transfer signalling), the
+  friending exchange (pairing v3, including the reach key it carries), and
+  away chat. A fresh ML-KEM key per connection; every sending direction
+  rekeys at least every 10 minutes; connections are redialled after 24 hours.
+- **No downgrade between upgraded houses:** a friend once seen to speak the
+  new handshake is called with it only, and its old-style calls are refused.
+  A failed new-style call falls back only if the stream closed before the
+  answer, and even then the fallback says "I speak the new one" first and
+  sends nothing else until the other house answers: an upgraded house closes
+  instead, so interference makes a call fail, never makes it classical. The
+  "fell back" memory (a day of old-style first calls) is made only once the
+  other house has shown it is older, by answering the old-style call.
+- **Long-term identity, prepared:** each house makes an ML-DSA-65 key (kept
+  with its other keys in `house-keys.json`, and beside the server identity
+  for away chat; both in the whole-house backup). Only a hash of it is sent,
+  inside the signed address statement, and friends pin it from first sight
+  (from any verified statement at the issue time they hold or later, so the
+  v2 statement a house signs beside its v1 one is not missed).
+  Nothing signs with it yet; it lets a later Domovoi switch signatures
+  without anyone re-friending. A house restored without that key says so
+  instead of quietly making a new one.
+- **The admin's allowance:** if a pinned friend went back to an older
+  Domovoi, connections stop and its card says "Can't connect safely". An
+  admin may allow that one friend without the extra protection for at most
+  7 days (it ends sooner once they update); it is logged and shown on the
+  card, and never resets the pinned key.
+- **Away chat's own readiness:** chat from away follows its own checks (core,
+  listener, the house's ML-DSA key beside the server identity), not Friend Houses'
+  key state, and the listener is told again whenever they change. While a
+  listener has not finished starting the house closes a classical hello from a
+  pinned phone or an updated app instead of answering it, counted from that
+  listener's own start; the first phone's enrolment waits a bounded time for
+  the house to say it speaks the new handshake (or that it can't) before it is
+  signed, and keeps nothing if neither comes.
+- **Only when it works:** a house uses it only when both its core and its
+  Friend Houses listener passed an ML-KEM self-check at start; otherwise it
+  stays classical and says "This house can't make future-proof connections
+  right now". The listener container now uses the same pinned, hash-locked
+  `cryptography` release as the core (its OpenSSL has ML-KEM) instead of
+  Debian's older package.
+- **What it does NOT cover:** Tor itself (onion addresses, Tor's own
+  handshakes and client authorization stay classical until Tor ships
+  post-quantum handshakes); the handshake payloads, which say which houses
+  or phones talked (not what they said); metadata such as timing and sizes;
+  anything sent before both sides updated; data stored on the house or the
+  phones; and fast transfer's bulk data until that transfer itself says it
+  is protected. Signatures (house keys, the server identity) stay classical
+  for now: forging one needs a quantum computer at the moment of the
+  handshake, not years later.
+
 ## The container guard (what it does and does not detect)
 
 Owner decision 2026-10-11: a container Domovoi expects that fails alerts
@@ -4291,7 +4968,7 @@ admin reviews them (docs/CONTAINER_GUARD.md). Migration V024
 
 | | |
 |---|---|
-| **What it detects** | An expected container missing, stopped, crash-looping or unhealthy, and Docker not answering (only where the database isn't in that Docker — below). A compose or plugin container on another registry image of its own repository than its pin: a failure, "recreate it". As tampering: any running Domovoi container — expected right now or not, a one-off `compose run` included — on an image from another repository than its pin or with no registry provenance (compose services and plugins that pin by digest; a disabled plugin's container against its declared repository), a different repository:tag (plugins that pin only a tag; another tag of the same repository from the registry is "outdated", a failure), or a different image ID than the music player image the core built. An unknown running container wearing the compose project's label or the music player prefix. Privileged mode, the host's network or process namespace, or a bind mount of the Docker socket or the host's root (`/`, or the system drive on Windows — not another drive's root) on any container that is Domovoi's, when its declaration allows none of it; since 1.5.0 also, as an amber failure (no freeze) in 1.5.0, capabilities added beyond Docker's defaults, host devices, seccomp/AppArmor/system paths `unconfined`, the host's IPC, UTS or user namespace, and bind mounts of `/etc`, `/proc`, `/sys`, `/var/lib/docker` or the folders that hold the Docker socket (docs/CONTAINER_GUARD.md, T3). The pins are read from the committed compose file (`git show HEAD:…`), so editing the file on disk doesn't move them. |
+| **What it detects** | An expected container missing, stopped, crash-looping or unhealthy, and Docker not answering (only where the database isn't in that Docker — below). A compose or plugin container on another registry image of its own repository than its pin: a failure, "recreate it". As tampering: any running Domovoi container — expected right now or not, a one-off `compose run` included — on an image from another repository than its pin or with no registry provenance (compose services and plugins that pin by digest; a disabled plugin's container against its declared repository), a different repository:tag (plugins that pin only a tag; another tag of the same repository from the registry is "outdated", a failure), or a different image ID than the music player image the core built. An unknown running container wearing the compose project's label, or one named with the music player or decoder prefix that carries this house's label (a house that knows its Docker identity); an unlabelled container under those prefixes is listed as unrecognized, not judged, so it does not alarm or freeze by itself. Privileged mode, the host's network or process namespace, or a bind mount of the Docker socket or the host's root (`/`, or the system drive on Windows — not another drive's root) on any container that is Domovoi's, when its declaration allows none of it; since 1.5.0 also, as an amber failure (no freeze) in 1.5.0, capabilities added beyond Docker's defaults, host devices, seccomp/AppArmor/system paths `unconfined`, the host's IPC, UTS or user namespace, and bind mounts of `/etc`, `/proc`, `/sys`, `/var/lib/docker` or the folders that hold the Docker socket (docs/CONTAINER_GUARD.md, T3). The pins are read from the committed compose file (`git show HEAD:…`), so editing the file on disk doesn't move them. |
 | **What it does not detect** | **Anything a root user on the host does.** The guard asks the Docker daemon what is running; root (or anyone in the `docker` group, which is root-equivalent) controls the daemon, the images, the database the incidents live in and the core itself, and can make all of them say whatever it likes. The guard is a tripwire for an unexpected change, not a defence against the host's own administrator. Nor does it see: a different image retagged under a tag a plugin pins by tag only; what happens INSIDE a container that runs the right image (a compromised process, changed files in a volume); a change made and undone between two checks (30 s); containers of plugins that declare none (older Jellyfin, RomM and Kiwix — their Plugins card says "containers not watched"); containers that only look like Domovoi's (`domovoi-…`) but nothing claims, which it lists and never alarms on; a host that doesn't run the compose stack (`CONTAINER_GUARD_COMPOSE`). **Docker or the database being down on a compose install**: the incidents live in the compose Postgres, so nothing can be recorded — Home's "the database isn't answering" row is what shows. The first music player image it sees is trusted (no record exists before it), and so is a new one the installer or the update unit recorded building (root-owned records under `/var/lib`, each naming the exact image ID; taken on at any check, not only at start; an incident already open about it is never closed by a record, only noted), one an admin kept by clearing the tag's own incident while the tag named it, Domovoi's previous build in a room's player still on it from before the baseline moved, and a new one found at start on a host whose update unit's record is missing or unreadable (adopted "unverified", logged and shown on Settings → Health): only root can remove that record, and only someone with Docker access — root-equivalent — can replace the image. The installer's record (`/var/lib/domovoi-provision/mpd-image.json`), like the update unit's (`/var/lib/domovoi-update/mpd-image.json`), vouches for whatever its `docker build` produced, from the checkout's `Dockerfile.mpd` and Docker's build cache: the service user can edit that file before a repair, and anyone in the `docker` group can poison the build cache, and either gets the result vouched for. Both are root-equivalent through the `docker` group, so the guard does not claim to catch them. Since 1.5.0 the installer and the update unit build from root's verified copy of the commit and their records say so (`"input": "verified-copy"`); every other adoption (a rollback's rebuild, an image loaded from an offline kit, an "unverified" one) is still taken on but also opens an amber incident, "image to check", until an admin acknowledges it. A plugin container whose resolver keeps raising is checked only for its repository and settings after 30 minutes. |
 | **What freezes** | While a tamper incident is open: plugin install, upgrade and enable; satellite code upgrades and the code and plugin payload channels; satellite media preparation; handing out the Android app (the join page's download, and the admin's fetch and upload); the update pull, switching the update channel, and a restart that would load new code. `423`, naming the incident to a caller who passed the route's own gate; the open satellite channels say only that they are paused. The freeze is in the database, so a restart doesn't lift it; turning the guard off doesn't either. When the database can't be read, the last answer read stays in force, and the open channels served from disk (the satellite code and payload channels, the Android app files, the stick images and kit downloads) refuse until it can be read again (since 1.5.0, security review round 7). |
 | **Who sees what** | Anyone (no credential): only "Something needs an admin's attention." and its colour, over the open `GET /api/containers/summary` — never a container, an image or what failed; a shared screen shows the same. The household tier: what failed in plain words, when, and whether it is acknowledged or cleared (the banner, Home, Settings → Health, Android notifications, the `containers` realtime event). Admins: also the expected and found image references, digests and IDs, settings and exit codes, and who acknowledged or cleared what. |
@@ -4315,6 +4992,48 @@ code that already runs as the service account or root. A real boundary
 there would need a root-side record and a root-side freeze check before
 root acts (as the music player image's root-owned record is), which
 Domovoi doesn't have for the freeze.
+
+## Memory use: the household's talking hours
+
+Memory use "Smart" (1.6.0, `domovoi/smart_memory.py`) keeps the AI models
+loaded during the hours the household usually talks to Domovoi. Those hours
+are **derived personal data**: they say when people are home.
+
+- **What it is**: an hour of the week counts when there were voice turns in
+  it (`conversation_log` rows with a wake word or push-to-talk trigger) in
+  at least 2 of the last 4 weeks. House-wide counts only: no person, no
+  room, no words are read. Typed chat isn't counted.
+- **Where it lives**: in the core's memory only, counted again about once an
+  hour. Nothing new is stored; there is no table or file of them.
+- **Who sees it**: an admin only (`GET /v1/admin/memory-use`, admin read at
+  both hops). Not household members, guests or shared screens, not the
+  snapshot every paired device reads (it carries the choice alone), not
+  the phone apps, Friend Houses or the away bridge. Not plugins either:
+  `core_config.ollama_keep_alive` is the Always ready value (or Lowest
+  memory's fixed 2 minutes), which doesn't depend on the hours, and the
+  SDK's HTTP layer sets each call's real keep-alive in its transport, as the
+  bytes go out (`/api/chat`, `/api/generate`, `/v1/chat/completions`; after a
+  `/v1/completions` answer, a native `/api/generate` touch with no prompt), so a plugin can't read it back from its request hooks or
+  `response.request`. Only the core counts the hours; the web process uses
+  the default ones.
+- **What still shows it**: the keep-alive values go to Ollama, and Ollama's
+  own `GET /api/ps` reports when each loaded model expires (`expires_at`),
+  which follows the talking hours. Anything that can reach this server's
+  Ollama (port 11434, on 127.0.0.1 by default: the core, the web process,
+  and a plugin that asks it directly) can read that. Whether a model is
+  loaded at all is visible the same way.
+- **How it is forgotten**: it follows voice history. "Keep voice history"
+  (30 days at least) bounds what it is counted from; "Delete all voice
+  history", "forget me" and People → delete person drop the learned hours at
+  once (`core.voice_history_deleted`) and they are counted again from what
+  is left. Under 14 days of history the default hours (outside the quiet
+  hours) are used, which say nothing about the household.
+
+Memory use's offers in Lowest memory change nothing on their own: the smaller
+tool model is downloaded only after an admin says yes to a question that
+names its size (the Models page's own download, `POST /api/models/pull`),
+and the 10 GB Windows ceiling only after an admin says yes (the This PC
+card's own request, applied when Domovoi's Linux system next starts).
 
 ## The file-cache trim and the Windows ceiling
 
@@ -4349,6 +5068,16 @@ its timer.
   change it**: there is no dashboard setting and no file the service user
   can write that the trim reads (owner decision 2026-11-10: the defaults are
   meant to need none). Nothing it reads reaches a shell.
+- **When the core may start it** (1.6.0, Memory use): after a big job (a
+  library scan, photo and video understanding, a backup or restore, an
+  import, wake-word training) the core touches
+  `/var/lib/domovoi-cache-trim/request/now`, in the one folder there the
+  service user may write, and `domovoi-cache-trim-now.path` starts the same
+  trim. The file is a doorbell: its content is never read. The core can make
+  the trim run sooner, nothing more: the same limit, the same skips (an
+  update running, a trim under 100 s ago), and at most 10 rings a minute
+  (`TriggerLimitBurst`, a margin over the core's own once-a-minute limit;
+  past it the path unit stops and the 2-minute timer carries on).
 - **What it tells the core** is `/var/lib/domovoi-cache-trim/status.json`
   (root's, 0644): the cache size, the limit and the last trim. Numbers only;
   the core checks each field before Health shows it.
@@ -4436,7 +5165,24 @@ hidden `domovoi-svc` account and writes that account's `.wslconfig`.
   core only while root owns it and its folder alone: the PC's RAM and
   processor count, the bounds, the default and the choice. That is the one
   new fact about the Windows PC the Linux side learns, and only an admin
-  reads it.
+  reads it. Since 1.6.0 it also says where the choice was made last
+  (`chosen_from`: the dashboard, or Windows).
+- **The memory limit from Windows (1.6.0)**: Setup's memory page and the
+  tray icon's **Memory** item set the same memory limit
+  ([WINDOWS_HOST.md](WINDOWS_HOST.md#how-much-of-this-pc-domovoi-may-use)).
+  The tray runs as the household's user and can't write the hidden
+  account's files: it runs Setup's helper from `C:\Program Files\Domovoi`
+  behind Windows' administrator prompt, and the helper writes a one-off
+  request into `host\in`, which only administrators can write. DomovoiHost
+  takes a whole number inside this PC's range (refused, not clamped,
+  outside it) and a restart flag, nothing else. A restart from there is
+  DomovoiHost's own (`wsl --shutdown` as `domovoi-svc` only), asked again
+  in words before it happens, and refused while an update or a restart of
+  Domovoi runs. DomovoiHost tells the tray in `host\out\memory.json`,
+  readable by the PC's accounts: the PC's memory, the range, the limit and
+  how much of it the VM holds (`/proc/meminfo`'s totals, read as the
+  service user). Nothing in it comes from the Linux side except those two
+  numbers, and the tray only displays them.
 
 ## The media folders channel (Windows install)
 
@@ -4745,6 +5491,519 @@ device's self-asserted id could change per job), 500 sheets a day for the
 household, 50 pages per scan, one scan at a time per scanner. Every voice
 print is confirmed first.
 
+## The guest Wi-Fi card (1.6.0)
+
+An admin sets the guest network's name, security and password in Settings
+→ Household → Guest Wi-Fi (`domovoi/guest_wifi.py`, V096). The house shows
+it as a card (the name and password in words, and a standard `WIFI:` QR
+code) and prints it.
+
+**The password at rest.** Sealed with AES-256-GCM before it reaches the
+database (`guest_wifi.password_sealed`), under a key kept in its own file,
+`~/.domovoi/secret-box.key` (32 random bytes, mode 0600, made on first use;
+`domovoi/secret_box.py`). A database dump, a rolled-back copy or a backup of
+Postgres alone doesn't hold it. Restoring a house onto a new server needs
+`~/.domovoi` too (a whole-house backup carries it); without the key file the
+card says the password can't be read, and an admin types it again.
+
+**Never spoken, never logged.** Asked "what's the Wi-Fi password?", by
+voice or in a typed chat, Domovoi says it doesn't give it out and offers
+the card instead, with only what works there: "Should I print the guest
+Wi-Fi card, or show it on a screen?" (`domovoi/handlers/guest_wifi.py`). No
+log line, error or job title holds it (the print job is "Guest Wi-Fi
+card"). Printing puts it, as the page itself, in the job's work folder
+(`domovoi-print-*` in the temp directory, the request and the PDF) until
+the job ends, like any printed document.
+
+**Who sees the card.**
+
+| Where | When |
+|---|---|
+| A household browser or phone (the household token, or an admin) | On Home, folded behind "Show the card"; in Settings → Household → Guest Wi-Fi. `GET /api/guest-wifi` takes the token in its header only: never the dashboard cookie alone nor `?device_token=`. |
+| A shared screen or a guest's browser | Only where an admin pressed "Show on this screen" in that browser: it keeps a random key (`X-Guest-Wifi-Screen`); only the key's sha256 is stored (`guest_wifi_screens`), with the label and when it last read the card. "Stop showing" deletes the row. The open read is budgeted per address (30 a minute). |
+| A room's screen (a phone in room mode, a video satellite's kiosk) | For two minutes after someone in that room answered "show" to the offer: anyone in the room asked for it out loud, as they could ask for it to be printed. |
+| Guests, anyone else | Nothing. |
+
+Setting, changing and removing it, and choosing screens, are the admin's
+(`require_admin_mutation`); printing it is the household's
+(`require_device`), with printing's own limits.
+
+## Files: compress and extract (1.6.0)
+
+Files → ⋮ → **Compress to .zip** and **Extract here**
+(`web/backend/api/files_archive.py`). Both follow the Files write rules of an
+upload: the household device tier, the per-device block, the admin for a
+removable drive, an editable library.
+
+**Extracting is somebody else's file.** It goes through SafeZip
+(`domovoi/doc_extract/safe.py`), the same checks a document the chat reads
+gets, with the Files limits: at most 5,000 parts and 20 GB unpacked, no part
+that inflates 1,000 times its packed size past 1 MB, and every part read
+through a bounded stream, so a size the zip lies about is caught as it
+inflates. A part whose name climbs out of the folder (`..`, an absolute
+path, a drive letter) refuses the whole zip; links, devices and pipes are
+never created; secret-shaped names (`.ssh`, `.env`, keys) and names the
+server can't store are left out and listed. The unpacked size plus 512 MB
+must be free first. Everything is unpacked into a hidden folder beside the
+zip and moved into place only once every part checked out, so a refusal, a
+wrong password or a damaged part leaves nothing behind.
+
+**Passwords.** A password zip is written as WinZip AES-256 (AE-2; Windows,
+macOS and 7-Zip open it; `domovoi/zip_aes.py`, on `cryptography`), and
+ZipCrypto and WinZip AES zips are read. A password is used for that one
+request: never logged, stored or put in an answer. A locked zip's names and
+sizes can be read but its contents can't be checked until it is unpacked:
+the Files list marks it "locked, can't be checked", and the Extract dialog
+says so before asking for the password. An AES part's authentication code is
+checked as it is unpacked, so a changed or damaged part is refused.
+
+## Kids' room listen-in
+
+An admin can mark a room as a kids' room (Settings › Household › Rooms › the room ›
+Settings › Kids' room) and pick its parents. A parent, or any admin, can
+then listen in from the phone app: the room's sound comes to the phone,
+and the phone can talk back ("go back to bed"). It is a remote microphone
+into a child's room, so it has rules of its own
+(`domovoi/kids_room.py`, `domovoi/kids_listen.py`; the contract is
+[API_REFERENCE.md §3.13c](API_REFERENCE.md#313c-kids-room-listen-in-160)).
+
+**Who can listen: the room's parents and any admin. Nobody else.** The
+server decides, from the request alone, at the start, at every renew, and
+every 30 seconds while it runs:
+
+* the phone is proven by its **device key** (the key the house gave it when
+  it registered), never by a name or id the phone sends about itself;
+* the person is that phone's **claim** ("This phone belongs to …"). The
+  first claim of a person nobody has claimed is self-asserted, so for a kids'
+  room a parent's phone counts only when its claim was set by an admin,
+  approved by one of that parent's own devices or an admin, or made before
+  the admin picked that parent (or last pressed **Allow <name>'s devices**).
+  A sibling who claims "Mum" on their own phone afterwards gets nothing;
+* an admin is a live admin session (the phone's day grant counts) on a
+  phone with a device key;
+* a **shared screen** (the kitchen tablet) can't listen, even with an
+  admin signed in on it; a **child** can't, and can't be made a parent;
+  a **guest** never gets past the household token.
+
+**The room is shown it, as its device can.** A satellite's solid red call
+light stays on for the whole session, and it can't be turned off. A phone or
+tablet in room mode has no light: it shows who is listening on its screen
+for the whole session instead. A laptop satellite's tray icon shows its
+microphone is live while the tray app runs. A device with no light is not
+refused (owner decision, 2026-12-07: a room may be a phone in room mode); a
+Pi with its LEDs off shows nothing, so there the chime is the only sign. The
+room hears a chime when listening starts and stops, unless an admin turns
+the chime off for that room; the log records whether the chime was on. The
+kids' room card says plainly which of these the room's device can do.
+
+**30 minutes at a time.** A session ends after 30 minutes unless the
+listener taps **Renew**, which is checked like a new start. The listener's
+phone shows that it is listening for as long as it is.
+
+**Nothing is recorded, ever.** The room's sound goes from the satellite to
+the phone and nowhere else: no file, no database row, no transcript. A
+command said in the room during a session ("Domovoi, …") is answered as
+always but never kept as a training recording.
+
+**The log.** Every session (who, on which phone, which room, from when to
+when, renewals, how it ended), every refused attempt from a registered
+phone, and every clearing. Every household member who isn't marked as a
+child can read it (on a phone linked to them), and admins can. Only an
+admin can clear it; a running session isn't cleared, and the line saying an
+admin cleared N entries stays: the database itself refuses to delete or
+change it.
+
+**Home network only.** The away path (Tor) carries chat, never a call, so
+listening in works only on the home network; a caller on the public
+internet is refused. Ordinary drop-in calls (from a phone, from another
+room, or the dashboard's start call) can't reach a kids' room.
+
+**What this can't do.** Domovoi has one admin password per house, not one
+per person: anyone who knows it is "an admin" and can listen, turn the chime
+off and clear the log (the clearing line stays). After a separation, change
+the admin password and end every admin session. A phone's device key proves
+the phone, not the hand holding it: a parent's unlocked phone in someone
+else's hand is the parent (the app asks for the phone's lock screen first).
+Whoever controls the server or a satellite's code controls everything, the
+light included. A VPN into the home network looks like home. And nothing
+stops a listener's phone from being recorded by another device.
+
+## Calls
+
+From 1.6.0 a room can ring a person: "Domovoi, call Mom" rings every phone
+Mom said is hers that is connected to the house right now, and the first one
+to answer is connected to the room. "Call the kitchen" is another way to say
+"drop in on the kitchen". This first part works on the home network only
+(`domovoi/calls.py`, `domovoi/calls_store.py`; the contract is
+[API_REFERENCE.md §3.13d](API_REFERENCE.md#313d-calls-160-phase-c1-ringing-at-home)).
+
+**Nothing is recorded.** A call is live audio passed from the room to the
+phone and back, never written down. The call list keeps who called whom,
+from which room, when, which phone answered and how it ended, for as long as
+voice history. Never sound, an internet address, a key or a token. Each
+person sees the calls they made or received; admins see every call.
+
+**Who can be rung.** A household member, on a phone that is theirs ("This
+is me"), children included. Never a guest, a shared screen (the kitchen
+tablet) or a phone nobody claimed. Each person chooses in the app whether
+**rooms can ring** them, and can turn on **Don't ring me** for an hour, until
+morning, or until they turn it off. An admin can turn ringing off for anyone
+(a young child, say). A speaker that connected without pairing can't call
+anyone.
+
+**A kids' room.** Nobody can call into a kids' room: only listen-in reaches
+its microphone. A child in a kids' room can call out ("call Mom"). Then only
+the phones confirmed for that kids' room ring (the same rule listen-in uses),
+because the phone that answers hears the child's room.
+
+**What the room hears.** "Calling Mom", a soft ringback, then "Mom answered"
+and the connected chime, or how it ended: "Mom didn't answer" (a decline
+and no answer sound the same), "Mom is on another call", "Mom's phone isn't
+connected to the house right now", "Mom has asked not to be rung right
+now". Nothing else is offered. These answers tell whoever is in the room
+something about Mom: that her phone is off or away, or that she asked not
+to be rung. That is what a household expects from a call; the alternative,
+a room that pretends to ring, would be a control that lies. Speakers that
+connected without pairing can't call a person, and no record is kept of when
+anyone's phone could be rung.
+
+**The light and the chime, always.** Every call that opens a room's
+microphone has the call's red light and the connected and disconnected
+chimes, as a drop-in does. Ringing doesn't open the microphone. A phone
+never answers by itself: a person presses Answer.
+
+**How a phone proves it is that phone.** Every phone already has a device
+key, a secret the house checks against a hash. For calls each phone also
+makes a **ring key**, a signing key whose private half never leaves the
+phone. It is registered once, on the home network, with the device key.
+Before the house lets a phone wait for calls, or opens a call's sound to
+it, the house sends a fresh random challenge and the phone signs it,
+together with its device (or the call) and the house's own fingerprint, the
+one the phone saved when it paired. So a copied device key alone can't
+answer Mom's calls, an old signature can't be replayed, and a look-alike
+house can't use the signature. Five wrong signatures in ten minutes lock the
+phone out for ten minutes (a dropped or slow connection doesn't count). A new household token, a reset device key or
+removing the phone drops its ring key.
+
+**The phone checks the house first.** The app proves the house with its
+saved key (the same check away chat uses) before it sends the household
+token, the device key or a signature on the line that waits for calls, so a
+network that only looks like home learns nothing.
+
+**"Home network only"** means the phone's address isn't a public one:
+home ranges, and a Tailscale tailnet's addresses, count; an address that
+can't be read doesn't. On a house whose server sits behind a NAT or a port
+proxy (the Windows install, which runs the house in WSL, or a Docker port
+mapping) every caller looks like it's at home, so there "home only" rests
+on the household token, the phone's device key and its ring key.
+
+**A call's own id.** The answering phone opens the call's sound with an id
+of 32 random bytes that works once, for that phone only, within 10 seconds
+of answering, and never alone (the phone's keys and a signature are needed
+too). It is kept out of the logs.
+
+**When a phone could be rung is never written down.** The house knows a
+phone can ring only while its line is open, in memory. No table, no log line
+and no page records when a phone's line came or went, because that would be
+a record of when someone was home.
+
+**Ask first.** Each room has **Ask first for calls from away and in quiet
+hours**, off by default. With it on, a call into that room during its quiet
+hours rings the room first ("Sam is calling from a phone. Should I let them
+in?") and opens only when someone there says yes.
+If the setting or the room's quiet hours can't be read, the call rings and
+asks first: it fails closed, and never opens the microphone unasked.
+
+**Limits.** A room starts at most 10 calls in 10 minutes (refused ones
+count); one room rings one person at most 6 times an hour; a phone calls
+rooms at most 20 times an hour.
+
+**Calls from away.** A phone that is away asks for calls over its away
+chat link (Tor, the same keys and checks as away chat): ringing, answering
+and starting a call are signalling only. **The sound never goes over
+Tor**: it travels on a direct, encrypted link between the phone and the
+house's fast-transfer helper, keyed for that call only and checked against
+the key the phone sent over Tor. When the away connection is the hybrid
+one (DAC2) and the helper mixed the call's extra secret into the link's
+keys, the phone shows "Future-proof"; otherwise no label. Keys, tokens and
+addresses live in memory for the call and are never stored or logged; the
+call log notes only that the call went "direct" and whether it was
+Future-proof. A call that can't connect says why, and the room is never
+disturbed. Before the house would ever send a packet to an address a phone
+offers, the address must be a public internet address that isn't the
+house's own: never one on the home network, a carrier's shared range, or a
+local or special one, nor an IPv6 tunnel or translator address (Teredo,
+6to4, NAT64) that could carry a home-network address inside, so a phone
+(or a stolen one) can't aim the house at the home network. The core checks this, again after it learns its own
+public addresses, and the helper checks it a third time, refusing any of
+the house's own addresses on any port. Hanging up, or switching calls from
+away off, while a call connects stops it before the room is reached; a
+room that asks first stops ringing at once. A room never rings an away
+phone when the house can't carry the sound. The house opens
+its router mapping (UPnP) for the call only.
+
+**The sound from the internet is decoded in the helper**, never in the
+core: the helper is already the sandbox for bytes from the internet (its
+own container, not root, read-only, no capabilities, memory-capped). It
+decodes Opus with libopus 1.5.2 (BSD-3-Clause), which Domovoi compiles
+itself to plain WebAssembly: from xiph's release tarball, checked against
+its published SHA-256, with a pinned Emscripten, no JavaScript glue and
+fixed memory, exporting only libopus's encode and decode functions
+(`scripts/dev/fh_direct_opus.sh`; the vendoring builds it into the
+helper's modules, so the pin every house checks covers it). The helper's
+own small loader gives it only a few do-nothing imports (no files, no
+network, no clock), refuses any other, and calls libopus directly. Nothing
+in it generates code from strings, so the helper keeps running with that
+switched off (`node --disallow-code-generation-from-strings`). To bump
+libopus, change its version and SHA-256 in that script together; CI
+rebuilds it and the new pin is committed.
+Every message is checked before decoding: a 10-byte header, a body of at
+most 400 bytes, a replay and duplicate guard, at most 120 messages a second
+looked at, and 50 bad ones end the call. A packet the decoder refuses is
+dropped and counted (that 20 ms plays as silence); it can't stop the
+helper. The core gets only 20 ms frames of exactly 640 bytes and checks
+their length and nothing else. While a call is live, any fast transfer is
+slowed to 4 Mbit/s so the call keeps its room. A call from away
+into a room opens that room's microphone with the light and the chime as
+the only notice, unless the room's "Ask first" is on (an owner decision,
+CALLS.md 10). Android's optional "Ring this phone when I'm away" keeps a
+ring-only link open: it can only ring, answer and end calls, never start a
+call or chat, it is renewed with a fresh handshake every 24 hours (never
+during a call), and nothing records when it was up. While it is on, the
+networks the phone uses can see that it is using Tor all the time, though
+not what for. An admin can turn calls from away off (Settings → Drop-in → "Calls
+from away", `CALLS_AWAY_ENABLED=false`): away phones then can't call or be
+rung, and calls going on end within a second.
+
+**What it can't do.** Someone holding Mom's unlocked phone is Mom to the
+house. The other end could record the call with another device: software
+can't prevent that. And a phone in room mode is a room, not a person's
+phone: it can be called as a room.
+
+## Phone backup (1.6.0)
+
+A phone copies the folders its owner chose to the house, one way only
+(`web/backend/api/phone_backup.py`, V101, V109, V116; the contract is
+[API_REFERENCE.md §3.13b](API_REFERENCE.md#313b-phone-backup-160)).
+
+**Visible to the household, on purpose** (owner decision). Backups land in
+Pictures › Phone backups › *person* › *phone* › *folder* (videos in Videos ›
+Phone backups › the same folders), which everyone who can open Files can
+browse and download; the photos show up in Photos and the videos on Videos
+(an admin can leave either folder out with **Excluded folders**). It is not a private vault: the app says so before
+the first backup. Deleting a backup is the Files delete, admin only.
+
+**Who can back up.** Only a paired phone, at home:
+
+* the household token, without the pre-setup grace (so `--reset-admin`
+  never opens uploads to the LAN);
+* the phone's own device key, in the header the app sends. The browser's
+  key cookie is refused (the dashboard can't back up), and so is a device
+  marked a shared screen and a phone that doesn't belong to a person yet:
+  the backup is filed under the phone's owner, and its limit is theirs;
+* not over the away path. A request the away bridge built, or one carrying
+  the away hop's headers, is refused with "Phone backup works only at
+  home". The away bridge doesn't route these requests in the first place;
+  the refusal is the second wall, and no bulk data ever goes over Tor.
+
+A guest has no household token and gets nowhere. A phone can only address
+its own folders and its own uploads (another phone's ids are a 404).
+
+**What a phone can't do.** Delete or overwrite anything on the house but
+its own edit (below): a changed file keeps its earlier version beside it, a
+file in the way is never replaced. Choose where a file lands: the person, phone and folder
+names are the house's own (made safe once and kept), and every segment of
+a file's path passes the Files upload rules, so `..`, absolute paths,
+drive letters, device names, secret-shaped names (`.ssh`, `.env`) and
+names the disk can't store are refused, not repaired. Every folder made is
+re-checked inside Pictures, so a link planted in the tree can't lead out.
+Learn about other people's files: `/check` answers `linked` only from the
+asking person's own backups; the household-wide one-copy-on-disk step runs
+after an upload is checked and is never reported to the phone.
+
+**A phone's own edit** (V116, owner 2026-12-08). The house keeps a
+photo's original, its JPEG copy and the latest edit (`<stem>-edited.jpg`).
+A new edit may take the place of the phone's earlier edit (no "(earlier)"
+copy), and Revert may remove it (`POST /api/phone-backup/remove`), only
+when all three hold: the name's stem ends in `-edited`; this phone's
+backup wrote that file, for this person, in this folder, with exactly the
+SHA-256 the phone names; and nobody changed it on the house since (its
+inode, size and time match what the backup recorded). The check runs when
+the upload starts and again just before the file is put in place, so an
+edit someone changed in Files meanwhile is never overwritten: the house
+refuses (`not_replaceable`) and the phone sends it as a plain upload,
+which keeps the changed file as "(earlier)". So a phone can never replace
+or remove an original, a JPEG copy, another phone's or person's file, or
+anything a person changed; and a copy of the same bytes that dedupe
+hard-linked elsewhere stays when the edit is replaced or removed. Removing
+is the same tier, rate limit and home-network rule as every other backup
+write.
+
+**Integrity.** Each file is checked against the SHA-256 the phone declared
+before it is put in place; a mismatch deletes the upload. The bytes placed
+are the bytes hashed (R8M-ARCHIVES-2): the staging folder
+(`Phone backups/.domovoi-upload-staging`) is refused by Files in every
+path, and `finish` trusts the running hash only while the part file's
+inode, size and modification time are the ones noted after the last chunk
+(otherwise it reads the file), and refuses a part that is not a regular
+file with a single name and the declared size. A backed-up file
+is trusted to still be the one written only while its inode, size and
+modification time match what the house recorded, so a file someone
+replaced or edited in Files is never taken for the backup (or linked as a
+copy of it): it is backed up again instead.
+
+**Limits.** Each person has a limit (default: the smaller of 50 GB and a
+tenth of the free space when it is first needed, stored; an admin changes
+it per person, admin tier, server-side). Open uploads count toward it, so
+parallel uploads can't overshoot it. The house always keeps 5 GB (or 5% of
+the disk, if more) free and refuses a file, or a chunk, that would eat into
+it. One file is at most 20 GB, one chunk 16 MiB (the transport cap on the
+route refuses a bigger body before reading it), a phone has at most 4
+uploads open and 240 requests a minute; an upload left alone for a week is
+deleted. A replacing edit counts as its size less the edit it replaces, and
+only the latest edit counts afterwards.
+
+**Stored as sent.** Nothing is stripped (location data in a photo stays:
+these are the household's own files) and nothing is opened, run or
+converted by the backup. The upload waits in a hidden folder
+(`Phone backups/.domovoi-upload-staging`, in Pictures or in Videos, where
+the file is going) until it is checked. Photos reads
+the pictures as it reads any other.
+
+**What is kept.** V101 keeps each person's limit, the phones and folders
+backed up (by the app's own folder key and the folder's name), and per
+file its path on the phone, size, time on the phone, SHA-256 and where it
+landed. Forgetting a person deletes these rows; the files stay in
+Pictures until an admin deletes them in Files.
+## Whole-house backup and move (1.6.0)
+
+Settings → System → **Backup & move** (`domovoi/house_backup/`). An admin
+saves the whole house to one file in a folder or on a drive they choose,
+and restores one, on this server or a new PC. Backups are made only when
+someone presses **Back up now**: nothing is scheduled.
+
+**What a backup holds: everything.** The database (every person, voice
+sample and voice-ID enrolment, chat, memory, the admin password's hash,
+the household token, the sealed guest Wi-Fi password), `~/.domovoi` with
+`secret-box.key` (without which the sealed values don't open),
+`server-identity.json` (the house identity's private key, which rooms and
+phones trust) and `device-token.txt`, the plugins and their data, the
+dashboard settings, and the media folders unless the admin leaves them
+out. Left out: the models and voices a new install downloads again, logs,
+run and update state, and the setup code. The folder the backup is written
+to is never read into it.
+
+**Who can make or restore one.** Admins only, enforced by the server: the
+security tier (no grace before setup) and a password sign-in within the
+last five minutes, as for the house identity backup. A phone's day-long
+admin grant never qualifies. The suggested places are removable drives and
+a folder in the server's home; any folder must be one Domovoi's account can
+write, not a system folder, and not inside `~/.domovoi`.
+
+**The password is optional, never forced.** With one, the file is sealed:
+scrypt (n = 2^17, r = 8, p = 1) derives the key, and AES-256-GCM seals it
+in 1 MiB chunks, each bound to its place, the file's header and whether it
+is the last; a wrong password, an edited, reordered or missing chunk, or a
+cut file are refused. **A lost password is a lost backup: nobody can open
+it, the Domovoi project included.** The page says so. The password is sent
+once in a POST body, used by the job and dropped: never logged, stored, put
+in a URL or in the job's state. Without a password the file is a plain tar
+that any archive tool opens, and it holds every secret above: the page
+says to keep it like a house key. Its list of SHA-256s catches damage, not
+a deliberate edit. Whether a file is locked is never taken from the file
+alone (R8M-ARCHIVES-3): when a password is given, or the name ends `.enc`,
+a file with no lock is refused ("supposed to be locked ... may have been
+replaced"), the list of backups says so beside it and offers neither Check
+nor Restore, and the page's restore question for a file with no lock says
+that anyone who could reach it could have changed it. "Check this backup"
+reports a lock as opened only when it opened one, never by the archive's own
+header (R8M-ARCHIVES-4). The file is created owner-only (0600) from its
+first byte (R8M-ARCHIVES-6), and only plain files are accepted from it, so a
+sparse member cannot make the check hash zeros without end
+(R8M-ARCHIVES-10).
+
+**Never a half-written backup.** The file is written under a hidden
+`.partial` name and renamed only once its manifest (every part's size and
+SHA-256) is in and it is on disk. Stopping, a failure or a full disk
+delete it. Before starting, the size is estimated and the destination's
+free space checked. **Check this backup** reads a backup back in full.
+
+**Restoring replaces the house.** The whole file is checked before
+anything changes, and a backup from a newer Domovoi (a migration this one
+doesn't have, or a higher version) is refused. The database is restored
+into a new database and swapped in by rename; the replaced one is kept as
+`<db>_before_restore_<time>` (the newest one only) until an admin drops it.
+Each replaced file in `~/.domovoi` is copied to
+`~/.domovoi/house_backup/before-restore-<time>/` first (inside the house's
+own state folder, which no backup holds and Files never shows; the restore's
+staging folder is there too, R8M-ARCHIVES-7; Files also refuses the old
+`.domovoi-before-restore-` and `.domovoi-restore-` names beside it). Media files are copied only
+where nothing is: a file already there is never overwritten, and media
+files on the house but not in the backup are kept (a restore never deletes
+files). The database's stored full file paths under the backed-up house's
+media folders and `~/.domovoi` are pointed at this house's folders before
+the swap, so the first scan doesn't list them twice; a path under none of
+them is left as it was and listed in the result. Only regular
+files are restored, each path checked to stay inside its own place (no
+`..`, absolute paths, links or devices). Restoring runs whatever the
+backup holds, including its plugins: restore only a backup you made.
+After it, the admins and their passwords are the backed-up house's, and
+this sign-in ends.
+
+Logged: that a backup or restore started and finished, its size, whether it
+had a password and media. Kept: a row per backup in `house_backups` (when,
+whether it worked, its size, the folder, the file name, the reason it
+failed), the newest 50.
+
+## Recipes and cooking (1.6.0)
+
+Tools → Recipes keeps the household's recipes (`domovoi/recipes/`, V100),
+and a room reads one aloud a step at a time ("let's cook banana bread").
+
+**Who.** Household data, like the lists: reading takes the read half of
+the device tier, and adding, changing or deleting a recipe takes the
+device tier (the household token or an admin). A guest's browser can't
+read or change them. Voice cooks only saved recipes.
+
+**The outbound fetch, only on request.** "Add from link" is the one
+thing in cooking mode that uses the internet, and it happens only when
+someone presses it (`POST /v1/recipes/import`, at most 10 a minute from
+one address). The core asks the internet answer first (under "No" nothing
+is fetched, not even a name lookup) and then the outbound-URL gate
+(`domovoi/net_safety.py`): http or https only, no name or password in the
+address, every address the name resolves to public (never this network,
+this house or a loopback), each of at most five redirects checked the same
+way, the connection made to the address that was checked, no cookies, at
+most 3 MB read. Nothing on the page is run, and nothing else it links to
+is fetched except the recipe's own picture, through the same gate, at most
+1 MB, and kept only when its first bytes are a JPEG, PNG, WebP or GIF. A
+link already saved is answered from the library, without asking the site
+again.
+
+**The page is untrusted.** It is parsed in a short-lived `python -I` child
+process (`domovoi/recipes/worker.py`) with only the standard library,
+killed after 8 seconds, its memory capped and its priority lowered, so a
+page built to make the HTML parser slow costs nothing lasting. Only the
+schema.org `Recipe` data is read; every string is reduced to plain text
+(tags and control characters dropped) and capped before it is stored, and
+the dashboard and the room screens show it as text, never markup. The
+picture is served back with its sniffed type, `nosniff` and a sandboxing
+CSP. A page with no recipe data is refused ("I couldn't find a recipe on
+that page."); no model is asked to fill anything in.
+
+**Attribution.** A recipe added from a link always keeps the link and the
+site's name, shown on the recipe.
+
+**Cooking sessions.** Which recipe a room (or a chat) is cooking, and the
+step, live only in the core's memory: nothing about cooking is written to
+the database, and the session ends with "stop cooking", after six idle
+hours, or at a restart. While a room cooks, its "next", "repeat" and "go
+back" are the recipe's; nowhere else is anything taken from music or the
+other commands. A room's screen shows the step (the `room_display`
+frame's `cooking` part, and `GET /v1/recipes/cooking/room/{room}` on the
+device tier). A timer offered by a step is an ordinary timer, set only on
+a yes.
+
 ## What leaves your network — and how to turn each thing off
 
 Local-first is the default posture: **Whisper (STT), Ollama (both LLMs),
@@ -4783,6 +6042,7 @@ watch the server's traffic under **No**.
 | **Satellite setup AP** — a portal-onboarded satellite hosts a WPA2 network with a per-device key until it is provisioned | Only while unprovisioned; it drops the moment credentials are accepted | The key is printed on the device. Plain HTTP over WPA2 is deliberate: a self-signed certificate would train customers through a security warning while typing their Wi-Fi password. The house PSK goes phone→device and never transits the server. The portal's server-address field takes a `ws://`/`wss://` address on an RFC 1918 range or a `.local` name only (the satellite hands its pairing token to whatever it dials), its form body is capped at 8 KB and refused with a 413 before it is read, and the confirmation page shows the resolved address. The network name is checked on both join paths (1-32 bytes, no control characters, no quote or brace) before it touches a root-owned configuration; the wpa_supplicant fallback (used only where NetworkManager is absent) writes `ssid=` as hex and `psk=` as the derived key, and never the passphrase. |
 | **Satellite approval** — a portal-onboarded satellite waits for a human before it is paired | Every first connection from a device presenting a setup code | Type the satellite's six-digit code into the approval card. The dashboard never shows you the code — it is on the device, which is what ties the request on screen to the unit in the room. The server compares it and allows five attempts per room per five minutes. A device that brings a code must bring six digits (or the four that satellites set up before 2026-09-22 were given and still say), or nothing is parked (a request no code could ever approve would only take the name away from the real device). The first device to park holds that room name for three minutes, or until someone approves or rejects it; a different device asking for the same name inside that window is refused as a conflict (`approval_conflict`), and after it the newcomer's request **replaces** the parked one — its token and its own code together, so the code the operator hears from the device in the room is still the only one that approves anything. Being first with an unapprovable request therefore delays onboarding by minutes; it no longer blocks it until someone presses Reject (CORE-22). This is what replaces trust-on-first-use for that path; `SATELLITE_PAIRING_STRICT` still governs tokenless connects. A device set up with the server address left blank never sends its code at all: it checks the approval itself ([Asking every house](#asking-every-house-an-approval-the-device-can-check-140)). |
 | **Version check / pull** — `git fetch`/`pull` against the GitHub repo; for a new release, its signed `DomovoiSetup.manifest.json` and `.sig` from the GitHub release (each at most 64 KiB, github.com and its release-asset hosts only) | The check: once a day and at start when the internet answer is **Yes** and **Check for updates by itself** is ticked (the default), else only when someone presses **Check for updates**. The pull: only when an admin presses **Update Domovoi** | Untick **Check for updates by itself**, or answer Sometimes or No, and don't click. Nothing is ever installed by itself. Under `never` both buttons are greyed and the core answers with the turned-off reason without running git. The follow-up **restart** is admin-gated and can only work if you granted the sudoers line in [LINUX_HOST.md](LINUX_HOST.md). A plain restart bounces systemd units and reaches no network. With the update unit installed it also re-syncs Python dependencies from PyPI (and the PyTorch CPU index) when the pull changed them, and rebuilds the MPD image (Debian's package mirrors) when that changed; it rebuilds the wake-word trainer image when that changed (on a box that built one) and, on an NVIDIA box, installs the NVIDIA Container Toolkit while it is missing (rows below). |
+| **Recipes from a link** — the page of a recipe someone adds on the Recipes page, and the recipe's picture: plain requests with no cookies, nothing about the house (`domovoi/recipes/fetch.py`, through the outbound-URL gate: public addresses only, redirects re-checked, at most 3 MB, the picture at most 1 MB) | Only when someone presses **add from link**; never on a schedule, never by voice | Don't add recipes by link (type them in, or paste Cooklang). Under `never` the page is never asked for and the Recipes page says the internet is off. |
 | **Media acquisition** — provider plugins fetching from external sources; add-by-URL fetches the URL you gave | When you ask for something the library doesn't have, or add by URL | Don't install provider plugins / uninstall them; add-by-URL is governed by the outbound-fetch tier above. |
 | **Radio streams** — fetched by the core, for a room's music player (MPD container) or the dashboard's browser player | While you're listening to an internet station (bundled radio plugin, or a plugin that plays a URL through `sdk.playback`). MPD also resumes whatever it had queued after its container restarts | Don't play internet radio; FM/SDR paths in the same plugin are local RF. Under `never` no internet URL is handed to MPD, a room playing one is stopped and internet entries are removed from every queue (at the switch and at every core start), and an open relay is cut off. Since 1.5.0 a room's player never fetches an internet station itself: the radio plugin hands it a one-use relay URL on the core (`/v1/player-relay/<token>`, the core's player relay any plugin can use, SDK 1.17), and the core makes the only request to the station, through the outbound-URL check with every redirect hop checked and pinned to the address its check judged, and passes the audio on. A station that answers the core's first look with audio and a later request with a redirect into the house is refused at the relay, and nothing plays (M11, review of 2026-11-22; before 1.5.0 the player made its own request and followed its own redirects). The token is random, good for one connection, opened within 30 seconds, bound to one room and one station, and served only to the address that room's player calls from; a new play in the room ends the old relay. The relay passes audio only (no playlist, which the player would open entry by entry), judged by the bytes and not the type the server claims (R7-MEDIA-1, round 7): the start must be an audio container or stream it recognises (MPEG audio or ADTS frames, ID3 and what follows the tags, Ogg, FLAC, WAV, MP4/M4A, Matroska, AIFF, ASF and a few more; for a plugin's file also video containers), and the player's probe window must carry no manifest, playlist, XML or HTML marker (HLS, DASH, IMF, SDP, ffconcat, PLS, XSPF, ASX, SMIL), since the player's decoder would open the URLs written in one from the player's container; a seek into a file whose start the relay hasn't seen looks at the start first. A downloaded podcast episode is held to the same check before it is kept under its audio name, and a plugin's local file before it is served. The room players' own inputs for other protocols (ffmpeg's, mms, smb, nfs) and their playlist readers for remote lists (m3u, pls, xspf, asx, rss) are off in `mpd.conf`. The relay reads no faster than 512 KiB/s after an 8 MiB start, ends after 24 hours, and passes the station's ICY title blocks through unchanged so "now playing" still names the song. **No raw internet URL sits in a room's queue** (L20, review of 2026-11-23): every add to a player's queue, whatever asks for it, refuses an internet address that is not a relay URL the core minted (the tuner's stream and anything else on this network still go in), and `sdk.playback.play_url` puts a raw internet URL through the relay first. At core start, after every start of a room's player and when a player is seen to have restarted, each room's queue is checked: an internet entry that isn't relayed is rewritten to a fresh relay URL for that room when the core can tell what it was (its relay record, or the room's play history: a station or a plugin-played file), else removed; a relay URL with no record (it can never play) is removed, and one made for another room is made again for this one. The log names a hash of an address, never the address. A group hand-off makes each relay entry again for the receiving room (tokens are bound to one room and never copied) and refuses a raw internet URL. A relay URL stays in a queue longer than a token lives, so each minted token leaves a record core-side (room, station or file address, kind; in memory and in an owner-only file under `~/.domovoi/player_relay/`, keyed by a hash of the token): when the token's grant is gone (its one connection spent, a file's hours up, a core restart), the request is admitted again only from that room's player's address while that player has this very entry as its current song, playing or paused. So a station resumed after a restart, or after a long pause, plays through the relay again, and a stop still ends the stream at once. The open reads (the status snapshot, the dashboard's now-playing, the room queue a guest can read) show a relay entry with the token replaced by a hash of it (L23), and the play history records the station's own address, not the token. FM is not relayed: the player reads the tuner's own listener on this machine. On a development box running the core natively on Windows or macOS (Docker Desktop) the player's connection arrives from loopback, so there the token alone binds it. A plugin playing a finite file through the same relay (`kind="file"`) gets a token good for byte-range requests (a seek, a resume) for 6 hours from minting rather than one connection, the first within 30 seconds; every request re-checks the room's token, the caller's address and the internet answer, a newer request ends the token's earlier stream, and no ICY is asked for. A request from another address, or one carrying a forwarding header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`; a local process could otherwise claim the player's address through the server's loopback-trusting rewrite), is answered 404 and changes nothing (L23, L24 of the review of 2026-11-23: the token is readable on the open now-playing reads, so a stranger presenting it no longer ends the room's stream; the access log blanks it). The relay asks for identity and refuses any `Content-Encoding`, reading the station's raw bytes in chunks of at most 16 KiB, so a few kilobytes of nested gzip can't become hundreds of megabytes in the core (H2). The station has 15 seconds to answer with its headers and first bytes (else 504), a running stream ends after 30 seconds without bytes, and a stop or internet set to No ends a stalled read within 2 seconds (M4). A relay is minted only for a room that has a music player, after the outbound check (L25). |
 | **Radio detectors and lookups** — ICY "now playing" polls of favorited internet stations, short clips of them to Shazam, station-directory searches (radio-browser.info), an FM favorite's call sign to find its simulcast, the FCC import | While favorited internet stations exist (detectors), and when you search, favorite FM or import | `RADIO_SAMPLER_ENABLED=false` / `RADIO_ICY_POLLER_ENABLED=false` in `~/.domovoi/plugins/radio.env`. Offline the sampler samples only house-network streams, against your own library. |
@@ -5212,7 +6472,15 @@ its pin).
 Since 1.3.0 the server signs and checks signatures with
 [`cryptography`](https://cryptography.io/) (Apache-2.0 or BSD-3-Clause,
 OpenSSL inside), a core dependency pinned with its hashes in both server
-locks. Every call goes through one module, `domovoi/crypto_backend.py`:
+locks. The signing and signature checks below go through one module,
+`domovoi/crypto_backend.py`. Friend Houses and away chat call `cryptography`
+directly for what they need: X25519 and ChaCha20-Poly1305 (the Noise
+handshake, `friend_houses/noise.py`), and ML-KEM-768 and ML-DSA-65, which
+OpenSSL 3.5 or later does inside `cryptography` 47 or later
+(`friend_houses/pq.py`, `identity.py`). There is deliberately no pure-Python
+fallback for ML-KEM or ML-DSA: they touch secret data, and pure Python is not
+constant time. A house without them stays classical and says so (see
+[Future-proof connections](#future-proof-connections-160-post-quantum-hybrid)).
 
 | Where | What | Library |
 |---|---|---|
@@ -6551,7 +7819,6 @@ itself is sent (and only its hash stored), so on a hostile LAN a passive
 sniffer could capture a token in transit. Pairing raises the bar from "walk
 up and impersonate any room" to "already-on-the-wire at pairing time or
 sniffing the token," but the LAN is still the trust boundary.
-
 
 ### The state socket
 

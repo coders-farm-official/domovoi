@@ -16,8 +16,9 @@ The payload (at most 253 bytes, about 360 characters on the line):
 ====================  =======  =============================================
 field                 bytes    why
 ====================  =======  =============================================
-version               1        ``2`` (pairing v2, 6-digit code, 1.5.0);
-                               anything else is refused (finding 17)
+version               1        ``2`` (pairing v2, 6-digit code, 1.5.0) or
+                               ``3`` (pairing v3, hybrid, 1.6.0); anything
+                               else is refused (finding 17)
 house key             32       the inviting house's identity (Ed25519)
 session key           32       its Noise static key (X25519)
 pairing onion         32       its short-lived pairing address (finding 8)
@@ -57,6 +58,11 @@ from domovoi.friend_houses import identity as fid
 
 PREFIX = "domovoi-friend:1:"
 VERSION = 2
+#: 1.6.0: pairing v3 (DFP3, the hybrid handshake; PQ-HYBRID 2.4). Same
+#: layout as 2. A house that speaks it hands out only v3 files; an older
+#: house says "from a newer Domovoi" for one.
+VERSION_PQ = 3
+NEWEST = VERSION_PQ
 OLDEST_KNOWN = 1  # same layout as 2; refused after its signature checks out
 OLD_FILE = ("Your friend's Domovoi needs updating to add friends. Once it's updated, "
             "ask them for a new friend file.")
@@ -88,10 +94,11 @@ class FriendFile:
     expires_day: int
     name: str
     signature: bytes = b""
+    version: int = VERSION
 
     def body(self) -> bytes:
         name = self.name.encode("utf-8")
-        return _FIXED.pack(VERSION, self.house_key, self.session_key, self.pairing_onion,
+        return _FIXED.pack(self.version, self.house_key, self.session_key, self.pairing_onion,
                            self.invite_id, self.invite_secret, self.expires_day,
                            len(name)) + name
 
@@ -109,13 +116,15 @@ class FriendFile:
 
 
 def make(keys: fid.HouseKeys, *, pairing_onion: bytes, invite_id: bytes,
-         expires_day: int, name: str) -> FriendFile:
-    """A signed friend file for one invite."""
+         expires_day: int, name: str, version: int = VERSION) -> FriendFile:
+    """A signed friend file for one invite (``version`` 2 or 3)."""
+    if version not in (VERSION, VERSION_PQ):
+        raise ValueError("a friend file is version 2 or 3")
     draft = FriendFile(keys.house_key, keys.session_key, pairing_onion, invite_id,
-                       keys.invite_secret(invite_id), expires_day, clean_name(name))
+                       keys.invite_secret(invite_id), expires_day, clean_name(name), b"", version)
     return FriendFile(draft.house_key, draft.session_key, draft.pairing_onion,
                       draft.invite_id, draft.invite_secret, draft.expires_day, draft.name,
-                      keys.sign(fid.CTX_FRIEND_FILE, draft.body()))
+                      keys.sign(fid.CTX_FRIEND_FILE, draft.body()), version)
 
 
 class BadFriendFile(ValueError):
@@ -146,21 +155,21 @@ def parse(text: str) -> FriendFile:
         raise BadFriendFile("The friend file is damaged. Ask for it again.")
     version, house, session, pairing, invite_id, secret, expires, name_len = _FIXED.unpack(
         raw[: _FIXED.size])
-    if version > VERSION or version < OLDEST_KNOWN:
+    if version > NEWEST or version < OLDEST_KNOWN:
         raise BadFriendFile("This friend file is from a newer Domovoi. Update this house first.")
     if name_len > NAME_MAX_BYTES or len(raw) != _FIXED.size + name_len + 64:
         raise BadFriendFile("The friend file is damaged. Ask for it again.")
     body, signature = raw[: _FIXED.size + name_len], raw[_FIXED.size + name_len:]
     if not fid.verify(house, fid.CTX_FRIEND_FILE, body, signature):
         raise BadFriendFile("The friend file has been changed or damaged. Ask for it again.")
-    if version != VERSION:  # signed as v1 by its house: it pairs the old way
+    if version < VERSION:  # signed as v1 by its house: it pairs the old way
         raise OldFriendFile(OLD_FILE)
     try:
         name = body[_FIXED.size:].decode("utf-8")
     except UnicodeDecodeError as exc:
         raise BadFriendFile("The friend file is damaged. Ask for it again.") from exc
     return FriendFile(house, session, pairing, invite_id, secret, expires, clean_name(name),
-                      signature)
+                      signature, version)
 
 
 def filename_for(name: str) -> str:

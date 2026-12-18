@@ -241,26 +241,46 @@ def delivered_value(canonical: bytes, kind: int, image_png: Any = None) -> Any:
                        FriendText(str(info.get("tag", ""))))
 
 
-def has_plugin(friend: dict[str, Any], slug: str, now: float | None = None) -> bool:
-    """The friend's last CAPS listed ``slug``, within 6 h, under its
-    current epoch (§6.8)."""
+def caps_recent(friend: dict[str, Any], now: float | None = None) -> bool:
+    """The friend's last CAPS came within 6 h, under its current epoch."""
     now = _now() if now is None else now
     at = _ts(friend.get("peer_caps_at"))
     return bool(
-        (friend.get("peer_proto") or 0) >= 2 and slug in (friend.get("peer_caps") or [])
-        and at is not None and now - at <= CAPS_FRESH_SEC
+        (friend.get("peer_proto") or 0) >= 2 and at is not None and now - at <= CAPS_FRESH_SEC
+        and friend.get("peer_caps_epoch") is not None
+        and friend.get("peer_caps_epoch") == friend.get("peer_epoch"))
+
+
+def has_plugin(friend: dict[str, Any], slug: str, now: float | None = None) -> bool:
+    """The friend's last CAPS listed ``slug`` under its current epoch (§6.8).
+    A close friend's counts within 6 h (it is refreshed on a timer); a friend
+    that isn't close isn't asked on a timer, so its last word counts however
+    old it is (:func:`caps_recent` says whether it is recent)."""
+    if slug not in (friend.get("peer_caps") or []):
+        return False
+    if friend.get("close", True):
+        return caps_recent(friend, now)
+    return bool(
+        (friend.get("peer_proto") or 0) >= 2 and friend.get("peer_caps_at") is not None
         and friend.get("peer_caps_epoch") is not None
         and friend.get("peer_caps_epoch") == friend.get("peer_epoch"))
 
 
 _FRIEND_COLS = ("id, house_key, state, apps_on, caps_needed, caps_sent_at, peer_proto, peer_caps, "
                 "peer_caps_at, peer_caps_epoch, probe_at, probe_closes, first_close_at, peer_epoch, "
-                "peer_epochs_retired, local_name, onion_key, session_key, last_seen_at, apps_on_at")
+                "peer_epochs_retired, local_name, onion_key, session_key, last_seen_at, apps_on_at, close, shard, moving_from, move_ready_at")
 
 
 def _friend(r: Any) -> dict[str, Any]:
     keys = [c.strip() for c in _FRIEND_COLS.split(",")]
     out = dict(zip(keys, r))
+    # ``shard`` is the address whose statement this house gives the friend NOW
+    # (the old one while it is being moved and Tor hasn't loaded its new key).
+    from domovoi.friend_houses import store
+
+    moving_from, ready_at = out.pop("moving_from"), out.pop("move_ready_at")
+    if moving_from is not None and (ready_at is None or store.tell_held(ready_at)):
+        out["shard"] = moving_from
     for k in ("house_key", "peer_caps_epoch", "peer_epoch", "onion_key", "session_key"):
         out[k] = bytes(out[k]) if out[k] is not None else None
     out["peer_epochs_retired"] = [bytes(e) for e in (out["peer_epochs_retired"] or [])]
@@ -548,7 +568,7 @@ async def _plugin_friends(slug: str) -> list[dict[str, Any]]:
 
 async def friends_for(slug: str) -> list[dict[str, Any]]:
     """``sdk.friend_houses.friends()`` for plugin ``slug``: ``[{house_id,
-    name, online, has_plugin}]``. Empty while the plugin isn't running with
+    name, online, has_plugin, recent}]``. Empty while the plugin isn't running with
     the permission, or while Friend Houses is off or dark (so a plugin
     hides its "play with a friend" control then: nothing could reach
     them)."""
@@ -558,8 +578,38 @@ async def friends_for(slug: str) -> list[dict[str, Any]]:
         return []
     now = _now()
     return [{"house_id": f["house_id"], "name": f["local_name"] or "",
-             "online": presence.online(f["last_seen_at"]), "has_plugin": has_plugin(f, slug, now)}
+             "online": presence.online(f["last_seen_at"]), "has_plugin": has_plugin(f, slug, now),
+             "recent": caps_recent(f, now)}
             for f in await _plugin_friends(slug)]
+
+
+#: A plugin may ask for one friend's CAPS this often (per friend).
+REFRESH_EVERY_SEC = 600
+_REFRESHED: dict[str, float] = {}
+
+
+async def refresh_for(slug: str, house_id: str) -> bool:
+    """``sdk.friend_houses.refresh(house_id)``: ask for that friend's CAPS
+    now (mark it due and wake its sender). False while the plugin isn't
+    running, Friend Houses is off or dark, the friend is unknown, or one was
+    asked for within :data:`REFRESH_EVERY_SEC`; True when one was started.
+    Returns at once; the answer arrives as a CAPS (``friends_changed``)."""
+    from domovoi.friend_houses import plugin_sender
+
+    if await plugin_state(slug) == "off" or not plugin_sender.gate_open():
+        return False
+    friend_id = await friend_for_house_id(slug, house_id)
+    if friend_id is None:
+        return False
+    now = _now()
+    last = _REFRESHED.get(friend_id)
+    if last is not None and 0 <= now - last < REFRESH_EVERY_SEC:
+        return False
+    async with _db() as s:
+        await set_caps_needed(s, [friend_id])
+    _REFRESHED[friend_id] = now
+    plugin_sender.wake(friend_id)
+    return True
 
 
 async def friend_for_house_id(slug: str, house_id: str) -> str | None:
@@ -633,7 +683,9 @@ def _track(coro, name: str) -> asyncio.Task | None:
     except RuntimeError:
         coro.close()
         return None
-    task = loop.create_task(coro, name=name)
+    from domovoi.friend_houses import store
+
+    task = loop.create_task(store.quiet_if_gone(coro), name=name)
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     return task
@@ -856,6 +908,13 @@ async def _note_connected(house: bytes, epoch: bytes) -> None:
         log.exception("Friend Houses: noting a friend's epoch failed")
 
 
+#: A friend's CAPS is answered with this house's own when that last went out
+#: longer ago than this (Testing r22: a house that removed this one before
+#: it had this house's word sent its CAPS, and this house, having heard it
+#: before, never answered; the notice waited for a word that never came).
+CAPS_ANSWER_SEC = 600
+
+
 def on_caps_event(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes) -> None:
     _spawn_small(on_caps(house, proto, slugs, epoch), "friend-houses-plugin-caps")
 
@@ -864,18 +923,37 @@ async def on_caps(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes
     """A friend's CAPS (checked by the listener and again by service): it
     sets ``peer_proto`` and ``peer_caps`` (L8). A slug in it clears that
     pair's ``not_allowed`` hold and its pair backoff (L11); a slug missing
-    from it, for a pair under a hold, deletes the pair's queued mail (M2)."""
+    from it, for a pair under a hold, deletes the pair's queued mail (M2).
+    A removal notice waiting for this house's word goes, or ends (goodbye)."""
+    from domovoi.friend_houses import goodbye
+
+    try:
+        await goodbye.on_caps(house, slugs)
+    except Exception:  # noqa: BLE001 — its next CAPS tries again
+        log.exception("Friend Houses: a removal notice waiting for a word failed")
     wake_friend = None
+    stored = False
     async with _db() as s:
         friend = await friend_row(s, house=house, lock=True)
         if friend is None or friend["state"] != "active":
             return
         if not await note_epoch(s, friend, epoch):
             return
+        from domovoi.friend_houses import plugin_wire
+
+        # A feature word this house didn't know the friend had (it just
+        # upgraded, or this is its first CAPS): it may not know ours
+        # either, so this house's CAPS is due to it (r19: the removal
+        # notice is gated on the word, both ways, fast transfer or not).
+        learned = any(w in slugs and w not in (friend["peer_caps"] or []) for w in plugin_wire.FEATURES)
         await s.execute(text(
             "UPDATE friend_houses_friends SET peer_proto = :p, peer_caps = :c, peer_caps_at = now(), "
-            "peer_caps_epoch = :e, probe_closes = 0, first_close_at = NULL WHERE id = :i"),
-            {"p": int(proto), "c": list(slugs), "e": epoch, "i": friend["id"]})
+            "peer_caps_epoch = :e, probe_closes = 0, first_close_at = NULL, "
+            "caps_needed = caps_needed OR :learned OR caps_sent_at IS NULL "
+            "OR caps_sent_at < now() - make_interval(secs => :again) WHERE id = :i"),
+            {"p": int(proto), "c": list(slugs), "e": epoch, "learned": learned, "i": friend["id"],
+             "again": CAPS_ANSWER_SEC})
+        stored = True
         await lock_pairs(s, "friend_id = :i", {"i": friend["id"]})  # level 2, in order
         await s.execute(text(
             "UPDATE friend_houses_plugin_pairs SET na_hold_until = NULL, na_first_at = NULL, "
@@ -897,6 +975,16 @@ async def on_caps(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes
 
         plugin_sender.wake(wake_friend)
         friends_changed()  # has_plugin may read differently
+    if stored:
+        # Share offers held for this friend's first fast-transfer CAPS go
+        # now, not at the 5-minute pass (Testing r25 M1): peer_proto is
+        # committed, so queued_envelopes sees them.
+        from domovoi.friend_houses import shares
+
+        try:
+            await shares.wake_if_waiting(house)
+        except Exception:  # noqa: BLE001 — the retry pass still has them
+            log.exception("Friend Houses: waking held share offers failed")
 
 
 async def caps_slugs(s, friend: dict[str, Any], permitted: list[str] | None = None) -> list[str]:
@@ -909,7 +997,9 @@ async def caps_slugs(s, friend: dict[str, Any], permitted: list[str] | None = No
     rows = await s.execute(text(
         "SELECT slug FROM friend_houses_plugin_pairs WHERE friend_id = :i AND allowed ORDER BY slug"),
         {"i": friend["id"]})
-    return [r[0] for r in rows if r[0] in permitted][:32]
+    from domovoi.friend_houses import plugin_wire
+
+    return [r[0] for r in rows if r[0] in permitted][:plugin_wire.MAX_APPS]
 
 
 async def listener_apps(s) -> dict[str, list[str]]:
@@ -1665,7 +1755,7 @@ async def sweep() -> dict[str, int]:
     return {"outbox": int(out or 0), "inbox": int(inb or 0), "stale": len(stale)}
 
 
-_HOUR = {"at": 0.0}
+_HOUR = {"at": float("-inf")}   # never: time.monotonic() starts near 0 on a host just booted
 
 
 async def _sweep_loop() -> None:
@@ -1749,6 +1839,18 @@ def install_hooks() -> None:
     _refresh_apps_check()
 
 
+async def caps_due_at_start() -> None:
+    """At each start, this house's CAPS is due to every friend not known to
+    be older than 1.5.0, apps or not, fast transfer or not: it carries the
+    feature words (plugin_wire.FEATURES), which may be new since the last
+    run. One small connection per friend per start."""
+    async with _db() as s:
+        ids = await lock_friends(s, "state = 'active' AND (peer_proto IS NULL OR peer_proto >= 2)")
+        if ids:
+            await s.execute(text("UPDATE friend_houses_friends SET caps_needed = TRUE WHERE id = ANY(:i)"),
+                            {"i": ids})
+
+
 async def start() -> None:
     """Core start: recover, then run the dispatcher and the sweep. Never
     raises (no database or no tables: tried at the next start)."""
@@ -1760,6 +1862,10 @@ async def start() -> None:
     except Exception:  # noqa: BLE001 — the core starts anyway
         log.exception("Friend Houses: recovering plugin mail at start failed")
         return
+    try:
+        await caps_due_at_start()
+    except Exception:  # noqa: BLE001 — the 3-hour refresh and new friendships still tell them
+        log.exception("Friend Houses: marking CAPS due at start failed")
     _RUN["started"] = True
     _RUN["wake"] = asyncio.Event()
     _RUN["dispatch"] = asyncio.get_running_loop().create_task(_dispatch_loop(), name="friend-houses-plugin-dispatch")
@@ -1808,7 +1914,7 @@ async def shutdown(*, reset: bool | None = None) -> None:
 
 
 __all__ = ["after_close", "apps_view", "charge_sink", "close_pairs", "delivered_value", "friend_for_house_id",
-           "friends_changed", "friends_for", "has_plugin", "notices", "plugin_names", "send_to",
-           "on_caps", "on_event", "on_plugin_new", "on_plugin_off", "on_plugin_on", "on_plugin_upgraded",
+           "caps_recent", "friends_changed", "friends_for", "has_plugin", "notices", "plugin_names", "refresh_for",
+           "send_to", "on_caps", "on_event", "on_plugin_new", "on_plugin_off", "on_plugin_on", "on_plugin_upgraded",
            "plugin_state", "recover_after_start", "resume", "send", "set_apps", "set_pair", "shutdown",
            "start", "store_mail", "sweep", "wrap"]

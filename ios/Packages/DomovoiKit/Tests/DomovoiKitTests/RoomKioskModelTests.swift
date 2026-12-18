@@ -329,6 +329,36 @@ final class RoomKioskModelTests: XCTestCase {
         XCTAssertFalse(m.dimmed, "never dims during a turn")
     }
 
+    /// A kids' room listen-in (1.6.0): "Sam is listening" for as long as the
+    /// status says so, the screen's level comes back when it starts, and the
+    /// idle dim waits, a muted room (no turn) included.
+    func testAListenInShowsWhoListensAndTheIdleDimWaits() async throws {
+        let h = KioskHarness()
+        let m = h.model()
+        m.enteredForeground()
+        let e = try h.engine()
+        e.send(RoomStatus(link: .ready, muted: true, wakeReady: true))
+        await settle()
+        h.clock += 61
+        m.tick()
+        XCTAssertTrue(m.dimmed)
+        XCTAssertNil(m.listeningSign)
+        e.send(RoomStatus(link: .ready, muted: true, wakeReady: true, listenIn: true, listener: "Sam"))
+        await settle()
+        XCTAssertEqual(m.listeningSign, "Sam is listening")
+        XCTAssertEqual(m.detail, "Listening in: Sam")
+        XCTAssertFalse(m.dimmed, "the sign starts at the person's level")
+        h.clock += 600
+        m.tick()
+        XCTAssertFalse(m.dimmed, "never dims while someone listens")
+        e.send(RoomStatus(link: .ready, muted: true, wakeReady: true, listenIn: true, listener: nil))
+        await settle()
+        XCTAssertEqual(m.listeningSign, "Someone is listening")
+        e.send(RoomStatus(link: .ready, muted: true, wakeReady: true))
+        await settle()
+        XCTAssertNil(m.listeningSign)
+    }
+
     func testNothingAnimatesWhileIdleAndTheContentDriftsOnceAMinute() async throws {
         let h = KioskHarness()
         let m = h.model()

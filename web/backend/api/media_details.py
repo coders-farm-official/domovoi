@@ -18,6 +18,7 @@ MEDIA-UNDERSTANDING §6, §8, §9).
       {"id", "kind", "name", "folder", "library_id", "library", "path",
        "size_bytes", "duration_s", "taken_at", "date_from", "missing",
        "understanding": {"on", "faces_shown", "places_shown"},
+       "favorite", "can_like", "can_organize", "liked_by"?: [{"id", "name"}], "albums": [{"id", "name", "private"}], "similar",
        "analysis": {"state", "stage", "error_code", "attempts",
                     "analysed_at", "vision_model", "frame_pass",
                     "stages": [{"analyser", "state", "error_code",
@@ -53,6 +54,20 @@ MEDIA-UNDERSTANDING §6, §8, §9).
   (false: a suggestion), ``group_id``, and for a video ``at_s`` /
   ``end_s`` (the appearance). Never an embedding, a centroid or a box.
 
+While "Understand photos and videos" is off (owner, 2026-12-03) the words
+worked out before are hidden: ``might_show``, ``tags`` and ``text`` empty,
+a video's frames, transcript and summary empty, no faces.
+
+``favorite`` (the caller's own heart; false for a phone or browser that
+isn't anyone's), ``can_like`` (this phone or browser may heart: it is
+someone's and not a shared screen; never for a video), ``can_organize`` (it may add the photo
+to an album: someone's, or an admin's, never a shared screen; never for a video), ``liked_by`` (who at home liked it; left out on a shared
+screen), ``albums`` (the albums it is in
+that the caller may see: household ones and the caller's own private
+ones, never another person's) and ``similar`` (More like this is on offer:
+a photo, with AI on images on) came with Photos organizing (1.6.0,
+web/backend/api/photos_organize.py).
+
 Everything a model, OCR or speech recognition made, and the file names,
 is untrusted text, returned exactly as stored: the dashboard renders it
 as text, never as HTML.
@@ -69,6 +84,7 @@ from sqlalchemy import text
 from domovoi.admin_auth import require_device_read
 from domovoi.media_understanding import catalog, switches
 from domovoi.media_understanding import faces as faces_mod
+from domovoi.media_understanding import organize
 from web.backend.api import devices as devices_api
 from web.backend.db import session_scope
 
@@ -166,7 +182,11 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
         shared = bool(device is not None and device.trusted and device.shared_screen)
         admin = await devices_api.caller_is_admin(request)
         places_shown = bool(sw["places"]) and not shared
-        faces_shown = bool(sw["faces"]) and not shared
+        # Understanding off (owner, 2026-12-03): what a model, OCR or
+        # speech recognition worked out before is hidden, not shown stale;
+        # faces too. The file, its date and its place stay.
+        understood = bool(sw["enabled"])
+        faces_shown = bool(sw["faces"]) and not shared and understood
 
         stages = (await s.execute(text(
             "SELECT analyser, state, error_code, pass_kind, capped FROM media_item_stages "
@@ -205,6 +225,24 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
         out.update(might_show=(f0["caption"] or None) if f0 else None,
                    tags=list(f0["tags"] or []) if f0 else [], text=cut_text, text_cut=cut)
 
+        # Photos organizing (1.6.0): the heart, the albums the caller may
+        # see (never another person's private one), and whether More like
+        # this is on offer (AI on images; a photo, not a video).
+        from web.backend.api import photos_organize as org_api
+
+        who = await org_api.viewer(request, s)
+        # Photos only (owner, 2026-12-06): a video is never hearted or put
+        # in an album, so its sheet offers neither, and shows none of the
+        # hearts or album rows left on it from before (PHO-21).
+        photo = m["kind"] == "image"
+        out["favorite"] = photo and await organize.is_favorite(s, who.person_id, item_id)
+        out["can_like"] = photo and who.person_id is not None and not who.shared
+        out["can_organize"] = photo and who.can_change
+        if not who.shared:
+            out["liked_by"] = await organize.liked_by(s, item_id) if photo else []
+        out["albums"] = await organize.item_albums(s, who, item_id) if photo else []
+        out["similar"] = m["kind"] == "image" and await org_api.similar_available(s)
+
         if places_shown:
             out["place"] = m["place_name"] or None
         if faces_shown:
@@ -241,4 +279,9 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
             out["summary"] = ({"text": _cut(summ["summary"], SUMMARY_MAX)[0] or "",
                                "suggested_title": summ["suggested_title"], "model": summ["model"]}
                               if summ is not None and (summ["summary"] or summ["suggested_title"]) else None)
+    if not understood:
+        out.update(might_show=None, tags=[], text=None, text_cut=False)
+        if out["kind"] == "video":
+            out.update(frames=[], frames_page=_page(0, frames_limit, 0), transcript=[],
+                       transcript_page=_page(0, segments_limit, 0), summary=None)
     return out

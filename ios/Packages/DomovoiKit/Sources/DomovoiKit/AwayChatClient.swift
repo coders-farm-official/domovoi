@@ -22,6 +22,18 @@ public protocol ChatAwayLink: AnyObject, Sendable {
     func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>?
     /// Stop this phone's running reply in `chatID` (`chat.cancel`).
     func cancel(_ chatID: Int64) async throws -> Bool
+    /// Answer the web-lookup card on the assistant row `messageID`
+    /// (`chat.lookup`, 1.6.0): `decision` is `once`, `chat` or `no`. The
+    /// RESP names the card's row; the reply's events follow, as a send's.
+    func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart
+    /// A message is waiting for a house that can't be reached (`true`), or
+    /// nothing waits any more or a try got through (`false`). While it
+    /// waits, the link says "the house is silent" once, not on every try.
+    func retryStretch(_ on: Bool)
+}
+
+extension ChatAwayLink {
+    public func retryStretch(_ on: Bool) {}
 }
 
 /// A send the house has stored: its chat (new or not), the user turn's id,
@@ -38,6 +50,52 @@ public struct AwaySendStart: Sendable {
     }
 }
 
+/// The away keys couldn't be read right now (a locked phone or any other
+/// Keychain error but "not found"). A connect that meets it dials nothing and
+/// fails as "can't reach the house right now": never as an unpinned house, a
+/// DAC1 fallback or a pin break.
+public struct AwayKeysUnavailable: Error, Equatable, Sendable {
+    public init() {}
+}
+
+/// Whether this session's own side ended things (``AwaySession/stop()``).
+/// Set before anything is stopped, so a close that follows is never taken for
+/// the house hanging up. A flag, not error text.
+final class AwayOwnClose: @unchecked Sendable {
+    // @unchecked: `flag` is behind `lock`.
+    private let lock = NSLock()
+    private var flag = false
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return flag }
+    func set() { lock.lock(); flag = true; lock.unlock() }
+}
+
+/// Lets the first silent close of a waiting stretch through and holds back
+/// the rest (away chat retries a message for minutes; the house being silent
+/// is one fact, not one per try). A close that isn't silence always goes
+/// through, and so does everything outside a stretch.
+final class AwayStretchGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = false
+    private var fired = false
+
+    func begin() { lock.lock(); active = true; fired = false; lock.unlock() }
+    func end() { lock.lock(); active = false; fired = false; lock.unlock() }
+
+    /// True when `why` is a repeat of silence already reported in this stretch.
+    func swallows(_ why: AwayClosed) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard active else { return false }
+        switch why {
+        case .silent, .dac2Unanswered, .timedOut:
+            if fired { return true }
+            fired = true
+            return false
+        default:
+            return false
+        }
+    }
+}
+
 /// Keeps one connection to the house open while it is wanted, opening a
 /// fresh one when the last one ended (an idle close, a replaced one, a
 /// dropped stream). The controller decides when it may run at all.
@@ -49,6 +107,15 @@ public actor AwaySession {
     private let clock: AwayClock
     private let handshakeTimeout: Double
     private let closedSink: @Sendable (AwayClosed) -> Void
+    let stretch = AwayStretchGate()
+    /// What this phone has pinned about the house's DAC2, read at each connect.
+    private let pin: @Sendable () throws -> AwayPqPin?
+    private let ownClose = AwayOwnClose()
+    /// A DAC2 handshake completed (the caller pins the house). False: the
+    /// pin couldn't be stored, so the session is closed and not used.
+    private let hybridCompleted: @Sendable () -> Bool
+    /// A connection is open; `true` when it is a DAC2 one.
+    private let opened: @Sendable (Bool) -> Void
     /// The previous session's stop (B3): nothing opens before it finished,
     /// so the old session's stop can't reach the engine after this one's
     /// start and kill the new Tor.
@@ -67,22 +134,43 @@ public actor AwaySession {
         clock: AwayClock = .system,
         handshakeTimeout: Double = AwayConnection.handshakeTimeoutSec,
         after: Task<Void, Never>? = nil,
-        closed: @Sendable @escaping (AwayClosed) -> Void = { _ in }
+        closed: @Sendable @escaping (AwayClosed) -> Void = { _ in },
+        pin: @Sendable @escaping () throws -> AwayPqPin? = { nil },
+        hybridCompleted: @Sendable @escaping () -> Bool = { true },
+        opened: @Sendable @escaping (Bool) -> Void = { _ in }
     ) {
+        self.pin = pin
+        self.hybridCompleted = hybridCompleted
+        self.opened = opened
         self.after = after
         self.enrolment = enrolment
         self.transport = transport
         self.version = version
         self.clock = clock
         self.handshakeTimeout = handshakeTimeout
-        self.closedSink = closed
+        let gate = stretch
+        self.closedSink = { why in
+            if gate.swallows(why) { return }
+            closed(why)
+        }
+    }
+
+    /// A message began (or stopped) waiting for the house: see ``AwayStretchGate``.
+    public nonisolated func retryStretch(_ on: Bool) {
+        if on { stretch.begin() } else { stretch.end() }
     }
 
     /// The open connection, or a new one.
     public func connection() async throws -> AwayConnection {
         if stopped { throw AwayClosed.closedHere }
         if let current {
-            let open = await current.isOpen
+            var open = await current.isOpen
+            // A hybrid connection older than 24 h is closed so this request
+            // redials (pq.MAX_CONNECTION_SECONDS).
+            if open, await current.isHybrid, await current.age >= AwayWire.hybridMaxAgeSeconds {
+                await current.close()
+                open = false
+            }
             // A stop that came while this asked the connection never sees a
             // connect started now: nothing starts (Tor nobody would stop).
             if stopped { throw AwayClosed.closedHere }
@@ -94,14 +182,58 @@ public actor AwaySession {
             if stopped { throw AwayClosed.closedHere }
             return connection
         }
-        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after] () throws -> AwayConnection in
+        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after, pin, hybridCompleted, opened, ownClose] () throws -> AwayConnection in
             await after?.value
             try Task.checkCancellation()
-            let stream = try await transport.open(enrolment.endpoint, clientAuth: enrolment.clientAuth)
-            let connection = AwayConnection(stream: stream, phoneKey: try enrolment.noiseKey(),
-                                            housePublicKey: enrolment.houseNoisePublic, version: version, clock: clock)
-            await connection.onClose(closedSink)
-            _ = try await connection.open(timeout: handshakeTimeout)
+            // The pin is read BEFORE anything is dialled, and a read that
+            // fails (a locked phone) ends the connect here: not as an
+            // unpinned house (which may be sent DAC1), and nothing is dialled.
+            let held = try pin()
+            // The preface choice (1.6.0). Pinned: DAC2 only, never DAC1.
+            // Not pinned: DAC2 first, and DAC1 ONLY when the stream closed
+            // before message 2 (``AwayClosed/silent``, which the connection
+            // reports for nothing else). A bad message 2, a timeout or a
+            // failed first message is a failure here, never a fallback.
+            #if DEBUG
+            // Tests on a platform without the ML-KEM library (a Mac build of
+            // the package) run the legacy DAC1 tests this way. Compiled out of
+            // Release: no shipping build can choose it.
+            if AwayPrefaceTestPolicy.classicOnly {
+                let connection = try await Self.attempt(.classic, enrolment: enrolment, transport: transport,
+                                                        version: version, clock: clock, timeout: handshakeTimeout,
+                                                        closedSink: closedSink, silentIs: nil, ownClose: ownClose)
+                opened(false)
+                return connection
+            }
+            #endif
+            let pinned = held?.speaks == true
+            do {
+                let connection = try await Self.attempt(.hybrid, enrolment: enrolment, transport: transport, version: version,
+                                                        clock: clock, timeout: handshakeTimeout,
+                                                        closedSink: closedSink, silentIs: pinned ? .dac2Unanswered : nil,
+                                                        ownClose: ownClose)
+                // R8M-PHONES-6: a new DAC2 session whose pin isn't stored is
+                // not used: it is closed and the connect fails as "can't
+                // reach the house" (the next try handshakes and pins again).
+                guard hybridCompleted() else {
+                    await connection.close()
+                    throw AwayKeysUnavailable()
+                }
+                opened(true)
+                return connection
+            } catch AwayClosed.silent {
+                // Only an unpinned house gets here (a pinned one's silence
+                // came back as dac2Unanswered).
+                AwayLog.fellBackToClassic()
+            } catch AwayClosed.dac2Unanswered {
+                AwayLog.pinnedHouseSilent()
+                throw AwayClosed.dac2Unanswered
+            }
+            try Task.checkCancellation()
+            let connection = try await Self.attempt(.classic, enrolment: enrolment, transport: transport, version: version,
+                                                    clock: clock, timeout: handshakeTimeout,
+                                                    closedSink: closedSink, silentIs: nil, ownClose: ownClose)
+            opened(false)
             return connection
         }
         opening = task
@@ -117,8 +249,47 @@ public actor AwaySession {
         return connection
     }
 
+    /// One handshake attempt on a fresh stream. `silentIs`: for the DAC2
+    /// attempt the session may follow with DAC1 (nil), a closure before
+    /// message 2 isn't reported to the sink (the session decides what it
+    /// was); for a pinned house it is reported as that.
+    private static func attempt(
+        _ preface: AwayPreface, enrolment: AwayEnrolment, transport: any AwayTransport, version: String,
+        clock: AwayClock, timeout: Double, closedSink: @Sendable @escaping (AwayClosed) -> Void,
+        silentIs: AwayClosed?, ownClose: AwayOwnClose
+    ) async throws -> AwayConnection {
+        let stream = try await transport.open(enrolment.endpoint, clientAuth: enrolment.clientAuth)
+        let connection = AwayConnection(stream: stream, phoneKey: try enrolment.noiseKey(),
+                                        housePublicKey: enrolment.houseNoisePublic, version: version, clock: clock,
+                                        preface: preface)
+        let mayFallBack = preface == .hybrid && silentIs == nil
+        await connection.onClose { why in
+            // Our own stop or a cancelled dial is never the house hanging
+            // up: not silence, not an unanswered DAC2.
+            if ownClose.isSet || Task.isCancelled {
+                if why == .silent || why == .dac2Unanswered { return }
+            }
+            if why == .silent, preface == .hybrid {
+                if mayFallBack { return }
+                if let silentIs { closedSink(silentIs); return }
+            }
+            closedSink(why)
+        }
+        do {
+            _ = try await connection.open(timeout: timeout)
+        } catch AwayClosed.silent where preface == .hybrid {
+            // Ended by us (a stop, a cancelled or overtaken dial): the house
+            // didn't close on DAC2, so no DAC1 and no unanswered-DAC2.
+            if ownClose.isSet || Task.isCancelled { throw AwayClosed.closedHere }
+            if let silentIs { throw silentIs }
+            throw AwayClosed.silent
+        }
+        return connection
+    }
+
     /// The house said `retry_after` seconds (core-0078 follow-up): honour it.
     public func holdOff(_ seconds: Int) {
+        let seconds = min(seconds, HouseSeconds.ceiling)
         guard seconds > 0 else { return }
         notBefore = max(notBefore, clock.now() + Double(seconds))
     }
@@ -126,7 +297,10 @@ public actor AwaySession {
     /// Refused here, as the house would, while its `retry_after` runs.
     public func checkHoldOff() throws {
         let left = notBefore - clock.now()
-        if left > 0 { throw AwayErr(code: "rate", detail: "", retryAfter: Int(left.rounded(.up))) }
+        if left > 0 {
+            throw AwayErr(code: "rate", detail: "",
+                          retryAfter: Int(min(left.rounded(.up), Double(HouseSeconds.ceiling))))
+        }
     }
 
     /// Close the connection and stop the engine. The session opens nothing
@@ -146,6 +320,7 @@ public actor AwaySession {
     /// ``AwayConnection/close()`` doesn't wait long for one either.
     public func stop() async {
         stopped = true
+        ownClose.set()
         let pending = opening
         pending?.cancel()
         let open = current
@@ -170,6 +345,8 @@ public final class AwayChatClient: ChatAwayLink {
     private let session: AwaySession
 
     public init(session: AwaySession) { self.session = session }
+
+    public func retryStretch(_ on: Bool) { session.retryStretch(on) }
 
     // MARK: answers
 
@@ -215,12 +392,16 @@ public final class AwayChatClient: ChatAwayLink {
     public func threads(archived: Bool) async throws -> ChatThreadList {
         var all: [Any] = []
         var cursor: String?
+        var seen: Set<String> = []
         var body: [String: Any] = [:]
         for _ in 0..<Self.maxListPages {
             let page = try await resp(.list(archived: archived, limit: AwayWire.maxLimit, cursor: cursor))
             all += page["threads"] as? [Any] ?? []
             Self.keepAiOff(of: page, in: &body)
             guard let next = page["next"] as? String, !next.isEmpty else { break }
+            // A cursor that doesn't move (the one just sent, or one already
+            // seen) would be asked for again and again: stop (R8F-IOS-FIXES-4).
+            guard next != cursor, seen.insert(next).inserted else { break }
             cursor = next
         }
         body["threads"] = all
@@ -246,7 +427,14 @@ public final class AwayChatClient: ChatAwayLink {
             let page = try await resp(.history(chatID: chatID, beforeID: before, limit: AwayWire.maxLimit))
             thread = thread ?? page["thread"]
             Self.keepAiOff(of: page, in: &body)
+            // 1.6.0: the house answers a lookup card's buttons from away.
+            if body["lookup_cards"] == nil, page["lookup_cards"] as? Bool == true { body["lookup_cards"] = true }
             let messages = page["messages"] as? [Any] ?? []
+            // A page that is not older than the one asked for (the offset
+            // didn't advance) is the same page again: not added, not asked
+            // for again (R8F-IOS-FIXES-4).
+            if let before, let oldest = (messages.first as? [String: Any])?["id"] as? NSNumber,
+               oldest.int64Value >= before { break }
             pages.insert(messages, at: 0)
             guard page["more"] as? Bool == true,
                   let oldest = (messages.first as? [String: Any])?["id"] as? NSNumber else { break }
@@ -279,6 +467,22 @@ public final class AwayChatClient: ChatAwayLink {
 
     public func cancel(_ chatID: Int64) async throws -> Bool {
         try await resp(.cancel(chatID: chatID))["cancelled"] as? Bool ?? false
+    }
+
+    /// One of the calls' requests (``AwayCallSignalling``): its `RESP` and
+    /// the `EVENT`s after it, as they come.
+    public func callRequest(_ request: AwayRequest) async throws -> AsyncThrowingStream<AwayAnswer, Error> {
+        try await noting { try await answers(request) }
+    }
+
+    public func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
+        let (body, events) = try await noting {
+            try await Self.split(try await answers(.lookup(chatID: chatID, messageID: messageID, decision: decision)))
+        }
+        let resp = try AwayWire.houseObject(body)
+        let chat = (resp["chat_id"] as? NSNumber)?.int64Value ?? chatID
+        let message = (resp["message_id"] as? NSNumber)?.int64Value ?? messageID
+        return AwaySendStart(chatID: chat, messageID: message, events: events)
     }
 
     /// Turn away chat off for this phone, from away (`away.leave`, §4.7):
@@ -355,7 +559,7 @@ enum AwayLog {
     private static let logger = Logger(subsystem: "org.codersfarm.domovoi", category: "away")
     private static let known: Set<String> = [
         "busy", "rate", "unavailable", "internal", "ai_off", "not_found", "forbidden", "bad_request",
-        "too_large", "unsupported_picture",
+        "too_large", "unsupported_picture", "already_answered",
     ]
 
     static func refused(_ code: String) {
@@ -373,6 +577,29 @@ enum AwayLog {
     static func setUpRefused(_ code: String) {
         let said = failure(code)
         logger.error("away chat: the enrolment answer was refused (\(said, privacy: .public)); nothing kept")
+    }
+
+    /// The pin record couldn't be read (a locked phone, any Keychain error but
+    /// "not found"): the house is neither pinned nor unpinned for now.
+    static func pinUnreadable() {
+        logger.error("away chat: the DAC2 pin couldn't be read (Keychain); nothing is dialled, accepted or written on it")
+    }
+
+    /// The pin couldn't be written (the Keychain refused): the next signed
+    /// document pins again; until then DAC1 isn't ruled out here.
+    static func pinNotKept() {
+        logger.error("away chat: the DAC2 pin couldn't be kept; the next signed document pins again")
+    }
+
+    /// A DAC2 attempt closed before message 2 on a house that isn't pinned:
+    /// the one case that may say DAC1.
+    static func fellBackToClassic() {
+        logger.notice("away chat: the house closed on DAC2 before its answer; trying DAC1 (house not pinned)")
+    }
+
+    /// A pinned house didn't answer DAC2: no DAC1 is ever tried.
+    static func pinnedHouseSilent() {
+        logger.error("away chat: a house pinned to DAC2 didn't answer it; DAC1 is never tried")
     }
 
     /// A status couldn't be checked: not a pass, asked again later.
@@ -409,3 +636,19 @@ public func awayFailureLine(_ error: any Error, hadPicture: Bool = false) -> Str
     default: return AwayStrings.unreachable
     }
 }
+
+#if DEBUG
+/// A test-only switch (Debug builds only): say DAC1 and nothing else, so the
+/// tests written before DAC2 still run where the ML-KEM library isn't linked.
+/// Nothing in the app sets it; ``AwaySession`` reads it, and only a Debug
+/// build can.
+enum AwayPrefaceTestPolicy {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _classicOnly = false
+
+    static var classicOnly: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _classicOnly }
+        set { lock.lock(); _classicOnly = newValue; lock.unlock() }
+    }
+}
+#endif

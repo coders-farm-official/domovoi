@@ -131,6 +131,11 @@
       "assumed_without_supports": false,
       "hello_key": "support_shell"
     },
+    "listen_light": {
+      "unlocks": "a kids' room listen-in (1.6.0): the device's LEDs really run, so the `dropin_start` marked `listen_in: true` shows the steady call light for the whole session; never assumed; a device without it can still be listened to (a room-mode phone shows it on its screen instead)",
+      "assumed_without_supports": false,
+      "hello_key": "listen_light"
+    },
     "room_display": {
       "unlocks": "the `room_display` frame (this room's music, timers and alarms, and one going off) and the `room_control` frame back; a paired room only; never assumed without `supports`",
       "assumed_without_supports": false,
@@ -269,7 +274,8 @@
         "dropin_ready": true,
         "diagnostics": true,
         "mic_dsp": false,
-        "support_shell": false
+        "support_shell": false,
+        "listen_light": true
       },
       "ready": {
         "type": "ready",
@@ -306,6 +312,7 @@
           "display",
           "dropin_ready",
           "leds",
+          "listen_light",
           "logs",
           "mic_gain",
           "plugin_payloads",
@@ -494,7 +501,8 @@
         "dropin_ready": true,
         "diagnostics": true,
         "mic_dsp": true,
-        "support_shell": true
+        "support_shell": true,
+        "listen_light": true
       },
       "ready": {
         "type": "ready",
@@ -533,6 +541,7 @@
           "dropin_ready",
           "full_duplex",
           "leds",
+          "listen_light",
           "logs",
           "mic_dsp",
           "mic_gain",
@@ -732,7 +741,8 @@
           "turn_progress"
         ],
         "mic_dsp": false,
-        "support_shell": false
+        "support_shell": false,
+        "listen_light": false
       },
       "ready": {
         "type": "ready",
@@ -795,6 +805,7 @@
           "display",
           "full_duplex",
           "leds",
+          "listen_light",
           "mic_dsp",
           "mic_gain",
           "plugin_payloads",
@@ -974,7 +985,8 @@
           "turn_progress"
         ],
         "mic_dsp": false,
-        "support_shell": false
+        "support_shell": false,
+        "listen_light": false
       },
       "ready": {
         "type": "ready",
@@ -1037,6 +1049,7 @@
           "display",
           "full_duplex",
           "leds",
+          "listen_light",
           "mic_dsp",
           "mic_gain",
           "plugin_payloads",
@@ -1262,6 +1275,7 @@
           "diagnostics",
           "display",
           "leds",
+          "listen_light",
           "logs",
           "mic_dsp",
           "mic_gain",
@@ -1672,7 +1686,47 @@
       "more",
       "expires_in_ms",
       "items"
-    ]
+    ],
+    "guest_wifi_about": "1.6.0 adds `guest_wifi` after `media`: the guest Wi-Fi card for two minutes after \"show\" by voice in the room (domovoi/guest_wifi.py), null otherwise. `qr` is the QR code's rows, '#' dark, no quiet zone. A client from before 1.6.0 ignores it.",
+    "guest_wifi_keys": [
+      "ssid",
+      "password",
+      "security",
+      "security_label",
+      "qr_text",
+      "qr",
+      "expires_in_ms"
+    ],
+    "guest_wifi_sample": {
+      "ssid": "Guests",
+      "password": "hunter2hunter",
+      "security": "WPA2",
+      "security_label": "WPA2",
+      "qr_text": "WIFI:T:WPA;S:Guests;P:hunter2hunter;;",
+      "qr": [
+        "#######.",
+        "#.....#.",
+        "#######."
+      ],
+      "expires_in_ms": 120000
+    },
+    "cooking_about": "1.6.0 adds `cooking` after `guest_wifi`: the step this room is cooking while a saved recipe is read aloud (\"let's cook banana bread\", domovoi/recipes/cooking.py), null otherwise. Show `text` in large type with \"Step {step} of {of}\" and the title; draw every string as text, never markup. A client from before 1.6.0 ignores it.",
+    "cooking_keys": [
+      "recipe_id",
+      "title",
+      "step",
+      "of",
+      "text",
+      "section"
+    ],
+    "cooking_sample": {
+      "recipe_id": 12,
+      "title": "Banana bread",
+      "step": 3,
+      "of": 7,
+      "text": "Bake for 55 minutes, until a skewer comes out clean.",
+      "section": "Bake"
+    }
   },
   "rooms": {
     "about": [

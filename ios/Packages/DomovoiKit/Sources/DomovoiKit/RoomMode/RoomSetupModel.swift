@@ -31,12 +31,34 @@ public protocol RoomSetupPermissions: AnyObject {
 /// A link or a scan only fills the form: nothing becomes a room until the
 /// person has read the explainer and pressed the buttons. The fourth screen —
 /// the approval code — is the room screen itself.
+///
+/// A room kept on leaving ("Keep this room": its key and enrolment stay,
+/// room mode off) is offered first (RM-06, 1.6.0; Android a128ef06): go back
+/// to it with the same key (the microphone and the passcode are checked as
+/// for a new one), use a new room code, or forget it (asked first). Before,
+/// the kept room was never offered again, and coming back meant a new code
+/// from the dashboard. A room code a link or a scan brought wins.
 @MainActor
 public final class RoomSetupModel: ObservableObject {
 
-    public enum Step: Equatable, Sendable { case explain, microphone, code }
+    public enum Step: Equatable, Sendable { case kept, explain, microphone, code }
+
+    /// Where setup starts: a kept room is offered first, unless a link or a
+    /// scan brought a room code (that code is what the person came with).
+    public nonisolated static func firstStep(hasKept: Bool, payload: String?) -> Step {
+        let brought = !(payload ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasKept && !brought ? .kept : .explain
+    }
 
     @Published public private(set) var step: Step = .explain
+    /// The room this phone kept when it last left room mode (its key is
+    /// still here), or nil.
+    @Published public private(set) var kept: KeptRoom?
+    /// The kept room's "Forget this room" asks first.
+    @Published public private(set) var askingForget = false
+    /// Going back to the kept room: the microphone and the passcode are
+    /// asked for as for a new one; the code step is skipped.
+    @Published public private(set) var backToKept = false
     /// The explainer was scrolled to its end (the view reports it).
     @Published public var readToTheEnd = false
     /// Room mode may run here (``RoomLockRules``): re-read at every return,
@@ -54,15 +76,22 @@ public final class RoomSetupModel: ObservableObject {
     private let permissions: any RoomSetupPermissions
     private let micRefusal: @MainActor () -> String?
     private let onBegin: @MainActor (RoomEnrolment) -> Bool
+    private let onBackToKept: @MainActor () -> Bool
+    private let onForgetKept: @MainActor () -> Void
 
     /// `onBegin` becomes the room (the app's scene switch: enrol, set active
     /// and running, swap to the room screen); false when the store would not
-    /// keep the key.
+    /// keep the key. `kept`: the room this phone kept, offered first;
+    /// `onBackToKept` turns room mode back on for it with its own key (false
+    /// when the key is gone after all), `onForgetKept` deletes it.
     public init(
         payload: String?,
         lock: any RoomLockFacts,
         permissions: any RoomSetupPermissions,
         micRefusal: @escaping @MainActor () -> String?,
+        kept: KeptRoom? = nil,
+        onBackToKept: @escaping @MainActor () -> Bool = { false },
+        onForgetKept: @escaping @MainActor () -> Void = {},
         onBegin: @escaping @MainActor (RoomEnrolment) -> Bool
     ) {
         text = (payload ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -70,7 +99,69 @@ public final class RoomSetupModel: ObservableObject {
         self.permissions = permissions
         self.micRefusal = micRefusal
         self.onBegin = onBegin
+        self.onBackToKept = onBackToKept
+        self.onForgetKept = onForgetKept
+        self.kept = kept
+        step = Self.firstStep(hasKept: kept != nil, payload: payload)
         refreshLock()
+    }
+
+    // MARK: - the kept room (RM-06)
+
+    /// **Go back to the Kitchen**: the microphone (and the passcode) as for a
+    /// new room, then room mode on with the same key.
+    public func goBackToKept() {
+        guard step == .kept, kept != nil else { return }
+        problem = nil
+        if let refusal = micRefusal() {
+            problem = RoomModeStrings.micHeld(refusal)
+            return
+        }
+        backToKept = true
+        refreshLock()
+        step = .microphone
+        if permissions.micGranted { resumeKept() }
+    }
+
+    /// **Use a new room code**: the normal setup, from the explainer.
+    public func useNewCode() {
+        guard step == .kept else { return }
+        backToKept = false
+        problem = nil
+        step = .explain
+    }
+
+    /// **Forget this room** (asks first).
+    public func askForget() { askingForget = true }
+    public func cancelForget() { askingForget = false }
+
+    /// The confirmation's **Forget this room**: its key is deleted from this
+    /// phone, and setup goes on as for a new room.
+    public func forgetKept() {
+        askingForget = false
+        onForgetKept()
+        kept = nil
+        backToKept = false
+        problem = nil
+        step = .explain
+    }
+
+    /// Room mode on for the kept room, once the microphone is ours and the
+    /// passcode rule allows it.
+    private func resumeKept() {
+        refreshLock()
+        guard lockOK else { return }
+        if let refusal = micRefusal() {
+            problem = RoomModeStrings.micHeld(refusal)
+            return
+        }
+        if !onBackToKept() {
+            // The kept room's key is gone after all: a new code.
+            kept = nil
+            backToKept = false
+            problem = RoomModeStrings.keptGone
+            step = .explain
+        }
     }
 
     // MARK: - steps
@@ -83,6 +174,7 @@ public final class RoomSetupModel: ObservableObject {
     /// **Start room mode**: only once the explainer was read to the end.
     public func start() {
         guard readToTheEnd, step == .explain else { return }
+        backToKept = false
         refreshLock()
         step = .microphone
         if permissions.micGranted { step = .code }
@@ -95,7 +187,7 @@ public final class RoomSetupModel: ObservableObject {
             guard let self else { return }
             if granted || self.permissions.micGranted {
                 self.micDenied = false
-                self.step = .code
+                if self.backToKept { self.resumeKept() } else { self.step = .code }
             } else {
                 self.micDenied = true
             }
@@ -113,7 +205,15 @@ public final class RoomSetupModel: ObservableObject {
     }
 
     /// A `domovoi-room:` link opened while setup is showing fills the form.
-    public func incoming(_ payload: String) { setText(payload) }
+    /// While the kept room is offered, the code the link brought wins: the
+    /// normal setup, from the explainer.
+    public func incoming(_ payload: String) {
+        setText(payload)
+        if step == .kept, !text.isEmpty {
+            backToKept = false
+            step = .explain
+        }
+    }
 
     public var parsed: RoomEnrolmentParse? {
         text.isEmpty ? nil : RoomEnrolmentParser.parse(text)
@@ -201,5 +301,20 @@ public final class RoomSetupModel: ObservableObject {
             return false
         }
         return true
+    }
+}
+
+/// The room a phone kept on leaving room mode ("Keep this room"): what setup
+/// offers to go back to (RM-06). Android's `KeptRoom`.
+public struct KeptRoom: Equatable, Sendable {
+    /// The room's name, or nil when none is known (never its id).
+    public let name: String?
+    public init(name: String?) { self.name = name }
+
+    /// The kept room, when `store` holds one: an enrolment and its key, and
+    /// room mode off.
+    public static func of(_ store: RoomStore) -> KeptRoom? {
+        guard !store.active, let e = store.enrolment, store.pairingToken() != nil else { return nil }
+        return KeptRoom(name: RoomStatusText.roomName(nil, kept: store.roomName, keptFor: store.roomNameRoom, label: e.roomLabel))
     }
 }

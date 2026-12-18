@@ -339,6 +339,108 @@ const useDpMedia = () => {
   return media;
 };
 
+/* The guest Wi-Fi card, for two minutes after someone in this room said
+ * "show" to the house's offer (1.6.0, domovoi/guest_wifi.py): GET
+ * /api/satellites/{room}/guest-wifi, read every few seconds while the page
+ * is open (it answers from the core's memory, no database read until the
+ * card is up). The QR comes as rows of modules ('#' dark). */
+const DP_WIFI_POLL_MS = 5000;
+const DpWifiQr = ({ rows }) => {
+  const n = rows.length + 8;
+  const rects = [];
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x += 1) {
+      if (row[x] === '#') rects.push(<rect key={`${x}-${y}`} x={x + 4} y={y + 4} width="1.02" height="1.02"/>);
+    }
+  });
+  return (
+    <svg viewBox={`0 0 ${n} ${n}`} role="img" aria-label="QR code to join the guest Wi-Fi" shapeRendering="crispEdges"
+         style={{ width: 'min(60vh, 45vw)', height: 'min(60vh, 45vw)', background: '#fff', borderRadius: 12 }}>
+      <g fill="#000">{rects}</g>
+    </svg>
+  );
+};
+
+const DpWifi = ({ card }) => (
+  <div className="dp-wifi" style={{ position: 'fixed', inset: 0, zIndex: 6, background: 'var(--canvas)',
+                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                    gap: 'min(5vw, 48px)', padding: 'min(5vh, 40px)', boxSizing: 'border-box',
+                                    flexWrap: 'wrap' }}>
+    {Array.isArray(card.qr) && card.qr.length > 0 && <DpWifiQr rows={card.qr}/>}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0 }}>
+      <div style={{ fontSize: 'min(5vh, 40px)', fontWeight: 600 }}>Guest Wi-Fi</div>
+      <div>
+        <div style={{ fontSize: 'min(2.6vh, 20px)', color: 'var(--fg-muted)' }}>Network</div>
+        <div style={{ fontSize: 'min(4.4vh, 36px)', fontWeight: 600, wordBreak: 'break-all' }}>{String(card.ssid || '')}</div>
+      </div>
+      <div>
+        <div style={{ fontSize: 'min(2.6vh, 20px)', color: 'var(--fg-muted)' }}>Password</div>
+        <div className="mono" style={{ fontSize: 'min(4.4vh, 36px)', fontWeight: 600, wordBreak: 'break-all' }}>
+          {card.password ? String(card.password) : 'No password needed'}</div>
+      </div>
+      <div style={{ fontSize: 'min(2.6vh, 20px)', color: 'var(--fg-muted)' }}>Point your phone's camera at the code to join.</div>
+    </div>
+  </div>
+);
+
+const useDpWifi = () => {
+  const [card, setCard] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    const read = async () => {
+      try {
+        const r = await apiGet(`/api/satellites/${encodeURIComponent(DP_ROOM)}/guest-wifi`, { quiet: true });
+        if (alive) setCard(r && r.shown && r.card ? r.card : null);
+      } catch { if (alive) setCard(null); }
+    };
+    read();
+    const t = setInterval(read, DP_WIFI_POLL_MS);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  return card;
+};
+
+/* The step this room is cooking (1.6.0, domovoi/recipes/cooking.py), in
+ * large text while someone cooks a saved recipe by voice ("let's cook
+ * banana bread", then "next"): GET /api/satellites/{room}/cooking, read
+ * every few seconds while the page is open (the core answers from memory).
+ * The words are a saved recipe's: shown as text, never markup. */
+const DP_COOK_POLL_MS = 3000;
+const DpCooking = ({ step }) => (
+  <div className="dp-cooking" style={{ position: 'fixed', inset: 0, zIndex: 5, background: 'var(--canvas)',
+                                       display: 'flex', flexDirection: 'column', justifyContent: 'center',
+                                       gap: 'min(3vh, 24px)', padding: 'min(6vh, 56px) min(6vw, 64px)',
+                                       boxSizing: 'border-box' }}>
+    <div style={{ fontSize: 'min(3vh, 24px)', color: 'var(--fg-muted)' }}>
+      {String(step.title || '')} · Step {Number(step.step) || 1} of {Number(step.of) || 1}
+      {step.section ? ` · ${String(step.section)}` : ''}
+    </div>
+    <div style={{ fontSize: 'min(6.5vh, 56px)', lineHeight: 1.25, fontWeight: 600, overflowWrap: 'anywhere' }}>
+      {String(step.text || '')}
+    </div>
+    <div style={{ fontSize: 'min(2.6vh, 20px)', color: 'var(--fg-muted)' }}>
+      Say "next", "repeat", "go back" or "stop cooking".
+    </div>
+  </div>
+);
+
+const useDpCooking = () => {
+  const [step, setStep] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    const read = async () => {
+      try {
+        const r = await apiGet(`/api/satellites/${encodeURIComponent(DP_ROOM)}/cooking`, { quiet: true });
+        if (alive) setStep(r && r.cooking && r.step ? r.step : null);
+      } catch { if (alive) setStep(null); }
+    };
+    read();
+    const t = setInterval(read, DP_COOK_POLL_MS);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  return step;
+};
+
 const DisplayApp = () => {
   if (!DP_ROOM) {
     return (
@@ -368,6 +470,8 @@ const DisplayApp = () => {
   const [busy, setBusy] = React.useState(false);
   const lastTrackIdRef = React.useRef(null);
   const media = useDpMedia();
+  const wifi = useDpWifi();
+  const cookingStep = useDpCooking();
 
   // Room metadata (label + configured idle mode) — refreshed on display
   // config changes; tolerant of the room being offline (defaults apply).
@@ -429,6 +533,8 @@ const DisplayApp = () => {
     <DpBurnInShifter>
       <DpReconnect show={!wsUp || !haveData}/>
       {media && <DpMedia media={media}/>}
+      {cookingStep && <DpCooking step={cookingStep}/>}
+      {wifi && <DpWifi card={wifi}/>}
       {!active ? (
         <DpIdle mode={idleMode} lastTrackId={lastTrackIdRef.current} roomName={roomName}/>
       ) : (

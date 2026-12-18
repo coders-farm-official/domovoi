@@ -131,6 +131,10 @@ struct HomeRoomsView: View {
     /// nil) was tapped: open the room's Satellites tab on it.
     var onOpenSatellite: (String, String?) -> Void = { _, _ in }
 
+    /// "Listen along" on a playing room (1.6.0), by Music's own rule and
+    /// row (``ListenAlongRow``): nil draws none.
+    var listen: ListenAlongJoin?
+
     @State private var queueRoom: RoomQueueSheetItem?
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -299,6 +303,10 @@ struct HomeRoomsView: View {
             }
             if let house, RoomSatIcons.drawn(house) {
                 RoomSatelliteIconsRow(room: house) { sat in onOpenSatellite(house.roomID, sat) }
+            }
+            // Not while the core is down: the last known stream is a guess.
+            if !stale, let playing = homeListenAlongRoom(room) {
+                ListenAlongRow(room: playing, listen: listen)
             }
         }
         .padding(.leading, accented ? 10 : 0)

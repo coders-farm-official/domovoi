@@ -31,6 +31,29 @@ turning away chat off for itself) is answered by core, which takes the
 phone off ``phones.json`` first; the RESP then closes every connection the
 phone has (``BYE revoked``), and its next handshake is refused.
 
+Hybrid away chat (1.6.0, design note PQ-HYBRID 5.3): ``DAC2`` is answered
+only while this listener passed its ML-KEM check AND core says the house
+does (``phones.json``'s ``"pq_house": true``, written only when core's own
+check passed too). Then a phone in ``phones.json``'s ``"pq"`` list (pinned:
+it completed DAC2 before) is refused on DAC1, and so is a DAC1 hello whose
+authenticated app version is one that speaks DAC2
+(:data:`wire.DAC2_FIRST_VERSION`): that phone is pinned (``away_pq_pin``)
+and the connection closes before message 2, so nothing is ever answered
+classically to a phone that could do better (H1). A completed DAC2
+handshake is reported (``away_pq_pin``) so core pins the phone.
+
+Calls from away (1.6.0, design note CALLS.md 8.2): the ``call.*``
+requests pass through like the chat's, answered by the core
+(domovoi/calls_away.py). ``call.listen`` stays open (rings come as EVENTs
+on it). A connection whose FIRST request is ``{"op": "call.listen",
+"ring_only": true}`` is **ring-only** (Android's always-on away ringing,
+Security's C4): from then on only the call requests a ringing phone needs
+pass (``wire.RING_ONLY_OPS``); ``call.start`` and every chat request are
+``ERR not_allowed``, and the core is told the connection is ring-only so it
+checks again. The core closes such a connection at its maximum age
+(``BYE max_age``); this listener closes it at :data:`RING_ONLY_HARD_MAX_SEC`
+whatever happens. Nothing records when a connection was open.
+
 Nothing from a message's text or a picture is logged here.
 """
 
@@ -50,6 +73,7 @@ from pathlib import Path
 from typing import Any
 
 from domovoi.away import wire
+from domovoi.friend_houses import pq
 from domovoi.friend_houses.noise import Handshake, NoiseError, Transport
 
 log = logging.getLogger("domovoi.away.listener")
@@ -95,7 +119,24 @@ LIMITS = {
 }
 PICTURE_BYTES_PER_HOUR = 20_000_000
 
-BYE_CODES = frozenset({"shutting_down", "away_off", "revoked", "idle", "replaced"})
+BYE_CODES = frozenset({"shutting_down", "away_off", "revoked", "idle", "replaced", "max_age"})
+#: After a start, how long a house that CAN speak DAC2 (its own check
+#: passed) but isn't ready yet is treated as "not ready yet" and not as
+#: "can't": it closes a classical hello from a phone that must not get one
+#: instead of answering it (R8-DAC2-1; the friends' side: HELLO2_WAIT_SEC).
+PQ_WAIT_SEC = 600.0
+#: A phone's REKEY is due after pq.REKEY_FRAMES frames or pq.REKEY_SECONDS
+#: (the wire note, "Rekeying"); its clock started a round trip before ours
+#: and Tor jitters, so a REKEY this much early is still on time. Any
+#: earlier one closes the connection (R8-DAC2-4).
+REKEY_SLACK_SEC = 30.0
+#: A ring-only connection never lives longer than this, whatever the core
+#: says (the core's own limit is ``calls_ring_link_max_age_h``, 24 h, and
+#: waits for a live call to end).
+RING_ONLY_HARD_MAX_SEC = 26 * 3600.0
+#: ...unless a call's media request is open on it: then it waits for the
+#: call, up to this much longer (a call never lives this long).
+RING_ONLY_CALL_GRACE_SEC = 12 * 3600.0
 _KINDS = {"resp": wire.RESP, "event": wire.EVENT, "err": wire.ERR}
 
 
@@ -147,7 +188,8 @@ class Device:
 
     def charge(self, request: wire.Request, now: float) -> int:
         """0 and spent, or the seconds to wait (nothing spent)."""
-        names = ["send_minute", "send_hour"] if request.op == "chat.send" else ["other_minute"]
+        # A lookup card's answer starts a reply as a send does (1.6.0).
+        names = ["send_minute", "send_hour"] if request.op in ("chat.send", wire.LOOKUP) else ["other_minute"]
         if request.op == wire.LEAVE:
             names.append("leave_minute")
         if request.picture is not None:
@@ -168,6 +210,12 @@ class Device:
 class Phones:
     on: bool = False
     by_key: dict[bytes, str] = field(default_factory=dict)
+    # 1.6.0: whether core says the house speaks DAC2, and the phones (Noise
+    # keys) pinned to it.
+    pq_house: bool = False
+    pinned: frozenset[bytes] = frozenset()
+    # Core says the house is merely not ready for DAC2 yet (R8-DAC2-1).
+    pq_wait: bool = False
 
 
 def read_phones(path: Path) -> Phones:
@@ -181,7 +229,12 @@ def read_phones(path: Path) -> Phones:
             key = bytes.fromhex(key_hex)
             if len(key) == 32 and isinstance(device, str) and 0 < len(device) <= 64:
                 by_key[key] = device
-        return Phones(doc.get("on") is True, by_key)
+        raw_pins = doc.get("pq", [])
+        if not isinstance(raw_pins, list):
+            raise ValueError("not a pin list")
+        pinned = frozenset(bytes.fromhex(k) for k in raw_pins)
+        return Phones(doc.get("on") is True, by_key, doc.get("pq_house") is True, pinned,
+                      doc.get("pq_wait") is True)
     except FileNotFoundError:
         return Phones()
     except (OSError, ValueError, TypeError, AttributeError, RecursionError) as e:
@@ -222,7 +275,19 @@ class Conn:
     # time its grace ends: core's RESP to one ends every connection of this
     # phone's key (it no longer has away chat).
     leaving: dict[int, float] = field(default_factory=dict)
+    # The call.media requests among ``forwarded`` (a call in progress).
+    media_open: set[int] = field(default_factory=set)
     pings: Window = field(default_factory=lambda: Window(60.0, PINGS_PER_MINUTE))
+    rekeyed_at: float = field(default_factory=time.monotonic)
+    # The phone's side of the same count (R8-DAC2-4): frames read since its
+    # last REKEY (or the start), and when that was.
+    recv_since_rekey: int = 0
+    rekeyed_recv_at: float = field(default_factory=time.monotonic)
+    # Calls from away (1.6.0): requests seen on this connection (a ring-only
+    # listen must be the first), and whether it is the ring-only link.
+    requests_seen: int = 0
+    ring_only: bool = False
+    opened_at: float = field(default_factory=time.monotonic)
 
     def leaving_now(self, now: float) -> bool:
         """Whether a leave sent on this connection is still waiting for
@@ -242,6 +307,14 @@ class Conn:
         phone has stopped reading and the connection was closed."""
         if self.closed:
             return False
+        if self.transport.hybrid and (self.transport.sent_since_rekey >= pq.REKEY_FRAMES
+                                      or time.monotonic() - self.rekeyed_at >= pq.REKEY_SECONDS):
+            # The last message under the old key, then the switch (2.3).
+            rekey = wire.frame(self.transport.encrypt(wire.encode_message(wire.HOUSE_REKEY, 0)))
+            self.transport.rekey_send()
+            self.rekeyed_at = time.monotonic()
+            self.queued += len(rekey)
+            self.outbox.put_nowait(rekey)
         data = wire.frame(self.transport.encrypt(plain))
         self.queued += len(data)
         if self.queued > OUTBOX_MAX_BYTES:
@@ -263,6 +336,9 @@ class AwayState:
     folder: Path
     key: Any  # X25519PrivateKey, or None: every handshake fails
     emit: Callable[..., None] = emit
+    # This listener's own ML-KEM start-up check (M2); set by main.
+    pq_ok: bool = False
+    started: float = field(default_factory=time.monotonic)
     _phones: Phones = field(default_factory=Phones)
     _stamp: tuple[int, int, int] | None = None
     # Connection ids start at a random 48- to 63-bit number in each listener
@@ -310,11 +386,31 @@ class AwayState:
     def bye(self, conn: Conn, code: str) -> None:
         if code in BYE_CODES and not conn.closed:
             conn.push(wire.encode_message(wire.HOUSE_BYE, 0, wire.dump({"code": code})))
+            # The code only, never which phone (retest 8, S4: the BYE itself
+            # couldn't be seen from either end).
+            log.info("away: closing a phone's connection: BYE %s", code)
         conn.close()
 
+    @staticmethod
+    def _too_old(conn: Conn, now: float) -> bool:
+        """A hybrid connection older than pq.MAX_CONNECTION_SECONDS (24 h,
+        the wire note) is closed, so the phone dials again with a fresh
+        handshake; an open call's media request gets the ring-only grace
+        (R8-DAC2-4)."""
+        age = now - conn.opened_at
+        return conn.transport.hybrid and age >= pq.MAX_CONNECTION_SECONDS and (
+            not conn.media_open or age >= pq.MAX_CONNECTION_SECONDS + RING_ONLY_CALL_GRACE_SEC)
+
     def watch_once(self) -> None:
+        now = time.monotonic()
         for conn in list(self.conns.values()):
             why = self.still_admitted(conn)
+            age = now - conn.opened_at
+            if why is None and self._too_old(conn, now):
+                why = "max_age"
+            if why is None and conn.ring_only and age >= RING_ONLY_HARD_MAX_SEC and (
+                    not conn.media_open or age >= RING_ONLY_HARD_MAX_SEC + RING_ONLY_CALL_GRACE_SEC):
+                why = "max_age"
             if why is not None:
                 self.bye(conn, why)
 
@@ -365,6 +461,7 @@ class AwayState:
                 return
         if end or kind == wire.ERR:
             conn.forwarded.discard(r)
+            conn.media_open.discard(r)
             if conn.leaving.pop(r, None) is not None and kind == wire.RESP:
                 self.left(conn.device, conn.noise)
 
@@ -423,14 +520,29 @@ class AwayState:
             writer.close()
 
     async def _handshake(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Conn | None:
-        if await reader.readexactly(len(wire.PREFACE)) != wire.PREFACE:
-            raise wire.ProtocolError("unknown preface")
-        size = wire.frame_size(await reader.readexactly(2), max_size=wire.MSG1_MAX, min_size=wire.MSG1_MIN)
+        preface = await reader.readexactly(len(wire.PREFACE))
+        phones0 = self.phones()
+        house_pq = self.pq_ok and phones0.pq_house
+        # Can speak DAC2 but isn't ready yet (core says so, this listener's
+        # own check passed, within the first minutes): the two refusals of
+        # a classical hello below still apply, and it is a close, not a
+        # classical answer. A house that failed for good answers classically.
+        waiting = (not house_pq and self.pq_ok and phones0.pq_wait
+                   and time.monotonic() - self.started < PQ_WAIT_SEC)
+        hybrid = preface == wire.PREFACE_PQ and house_pq
+        if preface != wire.PREFACE and not hybrid:
+            raise wire.ProtocolError("unknown preface")  # DAC2 on a classical house too
+        if hybrid:
+            size = wire.frame_size(await reader.readexactly(2), max_size=wire.MSG1_MAX_PQ,
+                                   min_size=wire.MSG1_MIN_PQ)
+        else:
+            size = wire.frame_size(await reader.readexactly(2), max_size=wire.MSG1_MAX, min_size=wire.MSG1_MIN)
         msg1 = await reader.readexactly(size)
         phones = self.phones()
         if not phones.on or self.key is None:
             raise wire.ProtocolError("away chat is off")
-        hs = Handshake("IK", initiator=False, prologue=wire.PROLOGUE, static=self.key)
+        hs = Handshake("IK", initiator=False, prologue=wire.PROLOGUE_PQ if hybrid else wire.PROLOGUE,
+                       static=self.key)
         payload = hs.read_message(msg1)
         caller = hs.remote_static
         device = phones.by_key.get(caller) if caller is not None else None
@@ -438,23 +550,47 @@ class AwayState:
             raise wire.ProtocolError("not a current phone")
         if not self._handshake_budget(device, time.monotonic()):
             raise wire.ProtocolError("handshake budget spent")
-        wire.parse_phone_hello(payload)
+        assert caller is not None
+        ct = b""
+        if hybrid:
+            raw_hello, ek = wire.split_pq_payload(payload)
+            wire.parse_phone_hello(raw_hello, proto=wire.PROTO_PQ)
+            try:
+                ss, ct = pq.encapsulate(ek)  # FIPS 203's key check first (L2)
+            except pq.PQRefused as exc:
+                raise wire.ProtocolError("bad encapsulation key") from exc
+        else:
+            hello = wire.parse_phone_hello(payload)
+            if (house_pq or waiting) and caller in phones.pinned:
+                raise wire.ProtocolError("a phone pinned to DAC2 called with DAC1")
+            if (house_pq or waiting) and wire.speaks_dac2(hello):
+                # An app that speaks DAC2 said DAC1: someone cut its DAC2
+                # call. Pin it, close before message 2 (H1). While merely
+                # not ready, close without pinning: the phone dials again.
+                if waiting:
+                    raise wire.ProtocolError("a DAC2 app called with DAC1 while the house starts")
+                self.emit("away_pq_pin", device=device, noise=caller.hex(), how="version")
+                raise wire.ProtocolError("a DAC2 app called with DAC1")
         # A phone already holding its two connections replaces its own
         # oldest, so it gets in even when every slot is taken.
         known = self.devices.get(device)
         replacing = known is not None and len(known.conns) >= MAX_PER_DEVICE
         if len(self.conns) >= MAX_CONNECTIONS and not replacing:
             raise wire.ProtocolError("every phone slot is taken")
-        writer.write(wire.frame(hs.write_message(wire.HOUSE_HELLO)))
+        writer.write(wire.frame(hs.write_message(wire.HOUSE_HELLO_PQ + ct if hybrid else wire.HOUSE_HELLO)))
         await writer.drain()
         self._seq += 1
-        assert caller is not None
-        conn = Conn(self._seq, device, caller, writer, hs.transport())
+        transport = hs.hybrid_transport(ss, ek, ct, pq.LABEL_AWAY) if hybrid else hs.transport()
+        if hybrid and caller not in phones.pinned:
+            self.emit("away_pq_pin", device=device, noise=caller.hex(), how="dac2")
+        conn = Conn(self._seq, device, caller, writer, transport)
         dev = self.devices.setdefault(device, Device())
         while len(dev.conns) >= MAX_PER_DEVICE:
             self.bye(dev.conns.pop(0), "replaced")
         dev.conns.append(conn)
         self.conns[conn.id] = conn
+        # Core records which protocol this phone last connected with.
+        self.emit("away_link", device=device, noise=caller.hex(), dac2="1" if hybrid else "0")
         return conn
 
     def _handshake_budget(self, device: str, now: float) -> bool:
@@ -503,11 +639,34 @@ class AwayState:
             try:
                 head = await asyncio.wait_for(reader.readexactly(2), IDLE_SEC)
             except asyncio.TimeoutError:
+                if conn.media_open:
+                    # A call from away is live on this connection (its
+                    # call.media is open): the phone may have nothing to
+                    # say for minutes while the audio goes direct. It is
+                    # never cut for that (Testing N-1: a call's link closed
+                    # at 120 s); the ring-only age still bounds it.
+                    continue
                 self.bye(conn, "idle")
                 return
             size = wire.frame_size(head)
             data = await asyncio.wait_for(reader.readexactly(size), IDLE_SEC)
-            msg = wire.parse_message(conn.transport.decrypt(data))
+            msg = wire.parse_message(conn.transport.decrypt(data), hybrid=conn.transport.hybrid)
+            if msg.kind == wire.REKEY:
+                # Due only after pq.REKEY_FRAMES frames or pq.REKEY_SECONDS
+                # (the wire note); one sooner is a phone spending the
+                # house's time on key changes, and closes (R8-DAC2-4).
+                now = time.monotonic()
+                if conn.recv_since_rekey < pq.REKEY_FRAMES \
+                        and now - conn.rekeyed_recv_at < pq.REKEY_SECONDS - REKEY_SLACK_SEC:
+                    raise wire.ProtocolError("a rekey before it was due")
+                conn.transport.rekey_recv()  # the phone's sending key changes now
+                conn.recv_since_rekey = 0
+                conn.rekeyed_recv_at = now
+                continue
+            conn.recv_since_rekey += 1
+            if self._too_old(conn, time.monotonic()):
+                self.bye(conn, "max_age")
+                return
             why = self.still_admitted(conn)
             if why is not None:
                 self.bye(conn, why)
@@ -561,6 +720,15 @@ class AwayState:
         try:
             request = pieces.finish()
             picture = request.picture
+            first = conn.requests_seen == 0
+            conn.requests_seen += 1
+            if conn.ring_only and request.op not in wire.RING_ONLY_OPS:
+                # The always-on ringing link carries ringing only (C4.1).
+                raise wire.BadRequest("not_allowed", "this connection only rings; open the app to do that")
+            if request.op == "call.listen" and request.to_json().get("ring_only"):
+                if not first:
+                    raise wire.BadRequest("not_allowed", "a ring-only listen is a connection's first request")
+                conn.ring_only = True
             if conn.open >= OPEN_REQUESTS:
                 raise wire.BadRequest("busy", "this connection has four requests open")
             if picture is not None and self._pictures + picture.size > PICTURES_IN_FLIGHT_MAX:
@@ -645,11 +813,16 @@ class AwayState:
 
     def _forward(self, conn: Conn, req: int, request: wire.Request, picture: bytes | None) -> None:
         conn.forwarded.add(req)
+        if request.op == "call.media":
+            conn.media_open.add(req)
         if request.op == wire.LEAVE:
             conn.leaving[req] = time.monotonic() + LEAVING_GRACE_SEC
         self.emit("away", conn=str(conn.id), device=conn.device, noise=conn.noise.hex(), req=str(req),
                   request=json.dumps(request.to_json(), separators=(",", ":")),
-                  picture=base64.b64encode(picture).decode("ascii") if picture else "")
+                  picture=base64.b64encode(picture).decode("ascii") if picture else "",
+                  ring_only="1" if conn.ring_only else "0",
+                  # 1.6.0: a DAC2 connection (a call's "Future-proof" needs it).
+                  hybrid="1" if getattr(conn.transport, "hybrid", False) else "0")
 
 
 def _declared_picture(pieces: wire.RequestPieces) -> wire.Picture | None:

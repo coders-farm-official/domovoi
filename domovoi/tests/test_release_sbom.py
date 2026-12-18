@@ -290,11 +290,13 @@ def test_the_app_sbom_lists_away_chat_s_tor_and_every_crate_inside_it(tmp_path):
 def test_the_tor_release_the_sbom_names_is_the_one_both_apps_fetch():
     info = (REPO / sbom.TOR / "BUILD-INFO.txt").read_text(encoding="utf-8")
     arti = re.search(r"^arti-client: (\S+)", info, re.M).group(1)
-    release = f"domovoi-tor-arti-{arti}"
     gradle = (REPO / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
-    assert f'val domovoiTorRelease = "{release}"' in gradle
+    release = re.search(r'^\s*val domovoiTorRelease = "([^"]+)"', gradle, re.M).group(1)
+    # arti-client's version, plus a "-pqN"-style suffix for a same-Arti rebuild.
+    assert re.fullmatch(rf"domovoi-tor-arti-{re.escape(arti)}(-[a-z0-9]+)?", release), release
     swift = (REPO / "ios" / "Vendor" / "domovoi-tor" / "Package.swift").read_text(encoding="utf-8")
     assert f"/releases/download/{release}\"" in swift
+    assert sbom.tor_component(REPO)["externalReferences"][0]["url"].endswith(f"/{release}")
 
 
 def test_the_published_tor_libraries_were_built_from_the_arti_the_crate_pins():
@@ -359,3 +361,183 @@ def test_the_command_writes_each_kind(tmp_path, capsys):
         assert doc["metadata"]["component"]["version"] == "9.9.9"
     assert sbom.main(["android", "--out", str(tmp_path / "a.json")]) == 1
     assert "needs --gradle-deps" in capsys.readouterr().err
+
+
+# ─── ios (1.6.0) ─────────────────────────────────────────────────────────
+
+def test_the_iphone_sbom_is_its_swift_packages_onnx_runtime_and_tor():
+    doc = sbom.ios_bom(REPO, "v9.9.9")
+    _well_formed(doc)
+    marketing, build = sbom.ios_version(REPO)
+    root = doc["metadata"]["component"]
+    assert root["version"] == marketing and {"name": "ios:CURRENT_PROJECT_VERSION", "value": build} in root["properties"]
+    graph = {d["ref"]: d["dependsOn"] for d in doc["dependencies"]}
+    assert graph[root["bom-ref"]] == ["domovoi-ios/DomovoiKit", "domovoi-ios/DomovoiPhonemizer"]
+    comps = {c["bom-ref"]: c for c in doc["components"]}
+    (ort_ref,) = [r for r in comps if r.startswith("pkg:swift/github.com/microsoft/onnxruntime-swift-package-manager@")]
+    assert sorted(graph["domovoi-ios/DomovoiKit"]) == sorted([ort_ref, "domovoi-tor-ios", "domovoi-calls-ios"])
+    assert graph["domovoi-ios/DomovoiPhonemizer"] == []
+    # ONNX Runtime: the archive SwiftPM fetches, by the checksum the vendored manifest holds it to.
+    swift = (REPO / sbom.IOS_ORT / "Package.swift").read_text(encoding="utf-8")
+    (archive,) = comps[ort_ref]["components"]
+    assert archive["hashes"][0]["content"] in swift and archive["externalReferences"][0]["url"] in swift
+    assert archive["name"] == "onnxruntime-c" and "extensions" not in archive["externalReferences"][0]["url"]
+    # Tor: the zip SwiftPM fetches (the package's checksum), the device library, every crate.
+    tor = comps["domovoi-tor-ios"]
+    sums = sbom._sums(REPO / sbom.IOS_TOR / "SHA256SUMS")
+    files = {f["name"]: f["hashes"][0]["content"] for f in tor["components"] if f["type"] == "file"}
+    assert files == {f"{sbom.IOS_TOR}/{n}": sums[n] for n in sbom.IOS_TOR_FILES}
+    assert sums["DomovoiTor.xcframework.zip"] in (REPO / sbom.IOS_TOR / "Package.swift").read_text(encoding="utf-8")
+    crates = {(c["name"], c["version"]): c for c in tor["components"] if c["type"] == "library"}
+    notice = sbom.tor_crates((REPO / sbom.IOS_TOR_NOTICE).read_text(encoding="utf-8"), sbom.IOS_TOR_NOTICE)
+    assert set(crates) == {(c["name"], c["version"]) for c in notice}
+    assert ("arti-client", sbom.ios_tor_component(REPO)["description"].split("arti-client ")[1].split(")")[0]) in crates
+    for c in crates.values():
+        for lic in c["licenses"]:
+            text = lic["license"]["id"] if "license" in lic else lic["expression"]
+            terms = {t for t in re.split(r"[\s()]+", text) if t and t not in ("AND", "OR", "WITH")}
+            assert terms <= TOR_SPDX, (c["name"], text)
+
+
+def _calls_libs(comp):
+    return {c["name"]: c for c in comp["components"] if c["type"] == "library"}
+
+
+def _check_calls_libraries(comp, where):
+    libs = _calls_libs(comp)
+    info = (REPO / where / "BUILD-INFO.txt").read_text(encoding="utf-8")
+    want = {"libsodium": ("1.0.21", "ISC", "79a59b7a0ace344ccf02e82e8609c88974e76a3b"),
+            "libopus": ("1.5.2", "BSD-3-Clause", "ddbe48383984d56acd9e1ab6a090c54ca6b735a6"),
+            "libuv": ("1.51.0", "MIT", "5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b"),
+            "libudx": (None, "Apache-2.0", "040a316f300aa47ed5223de53eea91d90d00748b")}
+    assert set(libs) == set(want)
+    for name, (version, lic, commit) in want.items():
+        c = libs[name]
+        assert c.get("version") == version and c["licenses"] == [{"license": {"id": lic}}], name
+        assert {"name": "domovoi:commit", "value": commit} in c["properties"] and commit in info
+        assert c["externalReferences"][0]["url"].endswith(f"/commit/{commit}")
+    assert comp["name"] == "domovoi-calls" and comp["version"] == "1.0.2"
+    assert comp["licenses"] == [{"license": {"id": "MIT"}}]
+
+
+def test_the_app_sbom_lists_calls_from_away_and_the_libraries_inside_it(tmp_path):
+    deps = tmp_path / "deps.json"
+    deps.write_text(json.dumps(GRADLE_DEPS), encoding="utf-8")
+    doc = sbom.android_bom(REPO, "v9.9.9", deps)
+    _well_formed(doc)
+    graph = {d["ref"]: d["dependsOn"] for d in doc["dependencies"]}
+    (calls,) = [c for c in doc["components"] if c["bom-ref"] == "domovoi-calls"]
+    assert "domovoi-calls" in graph["com.domovoi.app"] and graph["domovoi-calls"] == []
+    sums = sbom._sums(REPO / sbom.CALLS / "SHA256SUMS")
+    files = {f["name"]: f["hashes"][0]["content"] for f in calls["components"] if f["type"] == "file"}
+    assert len(files) == 4
+    assert files == {f"{sbom.CALLS}/jniLibs/{abi}/libdomovoi_calls.so": sums[f"jniLibs/{abi}/libdomovoi_calls.so"]
+                     for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")}
+    _check_calls_libraries(calls, sbom.CALLS)
+    gradle = (REPO / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    release = re.search(r'^\s*val domovoiCallsRelease: String\? = "([^"]+)"', gradle, re.M).group(1)
+    assert calls["externalReferences"][0]["url"].endswith(f"/{release}")
+
+
+def test_the_iphone_sbom_lists_calls_from_away_and_the_libraries_inside_it():
+    doc = sbom.ios_bom(REPO, "v9.9.9")
+    _well_formed(doc)
+    comps = {c["bom-ref"]: c for c in doc["components"]}
+    calls = comps["domovoi-calls-ios"]
+    sums = sbom._sums(REPO / sbom.IOS_CALLS / "SHA256SUMS")
+    files = {f["name"]: f["hashes"][0]["content"] for f in calls["components"] if f["type"] == "file"}
+    assert files == {f"{sbom.IOS_CALLS}/{n}": sums[n] for n in sbom.IOS_CALLS_FILES}
+    assert sums["DomovoiCalls.xcframework.zip"] in (REPO / sbom.IOS_CALLS / "Package.swift").read_text(encoding="utf-8")
+    assert calls["externalReferences"][0]["url"].endswith("/domovoi-calls-1.0.2/DomovoiCalls.xcframework.zip")
+    _check_calls_libraries(calls, sbom.IOS_CALLS)
+
+
+def _copy_calls(tmp_path):
+    import shutil
+
+    shutil.copytree(REPO / sbom.CALLS, tmp_path / sbom.CALLS)
+    (tmp_path / sbom.CALLS_NOTICE).parent.mkdir(parents=True)
+    shutil.copy2(REPO / sbom.CALLS_NOTICE, tmp_path / sbom.CALLS_NOTICE)
+    gradle = tmp_path / "android" / "app" / "build.gradle.kts"
+    gradle.parent.mkdir(parents=True)
+    shutil.copy2(REPO / "android" / "app" / "build.gradle.kts", gradle)
+    return gradle
+
+
+def test_calls_from_away_with_a_missing_line_or_release_is_refused(tmp_path):
+    gradle = _copy_calls(tmp_path)
+    assert sbom.calls_component(tmp_path)["name"] == "domovoi-calls"
+    info = tmp_path / sbom.CALLS / "BUILD-INFO.txt"
+    good = info.read_text(encoding="utf-8")
+    info.write_text("\n".join(x for x in good.splitlines() if not x.startswith("libuv:")), encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="libuv"):
+        sbom.calls_component(tmp_path)
+    info.write_text(good.replace("(ISC)", "(GPL-3.0-only)"), encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="GPL-3.0-only"):
+        sbom.calls_component(tmp_path)
+    info.write_text(good, encoding="utf-8")
+    text = gradle.read_text(encoding="utf-8")
+    gradle.write_text(text.replace('val domovoiCallsRelease: String? = "domovoi-calls-1.0.2"',
+                                   "val domovoiCallsRelease: String? = null"), encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="domovoiCallsRelease"):
+        sbom.calls_component(tmp_path)
+    gradle.write_text(text.replace('"domovoi-calls-1.0.2"', '"something-else"'), encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="something-else"):
+        sbom.calls_component(tmp_path)
+    gradle.write_text(text, encoding="utf-8")
+    sums = tmp_path / sbom.CALLS / "SHA256SUMS"
+    sums.write_text("\n".join(x for x in sums.read_text(encoding="utf-8").splitlines() if "x86_64" not in x),
+                    encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="x86_64"):
+        sbom.calls_component(tmp_path)
+
+
+def test_swift_comments_never_cut_a_url():
+    text = ('// a comment with "quotes"\nlet u = "https://example.org/x.zip" // trailing\n'
+            '/* block\n .package(url: "https://no.example") */\n')
+    code = sbom._strip_swift_comments(text)
+    assert '"https://example.org/x.zip"' in code and "trailing" not in code and "no.example" not in code
+
+
+def test_an_iphone_package_from_a_url_stops_the_sbom():
+    with pytest.raises(sbom.Refused, match="from a URL"):
+        sbom.swift_package_deps('dependencies: [.package(url: "https://github.com/a/b", from: "1.0.0")]', "x")
+    assert sbom.swift_package_deps('.package(path: "../../Vendor/x"), // .package(url: "https://y")', "x") == [
+        "../../Vendor/x"]
+
+
+def test_an_iphone_dependency_the_sbom_doesnt_know_stops_it(tmp_path):
+    """A new local package (or a new vendored one) has to be added to the
+    script before a release says what the iPhone links."""
+    import shutil
+
+    for rel in ("ios/project.yml", "ios/Vendor/domovoi-tor", "ios/Vendor/domovoi-calls", "ios/Vendor/onnxruntime-swift-package-manager/Package.swift",
+                "ios/licences/notices/domovoi-tor", "ios/licences/notices/domovoi-calls", "native/domovoi-tor/Cargo.toml", *sbom.IOS_PACKAGES.values()):
+        src, dst = REPO / rel, tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("Tests", "Sources"))
+        else:
+            shutil.copy2(src, dst)
+    (tmp_path / "pyproject.toml").write_text((REPO / "pyproject.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    _well_formed(sbom.ios_bom(tmp_path, "v9.9.9"))
+    kit = tmp_path / sbom.IOS_PACKAGES["DomovoiKit"] / "Package.swift"
+    kit.write_text(kit.read_text(encoding="utf-8").replace(
+        '.package(path: "../../Vendor/domovoi-tor"),',
+        '.package(path: "../../Vendor/domovoi-tor"),\n        .package(path: "../../Vendor/something-new"),'),
+        encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="something-new"):
+        sbom.ios_bom(tmp_path, "v9.9.9")
+    proj = tmp_path / "ios" / "project.yml"
+    proj.write_text(proj.read_text(encoding="utf-8").replace(
+        "  DomovoiPhonemizer:\n", "  Other:\n    path: Packages/Other\n  DomovoiPhonemizer:\n"), encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="update scripts/release/sbom.py"):
+        sbom.ios_bom(tmp_path, "v9.9.9")
+
+
+def test_the_iphone_sbom_from_the_command_line(tmp_path):
+    out = tmp_path / sbom.ASSET_NAMES["ios"]
+    assert sbom.main(["ios", "--tag", "v9.9.9", "--out", str(out)]) == 0
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["metadata"]["component"]["version"] == sbom.ios_version(REPO)[0]
+    assert "v9.9.9" in doc["metadata"]["component"]["description"]

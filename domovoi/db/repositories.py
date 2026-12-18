@@ -454,6 +454,21 @@ class ConversationLogRepository:
         )
 
 
+class NameTaken(ValueError):
+    """A person's name another person already has, compared as
+    :meth:`PeopleRepository.name_key` compares (case, Unicode case folding,
+    NFC and spacing aside). ``existing``: that person's name as stored."""
+
+    def __init__(self, existing: str) -> None:
+        self.existing = existing
+        super().__init__(name_taken_text(existing))
+
+
+def name_taken_text(existing: str) -> str:
+    """The one plain refusal every path that names a person says."""
+    return f"There's already someone called {existing}. Add a last initial or a nickname to tell them apart."
+
+
 class PeopleRepository:
     #: The ``pg_advisory_xact_lock`` key every writer of a person's NAME
     #: takes first (voice enrolment, the People page's rename): the
@@ -467,6 +482,18 @@ class PeopleRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self.s = session
+
+    @staticmethod
+    def name_key(name: str | None) -> str:
+        """How two people's names compare (1.6.0): NFC, Unicode case folding
+        ("Joe" = "joe", "Straße" = "STRASSE"), one space between words.
+        Every path that adds or renames a person goes through
+        :meth:`create` / :meth:`rename`, which refuse a name whose key
+        another person has."""
+        import unicodedata
+
+        folded = unicodedata.normalize("NFC", " ".join((name or "").split())).casefold()
+        return unicodedata.normalize("NFC", folded)
 
     async def lock_names(self) -> None:
         """Hold :data:`NAME_LOCK_KEY` until this transaction ends."""
@@ -491,6 +518,13 @@ class PeopleRepository:
         return "renamed"
 
     async def create(self, *, name: str, notes: str | None = None) -> int:
+        """Add a person called ``name``. Raises :class:`NameTaken` when
+        someone already has that name (:meth:`name_key`), under the names
+        lock: no path makes a second "Joe", not even one spelled "joe"."""
+        await self.lock_names()
+        found = await self.find_by_name(name)
+        if found:
+            raise NameTaken(found[0][1])
         row = await self.s.execute(
             text(
                 """
@@ -525,24 +559,31 @@ class PeopleRepository:
         rows = await self.s.execute(text("SELECT id, name FROM people ORDER BY id"))
         return [(int(r[0]), str(r[1])) for r in rows.all()]
 
+    async def find_spoken(self, name: str) -> list[tuple[int, str]]:
+        """Everyone a SPOKEN name means (``person_names.person_key``: "Amber
+        Bee" is Amber B, "Joe Junior" is Joe Jr), oldest first, at most two.
+        For finding who was meant, never for the one-name rule."""
+        from domovoi.person_names import person_key
+
+        want = person_key(name)
+        if not want:
+            return []
+        rows = (await self.s.execute(text("SELECT id, name FROM people ORDER BY id"))).all()
+        return [(int(r[0]), r[1]) for r in rows if person_key(r[1]) == want][:2]
+
     async def find_by_name(self, name: str) -> list[tuple[int, str]]:
         """Everyone called ``name`` (case and surrounding space aside), as
         ``(id, name)``, oldest row first — at most two, which is enough to
         tell "nobody", "this person" and "more than one" apart. A caller
         that finds more than one must not pick (a parent and child can
         share a name)."""
-        rows = await self.s.execute(
-            text(
-                """
-                SELECT id, name FROM people
-                 WHERE lower(btrim(name)) = lower(btrim(:name))
-                 ORDER BY id
-                 LIMIT 2
-                """
-            ),
-            {"name": name},
-        )
-        return [(int(r[0]), r[1]) for r in rows.all()]
+        # Compared in Python (name_key): Postgres' lower() is no Unicode
+        # case folding. The household's people are a short list.
+        want = self.name_key(name)
+        if not want:
+            return []
+        rows = (await self.s.execute(text("SELECT id, name FROM people ORDER BY id"))).all()
+        return [(int(r[0]), r[1]) for r in rows if self.name_key(r[1]) == want][:2]
 
     async def list_recently_seen(
         self, since: datetime
@@ -2543,19 +2584,51 @@ class DropInCallsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.s = session
 
-    async def start(self, initiator_room: str, target_room: str) -> int:
+    async def start(
+        self, initiator_room: str, target_room: str, *, kind: str | None = None,
+        caller_person_id: int | None = None, caller_device_id: str | None = None,
+    ) -> int:
+        """A call's row as it opens. ``kind`` and the caller (V114, the
+        call log) are written only when given, so a database without V114
+        still takes the row."""
+        if kind is None:
+            row = await self.s.execute(
+                text(
+                    "INSERT INTO dropin_calls (initiator_room, target_room, status) "
+                    "VALUES (:i, :t, 'active') RETURNING id"
+                ),
+                {"i": initiator_room, "t": target_room},
+            )
+            return int(row.scalar_one())
         row = await self.s.execute(
             text(
-                "INSERT INTO dropin_calls (initiator_room, target_room, status) "
-                "VALUES (:i, :t, 'active') RETURNING id"
+                "INSERT INTO dropin_calls (initiator_room, target_room, status, kind, caller_person_id, "
+                "caller_device_id, via, answered_at) VALUES (:i, :t, 'active', :k, :cp, :cd, 'lan', now()) "
+                "RETURNING id"
             ),
-            {"i": initiator_room, "t": target_room},
+            {"i": initiator_room, "t": target_room, "k": kind, "cp": caller_person_id, "cd": caller_device_id},
         )
         return int(row.scalar_one())
 
     async def finish(
         self, call_id: int, *, status: str = "ended", ended_by: str | None = None
     ) -> None:
+        try:
+            async with self.s.begin_nested():
+                # V114: how it ended, and the time from the answer (a rung
+                # call's row starts when the ringing does).
+                await self.s.execute(
+                    text(
+                        "UPDATE dropin_calls SET status = :st, ended_at = NOW(), "
+                        "ended_by = :by, end_reason = COALESCE(end_reason, :st), "
+                        "duration_sec = EXTRACT(EPOCH FROM (NOW() - COALESCE(answered_at, started_at)))::int "
+                        "WHERE id = :id AND ended_at IS NULL"
+                    ),
+                    {"st": status, "by": ended_by, "id": call_id},
+                )
+            return
+        except Exception:  # noqa: BLE001 — a database without V114
+            pass
         await self.s.execute(
             text(
                 "UPDATE dropin_calls SET status = :st, ended_at = NOW(), "

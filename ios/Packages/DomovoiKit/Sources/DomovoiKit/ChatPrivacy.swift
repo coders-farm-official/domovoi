@@ -143,14 +143,18 @@ public enum ChatPrivacyRules {
         return "\(ChatPath.base)/threads" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
     }
 
-    /// Whether to offer the admin's "My chats" / "All chats in the house".
-    /// The phone can't sign in as an admin on this branch (phone admin lives
-    /// on its own branch), so the only evidence is the server's: a thread it
-    /// marks `admin_view`, or an `owner_name` (sent to admins only). The
-    /// admin sign-in work replaces this guess with what it knows.
-    public static func offersScope(_ threads: [ChatThread], showingAll: Bool) -> Bool {
-        showingAll || threads.contains { $0.adminView || !($0.ownerName ?? "").isEmpty }
-    }
+    /// Whether to offer the admin's "My chats" / "All chats in the house":
+    /// while this phone is signed in as an admin, as the dashboard shows it
+    /// to a signed-in admin (chat.jsx `admin &&`). CH-08 (1.6.0): the old
+    /// guess from the server's answers was never true, because the phone
+    /// never sent its admin session and the server sends `owner_name` to
+    /// admins only (``ChatCaller``).
+    public static func offersScope(adminSignedIn: Bool) -> Bool { adminSignedIn }
+
+    /// Whether the list asks for every chat in the house: only an admin may
+    /// (the server answers 403 `admin_required` otherwise), so a filter left
+    /// on "All chats" after signing out reads "My chats".
+    public static func listAll(adminSignedIn: Bool, wantAll: Bool) -> Bool { adminSignedIn && wantAll }
 }
 
 /// Whether the first-use note ("Want it truly private?…") was shown on this

@@ -71,7 +71,10 @@ Isolation model (nothing here touches a real install):
     pinned in the environment (the dashboard refuses to change a pinned
     answer), so `ft.py internet on|off` and the dashboard can toggle it. An
     INTERNET_ACCESS inherited from the shell is dropped; `--env
-    INTERNET_ACCESS=...` pins it on purpose. Without a core the web's
+    INTERNET_ACCESS=...` pins it on purpose. When the run creates the
+    checkout's settings file, the answer is also written there before the
+    core boots (not a pin), so a fresh core never fetches anything in the
+    minute before the admin claim. Without a core the web's
     environment carries it, fixed for the run.
   * Settings file: the core's Settings env_file is fixed to
     <checkout>/domovoi/.env and every dashboard or admin save writes there
@@ -725,6 +728,12 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         "SATELLITE_ADOPTION_ADVERTISE_URL": advertised_core_url(),
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # The connectivity probe's product default is a public address
+        # (1.1.1.1:443); as soon as a run flips the internet answer off
+        # "never" the core would open real TCP connects to it. The discard
+        # port keeps a throwaway's probe on loopback ("offline"); a card that
+        # needs the online state passes --env CONNECTIVITY_PROBE_TARGET=...
+        "CONNECTIVITY_PROBE_TARGET": "127.0.0.1:9",
         # Machine-wide container names stay off (the core would otherwise
         # stop the real `domovoi-searxng` at boot under "never"):
         # _plugin_guard.CORE_FIXED_CONTAINERS, --allow-fixed-containers.
@@ -734,6 +743,12 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         # tool callback follow these. Name THIS throwaway core instead.
         "CORE_PORT": str(CORE_PORT),
         "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
+        # The core relays a phone's away chat to the web (domovoi/away/
+        # bridge.web_url) and prints the setup link (setup_qr.web_port) from
+        # these; untold, both mean the LIVE dashboard's loopback port.
+        "WEB_HOST": "127.0.0.1",
+        "WEB_PORT": str(WEB_PORT),
+        "DOMOVOI_URL": CORE_URL,
         # The fixture feed server is on loopback, which the product's
         # outbound-URL gate refuses by design (domovoi/net_safety.py). The
         # product ships this allowlist EMPTY; a throwaway run names its own
@@ -763,6 +778,7 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
     # lock it against the admin API; only --env may pin it.
     env = _internet.without_internet_pin(os.environ)
     env.update(own)
+    _safety.require_sandboxed(env, "the core")
     return env
 
 
@@ -1042,7 +1058,9 @@ def cmd_up(args) -> None:
     if with_core:
         for note in (_plugin_guard.check_plugin_fixed_containers(plugin_zips, allow_fixed)
                      + _plugin_guard.check_core_fixed_containers(
-                         _plugin_guard.fixed_container_env(os.environ, env_overrides), allow_fixed, TOOL)):
+                         _plugin_guard.fixed_container_env(
+                             os.environ, env_overrides, own={"DOMOVOI_PG_CONTAINER": PG_CONTAINER}),
+                         allow_fixed, TOOL)):
             say(note)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1127,6 +1145,10 @@ def cmd_up(args) -> None:
         say(f"sound clips: {seeded} seeded from {_sounds_cache.cache_dir(sounds_key)}" if seeded
             else f"sound clips: no cache yet ({_sounds_cache.cache_dir(sounds_key)}); the first boot "
                  "renders them (several minutes)")
+        if _internet.seed_env_file(Path(repo_env["path"]), internet, internet_pin,
+                                   bool(repo_env["existed_at_up"])):
+            say(f"internet answer {internet} written to {repo_env['path']} before boot "
+                "(set again and read back through the admin API after the claim)")
         core_pid = start_detached([sys.executable, "-c", core_boot(bind)], cwd=REPO,
                                   env=cenv, log_path=logs / "core.out.log")
         # The secret goes to the relay through its environment only; it is
@@ -1165,6 +1187,10 @@ def cmd_up(args) -> None:
         "HOME": str(home),
         "DOMOVOI_HOME": str(dom),
         "DOMOVOI_URL": CORE_URL if with_core else DEAD_URL,
+        # Untold, the web's plugin manifest and player links assume the
+        # live core's port (plugin_host.browser_core_port).
+        "CORE_PORT": str(CORE_PORT),
+        "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
         # The web talks to Ollama too (model lists, chat); same URL as the
         # core: a dead port unless --ollama-url names a throwaway one. The
         # web reads the model names too (chat, memory use's keep_alive), so
@@ -1207,6 +1233,7 @@ def cmd_up(args) -> None:
     _safety.check_env(web_own)
     env = _internet.without_internet_pin(os.environ)
     env.update(web_own)
+    _safety.require_sandboxed(env, "the web")
     web_pid = start_detached([sys.executable, "-m", "web.backend.main"], cwd=REPO, env=env,
                              log_path=logs / "web.out.log")
     say(f"web pid {web_pid}, waiting for {WEB_URL}/ to answer")
@@ -1511,7 +1538,7 @@ def _zero_embedding(dim: int = SEED_EMBED_DIM) -> bytes:
 
 def seed_room_token(room: str) -> str:
     """The RAW pairing token the seeded satellite was 'paired' with (64 hex,
-    the shape a Pi stores). `ft.py room --room <room> --token <this>`
+    the shape a Pi stores). `ft.py room --room <room> --token seeded`
     connects as that satellite, which flips it online."""
     return hashlib.sha256(f"ft-seed:{room}".encode()).hexdigest()
 
@@ -1590,11 +1617,11 @@ async def seed_offline_room(conn, args) -> dict:
     migration V073 keys an existing device), plus one voice note and two
     media_plays so the drawer's Notes / Recently-played tabs are non-empty.
     Offline because nothing holds its WS open; `ft.py room --room <room>
-    --token <printed token>` brings it online."""
+    --token seeded` brings it online (the token itself is never printed)."""
     room = args.room
     if await conn.fetchval("SELECT 1 FROM mpd_rooms WHERE room_id = $1", room):
         return {"recipe": "offline-room", "skipped": f"room {room!r} already in mpd_rooms", "room": room,
-                "pairing_token": seed_room_token(room)}
+                "pairing_token": f"seeded (not printed): ft.py room --room {room} --token seeded"}
     raw_token = seed_room_token(room)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
     container = f"{MPD_PREFIX}{room}"
@@ -1644,7 +1671,7 @@ async def seed_offline_room(conn, args) -> dict:
         "'https://example.invalid/clip/ft-seeded-clip', 240, now() - interval '23 hours')", room)
     return {"recipe": "offline-room", "room": room, "control_port": ctrl, "http_port": http,
             "container_name": container, "sat_type": args.sat_type, "room_name": args.label, "mac": args.mac,
-            "pairing_token": raw_token, "voice_notes": 1, "media_plays": 2}
+            "pairing_token": f"seeded (not printed): ft.py room --room {room} --token seeded", "voice_notes": 1, "media_plays": 2}
 
 
 async def seed_files_block(conn, args) -> dict:
@@ -1996,7 +2023,8 @@ def cmd_room(args) -> None:
         events_path = None
     say(f"room {args.room!r}: hello-first session on {ws_base}/v1/stream/{args.room} for {args.seconds:.0f}s"
         + (f"; frames -> {events_path}" if events_path else ""))
-    seen = asyncio.run(_room_session(args.room, ws_base, args.seconds, args.token, args.half_duplex,
+    token = seed_room_token(args.room) if args.token == "seeded" else args.token
+    seen = asyncio.run(_room_session(args.room, ws_base, args.seconds, token, args.half_duplex,
                                      args.sat_type, events_path))
     kinds = [f.get("type") for f in seen["frames"]]
     say(f"room {args.room!r} done: ready={'yes' if seen['ready'] else 'NO'} frames={len(kinds)} "
@@ -2071,7 +2099,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "Recipes: person (2 sessions + 5 conversation_log turns for the seeded person in --room) | "
                            "voice-profile (one voice_profiles row) | denylist (one voice_denylist row) | "
                            "offline-room (rooms + mpd_rooms + satellite_pairings + satellites for --room, plus a "
-                           "voice note and two media_plays; prints the raw pairing token) | files-block (needs "
+                           "voice note and two media_plays; connect it with `room --token seeded`) | files-block (needs "
                            "--device-id/--device-name) | preferences (people.preferences JSON) | all (every "
                            "recipe that needs no per-run input, plus files-block when --device-id is given) | "
                            "library (12 library_tracks rows + real mp3s under <home>/Music) | timer (one timers "
@@ -2109,7 +2137,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "rejected, core down). Run it in the background before a play-to-room check."))
     p.add_argument("--room", default="ft-bench", help="room id to connect as (default ft-bench)")
     p.add_argument("--seconds", type=float, default=120.0, help="how long to hold the session (default 120)")
-    p.add_argument("--token", help="pairing token to present in hello (64 hex; `seed offline-room` prints one)")
+    p.add_argument("--token", help="pairing token to present in hello (64 hex), or `seeded` for the token `seed offline-room` / `seed android` paired the room with")
     p.add_argument("--half-duplex", action="store_true", help="hello with supports_full_duplex=false")
     p.add_argument("--sat-type", default="voice", choices=["voice", "video"])
     p.add_argument("--url", help="WS base to dial instead of the current run's core (e.g. vt.py's ws://127.0.0.1:6392)")

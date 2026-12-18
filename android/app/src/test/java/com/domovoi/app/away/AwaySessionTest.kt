@@ -77,10 +77,32 @@ class AwaySessionTest {
         }
     }
 
+    @Test fun aWaitingMessageAsksForTheStatusCheckOncePerStretch() = runBlocking {
+        val silences = AtomicInteger()
+        FakeHouse(allowed = setOf("nobody")) { }.use { house ->
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { _, _ -> silences.incrementAndGet() })
+            s.acquire()
+            repeat(3) {
+                try {
+                    s.connection(); fail("connected")
+                } catch (e: AwayDropped) {
+                }
+            }
+            assertEquals("three unreachable tries, one status check", 1, silences.get())
+            // The stretch ends (the window ran out, or nothing waits): a first one again.
+            s.endUnreachableStretch()
+            try {
+                s.connection(); fail("connected")
+            } catch (e: AwayDropped) {
+            }
+            assertEquals(2, silences.get())
+        }
+    }
+
     @Test fun silenceIsUnreachableAndAsksForAStatusCheckAtHome() = runBlocking {
         val silences = LinkedBlockingQueue<String>()
         FakeHouse(allowed = setOf("nobody")) { }.use { house ->
-            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { silences.add(it ?: "silence") })
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { _, code -> silences.add(code ?: "silence") })
             s.acquire()
             try {
                 s.connection(); fail("connected")
@@ -98,7 +120,7 @@ class AwaySessionTest {
             c.send(AwayWire.HOUSE_BYE, 0, """{"code":"revoked"}""")
             Thread.sleep(300)
         }.use { house ->
-            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { silences.add(it ?: "silence") })
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { _, code -> silences.add(code ?: "silence") })
             s.acquire()
             val updates = s.client.send(1, "hi").toList()
             assertEquals(SendUpdate.Dropped("revoked"), updates.single())

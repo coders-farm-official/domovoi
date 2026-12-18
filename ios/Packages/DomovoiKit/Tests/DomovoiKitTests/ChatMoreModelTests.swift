@@ -87,6 +87,23 @@ final class ChatMoreModelTests: XCTestCase {
                  "line":"stopped at part 3 of 8","thread_id":8}]}
         """
 
+        /// Thread 8 once the job has been carried on to its end: what the
+        /// server reads back after the stream says `done`. The house is
+        /// stateful about this on purpose. With the thread still saying
+        /// "stopped", the re-read that follows `done` put the stopped view
+        /// back over the finished one, so "done" was a state the model passed
+        /// through, and a test polling for it could miss it on a loaded
+        /// machine (the 60 s "stream never settled").
+        static let eightRowsDone = """
+        {"messages":[
+          {"id":20,"role":"user","content":"summarise the lease"},
+          {"id":21,"role":"assistant","content":"part 1 of 8","doc":{"mode":"answer","job":{"id":"j7"}}},
+          {"id":31,"role":"assistant","content":"part 3 of 8","doc":{"mode":"answer","job":{"id":"j7"}}}
+        ],
+        "jobs":[{"id":"j7","state":"done","part":8,"parts":8,"read":8,
+                 "line":"read all 8 parts","thread_id":8}]}
+        """
+
         let rows = Shared<[Int64: String]>([7: House.sevenRows, 8: House.eightRows])
         let internet = Shared<String>(#"{"internet":"ask","always_allow":false,"lookups":true}"#)
         let internetStatus = Shared<Int>(200)
@@ -179,6 +196,9 @@ final class ChatMoreModelTests: XCTestCase {
                     return .json(self.voiceBody.current)
                 }
                 if method == "GET", path.hasSuffix("/events") {
+                    // The job ends with this stream: from here on the thread
+                    // reads back as finished.
+                    self.rows.mutate { $0[8] = House.eightRowsDone }
                     return sse(self.jobStream.current)
                 }
                 if method == "POST", path.hasPrefix("/api/chat/doc-jobs/") {
@@ -239,11 +259,7 @@ final class ChatMoreModelTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     private func everythingLands() async {

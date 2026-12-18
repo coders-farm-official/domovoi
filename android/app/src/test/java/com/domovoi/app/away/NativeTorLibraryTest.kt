@@ -76,6 +76,10 @@ class NativeTorLibraryTest {
             listOf("nativeStart", "nativeOpen", "nativeStop", "nativeLastError").forEach {
                 assertTrue("$abi: $it", text.contains("Java_com_domovoi_app_away_ArtiTor_$it"))
             }
+            // DAC2's ML-KEM calls (HybridKem.kt): the three the app makes, and the rest the library carries.
+            listOf("nativeKeygen", "nativeDecapsulate", "nativeFree", "nativeValidateEk", "nativeEncapsulate", "nativeCombine").forEach {
+                assertTrue("$abi: $it", text.contains("Java_com_domovoi_app_away_HybridKem_$it"))
+            }
             assertTrue(abi, !text.contains("/Users/") && !text.contains("/home/runner") && !text.contains(".cargo/registry"))
         }
     }

@@ -78,6 +78,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi.capabilities import CAPABILITIES
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
+from domovoi.handlers.guest_wifi import HOWTO_JOIN as _GUEST_WIFI_JOIN
 from domovoi.help_desk import admin_tasks
 from domovoi.models import Context, Intent, Response
 
@@ -87,6 +88,8 @@ _HOWTO_RE = re.compile(
     r"^(?:(?:hey |ok |okay )?(?:domovoi|domo)[, ]+)?"
     # "how do I use you" is help's (105), whole.
     r"(?!how do i use (?:you|domovoi)$)"
+    # "how do I get on the wifi" is guest_wifi's offer (121), whole (INT-27).
+    rf"(?!{_GUEST_WIFI_JOIN})"
     r"(?P<q>(?:how (?:do|can|should|would) (?:i|we)|how to|where (?:do|can) i (?:find|change|set|turn|see|add)"
     r"|is there a way to|what's the way to|what is the way to) .{3,})$"
 )

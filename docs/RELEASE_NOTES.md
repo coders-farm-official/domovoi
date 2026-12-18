@@ -4,7 +4,381 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
-## Unreleased — security fixes from the 1.5.1 review, plugin checks, Windows Setup follow-ups
+## 2026-12-17 — 1.6.0
+
+Version 1.6.0: the server, the Windows Setup (1.6.0, with the Windows
+satellite Setup beside it), the Mac server's installer and, released with
+it under its own version, the Android app 1.6.0 (docs/CONTRIBUTING.md,
+"Releasing"): rooms ring phones at home and from away, friend houses send
+each other photos and files over a fast direct link, connections add a
+post-quantum key exchange, and the house gains Routines, Recipes, a
+whole-house backup and phone backup. It follows 1.5.1 (2026-12-07) and
+holds every change merged since, gathered here by area (the entries
+written as "1.6.0 (unreleased)" and the fixes merged on main after 1.5.1).
+Migrations V095 to V126 run by themselves during the update. The
+plain-language summary is `docs/release/v1.6.0.md`. The iPhone app has
+its own version and ships separately.
+
+### Highlights
+
+- Rooms can ring your phone, at home and from away, with no cloud
+- Send photos and files to friend houses over a fast, direct link
+- Routines, recipes and a whole-house backup you can move
+
+### In short
+
+* **Plugins from any git host, and update checks only when you ask:** a
+  plugin installs from a link to a public git repo on GitHub, GitLab,
+  Codeberg or your own server (`https://<host>/<owner>/<repo>[@tag]`),
+  through the same staging checks and trust screen as before. The trust
+  screen names the host ("From GitLab"; a warning for a host Domovoi
+  doesn't know; its own wording for a repo on your home network) and the
+  commit that was fetched. Plugin updates are now checked ONLY when an
+  admin presses **Check for updates** on a plugin or **Check all**: the
+  daily check of GitHub plugins is gone, so the house contacts nothing
+  about plugins until someone asks, and an "update" badge says when it was
+  checked ("checked today at 14:05"). For a git link the check reads the
+  repo's tags (`git ls-remote`, no code downloaded), decides by commit, and
+  says so plainly when a tag was moved after you installed. With the
+  internet answered **No**, a repo on your home network still installs and
+  is still checked. Private repos aren't supported yet: "This repo needs a
+  login; Domovoi can install only from public repos for now."
+* **One full name, one person:** adding or renaming someone (on People, by
+  "my name is", from a phone or a face) refuses a full name someone already
+  has, whatever its capitals: "There's already someone called Joe. Add a last
+  initial or a nickname to tell them apart." "Joe" and "Joe Jr", "Amber B" and
+  "Amber C" are fine. Before 1.6.0 a "no" to "Is that you?" added a second
+  Joe; it no longer does, and pairs from before keep working with the People
+  page's note. Said aloud, the exact full name wins ("call Joe" is Joe), a
+  shared first name is asked ("Amber B or Amber C?"), and names are matched as
+  speech writes them ("Amber Bee", "Joe Junior", and a last part run into
+  the first name, "Amberby", "JoJR"); replies use the name as stored.
+* **Calls at home:** "Domovoi, call Mom" rings every phone Mom said is hers
+  that is connected to the house; the first to answer is connected to the room,
+  and the room says who answered. "Call the kitchen" is a drop-in. Each person
+  chooses "Rooms can ring me" and "Don't ring me"; an admin can turn ringing
+  off for anyone; a room's "Ask first for calls from away and in quiet hours"
+  (off by default) makes it ask in its quiet hours. Nobody can call into a
+  kids' room; a call from one rings only phones confirmed there. Calls are
+  never recorded; the call list (who, which room, when, how it ended) is
+  under each room's drop-in and on each person's page. Phones need the
+  1.6.0 apps to ring. Calls from away: ringing a phone that's away with
+  the app open, or on Android's opt-in ring-only link, and a phone calling a
+  room. The ringing goes over the away chat link; the sound goes on a
+  direct, encrypted link through fast transfer (Friend Houses), shown as
+  "Future-proof" on the phone when it is. Works best when the router has
+  UPnP on or a port forward; a call that can't connect says why, and the
+  room is never disturbed. Settings → Drop-in → "Calls from away" turns it
+  off.
+* **Moved a house by copying its folder? "This is the house now":** a
+  house moved by copying its data folder, with the old folder left in
+  place, looks like a copy: it takes its own Docker identity and its
+  plugins (Jellyfin, Kiwix, RomM) start new, empty servers. Remove or
+  rename the old folder before the new one first starts. If it already
+  happened, once the old folder is gone an admin presses **This is the
+  house now** (Settings → System → Health, shown only for a house marked as
+  a copy); the plugins take their servers back the next time Domovoi
+  starts. Domovoi refuses while the other house is still where it was.
+* **Is my house OK?** One sentence on Home, in Settings → System → Health
+  and by voice or typed chat ("is my house OK?"), from what the house
+  already tracks: database, freezes, speech, disk, rooms online, container
+  incidents, updates, Friend Houses and the last backup. Household members
+  see what "Who sees problems" allows; admins see the details.
+* **Future-proof Friend Houses and chat from away:** connections between
+  updated houses and apps now add a post-quantum key exchange (ML-KEM-768)
+  to the existing encryption, inside Tor, so traffic recorded today is
+  protected against being decrypted later by a future quantum computer.
+  Friends whose house has it show a small "Future-proof" badge. Always on;
+  connections from before both sides updated stay as they were.
+* **Photos organizing** (Media → Photos): a Timeline by the date each
+  photo was taken with a month jump, Favorites (each person's own, with
+  "Liked by"), Albums kept only in Domovoi (whole household, or "Only me"),
+  Places by town and "at home" (with photo locations on), "On this day"
+  (and, if an admin turns it on, on Home), and "More like this" (with AI
+  on). With "Understand photos and videos" off, everything that needs no
+  AI still works. Photos search no longer lists files that have
+  disappeared but are still kept in case they come back.
+* **Routines** (Tools → Routines): a name, phrases, schedules (time of day,
+  days of the week, days of the month), simple if-conditions and up to 20
+  steps the house already does. None ship by default. Admins edit; the
+  household runs them by voice, typed chat or "Run now". Missed times are
+  logged, never run late.
+* **Recipes and cooking** (Tools → Recipes): add a recipe from a link (the
+  house fetches the page only when asked) or Cooklang text; "let's cook …"
+  reads one step at a time in a room, offers timers, and shows the step in
+  large text on screens.
+* **Guest Wi-Fi card:** an admin sets the guest network; the house shows or
+  prints a card with a QR code. The password is stored encrypted and is
+  never spoken.
+* **Files: compress and extract**, with an optional AES password. Extracting
+  goes through the safe-zip checks and new size and count limits; a locked
+  zip is marked "can't be checked".
+* **Whole-house backup and move** (Settings → System → Backup & move): one
+  archive with the database, settings, voices, plugins and, by default,
+  media; optional password; checked before any restore. No schedule.
+  Restored on a new PC whose media folders are elsewhere, the library's
+  stored file paths are pointed at the new folders, so the first scan
+  lists every song once (it used to list each twice). Media files on the
+  house but not in the backup are kept; restore never deletes files. The
+  admin sign-in ends during a restore: sign in again with the backed-up
+  house's admin password.
+* **Phone backup (server side):** a paired phone at home copies chosen
+  folders to the house (photos to Pictures › Phone backups, videos to
+  Videos › Phone backups), visible to the household, never
+  deleted by the phone, with a per-person limit an admin can change. The
+  phone apps follow. Edits are backed up too: the house keeps the original,
+  its JPEG copy and the latest edit (`<name>-edited.jpg`); a new edit
+  replaces the phone's earlier one and Revert removes it, only while it is
+  still exactly what that phone backed up (never an original, a copy or a
+  file changed in Files). Only the latest edit counts toward the limit.
+* **Android app: no precise location.** The app no longer asks for precise
+  location; it was used only to read the Wi-Fi network's name, so a phone
+  chat now says plainly that it can't see which Wi-Fi it's on.
+* **Kids' room listen-in:** an admin marks a kids' room and picks its
+  parents; they and admins can listen in from a phone at home, with talk
+  back, a chime by default, the satellite light on, 30-minute sessions and a
+  log every adult can read. Nothing is recorded. Satellites need "Upgrade
+  satellite".
+* **Faster direct connections between friend houses** (first part): the
+  Friend Houses page turns it on, checks the router, explains what a helper
+  may need to do, and has a Test button. Tor still carries every
+  coordination message; bulk data never falls back to Tor. Photos and
+  files go over it (below).
+* **Removing a friend tells their house:** it shows "<house> removed you as
+  a friend" and drops the friendship too (told when it comes back if it's
+  off, for up to a week; houses before 1.6.0 aren't told). What already
+  arrived stays in both houses. Blocking tells them nothing.
+* **Close friends, and at most 150 friends:** a house keeps an eye on up to
+  8 close friends: they're checked every 10 minutes and show "Online".
+  Other friends aren't checked; they show "Last seen" from the last time
+  you really heard from them, and opening one's card checks it then. Every
+  friend can still message, share and send as before. An admin picks the
+  close friends on the Friend Houses page ("Make close friend"); on
+  upgrade a house with more than 8 friends keeps the 8 it heard from most
+  recently, and says so once. A house can have at most 150 friends
+  (counting requests and friend files not used yet): past that, adding one
+  says "This house has reached 150 friends, the most Domovoi supports.
+  Remove a friend to add another.", and a house asking to be friends is
+  told the same. A house that already has more keeps them all. Why 150:
+  see SECURITY_PRIVACY, Friend Houses. A house that updates with more
+  than 64 friends on its first address moves the extra ones to other
+  addresses a few at a time, each as an ordinary address change; a friend
+  keeps working on the old address until it has used the new one, or for
+  seven days after it was told. A friend that was never reached in seven days
+  is put back on its old address and tried again later.
+* **Friend Houses' Tor is two containers:** `domovoi-tor` now runs only
+  this house's onions (no SOCKS port) and a new `domovoi-fh-torclient`
+  dials friends (SOCKS and the friends' keys, never the listener's folder).
+  An existing house's `domovoi-tor` is made again with the new mounts on
+  its first start; `docker ps` shows both, and the container guard expects
+  both. A friend leaving the last place on one of this house's addresses
+  no longer restarts Tor.
+* **Friends on Domovoi 1.5:** a 1.6.0 house's friend files use the new
+  pairing, which a house on 1.5 refuses ("from a newer Domovoi"). The
+  1.5 house makes the friend file instead; the page says so.
+* **Friend requests retry sooner:** a request that didn't get through is
+  tried again after 30 s, 1 min, 2 min and then every 2 min, about 11
+  minutes in all, instead of waiting up to 5 minutes; after that the house
+  keeps trying every 5 minutes.
+* **Honest friending wording:** both houses say the friend's house may need
+  a few minutes to come online.
+* **Re-adding a friend now usually connects in seconds** instead of a few minutes.
+* **Friend houses can chat faster:** a friend's house may now send up to 30
+  messages in any 5 minutes and 300 an hour (it was 60 an hour); past that,
+  a message still waits and goes a little later, never lost.
+* **Plugins and friends who aren't close friends (SDK 1.28):** a plugin
+  still sees every friend with its "Apps with this friend" on: a friend
+  that isn't a close friend keeps `has_plugin` from the last time its house
+  said which apps it has, however long ago, and each `friends()` entry has
+  a new `recent` (that word is under 6 hours old). `refresh(house_id)` asks
+  that friend's house again now (at most once every 10 minutes per friend).
+  Mail to such a friend makes the house call it then and send once its
+  house answers; close friends are refreshed on a timer as before.
+* **Photos with friend houses:** share an album with a friend house and
+  their copy follows yours (one way), or send a few selected photos. Each
+  photo is rebuilt from its pixels with only the date taken: no location,
+  camera details, file names, likes, captions or faces leave the house.
+  The friend accepts on a card in Friend Houses → Shares (an admin allows
+  a new sender the first time); photos arrive over fast transfer, resume
+  where they stopped, respect the daily limits and land in Pictures →
+  From <friend>. Photos from a friend aren't offered for sending on;
+  "Make my own copy" makes one that is yours. Faces in received photos
+  are grouped under "From <friend>" in People, never named automatically.
+  Photos shows a HEIC photo, its JPEG copy and its edit as one picture
+  (the edit when there is one), understood once.
+* **Files with friend houses:** "Send to a friend" in any Files row's ⋮
+  menu (every tab, plugged-in drives and plugin folders included) or on a
+  selection; a folder goes as one zip, without links or files that look
+  like passwords or keys. Pictures sent as files go without their
+  location (JPEG, PNG, WebP), and the sheet says when a format keeps it.
+  Programs, locked zips and old Office files are flagged on both sides.
+  The friend accepts on a card that lists each file; files arrive in
+  Documents → From <friend>, are never opened by themselves, and the
+  house doesn't preview, read aloud, print or index a file from a friend
+  until someone makes their own copy. An admin can let a friend's files
+  in without asking, up to a size. Files' downloads now always carry the
+  sandbox header for anything that isn't a picture, sound, video, PDF or
+  plain text.
+* **Turning away chat off tells the phones:** when an admin turns away
+  chat off, a phone that is connected from away is told so before the
+  house's away address goes, and says away chat is off instead of
+  "Connecting to your house…". The step waits at most a few seconds and
+  never keeps Tor from stopping or reloading.
+* **Chat from away says when the house isn't answering:** both apps show
+  "getting ready" for at most 10 minutes after the house last said it was
+  starting. After that the phone says "Your house isn't answering. Away
+  chat may be off — check at home." Back on the home network, the phone
+  checks and, when it is, says "Chat from away is turned off on your
+  house."
+* **iPhone: "May have been sent. Tap to retry"** stays on a message whose
+  try may have reached the house, through retries, refusals, the window
+  ending and the chat closing; it is never shown as taken back or Not
+  sent.
+* **Away chat changes take effect within about a second:** turning chat
+  from away off or removing a phone reaches the house's away gate within
+  about a second, even while the house is busy with other work, and
+  stopping chat from away is about 10 seconds faster. Turning chat from
+  away back on now usually takes effect right away.
+* **Chat from away after a network drop:** both phones try a waiting
+  message again by themselves when the network or the app comes back, and
+  the house never gets it twice.
+* **A failed check never clears a warning:** on both phones, a "can't
+  reach" or "turned off" line is not cleared or softened by a check that
+  fails.
+* **"Not sent. Tap to retry" stays:** on both phones, a message in an
+  existing conversation that couldn't be sent keeps its tap to retry, even
+  when chat from away is turned off and on again, as long as the app isn't
+  closed.
+* **Vague music requests just play:** "play a song", "play music" or
+  "play song" plays from your library instead of asking about a song with
+  a similar name; only a track titled exactly "Music" or "Song" is asked
+  about. A "yes" that comes after that question has lapsed no longer
+  shuffles: Domovoi says it lost track and asks again.
+* **Ask a room about itself:** "what's your wake word", "what's your
+  name" and "what version are you" are answered from the house, never a
+  model or the internet.
+* **Commands still work when a small word gets swallowed:** "pause
+  music", "skip song", "turn it up", "timer for 5 minutes", "make
+  announcement", "what's on calendar" and others reach the right command.
+* **Voice and chat:** "remember to …" without a time offers a reminder;
+  "let them know …" goes to the person just asked about; "what time is it
+  in the kitchen" answers locally; away chat can answer the web-lookup
+  card; "Mm-hmm?", "Whatcha need?", "Hiya!", "Need something?", "Need a
+  hand?", "You rang?", "Tuned in." and "Yep?" are gone from every house's
+  greetings.
+* **Rooms:** a turn cut off before its answer leaves a history row.
+* **Plugins:** static files ending .gz, .br or .unityweb are served with
+  their Content-Encoding, so compressed Unity builds load without the
+  decompression fallback.
+* **Windows:** Setup shows how much memory Domovoi may use, with a slider;
+  the tray shows "Memory: using A of B GB · change". The default is
+  unchanged.
+* **Releases** carry an iPhone parts list (SBOM) beside Android's.
+* **Memory use: Smart** (Settings → System → Health, admins): the AI models
+  stay loaded during the hours your household usually talks to Domovoi,
+  learned from voice history (admins only see them; forgotten with it), and
+  are freed after a quiet spell and overnight. On a server without a
+  graphics card the model that chooses what to do stays loaded. The models
+  start loading at the wake word; the file cache is handed back right after
+  a scan, photo understanding, a backup, an import or wake-word training.
+  **Always ready** keeps today's behaviour; **Lowest memory** frees them
+  after each answer and offers a smaller model and, on Windows, a 10 GB
+  limit, each only after you say yes. Health and Setup say "using X GB now,
+  up to Y GB". Plugins follow the choice too.
+
+### Operator notes
+
+* Friend Houses images (Tor, the listener, the fast-transfer helper, the
+  photo decoder; no migration): a restart never rebuilds one. A change to
+  an image's inputs (its Dockerfile, code or the pinned helper modules)
+  builds from Docker's cache, so a code change downloads nothing. The
+  monthly refresh still runs `--pull --no-cache` so Debian's security
+  updates land, but only when the internet setting allows; under "never",
+  or when the download fails, the current image is kept and the log says
+  so (before, a failed refresh left Friend Houses without Tor, the listener
+  or the helper). The photo decoder gets the monthly refresh too (it had
+  none). The refresh's date is the image's own `org.domovoi.refreshed-at`
+  label, carried over by a cached build; a failed refresh waits 6 hours,
+  remembered across restarts in `image-refresh.json` in the config folder.
+* Plugins from a git link (no migration): `install_source` gains `git`, with
+  `source_ref` = `<link>@<branch or tag>#<commit>`. The core runs the
+  house's own `git` (2.37 or newer, found at a fixed system path:
+  `/usr/bin/git` on the Linux install, which provision.sh already
+  installs) for these links only; a house without it says "git isn't
+  installed on this house." Its work folders live in the service user's
+  own `~/.domovoi/plugins/.git-work/` (0700; refused if it is a link, someone
+  else's or open to others), are removed after each run, and are swept at
+  every core start. A github.com link in any spelling takes the GitHub path
+  (repository pin, release checksums), and a GitHub-installed plugin can't
+  be upgraded from another host without a reinstall. New admin routes `POST /v1/plugins/{slug}/check-source`
+  and `POST /v1/plugins/sources/check-all` (web: `/api/plugins/...`). The
+  plugin update worker (`plugin_update_check`) and its setting
+  `PLUGIN_UPDATE_CHECK_TICK_SEC` are removed; the `/v1/plugins/updates`
+  answer loses `interval_sec`.
+* Calls from away (no migration): seven `call.*` requests on the away chat
+  link, a new `BYE max_age` code for the ring-only link, settings
+  `CALLS_AWAY_ENABLED` (on, now also a dashboard switch) and
+  `CALLS_RING_LINK_MAX_AGE_H` (24). The listener's image changes (wire and
+  listener sources). The fast-transfer helper gains a call mode and a new
+  piece, libopus 1.5.2, built from xiph's release to WebAssembly during
+  vendoring (no new npm package): its vendored files and pin change. A live call slows fast
+  transfers to 4 Mbit/s while it lasts.
+* Calls (V114): `devices.ring_key_pub` / `ring_key_at`, the `call_prefs`
+  table, `rooms.calls_ask_first`, and the call log's columns on
+  `dropin_calls` (`kind`, `caller_person_id`, `callee_person_id`,
+  `caller_device_id`, `answered_device_id`, `via`, `future_proof`,
+  `answered_at`, `end_reason`; new statuses `ringing`, `missed`,
+  `refused`, `cancelled`). New core sockets `/v1/calls/listen` and
+  `/v1/calls/{call_id}/audio` (home network only), new routes under
+  `/api/calls`. The call log is now pruned with voice history. A new
+  household token or a device key reset drops a phone's ring key: the app
+  registers a new one by itself on the home network. uvicorn's lines for
+  `/v1/calls/listen` are no longer logged, and call ids in paths are
+  logged as `{call_id}`.
+* Phone backup edits (V116): `phone_backup_uploads.replaces_sha256`,
+  `media_faces.carried_from`, and a new route, `POST
+  /api/phone-backup/remove`. Pairing applies to every Pictures library:
+  `media_items.paired_jpeg_id` now also points a JPEG copy, or an original
+  next to `<name>-edited.jpg` (Google Photos exports and Android editors
+  make these), at the edit Photos shows. On the first walk after the
+  update, only machine results of the members no longer shown (automatic
+  dates, captions, tags, unconfirmed faces) are dropped and made again for
+  the shown file. Nothing people did is lost: hearts, album memberships and
+  album covers move to the shown photo (merged where it already had them),
+  and confirmed, named or rejected faces go with it and land on the
+  matching face once it is understood (one that matches nothing is kept on
+  the file it came from). Revert moves it all back. Friend-share marks stay
+  with the file whose bytes they describe: received marks on the received
+  file, sent marks on the file sent (an album shared with a friend then
+  sends the edit).
+* After a refused update (unsigned commit, wrong origin or branch), when the
+  program files are at a commit the update unit never installed (a `git
+  pull` by hand), Settings → About & updates says so and an admin can
+  **Put the files back** to the installed version (confirmed, never
+  automatic, refused while files have local changes; `POST
+  /api/config/version/put-back`). Health's last update row shows it too.
+  Works the same on Windows and Mac installs. See LINUX_HOST.md, Signed
+  updates.
+* New containers/helpers: the fast-transfer helper (`fh-direct`) needs its
+  pinned `node_modules` vendored by the release before it can run.
+* The guest Wi-Fi password is sealed with `~/.domovoi/secret-box.key`; the
+  whole-house backup includes it.
+* A whole-house backup records the house's media folders and `~/.domovoi`
+  (header `roots`). A restore rewrites the stored full paths under them
+  (songs, the music trash, cover-art copies, audiobooks, podcast episodes,
+  plugin folders) to this house's folders before the database is swapped
+  in. A backup from an earlier 1.6.0 build has no `roots`: they are worked
+  out from the media it carries, and without media the restore says the
+  paths couldn't be matched (the next scan can then list a song twice).
+  The restore result gains `paths_moved`, `paths_moved_by`,
+  `paths_outside`, `paths_outside_count`, `paths_roots` and `paths_note`.
+* Satellites need "Upgrade satellite" for the kids' room light.
+* Memory use: a new root path unit, `domovoi-cache-trim-now.path`, and the
+  service user's `/var/lib/domovoi-cache-trim/request/` folder (installed by
+  the update). `ollama_keep_alive` is now the Always ready value and the
+  most Smart ever asks for; a pinned `OLLAMA_KEEP_ALIVE` still caps it.
+
+### Since 1.5.1: security fixes from its review, plugin checks, Windows Setup follow-ups
 
 Hardening from the review of 1.5.1 (all rated Low, no known misuse):
 
@@ -47,8 +421,9 @@ Hardening from the review of 1.5.1 (all rated Low, no known misuse):
   memory.
 - **The dashboard loads React's production build** (the same version), so
   pages are lighter and faster.
-- **The phone apps' Tor library** lists serde_json 1.0.157 (three
-  advisories); the rebuilt library ships with the next app release.
+- **The phone apps' Tor library** is rebuilt with serde_json 1.0.157,
+  which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659
+  (1.0.154 had all three). The 1.6.0 apps carry it.
 
 Windows Setup:
 

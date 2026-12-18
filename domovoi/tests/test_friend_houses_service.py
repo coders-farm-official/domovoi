@@ -29,6 +29,8 @@ linux_only = pytest.mark.skipif(sys.platform == "win32", reason="Friend Houses r
 class _Docker:
     def __init__(self, state: str = "absent") -> None:
         self.calls: list[str] = []
+        self.restarted: list[tuple[str, ...]] = []   # which Tors each restart was for
+        self.reloaded: list[tuple[str, ...]] = []    # ...and each reload
         self.container = state
 
     async def state(self) -> str:
@@ -43,16 +45,27 @@ class _Docker:
         self.calls.append("stop")
         self.container = "stopped"
 
-    async def restart(self) -> None:
+    async def restart(self, roles=("serve", "client")) -> None:
         self.calls.append("restart")
+        self.restarted.append(tuple(roles))
 
-    async def reload(self) -> None:
+    async def reload(self, roles=("serve", "client")) -> None:
         self.calls.append("reload")
+        self.reloaded.append(tuple(roles))
 
     async def image_current(self) -> bool:
         return self.container != "absent" and self.image_ok
 
     image_ok = True
+
+
+class KnowsEveryone(dict):
+    """Remembered pins that count every friend as known (and unpinned): a
+    friend missing from the pins is written pinned (R8M-HANDSHAKES-6), which
+    these fixtures, with no database, are not about."""
+
+    def __contains__(self, _key) -> bool:
+        return True
 
 
 def _friend(n: int) -> store.FriendRow:
@@ -98,17 +111,28 @@ def house(tmp_path, monkeypatch):
         listener["running"] = False
 
     monkeypatch.setattr("domovoi.db.session.session_scope", fake_scope)
+    # This house has no database, so the hybrid pins can't be read: it
+    # starts from "a good read found none", not from whatever pins an
+    # earlier test left (None there means fail closed, R8-PQ-3).
+    monkeypatch.setattr(svc, "_LAST_PINS", {"pins": KnowsEveryone(), "versions": {}})
     monkeypatch.setattr(svc, "_inputs", fake_inputs)
     # Away chat (1.5.0) rides the same reconcile: no phones unless a test
     # adds some (domovoi/tests/test_away_service.py).
     phones: list = []
     away = {"on": True}
 
-    async def fake_away_inputs():
+    async def fake_away_rows():
         return away["on"], (list(phones) if away["on"] else [])
 
-    monkeypatch.setattr(svc, "_away_inputs", fake_away_inputs)
+    # The stored rows are faked; _away_inputs' own filter (unusable Tor keys
+    # count as not enrolled) runs as in production.
+    monkeypatch.setattr(svc, "_away_rows", fake_away_rows)
     monkeypatch.setattr(svc, "_start_retries", lambda: None)
+    # The Tor watch (a crash restarts Tor through a reconcile) is driven by
+    # hand here: svc.check_tor().
+    monkeypatch.setattr(svc, "_start_tor_watch", lambda: None)
+    monkeypatch.setattr(svc, "_TOR_WATCH", {"task": None, "crashes": [], "gave_up": False})
+    monkeypatch.setitem(svc._STATE, "tor_died", False)
     # Background work a reconcile starts ("I'm back" to every friend, event
     # handling) is recorded, not run: a task left running would touch the
     # database after the next test's TRUNCATE.
@@ -140,7 +164,9 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, "firewall_state", lambda: "in_place")
     monkeypatch.setitem(svc._STATE, "applied", None)
     monkeypatch.setitem(svc._STATE, "applied_digest", None)
-    monkeypatch.setitem(svc._STATE, "last_reload", 0.0)
+    monkeypatch.setitem(svc._STATE, "last_reload", float("-inf"))
+    monkeypatch.setitem(svc._STATE, "reload_owed", False)
+    monkeypatch.setitem(svc._STATE, "away_early_at", None)
     # "Came online" is read from was_on: a test that ran earlier in this
     # worker (any order under xdist) must not leave the house already on.
     monkeypatch.setitem(svc._STATE, "was_on", False)
@@ -263,7 +289,53 @@ async def test_friend_changes_reload_and_rewrite_the_key_files(house) -> None:
     assert sorted(p.name for p in auth.iterdir()) == ["f2.auth"]
     listed = json.loads((house.root / "friend-houses" / "listener" / "friends.json").read_text())
     assert list(listed) == [bytes([3]).hex() * 32]  # only friend 2's session key
-    assert listed[bytes([3]).hex() * 32] == {"house": bytes([2]).hex() * 32, "pending": False, "apps": []}
+    assert listed[bytes([3]).hex() * 32] == {"house": bytes([2]).hex() * 32, "pending": False, "apps": [],
+                                             "shard": 0}  # every friend's address (R8F-SHARDMOVE-7a)
+
+
+@linux_only
+async def test_a_spaced_serving_reload_does_not_hold_back_the_clients(house, monkeypatch) -> None:
+    """The serving Tor's reloads are spaced; the client's are not: a new
+    friend's key is read at once, and the serving reload follows."""
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 3600.0)
+    later: list[float] = []
+    monkeypatch.setattr(svc, "_reload_later", lambda wait: later.append(wait))
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    import dataclasses
+    import time as _time
+
+    svc._STATE["last_reload"] = _time.monotonic()           # a serving reload just now
+    house.friends.append(dataclasses.replace(_friend(2), onion_key=bytes([93]) * 32))
+    await svc.reconcile()
+    assert house.docker.reloaded and house.docker.reloaded[-1] == ("client",)
+    assert later and svc._STATE["reload_owed"] is True
+
+
+@linux_only
+async def test_a_reload_goes_only_to_the_tor_whose_files_changed(house, monkeypatch) -> None:
+    """Item 10 / R8M-STRANGER-2: a friend's new address touches only the
+    keys this house holds for friends (the client Tor); a friend's access
+    touches this house's onions (the serving Tor). Neither disturbs the
+    other, and only the serving Tor's reloads are spaced."""
+    import dataclasses
+
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 0.0)
+    house.enable()
+    house.friends.extend([_friend(1), _friend(2)])
+    await svc.reconcile()
+    house.friends[0] = dataclasses.replace(house.friends[0], onion_key=bytes([90]) * 32)  # friend 1 moved
+    await svc.reconcile()
+    assert house.docker.calls == ["start", "reload"] and house.docker.reloaded == [("client",)]
+    # A new friend (on an onion of its own: one key file per onion, R8M-STRANGER-1):
+    # its key on this house's onion, and ours for its.
+    house.friends.append(dataclasses.replace(_friend(3), onion_key=bytes([92]) * 32))
+    await svc.reconcile()
+    assert house.docker.reloaded[-1] == ("serve", "client")
+    house.friends[2] = dataclasses.replace(house.friends[2], reach_public=bytes([91]) * 32)  # access only
+    await svc.reconcile()
+    assert house.docker.reloaded[-1] == ("serve",)
 
 
 @linux_only
@@ -283,11 +355,14 @@ def test_the_container_is_locked_down() -> None:
     args = rt.run_args(image_id="sha256:abc", data=tc.Path("/d"), run=tc.Path("/r"), uid=990, gid=990)
     joined = " ".join(args)
     for flag in ("--read-only", "--cap-drop ALL", "--security-opt no-new-privileges",
-                 "--user 990:990", "--network domovoi-fh", "--restart on-failure:5",
+                 "--user 990:990", "--network domovoi-fh",
                  "--memory 256m", "--pids-limit 128"):
         assert flag in joined
+    # No restart policy at all: only the core starts Tor, with the settings
+    # in force then (Testing r24: on-failure brought it back after a reboot
+    # with an old internet answer). A crash is the core's Tor watch's.
     for forbidden in ("--privileged", "--network host", "-p ", "--publish", "docker.sock",
-                      "unless-stopped", "always"):
+                      "--restart", "unless-stopped", "always", "on-failure"):
         assert forbidden not in joined
     assert args[-1] == "sha256:abc"  # runs the exact image ID the core built
 
@@ -413,7 +488,7 @@ async def test_only_the_recorded_image_runs_and_a_house_without_a_record_adopts_
     async def image_info():
         return current
 
-    async def build_image():
+    async def build_image(**kw):
         built.append(1)
         return "sha256:rebuilt"
 
@@ -476,9 +551,12 @@ async def test_an_open_friend_file_runs_only_the_pairing_onion(house) -> None:
     torrc = (house.root / "friend-houses" / "tor" / "data" / "torrc").read_text()
     assert "hs-pairing" in torrc and "hs-main" not in torrc
     listed = json.loads((house.root / "friend-houses" / "listener" / "invites.json").read_text())
-    assert listed == {"ab" * 16: 4_000_000_000.0}
+    # v2: made by a classical house; core derives the file's secret (the listener holds no seed)
+    # and keeps the tries used at its code (R8M-STRANGER-4, -5)
+    secret = svc.fid.load().invite_secret(bytes.fromhex("ab" * 16)).hex()
+    assert listed == {"ab" * 16: {"expires": 4_000_000_000.0, "version": 2, "tries": 0, "secret": secret}}
     assert svc.pairing_onion() == bytes([1]) * 32
-    assert await svc.my_hello() is None  # no onion of its own yet
+    assert await svc.hello_for({"shard": 0}) is None  # no onion of its own yet
     assert house.listener["running"]
 
 
@@ -504,7 +582,7 @@ async def test_a_new_address_after_a_block_restarts_tor_and_tells_friends(house)
     (main / "hostname").write_text("old")
     (main / "hs_ed25519_secret_key").write_text("old key")
     house.spawned.clear()
-    await svc.move_to_new_address()
+    await svc.move_to_new_address(0)
     assert house.docker.calls == ["start", "restart"]  # a restart, never a reload
     assert not (main / "hs_ed25519_secret_key").exists()  # Tor makes a new address
     assert house.spawned == ["friend-houses-im-back"]  # friends get the new address
@@ -513,7 +591,7 @@ async def test_a_new_address_after_a_block_restarts_tor_and_tells_friends(house)
 @linux_only
 async def test_no_new_address_while_nothing_runs(house) -> None:
     house.enable()
-    assert await svc.move_to_new_address() is False
+    assert await svc.move_to_new_address(0) is False
     assert house.docker.calls == []
 
 
@@ -531,3 +609,407 @@ async def test_no_firewall_rules_no_tor(house, monkeypatch) -> None:
     monkeypatch.setenv("DOMOVOI_MANAGE_FH_FIREWALL", "0")  # the administrator's own firewall
     await svc.reconcile()
     assert "start" in house.docker.calls
+
+
+# ─── Testing r24: pairing changes never wait on Tor ──────────────────────
+
+
+def _spaced(monkeypatch) -> None:
+    """Reloads 60 s apart, and one just happened."""
+    import time as _time
+
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 60.0)
+    svc._STATE["last_reload"] = _time.monotonic()
+
+
+def _cancel_reload_timer() -> None:
+    handle = svc._STATE.pop("reload_handle", None)
+    if handle is not None:
+        handle.cancel()
+
+
+@linux_only
+async def test_r24_a_reload_inside_the_spacing_is_put_off_not_waited_for(house, monkeypatch) -> None:
+    """An accept waited ~60 s: the reconcile slept out the reload spacing
+    under its lock. Now it returns at once; the listener's files are
+    already written, and the reload follows when the spacing is up."""
+    import time as _time
+
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    assert house.docker.calls == ["start"]
+    _spaced(monkeypatch)
+    house.friends.append(_friend(2))
+    house.invites["ab" * 16] = 4_000_000_000.0
+    try:
+        started = _time.monotonic()
+        await svc.reconcile()
+        assert _time.monotonic() - started < 5
+        assert house.docker.calls == ["start"]  # no reload yet
+        friends = json.loads((house.root / "friend-houses" / "listener" / "friends.json").read_text())
+        assert len(friends) == 2  # but the listener knows the new friend already
+        assert svc.pairing_onion() is None  # the new file's address isn't handed out yet
+        assert svc._STATE["reload_owed"]
+        assert svc._STATE.get("reload_handle") is not None
+        svc._STATE["last_reload"] = float("-inf")  # the spacing is up: the timer's reconcile
+        await svc.reconcile()
+        assert house.docker.calls == ["start", "reload"]
+        assert svc.pairing_onion() == bytes([1]) * 32
+        assert not svc._STATE["reload_owed"]
+        # An accept tried before the reload goes again right after it.
+        assert "friend-houses-deliver" in house.spawned
+    finally:
+        _cancel_reload_timer()
+
+
+@linux_only
+async def test_r24_a_file_withdrawn_then_a_new_one_still_gets_its_reload(house, monkeypatch) -> None:
+    """Both inside the spacing: Tor's config ends where it began, but the
+    pairing keys were forgotten, so the owed reload still runs and the new
+    file gets a new address."""
+    house.enable()
+    house.friends.append(_friend(1))
+    house.invites["ab" * 16] = 4_000_000_000.0
+    await svc.reconcile()
+    assert svc.pairing_onion() is not None
+    _spaced(monkeypatch)
+    try:
+        house.invites.clear()
+        await svc.reconcile()
+        assert svc.pairing_onion() is None  # withdrawn: not handed out again
+        house.invites["cd" * 16] = 4_000_000_000.0
+        await svc.reconcile()
+        assert house.docker.calls == ["start"]
+        svc._STATE["last_reload"] = float("-inf")
+        await svc.reconcile()
+        assert house.docker.calls == ["start", "reload"]
+    finally:
+        _cancel_reload_timer()
+
+
+@linux_only
+async def test_r24_apply_soon_writes_the_listener_files_and_leaves_tor_to_the_background(house,
+                                                                                        monkeypatch) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    order: list[str] = []
+
+    async def write(**kw):
+        order.append("files")
+
+    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "schedule_reconcile", lambda: order.append("reconcile"))
+    await svc.apply_soon()
+    assert order == ["files", "reconcile"]
+
+
+@linux_only
+async def test_r24_the_first_friend_restart_says_why(house, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.invites["ab" * 16] = 4_000_000_000.0
+    await svc.reconcile()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    # The serving Tor restarts (the main onion comes); the client Tor is
+    # reloaded for the friend's key it now holds (retest 5).
+    assert house.docker.calls == ["start", "restart", "reload"]
+    assert house.docker.restarted == [("serve",)] and house.docker.reloaded == [("client",)]
+    assert "never goes in by reload" in caplog.text
+
+
+# ─── Testing r24: Tor has no restart policy; the core restarts a crash ───
+
+
+def _crashed(house, monkeypatch) -> list:
+    asked: list = []
+    monkeypatch.setattr(svc, "schedule_reconcile", lambda: asked.append("reconcile"))
+    house.docker.container = "stopped"  # it exited by itself
+    return asked
+
+
+@linux_only
+async def test_r24_a_crashed_tor_is_started_again_with_the_current_settings(house, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    assert await svc.check_tor() is True and house.docker.calls == ["start", "state"]  # running: nothing
+    asked = _crashed(house, monkeypatch)
+    assert await svc.check_tor() is True
+    assert asked == ["reconcile"]
+    assert "stopped by itself; starting it again with the current settings" in caplog.text
+    await svc.reconcile()  # what the watch asked for
+    assert house.docker.calls[-1] == "start" and house.docker.container == "running"
+    assert svc.status()["status"] == "on"
+    assert "friend-houses-im-back" in house.spawned  # friends hear it's back
+
+
+@linux_only
+@pytest.mark.parametrize("now", ["never", "off"])
+async def test_r24_a_crashed_tor_stays_stopped_under_never_or_off(house, monkeypatch, now) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    _crashed(house, monkeypatch)
+    assert await svc.check_tor() is True
+    if now == "never":
+        house.policy["value"] = "never"
+    else:
+        house.enable(False)
+    await svc.reconcile()
+    assert "start" not in house.docker.calls[1:]  # never started again
+    assert not svc.tor_wanted()
+
+
+@linux_only
+async def test_r24_a_crash_loop_stops_the_restarts_and_says_so(house, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    for n in range(1, svc.TOR_CRASHES_MAX + 1):
+        asked = _crashed(house, monkeypatch)
+        alive = await svc.check_tor()
+        if n < svc.TOR_CRASHES_MAX:
+            assert alive and asked == ["reconcile"]
+            await svc.reconcile()
+        else:
+            assert alive is False and asked == []  # the watch ends; no more starts
+    starts = house.docker.calls.count("start")
+    assert starts == svc.TOR_CRASHES_MAX  # the first start and four restarts
+    st = svc.status()
+    assert st["status"] == "error" and "stopped by itself 5 times in 10 minutes" in st["detail"]
+    assert "not starting it again" in caplog.text
+    await svc.reconcile()  # any later reconcile (an accept, say) doesn't start it either
+    assert house.docker.calls.count("start") == starts and svc.status()["status"] == "error"
+    # Turning Friend Houses off and on tries again.
+    house.enable(False)
+    await svc.reconcile()
+    house.enable()
+    await svc.reconcile()
+    assert house.docker.calls.count("start") == starts + 1 and svc.status()["status"] == "on"
+
+
+def _bye_peer(n: int) -> svc._Peer:
+    """A removed house whose goodbye is still pending: outbound only."""
+    return svc._Peer(f"bye{n:024x}", b"", bytes([n]) * 32, bytes(range(32)), bytes([n + 2]) * 32,
+                     bytes([n + 3]) * 32, False, outbound_only=True)
+
+
+def _with_pending(monkeypatch, house, *pending) -> None:
+    async def inputs():
+        peers = [svc._Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key,
+                           f.house_key, False) for f in house.friends]
+        return peers + list(pending), {}
+
+    monkeypatch.setattr(svc, "_inputs", inputs)
+
+
+@linux_only
+async def test_r8_last_friend_removed_with_a_goodbye_pending_leaves_no_main_onion(house, monkeypatch) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    tor = house.root / "friend-houses" / "tor" / "data"
+    assert "HiddenServiceDir" in (tor / "torrc").read_text()
+    house.friends.clear()
+    _with_pending(monkeypatch, house, _bye_peer(1))
+    await svc.reconcile()
+    torrc = (tor / "torrc").read_text()
+    assert "HiddenService" not in torrc
+    assert not (tor / "hs-main" / "authorized_clients" / "f1.auth").exists()
+    # Tor still runs, outbound, for the notice.
+    assert svc.tor_wanted() and svc.status()["status"] == "on"
+    # The onion goes (a restart of the serving Tor); the client Tor's keys
+    # changed too (the friend's key is now the notice's), so it reloads.
+    assert house.docker.calls[-2:] == ["restart", "reload"] and house.docker.reloaded[-1] == ("client",)
+    assert (tor / "clientauth" / ("bye" + f"{1:024x}" + ".auth_private")).exists()
+    assert svc._STATE["onion"] is None
+
+
+@linux_only
+async def test_r8_one_friend_plus_a_pending_goodbye_keeps_the_main_onion(house, monkeypatch) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    _with_pending(monkeypatch, house, _bye_peer(2))
+    await svc.reconcile()
+    tor = house.root / "friend-houses" / "tor" / "data"
+    assert "hs-main" in (tor / "torrc").read_text()
+    assert (tor / "hs-main" / "authorized_clients" / "f1.auth").exists()
+    assert not any("bye" in p.name for p in (tor / "hs-main" / "authorized_clients").iterdir())
+
+
+@linux_only
+async def test_r8_only_a_pending_goodbye_runs_tor_without_any_onion(house, monkeypatch) -> None:
+    house.enable()
+    _with_pending(monkeypatch, house, _bye_peer(3))
+    await svc.reconcile()
+    tor = house.root / "friend-houses" / "tor" / "data"
+    assert "HiddenService" not in (tor / "torrc").read_text()
+    assert svc.tor_wanted()
+    w = tc.wanted(enabled=True, internet_policy="always", friends=0, open_invites=0, outbound_only=1)
+    assert w.run and not w.main_onion and w.outbound
+    # Off or "never": nothing runs, whatever is pending.
+    assert not tc.wanted(enabled=False, internet_policy="always", friends=0, open_invites=0,
+                         outbound_only=1).run
+    assert not tc.wanted(enabled=True, internet_policy="never", friends=0, open_invites=0,
+                         outbound_only=1).run
+    assert svc._why_stopped("always", 0).startswith("No friends")
+
+
+# ─── A friend added again: restart the client, not a SIGHUP (READD-RESTART) ──
+
+
+@pytest.fixture
+def readd(house, monkeypatch):
+    """The house above, plus what back_lookup's checks read: Docker's age
+    of the client Tor, the friend rows (every friend active), a clean slate
+    of restarts."""
+    import contextlib
+    import time as _time
+    from types import SimpleNamespace
+
+    from domovoi.friend_houses import back_lookup as bl
+    from domovoi.friend_houses import messages
+
+    bl._reset_for_tests()
+    monkeypatch.setattr(svc, "_TOR_RESTARTED", {"at": -1e9})
+
+    async def client_age():
+        return 3600.0
+
+    @contextlib.asynccontextmanager
+    async def db():
+        yield None
+
+    async def friend_by_house(_s, key):
+        return SimpleNamespace(state="active")
+
+    monkeypatch.setattr(rt, "client_age", client_age)
+    monkeypatch.setattr(messages, "_db", db)
+    monkeypatch.setattr(store, "friend_by_house", friend_by_house)
+    house.bl, house.now = bl, _time.monotonic
+    yield house
+    bl._reset_for_tests()
+
+
+async def _house_with_one_friend(house) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+
+
+def _new_friend(n: int = 3):
+    import dataclasses
+
+    return dataclasses.replace(_friend(n), onion_key=bytes([90 + n]) * 32)   # an onion of its own
+
+
+@linux_only
+async def test_readd_a_friend_dialled_before_restarts_the_client_not_a_sighup(readd) -> None:
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl.note_dial(f.house_key, readd.now() - 60)   # the removal notice reached it a minute ago
+    readd.bl.note_readd(f.house_key)                    # ... and it is added again
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted[-1] == ("client",)    # a restart reads the key AND looks it up afresh
+    assert readd.docker.reloaded[-1] == ("serve",)      # the serving Tor's own reload as before
+    assert readd.bl._READD == {}                        # the hand-off is used up
+
+
+@linux_only
+async def test_a_first_friending_is_a_sighup_even_with_its_own_dial_begun(readd) -> None:
+    """Condition 8: the accept's own dial can begin before the reconcile."""
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl.note_readd(f.house_key)
+    readd.bl.note_dial(f.house_key, readd.now())        # deliver_accept's dial, after the add
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
+
+
+@linux_only
+async def test_an_unrelated_reconcile_cannot_use_a_spent_hand_off(readd) -> None:
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl.note_dial(f.house_key, readd.now() - 60)
+    readd.bl.note_readd(f.house_key)
+    await svc.reconcile()                               # a reconcile with nothing for the client to read
+    readd.friends.append(f)                             # the change comes later, with no hand-off
+    await svc.reconcile()
+    assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
+
+
+@linux_only
+async def test_a_capped_readd_falls_back_to_the_sighup(readd) -> None:
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl._FRIEND_RESTARTS[f.house_key] = [readd.now() - 100] * readd.bl.FRIEND_DAILY_MAX
+    readd.bl.note_dial(f.house_key, readd.now() - 60)
+    readd.bl.note_readd(f.house_key)
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
+
+
+@linux_only
+async def test_a_readd_with_a_spaced_serving_reload_still_restarts_the_client(readd, monkeypatch) -> None:
+    """The put-off branch reads the client's keys at once: a re-add there
+    restarts too, and the serving reload still waits its turn."""
+    import time as _time
+
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 3600.0)
+    monkeypatch.setattr(svc, "_reload_later", lambda wait: None)
+    await _house_with_one_friend(readd)
+    svc._STATE["last_reload"] = _time.monotonic()
+    f = _new_friend(2)
+    readd.bl.note_dial(f.house_key, readd.now() - 60)
+    readd.bl.note_readd(f.house_key)
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted[-1] == ("client",) and svc._STATE["last_action"] == "reload put off"
+
+
+@linux_only
+async def test_an_error_deciding_a_readd_still_reloads_and_the_reconcile_finishes(readd, monkeypatch) -> None:
+    """Security, push B: an error while deciding (the friend read) is a
+    "no": the same single SIGHUP as before, and the reconcile completes."""
+    async def broken(_s, key):
+        raise OSError("db down")
+
+    monkeypatch.setattr(store, "friend_by_house", broken)
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl.note_dial(f.house_key, readd.now() - 60)
+    readd.bl.note_readd(f.house_key)
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
+    assert svc._STATE["status"] != "error" and svc._STATE["last_action"] == "reload"
+
+
+def test_never_reloaded_is_never_and_not_the_clocks_zero() -> None:
+    """CI on 00e3b3162: time.monotonic() counts from the host's boot, so a
+    first value of 0.0 meant "a reload just now" on a host up under a
+    minute (its first serving reload put off) and "an hour ago" elsewhere.
+    The start state says "never"; so does plugin mail's hourly reset."""
+    import inspect
+
+    from domovoi.friend_houses import plugin_mail as pm
+
+    assert '"last_reload": float("-inf"),' in inspect.getsource(svc)
+    assert '_HOUR = {"at": float("-inf")}' in inspect.getsource(pm)
+    boot = 5.0                                             # a host booted 5 s ago
+    assert svc.RELOAD_MIN_INTERVAL_SEC - (boot - float("-inf")) < 0   # its first reload is not put off
+    assert boot - float("-inf") >= 3600                    # and the hourly reset runs at the first sweep

@@ -47,6 +47,13 @@ _EMOJI_RE = re.compile(
     flags=re.UNICODE,
 )
 
+# A path arrow between two words ("Settings → Household → Friend Houses")
+# is said as ", then": the engines either skip it, running the steps
+# together, or name the glyph. On screen the arrow stays (only the audio
+# is scrubbed). A lone arrow with no word on one side is dropped with the
+# emoji below. Right-pointing arrows only: they all read as "then".
+_PATH_ARROW_RE = re.compile(r"(?<=\S)[ \t]*,?[ \t]*[→⟶➔➜➡]️?[ \t]*(?=\S)")
+
 # Stray bullet / list glyphs that show up mid-text (not just line-leading).
 _BULLET_GLYPHS_RE = re.compile(r"[•◦▪▫●○‣⁃]")
 
@@ -91,7 +98,8 @@ def sanitize_for_speech(text: str) -> str:
     if not text:
         return text or ""
 
-    s = _EMOJI_RE.sub("", text)
+    s = _PATH_ARROW_RE.sub(", then ", text)
+    s = _EMOJI_RE.sub("", s)
 
     # Images before links (![alt](url) is a superset of [text](url)).
     s = _IMAGE_RE.sub(r"\1", s)

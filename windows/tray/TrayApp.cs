@@ -232,6 +232,7 @@ namespace Domovoi.Windows.Tray
                 log.Write("start with Windows: " + (on ? "on" : "off"));
             };
             items.Add(start);
+            MemoryItems(items, ReadMemory(Path.Combine(Paths.HostOut, MemoryShare.TrayFile)));
             items.Add(new ToolStripSeparator());
 
             var logs = new ToolStripMenuItem("Save logs for support...");
@@ -253,6 +254,107 @@ namespace Domovoi.Windows.Tray
             var hide = new ToolStripMenuItem("Hide this icon");
             hide.Click += delegate { Hide(); };
             items.Add(hide);
+        }
+
+        // "Memory: using A of B GB - change" (MemoryShare.cs), from what
+        // DomovoiHost reports in host\out\memory.json; nothing when it
+        // doesn't (no install on this PC, or a DomovoiHost from before 1.6.0).
+        void MemoryItems(ToolStripItemCollection items, MemoryReport r)
+        {
+            DateTime now = DateTime.UtcNow;
+            string line = MemoryShare.TrayLine(r, now);
+            if (line == null) return;
+            var mem = new ToolStripMenuItem(line) { Enabled = opt.Service != null && !memoryRunning };
+            mem.Click += delegate { ChangeMemory(r); };
+            items.Add(mem);
+            string again = MemoryShare.RestartLine(r, now);
+            if (again != null) items.Add(new ToolStripMenuItem(again) { Enabled = false });
+        }
+
+        // host\out\memory.json, or null: none, one this account can't
+        // read, or not one.
+        public static MemoryReport ReadMemory(string path)
+        {
+            try
+            {
+                var fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length > MemoryShare.MaxReportBytes) return null;
+                return MemoryReport.FromJson(Json.ParseObject(File.ReadAllText(fi.FullName, Encoding.UTF8)));
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (FormatException) { return null; }
+            catch (ArgumentException) { return null; }
+        }
+
+        bool memoryRunning;
+
+        // The slider, then (only when the person asked for it and said yes
+        // again) the restart, through Setup's helper elevated: the tray
+        // can't write the hidden account's .wslconfig, and it never runs
+        // wsl.exe --shutdown, which would stop every WSL distro of this
+        // account. DomovoiHost restarts Domovoi's own Linux system.
+        void ChangeMemory(MemoryReport r)
+        {
+            string helper = Admin.Helper();
+            if (helper == null)
+            {
+                MessageBox.Show("Setup's helper, which changes Domovoi's memory limit, isn't on this PC. Run Domovoi Setup again to repair it, or set the limit in the dashboard: Settings > System > Health > This PC.",
+                    "Domovoi's memory", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            int gb;
+            bool restart;
+            using (var f = new MemoryForm(r, DateTime.UtcNow))
+            {
+                if (f.ShowDialog() != DialogResult.OK) return;
+                gb = f.PickedGb;
+                restart = f.RestartAsked;
+            }
+            if (restart && MessageBox.Show("Rooms, phones and the dashboard lose Domovoi for a couple of minutes while it starts again with up to " + Inv.S(gb)
+                    + " GB. Windows asks for an administrator's permission next.\n\nShould Domovoi restart now?",
+                    "Restart Domovoi", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                restart = false;
+            if (!restart && gb == r.CapGb) return;
+            string args = Admin.MemoryArguments(gb, restart);
+            log.Write("memory limit: asked for " + Inv.S(gb) + " GB" + (restart ? " and a restart" : ""));
+            memoryRunning = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int code;
+                string why = Admin.RunElevated(helper, args, 3 * 60 * 1000, out code);
+                log.Write("memory limit: " + (why ?? "exit " + Inv.S(code)));
+                ui.BeginInvoke(new Action(delegate
+                {
+                    memoryRunning = false;
+                    string[] words = MemoryOutcome(why, code, gb, restart);
+                    if (words != null)
+                    {
+                        if (words[2] == "info") { if (icon.Visible) icon.ShowBalloonTip(6000, words[0], words[1], ToolTipIcon.Info); }
+                        else MessageBox.Show(words[1], words[0], MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    Poll();
+                }));
+            });
+        }
+
+        // What the tray says after the helper ran: title, text, and "info"
+        // (a notification) or "warn" (a message box); null: nothing (the
+        // person said no to Windows' prompt).
+        public static string[] MemoryOutcome(string why, int code, int gb, bool restart)
+        {
+            string limit = "Domovoi may now use up to " + Inv.S(gb) + " GB.";
+            if (why == "cancelled") return null;
+            if (why != null) return new[] { "Domovoi's memory", "The limit wasn't changed: " + why + ".", "warn" };
+            if (code == MemoryShare.ExitSaved)
+                return restart
+                    ? new[] { "Domovoi is restarting", limit + " It's back in a couple of minutes.", "info" }
+                    : new[] { "Domovoi's memory", limit + " It applies when Domovoi's Linux system next starts: when Windows restarts, or when you restart Domovoi.", "info" };
+            if (code == MemoryShare.ExitRestartWaits)
+                return new[] { "Domovoi's memory", limit + " It didn't restart: an update or restart of Domovoi is running. Restart it from this menu once that has finished, or it applies when Windows restarts.", "warn" };
+            if (code == MemoryShare.ExitNotRunning)
+                return new[] { "Domovoi's memory", limit + " Domovoi isn't running now, so it starts with the new limit.", "info" };
+            return new[] { "Domovoi's memory", "The limit wasn't changed (code " + Inv.S(code) + "). Save logs for support says why.", "warn" };
         }
 
         void AddressItems(ToolStripItemCollection items, List<LanAddress> lan)

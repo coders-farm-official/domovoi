@@ -5,9 +5,10 @@ import XCTest
 /// One away chat connection against a fake house over an in-memory pipe.
 final class AwayConnectionTests: XCTestCase {
 
-    private func connect(_ house: FakeAwayHouse, phoneWriteDelay: Double = 0, pingEvery: Double = 45,
+    private func connect(_ house: FakeAwayHouse, phoneWriteDelay: Double = 0, phoneWriteSettle: Double = 0,
+                         pingEvery: Double = 45,
                          phoneKey: NoiseKeyPair = .generate()) async throws -> AwayConnection {
-        let (phone, houseEnd) = AwayPipeEnd.pair(phoneWriteDelay: phoneWriteDelay)
+        let (phone, houseEnd) = AwayPipeEnd.pair(phoneWriteDelay: phoneWriteDelay, phoneWriteSettle: phoneWriteSettle)
         await house.serve(houseEnd)
         let c = AwayConnection(stream: phone, phoneKey: phoneKey, housePublicKey: house.key.publicKey,
                                version: "1.5.0", pingEvery: pingEvery)
@@ -277,6 +278,22 @@ final class AwayConnectionTests: XCTestCase {
         } catch let closed as AwayClosed {
             XCTAssertEqual(closed, .closedHere)
         }
+    }
+
+    /// The house hangs up the moment the BYE arrives, while close() is still
+    /// waiting on its write: the read loop sees the stream end first. A close
+    /// asked for here is still `closedHere`, never `lost` (which the app
+    /// would show as a failure, or retry).
+    func testClosingWhileTheHouseHangsUpIsStillClosedHere() async throws {
+        let house = FakeAwayHouse()
+        let c = try await connect(house, phoneWriteSettle: 0.3)
+        let box = ClosedBox()
+        await c.onClose { box.set($0) }
+        await c.close()
+        await house.waitFor(1)
+        XCTAssertEqual(box.value, .closedHere)
+        let closed = await c.closed
+        XCTAssertEqual(closed, .closedHere)
     }
 
     func testAMessageForARequestItGaveUpOnIsDropped() async throws {

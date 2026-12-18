@@ -32,13 +32,15 @@ final class AwayCalls: @unchecked Sendable {
 @MainActor
 func awayModel(_ house: FakeAwayHouse, keys: AwayKeyStore = AwayKeyStore(), calls: AwayCalls = AwayCalls(),
                stopDelay: Double = 0.05, readyRetry: Double = 0.02,
-               directories: AwayTorDirectories? = nil) -> (AwayModel, FakeAwayTransport) {
+               directories: AwayTorDirectories? = nil, clock: AwayClock = .system,
+               readyWindow: Double = AwayChatController.readyWindowSec) -> (AwayModel, FakeAwayTransport) {
     let transport = FakeAwayTransport(house: house)
     let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in
         try calls.call(m, p, b, h)
     }
     let m = AwayModel(keys: keys, api: api, transport: transport, version: "1.5.0", server: { home },
-                      stopDelay: stopDelay, directories: directories, readyRetry: readyRetry)
+                      clock: clock, stopDelay: stopDelay, directories: directories, readyRetry: readyRetry,
+                      readyWindow: readyWindow)
     return (m, transport)
 }
 
@@ -578,6 +580,9 @@ final class AwaySendLockTests: XCTestCase {
         }
         func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>? { nil }
         func cancel(_ chatID: Int64) async throws -> Bool { true }
+        func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
+            throw AwayErr(code: "not_found")
+        }
 
         private func take(_ clientID: String, _ text: String) -> (@Sendable () async throws -> AwaySendStart)? {
             lock.lock(); defer { lock.unlock() }
@@ -606,8 +611,9 @@ final class AwaySendLockTests: XCTestCase {
     /// After each way a send can end, the model takes the next send.
     func testNoPathLeavesTheSendLockHeld() async {
         let endings: [(String, @Sendable () async throws -> AwaySendStart)] = [
-            ("a drop during connect", { try await Task.sleep(for: .milliseconds(20)); throw AwayClosed.timedOut }),
-            ("the publishing window", { throw AwayTransportError.unreachable("the house's onion wasn't found") }),
+            // (A connect that can't reach the house, or times out, is no
+            // longer an ending: it is tried again, see AwayRetryTests.)
+            ("a drop after the hellos", { throw AwayClosed.lost }),
             ("an exception", { throw URLError(.cannotParseResponse) }),
             ("the house's busy", { throw AwayErr(code: "busy") }),
             ("a stream that drops", {
@@ -903,7 +909,7 @@ final class AwayFailedSendTests: XCTestCase {
 
     func testANewChatsRetryIsStillANewChat() async {
         let link = AwaySendLockTests.ScriptedLink()
-        link.script = [{ throw AwayTransportError.unreachable("the house's onion wasn't found") }]
+        link.script = [{ throw AwayClosed.lost }]
         let m = model(link, newChat: true)
         XCTAssertTrue(m.send("hello"))
         _ = await awayEventually { !m.sending }
@@ -1366,6 +1372,10 @@ final class AwayStopDeltaTests: XCTestCase {
         let transport = FakeAwayTransport(house: house)
         let held = AwayTestGate()
         let release = DispatchSemaphore(value: 0)
+        // Whatever way this test ends, the sink's thread is let go: a sink
+        // blocked for good ties up a thread of the cooperative pool, and a
+        // few of those hang every test after (CI's small runners).
+        defer { release.signal() }
         // The connection's close sink runs on its actor: holding it there
         // keeps the connection busy, so a caller asking `isOpen` waits.
         let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: transport,

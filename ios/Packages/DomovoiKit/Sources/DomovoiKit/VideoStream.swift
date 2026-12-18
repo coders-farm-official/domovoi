@@ -32,7 +32,7 @@ import Foundation
 /// difference from every other request this app makes, and the mitigations
 /// below are the reason it is acceptable rather than merely convenient.
 ///
-/// ### The gate is taken **every time**, not once
+/// ### The address dies with the proof it was made under
 ///
 /// `tokenForDownload` applies the same rule the request path does — the
 /// active server only, not room mode, not a refused token, nothing while the
@@ -42,14 +42,20 @@ import Foundation
 /// `identityHeld`, which is the right answer to "is this proved?" and the
 /// wrong answer to "may this play?".
 ///
+/// The gate answers once, at the moment the URL is built. After that the URL
+/// is a bearer address: whatever answers at the house's IP on another
+/// network would be handed the token. So an address that carries the token
+/// is **not usable after the proof it was made under is gone**
+/// (R8M-PHONES-1). The feed drops its `AVPlayerItem` on a network change, on
+/// a return to the foreground and on a server switch
+/// (``VideoFeedModel/proofGone(atMs:)``), then comes back through
+/// ``url(for:in:)`` for a fresh one under a fresh proof; and it keeps
+/// AirPlay off (``FeedRules/allowsExternalPlayback``), because a receiver
+/// would be handed the URL itself. A playing video may pause briefly while
+/// that happens.
+///
 /// A URL is built per activation rather than once when the feed opens, which
-/// is why ``FeedVideo`` holds a path. A feed left open while the phone moves
-/// to a different network cannot play a URL minted under the old proof,
-/// because there is no minted URL to go stale: the next page builds a new one
-/// and the gate answers again. That is strictly better than Android, where
-/// the interceptor re-proves per request but the feed's `uri` is fixed — and
-/// it is the reason this reads as a port with an improvement rather than a
-/// compromise.
+/// is why ``FeedVideo`` holds a path.
 public enum VideoStream {
 
     /// The absolute URL `AVPlayer` may fetch, or a failure that says why not.
@@ -74,9 +80,21 @@ public enum VideoStream {
             throw DomovoiError.notPermitted("that is not a server address")
         }
         // The proof, before the synchronous question. See the type's note.
-        await client.prepareIdentity(forAddress: base, wsUpgrade: false)
+        // A **new** proof, not the cached one: the address's ten minutes are
+        // counted from this proof (``ProofLease``), so it must not be one
+        // that has already used most of its own.
+        let renewed = await client.renewIdentity(forAddress: base)
         guard let token = try client.tokenForDownload(bare) else {
             throw DomovoiError.notPermitted(VideoStrings.pairToPlay)
+        }
+        // **Only under a proof taken in this very call.** The cached one may
+        // still have up to a minute, but the address's ten minutes
+        // (``ProofLease``) start from here, so an address is made only when
+        // the server has just proved itself; otherwise none is made.
+        guard renewed else {
+            throw DomovoiError.identityHeld(
+                "server identity not proved just now; no video address is made on an older proof"
+            )
         }
         let joiner = path.contains("?") ? "&" : "?"
         guard let url = URL(string: bare.absoluteString + joiner + "device_token=" + VideoPath.esc(token)) else {

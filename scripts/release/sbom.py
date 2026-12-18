@@ -22,7 +22,22 @@ Three, one per thing a release ships that carries other people's code:
              (``android/native/sherpa-onnx``) and away chat's Tor
              (``libdomovoi_tor.so``: Arti, built from ``native/domovoi-tor``,
              with every crate inside it and its licence, from the notice the
-             app carries).
+             app carries) and calls from away's ``libdomovoi_calls.so``
+             (``native/domovoi-calls``: Domovoi's own MIT code plus libsodium,
+             libopus, libuv and libudx, each with its licence and pinned
+             commit, from BUILD-INFO.txt).
+``ios``      What the iPhone app links (1.6.0): its Swift packages, as
+             ``ios/project.yml`` and each package's ``Package.swift`` name
+             them (Domovoi's own, and ONNX Runtime's package vendored in
+             ``ios/Vendor/onnxruntime-swift-package-manager`` with the
+             binary archive SwiftPM fetches, by its checksum), and away
+             chat's Tor (``DomovoiTor.xcframework``: Arti, built from
+             ``native/domovoi-tor``, every crate inside it and its licence,
+             from the notice the app carries), and calls from away's
+             ``DomovoiCalls.xcframework`` (``native/domovoi-calls``, the same
+             four C libraries). No Xcode: the manifests are
+             read as text, and a dependency this script doesn't know stops
+             it.
 
 Run from anywhere; paths are the repository's::
 
@@ -32,9 +47,10 @@ Run from anywhere; paths are the repository's::
         --init-script ../scripts/release/sbom-android.init.gradle \\
         -Pdomovoi.sbomDeps="$PWD/deps.json" :app:domovoiSbomDeps
     python scripts/release/sbom.py android --gradle-deps android/deps.json --out domovoi-android.cdx.json
+    python scripts/release/sbom.py ios     --out domovoi-ios.cdx.json
 
 ``.github/workflows/release.yml`` (its ``sbom`` job, no secrets) makes all
-three for a release; finish-release attaches them beside the other files
+four for a release (the app's only when it carries the APKs); finish-release attaches them beside the other files
 and lists them in ``SHA256SUMS``. CI makes them on every change, so a
 release never finds them broken.
 
@@ -50,6 +66,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import posixpath
 import re
 import sys
 import tomllib
@@ -63,7 +80,7 @@ REPO_URL = "https://github.com/coders-farm-official/domovoi"
 SPEC_VERSION = "1.6"
 #: The release-asset names finish-release attaches (scripts/release/finish_release.py SBOM_ASSETS).
 ASSET_NAMES = {"server": "domovoi-server.cdx.json", "web": "domovoi-web.cdx.json",
-               "android": "domovoi-android.cdx.json"}
+               "android": "domovoi-android.cdx.json", "ios": "domovoi-ios.cdx.json"}
 SERVER_LOCKS = ("requirements-linux-py314.lock", "requirements-linux-py314-no-deps.lock")
 VENDOR = "web/static/vendor"
 #: The ABIs of the release APKs (release.yml builds -Pdomovoi.abis=arm64-v8a,armeabi-v7a).
@@ -74,6 +91,35 @@ SHERPA = "android/native/sherpa-onnx"
 TOR = "android/native/domovoi-tor"
 TOR_NOTICE = "android/licences/domovoi-tor/THIRD-PARTY-LICENSES.txt"
 TOR_RELEASES = "https://github.com/coders-farm-official/domovoi-models/releases/tag"
+#: The iPhone app (1.6.0): the XcodeGen project, its local packages, and the
+#: two parts other people wrote (ONNX Runtime's vendored package and the Tor
+#: library), with the notice that lists every crate inside the latter.
+IOS_PROJECT = "ios/project.yml"
+IOS_PACKAGES = {"DomovoiKit": "ios/Packages/DomovoiKit", "DomovoiPhonemizer": "ios/Packages/DomovoiPhonemizer"}
+IOS_ORT = "ios/Vendor/onnxruntime-swift-package-manager"
+IOS_TOR = "ios/Vendor/domovoi-tor"
+IOS_TOR_NOTICE = "ios/licences/notices/domovoi-tor/THIRD-PARTY-LICENSES.txt"
+#: What the App Store build links of the Tor library: the device slice.
+IOS_TOR_FILES = ("DomovoiTor.xcframework.zip", "DomovoiTor.xcframework/ios-arm64/libdomovoi_tor.a")
+#: Calls from away's native library (native/domovoi-calls): Domovoi's own MIT
+#: code plus four C libraries built into it unmodified, on both phones. The
+#: release APKs carry all four ABIs of it (Tor's are the two release ABIs).
+CALLS = "android/native/domovoi-calls"
+CALLS_NOTICE = "android/licences/domovoi-calls/THIRD-PARTY-LICENSES.txt"
+CALLS_ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+IOS_CALLS = "ios/Vendor/domovoi-calls"
+IOS_CALLS_NOTICE = "ios/licences/notices/domovoi-calls/THIRD-PARTY-LICENSES.txt"
+IOS_CALLS_FILES = ("DomovoiCalls.xcframework.zip", "DomovoiCalls.xcframework/ios-arm64/libdomovoi_calls.a")
+#: The C libraries inside it, as BUILD-INFO.txt's lines name them: the key is
+#: the line's label, the value the library's name and upstream.
+CALLS_LIBRARIES = {
+    "libsodium": "libsodium",
+    "opus": "libopus",
+    "libuv": "libuv",
+    "libudx": "libudx",
+}
+#: The licences its notice states, and the only ones the build may carry.
+CALLS_LICENCES = {"ISC", "BSD-3-Clause", "MIT", "Apache-2.0"}
 
 #: The dashboard's vendored libraries. ``files`` are globs under
 #: web/static/vendor/ (every shipped .js and .css must match one entry: the
@@ -439,25 +485,37 @@ def cargo_licence(expr: str) -> str:
     return re.sub(r"\s*/\s*", " OR ", expr.strip())
 
 
-def tor_crates(text: str) -> list[dict[str, str]]:
+def tor_crates(text: str, where: str = TOR_NOTICE) -> list[dict[str, str]]:
     """The crate table of native/domovoi-tor/third_party_licences.py's
-    notice: ``<n> crates (...):``, a blank line, then one
-    ``<name> <version>   <licence>`` row per crate up to the next blank line."""
+    notice (``where``: Android's or the iPhone's): ``<n> crates (...):``, a
+    blank line, then one ``<name> <version>   <licence>`` row per crate up
+    to the next blank line."""
     lines = text.replace("\r\n", "\n").split("\n")
     start = next((i for i, line in enumerate(lines) if re.fullmatch(r"\d+ crates \(.*\):", line.strip())), None)
     if start is None:
-        raise Refused(f"{TOR_NOTICE} has no '<n> crates (...):' line")
+        raise Refused(f"{where} has no '<n> crates (...):' line")
     out = []
     for line in lines[start + 2:]:
         if not line.strip():
             break
         m = re.fullmatch(r"(\S+) (\S+)\s+(\S.*)", line.rstrip())
         if not m or m.group(3).strip() == "?":
-            raise Refused(f"{TOR_NOTICE}: a crate row this script can't read (or with no licence): {line!r}")
+            raise Refused(f"{where}: a crate row this script can't read (or with no licence): {line!r}")
         out.append({"name": m.group(1), "version": m.group(2), "license": cargo_licence(m.group(3))})
     want = int(lines[start].split()[0])
     if len(out) != want:
-        raise Refused(f"{TOR_NOTICE} says {want} crates but lists {len(out)}")
+        raise Refused(f"{where} says {want} crates but lists {len(out)}")
+    return out
+
+
+def crate_components(text: str, where: str, prefix: str) -> list[dict[str, Any]]:
+    """Every crate of a Tor notice as a library component (bom-ref
+    ``<prefix>/pkg:cargo/<name>@<version>``)."""
+    out = []
+    for c in tor_crates(text, where):
+        purl = f"pkg:cargo/{quote(c['name'], safe='')}@{quote(c['version'], safe='')}"
+        out.append({"type": "library", "bom-ref": f"{prefix}/{purl}", "name": c["name"],
+                    "version": c["version"], "purl": purl, "licenses": license_choice(c["license"])})
     return out
 
 
@@ -480,13 +538,17 @@ def tor_component(repo: Path) -> dict[str, Any]:
             raise Refused(f"{TOR}/SHA256SUMS has no {name}")
         files.append({"type": "file", "bom-ref": f"file:{TOR}/{name}", "name": f"{TOR}/{name}",
                       "hashes": [{"alg": "SHA-256", "content": sums[name]}]})
-    crates = []
-    for c in tor_crates((repo / TOR_NOTICE).read_text(encoding="utf-8")):
-        purl = f"pkg:cargo/{quote(c['name'], safe='')}@{quote(c['version'], safe='')}"
-        crates.append({"type": "library", "bom-ref": f"domovoi-tor/{purl}", "name": c["name"],
-                       "version": c["version"], "purl": purl, "licenses": license_choice(c["license"])})
+    crates = crate_components((repo / TOR_NOTICE).read_text(encoding="utf-8"), TOR_NOTICE, "domovoi-tor")
     crate = tomllib.loads((repo / "native" / "domovoi-tor" / "Cargo.toml").read_text(encoding="utf-8"))["package"]
-    release = f"domovoi-tor-arti-{arti}"
+    # The release the app actually fetches: arti-client's version, plus a
+    # "-pqN"-style suffix for a rebuild of the same Arti (README "Releases").
+    gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    m = re.search(r'^\s*val domovoiTorRelease = "([^"]+)"', gradle, re.M)
+    if not m:
+        raise Refused("android/app/build.gradle.kts names no domovoiTorRelease")
+    release = m.group(1)
+    if not re.fullmatch(rf"domovoi-tor-arti-{re.escape(arti)}(-[a-z0-9]+)?", release):
+        raise Refused(f"domovoiTorRelease {release!r} isn't a release of arti-client {arti}")
     return {
         "type": "library", "bom-ref": "domovoi-tor", "name": crate["name"], "version": crate["version"],
         "licenses": license_choice(crate["license"]),
@@ -498,6 +560,88 @@ def tor_component(repo: Path) -> dict[str, Any]:
                                {"type": "vcs", "url": f"{REPO_URL}/tree/main/native/domovoi-tor"}],
         "components": files + crates,
     }
+
+
+def calls_libraries(info: str, notice: str, where: str, prefix: str) -> list[dict[str, Any]]:
+    """The C libraries built into native/domovoi-calls, from its
+    BUILD-INFO.txt (``<label>: <commit> (<name> [version] (<SPDX>)[, how])``)
+    and the notice's ``<upstream URL> at <commit>`` lines. A missing line, a
+    licence the notice doesn't state, or a commit the notice doesn't name
+    stops it."""
+    out = []
+    for label, name in CALLS_LIBRARIES.items():
+        m = re.search(rf"^{re.escape(label)}: ([0-9a-f]{{40}}) \((.+)\)\s*$", info, re.M)
+        if not m:
+            raise Refused(f"{where}/BUILD-INFO.txt has no '{label}: <commit> (<name> (<licence>) ...)' line")
+        commit = m.group(1)
+        inner = re.fullmatch(r"(.+?) ?\(([A-Za-z0-9.+-]+)\)(?:, (.*))?", m.group(2))
+        if not inner:
+            raise Refused(f"{where}/BUILD-INFO.txt: the {label} line is not '<name> (<licence>)': {m.group(2)!r}")
+        licence = inner.group(2)
+        if licence not in CALLS_LICENCES:
+            raise Refused(f"{where}/BUILD-INFO.txt: {label} is {licence!r}, not one of {sorted(CALLS_LICENCES)}")
+        ver = re.search(r"\s(\d[0-9A-Za-z.+-]*)$", inner.group(1))
+        up = re.search(rf"^\s*(https://\S+) at {commit}\s*$", notice, re.M)
+        if not up:
+            raise Refused(f"{where}'s notice doesn't name {label} at {commit}")
+        comp: dict[str, Any] = {
+            "type": "library", "bom-ref": f"{prefix}/{name}", "name": name,
+            "licenses": license_choice(licence),
+            "description": f"{inner.group(1)}, built unmodified into libdomovoi_calls"
+                           + (f" ({inner.group(3)})" if inner.group(3) else ""),
+            "externalReferences": [{"type": "vcs", "url": f"{up.group(1)}/commit/{commit}"}],
+            "properties": [{"name": "domovoi:commit", "value": commit}],
+        }
+        if ver:
+            comp["version"] = ver.group(1)
+        out.append(comp)
+    if "Domovoi's own code" not in notice or "is MIT" not in notice:
+        raise Refused(f"{where}'s notice doesn't state Domovoi's own MIT licence")
+    return out
+
+
+def _calls_library(info: str, where: str, notice: str, ref: str, files: list[dict[str, Any]], url: str,
+                   built_by: str, notice_path: str) -> dict[str, Any]:
+    m = re.match(r"^[^\n]*? (\d+\.\d+\.\d+), built by", info)
+    if not m:
+        raise Refused(f"{where}/BUILD-INFO.txt first line isn't '<file> <version>, built by ...'")
+    return {
+        "type": "library", "bom-ref": ref, "name": "domovoi-calls", "version": m.group(1),
+        "licenses": license_choice("MIT"),
+        "description": f"Calls from away's native library: the direct link (UDX, secret-stream's Noise XX) and "
+                       f"the call codec, built from native/domovoi-calls by its {built_by}. Domovoi's own code "
+                       f"is MIT; libsodium, libopus, libuv and libudx are built in unmodified from pinned "
+                       f"commits. BUILD-INFO.txt in {where} names the toolchain and the commits, and "
+                       f"{notice_path} each library's licence text",
+        "externalReferences": [{"type": "distribution", "url": url},
+                               {"type": "vcs", "url": f"{REPO_URL}/tree/main/native/domovoi-calls"}],
+        "components": files + calls_libraries(info, notice, where, ref),
+    }
+
+
+def calls_component(repo: Path) -> dict[str, Any]:
+    """Calls from away's native library on Android: libdomovoi_calls.so for
+    every ABI (hashes from SHA256SUMS), the C libraries inside it, and the
+    domovoi-models release the app's build downloads."""
+    d = repo / CALLS
+    info = (d / "BUILD-INFO.txt").read_text(encoding="utf-8")
+    sums = _sums(d / "SHA256SUMS")
+    files = []
+    for abi in CALLS_ABIS:
+        name = f"jniLibs/{abi}/libdomovoi_calls.so"
+        if name not in sums:
+            raise Refused(f"{CALLS}/SHA256SUMS has no {name}")
+        files.append({"type": "file", "bom-ref": f"file:{CALLS}/{name}", "name": f"{CALLS}/{name}",
+                      "hashes": [{"alg": "SHA-256", "content": sums[name]}]})
+    gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    m = re.search(r'^\s*val domovoiCallsRelease: String\? = "([^"]+)"', gradle, re.M)
+    if not m:
+        raise Refused("android/app/build.gradle.kts names no domovoiCallsRelease (null: no release is published)")
+    release = m.group(1)
+    if not re.fullmatch(r"domovoi-calls-\d+\.\d+\.\d+(-[a-z0-9]+)?", release):
+        raise Refused(f"domovoiCallsRelease {release!r} isn't domovoi-calls-<version>")
+    return _calls_library(info, CALLS, (repo / CALLS_NOTICE).read_text(encoding="utf-8"), "domovoi-calls", files,
+                          f"{TOR_RELEASES}/{release}", "build-android.sh", CALLS_NOTICE)
 
 
 def android_bom(repo: Path, tag: str, gradle_deps: Path, now: datetime.datetime | None = None) -> dict[str, Any]:
@@ -525,6 +669,8 @@ def android_bom(repo: Path, tag: str, gradle_deps: Path, now: datetime.datetime 
     components.append(sherpa)
     tor = tor_component(repo)
     components.append(tor)
+    calls = calls_component(repo)
+    components.append(calls)
     name, code = app_version(repo)
     root = {
         "type": "application", "bom-ref": "com.domovoi.app", "name": "com.domovoi.app", "version": name,
@@ -545,12 +691,242 @@ def android_bom(repo: Path, tag: str, gradle_deps: Path, now: datetime.datetime 
         return sorted(set(out))
 
     deps = [{"ref": "com.domovoi.app",
-             "dependsOn": sorted({*refs(doc.get("roots") or [], "the app"), sherpa["bom-ref"], tor["bom-ref"]})}]
+             "dependsOn": sorted({*refs(doc.get("roots") or [], "the app"), sherpa["bom-ref"], tor["bom-ref"],
+                                                       calls["bom-ref"]})}]
     for c in sorted(comps, key=lambda c: (c["group"], c["module"], c["version"])):
         k = f"{c['group']}:{c['module']}:{c['version']}"
         deps.append({"ref": key_ref[k], "dependsOn": refs(c.get("dependencies") or [], k)})
     deps.append({"ref": sherpa["bom-ref"], "dependsOn": []})
     deps.append({"ref": tor["bom-ref"], "dependsOn": []})
+    deps.append({"ref": calls["bom-ref"], "dependsOn": []})
+    return bom(root, components, deps, repo=repo, now=now)
+
+
+# ─── ios: the Swift packages and the Tor library ─────────────────────────
+
+def ios_version(repo: Path) -> tuple[str, str]:
+    """The iPhone app's ``MARKETING_VERSION`` and ``CURRENT_PROJECT_VERSION``
+    (``ios/project.yml``, set once each)."""
+    text = (repo / IOS_PROJECT).read_text(encoding="utf-8")
+    names = re.findall(r'^\s*MARKETING_VERSION:\s*"?([0-9][0-9.]*)"?\s*$', text, re.M)
+    builds = re.findall(r'^\s*CURRENT_PROJECT_VERSION:\s*"?([0-9]+)"?\s*$', text, re.M)
+    if len(names) != 1 or len(builds) != 1:
+        raise Refused(f"{IOS_PROJECT} doesn't set MARKETING_VERSION and CURRENT_PROJECT_VERSION exactly once each")
+    return names[0], builds[0]
+
+
+def _strip_swift_comments(text: str) -> str:
+    """``text`` without its ``//`` and ``/* */`` comments; a string literal
+    (a URL's ``//`` included) is kept whole."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"' and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def swift_package_deps(text: str, where: str) -> list[str]:
+    """The ``.package(path: ...)`` dependencies of a Package.swift (comments
+    left out). A remote one (``.package(url: ...)``) stops the script: the
+    iPhone app takes no package from the network but the binary targets
+    this script names, by checksum."""
+    code = _strip_swift_comments(text)
+    if re.search(r"\.package\(\s*(?:name:\s*\"[^\"]*\"\s*,\s*)?url:", code):
+        raise Refused(f"{where} takes a package from a URL: add it to scripts/release/sbom.py's iPhone SBOM first")
+    return re.findall(r'\.package\(\s*path:\s*"([^"]+)"\s*\)', code)
+
+
+def ios_project_packages(repo: Path) -> dict[str, str]:
+    """``packages:`` of ios/project.yml: name -> path (relative to ios/)."""
+    text = (repo / IOS_PROJECT).read_text(encoding="utf-8")
+    m = re.search(r"^packages:\n((?:[ \t]+\S.*\n|\s*\n)+)", text, re.M)
+    if not m:
+        raise Refused(f"{IOS_PROJECT} has no packages: block")
+    out: dict[str, str] = {}
+    name = None
+    for line in m.group(1).splitlines():
+        top = re.fullmatch(r"  ([A-Za-z0-9_-]+):\s*", line)
+        if top:
+            name = top.group(1)
+            continue
+        kv = re.fullmatch(r"\s{4,}(\w+):\s*(\S+)\s*", line)
+        if kv and name:
+            if kv.group(1) != "path":
+                raise Refused(f"{IOS_PROJECT}: package {name} is not a local path ({kv.group(1)}): "
+                              "add it to scripts/release/sbom.py's iPhone SBOM first")
+            out[name] = kv.group(2)
+    return out
+
+
+def _binary_target(text: str, where: str, name: str) -> tuple[str, str]:
+    """A Package.swift's remote ``binaryTarget`` called ``name``: its URL
+    and checksum."""
+    code = _strip_swift_comments(text)
+    found = re.findall(r'binaryTarget\(\s*name:\s*"' + re.escape(name)
+                       + r'"\s*,\s*url:\s*([^,]+?)\s*,\s*checksum:\s*([^)]+?)\s*\)', code, re.S)
+    if len(found) != 1:
+        raise Refused(f"{where} doesn't name exactly one remote binaryTarget {name!r} (name:url:checksum:)")
+    url_expr, sum_expr = found[0]
+    lets = dict(re.findall(r'^\s*let\s+(\w+)\s*=\s*"([^"]*)"\s*$', code, re.M))
+
+    def value(expr: str) -> str:
+        expr = expr.strip()
+        if expr in lets:
+            return lets[expr]
+        lit = re.fullmatch(r'"(.*)"', expr, re.S)
+        if not lit:
+            raise Refused(f"{where}: can't read {expr!r}")
+        return re.sub(r"\\\((\w+)\)", lambda m: lets.get(m.group(1), m.group(0)), lit.group(1))
+    url, checksum = value(url_expr), value(sum_expr)
+    if not re.fullmatch(r"https://\S+", url) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        raise Refused(f"{where}: the binary target's URL or checksum isn't one this script can use")
+    return url, checksum
+
+
+def ios_ort_component(repo: Path) -> dict[str, Any]:
+    """ONNX Runtime's Swift package (vendored, MIT) and the archive of the
+    library it wraps, which SwiftPM downloads and holds to the checksum."""
+    # The `onnxruntime` product's archive only: the extensions' archive
+    # (onnxruntime_extensions) is another product, which the app doesn't link.
+    url, checksum = _binary_target((repo / IOS_ORT / "Package.swift").read_text(encoding="utf-8"),
+                                   f"{IOS_ORT}/Package.swift", "onnxruntime")
+    m = re.search(r"pod-archive-onnxruntime-c-([0-9][0-9A-Za-z.-]*)\.zip$", url)
+    if not m:
+        raise Refused(f"{IOS_ORT}/Package.swift's archive isn't onnxruntime-c-<version>.zip: {url}")
+    version = m.group(1)
+    archive = {
+        "type": "library", "bom-ref": f"pkg:cocoapods/onnxruntime-c@{version}", "name": "onnxruntime-c",
+        "version": version, "purl": f"pkg:cocoapods/onnxruntime-c@{version}", "licenses": license_choice("MIT"),
+        "description": "ONNX Runtime's C library for iOS (the xcframework in its pod archive); SwiftPM downloads "
+                       "it from Domovoi's byte-for-byte copy and checks the SHA-256 upstream published",
+        "hashes": [{"alg": "SHA-256", "content": checksum}],
+        "externalReferences": [{"type": "distribution", "url": url}],
+    }
+    purl = f"pkg:swift/github.com/microsoft/onnxruntime-swift-package-manager@{version}"
+    return {
+        "type": "library", "bom-ref": purl, "name": "onnxruntime-swift-package-manager", "version": version,
+        "purl": purl, "licenses": license_choice("MIT"),
+        "description": f"ONNX Runtime's Swift package (the Objective-C API over the C library), vendored in {IOS_ORT} "
+                       "unchanged: room mode's wake word and voice detection",
+        "components": [archive],
+    }
+
+
+def ios_tor_component(repo: Path) -> dict[str, Any]:
+    """Away chat's Tor on the iPhone: DomovoiTor.xcframework, Arti built from
+    native/domovoi-tor (the crate Android's library is built from), the zip
+    SwiftPM downloads (held to the package's checksum), the device library,
+    and every crate inside it with its licence."""
+    d = repo / IOS_TOR
+    info = (d / "BUILD-INFO.txt").read_text(encoding="utf-8")
+    m = re.search(r"^arti-client: (\S+)\s*$", info, re.M)
+    if not m:
+        raise Refused(f"{IOS_TOR}/BUILD-INFO.txt has no 'arti-client: <version>' line")
+    arti = m.group(1)
+    sums = _sums(d / "SHA256SUMS")
+    url, checksum = _binary_target((d / "Package.swift").read_text(encoding="utf-8"), f"{IOS_TOR}/Package.swift",
+                                   "DomovoiTor")
+    if sums.get(IOS_TOR_FILES[0]) != checksum:
+        raise Refused(f"{IOS_TOR}/Package.swift's checksum isn't SHA256SUMS's {IOS_TOR_FILES[0]}")
+    files = []
+    for name in IOS_TOR_FILES:
+        if name not in sums:
+            raise Refused(f"{IOS_TOR}/SHA256SUMS has no {name}")
+        files.append({"type": "file", "bom-ref": f"file:{IOS_TOR}/{name}", "name": f"{IOS_TOR}/{name}",
+                      "hashes": [{"alg": "SHA-256", "content": sums[name]}]})
+    crates = crate_components((repo / IOS_TOR_NOTICE).read_text(encoding="utf-8"), IOS_TOR_NOTICE, "domovoi-tor-ios")
+    crate = tomllib.loads((repo / "native" / "domovoi-tor" / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+    return {
+        "type": "library", "bom-ref": "domovoi-tor-ios", "name": crate["name"], "version": crate["version"],
+        "licenses": license_choice(crate["license"]),
+        "description": f"Away chat's Tor: Arti (arti-client {arti}) built from native/domovoi-tor by its "
+                       f"build-ios.sh as DomovoiTor.xcframework; SwiftPM downloads the zip and holds it to "
+                       f"{IOS_TOR}/Package.swift's checksum. BUILD-INFO.txt there names the toolchain, and "
+                       f"{IOS_TOR_NOTICE} every crate's licence text",
+        "externalReferences": [{"type": "distribution", "url": url},
+                               {"type": "vcs", "url": f"{REPO_URL}/tree/main/native/domovoi-tor"}],
+        "components": files + crates,
+    }
+
+
+def ios_calls_component(repo: Path) -> dict[str, Any]:
+    """Calls from away's native library on the iPhone: DomovoiCalls.xcframework,
+    the zip SwiftPM downloads (held to the package's checksum), the device
+    library, and the C libraries inside it."""
+    d = repo / IOS_CALLS
+    info = (d / "BUILD-INFO.txt").read_text(encoding="utf-8")
+    sums = _sums(d / "SHA256SUMS")
+    url, checksum = _binary_target((d / "Package.swift").read_text(encoding="utf-8"), f"{IOS_CALLS}/Package.swift",
+                                   "DomovoiCalls")
+    if sums.get(IOS_CALLS_FILES[0]) != checksum:
+        raise Refused(f"{IOS_CALLS}/Package.swift's checksum isn't SHA256SUMS's {IOS_CALLS_FILES[0]}")
+    files = []
+    for name in IOS_CALLS_FILES:
+        if name not in sums:
+            raise Refused(f"{IOS_CALLS}/SHA256SUMS has no {name}")
+        files.append({"type": "file", "bom-ref": f"file:{IOS_CALLS}/{name}", "name": f"{IOS_CALLS}/{name}",
+                      "hashes": [{"alg": "SHA-256", "content": sums[name]}]})
+    return _calls_library(info, IOS_CALLS, (repo / IOS_CALLS_NOTICE).read_text(encoding="utf-8"),
+                          "domovoi-calls-ios", files, url, "build-ios.sh as DomovoiCalls.xcframework",
+                          IOS_CALLS_NOTICE)
+
+
+def ios_bom(repo: Path, tag: str, now: datetime.datetime | None = None) -> dict[str, Any]:
+    packages = ios_project_packages(repo)
+    if set(packages) != set(IOS_PACKAGES) or any(
+            f"ios/{packages[n]}" != IOS_PACKAGES[n] for n in IOS_PACKAGES):
+        raise Refused(f"{IOS_PROJECT}'s packages are {sorted(packages)}, not {sorted(IOS_PACKAGES)}: "
+                      "update scripts/release/sbom.py's iPhone SBOM")
+    ort = ios_ort_component(repo)
+    tor = ios_tor_component(repo)
+    calls = ios_calls_component(repo)
+    # Where each vendored package lives, as a local package's path names it.
+    vendored = {IOS_ORT: ort["bom-ref"], IOS_TOR: tor["bom-ref"], IOS_CALLS: calls["bom-ref"]}
+    components: list[dict[str, Any]] = []
+    deps: list[dict[str, Any]] = []
+    for name, rel in IOS_PACKAGES.items():
+        pkg = repo / rel / "Package.swift"
+        needs = []
+        for path in swift_package_deps(pkg.read_text(encoding="utf-8"), f"{rel}/Package.swift"):
+            target = posixpath.normpath(f"{rel}/{path}")
+            if target not in vendored:
+                raise Refused(f"{rel}/Package.swift depends on {path}, which the iPhone SBOM doesn't know")
+            needs.append(vendored[target])
+        components.append({
+            "type": "library", "bom-ref": f"domovoi-ios/{name}", "name": name, "licenses": license_choice("MIT"),
+            "description": f"Domovoi's own Swift package ({rel})",
+        })
+        deps.append({"ref": f"domovoi-ios/{name}", "dependsOn": sorted(set(needs))})
+    components += [ort, tor, calls]
+    marketing, build = ios_version(repo)
+    root = {
+        "type": "application", "bom-ref": "com.domovoi.app.ios", "name": "Domovoi for iPhone and iPad",
+        "version": marketing,
+        "description": f"Domovoi for iPhone and iPad (build {build}), from this release's commit ({tag}); "
+                       "it ships on the App Store, separately from the release's files",
+        "licenses": license_choice("MIT"),
+        "externalReferences": [{"type": "vcs", "url": f"{REPO_URL}/tree/main/ios"}],
+        "properties": [{"name": "ios:CURRENT_PROJECT_VERSION", "value": build}],
+    }
+    deps = ([{"ref": root["bom-ref"], "dependsOn": sorted(f"domovoi-ios/{n}" for n in IOS_PACKAGES)}]
+            + deps
+            + [{"ref": ort["bom-ref"], "dependsOn": []}, {"ref": tor["bom-ref"], "dependsOn": []},
+               {"ref": calls["bom-ref"], "dependsOn": []}])
     return bom(root, components, deps, repo=repo, now=now)
 
 
@@ -570,6 +946,8 @@ def main(argv: list[str] | None = None, repo: Path | None = None) -> int:
             doc = server_bom(repo, tag)
         elif args.kind == "web":
             doc = web_bom(repo, tag)
+        elif args.kind == "ios":
+            doc = ios_bom(repo, tag)
         else:
             if not args.gradle_deps:
                 raise Refused("android needs --gradle-deps (sbom-android.init.gradle's output)")

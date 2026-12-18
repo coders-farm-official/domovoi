@@ -251,13 +251,63 @@ def _same_name(a: str, b: str) -> bool:
 
 # ─── Fast-path regexes ────────────────────────────────────────────────────
 
+# Reserved words that shouldn't become a person's name. Whisper sometimes
+# transcribes "I'm bored" / "I'm hungry" / "I'm late" — the regex
+# captures "bored" / "hungry" / "late" as the name. Drop a small
+# blocklist of obvious common-adjectives to avoid creating a person
+# named "Hungry." A two-word capture whose FIRST word is one of these
+# ("I'm done cooking", "I'm going home") isn't an introduction at all:
+# _SELF_INTRO_RE refuses it, so the turn routes on (cooking's "I'm done
+# cooking", or the usual route).
+_NAME_BLOCKLIST = frozenset(
+    {
+        "hungry", "tired", "bored", "late", "back", "sorry", "good", "fine",
+        "okay", "ok", "ready", "done", "here", "there", "home", "out",
+        "happy", "sad", "angry", "busy", "free", "lost", "stuck", "fed up",
+        "in", "going", "leaving", "thinking", "wondering", "cold", "hot",
+        "right", "wrong", "old", "young", "afraid", "scared", "excited",
+        # 2026-12 ("Hi Done Cooking, nice to meet you"):
+        "finished", "off", "all", "just", "still", "not", "so", "very", "really",
+        "almost", "about", "on", "at", "sick", "awake", "asleep", "sleepy", "full",
+        "cooking", "eating", "baking", "working", "sleeping", "coming", "heading",
+        "running", "driving", "waiting", "playing", "reading", "watching",
+        "listening", "trying", "looking", "getting", "doing", "making", "cleaning",
+        "shopping", "studying", "relaxing", "resting", "joking", "kidding",
+        "feeling", "starting", "walking", "sitting", "staying", "talking",
+    }
+)
+
+#: Names that end like an -ing verb. :func:`_looks_like_a_verb` lets these
+#: through ("I'm Irving"); most such names already pass its pinyin-ending
+#: rule (Xiaoming, Sterling, Manning).
+_ING_NAMES = frozenset({"irving", "ewing", "harding", "golding", "hastings", "deming", "cushing"})
+#: A word ending in one of these before "ing" reads as a name syllable
+#: (Xiaoming, Jianping, Wenjing, Ruiqing, Sterling, Manning, Ying), not a
+#: gerund: cooking, eating, frosting, baking are refused.
+_NAME_LIKE_ING_RE = re.compile(r"(?:[mpjqxylnh]|[aeiou])ing$")
+
+
+def _looks_like_a_verb(word: str) -> bool:
+    """"cooking", "frosting", "eating": an -ing verb, never a name."""
+    return (
+        len(word) >= 5 and word.endswith("ing") and word not in _ING_NAMES
+        and not _NAME_LIKE_ING_RE.search(word)
+    )
+
+
+# "I'm done cooking", "I'm going home": a non-name word and more after it.
+_NOT_A_NAME_LEAD = (
+    r"(?!(?:" + "|".join(sorted((w for w in _NAME_BLOCKLIST if " " not in w), key=len, reverse=True))
+    + r") [a-z])"
+)
+
 # Self-intro. The lookahead `\b` before name guards against "I'm hungry"
 # (no real name) — but a bare "I'm Sarah" is a real name, so we just
 # require *some* trailing word. Capitalization isn't preserved (router
 # lowercases) — we'll Title Case the captured name on enrollment.
 _SELF_INTRO_RE = re.compile(
     r"^(?:"
-    r"i(?:'m| am) (?P<name>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
+    rf"i(?:'m| am) {_NOT_A_NAME_LEAD}(?P<name>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
     r"|my name(?:'s| is) (?P<name2>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
     r"|call me (?P<name3>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
     r"|this is (?P<name4>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
@@ -423,22 +473,6 @@ _DENYLIST_RE = re.compile(
 # ─── Helpers ──────────────────────────────────────────────────────────────
 
 
-# Reserved words that shouldn't become a person's name. Whisper sometimes
-# transcribes "I'm bored" / "I'm hungry" / "I'm late" — the regex
-# captures "bored" / "hungry" / "late" as the name. Drop a small
-# blocklist of obvious common-adjectives to avoid creating a person
-# named "Hungry."
-_NAME_BLOCKLIST = frozenset(
-    {
-        "hungry", "tired", "bored", "late", "back", "sorry", "good", "fine",
-        "okay", "ok", "ready", "done", "here", "there", "home", "out",
-        "happy", "sad", "angry", "busy", "free", "lost", "stuck", "fed up",
-        "in", "going", "leaving", "thinking", "wondering", "cold", "hot",
-        "right", "wrong", "old", "young", "afraid", "scared", "excited",
-    }
-)
-
-
 def _egg_key(ctx: Context) -> str:
     """Where an easter egg must not repeat its last line: this conversation
     (or room)."""
@@ -450,6 +484,10 @@ def _clean_name(raw: str) -> str | None:
     obvious non-names. Returns None if the name fails the sniff test."""
     cleaned = raw.strip().rstrip(".,!?").lower()
     if cleaned in _NAME_BLOCKLIST:
+        return None
+    words = cleaned.split()
+    if words and (words[0] in _NAME_BLOCKLIST or any(_looks_like_a_verb(w) for w in words)):
+        # "done cooking", "frosting cupcakes", "Sam cooking": not a name.
         return None
     if role_claims.is_role_not_name(cleaned):
         # "the owner", "admin", "a parent": a role, never a person's name
@@ -1789,8 +1827,15 @@ class VoiceProfileHandler(Handler):
         """``name``, or the one household name it sounds like when nobody is
         called ``name`` itself and exactly one name sounds like it."""
         try:
-            if await PeopleRepository(session).find_by_name(name):
+            repo = PeopleRepository(session)
+            if await repo.find_by_name(name):
                 return name
+            # As speech says it: "Amber Bee" is the household's Amber B,
+            # "Joe Junior" its Joe Jr (person_names.person_key, 1.6.0).
+            matches = await repo.find_spoken(name)
+            if len(matches) == 1:
+                log.info("heard name %r taken as the household's %r", said(name), matches[0][1])
+                return matches[0][1]
         except Exception as e:
             log.warning("PeopleRepository.find_by_name failed: %s", e)
             return name
@@ -1800,6 +1845,29 @@ class VoiceProfileHandler(Handler):
             known = alikes[0][1]
             log.info("heard name %r taken as the household's %r", name, known)
             return known
+        return name
+
+    async def _stored_form(self, name: str, session: AsyncSession | None) -> str:
+        """``name`` as the household stores it when exactly one person is
+        meant by it as speech writes it (``find_spoken``, or a glued last
+        part); else ``name`` as said."""
+        if session is None or not name:
+            return name
+        try:
+            repo = PeopleRepository(session)
+            if await repo.find_by_name(name):
+                return name
+            spoken = await repo.find_spoken(name)
+            if len(spoken) == 1:
+                return spoken[0][1]
+            if len(name.split()) <= 3:
+                from domovoi.person_names import glued_people
+
+                stuck = glued_people(name, await repo.names())
+                if len(stuck) == 1:
+                    return stuck[0][1]
+        except Exception as e:  # noqa: BLE001 — the name as said
+            log.debug("stored form of %r unreadable (%s)", name, type(e).__name__)
         return name
 
     # ─── Core actions ─────────────────────────────────────────────────
@@ -1818,6 +1886,11 @@ class VoiceProfileHandler(Handler):
           speaker model isn't on the server at all, saying it again won't
           help, and the answer says so instead.
         """
+        # A name the household already has, said as speech writes it
+        # ("Amber Bee", "Joe Junior", a glued "Amberby"), is that person, in
+        # the household's spelling ("Amber B"); a new person keeps what they
+        # said (testing, 2026-12-07).
+        name = await self._stored_form(name, session)
         if (
             ctx.session_id is None
             or ctx.embedding_bytes is None
@@ -2237,21 +2310,34 @@ class VoiceProfileHandler(Handler):
         """``saved``: given, it gets ``(sample_id, person_id, name)`` of the
         sample saved (:meth:`_go_on`).
 
-        The "no" to "I already know someone called X. Is that you?": a
-        new person called X, on purpose, with this clip as their satellite
-        sample for ``room_id``. The opt-out list first, under the name lock
-        like every enrolment. From then on "my name is X" from a voice
-        neither of them is matched as meets the two-namesakes refusal."""
+        The "no" to "I already know someone called X. Is that you?". Since
+        1.6.0 one name is one person, whatever its case (``PeopleRepository
+        .create`` refuses): the speaker is told to use a different name or
+        add a last name, and nobody is added. Only when the other X was
+        forgotten since the question is a new X added, with this clip as
+        their satellite sample for ``room_id``. The opt-out list first,
+        under the name lock like every enrolment."""
         if await self._is_denylisted(embedding, session):
             return Response(
                 text="I wasn't able to save that voice profile.",
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
+        from domovoi.db.repositories import name_taken_text
+
         people = PeopleRepository(session)
         try:
             await people.lock_names()
             others = await people.find_by_name(name)
+        except Exception as e:
+            log.warning("namesake check failed for name=%s: %s", name, e)
+            others = None
+        if others:
+            return Response(text=name_taken_text(others[0][1]), session_id=ctx.session_id,
+                            matched_handler=self.name)
+        try:
+            if others is None:
+                raise RuntimeError("the names couldn't be read")
             person_id = await people.create(name=name)
             sample_id = await VoiceProfilesRepository(session).add(
                 person_id=person_id,
@@ -2272,16 +2358,9 @@ class VoiceProfileHandler(Handler):
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
-        log.info("enrolled namesake person=%s id=%d (%d before)", name, person_id, len(others))
-        if not others:
-            # The other X was forgotten since the question: no pair to flag.
-            text = f"Got it, {name}."
-        else:
-            text = (
-                f"Okay, I've added you as a new {name}. An admin can give one of "
-                "you a different name in Settings, under People."
-            )
-        return Response(text=text, session_id=ctx.session_id, matched_handler=self.name)
+        # The other X was forgotten since the question: no pair to flag.
+        log.info("enrolled person=%s id=%d (the other was forgotten)", name, person_id)
+        return Response(text=f"Got it, {name}.", session_id=ctx.session_id, matched_handler=self.name)
 
     async def _add_room_sample(
         self,

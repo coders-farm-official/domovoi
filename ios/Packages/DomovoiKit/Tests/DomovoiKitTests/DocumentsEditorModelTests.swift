@@ -167,7 +167,8 @@ final class DocumentsEditorModelTests: XCTestCase {
         let model = editor(entry("a.txt"), calls: calls) { _, _ in throw DomovoiError.unreachable("no route to host") }
         model.read()
         await settleUntil({ model.load != .loading }, "the failure")
-        XCTAssertEqual(.failed("Couldn't load: no route to host"), model.load)
+        // Testing 160 (FS-1): Android's `editorLoadText` words, no "Couldn't load:".
+        XCTAssertEqual(.failed("Loading failed (offline?)"), model.load)
     }
 
     // MARK: - dirty, and the save that waits for it

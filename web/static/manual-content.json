@@ -180,6 +180,18 @@
     "screen": "Files"
    }
   },
+  "routines": {
+   "dashboard": "#routines",
+   "app": {
+    "dashboard": true
+   }
+  },
+  "recipes": {
+   "dashboard": "#recipes",
+   "app": {
+    "dashboard": true
+   }
+  },
   "plugins": {
    "dashboard": "#plugins",
    "app": {
@@ -226,6 +238,12 @@
    "app": {
     "screen": "Settings",
     "tab": "printers"
+   }
+  },
+  "settings/guest-wifi": {
+   "dashboard": "#settings/guest-wifi",
+   "app": {
+    "dashboard": true
    }
   },
   "settings/calendars": {
@@ -347,6 +365,12 @@
    "app": {
     "screen": "Settings",
     "tab": "advanced"
+   }
+  },
+  "settings/backup": {
+   "dashboard": "#settings/backup",
+   "app": {
+    "dashboard": true
    }
   },
   "app/connection": {
@@ -661,6 +685,43 @@
    ]
   },
   {
+   "id": "routines",
+   "title": "Routines",
+   "subtitle": "several things at once",
+   "keywords": [
+    "routine",
+    "routines",
+    "goodnight",
+    "good morning",
+    "schedule",
+    "automation",
+    "scene"
+   ],
+   "pieces": [
+    "routines",
+    "routine-schedules"
+   ]
+  },
+  {
+   "id": "cooking",
+   "title": "Recipes and cooking",
+   "subtitle": "your recipes, read aloud a step at a time",
+   "keywords": [
+    "recipe",
+    "recipes",
+    "cook",
+    "cooking",
+    "bake",
+    "kitchen",
+    "ingredients",
+    "cooklang"
+   ],
+   "pieces": [
+    "recipes",
+    "cooking"
+   ]
+  },
+  {
    "id": "your-phone",
    "title": "Your phone",
    "subtitle": "the Domovoi app",
@@ -967,6 +1028,9 @@
       },
       {
        "text": "Whisper always runs on the processor there."
+      },
+      {
+       "text": "Setup asks how much memory Domovoi may use: \"up to X GB of your Y GB\", from 8 GB to the PC's memory minus 4 GB. Less leaves more for the rest of the PC, but Domovoi may answer more slowly, answers fewer requests at once, and larger AI models may not fit. Task Manager shows it as **VmmemWSL**. Change it later with the tray icon's **Memory** item, or in [Settings → System → Health](route:settings/health) → **This PC**. A new size applies when Domovoi restarts. The limit isn't taken up front: at rest Domovoi usually uses much less, because the AI models are loaded only while your household talks to it (see **Memory use** below)."
       }
      ]
     },
@@ -1238,6 +1302,17 @@
        "path": "fast",
        "needs": "ai",
        "note": "checks its last answer online"
+      },
+      {
+       "text": "what's your name",
+       "handler": "house_facts",
+       "path": "fast"
+      },
+      {
+       "text": "what version are you",
+       "handler": "house_facts",
+       "path": "fast",
+       "note": "answered by the house itself, never online"
       }
      ]
     },
@@ -1315,6 +1390,17 @@
        "text": "shuffle my music",
        "handler": "music",
        "path": "fast"
+      },
+      {
+       "text": "play something",
+       "handler": "music",
+       "path": "fast"
+      },
+      {
+       "text": "play a song",
+       "handler": "music",
+       "path": "fast",
+       "note": "any song from your library, and more follow"
       },
       {
        "text": "pause the music",
@@ -1512,6 +1598,20 @@
        "path": "fast"
       },
       {
+       "text": "call Mom",
+       "handler": "dropin",
+       "path": "llm",
+       "needs": "ai",
+       "note": "rings Mom's phones; the room says who answered"
+      },
+      {
+       "text": "call the kitchen",
+       "handler": "dropin",
+       "path": "llm",
+       "needs": "ai",
+       "note": "the same as a drop-in"
+      },
+      {
        "text": "hang up",
        "handler": "dropin",
        "path": "fast"
@@ -1530,12 +1630,44 @@
     },
     {
      "type": "p",
-     "text": "**Friend Houses** (message and share lists with friends’ houses, house to house, with no company server in between): friends are other Domovoi houses. On the dashboard, [Settings → Household → Friend Houses](route:settings/friend-houses) shows the messages and shared lists to everyone in the household; making and managing friends is under **Friends and connections** {admin}. Both houses then show the same 6-digit code: call them and check it matches, if you like. Adding a friend needs Domovoi 1.5.0 or later on both houses; friends you already have keep working either way. To send one a message, say \"message\" and its name with the message, like \"message the Smiths dinner's at six\" (or \"tell the Smiths …\" when AI features are on): Domovoi reads it back and sends it when you say yes. It says \"Sent\" once their house has it; when their house can't be reached, it says the message is queued and will go when it can. Ask \"did my message send?\" to hear where it is. Messages are read aloud only when you ask, and anyone in the room will hear them."
+     "text": "**Friend Houses** (message and share lists with friends’ houses, house to house, with no company server in between): friends are other Domovoi houses. On the dashboard, [Settings → Household → Friend Houses](route:settings/friend-houses) shows the messages and shared lists to everyone in the household; making and managing friends is under **Friends and connections** {admin}. Both houses then show the same 6-digit code: call them and check it matches, if you like. Adding a friend needs Domovoi 1.5.0 or later on both houses; friends you already have keep working either way. A friend request that doesn't get through is tried again by itself, after 30 seconds, 1 minute, 2 minutes and then every 2 minutes, about 11 minutes in all; after that the house keeps trying every 5 minutes. A new friend's house may need a few minutes to come online: a request that hasn't arrived yet hasn't failed. A friend whose house has the newer, post-quantum protection shows **Future-proof** on its card: traffic between your houses recorded today is protected against being decrypted later by a future quantum computer. **What does this mean?** next to it explains more. Friends without it just don't show the badge. {admin} If this house's own future-proof key is missing (usually after restoring an older backup), the Friend Houses page offers **Make a new key**; the old key is set aside, not deleted, and friends who already saw it need to friend this house again. \"Can't check this house's future-proof key right now\" just means it's checked again in a few minutes. Removing a friend tells their house: it shows \"<your house> removed you as a friend\" and drops you too (if their house is off, it's told when it comes back, for up to a week; a house older than 1.6.0 isn't told). Messages, photos and files that already arrived stay in both houses. Blocking tells them nothing. **Close friends** *(admin picks)*: the house keeps an eye on up to 8 close friends, checking them every 10 minutes so they show **Online** when their house is up. Press **Make close friend** on a friend's card (or **Not a close friend** to free the place). Other friends show **Last seen** from the last time you heard from them; opening their card checks once. They can still message and share as before. A house can have at most 150 friends (counting requests sent and friend files not used yet), because each friend's key is listed in the house's private Tor address and Tor limits that list. A house on Domovoi 1.5 or older can't open a friend file made by this one; it can still make a friend file for you to open here. Friends on 1.5 aren't told when you remove them. To send one a message, say \"message\" and its name with the message, like \"message the Smiths dinner's at six\" (or \"tell the Smiths …\" when AI features are on): Domovoi reads it back and sends it when you say yes. It says \"Sent\" once their house has it; when their house can't be reached, it says the message is queued and will go when it can. Ask \"did my message send?\" to hear where it is. Messages are read aloud only when you ask, and anyone in the room will hear them. After your house restarts, friends' messages may take a minute or two to arrive: their houses need a moment to find yours again. Right after you accept a new friend, messages to your other friends may pause for up to a minute while the house reconnects. A friend's house can send up to 30 messages in any 5 minutes and 300 an hour; past that, a message waits and goes a little later, never lost."
+    },
+    {
+     "type": "p",
+     "text": "**Faster direct connections between friend houses** *(admin, off by default)*: under **Friends and connections**, an admin can let photos and files go straight between two friend houses over the internet, encrypted, instead of slowly through Tor. Turning it on asks you to accept a data-use warning (a monthly data cap counts what's sent and received), and then, for each friend, whether their house may see this house's internet address: both houses have to agree. Press **Test this house** to check the router, and **Test with** a friend to try a real connection and see its speed. A port forward on your router is **not required**, only more reliable: come back to it only if direct connections stop working. **Instructions for a helper** gives you text to send to whoever helps with your router. On a Mac house, fast transfer isn't available yet."
+    },
+    {
+     "type": "p",
+     "text": "**Photos with friend houses** *(once fast transfer is on for a friend)*: on an album you made, press **Share with a friend house**, pick the friend and press **Share**. Their house keeps its own copy of the album, and it follows yours: photos you add later go to them, photos you take out leave their copy (unless someone there liked it or put it in another album). To send a few photos without an album, press **Select** in Photos, pick them and press **Send to a friend**; they land in the friend's \"From <your house>\" album. **Make photos smaller** (about 2048 px) is ticked unless you untick it."
+    },
+    {
+     "type": "p",
+     "text": "Only the pictures and the date each was taken go. Locations, camera details, names, file names, likes, captions and faces stay at home. Photos that came from a friend's house aren't sent on: the sheet says how many were left out. A HEIC photo goes only when the phone also saved its JPEG copy. The first time you share, you tick that you're responsible for what you send. With face recognition on, a photo showing someone marked as a child waits for an adult to check it. Children, shared screens and browsers that aren't someone's can't share."
+    },
+    {
+     "type": "p",
+     "text": "When a friend shares photos with you, a card appears in **Friend Houses → Shares**: **Accept**, **Decline** or **Later**. The first time a person at that house shares, an admin answers \"Allow <person> at <friend> to send photos and files here?\". Accepted photos arrive in **Pictures → From <friend>** and in an album that follows theirs (\"Follows <friend>'s album\"); you can't add or take out photos there, but you can **Stop following**. On a received photo, **Make my own copy** saves a copy in your Pictures that's yours to share. Received photos' faces show in People under **From <friend>**, never named automatically."
+    },
+    {
+     "type": "p",
+     "text": "**Files with friend houses** *(once fast transfer is on for a friend)*: in [Files](route:files), open a file's or a folder's **⋮** menu and press **Send to a friend** (or select several and press **Send to a friend**). It works in every Files tab, plugged-in drives and plugin folders included, never on the Music, Videos or other library pages. A folder goes as one zip, made when you send, without links or files that look like passwords or keys (the sheet says how many were left out). The sheet shows each item's size, anything the friend will see flagged (\"Program\", \"Locked zip: can't be checked\", \"Old Office file: can't be checked\"), and for pictures whether their location is removed: JPEG, PNG and WebP go without it; HEIC, camera RAW and videos keep theirs, and the sheet says so. You can add a short note. Files that came from a friend's house aren't sent on."
+    },
+    {
+     "type": "p",
+     "text": "When a friend sends files, the card in **Friend Houses → Shares** lists each one with its flags, says they'll be saved to **Documents → From <friend>** and how much room is left after. Domovoi checks the size and the type, not what's inside: the sender is responsible for what they send. Files arrive in **Documents → From <friend>** (or **Other**, for what isn't a document) and are never opened by themselves. A file from a friend shows **From <friend>** in Files, wherever you move it, and Domovoi doesn't make a preview of it, read it aloud, print it or open it in the editor: open or download it yourself, or use **Make my own copy** in its **⋮** menu, which makes a copy that's yours. An admin can let a friend's files in without asking, up to a size, under that friend's fast-transfer settings; never for a program, a locked zip or an old Office file, and never from a person they haven't allowed yet."
     },
     {
      "type": "p",
      "text": "On a room's page, tap **drop in from this phone** to talk to that room.",
      "only": "app"
+    },
+    {
+     "type": "p",
+     "text": "**Calls to people:** \"call Mom\" said in a room rings every phone Mom says is hers that is connected to the house right now; the first one to answer is connected to the room, and the room says who answered. When nobody answers the room says so plainly (\"Mom didn't answer\", \"Mom's phone isn't connected to the house right now\", \"Mom has asked not to be rung right now\"). In the phone app's calls settings each person chooses **Rooms can ring me** and **Don't ring me**; on the dashboard an admin can turn ringing off for anyone ([Settings → Household → People](route:settings/people), the person, **calls**). Each room's **Settings** has **Ask first for calls from away and in quiet hours** *(admin, off by default)*: with it on, a call into that room in its quiet hours, or any call from a phone that's away, asks the room first. Nobody can call into a kids' room; a child there can call out, and then only the phones confirmed for that room ring. Calls are never recorded; a room's recent calls show under **drop in** on its Overview, and each person sees their own on their page. Calls start from a room: typed chat can't call. A phone that's away from home can call rooms and be rung by them too. The ringing goes over the house's private away link; the sound goes directly between the phone and the house, so it needs **fast transfer** on in [Settings → Household → Friend Houses](route:settings/friend-houses), and works best when your router has UPnP on or a port forward. A call that can't connect says why. When the call's connection also has the newer post-quantum protection, the phone shows **Future-proof**. Ringing a phone, and being rung, needs the 1.6.0 app or later on that phone. Turn it off in [Settings → System → Advanced](route:settings/advanced), **show the settings**, **Drop-in**, **Calls from away** {admin}."
+    },
+    {
+     "type": "p",
+     "text": "**Kids' room** {admin}: on the dashboard, [Settings → Household → Rooms](route:settings/rooms), open the room, then **Settings** → **This is a kids' room**, and pick its parents. A parent, or an admin, can then listen in from the phone app and talk back (\"go back to bed\"). The room hears a chime when listening starts (an admin can turn it off for that room), the satellite's light stays on the whole time, and listening ends after 30 minutes unless you renew it. A room whose device has no light (a phone in room mode, a laptop) can still be listened to: a room phone shows who is listening on its screen, a laptop's tray icon shows its microphone is live, and the chime still plays. The room's card says which. Nothing is recorded. Every adult in the household can see who listened and when; only an admin can clear that list, and clearing it is noted too. It works on the home network only, and ordinary drop-ins can't reach a kids' room. A Raspberry Pi room keeps its light on while listening only after **Upgrade satellite** on its Overview tab."
     },
     {
      "type": "label",
@@ -1745,7 +1877,7 @@
        "text": "It wakes on the TV: raise **Wake sensitivity**, or set **Wake confirmation** to 3."
       },
       {
-       "text": "It misheard a name: introduce yourself again (\"my name is …\"), or fix how it *says* a word in [Domovoi's voice](node:voice)."
+       "text": "It misheard a name: introduce yourself again (\"my name is …\"), or fix how it *says* a word in [Domovoi's voice](node:voice). Domovoi gives speech recognition the household's people and room names as words to expect on every command, which helps with names like \"Amber C\" or \"Joe Jr\"; a new person or room is included within a minute."
       }
      ]
     }
@@ -2388,6 +2520,30 @@
      "type": "label",
      "role": "wrong",
      "text": "If something's wrong"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "**App, from away: \"Your house is getting ready\"**: the house is starting chat from away, for example after a restart. The app keeps trying; it says this for at most 10 minutes after the house last said it was starting."
+      },
+      {
+       "text": "**App, from away: \"Your house is reconnecting. This can take a few minutes after it restarts.\"**: nothing to do; it goes on by itself."
+      },
+      {
+       "text": "**App, from away: \"Your house isn't answering. Away chat may be off — check at home.\"**: the house hasn't answered for a while. Back on the home network the app checks, and says \"Chat from away is turned off on your house.\" when that's why."
+      },
+      {
+       "text": "**App: \"Chat from away is turned off on your house.\"**: an admin turned it off in [Settings → System → Chat from away](route:settings/away-chat); turning it on again there brings it back. Turning it off takes effect within about a second, and a phone connected from away is told. A failed check never clears it."
+      },
+      {
+       "text": "**App, from away: \"May have been sent. Tap to retry\"**: the connection dropped while the message was going, so the house may already have it. Tapping sends it again as the same message: a house that already has it doesn't add it twice."
+      },
+      {
+       "text": "**App, from away: \"Not sent. Tap to retry\"**: the message didn't reach the house. In a conversation the house already has, it stays, even if chat from away is turned off and on again, as long as the app isn't closed; tap it to send it. After a network drop, the app tries a waiting message again by itself. A new chat's first message that hasn't reached your house may not appear after you switch to another house; send it again once you're connected."
+      }
+     ]
     },
     {
      "type": "list",
@@ -3488,7 +3644,11 @@
     "from chat",
     "scans",
     "photo search",
-    "might show"
+    "might show",
+    "zip",
+    "unzip",
+    "compress",
+    "extract"
    ],
    "blocks": [
     {
@@ -3523,6 +3683,18 @@
       },
       {
        "text": "Something changed on disk and isn't showing? Press **Rescan**."
+      },
+      {
+       "text": "**Compress to .zip** in a row's **⋮** menu, or select several rows and press **Compress**. Tick **Lock it with a password** for a zip that Windows, macOS and 7-Zip open only with it. Domovoi doesn't keep the password.",
+       "only": "dashboard"
+      },
+      {
+       "text": "**Extract here** in a zip's **⋮** menu unpacks it into a new folder beside it. Domovoi checks the zip first and refuses one that's too big or would put files outside that folder. A zip marked **locked, can't be checked** has a password: Extract asks for it.",
+       "only": "dashboard"
+      },
+      {
+       "text": "**Send to a friend** in a row's **⋮** menu sends it to a friend house (see Friend Houses). A file that came from one shows **From <friend>**, and its **⋮** menu has **Make my own copy** instead.",
+       "only": "dashboard"
       }
      ]
     },
@@ -3549,7 +3721,15 @@
        "only": "app"
       },
       {
+       "text": "**Phone backup** copies the folders you pick to the house, at home only, and never deletes on the house. Photos (and any other files) land in Pictures › Phone backups › *person* › *phone*, videos in Videos › Phone backups › *person* › *phone*. Everyone at home can see them; the photos show in Photos and the videos in Videos. Each person has a limit for photos and videos together; an admin changes it in [Settings → Household → People](route:settings/people) → the person → **Profile**. An edited photo is kept as the original, a JPEG copy and the latest edit (*name*-edited.jpg); Photos shows the edit, Files shows all three. A new edit replaces the phone's earlier one, and undoing the edit on the phone removes it, unless someone changed that file on the house. Only the latest edit counts toward the limit.",
+       "only": "app"
+      },
+      {
        "text": "[Photos](route:photos) shows every photo, newest first, and finds them by what is in them and when: \"dog at the beach\", \"christmas 2023\", \"snow last winter\". Videos, the clips a phone saves in Pictures too, are on [Videos](route:videos), not Photos. A tile shows the picture and its date; tap it for what Domovoi worked out about it. A description there reads \"Might show: …\": it's a computer's guess, sometimes wrong. Domovoi looks at your photos and videos on this server, at night, once **Understand photos and videos** is on in [Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos). Photos lists them all straight away, a line on top says how many it has looked at, and descriptions, places and people fill in as it goes.",
+       "only": "dashboard"
+      },
+      {
+       "text": "Photos has tabs: **Timeline** (by the date taken, with **Jump to** a month and **On this day** above it), **Favorites** (tap the heart; each person has their own, and **Liked by …** shows someone else's), **Albums** (kept in Domovoi only, your files never move; on your own phone or browser choose **Everyone at home** or **Only me (the photos stay in Pictures for everyone)**), **People** and **Places** (with **Use photo locations** on). A photo's **More like this** shows up to 30 like it, with **Load more**, while **Understand photos and videos** and AI are on. With it off, the Timeline, albums, favorites, places and On this day still work. These tabs hold photos only; videos, phone clips included, are on Videos.",
        "only": "dashboard"
       },
       {
@@ -4133,6 +4313,263 @@
    ]
   },
   {
+   "id": "routines",
+   "topic": "routines",
+   "title": "What a routine is",
+   "subtitle": "several things, one phrase",
+   "keywords": [
+    "routine",
+    "routines",
+    "goodnight",
+    "good morning",
+    "run",
+    "steps",
+    "run now",
+    "the room I'm in"
+   ],
+   "blocks": [
+    {
+     "type": "p",
+     "text": "A routine does several things at once, in order. For example, a routine called **Goodnight** could stop the music in every room, stop phones listening along, and say \"Sleep well.\" in the room you're in. Domovoi doesn't come with any routines: you make the ones your household wants."
+    },
+    {
+     "type": "p",
+     "text": "A step is something Domovoi already knows how to do: stop the music, set the volume, say something, read today's calendar and weather, play music, a playlist or a station, stop phones listening along, set a timer or a reminder. A plugin can add its own steps (Home Assistant's, for example) while it's installed. Each step happens in a room you pick, in every room, or in **the room I'm in**: the room you said it in. Set on a schedule, from the dashboard or from a phone, \"the room I'm in\" is the routine's own room. A routine has at most 20 steps."
+    },
+    {
+     "type": "label",
+     "role": "how",
+     "text": "How to",
+     "admin": true
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "[Routines](route:routines) → **start from this example** (or **new routine**), give it a name, add steps, and **save**."
+      },
+      {
+       "text": "Up to three more phrases can start it (\"bedtime\", \"lights out\"). Words that already mean something to Domovoi can't: the page says which."
+      },
+      {
+       "text": "If a step doesn't work, the steps after it still run. Tick **if this step fails, stop the routine** on a step the rest depend on."
+      }
+     ]
+    },
+    {
+     "type": "p",
+     "text": "**Starting one**"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "Say its name or one of its phrases to any room (\"Goodnight\"), or \"run Goodnight\", or \"start the Goodnight routine\". In a chat, type the same words."
+      },
+      {
+       "text": "**run now** on the [Routines](route:routines) page. Anyone in the household can run a routine; only an admin can make or change one."
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "start the goodnight routine",
+       "handler": "routines",
+       "path": "fast"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "routine-schedules",
+   "topic": "routines",
+   "title": "Schedules and conditions",
+   "subtitle": "at set times, only if",
+   "keywords": [
+    "schedule",
+    "every day",
+    "weekdays",
+    "time of day",
+    "day of the month",
+    "only if",
+    "condition",
+    "missed",
+    "daylight saving"
+   ],
+   "blocks": [
+    {
+     "type": "p",
+     "text": "A routine can run by itself at times you pick: every day, on some days of the week, or on some dates of the month. The times are the Domovoi server's clock."
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "A date a month doesn't have (the 31st in April) is skipped that month. Pick **last day** for the end of every month."
+      },
+      {
+       "text": "When the clocks go forward, a time that doesn't happen that night (2:30) runs an hour later on the new clock, once. When they go back, a time that happens twice runs the first time only."
+      },
+      {
+       "text": "If the server is off or asleep at that time, the routine doesn't run late: its log says it was missed."
+      }
+     ]
+    },
+    {
+     "type": "p",
+     "text": "**Only run if** keeps a routine, or one step of it, for the right moment: between two times, on certain days, while music is (or isn't) playing in a room, or when someone has (or nobody has) talked to Domovoi in the last few hours. Domovoi can't tell who is home, so that last one is the closest it gets."
+    },
+    {
+     "type": "p",
+     "text": "Every run is in the routine's log on the [Routines](route:routines) page: when, how it started, and anything that didn't work, in plain words."
+    }
+   ]
+  },
+  {
+   "id": "recipes",
+   "topic": "cooking",
+   "title": "Your recipes",
+   "subtitle": "from a link, typed in, or Cooklang",
+   "keywords": [
+    "recipe",
+    "recipes",
+    "add from link",
+    "import",
+    "cooklang",
+    "ingredients",
+    "cook view",
+    "search recipes",
+    "source"
+   ],
+   "blocks": [
+    {
+     "type": "p",
+     "text": "The household's recipe book, in [Recipes](route:recipes) under Tools. Everyone in the household can add, change and delete recipes, as with lists."
+    },
+    {
+     "type": "label",
+     "role": "how",
+     "text": "How to"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "**Add from a link:** paste a recipe's web address and press **add from link**. Domovoi opens that page only then, finds the recipe on it (most recipe sites describe their recipes for search engines, and that is what it reads) and saves the name, ingredients, steps, times, how much it makes and its picture. The site's name and the link stay with the recipe, so you can always see where it came from."
+      },
+      {
+       "text": "When a page has no recipe Domovoi can read, it says \"I couldn't find a recipe on that page.\" It never makes one up: type it in instead."
+      },
+      {
+       "text": "**Type one in:** one ingredient per line, one step per line. A line starting with # names a part of the recipe, like \"# For the sauce\"."
+      },
+      {
+       "text": "**Paste Cooklang:** a recipe written in Cooklang (cooklang.org) opens in the editor, ready to save."
+      },
+      {
+       "text": "Search finds a recipe by its name, an ingredient or the site."
+      },
+      {
+       "text": "**cook** shows the recipe on this screen one step at a time, in large text, with **back** and **next** (or the arrow keys)."
+      },
+      {
+       "text": "Adding from a link needs the internet. With the internet turned off ([Internet: yes, sometimes, no](node:internet)), typing a recipe in and Cooklang still work."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "cooking",
+   "topic": "cooking",
+   "title": "Cooking in a room",
+   "subtitle": "a step at a time, with timers",
+   "keywords": [
+    "let's cook",
+    "cook",
+    "cooking",
+    "next step",
+    "repeat",
+    "go back",
+    "ingredients",
+    "how much",
+    "timer",
+    "stop cooking"
+   ],
+   "blocks": [
+    {
+     "type": "p",
+     "text": "Say \"let's cook\" and a saved recipe's name in any room, and Domovoi reads it one step at a time. Anyone in the room can keep going; a typed chat works the same way."
+    },
+    {
+     "type": "label",
+     "role": "how",
+     "text": "How to"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "\"next\", \"repeat\" and \"go back\" move through the steps; \"step 4\" and \"start over\" jump."
+      },
+      {
+       "text": "\"what are the ingredients\" reads them all; \"how much flour\" or \"how many eggs\" reads just those lines."
+      },
+      {
+       "text": "A step with a time in it, like \"simmer for 25 minutes\", ends with \"Should I set a 25 minute timer?\" Say yes and it's an ordinary timer in that room."
+      },
+      {
+       "text": "While a room is cooking, \"next\" and \"repeat\" are the recipe's. Say \"next song\" for the music. After \"stop cooking\", or six hours with nobody asking, they're back to normal."
+      },
+      {
+       "text": "A room with a screen shows the step in large text."
+      },
+      {
+       "text": "Only saved recipes are cooked. Ask for one Domovoi doesn't have, and it tells you the names it has."
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "let's cook chili",
+       "handler": "cooking",
+       "path": "fast"
+      },
+      {
+       "text": "start cooking lasagna",
+       "handler": "cooking",
+       "path": "fast"
+      },
+      {
+       "text": "stop cooking",
+       "handler": "cooking",
+       "path": "fast"
+      }
+     ]
+    }
+   ]
+  },
+  {
    "id": "connect",
    "topic": "your-phone",
    "title": "Get the app and connect",
@@ -4354,7 +4791,7 @@
        "text": "**What it knows, at once:** what's playing and the sleep timer; the battery and whether it's charging; free space and memory; Wi-Fi or mobile data; the next alarm; Do Not Disturb and the ringer; which phone and Android this is, and which model is answering; connected headphones; and the songs, videos and saved books on the phone. \"who am I\" answers with the person set in **This phone belongs to**."
       },
       {
-       "text": "**With your permission**, asked the first time, with the reason: the phone's own calendar (\"what's on my calendar today\"), roughly where you are (\"where am I\"), and the Wi-Fi network's name, which needs precise location. Say no and it says it can't, and doesn't ask again."
+       "text": "**With your permission**, asked the first time, with the reason: the phone's own calendar (\"what's on my calendar today\") and roughly where you are (\"where am I\"). Say no and it says it can't, and doesn't ask again. It can't see the Wi-Fi network's name; Android's Wi-Fi settings show it."
       },
       {
        "text": "**It does things on the phone:** see [Doing things from a phone chat](node:phone-actions). **Photos:** see [Photos in a phone chat](node:phone-pictures)."
@@ -5138,6 +5575,23 @@
      "slot": "wake-word"
     },
     {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying",
+     "note": "in the room itself"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "what's your wake word",
+       "handler": "house_facts",
+       "path": "fast",
+       "note": "the word or words this room wakes on"
+      }
+     ]
+    },
+    {
      "type": "p",
      "text": "**More than one word** {admin}"
     },
@@ -5360,6 +5814,12 @@
        "text": "{admin} **rename**, **forget person**, or delete one wrong voice sample."
       },
       {
+       "text": "One full name is one person: a full name someone else already has, even with other capitals (\"Joe\" and \"joe\"), is refused when adding or renaming someone, by voice too: \"There's already someone called Joe. Add a last initial or a nickname to tell them apart.\" \"Joe\" and \"Joe Jr\", or \"Amber B\" and \"Amber C\", are fine."
+      },
+      {
+       "text": "Said aloud, the exact full name wins: \"call Joe\" is Joe, not Joe Jr. A first name several people share is asked: \"call Amber\" gets \"Amber B or Amber C?\"; say \"Amber B\" (or just \"B\"). A one-letter part can be said as the letter (\"Amber Bee\"), and \"Jr\", \"Sr\", \"the Second\" as you'd say them. When speech runs a last initial or a suffix into the first name (\"Amberby\", \"JoJR\"), Domovoi still finds the household's Amber B or Joe Jr. Replies always use the name as it's written on People (\"Joe Jr\")."
+      },
+      {
        "text": "Make this phone or browser yours: open your name there and press **this is me** (or pick your name in **Who's using this browser?** on Home). What you play on it then counts as your listening, your private chats are yours there, and the player's \"listening as\" starts at you. Someone who already has a phone or browser presses **ask Sam's devices** on the second one: a card asks on Sam's other phones and browsers (\"A phone wants to be Sam's too … Is it yours?\", with a code to check) and the first **yes** adds it; an admin can say yes too, or add it on People. A **no** makes it wait an hour. **Someone new? Welcome!** on Home asks an admin to add a new person by name; with several waiting, an admin can say **no to all** of them at once on [Settings → Household → Phones & browsers](route:settings/phones-and-browsers). A shared screen can't be anyone's."
       },
       {
@@ -5374,7 +5834,7 @@
     },
     {
      "type": "p",
-     "text": "Two people with the same name: an admin renames one on [Settings → Household → People](route:settings/people). \"That was too short for me to tell who's talking\": a very short request (\"who am I?\") can be too little voice to tell; ask with a few more words (\"who am I, Domovoi?\"). It doesn't mean Domovoi has forgotten you."
+     "text": "Two people with the same name (from before 1.6.0, or with other capitals): Domovoi won't guess between them, so neither can be called by voice; an admin renames one on [Settings → Household → People](route:settings/people). \"That was too short for me to tell who's talking\": a very short request (\"who am I?\") can be too little voice to tell; ask with a few more words (\"who am I, Domovoi?\"). It doesn't mean Domovoi has forgotten you."
     }
    ],
    "more": {
@@ -5448,7 +5908,11 @@
     "sign in",
     "setup code",
     "household token",
-    "paired"
+    "paired",
+    "wifi",
+    "wi-fi",
+    "guest wifi",
+    "wifi password"
    ],
    "blocks": [
     {
@@ -5487,6 +5951,45 @@
       },
       {
        "text": "The app never signs in as admin; it opens the dashboard for that."
+      }
+     ]
+    },
+    {
+     "type": "p",
+     "text": "**Guest Wi-Fi**"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "Set it once: [Settings → Household → Guest Wi-Fi](route:settings/guest-wifi) {admin}: the network's name, security and password. Domovoi makes a card with them and a code a phone's camera joins from."
+      },
+      {
+       "text": "The household sees the card on [Home](route:home): press **Show the card**, or **Print the card**. On a hallway tablet or a guest's browser, an admin presses **Show on this screen** there."
+      },
+      {
+       "text": "Domovoi never says the password out loud. Asked for it, it offers to print the card or show it on the room's screen for two minutes."
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "what's the Wi-Fi password",
+       "handler": "guest_wifi",
+       "path": "fast"
+      },
+      {
+       "text": "print the Wi-Fi card",
+       "handler": "guest_wifi",
+       "path": "fast"
       }
      ]
     },
@@ -5833,6 +6336,10 @@
     },
     {
      "type": "p",
+     "text": "**Not applied, and the files weren't installed?** An update can be refused (for example, a commit nobody signed). If the program files were changed by hand to that version, the card says *The program files on this computer are at a version that wasn't installed*. An admin can press **Put the files back**: after you confirm, Domovoi moves them back to the installed version. It never does this by itself, and it stops if any program file was changed by hand."
+    },
+    {
+     "type": "p",
      "text": "**On a Windows PC** the card shows two halves: the **Linux side** and the **Windows side** (the service, the tray icon). **Update Domovoi** does both in one go: it updates and restarts the Linux side, then the Windows side when a newer release is out."
     },
     {
@@ -5893,6 +6400,30 @@
     },
     {
      "type": "p",
+     "text": "**Is my house OK?** Home's card and the top of Health say it in one sentence: \"Everything looks fine\", or \"Two things need attention: …\". It covers the server (and whether it froze and restarted itself lately), speech recognition, disk space, the rooms, the containers, an update waiting, Friend Houses when it's on, and the last backup. Ask out loud or in the chat too: Domovoi answers with that sentence, then offers to go through the details. Who sees the problems follows the same setting as Home's rows."
+    },
+    {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "is my house OK",
+       "handler": "house_facts",
+       "path": "fast"
+      },
+      {
+       "text": "does anything need attention",
+       "handler": "house_facts",
+       "path": "fast"
+      }
+     ]
+    },
+    {
+     "type": "p",
      "text": "**What it checks**"
     },
     {
@@ -5945,6 +6476,9 @@
       },
       {
        "text": "An admin sees every detail. A shared screen, and other devices (as set by **Problems on Home** in [Settings → System → Advanced](route:settings/advanced), under **show the settings**), may see only how many things need attention."
+      },
+      {
+       "text": "{admin} **Memory use** says \"using X GB now, up to Y GB\" (the AI models loaded now, the file cache and the rest) and how long the AI models stay loaded: - **Smart (recommended)**: ready during the hours your household usually talks to Domovoi, freed at other times. The first answer after a quiet spell can take a few seconds longer. Domovoi learns the hours from voice history (an hour counts when people talked in it in 2 of the last 4 weeks; 7 to 22 until it has two weeks of it). Only admins see them, and deleting voice history forgets them. On a server without a graphics card, the model that chooses what to do stays loaded. - **Always ready**: the models stay loaded all the time. Fastest answers; uses the most memory. - **Lowest memory**: the models are freed a couple of minutes after each answer. It offers a smaller model for choosing what to do (it asks first and says the download size) and, on a Windows PC, a 10 GB limit from Domovoi's next start (wake-word training and bigger models need more). Domovoi also starts loading the models the moment a room hears its wake word, and hands file cache back right after a scan, a backup or an import. Training a wake word borrows memory while it runs and gives it back when it's done."
       }
      ]
     },
@@ -6024,35 +6558,36 @@
    "blocks": [
     {
      "type": "p",
-     "text": "There's no backup button yet. What to keep safe:"
+     "text": "**Back up the whole house** {admin}: [Settings → System → Backup & move](route:settings/backup). One file holds people and their voices, rooms, chats, settings, plugins and, unless you untick it, your music, videos, pictures, documents, audiobooks and podcasts. Plug in a drive or choose a folder, optionally lock it with a password, and press **Back up now**. Domovoi doesn't make backups by itself."
+    },
+    {
+     "type": "p",
+     "text": "**Move to a new PC:** install Domovoi there, set up its admin, then in Backup & move press **Find backups**, choose the backup and press **Restore**. The new PC's media folders can be somewhere else: each song is still listed once."
     },
     {
      "type": "list",
      "ordered": false,
      "items": [
       {
-       "text": "the database;"
+       "text": "Media files that are on this house but not in the backup are kept; restore never deletes files."
       },
       {
-       "text": "the server's Domovoi folder: its identity, voices and trained wake words;"
-      },
-      {
-       "text": "your media folders."
+       "text": "The admin sign-in ends during the restore; sign in again with the admin password of the house you backed up."
       }
      ]
     },
     {
      "type": "p",
-     "text": "Keep the identity and the satellites won't need setting up again. A server set up by the installers also saves the database before every update."
+     "text": "If you move a Linux house by copying its data folder by hand, remove or rename the old folder before the new one first starts. Otherwise the new house decides it is a copy and its plugins start empty servers instead of using the existing ones. Once the old folder is gone, an admin presses **This is the house now** in [Settings → System → Health](route:settings/health) (it shows only in that case), and the plugins take their servers back the next time Domovoi starts."
     },
     {
      "type": "p",
-     "text": "The Windows installer can't keep your data through an uninstall yet. Ask whoever set up Domovoi."
+     "text": "A server set up by the installers also saves the database before every update."
     }
    ],
    "more": {
     "text": "More detail",
-    "target": "doc:docs/FAQ.md#how-do-i-back-up-and-restore"
+    "target": "doc:docs/FAQ.md#how-do-i-back-up-the-house-or-move-it-to-a-new-pc"
    }
   },
   {
@@ -6081,7 +6616,15 @@
     },
     {
      "type": "p",
-     "text": ": [Plugins](route:plugins) → **Install from zip**, or **install from GitHub** → **fetch & preview**. Read the trust screen. **A plugin runs with full access to your server**, so install only from publishers you trust."
+     "text": ": [Plugins](route:plugins) → **Install from zip**, or **install from a link** (a public git repo on GitHub, GitLab, Codeberg or your own server) → **fetch & preview**. Read the trust screen: it names the host and the commit. **A plugin runs with full access to your server**, so install only from publishers you trust."
+    },
+    {
+     "type": "p",
+     "text": "A repo on your own server needs an https certificate the house trusts. A home Gitea or NAS with a self-signed certificate can't be used yet: give it a certificate from a public authority, or install the plugin from its zip."
+    },
+    {
+     "type": "p",
+     "text": "Updates are checked only when you press **Check for updates** on a plugin, or **Check all**: nothing is checked by itself. An \"update\" badge says when it was checked; **Update to** goes through the trust screen again."
     },
     {
      "type": "live",
@@ -6182,7 +6725,13 @@
        "text": "**A word is said wrong**: [Say it like](node:voice)."
       },
       {
+       "text": "**It hears a person's or room's name when nobody spoke**: the names Domovoi gives speech recognition as a hint came back on their own. That is dropped when the room was quiet; if it still happens, an admin can set `STT_NAME_HINTS_ENABLED=false` (see `.env.example`) and restart."
+      },
+      {
        "text": "**Chat says pictures need the vision model**: [Models](node:models)."
+      },
+      {
+       "text": "**App, from away: \"getting ready\", \"isn't answering\" or \"May have been sent\"**: see [Chat](node:chat), under \"If something's wrong\"."
       },
       {
        "text": "**Something is greyed with \"needs internet\"**, or Chat can't look something up: [Internet](node:internet)."

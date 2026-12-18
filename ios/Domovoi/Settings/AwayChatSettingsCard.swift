@@ -38,6 +38,13 @@ struct AwayChatSettingsCard: View {
             } else {
                 lineText
             }
+            // The DAC2 state, one line or none (never "future-proof" for a
+            // connection that didn't use DAC2).
+            if let line = away.futureProofLine {
+                Text(line)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if away.busy {
                 HStack(spacing: 8) {
                     ProgressView()

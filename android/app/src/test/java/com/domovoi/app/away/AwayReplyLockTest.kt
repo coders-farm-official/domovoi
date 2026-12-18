@@ -44,6 +44,7 @@ class AwayReplyLockTest {
         noisePrivate = Base64.getEncoder().encodeToString(phone),
         onion = "b".repeat(56) + ".onion", port = 80,
         houseNoisePub = AwayKeys.b64url(house.housePublic), proto = 1, state = state,
+        stateAt = if (AwayText.starting(state)) System.currentTimeMillis() else null,
     )
 
     /** A house that stores the send and then writes nothing more until told. */
@@ -174,7 +175,7 @@ class AwayReplyLockTest {
             val silences = AtomicInteger()
             val ready = AtomicInteger()
             val s = AwaySession(AwaySessionTest.Loop(house), { enrolment(house, state = "publishing") }, "1.5.0", scope,
-                onSilence = { silences.incrementAndGet() }, onReady = { ready.incrementAndGet() })
+                onSilence = { _, _ -> silences.incrementAndGet() }, onReady = { ready.incrementAndGet() })
             s.acquire()
             assertEquals(listOf(SendUpdate.Dropped(null)), s.client.send(1, "hi").toList())
             assertEquals(AwayLink.Failed(AwayText.STARTING), s.link.value)
@@ -327,6 +328,24 @@ class AwayReplyLockTest {
         assertEquals(32_000, AwayWire.codePoints(emoji))
     }
 
+    @Test fun theRequestCountsAsWrittenOnlyOnceTheConnectionIsOpen() = runBlocking {
+        // Never connected: nothing was written.
+        var writing = 0
+        val down = AwayClient { throw AwayDropped(null) }
+        val u = down.send(1, "hi", onWriting = { writing++ }).toList().single()
+        assertTrue(u is SendUpdate.Dropped)
+        assertEquals(0, writing)
+        // Connected: the request is about to go out.
+        FakeHouse { c ->
+            val m = c.next(3_000)
+            if (m != null) c.send(AwayWire.ERR, m.req, """{"code":"unavailable","detail":"x"}""")
+        }.use { house ->
+            val conn = connect(house)
+            AwayClient { conn }.send(1, "hi", onWriting = { writing++ }).toList()
+            assertEquals(1, writing)
+        }
+    }
+
     @Test fun aResendPassesTheSameClientId() = runBlocking {
         val seen = LinkedBlockingQueue<String>()
         FakeHouse { c ->
@@ -366,6 +385,9 @@ class AwayReplyLockTest {
     private class Book(var e: AwayEnrolment?) : AwayKeyBook {
         override fun awayEnrolmentFor(server: String) = e
         override fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean { this.e = e; return true }
+        override fun awayPinFor(server: String): AwayPin? = null
+        override fun rememberAwayPin(server: String, pin: AwayPin) = true
+        override fun clearAwayPin(server: String) {}
     }
 
     private fun leaveWith(answer: (FakeHouse.Conn, FakeHouse.Msg) -> Unit, check: (LeaveResult, Book, String) -> Unit) = runBlocking {

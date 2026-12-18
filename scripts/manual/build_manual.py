@@ -66,6 +66,10 @@ ROUTES: dict[str, dict] = {
     # The Android app's Lists screen (iOS follows Android).
     "lists": {"dashboard": "#lists", "app": {"screen": "Lists"}},
     "files": {"dashboard": "#files", "app": {"screen": "Files"}},
+    # Routines (1.6.0): a dashboard page; the apps open it in the browser.
+    "routines": {"dashboard": "#routines", "app": {"dashboard": True}},
+    # Recipes (1.6.0): a dashboard page; the apps open it in the browser.
+    "recipes": {"dashboard": "#recipes", "app": {"dashboard": True}},
     "plugins": {"dashboard": "#plugins", "app": {"dashboard": True}},
     # Settings' sections (web settings.jsx SETTINGS_SECTIONS, the app's
     # SettingsSection in SettingsScreen.kt): the app shows each one; the ones
@@ -76,6 +80,8 @@ ROUTES: dict[str, dict] = {
     "settings/people": {"dashboard": "#settings/people", "app": {"screen": "Settings", "tab": "people"}},
     "settings/greetings": {"dashboard": "#settings/greetings", "app": {"screen": "Settings", "tab": "greetings"}},
     "settings/printers": {"dashboard": "#settings/printers", "app": {"screen": "Settings", "tab": "printers"}},
+    # 1.6.0: the app opens the dashboard's until it has a Guest Wi-Fi screen of its own.
+    "settings/guest-wifi": {"dashboard": "#settings/guest-wifi", "app": {"dashboard": True}},
     # Calendars from elsewhere (1.3.0): links are added on the dashboard; a
     # phone shares its own calendars from the app's Phone calendars section.
     "settings/calendars": {"dashboard": "#settings/calendars", "app": {"dashboard": True}},
@@ -103,6 +109,8 @@ ROUTES: dict[str, dict] = {
     # Chat from away (1.5.0): a dashboard section for admins.
     "settings/away-chat": {"dashboard": "#settings/away-chat", "app": {"dashboard": True}},
     "settings/advanced": {"dashboard": "#settings/advanced", "app": {"screen": "Settings", "tab": "advanced"}},
+    # Whole-house backup and move (1.6.0): admin, on the dashboard only.
+    "settings/backup": {"dashboard": "#settings/backup", "app": {"dashboard": True}},
     # the app's own: plain text on the dashboard
     "app/connection": {"dashboard": None, "app": {"screen": "Settings", "tab": "phones-and-browsers"}},
     "app/voice": {"dashboard": None, "app": {"screen": "Settings", "tab": "voices"}},
@@ -127,6 +135,10 @@ TOPICS: list[dict] = [
     # The id predates the title (the clients' topic icons key on it).
     {"id": "chat-files-calendar", "title": "Files, printing and calendar", "subtitle": "your household's files, lists and news",
      "keywords": ["files", "photos", "documents", "calendar", "print", "scan", "lists", "to-do", "shopping", "news"]},
+    {"id": "routines", "title": "Routines", "subtitle": "several things at once",
+     "keywords": ["routine", "routines", "goodnight", "good morning", "schedule", "automation", "scene"]},
+    {"id": "cooking", "title": "Recipes and cooking", "subtitle": "your recipes, read aloud a step at a time",
+     "keywords": ["recipe", "recipes", "cook", "cooking", "bake", "kitchen", "ingredients", "cooklang"]},
     {"id": "your-phone", "title": "Your phone", "subtitle": "the Domovoi app",
      "keywords": ["android", "app", "phone", "tablet", "mobile"]},
     {"id": "rooms-and-devices", "title": "Rooms and devices", "subtitle": "the speakers that listen",
@@ -179,13 +191,19 @@ PIECES: dict[str, tuple] = {
     "Letters": ("letters", "explain one, or take one by voice", ["letter", "bill", "what does this letter say", "photo of a letter", "take a letter", "dictate", "landlord", "end of letter"], {}),
     "Read it to me": ("read-aloud", "a document read out in a room", ["read me", "read aloud", "read it back", "continue reading", "stop reading", "lease"], {}),
     # Files, printing and calendar
-    "Files and photos": ("files", "every library, one place", ["files", "upload", "photos", "pictures", "move", "delete", "usb drive", "from chat", "scans", "photo search", "might show"], {}),
+    "Files and photos": ("files", "every library, one place", ["files", "upload", "photos", "pictures", "move", "delete", "usb drive", "from chat", "scans", "photo search", "might show", "zip", "unzip", "compress", "extract"], {}),
     "Documents and spreadsheets": ("documents", "write, edit and share, together", ["document", "spreadsheet", "sheet", "drawing", "text file", "markdown", "xlsx", "editor", "word", "docx", "pdf", "fonts", "photo", "picture", "caption", "crop", "co-editing", "together", "version history", "restore", "read-only"], {}),
     "What does this scan say?": ("scan-reader", "a short summary of a scanned letter", ["scan", "scanned letter", "what does it say", "read my mail", "ocr", "letter", "handwriting", "might say", "read the scan"], {}),
     "Printers and scanners": ("printers", "print and scan, by voice too", ["print", "printer", "scan", "scanner", "ink", "toner", "paper", "airprint", "mopria", "test page", "print a draft", "print it"], {}),
     "Calendar": ("calendar", "the household's events", ["calendar", "event", "appointment", "what's on"], {}),
     "Lists": ("lists", "to-do, shopping, any list", ["list", "lists", "to-do", "todo", "to do", "shopping", "groceries", "grocery", "cross off", "check off", "tick off"], {}),
     "News": ("news", "briefings and topics", ["news", "headlines", "briefing", "topics", "feeds"], {}),
+    # Routines
+    "What a routine is": ("routines", "several things, one phrase", ["routine", "routines", "goodnight", "good morning", "run", "steps", "run now", "the room I'm in"], {}),
+    "Schedules and conditions": ("routine-schedules", "at set times, only if", ["schedule", "every day", "weekdays", "time of day", "day of the month", "only if", "condition", "missed", "daylight saving"], {}),
+    # Recipes and cooking (1.6.0)
+    "Your recipes": ("recipes", "from a link, typed in, or Cooklang", ["recipe", "recipes", "add from link", "import", "cooklang", "ingredients", "cook view", "search recipes", "source"], {}),
+    "Cooking in a room": ("cooking", "a step at a time, with timers", ["let's cook", "cook", "cooking", "next step", "repeat", "go back", "ingredients", "how much", "timer", "stop cooking"], {}),
     # Your phone
     "Get the app and connect": ("connect", "from your own server", ["install", "apk", "connect", "pair", "household token", "server", "qr"], {}),
     "Music on the phone": ("phone-music", "here or in a room, saved offline", ["offline", "download", "save to device", "player", "your device", "add folder"], {}),
@@ -205,7 +223,7 @@ PIECES: dict[str, tuple] = {
     # People and privacy
     "People and voices": ("people", "Domovoi learns who's talking", ["people", "voice id", "who am i", "my name is", "forget me", "profile"], {}),
     "Faces in photos": ("faces", "name the people in your photos", ["faces", "face", "recognize faces", "people in photos", "forget my face", "name a face"], {}),
-    "Guests, household and admin": ("guests", "who can change what", ["admin", "password", "guest", "sign in", "setup code", "household token", "paired"], {}),
+    "Guests, household and admin": ("guests", "who can change what", ["admin", "password", "guest", "sign in", "setup code", "household token", "paired", "wifi", "wi-fi", "guest wifi", "wifi password"], {}),
     "Devices and house rules": ("devices", "names, queue and file access", ["devices", "ban", "queue access", "files access", "shared screen", "kitchen tablet"], {}),
     "What's kept, and forgetting": ("kept", "how long, and \"forget me\"", ["privacy", "data", "history", "delete", "forget", "retention", "recordings", "transcripts", "voice history"], {}),
     "Internet: yes, sometimes, no": ("internet", "your choice, any time", ["internet", "offline", "no internet", "online", "go dark"], {}),
@@ -246,6 +264,8 @@ PHRASES: dict[str, tuple] = {
     "are you recording me": ("house_facts", "fast", {}),
     "do you keep what I say": ("house_facts", "fast", {}),
     "does anything leave the house": ("house_facts", "fast", {}),
+    "is my house OK": ("house_facts", "fast", {}),
+    "does anything need attention": ("house_facts", "fast", {}),
     "what's the weather tomorrow": (None, "qa", {}),
     "play some jazz in the kitchen": ("music", "fast", {}),
     "tell everyone dinner's ready": ("intercom", "fast", {}),
@@ -269,9 +289,14 @@ PHRASES: dict[str, tuple] = {
     "split $120 4 ways with a 20 percent tip": ("calculator", "llm", {}),
     "why is the sky blue": (None, "qa", {}),
     "are you sure?": ("double_check", "fast", {}),
+    "what's your name": ("house_facts", "fast", {}),
+    "what version are you": ("house_facts", "fast", {}),
+    "what's your wake word": ("house_facts", "fast", {}),
     "play some jazz": ("music", "fast", {}),
     "play Norah Jones": ("music", "fast", {}),
     "shuffle my music": ("music", "fast", {}),
+    "play something": ("music", "fast", {}),
+    "play a song": ("music", "fast", {}),
     "pause the music": ("music", "fast", {}),
     "skip this song": ("music", "fast", {}),
     "turn it up": ("music", "fast", {}),
@@ -315,6 +340,10 @@ PHRASES: dict[str, tuple] = {
     "let Sam know dinner's ready": ("intercom", "fast", {}),
     "tell everyone a joke": ("intercom", "fast", {}),
     "drop in on the kitchen": ("dropin", "fast", {}),
+    # The fast path takes a name the house knows (its people and rooms), which a
+    # test house hasn't got: marked like "tell the kitchen ...".
+    "call Mom": ("dropin", "llm", {}),
+    "call the kitchen": ("dropin", "llm", {}),
     "any messages": ("friend_houses", "fast", {}),
     "read my messages": ("friend_houses", "fast", {}),
     "hang up": ("dropin", "fast", {}),
@@ -367,6 +396,10 @@ PHRASES: dict[str, tuple] = {
     "cross milk off the shopping list": ("lists", "fast", {}),
     "clear the shopping list": ("lists", "fast", {}),
     "what lists do I have": ("lists", "fast", {}),
+    "start the goodnight routine": ("routines", "fast", {}),
+    "let's cook chili": ("cooking", "fast", {}),
+    "start cooking lasagna": ("cooking", "fast", {}),
+    "stop cooking": ("cooking", "fast", {}),
     "my name is Sarah": ("voice_profile", "fast", {}),
     "who am I": ("voice_profile", "fast", {}),
     "forget me": ("voice_profile", "fast", {}),
@@ -378,6 +411,8 @@ PHRASES: dict[str, tuple] = {
     "scan this to Documents": ("printing", "fast", {}),
     "scan this letter": ("printing", "fast", {}),
     "stop printing": ("printing", "fast", {}),
+    "what's the Wi-Fi password": ("guest_wifi", "fast", {}),
+    "print the Wi-Fi card": ("guest_wifi", "fast", {}),
     "read me the lease": ("documents", "fast", {}),
     "read it back": ("documents", "fast", {}),
     "continue reading": ("documents", "fast", {}),

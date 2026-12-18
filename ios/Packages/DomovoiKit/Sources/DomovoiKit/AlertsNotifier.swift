@@ -52,6 +52,8 @@ public enum AlertsPayloadKey {
     public static let serverKey = "domovoi.server_key"
     public static let chatThread = "domovoi.chat_thread"
     public static let chatTitle = "domovoi.chat_title"
+    /// A Friend houses tap's tab: `"shares"` for a share's notification.
+    public static let fhTab = "domovoi.fh_tab"
 }
 
 /// One notification, as data.

@@ -263,6 +263,9 @@ async def handle(device_id: str, noise_hex: str, raw_request: dict[str, Any], pi
         elif request.op == "chat.send":
             async for out in _send(viewer, request, picture_b64, household):
                 yield out
+        elif request.op == wire.LOOKUP:
+            async for out in _lookup(viewer, request, household):
+                yield out
         else:  # pragma: no cover — every op is named above
             yield err("bad_request", "unknown op")
     except HTTPException as e:
@@ -324,7 +327,10 @@ async def _history(viewer: Viewer, request: wire.Request, household: str | None)
     page = [away_message(m) for m in messages[-request.limit:]]
     more = len(messages) > len(page)
     # The AI-off notice, as the home route says it (chat_api.ai_off_fields).
-    off = {"ai_off": bool(out.get("ai_off")), "ai_off_notice": out.get("ai_off_notice")}
+    off = {"ai_off": bool(out.get("ai_off")), "ai_off_notice": out.get("ai_off_notice"),
+           # 1.6.0: this house answers a lookup card's buttons from away
+           # (chat.lookup); an older one leaves the key out.
+           "lookup_cards": True}
     body = {"thread": out["thread"], "messages": page, "more": more, **off}
     while page and _size(body) > MAX_RESP:
         page = page[1:]
@@ -628,6 +634,64 @@ async def _start_send(viewer: Viewer, request: wire.Request, picture_b64: str, h
         except BaseException:
             await _end_admin_session(admin_token)
             raise
+
+
+# ─── chat.lookup ─────────────────────────────────────────────────────────
+
+
+async def _lookup(viewer: Viewer, request: wire.Request, household: str | None) -> AsyncIterator[str]:
+    """``chat.lookup`` (1.6.0): the answer to a web-lookup permission card
+    (``stats.lookup_card`` on an assistant row), through the home route
+    ``POST /api/chat/threads/{id}/lookups/{message_id}``: ``once`` / ``chat``
+    look it up and answer, ``no`` answers without looking. The reply is a
+    run like a send's (one at a time per device, stored whoever listens,
+    ``chat.stream`` and ``chat.cancel`` reach it); its RESP names the
+    card's row."""
+    setup = asyncio.get_running_loop().create_task(_start_lookup(viewer, request, household))
+    result = await asyncio.shield(setup)
+    if isinstance(result, str):
+        yield result
+        return
+    started, q = result
+    yield line("resp", {"chat_id": started.chat_id, "message_id": started.message_id})
+    async for out in _follow(started, q):
+        yield out
+
+
+async def _start_lookup(viewer: Viewer, request: wire.Request, household: str | None
+                        ) -> str | tuple[Run, asyncio.Queue]:
+    from web.backend.api import chat as chat_api
+
+    device_id = viewer.device_id
+    assert device_id is not None and request.chat_id is not None and request.message_id is not None
+    assert request.decision is not None
+    lock = _LOCKS.setdefault(device_id, asyncio.Lock())
+    async with lock:
+        try:
+            busy = running_run(device_id)
+            if busy is not None:
+                raise _Refused("busy", f"chat {busy.chat_id} is still answering", chat_id=busy.chat_id)
+            # The home route's own gate (chat.SEND): AI off is refused.
+            chat_api._require_ai()
+            req = build_request(device_id, household)
+            try:
+                response = await chat_api.decide_lookup(
+                    req, chat_api.LookupDecision(decision=request.decision, device_id=device_id),
+                    thread_id=request.chat_id, message_id=request.message_id, viewer=viewer)
+            except HTTPException as e:
+                if e.status_code == 404 and "lookup card" in str(e.detail):
+                    raise _Refused("not_found", "there's no lookup card there") from e
+                if e.status_code == 409 and (e.headers or {}).get(ai_features.REFUSAL_HEADER) is None:
+                    raise _Refused("already_answered", "that lookup card was already answered") from e
+                raise
+            started = Run(device_id, request.chat_id, request.message_id)
+            q = started.listen()
+            _RUNS[device_id] = started
+            started.task = asyncio.get_running_loop().create_task(
+                _drive(started, response), name="away-chat-lookup")
+            return started, q
+        except _Refused as e:
+            return err(e.code, e.detail, **e.extra)
 
 
 def _sse(buffer: str) -> tuple[list[tuple[str, Any]], str]:

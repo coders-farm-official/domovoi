@@ -303,9 +303,8 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The admin's "My chats" / "All chats in the house" (1.5.0), only when
-    /// the server's answers show this phone is an admin
-    /// (``ChatModel/offersScope``).
+    /// The admin's "My chats" / "All chats in the house" (1.5.0), only while
+    /// this phone is signed in as an admin (``ChatModel/offersScope``, CH-08).
     @ViewBuilder
     private func scopeFilter(_ chat: ChatModel) -> some View {
         if chat.offersScope {

@@ -235,6 +235,8 @@ class World:
         _write(w, "pyproject.toml", _pyproject("1.0.0-rc1"))
         _write(w, "android/app/build.gradle.kts", '        versionName = "1.0.0-rc1"\n')
         _write(w, "android/release.json", '{"manifest_version": 1, "release": null}\n')
+        # The iPhone's own version (its SBOM names it, 1.6.0).
+        _write(w, "ios/project.yml", '    MARKETING_VERSION: "1.0.0"\n    CURRENT_PROJECT_VERSION: "26102701"\n')
         _write(w, "docs/RELEASE_NOTES.md", NOTES_RC1)
         _write(w, "scripts/linux/provision.sh", PROVISION)
         _write(w, "windows/installer/pins.iss", _pins("1" * 40, "0" * 64))
@@ -1718,11 +1720,15 @@ def test_plan_refuses_a_tag_on_github_elsewhere_or_a_finished_release(tmp_path, 
 
 # ─── the SBOMs (--sbom-dir) and the provenance line (--provenance) ───────
 
-def _sboms(d: Path, version: str, app: str | None = None, *, extra: dict[str, bytes] | None = None) -> Path:
+def _sboms(d: Path, version: str, app: str | None = None, *, extra: dict[str, bytes] | None = None,
+           ios: str | None = "1.0.0") -> Path:
     """What release.yml's sbom job hands finish-release: CycloneDX JSON
-    naming the release (the app's: its versionName)."""
+    naming the release (the app's: its versionName; the iPhone's: its own
+    MARKETING_VERSION, the World's 1.0.0)."""
     d.mkdir(parents=True, exist_ok=True)
     named = {fr.SERVER_SBOM_ASSET: version, fr.WEB_SBOM_ASSET: version}
+    if ios is not None:
+        named[fr.IOS_SBOM_ASSET] = ios
     if app is not None:
         named[fr.ANDROID_SBOM_ASSET] = app
     for name, v in named.items():
@@ -1735,7 +1741,7 @@ def _sboms(d: Path, version: str, app: str | None = None, *, extra: dict[str, by
 
 @requires_git
 def test_the_sboms_are_attached_summed_and_listed(tmp_path, monkeypatch):
-    """Path a: the server's, the web's and the app's SBOM go up before
+    """Path a: the server's, the web's, the app's and the iPhone's SBOM go up before
     SHA256SUMS, which lists them; the notes name them and, with
     --provenance, how to check where a file was built. A re-run finds them
     on the release and takes them as its own."""
@@ -1744,9 +1750,9 @@ def test_the_sboms_are_attached_summed_and_listed(tmp_path, monkeypatch):
     assert w.run("--sbom-dir", str(d), "--provenance") == 0
     sha = {n: hashlib.sha256((d / n).read_bytes()).hexdigest() for n in fr.SBOM_ASSETS}
     sums = (w.stage / "SHA256SUMS").read_text(encoding="ascii").splitlines()
-    assert sums[-3:] == [f"{sha[n]}  {n}" for n in fr.SBOM_ASSETS]
+    assert sums[-4:] == [f"{sha[n]}  {n}" for n in fr.SBOM_ASSETS]
     (upload,) = w.calls("upload")
-    assert [Path(a).name for a in upload[3:11]] == ["DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, *fr.SBOM_ASSETS, "SHA256SUMS"]
+    assert [Path(a).name for a in upload[3:12]] == ["DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, *fr.SBOM_ASSETS, "SHA256SUMS"]
     rel = w.load()["releases"][w.tag]
     assert set(fr.SBOM_ASSETS) <= {a["name"] for a in rel["assets"]}
     for n in fr.SBOM_ASSETS:
@@ -1774,7 +1780,8 @@ def test_without_provenance_the_notes_promise_none(tmp_path, monkeypatch):
 
 @requires_git
 def test_a_server_only_release_takes_the_server_and_web_sboms_only(tmp_path, monkeypatch):
-    """Path b carries no APKs, so no app SBOM: its APKs' release has it."""
+    """Path b carries no APKs, so no app SBOM: its APKs' release has it. The
+    iPhone's is always there (it ships on the App Store)."""
     w = World(tmp_path, monkeypatch, version="1.0.0")
     _server_only(w)
     with pytest.raises(fr.Refused, match="carries no APKs, so no app SBOM"):
@@ -1783,7 +1790,8 @@ def test_a_server_only_release_takes_the_server_and_web_sboms_only(tmp_path, mon
     assert w.run("--sbom-dir", str(_sboms(tmp_path / "two", "1.0.1"))) == 0
     rel = w.load()["releases"]["v1.0.1"]
     assert sorted(a["name"] for a in rel["assets"]) == sorted(
-        ["DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, "SHA256SUMS", fr.SERVER_SBOM_ASSET, fr.WEB_SBOM_ASSET])
+        ["DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, "SHA256SUMS", fr.SERVER_SBOM_ASSET, fr.WEB_SBOM_ASSET,
+         fr.IOS_SBOM_ASSET])
 
 
 @pytest.mark.parametrize("make, why", [
@@ -1791,6 +1799,8 @@ def test_a_server_only_release_takes_the_server_and_web_sboms_only(tmp_path, mon
     (lambda d: _sboms(d, "1.0.0", app="1.0.0", extra={"x.json": b"{}"}), "takes exactly"),
     (lambda d: _sboms(d, "0.9.9", app="1.0.0"), "another release"),
     (lambda d: _sboms(d, "1.0.0", app="0.9.9"), "another release"),
+    (lambda d: _sboms(d, "1.0.0", app="1.0.0", ios="0.9.9"), "another release"),   # not the tag's iPhone version
+    (lambda d: _sboms(d, "1.0.0", app="1.0.0", ios=None), "takes exactly"),        # no iPhone SBOM
     (lambda d: _sboms(d, "1.0.0", app="1.0.0", extra={fr.WEB_SBOM_ASSET: b"not json"}), "is not JSON"),
     (lambda d: _sboms(d, "1.0.0", app="1.0.0", extra={fr.WEB_SBOM_ASSET: b'{"spdxVersion": "SPDX-2.3"}'}),
      "not a CycloneDX SBOM"),
@@ -1807,7 +1817,8 @@ def test_sboms_that_are_not_this_release_s_are_refused_before_github(tmp_path, m
 
 def test_the_sboms_are_known_to_the_release_check_the_app_s_only_with_apks():
     apk = [{"file": "a.apk", "size": 1, "sha256": "1" * 64}]
-    both = {"assets": [{"name": n} for n in (fr.SERVER_SBOM_ASSET, fr.WEB_SBOM_ASSET, fr.ANDROID_SBOM_ASSET)]}
+    both = {"assets": [{"name": n} for n in (fr.SERVER_SBOM_ASSET, fr.WEB_SBOM_ASSET, fr.ANDROID_SBOM_ASSET,
+                                              fr.IOS_SBOM_ASSET)]}
     with pytest.raises(fr.Refused, match="has no a.apk"):
         fr._check_published_apks(both, apk)
     with pytest.raises(fr.Refused, match="doesn't know: domovoi-android.cdx.json"):
@@ -1818,7 +1829,8 @@ def test_the_sbom_names_are_the_generator_s():
     spec = importlib.util.spec_from_file_location("release_sbom", REPO / "scripts" / "release" / "sbom.py")
     sbom = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sbom)
-    assert (sbom.ASSET_NAMES["server"], sbom.ASSET_NAMES["web"], sbom.ASSET_NAMES["android"]) == fr.SBOM_ASSETS
+    assert (sbom.ASSET_NAMES["server"], sbom.ASSET_NAMES["web"], sbom.ASSET_NAMES["android"],
+            sbom.ASSET_NAMES["ios"]) == fr.SBOM_ASSETS
 
 
 @pytest.mark.parametrize("script", ["android/scripts/release.ps1", "android/scripts/release.sh"])
@@ -2257,3 +2269,60 @@ def test_the_app_tag_and_its_notes_file_are_the_manifest_s_version_name():
     assert (REPO / fr.whats_new_path(rel["version_name"])).is_file()
     assert sorted(e["file"] for e in rel["apks"]) == sorted(
         f"domovoi-{rel['version_name']}-{abi}.apk" for abi in ("arm64-v8a", "armeabi-v7a"))
+
+
+# ─── R8M-ROOT-5: a re-run over a release that holds every upload ─────────
+
+def test_a_rerun_over_a_release_holding_every_uploaded_asset_passes():
+    apk = [{"file": "a.apk", "size": 1, "sha256": "1" * 64}]
+    names = {"a.apk", fr.SETUP_ASSET, fr.TRAY_ASSET, fr.SATELLITE_SETUP_ASSET, fr.SUMS_ASSET, *fr.SIGNATURE_ASSETS,
+             fr.MAC_SETUP_ASSET, *fr.MAC_SIGNATURE_ASSETS, *fr.SBOM_ASSETS, fr.FH_DIRECT_ASSET,
+             fr.provenance_asset("v1.0.0")}
+    rel = {"assets": [{"name": n, "size": 1} for n in sorted(names)]}
+    fr._check_published_apks(rel, apk, "v1.0.0")           # no Refused: nothing here is "unknown"
+    rel["assets"].append({"name": "stray.bin", "size": 1})
+    with pytest.raises(fr.Refused, match="doesn't know: stray.bin"):
+        fr._check_published_apks(rel, apk, "v1.0.0")
+
+
+# ─── R8M-ROOT-2: the DAC2 floor is checked on the fallback path too ──────
+
+class _Rev:
+    def __init__(self, files: dict[str, str]):
+        self.files = files
+
+    def git_bytes(self, *args: str):
+        path = args[-1].split(":", 1)[1]
+        return self.files[path].encode("utf-8") if path in self.files else None
+
+
+def _dac2_files(android: str) -> dict[str, str]:
+    return {
+        "domovoi/away/wire.py": 'DAC2_FIRST_VERSION = {"android": "1.6.0", "iphone": "1.0.0"}\n',
+        "android/app/build.gradle.kts": f'android {{\n    versionName = "{android}"\n}}\n',
+        "android/app/src/main/java/com/domovoi/app/away/HybridKem.kt": "// DAC2\n",
+    }
+
+
+def test_the_dac2_floor_stops_a_release_of_an_app_under_its_floor():
+    fr._dac2_floor_check(_Rev(_dac2_files("1.6.0")), "a" * 40)
+    with pytest.raises(fr.Refused, match="android is version 1.5.0"):
+        fr._dac2_floor_check(_Rev(_dac2_files("1.5.0")), "a" * 40)
+
+
+def test_the_dac2_floor_is_skipped_only_for_a_commit_with_no_dac2_file():
+    fr._dac2_floor_check(_Rev({}), "a" * 40)
+    # a handshake file without its floor file is a failure, not a pass
+    files = _dac2_files("1.6.0")
+    del files["domovoi/away/wire.py"]
+    with pytest.raises(fr.Refused, match="can't be checked"):
+        fr._dac2_floor_check(_Rev(files), "a" * 40)
+
+
+def test_every_app_build_and_publish_script_runs_the_dac2_floor_check():
+    for path in ("android/scripts/release.ps1", "android/scripts/release.sh",
+                 "android/scripts/play-bundle.ps1", "android/scripts/play-bundle.sh"):
+        text = (REPO / path).read_text(encoding="utf-8")
+        assert "check_dac2_floor.py" in text, path
+    # finish-release.ps1/.sh hand over to finish_release.py, which runs it on the tag
+    assert "_dac2_floor_check(t, tag_commit)" in (REPO / "scripts/release/finish_release.py").read_text(encoding="utf-8")

@@ -120,8 +120,10 @@ async def test_the_data_volume_is_handed_over_before_the_player_is_made(monkeypa
                                                                        no_nested) -> None:
     docker = FakeDocker(monkeypatch)
     await _create(tmp_path)
-    assert [c[0] for c in docker.calls] == ["run", "run"]
-    chown, make = docker.calls
+    # (then the look at its published ports, mpd_provisioner._check_ports)
+    runs = [c for c in docker.calls if c[0] != "inspect"]
+    assert [c[0] for c in runs] == ["run", "run"]
+    chown, make = runs
     # The one-off: only the right to change owners, no network, gone after.
     assert chown[:2] == ("run", "--rm")
     assert chown[chown.index("--network") + 1] == "none"

@@ -108,6 +108,12 @@ _ELSEWHERE_RE = re.compile(
 )
 
 
+# Domovoi features whose names are also everyday words ("the guest wifi" is
+# Domovoi's Guest Wi-Fi card here, but "the guest wifi on my router" is not):
+# they count only when the question isn't about another device (INT-27).
+_FEATURE_RE = re.compile(r"\bguest (?:wi-?fi|network)\b", re.I)
+
+
 def elsewhere(question: str) -> bool:
     """About another device or service, and not naming Domovoi."""
     q = question or ""
@@ -124,6 +130,8 @@ def is_about_domovoi(question: str, index: Any, *, anchors: Any = ()) -> bool:
         return True
     if elsewhere(question):
         return False
+    if _FEATURE_RE.search(question or ""):
+        return True
     q = (question or "").lower().replace("_", " ")
     # This household's own names: its rooms ("why is the kitchen offline").
     if any(a and re.search(r"\b" + re.escape(str(a).lower().replace("_", " ")) + r"\b", q) for a in anchors):

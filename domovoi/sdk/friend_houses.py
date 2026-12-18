@@ -330,7 +330,8 @@ class FriendHouse:
     house_id: str          # this plugin's id for the friend (plugin_house_id)
     name: FriendText       # the friend's name: shown as plain text, filtered when said
     online: bool
-    has_plugin: bool       # its last CAPS listed this plugin, fresh (§6.8)
+    has_plugin: bool       # its last word listed this plugin (§6.8; a close friend's within 6 h)
+    recent: bool = False   # that word is within 6 hours (always, for a close friend that's reachable)
 
 
 MailHandler = Callable[[str, str, int, Any], Awaitable[Any]]
@@ -378,8 +379,25 @@ class FriendHousesAPI:
         from domovoi.friend_houses import plugin_mail
 
         return [FriendHouse(f["house_id"], FriendText(f["name"]), bool(f["online"]),
-                            bool(f["has_plugin"]))
+                            bool(f["has_plugin"]), bool(f.get("recent", False)))
                 for f in await plugin_mail.friends_for(self.slug)]
+
+    async def refresh(self, house_id: str) -> bool:
+        """Ask that friend's house for its word now (which apps it has),
+        without waiting for a timer: only close friends are asked on one.
+        Returns at once; ``True`` when a request was started, ``False``
+        when one went within the last 10 minutes, the friend is unknown
+        (not one from :meth:`friends`), the plugin isn't running, or Friend
+        Houses is off or dark. When the answer comes, ``on_friends_changed``
+        runs. :class:`NotAllowed` from an open route."""
+        if not self.permitted:
+            return False
+        if not isinstance(house_id, str) or not HOUSE_ID_RE.match(house_id):
+            raise ValueError("house_id is a friend's id from friends()")
+        _refuse_on_open_route()
+        from domovoi.friend_houses import plugin_mail
+
+        return await plugin_mail.refresh_for(self.slug, house_id)
 
     @staticmethod
     def _check_send(house_id: Any, ttl_s: Any, replace_key: Any) -> None:
@@ -476,7 +494,7 @@ class FriendHousesAPI:
         """``async handler()`` runs shortly after ``friends()`` may answer
         differently: "Apps with this friend" or this plugin turned on or off
         for a friend, a friend removed or blocked, a friend's house saying
-        which apps it has (``has_plugin``). Several changes together call it
+        which apps it has (``has_plugin``, ``recent``). Several changes together call it
         once. Not for ``online``, which changes too often: read it when
         needed. Like a mail handler it gets 10 s."""
         self._need_permission()

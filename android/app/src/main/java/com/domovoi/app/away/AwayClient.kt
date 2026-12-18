@@ -12,15 +12,98 @@ import kotlinx.serialization.json.longOrNull
 /**
  * The plain lines away chat shows (the same words on the iPhone).
  */
+/** What the phone knows of how away chat reached a house: null is nothing yet. */
+enum class AwayPqState {
+    /** The current or last connection was DAC2. */
+    Dac2,
+
+    /** The last connection was DAC1 (no v2 document seen: an older house). */
+    Dac1,
+
+    /** A pinned house no longer speaks DAC2 or refuses it: a changed
+     *  commitment, or a signed
+     *  v1 document from a house whose version is unknown or below 1.6.0. */
+    PinBroken,
+
+    /** A pinned house broke by a signed v1 document at the home check, from
+     *  a 1.6.0+ house: its own start-up self-check failed (it signs v2 only
+     *  once that passes). The pin stays broken; only the wording differs. */
+    PinBrokenSelfCheck,
+
+    /** Not pinned, and the home check found a signed v1 document from a
+     *  1.6.0+ house: its own start-up self-check failed. */
+    SelfCheckFailed;
+
+    /** The stored form (Prefs). */
+    val key: String get() = when (this) {
+        Dac2 -> "dac2"
+        Dac1 -> "dac1"
+        PinBroken -> "broken"
+        PinBrokenSelfCheck -> "broken_selfcheck"
+        SelfCheckFailed -> "selfcheck"
+    }
+
+    companion object {
+        fun fromKey(key: String?): AwayPqState? = entries.firstOrNull { it.key == key }
+
+        /** What a connection that just worked leaves [current] as. DAC2
+         *  always wins (it clears the others); a DAC1 connection never
+         *  hides a known self-check failure of the house. */
+        fun afterConnection(current: AwayPqState?, hybrid: Boolean): AwayPqState =
+            if (hybrid) Dac2 else if (current == SelfCheckFailed) SelfCheckFailed else Dac1
+    }
+}
+
 object AwayText {
     const val CONNECTING = "Connecting to your house…"
+    /** Shown on the away chat card while the first enrolment is in flight
+     *  (the house may take up to 45 s to finish its PQ check). */
+    const val ENROLLING = "Setting up a secure link to your house…"
     const val UNREACHABLE = "Can't reach your house."
     const val AWAY_OFF = "Chat from away is turned off on your house."
     const val INTERNET_OFF = "Your house's internet setting doesn't allow chat from away."
     const val NOT_SET_UP = "Away chat isn't set up for this phone any more."
     const val SET_UP_AGAIN = "Away chat needs setting up again at home."
+    /** An UNSIGNED `enrolled: false` (R8-ANDROID-FIXES-3): said softly, the
+     *  keys kept (as the iPhone, AwayStrings.mayNotBeSetUp). */
+    const val MAY_NOT_BE_SET_UP =
+        "Away chat may not be set up for this phone any more. Check it at home: set it up again, or turn it off."
     const val PICTURE = "That picture couldn't be sent."
     const val WRONG = "Something went wrong."
+
+    // The owner's final DAC2 lines for the phone's own away chat card in
+    // Settings (never the word "quantum" in anything shown). Exactly one
+    // shows, by [AwayPqState]; see [pqLine].
+
+    /** Pinned, and the current or last connection used DAC2. */
+    const val FUTURE_PROOF_LINE = "Chat from away is future-proof."
+
+    /** Not pinned and DAC1 was used: an older house. Chat still works. */
+    const val FUTURE_PROOF_NEEDS_UPDATE_LINE =
+        "Your house needs a Domovoi update for future-proof chat from away. Chat still works and is still encrypted."
+
+    /** A pinned house no longer speaks DAC2 or refuses it (a verified signed v1
+     *  document, or a changed commitment; never a close before the house
+     *  answered). No
+     *  override. */
+    const val FUTURE_PROOF_LOST_LINE =
+        "Your house used to have future-proof protection and now doesn't. Connect on your home Wi-Fi to check it."
+
+    /** A 1.6.0+ house that signs v1 documents: its own start-up check of
+     *  DAC2 failed (shown instead of the lines above for that cause). */
+    const val FUTURE_PROOF_SELF_CHECK_LINE =
+        "Your house couldn't turn on future-proof chat — restarting it usually fixes this"
+
+    /** The one DAC2 line for [pinned] and [state], or null for none (nothing
+     *  known yet, or a state that doesn't fit the pin). "Future-proof" is
+     *  never said for a connection that didn't use DAC2. */
+    fun pqLine(pinned: Boolean, state: AwayPqState?): String? = when {
+        state == AwayPqState.PinBroken -> FUTURE_PROOF_LOST_LINE
+        state == AwayPqState.PinBrokenSelfCheck || state == AwayPqState.SelfCheckFailed -> FUTURE_PROOF_SELF_CHECK_LINE
+        state == AwayPqState.Dac2 && pinned -> FUTURE_PROOF_LINE
+        state == AwayPqState.Dac1 && !pinned -> FUTURE_PROOF_NEEDS_UPDATE_LINE
+        else -> null
+    }
 
     /** The house's enrolment answer didn't hold up (R7-TOR-1): nothing kept. */
     const val NOT_SAFE = "Away chat couldn't be set up safely. Try again at home."
@@ -33,6 +116,11 @@ object AwayText {
      *  nothing was set up. */
     const val HOUSE_BUSY = "Your house is busy. Try again shortly."
 
+    /** The house is still starting (R8-DAC2-1: its checks aren't finished,
+     *  the first minutes after a start; enrol answers 503 `starting`).
+     *  Nothing was set up; not an error. */
+    const val HOUSE_STARTING_RETRY = "Your house is still starting. Try again in a minute."
+
     /** The house's own words for an ERR, per code (core-0094). */
     const val BUSY = "Your house is still answering your last message."
     const val RATE = "You're sending messages too fast. Wait a moment."
@@ -44,6 +132,11 @@ object AwayText {
     /** The house's away link is still coming up (state `starting`,
      *  `publishing`, or one this phone doesn't know): keep connecting. */
     const val STARTING = "Your house is getting ready. This can take a minute or two."
+
+    /** The house said it was coming up, the "getting ready" window has passed
+     *  and its onion still can't be found: away chat may have been turned
+     *  off while the phone wasn't connected, which only the house at home can tell. */
+    const val NOT_ANSWERING = "Your house isn't answering. Away chat may be off — check at home."
 
     /** [STARTING] once the house said how long (`seconds_left`, core-0107)
      *  and that time has run out. */
@@ -73,9 +166,59 @@ object AwayText {
     /** Under a message that didn't reach the house (core-0098). */
     const val NOT_SENT = "Not sent. Tap to retry"
 
+    /** Under a message the person took back after a try may have reached the
+     *  house (or that ran out of tries after one did): it may be there. */
+    const val MAY_HAVE_BEEN_SENT = "May have been sent. Tap to retry"
+
+    /** Under a message still going to the house (away chat keeps trying). */
+    const val SENDING = "Sending…"
+
+    /** Under a message that is still waiting: take it back, nothing is sent. */
+    const val DONT_SEND = "Don't send"
+
+    /** At the top of the chat while a message can't reach the house yet
+     *  (its away link takes a few minutes to come back after a restart). */
+    const val RECONNECTING = "Your house is reconnecting. This can take a few minutes after it restarts."
+
     /** A "May I look this up online?" card away: its buttons can't answer
      *  over the away link (core-0099). */
     const val LOOKUP_AT_HOME = "Looking things up online works when you're home."
+
+    /** Answering a lookup card away (1.6.0, `chat.lookup`): someone (or
+     *  another phone) answered it first; the chat is read again. */
+    const val LOOKUP_ANSWERED = "That was already answered."
+
+    /** `not_found`: the card isn't on that message any more. */
+    const val LOOKUP_GONE = "That question isn't there any more."
+
+    /** A card in a chat this phone can only read. */
+    const val LOOKUP_READ_ONLY = "Only someone who can write in this chat can answer this."
+
+    /** The line under a lookup card the house refused to take an answer
+     *  for ([code]: `already_answered`, `not_found`, `busy`, `ai_off`, or
+     *  any other ERR, said as [forErr] says it). */
+    fun forLookupErr(code: String, detail: String = ""): String = when (code) {
+        "already_answered" -> LOOKUP_ANSWERED
+        "not_found" -> LOOKUP_GONE
+        else -> forErr(code, detail)
+    }
+
+    /** What a pending lookup card shows in place of its answers away, or
+     *  null when its buttons work: the house takes `chat.lookup`
+     *  ([lookupCards], `chat.history`'s `lookup_cards: true`) and this
+     *  phone can write in the chat. */
+    fun lookupUnanswerable(lookupCards: Boolean, writable: Boolean): String? = when {
+        !lookupCards -> LOOKUP_AT_HOME
+        !writable -> LOOKUP_READ_ONLY
+        else -> null
+    }
+
+    /** The card's state once answered with [decision], as the home chat marks it. */
+    fun lookupState(decision: String): String = when (decision) {
+        "once" -> "allowed_once"
+        "chat" -> "allowed_chat"
+        else -> "declined"
+    }
 
     /** Turning away chat off from away, when the house couldn't do it now
      *  (ERR unavailable / rate, or no answer): nothing changed. */
@@ -174,12 +317,21 @@ sealed interface SendUpdate {
     /** `chat.stream` found nothing running: the reply is in history. */
     data object NotRunning : SendUpdate
 
-    /** The house refused the request (an ERR): nothing was sent. */
-    data class Refused(val code: String, val detail: String, val retryAfter: Long?) : SendUpdate
+    /** The house refused the request (an ERR): nothing was sent.
+     *  [local]: this phone refused it itself (a reply already being written
+     *  here, a message or picture over the limit) and it never reached the
+     *  house, so it says nothing about the house answering. */
+    data class Refused(val code: String, val detail: String, val retryAfter: Long?, val local: Boolean = false) : SendUpdate
 
     /** The connection dropped mid-reply: the house goes on and stores it;
      *  `chat.stream` picks it up after reconnecting. */
     data class Dropped(val byeCode: String?) : SendUpdate
+}
+
+/** Which house's connection actually carried one request: set (once) when the
+ *  connection is handed out, null for a request that never got one. */
+class AwayCarrier {
+    @Volatile var house: String? = null
 }
 
 /**
@@ -208,7 +360,7 @@ class AwayClient(
     /** Whether a send or a stream holds this phone's one reply now. */
     val replyHeld: Boolean get() = replyLock.isLocked
 
-    private suspend fun single(request: JsonObject): JsonObject = connection().exchange(request) { replies ->
+    private suspend fun single(request: JsonObject, via: AwayCarrier? = null): JsonObject = connection().also { via?.house = it.house }.exchange(request) { replies ->
         for (r in replies) {
             when (r) {
                 is HouseReply.Resp -> return@exchange r.body
@@ -225,8 +377,8 @@ class AwayClient(
 
     /** `chat.list`: `{threads, next}`, newest first (and, from a newer
      *  house, `ai_off` / `ai_off_notice`: [heardAiOff]). */
-    suspend fun list(archived: Boolean = false, cursor: String? = null): JsonObject =
-        single(AwayWire.list(archived = archived, cursor = cursor)).also(::hearAiOff)
+    suspend fun list(archived: Boolean = false, cursor: String? = null, via: AwayCarrier? = null): JsonObject =
+        single(AwayWire.list(archived = archived, cursor = cursor), via).also(::hearAiOff)
 
     private fun hearAiOff(answer: JsonObject) {
         AwayAiOff.of(answer)?.let(heardAiOff)
@@ -293,7 +445,17 @@ class AwayClient(
      * house answers the first send again (§4.3), so a retry of the same
      * message passes the same one.
      */
-    fun send(chatId: Long?, text: String, picture: ByteArray? = null, clientId: String = AwayWire.newClientId()): Flow<SendUpdate> =
+    fun send(
+        chatId: Long?,
+        text: String,
+        picture: ByteArray? = null,
+        clientId: String = AwayWire.newClientId(),
+        /** Called once the connection is open and the request is about to be
+         *  written: from then on the house may have the message (never called
+         *  for a try that failed to connect or was refused here). */
+        onWriting: () -> Unit = {},
+        via: AwayCarrier? = null,
+    ): Flow<SendUpdate> =
         flow {
             if (AwayWire.codePoints(text) > AwayWire.MAX_TEXT) {
                 emit(refusedHere("too_long", "the message is over 32,000 characters"))
@@ -305,7 +467,7 @@ class AwayClient(
             }
             val info = picture?.let { PictureInfo.jpeg(it) }
             val conn = try {
-                connection()
+                connection().also { via?.house = it.house }
             } catch (e: AwayDropped) {
                 // Never reached the house (silence, Tor, no keys): said, not thrown.
                 emit(SendUpdate.Dropped(e.byeCode))
@@ -323,6 +485,7 @@ class AwayClient(
                 return@flow
             }
             try {
+                onWriting()
                 conn.exchange(AwayWire.send(chatId, clientId, text, info), picture) { replies -> follow(replies) { emit(it) } }
             } catch (e: TooLarge) {
                 emit(refusedHere("too_long", "the message is too long"))
@@ -333,9 +496,9 @@ class AwayClient(
 
     /** `chat.stream`: pick up this phone's reply still being written in
      *  [chatId] (after a drop, or reopening the chat). */
-    fun stream(chatId: Long): Flow<SendUpdate> = flow {
+    fun stream(chatId: Long, via: AwayCarrier? = null): Flow<SendUpdate> = flow {
         val conn = try {
-            connection()
+            connection().also { via?.house = it.house }
         } catch (e: AwayDropped) {
             emit(SendUpdate.Dropped(e.byeCode))
             return@flow
@@ -351,9 +514,33 @@ class AwayClient(
         }
     }
 
+    /**
+     * `chat.lookup` (1.6.0): answer the web-lookup card on [messageId] in
+     * [chatId] (`once`, `chat` or `no`). It counts as a send: one running
+     * reply on this phone, and the reply streams in as a send's does (its
+     * [SendUpdate.Stored] names the card's row).
+     */
+    fun lookup(chatId: Long, messageId: Long, decision: String, via: AwayCarrier? = null): Flow<SendUpdate> = flow {
+        val conn = try {
+            connection().also { via?.house = it.house }
+        } catch (e: AwayDropped) {
+            emit(SendUpdate.Dropped(e.byeCode))
+            return@flow
+        }
+        if (!replyLock.tryLock()) {
+            emit(refusedHere("busy", "a reply is still being written"))
+            return@flow
+        }
+        try {
+            conn.exchange(AwayWire.lookup(chatId, messageId, decision)) { replies -> follow(replies) { emit(it) } }
+        } finally {
+            replyLock.unlock()
+        }
+    }
+
     private fun refusedHere(code: String, detail: String): SendUpdate.Refused {
         log("refused on this phone: $code")
-        return SendUpdate.Refused(code, detail, null)
+        return SendUpdate.Refused(code, detail, null, local = true)
     }
 
     private fun op(request: JsonObject): String = (request["op"] as? JsonPrimitive)?.contentOrNull ?: "?"
@@ -411,7 +598,8 @@ class AwayClient(
         emit(SendUpdate.Dropped(null))
     }
 
-    private companion object {
+    companion object {
+        /** The logcat tag of every away line (`adb logcat -s AwayChat`). */
         const val TAG = "AwayChat"
     }
 }

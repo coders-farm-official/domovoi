@@ -678,12 +678,14 @@ class HomeModelsTest {
         // People: they are Settings sections.
         val all = everythingTiles(Capabilities.EMPTY, shared = false)
         assertEquals(
-            listOf(Route.Podcasts, Route.Audiobooks, Route.News, Route.Calendar, Route.Lists, Route.Files,
-                Route.Settings, Route.Manual),
+            listOf(Route.Podcasts, Route.Audiobooks, Route.Photos, Route.News, Route.Calendar, Route.Lists, Route.Routines,
+                Route.Recipes, Route.Files, Route.Settings, Route.Manual),
             all,
         )
         assertEquals(
-            listOf(Route.Podcasts, Route.Audiobooks, Route.Calendar, Route.Lists, Route.Settings, Route.Manual),
+            // Photos stays on a shared screen (its people tab doesn't).
+            listOf(Route.Podcasts, Route.Audiobooks, Route.Photos, Route.Calendar, Route.Lists, Route.Routines, Route.Recipes,
+                Route.Settings, Route.Manual),
             everythingTiles(Capabilities.EMPTY, shared = true),
         )
         val radio = ourCaps(CAP_STATIONS)
@@ -691,15 +693,15 @@ class HomeModelsTest {
     }
 
     @Test fun theGridIsGroupedAsTheDrawerIs() {
-        // The default bar takes Music and Videos: Media keeps Podcasts and
-        // Audiobooks under its heading, Tools keeps all three; Settings and
+        // The default bar takes Music and Videos: Media keeps Podcasts,
+        // Audiobooks and Photos under its heading, Tools keeps all three; Settings and
         // the manual close it, unheaded.
         val media = DefaultNav.groups.first { it.id == "media" }
         val tools = DefaultNav.groups.first { it.id == "tools" }
         assertEquals(
             listOf(
-                TileRun(media, listOf(Route.Podcasts, Route.Audiobooks)),
-                TileRun(tools, listOf(Route.News, Route.Calendar, Route.Lists, Route.Files)),
+                TileRun(media, listOf(Route.Podcasts, Route.Audiobooks, Route.Photos)),
+                TileRun(tools, listOf(Route.News, Route.Calendar, Route.Lists, Route.Routines, Route.Recipes, Route.Files)),
                 TileRun(null, listOf(Route.Settings, Route.Manual)),
             ),
             tileRuns(everythingTiles(Capabilities.EMPTY, shared = false)),

@@ -69,7 +69,13 @@ struct FileSheetView: View {
         case .read(let entry):
             FileTextSheet(entry: entry, files: files, model: model)
         case .look(let entry):
-            FileImageSheet(entry: entry, files: files, model: model)
+            // Another house's picture is never decoded in this app: Apple's
+            // previewer takes it (R8-IOS-FRIENDS-1).
+            if entry.isReceived {
+                FriendPictureSheet(entry: entry, files: files, model: model)
+            } else {
+                FileImageSheet(entry: entry, files: files, model: model)
+            }
         case .move(let entry):
             FileMoveSheet(entry: entry, files: files, model: model)
         case .bring(let entry):
@@ -383,11 +389,13 @@ struct FileImportSheet: View {
                                                 .font(.subheadline)
                                                 .fixedSize(horizontal: false, vertical: true)
                                                 .multilineTextAlignment(.leading)
-                                            Text(target.pickerDetail)
-                                                .font(.caption)
-                                                .foregroundStyle(Color.fgMuted)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                                .multilineTextAlignment(.leading)
+                                            if !target.pickerDetail.isEmpty {
+                                                Text(target.pickerDetail)
+                                                    .font(.caption)
+                                                    .foregroundStyle(Color.fgMuted)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                    .multilineTextAlignment(.leading)
+                                            }
                                         }
                                         Spacer(minLength: 0)
                                     }

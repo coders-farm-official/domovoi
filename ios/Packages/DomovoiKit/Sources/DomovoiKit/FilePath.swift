@@ -110,6 +110,20 @@ public enum FilePath {
 
     public static let move = "/api/files/move"
     public static let importFile = "/api/files/import"
+    /// "Make my own copy" of a file received from a friend house (1.6.0).
+    public static let makeOwnCopy = "/api/files/make-own-copy"
+
+    /// `{library_id, path, to_path, device_id}`: the copy goes beside the
+    /// file, in its own folder, as the dashboard sends it.
+    public nonisolated static func ownCopyBody(libraryID: String, rel: String, deviceID: String) -> Data {
+        let folder = rel.contains("/") ? String(rel[..<(rel.lastIndex(of: "/") ?? rel.endIndex)]) : ""
+        var out = #"{"library_id":"# + VideoPath.quoted(libraryID)
+        out += #","path":"# + VideoPath.quoted(rel)
+        out += #","to_path":"# + VideoPath.quoted(folder)
+        out += #","device_id":"# + VideoPath.quoted(deviceID)
+        out += "}"
+        return Data(out.utf8)
+    }
 
     /// Where a delete would go, if this app could make one.
     ///

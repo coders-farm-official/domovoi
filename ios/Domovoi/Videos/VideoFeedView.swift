@@ -1,5 +1,6 @@
 import AVFoundation
 import DomovoiKit
+import os
 import SwiftUI
 
 /// The full-screen vertical swipe feed.
@@ -32,6 +33,12 @@ struct VideoFeedView: View {
     let posters: VideoPosterStore
     let model: ShellModel
 
+    /// Photos (1.6.0) opens one video here, at the moment a search matched:
+    /// no position is saved for it (as Android's Photos), and the close is
+    /// Photos' own rather than the Videos screen's.
+    private let savesPositions: Bool
+    private let onClose: (() -> Void)?
+
     @State private var feed: VideoFeedModel?
     @State private var engine = FeedEngine()
 
@@ -47,7 +54,13 @@ struct VideoFeedView: View {
     /// Whether the pager has been put on the page the feed opened on.
     @State private var jumped = false
 
+    /// Set when a re-proof reloads a video the viewer had paused, so it comes
+    /// back paused.
+    @State private var reloadPaused = false
+
     @Environment(\.scenePhase) private var scenePhase
+
+    private static let log = Logger(subsystem: "com.domovoi.app", category: "videofeed")
 
     /// Seeds ``pageKey`` with the video the feed was opened on.
     ///
@@ -70,11 +83,20 @@ struct VideoFeedView: View {
     /// Opening on the first video hid this completely, which is every feed
     /// opened from the recently-played strip and the first tile in the grid —
     /// the two things a person tries first.
-    init(open: OpenVideoFeed, videos: VideosModel, posters: VideoPosterStore, model: ShellModel) {
+    init(
+        open: OpenVideoFeed,
+        videos: VideosModel,
+        posters: VideoPosterStore,
+        model: ShellModel,
+        savesPositions: Bool = true,
+        onClose: (() -> Void)? = nil
+    ) {
         self.open = open
         self.videos = videos
         self.posters = posters
         self.model = model
+        self.savesPositions = savesPositions
+        self.onClose = onClose
         let start = open.videos.indices.contains(open.start)
             ? open.videos[open.start].id
             : nil
@@ -97,7 +119,13 @@ struct VideoFeedView: View {
         .preferredColorScheme(.dark)
         .task {
             if feed == nil { feed = build() }
+            // A phase that was already `.background` when the view appeared
+            // never fires `onChange`: the feed left the screen before it began.
+            if scenePhase == .background { _ = feed?.leftForeground(atMs: 0) }
             engine.begin()
+            // The network moved or the phone was pointed at another server:
+            // the item's URL carries the token and its proof is gone.
+            feed?.watchProof(in: model.container) { reprove(playing: engine.wantsToPlay) }
             // Normally already the right key, from `init`. Still written for
             // a queue the model trimmed on the way in, where `showing` is not
             // the row `open.start` pointed at.
@@ -107,6 +135,7 @@ struct VideoFeedView: View {
         .onDisappear {
             // The last save, then the player let go. Before `end()`, because
             // `end()` empties the player and the position would read zero.
+            feed?.stopWatchingProof()
             feed?.tick(positionSec: engine.positionSec, durationSec: engine.durationSec)
             engine.end()
         }
@@ -129,7 +158,7 @@ struct VideoFeedView: View {
         // on, so the close carries no key and the grid stays where it is.
         .onChange(of: feed?.isEmpty) { _, empty in
             guard empty == true else { return }
-            videos.feedClosed(on: nil)
+            if let onClose { onClose() } else { videos.feedClosed(on: nil) }
         }
         // The list behind the feed loaded another page.
         //
@@ -180,10 +209,34 @@ struct VideoFeedView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
-                if away.onReturn() { engine.play() }
-            case .background, .inactive:
+                // Never replay the old item: it was minted under a proof
+                // that may be gone (R8M-PHONES-1). Dropped on the way out
+                // (below) or dropped here, then asked for again.
+                let resume = away.onReturn()
+                if feed?.returnedToForeground() == true {
+                    Self.log.notice("videofeed: returned, loading again under a fresh proof")
+                    reloadPaused = !(feed?.playOnReturn(wasPlaying: resume) ?? resume)
+                    if let feed { Task { await activate(page: feed.current) } }
+                } else {
+                    reprove(playing: resume)
+                }
+            case .inactive:
                 if away.onLeave(playing: engine.wantsToPlay) { engine.pause() }
                 feed?.tick(positionSec: engine.positionSec, durationSec: engine.durationSec)
+            case .background:
+                // The app can be suspended from here, with the item's
+                // address, token included, still in the player: let go of it
+                // now, and come back for it under a fresh proof
+                // (R8M-PHONES-1). Position and whether it played are read
+                // **before** the drop.
+                if away.onLeave(playing: engine.wantsToPlay) { engine.pause() }
+                feed?.tick(positionSec: engine.positionSec, durationSec: engine.durationSec)
+                if feed?.leftForeground(atMs: engine.positionMs) == true {
+                    engine.dropItem()
+                    Self.log.notice("videofeed: left foreground, item dropped")
+                } else {
+                    Self.log.notice("videofeed: left foreground, nothing loaded to drop")
+                }
             @unknown default:
                 break
             }
@@ -305,8 +358,10 @@ struct VideoFeedView: View {
         let order = open.videos
         let byKey = Dictionary(order.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let screen = videos
+        let keeps = savesPositions
         let save: @MainActor (FeedVideo, Int64, Int64?, Bool) -> Void = {
             entry, positionSec, durationSec, ended in
+            guard keeps else { return }
             // The row, not the feed entry: the save needs the library id and
             // the path, and the feed entry carries neither.
             guard let row = byKey[entry.key] else { return }
@@ -329,7 +384,8 @@ struct VideoFeedView: View {
             startIndex: open.start,
             resumeSec: open.resumeSec,
             persist: save,
-            loadMore: more
+            loadMore: more,
+            offScreen: model.container.identity.isBackgrounded
         )
     }
 
@@ -338,8 +394,22 @@ struct VideoFeedView: View {
     /// The URL is built here, per activation, and **not** when the feed
     /// opened: it carries the household token and may only be minted while
     /// the server has proved itself (``VideoStream``).
+    private func reprove(playing: Bool) {
+        // Nothing in the player is nothing to drop: an activation already
+        // waiting on a fresh proof is the answer to this loss too, and a
+        // second drop here would only restart it.
+        guard let feed, feed.loaded != nil, engine.hasItem else { return }
+        let at = engine.positionMs
+        engine.dropItem()
+        feed.proofGone(atMs: at)
+        reloadPaused = !playing
+        Task { await activate(page: feed.current) }
+    }
+
     private func activate(page: Int) async {
         guard let feed else { return }
+        // Off screen nothing is asked for: the return activates it.
+        guard feed.activationAllowed() else { return }
         let action = feed.settled(
             on: page,
             leavingAtSec: engine.positionSec,
@@ -351,15 +421,38 @@ struct VideoFeedView: View {
         case .play:
             engine.play()
         case .load(let video, let startMs):
-            do throws(DomovoiError) {
-                let url = try await VideoStream.url(for: video.streamPath, in: model.container)
-                // The page may have moved on while the proof was taken.
-                guard feed.loaded?.key == video.key else { return }
-                engine.onLoop = { [weak feed] duration in feed?.looped(durationSec: duration) }
-                engine.load(url, startMs: startMs)
-            } catch let trouble {
-                feed.refused(trouble)
+            // An address minted while the gate's epoch moves is not loaded:
+            // the epoch is read before asking and again after, with no
+            // suspension between the second read and the load.
+            for _ in 0..<3 {
+                let mark = feed.markProof(in: model.container)
+                do throws(DomovoiError) {
+                    let url = try await VideoStream.url(for: video.streamPath, in: model.container)
+                    guard feed.loaded?.key == video.key else { return }
+                    // Left the screen while the address was being made: it is
+                    // not loaded, and the return loads it afresh.
+                    guard feed.activationAllowed(resumeAtMs: startMs) else { return }
+                    guard feed.proofIsCurrent(mark, in: model.container) else {
+                        // Dropped (or the app left) meanwhile: whoever
+                        // dropped it re-activates. Only the gate's own
+                        // epoch moving leaves nobody to, so go round again.
+                        if !feed.proofIsCurrent(mark.model) { return }
+                        continue
+                    }
+                    engine.onLoop = { [weak feed] duration in feed?.looped(durationSec: duration) }
+                    let hold = reloadPaused
+                    reloadPaused = false
+                    engine.load(url, startMs: startMs, autoplay: !hold)
+                    // The address was minted under a proof taken in that
+                    // call: its ten minutes count from here (``ProofLease``).
+                    feed.proofTaken()
+                    return
+                } catch let trouble {
+                    feed.refused(trouble)
+                    return
+                }
             }
+            feed.proofKeptMoving()
         }
     }
 
@@ -480,7 +573,7 @@ struct VideoFeedView: View {
             HStack {
                 Spacer()
                 Button {
-                    videos.feedClosed(on: feed.closingKey)
+                    if let onClose { onClose() } else { videos.feedClosed(on: feed.closingKey) }
                 } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.semibold))

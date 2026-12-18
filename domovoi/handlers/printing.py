@@ -483,6 +483,8 @@ class PrintingHandler(Handler):
         path = lookup.resolve(doc_rel)
         if path is None:
             return self._reply(ctx, "That document isn't in Documents any more.")
+        if await lookup.from_friend(path):
+            return self._reply(ctx, lookup.FROM_FRIEND)
         title = path.stem
         try:
             pages, r = await jobs.count_pages(path, filename=path.name, title=title, row=row, wanted=wanted)
@@ -524,6 +526,8 @@ class PrintingHandler(Handler):
         path = lookup.resolve(str(data.get("doc") or ""))
         if path is None:
             return self._reply(ctx, "That document isn't in Documents any more.")
+        if await lookup.from_friend(path):
+            return self._reply(ctx, lookup.FROM_FRIEND)
         try:
             await jobs.submit(path, filename=path.name, title=str(data.get("title") or path.stem),
                               printer_id=data.get("printer_id"), wanted=data.get("wanted") or {},

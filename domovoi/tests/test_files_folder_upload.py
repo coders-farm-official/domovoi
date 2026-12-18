@@ -348,3 +348,65 @@ def test_multipart_upload_no_longer_reads_files_whole(setup, monkeypatch):
     assert r.status_code == 200, r.text
     assert calls == []
     assert (setup["books"] / "a.mp3").read_bytes() == b"abc" * 1000
+
+
+# ─── R8M-ARCHIVES-2: no write lands in a withheld folder ─────────────────────
+
+
+STAGING = ".domovoi-upload-staging"
+
+
+@pytest.fixture
+def staged(setup):
+    d = setup["books"] / "Phone backups" / STAGING
+    d.mkdir(parents=True)
+    part = d / "abc.part"
+    part.write_bytes(b"the phone's bytes")
+    return setup, part
+
+
+def test_upload_stream_into_the_staging_folder_is_refused(staged):
+    setup, part = staged
+    with _client() as c:
+        r = _put(c, "abc.part", b"other bytes", path=f"Phone backups/{STAGING}", on_conflict="replace")
+        r2 = _put(c, "new.bin", b"other bytes", path=f"Phone backups/{STAGING}")
+    assert r.status_code == 404 and r2.status_code == 404
+    assert part.read_bytes() == b"the phone's bytes"
+    assert sorted(p.name for p in part.parent.iterdir()) == ["abc.part"]
+
+
+def test_multipart_upload_into_the_staging_folder_is_refused(staged):
+    setup, part = staged
+    with _client() as c:
+        r = c.post("/api/files/upload", data={
+            "library_id": "core:audiobooks", "path": f"Phone backups/{STAGING}", "device_id": "browser-test"},
+            files=[("files", ("abc.part", b"other bytes", "application/octet-stream"))], headers=XRW)
+    assert r.status_code == 404
+    assert part.read_bytes() == b"the phone's bytes"
+
+
+def test_a_new_folder_inside_the_staging_folder_is_refused(staged):
+    setup, part = staged
+    with _client() as c:
+        r = c.post("/api/files/upload", data={
+            "library_id": "core:audiobooks", "path": f"Phone backups/{STAGING}/sub",
+            "device_id": "browser-test", "create_dir": "true"},
+            files=[("files", ("a.bin", b"x", "application/octet-stream"))], headers=XRW)
+    assert r.status_code == 404
+    assert not (part.parent / "sub").exists()
+
+
+def test_upload_check_does_not_look_inside_the_staging_folder(staged):
+    setup, part = staged
+    with _client() as c:
+        r = c.post("/api/files/upload-check", json={
+            "library_id": "core:audiobooks", "path": f"Phone backups/{STAGING}",
+            "rel_paths": ["abc.part"], "device_id": "browser-test"}, headers=XRW)
+    assert r.status_code == 404
+
+
+def test_an_ordinary_folder_beside_it_still_takes_uploads(staged):
+    setup, _ = staged
+    with _client() as c:
+        r = _put(c, "a.mp3", b"x", path="Phone backups")
+    assert r.status_code == 200 and (setup["books"] / "Phone backups" / "a.mp3").exists()

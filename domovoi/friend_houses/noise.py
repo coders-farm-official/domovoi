@@ -126,6 +126,13 @@ class CipherState:
             return plaintext
         return self._aead().encrypt(self._next_nonce(), plaintext, ad)
 
+    def rekey(self) -> None:
+        """Noise's ``Rekey()`` (spec 11.3): ``k = ENCRYPT(k, 2^64-1, "",
+        zeros(32))[:32]``. The nonce counter carries on."""
+        assert self._key is not None
+        nonce = b"\x00\x00\x00\x00" + struct.pack("<Q", _MAX_NONCE)
+        self._key = ChaCha20Poly1305(self._key).encrypt(nonce, bytes(32), b"")[:32]
+
     def decrypt(self, ad: bytes, ciphertext: bytes) -> bytes:
         if self._key is None:
             return ciphertext
@@ -351,18 +358,53 @@ class Handshake:
         send, recv = (c1, c2) if self.initiator else (c2, c1)
         return Transport(send, recv, self.handshake_hash)
 
+    @property
+    def chaining_key(self) -> bytes:
+        """The final chaining key ``ck`` (for the hybrid combiner)."""
+        if self._result is None:
+            raise NoiseError("handshake not complete")
+        return self._ss.ck
+
+    def hybrid_transport(self, ss_kem: bytes, ek: bytes, ct: bytes, label: bytes) -> Transport:
+        """The channel keyed by the hybrid combiner instead of ``Split()``
+        (PQ-HYBRID 2.2, :func:`domovoi.friend_houses.pq.combine`): the
+        ML-KEM secret mixed with ``ck`` under the transcript ``h``. Its
+        :attr:`Transport.handshake_hash` is ``h_pq``."""
+        from domovoi.friend_houses import pq
+
+        k_i2r, k_r2i, h_pq = pq.combine(ss_kem, self.chaining_key, self.handshake_hash, ek, ct, label)
+        i2r, r2i = CipherState(k_i2r), CipherState(k_r2i)
+        send, recv = (i2r, r2i) if self.initiator else (r2i, i2r)
+        return Transport(send, recv, h_pq, hybrid=True)
+
 
 class Transport:
-    """The encrypted channel after a handshake: one counter per direction."""
+    """The encrypted channel after a handshake: one counter per direction.
 
-    def __init__(self, send: CipherState, recv: CipherState, handshake_hash: bytes) -> None:
+    A hybrid channel (``hybrid``) also rekeys: each side rekeys its own
+    sending direction (:meth:`rekey_send`, after telling the other end with
+    a REKEY frame sent under the old key) and the other side its receiving
+    one (:meth:`rekey_recv`) right after reading that frame."""
+
+    def __init__(self, send: CipherState, recv: CipherState, handshake_hash: bytes,
+                 *, hybrid: bool = False) -> None:
         self._send = send
         self._recv = recv
         self.handshake_hash = handshake_hash
+        self.hybrid = hybrid
+        self.sent_since_rekey = 0
+
+    def rekey_send(self) -> None:
+        self._send.rekey()
+        self.sent_since_rekey = 0
+
+    def rekey_recv(self) -> None:
+        self._recv.rekey()
 
     def encrypt(self, plaintext: bytes) -> bytes:
         if len(plaintext) + TAGLEN > MAX_MESSAGE:
             raise NoiseError("message too large")
+        self.sent_since_rekey += 1
         return self._send.encrypt(b"", plaintext)
 
     def decrypt(self, ciphertext: bytes) -> bytes:

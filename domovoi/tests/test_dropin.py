@@ -261,13 +261,24 @@ async def test_end_not_in_call():
 
 async def test_confirmation_accept():
     import time
+
+    from domovoi import dropin_common
+
     app = make_app()
+    ask = dropin_common.note_ask(app, "kitchen", "office")
     r = await DropInHandler().handle_confirmation(
-        "core.dropin_invite", {"initiator_room": "office", "expires_at": time.time() + 30},
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask, "expires_at": time.time() + 30},
         True, ctx_for("kitchen", app), None
     )
     assert r.dropin_action == "accept"
     assert r.dropin_room == "office"
+    assert r.text == "Okay, connecting you with the office."
+    # Answered once: a second yes is a call that has ended.
+    r = await DropInHandler().handle_confirmation(
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask, "expires_at": time.time() + 30},
+        True, ctx_for("kitchen", app), None
+    )
+    assert r.dropin_action is None and r.text == "That call has ended."
 
 
 async def test_a_late_yes_opens_nothing():
@@ -275,17 +286,70 @@ async def test_a_late_yes_opens_nothing():
     Past the ring window, and for an ask with no expiry at all, a yes
     connects nothing and says so."""
     import time
+
+    from domovoi import dropin_common
+
     app = make_app()
-    for data in ({"initiator_room": "office", "expires_at": time.time() - 1},
-                 {"initiator_room": "office"},
-                 {"initiator_room": "office", "expires_at": "soon"},
-                 {"initiator_room": "office", "expires_at": "nan"},
-                 {"initiator_room": "office", "expires_at": float("inf")}):
+    for extra in ({"expires_at": time.time() - 1},
+                  {},
+                  {"expires_at": "soon"},
+                  {"expires_at": "nan"},
+                  {"expires_at": float("inf")}):
+        ask = dropin_common.note_ask(app, "kitchen", "office")
+        data = {"initiator_room": "office", "ask_id": ask, **extra}
         r = await DropInHandler().handle_confirmation(
             "core.dropin_invite", data, True, ctx_for("kitchen", app), None)
         assert r.dropin_action is None
         assert r.dropin_room is None
-        assert "call from the office has ended" in r.text.lower()
+        assert r.text == ("That call from the office has ended. "
+                          "If you want to talk, call the office back.")
+        assert dropin_common.ask_for(app, "kitchen")["outcome"] == dropin_common.ASK_EXPIRED
+
+
+async def test_a_late_yes_to_a_phone_names_its_person_never_its_id():
+    """The late-yes wording says the phone's person ("Mom", or "a phone"),
+    never its id (testing F-3)."""
+    import time
+
+    from domovoi import dropin_common
+
+    app = make_app()
+    for label, said, back in (("Mom", "Mom", "Mom"), (None, "a phone", "them")):
+        ask = dropin_common.note_ask(app, "kitchen", "phone-android-moma0001")
+        r = await DropInHandler().handle_confirmation(
+            "core.dropin_invite",
+            {"initiator_room": "phone-android-moma0001", "ask_id": ask, "phone": True, "caller_label": label,
+             "expires_at": time.time() - 1},
+            True, ctx_for("kitchen", app), None)
+        assert r.dropin_action is None
+        assert r.text == f"That call from {said} has ended. If you want to talk, call {back} back."
+        assert "moma0001" not in r.text
+
+
+async def test_the_ask_outlives_the_ring_by_the_prompt_allowance(monkeypatch):
+    """The ring clock starts after the prompt is spoken: an ask older than
+    the ring timeout is still answerable inside the allowance, and ended
+    past it."""
+    import time
+
+    from domovoi import dropin_common
+
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+    allowance = dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC
+    h = DropInHandler()
+    app = make_app()
+    ask = dropin_common.note_ask(app, "kitchen", "office")
+    app.state.dropin_asks["kitchen"]["at"] -= 30.0 + allowance - 5
+    r = await h.handle_confirmation(
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask, "expires_at": time.time() + 5},
+        True, ctx_for("kitchen", app), None)
+    assert r.dropin_action == "accept"
+    ask = dropin_common.note_ask(app, "kitchen", "office")
+    app.state.dropin_asks["kitchen"]["at"] -= 30.0 + allowance + 5
+    r = await h.handle_confirmation(
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask, "expires_at": time.time() + 5},
+        True, ctx_for("kitchen", app), None)
+    assert r.dropin_action is None and r.text == "That call has ended."
 
 
 async def test_the_ask_carries_the_ring_window(monkeypatch):
@@ -321,6 +385,7 @@ async def test_the_ask_carries_the_ring_window(monkeypatch):
     class _Target:
         session_id = None
         room_id = "kitchen"
+        ws = SimpleNamespace(app=make_app())
 
         def __getattr__(self, name):
             raise RuntimeError("stop after parking")
@@ -336,12 +401,58 @@ async def test_the_ask_carries_the_ring_window(monkeypatch):
 
 
 async def test_confirmation_decline():
+    from domovoi import dropin_common
+
     app = make_app()
+    ask = dropin_common.note_ask(app, "kitchen", "office")
     r = await DropInHandler().handle_confirmation(
-        "core.dropin_invite", {"initiator_room": "office"}, False, ctx_for("kitchen", app), None
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, False, ctx_for("kitchen", app), None
     )
     assert r.dropin_action is None
     assert "never mind" in r.text.lower()
+    assert dropin_common.ask_for(app, "kitchen")["outcome"] == dropin_common.ASK_DECLINED
+
+
+async def test_a_yes_to_an_ask_that_ended_opens_nothing(monkeypatch):
+    """Testing F-2/F-4: the caller gave up (or the ask timed out, or it
+    was never recorded): a late yes is refused plainly, never 'connecting'."""
+    from domovoi import dropin_common
+
+    app = make_app()
+    h = DropInHandler()
+    # Never recorded (a question parked before this build).
+    r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "office"}, True,
+                                    ctx_for("kitchen", app), None)
+    assert r.dropin_action is None and r.text == "That call has ended."
+    # Timed out.
+    ask = dropin_common.note_ask(app, "kitchen", "office")
+    app.state.dropin_asks["kitchen"]["at"] -= 31.0 + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+    r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, True,
+                                    ctx_for("kitchen", app), None)
+    assert r.dropin_action is None and r.text == "That call has ended."
+    # The caller gave up (a phone: expired by its own wait).
+    ask = dropin_common.note_ask(app, "kitchen", "phone-moma0001")
+    dropin_common.settle_ask(app, "kitchen", ask, dropin_common.ASK_EXPIRED)
+    r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "phone-moma0001", "ask_id": ask,
+                                    "phone": True, "caller_label": "Mom"}, True, ctx_for("kitchen", app), None)
+    assert r.text == "That call has ended."
+
+
+async def test_a_phone_is_named_by_its_person_never_its_id():
+    """Testing F-3."""
+    import time
+
+    from domovoi import dropin_common
+
+    app = make_app()
+    h = DropInHandler()
+    for label, said in (("Mom", "Okay, connecting you with Mom."), (None, "Okay, connecting you with a phone.")):
+        ask = dropin_common.note_ask(app, "kitchen", "phone-android-moma0001")
+        r = await h.handle_confirmation(
+            "core.dropin_invite", {"initiator_room": "phone-android-moma0001", "ask_id": ask, "phone": True,
+                                   "caller_label": label, "expires_at": time.time() + 30}, True, ctx_for("kitchen", app), None)
+        assert r.text == said and "moma0001" not in r.text and "moma0001" not in (r.dropin_peer_label or "")
 
 
 def test_tool_schema_shape():

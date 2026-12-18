@@ -68,8 +68,10 @@ from domovoi.container_guard.expected import (
     compose_is_ours,
     failing_resolvers,
     mpd_expectations,
-    tor_expectation,
+    tor_expectations,
     listener_expectation,
+    direct_expectation,
+    photos_decoder_expectations,
     decoder_expectations,
     plugin_expectations,
 )
@@ -82,6 +84,10 @@ MPD_BASELINE_KEY = "mpd_image_id"
 TOR_BASELINE_KEY = "friend_houses_tor_image_id"
 # ...and the image of its inbound listener (note_listener_image).
 LISTENER_BASELINE_KEY = "friend_houses_listener_image_id"
+# ...and the fast-transfer helper's (note_direct_image).
+DIRECT_BASELINE_KEY = "friend_houses_direct_image_id"
+# ...and friend photos' decode-only image (note_photos_image, 1.6.0).
+PHOTOS_BASELINE_KEY = "friend_houses_photos_image_id"
 # ...and each plugin's decode-only image (note_decoder_image), by slug.
 DECODER_BASELINE_PREFIX = "plugin_decoder_image_id:"
 # The baseline before the current one, kept when a rebuild Domovoi vouched
@@ -99,6 +105,10 @@ AUTO_START_NOTES = 20
 # A container started this many times in this window is reported instead
 # of started again: it keeps stopping.
 AUTO_START_CAP = 3
+# What a stopped room player that isn't provably this house's own says
+# (DKR-4): fixed words, since every Health reader and the voice get it.
+NOT_OURS_NOTE = ("Not started: it isn't provably this house's own player (an admin can see why "
+                 "in Health).")
 AUTO_START_WINDOW_SEC = 30 * 60.0
 # Resolved incidents past the retention are pruned about once a day.
 PRUNE_EVERY_SEC = 24 * 3600.0
@@ -422,10 +432,17 @@ class ContainerGuard:
                 expected.claimed_names(),
                 compose_project=expected.compose_project,
                 prefixes=expected.prefixes(),
+                house=expected.house,
             ),
             image_refs=expected.image_refs(),
         )
         self._last_listed = set(view.listed) if view.ok else self._last_listed
+        if view.ok:
+            # Docker answers: the house's names may be settled now rather
+            # than at the next retry (domovoi/docker_names.py).
+            from domovoi import docker_names
+
+            docker_names.docker_answered()
         if view.ok and not self._docker_was_ok:
             holds.hold("docker", cfg.docker_recover_sec, "Docker just came back")
         self._docker_was_ok = view.ok or view.cli_missing
@@ -608,6 +625,20 @@ class ContainerGuard:
             shape = room_player_shape(obs)
             if shape:
                 notes[i] = f"Not started: {shape}."
+                continue
+            # Only this house's own player (DKR-4: a restored copy of the
+            # house shares its names until it takes an identity of its own).
+            from domovoi import docker_names
+
+            # Fixed words: the summary reaches every Health reader and the
+            # voice, so no folder or suffix; an admin sees the reason in
+            # Health's Docker names line.
+            whose = docker_names.player_refusal(obs.labels)
+            if whose is not None:
+                from domovoi import mpd_provisioner
+
+                mpd_provisioner.note_left_alone(obs.name.lstrip("/"), "starting it", whose)
+                notes[i] = NOT_OURS_NOTE
                 continue
             starts = self._auto_starts.get(obs.id, [])
             if len(starts) >= AUTO_START_CAP:
@@ -860,7 +891,9 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     from domovoi import egress, searxng_service
     from domovoi.config import settings
 
-    exp = ExpectedSet()
+    from domovoi import docker_names
+
+    exp = ExpectedSet(house=docker_names.suffix())
     if compose_is_ours(cfg.compose, settings.database_url):
         boot, now = await asyncio.to_thread(guard.compose_services)
         project = project_name(guard.compose_file())
@@ -919,17 +952,35 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     # image (domovoi/friend_houses/service.py decides which).
     from domovoi.friend_houses import service as fh_service
 
+    if docker_names.loaded() and docker_names.decision(docker_names.CORE, docker_names.FH_GROUP) is None:
+        # Docker wasn't answering at boot: decide now, so the guard expects
+        # the names Friend Houses will use (an older core's adopted, bare).
+        try:
+            await docker_names.adopt_core_legacy()
+        except Exception as e:  # noqa: BLE001 — tried again next check
+            log.warning("container guard: Friend Houses' names not decided yet: %s", e)
+
     async with guard.session_factory() as s:
         tor_baseline = await store.get_baseline(s, TOR_BASELINE_KEY)
         listener_baseline = await store.get_baseline(s, LISTENER_BASELINE_KEY)
+        direct_baseline = await store.get_baseline(s, DIRECT_BASELINE_KEY)
+        photos_baseline = await store.get_baseline(s, PHOTOS_BASELINE_KEY)
+    exp.add(photos_decoder_expectations(
+        image_id=(photos_baseline or {}).get("value") or None,
+        hold=holds.held(fh_service.GUARD_HOLD),
+    ))
     exp.add([
-        tor_expectation(
+        *tor_expectations(
             running=fh_service.tor_wanted(),
             image_id=(tor_baseline or {}).get("value") or None,
             hold=holds.held(fh_service.GUARD_HOLD),
         ),
         listener_expectation(
             image_id=(listener_baseline or {}).get("value") or None,
+            hold=holds.held(fh_service.GUARD_HOLD),
+        ),
+        direct_expectation(
+            image_id=(direct_baseline or {}).get("value") or None,
             hold=holds.held(fh_service.GUARD_HOLD),
         ),
     ])
@@ -1095,6 +1146,38 @@ async def note_listener_image(image_id: str) -> None:
     guard = get_guard()
     async with guard.session_factory() as s:
         await store.set_baseline(s, LISTENER_BASELINE_KEY, image_id, "core-build")
+
+
+async def note_direct_image(image_id: str) -> None:
+    """Record the fast-transfer helper image the core just built
+    (domovoi/friend_houses/direct_runtime.py), like :func:`note_tor_image`."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        await store.set_baseline(s, DIRECT_BASELINE_KEY, image_id, "core-build")
+
+
+async def direct_image_record() -> str | None:
+    """The fast-transfer helper image ID on record (:func:`note_direct_image`)."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        b = await store.get_baseline(s, DIRECT_BASELINE_KEY)
+    return (b or {}).get("value") or None
+
+
+async def note_photos_image(image_id: str) -> None:
+    """Record the friend photos decoder image the core just built
+    (domovoi/friend_houses/photo_decoder.py), like :func:`note_direct_image`."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        await store.set_baseline(s, PHOTOS_BASELINE_KEY, image_id, "core-build")
+
+
+async def photos_image_record() -> str | None:
+    """The friend photos decoder image ID on record (:func:`note_photos_image`)."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        b = await store.get_baseline(s, PHOTOS_BASELINE_KEY)
+    return (b or {}).get("value") or None
 
 
 async def note_decoder_image(slug: str, image_id: str) -> None:

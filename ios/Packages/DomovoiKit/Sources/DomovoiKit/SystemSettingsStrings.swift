@@ -5,7 +5,7 @@ import Foundation
 ///
 /// The Android originals, read on 2026-11-02:
 /// `ui/screens/settings/SettingsScreen.kt:467-540` (the About panel),
-/// `AskForHelp.kt:45-96`, `ProblemReports.kt:56-190`, `PrivacyCard.kt:78-92`,
+/// `AskForHelp.kt:45-96`, `ProblemReports.kt:56-190`, `PrivacyCard.kt` (`PrivacyCard`),
 /// `LicencesCard.kt:120-190`. The phone bar's words are **not** here: all
 /// twelve of them are already ported in ``ShellStrings`` §7.9
 /// (`ShellStrings.swift:259-288`), and the dashboard signpost's five are at
@@ -150,7 +150,7 @@ public enum SystemSettingsStrings {
     /// ("recorded by the app") has nothing to record here.
     public static let recordedByIOS = " (recorded by iOS)"
 
-    // MARK: - Privacy (PrivacyCard.kt:81, :87)
+    // MARK: - Privacy (PrivacyCard.kt, `PrivacyCard`)
 
     public static let privacyTitle = "Privacy"
     public static let privacySub = "What this app keeps, and where it goes."

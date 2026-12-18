@@ -70,7 +70,7 @@ class TargetApi36Test {
         val activities = sources.filter { Regex(""":\s*ComponentActivity\(\)""").containsMatchIn(it.readText()) }
         assertEquals(
             activities.map { it.name }.sorted().toString(),
-            setOf("MainActivity.kt", "RoomModeActivity.kt", "RoomSetupActivity.kt"),
+            setOf("CallActivity.kt", "MainActivity.kt", "RoomModeActivity.kt", "RoomSetupActivity.kt"),
             activities.map { it.name }.toSet(),
         )
         activities.forEach { assertTrue("${it.name} calls enableEdgeToEdge", it.readText().contains("enableEdgeToEdge(")) }
