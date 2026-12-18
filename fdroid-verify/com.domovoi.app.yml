@@ -1,0 +1,123 @@
+AntiFeatures:
+  NonFreeNet:
+    en-US: Optional web lookups can go through Brave Search, only with your own API
+      key.
+Categories:
+  - Connectivity
+  - Multimedia
+License: MIT
+AuthorName: Coders Farm
+WebSite: https://github.com/coders-farm-official/domovoi
+SourceCode: https://github.com/coders-farm-official/domovoi
+IssueTracker: https://github.com/coders-farm-official/domovoi/issues
+Changelog: https://github.com/coders-farm-official/domovoi/releases
+
+AutoName: Domovoi
+
+RepoType: git
+Repo: https://github.com/coders-farm-official/domovoi.git
+
+Builds:
+  - versionName: 1.6.0
+    versionCode: 261216011
+    commit: APP_160_COMMIT
+    subdir: android/app
+    submodules: true
+    srclibs:
+      - rustup@1.29.4
+    sudo:
+      - apt-get update
+      - apt-get install -y cmake ninja-build
+      - install -d -m 1777 /work
+    gradle:
+      - yes
+    output: build/outputs/apk/release/app-armeabi-v7a-release-unsigned.apk
+    binary: 
+      https://github.com/coders-farm-official/domovoi/releases/download/app-%v/domovoi-%v-armeabi-v7a.apk
+    rm:
+      - android/native/sherpa-onnx/jniLibs
+      - android/native/sherpa-onnx/src/.github
+      - android/native/sherpa-onnx/src/android/*WearOs
+      - android/native/sherpa-onnx/src/dart-api-examples
+      - android/native/sherpa-onnx/src/flutter*
+      - android/native/sherpa-onnx/src/nodejs*
+      - android/native/sherpa-onnx/src/rust*
+      - android/native/sherpa-onnx/src/scripts
+      - android/native/sherpa-onnx/src/sherpa-onnx/rust
+      - android/native/sherpa-onnx/src/tauri-examples
+      - ios
+      - mac
+      - windows
+      - domovoi/tests
+      - domovoi/places/data/cities15000.tsv.gz
+    build:
+      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1 --target armv7-linux-androideabi
+      - source $HOME/.cargo/env
+      - cargo install cargo-ndk --version 4.1.2 --locked
+      - ABIS=armeabi-v7a ANDROID_NDK=$$NDK$$ SHERPA_SRC=../native/sherpa-onnx/src bash ../native/sherpa-onnx/build-native.sh
+      - ABIS=armeabi-v7a ANDROID_NDK_HOME=$$NDK$$ bash ../../native/domovoi-tor/build-android.sh
+      - ABIS=armeabi-v7a ANDROID_NDK_HOME=$$NDK$$ bash ../../native/domovoi-calls/build-android.sh
+    ndk: r29
+    gradleprops:
+      - domovoi.apkPerAbi
+      - domovoi.abis=armeabi-v7a
+      - domovoi.tor.fromSource
+      - domovoi.calls.fromSource
+
+  - versionName: 1.6.0
+    versionCode: 261216012
+    commit: APP_160_COMMIT
+    subdir: android/app
+    submodules: true
+    srclibs:
+      - rustup@1.29.4
+    sudo:
+      - apt-get update
+      - apt-get install -y cmake ninja-build
+      - install -d -m 1777 /work
+    gradle:
+      - yes
+    output: build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+    binary: 
+      https://github.com/coders-farm-official/domovoi/releases/download/app-%v/domovoi-%v-arm64-v8a.apk
+    rm:
+      - android/native/sherpa-onnx/jniLibs
+      - android/native/sherpa-onnx/src/.github
+      - android/native/sherpa-onnx/src/android/*WearOs
+      - android/native/sherpa-onnx/src/dart-api-examples
+      - android/native/sherpa-onnx/src/flutter*
+      - android/native/sherpa-onnx/src/nodejs*
+      - android/native/sherpa-onnx/src/rust*
+      - android/native/sherpa-onnx/src/scripts
+      - android/native/sherpa-onnx/src/sherpa-onnx/rust
+      - android/native/sherpa-onnx/src/tauri-examples
+      - ios
+      - mac
+      - windows
+      - domovoi/tests
+      - domovoi/places/data/cities15000.tsv.gz
+    build:
+      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1 --target aarch64-linux-android
+      - source $HOME/.cargo/env
+      - cargo install cargo-ndk --version 4.1.2 --locked
+      - ABIS=arm64-v8a ANDROID_NDK=$$NDK$$ SHERPA_SRC=../native/sherpa-onnx/src bash ../native/sherpa-onnx/build-native.sh
+      - ABIS=arm64-v8a ANDROID_NDK_HOME=$$NDK$$ bash ../../native/domovoi-tor/build-android.sh
+      - ABIS=arm64-v8a ANDROID_NDK_HOME=$$NDK$$ bash ../../native/domovoi-calls/build-android.sh
+    ndk: r29
+    gradleprops:
+      - domovoi.apkPerAbi
+      - domovoi.abis=arm64-v8a
+      - domovoi.tor.fromSource
+      - domovoi.calls.fromSource
+
+AllowedAPKSigningKeys: 296b175ca65d173a65156330bceffca319dbcef355cf2cd500028ef43465d5db
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^app-
+VercodeOperation:
+  - 10*%c+1
+  - 10*%c+2
+UpdateCheckData: 
+  android/app/build.gradle.kts|versionCode\s*=\s*(\d+)|.|versionName\s*=\s*"([^"]+)"
+CurrentVersion: 1.6.0
+CurrentVersionCode: 261216012

@@ -1,0 +1,53 @@
+# TEMPORARY (owner-approved 2026-12-03 for 1.5.0; reused 2026-12-18 for 1.6.0): F-Droid verification of the
+# app-1.6.0 recipe in F-Droid's buildserver image, one job per ABI. Lives
+# on the throwaway branch wf/fdroid-verify-160 only: never merged to main,
+# and the branch is deleted afterwards. The recipe is
+# fdroid-verify/com.domovoi.app.yml, the steps fdroid-verify/run.sh.
+name: fdroid verify 1.6.0 (temporary)
+
+on:
+  push:
+    branches: [wf/fdroid-verify-160]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify ${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: armeabi-v7a
+            vercode: "261216011"
+          - abi: arm64-v8a
+            vercode: "261216012"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: fdroiddata
+        run: git clone --depth 1 https://gitlab.com/fdroid/fdroiddata.git fdroiddata
+      - name: Verify (buildserver image)
+        env:
+          VC: ${{ matrix.vercode }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/ci" \
+            registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie \
+            bash /ci/fdroid-verify/run.sh "$VC" "$ABI"
+      - name: Upload logs and APKs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fdroid-verify-${{ matrix.abi }}
+          path: out/
+          if-no-files-found: warn
