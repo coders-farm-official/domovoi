@@ -251,7 +251,11 @@ build also refuses a patched `udp.c` that still names either call. Android
 and the Linux host compile libuv untouched, so 1.0.3's Android libraries
 differ from 1.0.2's only by the version string. BUILD-INFO.txt records the
 patch. To check a binary: `nm -u` on the device slice must list neither
-`_sendmsg_x` nor `_recvmsg_x`. The slice still imports `_fork`, `_posix_spawn`
-and `_execvp` from libuv's process code, never called here, and `_dlopen`
-from libuv's `uv_dlopen` (libudx and libsodium don't call it); the app's
-linker drops the unused ones.
+`_sendmsg_x` nor `_recvmsg_x` (`build-ios.sh` also stops on `_sendmmsg` or
+`_recvmmsg`, which a Mac doesn't have). The slice still imports `_fork`,
+`_execvp` and the `_posix_spawn*` calls from libuv's `uv_spawn`
+(`src/unix/process.c`), never called here (the app's linker drops them), and
+`_dlopen` and `_dlsym`, public dlfcn API, from libuv's `uv_dlopen`
+(`src/unix/dl.c`; `dlsym` is also how libuv's `fs.c`, `process.c` and
+`random-getentropy.c` look up newer system calls). Taking `uv_spawn` out would
+mean patching libuv's process code as well; it isn't in the way of review.
