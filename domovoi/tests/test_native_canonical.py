@@ -80,6 +80,7 @@ def _fake(tmp: Path, *, tamper: str | None = None, drop_line: str | None = None,
                 sha = "0" * 64
             if drop_line != f"{lib}/{abi}":
                 lines.append(f"{sha}  jniLibs/{abi}/libdomovoi_{lib}.so")
+        (out / "BUILD-INFO.txt").write_text(f"rust manifest: {'a' * 64} (pinned)\n", encoding="utf-8")
         rec = repo / "android" / "native" / f"domovoi-{lib}" / "SHA256SUMS"
         rec.parent.mkdir(parents=True, exist_ok=True)
         rec.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -262,3 +263,51 @@ def test_a_file_that_is_not_elf_fails(tmp_path: Path) -> None:
     repo, out = _fake(tmp_path)
     (out / "calls" / "jniLibs" / "x86" / "libdomovoi_calls.so").write_bytes(b"not an elf")
     assert any("can't be read as ELF" in p for p in compare.check([out], repo))
+
+
+def test_a_build_with_an_unpinned_rust_fails(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    (out / "BUILD-INFO.txt").write_text(f"rust manifest: {'a' * 64} (UNPINNED)\n", encoding="utf-8")
+    assert any("isn't pinned" in p and "manifest" in p for p in compare.check([out], repo))
+
+
+def test_the_build_pins_rust_by_its_manifest() -> None:
+    text = (CANON / "build.sh").read_text(encoding="utf-8")
+    assert "multirust-channel-manifest.toml" in text and "$RUST_MANIFEST_SHA256" in text
+    pin = _sh_var(CANON / "pins.sh", "RUST_MANIFEST_SHA256")
+    assert pin == "unpinned" or re.fullmatch(r"[0-9a-f]{64}", pin)
+
+
+def test_the_build_stops_on_a_failing_library_script() -> None:
+    text = (CANON / "build.sh").read_text(encoding="utf-8")
+    assert "DOMOVOI_NO_COMPARE=1" in text and 'die "build-android.sh ($lib) failed"' in text
+    for lib in ("tor", "calls"):
+        script = (REPO / "native" / f"domovoi-{lib}" / "build-android.sh").read_text(encoding="utf-8")
+        assert 'DOMOVOI_NO_COMPARE:-0}" = 1' in script and '"$out/BUILD-INFO.txt"' in script
+
+
+def _trees(info: str) -> str:
+    """The source part of a BUILD-INFO source line: the tree and file
+    hashes, without the commit (each platform builds a different commit of
+    the same sources)."""
+    m = re.search(r"^source: domovoi-[a-z]+ at commit [0-9a-f]{40} \((.+)\)$", info, re.M)
+    assert m, info
+    return m.group(1)
+
+
+@pytest.mark.parametrize("lib,parts", [
+    ("tor", ["src", "include", "vendor", "Cargo.toml", "Cargo.lock"]),
+    ("calls", ["src", "include"]),
+])
+def test_both_platforms_record_this_trees_sources(lib: str, parts: list[str]) -> None:
+    """Security M6: the Android record and the iPhone record name the same
+    source trees, and they are this commit's (no library of other sources
+    ships)."""
+    import subprocess
+    android = _trees((REPO / "android" / "native" / f"domovoi-{lib}" / "BUILD-INFO.txt").read_text(encoding="utf-8"))
+    iphone = _trees((REPO / "ios" / "Vendor" / f"domovoi-{lib}" / "BUILD-INFO.txt").read_text(encoding="utf-8"))
+    assert android == iphone
+    for part in parts:
+        tree = subprocess.run(["git", "-C", str(REPO), "rev-parse", f"HEAD:native/domovoi-{lib}/{part}"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        assert tree in android, f"{lib} {part}: this commit's {tree} isn't in the records ({android})"

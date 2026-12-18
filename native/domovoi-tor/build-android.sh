@@ -10,9 +10,8 @@
 # build line and never downloads; see README.md beside this file.
 #
 #   bash native/domovoi-tor/build-android.sh            # build, compare with SHA256SUMS
-#   bash native/domovoi-tor/build-android.sh --install  # ...and record these as the new
-#                                                       # SHA256SUMS and BUILD-INFO.txt
-#                                                       # (a new release; README.md)
+#   (the Android hashes are recorded from native/canonical/build.sh's two
+#   builders, never from one machine: native/canonical/README.md)
 #
 # Environment:
 #   ANDROID_NDK_HOME  the NDK below (default: $ANDROID_HOME/ndk/<revision>,
@@ -21,6 +20,8 @@
 #   DOMOVOI_TOR_OUT   where jniLibs/<abi>/ and the build's SHA256SUMS go
 #                     (default: native/domovoi-tor/target/android, what
 #                     -Pdomovoi.tor.fromSource reads by default)
+#   DOMOVOI_NO_COMPARE=1  write the libraries and BUILD-INFO.txt, don't compare
+#                     (the canonical build compares, compare.py)
 set -euo pipefail
 
 # ── Pins ─────────────────────────────────────────────────────────────────
@@ -43,7 +44,7 @@ die() { echo "build-android.sh: $*" >&2; exit 1; }
 # The Android hashes in android/native/ are the canonical ones: built on Linux
 # by two unlike builders and recorded by native/canonical/build.sh record
 # (native/canonical/README.md). A build here still compares with them.
-[ "$install" = yes ] && die "--install doesn't record Android libraries any more: native/canonical/build.sh builds them on Linux and its 'record' writes SHA256SUMS and BUILD-INFO.txt (native/canonical/README.md)"
+[ "$install" = yes ] && die "--install doesn't record Android libraries any more: native/canonical/build.sh builds them on Linux, and the hashes both of its builders agree on are recorded (native/canonical/README.md, \"Recording new hashes\")"
 # shellcheck source=sources.sh
 . "$here/sources.sh"
 # --install records the source commit: refuse early, before the long build,
@@ -95,19 +96,23 @@ for abi in "${abis[@]}"; do
 done
 cp "$built/SHA256SUMS" "$out/SHA256SUMS"
 echo "built into $out"
-if [ "$install" = yes ]; then
-  [ "${#abis[@]}" -eq "${#ALL_ABIS[@]}" ] || die "--install records all four ABIs: leave ABIS unset"
-  cp "$built/SHA256SUMS" "$record/SHA256SUMS"
-  {
-    echo "libdomovoi_tor.so, built by native/domovoi-tor/build-android.sh"
-    echo "rustc: $(rustc --version)"
-    echo "cargo-ndk: $(cargo ndk --version | head -1)"
-    echo "NDK: $NDK_REVISION"
-    echo "$source_line"
-    echo "arti-client: $(grep -A1 '^name = "arti-client"' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
-    echo "API: $ANDROID_API"
-  } > "$record/BUILD-INFO.txt"
-  echo "recorded in $record/SHA256SUMS and BUILD-INFO.txt: publish them as a new release (README.md, \"Releases\")"
+# What built these, beside them in the output folder: the canonical build
+# (native/canonical/build.sh) records it with the hashes. sbom.py reads the
+# arti-client line from the recorded copy.
+{
+  echo "libdomovoi_tor.so, built by native/domovoi-tor/build-android.sh"
+  echo "rustc: $(rustc --version)"
+  echo "cargo-ndk: $(cargo ndk --version | head -1)"
+  echo "NDK: $NDK_REVISION"
+  echo "$source_line"
+  echo "arti-client: $(grep -A1 '^name = "arti-client"' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+  echo "API: $ANDROID_API"
+} > "$out/BUILD-INFO.txt"
+# DOMOVOI_NO_COMPARE=1: the canonical build compares (compare.py), and a
+# build of new bytes, to be recorded, must still finish. Only this
+# comparison is skipped; any other failure above has stopped the script.
+if [ "${DOMOVOI_NO_COMPARE:-0}" = 1 ]; then
+  echo "not compared with $record/SHA256SUMS (DOMOVOI_NO_COMPARE=1)"
 elif diff <(grep -E "$(printf '%s/|' "${abis[@]}" | sed 's/|$//')" "$record/SHA256SUMS") "$built/SHA256SUMS"; then
   echo "same as the published libraries ($record/SHA256SUMS)"
 else

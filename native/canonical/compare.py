@@ -133,6 +133,15 @@ def check(outs: list[Path], repo: Path = REPO) -> list[str]:
     for out in outs:
         got, p = built(out)
         problems += p
+        # Security condition 2 (M1): the toolchain came from the release
+        # manifest pins.sh pins; build.sh says so, or says UNPINNED.
+        try:
+            info = (out / "BUILD-INFO.txt").read_text(encoding="utf-8")
+        except OSError:
+            problems.append(f"{out}: no BUILD-INFO.txt")
+        else:
+            if not re.search(r"^rust manifest: [0-9a-f]{64} \(pinned\)$", info, re.M):
+                problems.append(f"{out}: built with a Rust release manifest that isn't pinned (pins.sh RUST_MANIFEST_SHA256)")
         builds.append((out, got))
         for lib in LIBS:
             for abi in ABIS:

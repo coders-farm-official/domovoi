@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # The real JNI ML-KEM path (DAC2), on an Android emulator: boots the AVD,
 # runs HybridKemEmulatorMain (src/test/.../HybridKemEmulatorMain.kt) with
-# app_process against the libdomovoi_tor.so the debug build fetched, and
+# app_process against the libdomovoi_tor.so inside the debug APK (the bytes
+# that ship, held to android/native/domovoi-tor/SHA256SUMS by the build), and
 # shuts the emulator down.
+#
+# Instead of a local build: APK=<app-debug.apk> CLASSES=<folder> with CI's
+# artifacts domovoi-debug-apk and domovoi-debug-test-classes (the folder that
+# holds kotlin-classes/debug and kotlin-classes/debugUnitTest).
 #
 #   cd android && ./gradlew assembleDebug compileDebugUnitTestKotlin
 #   bash scripts/hybrid-kem-emulator.sh [AVD-name]        (default: the first AVD)
@@ -15,9 +20,10 @@
 # first device"). Both modes also push the two known-answer vector files and
 # print the SHA-256 of the libdomovoi_tor.so that was loaded.
 #
-# Needs the Android SDK (ANDROID_HOME or ~/Library/Android/sdk) with an arm64
-# or x86_64 AVD, build-tools (d8), javac not needed. Emulator only: it never
-# touches a real phone (it refuses a device that isn't an emulator).
+# Needs the Android SDK (ANDROID_HOME or ~/Library/Android/sdk): build-tools
+# (d8), and an arm64 or x86_64 AVD for the emulator mode; javac not needed.
+# Without --phone it runs on an emulator only (it refuses a device that isn't
+# one); a real phone only ever by --phone SERIAL.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
@@ -34,9 +40,10 @@ else
 fi
 # Every adb call goes through this: the one phone, or the emulator.
 if [ -n "$phone" ]; then dev=(-s "$phone"); else dev=(-e); fi
-apk=$here/app/build/outputs/apk/debug/app-debug.apk
-tests=$here/app/build/tmp/kotlin-classes/debugUnitTest
-main=$here/app/build/tmp/kotlin-classes/debug
+apk=${APK:-$here/app/build/outputs/apk/debug/app-debug.apk}
+classes=${CLASSES:-$here/app/build/tmp}
+tests=$classes/kotlin-classes/debugUnitTest
+main=$classes/kotlin-classes/debug
 repo=$(cd "$here/.." && pwd -P)
 kat=$repo/native/domovoi-tor/testdata/mlkem768_vectors.json
 hyb=$repo/domovoi/tests/vectors/pq_hybrid.json
@@ -72,8 +79,11 @@ else
   [ "$("$adb" -e shell getprop ro.kernel.qemu | tr -d '\r')" = 1 ] || { echo "not an emulator" >&2; exit 1; }
 fi
 abi=$("$adb" "${dev[@]}" shell getprop ro.product.cpu.abi | tr -d '\r')
-lib=$here/app/build/domovoi-tor/jniLibs/$abi/libdomovoi_tor.so
-[ -f "$lib" ] || { echo "no $lib (assembleDebug fetches it)" >&2; exit 1; }
+# The library from the APK itself: what ships, not a build folder's copy.
+unzip -q -o "$apk" "lib/$abi/libdomovoi_tor.so" -d "$work" || { echo "the APK has no lib/$abi/libdomovoi_tor.so" >&2; exit 1; }
+lib=$work/lib/$abi/libdomovoi_tor.so
+sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+echo "libdomovoi_tor.so in the APK ($abi): $(sha "$lib")"
 bt=$(ls -d "$sdk"/build-tools/* | LC_ALL=C sort | tail -1)
 platform=$(ls -d "$sdk"/platforms/android-* | LC_ALL=C sort | tail -1)
 "$bt/d8" --min-api 26 --lib "$platform/android.jar" --classpath "$main" --output "$work" \

@@ -133,6 +133,8 @@ object HybridKemEmulatorMain {
         // a. Encapsulation with the vector's randomness m: ct and secret are the vector's c and k.
         val encaps = kat.getJSONArray("encaps").objects()
         val unlucky = kat.getJSONObject("cctv_unlucky")
+        // An emptied list must not pass as "ok" (the counts the files hold today).
+        check(encaps.size >= 5, "mlkem768_vectors.json: expected at least 5 encaps vectors, found ${encaps.size}")
         for ((i, t) in (encaps + unlucky).withIndex()) {
             val ctV = ByteArray(AwayWire.CT_SIZE)
             val ssV = ByteArray(32)
@@ -145,11 +147,14 @@ object HybridKemEmulatorMain {
 
         // b. The encapsulation-key check: each ek_check vector by its own "valid"; every cctv_modulus key is refused.
         val checks = kat.getJSONArray("ek_check").objects()
+        check(checks.size >= 10, "mlkem768_vectors.json: expected at least 10 ek_check vectors, found ${checks.size}")
+        check(checks.any { it.getBoolean("valid") } && checks.any { !it.getBoolean("valid") }, "ek_check: needs both valid and invalid vectors")
         for ((i, t) in checks.withIndex()) {
             val rc = HybridKem.nativeValidateEk(t.h("ek"))
             check((rc == 0) == t.getBoolean("valid"), "KAT ek_check #$i (tcId ${t.getInt("tcId")}): validate returned $rc, vector says valid=${t.getBoolean("valid")}")
         }
         val modulus = kat.getJSONArray("cctv_modulus")
+        check(modulus.length() >= 26, "mlkem768_vectors.json: expected at least 26 cctv_modulus keys, found ${modulus.length()}")
         for (i in 0 until modulus.length()) {
             check(HybridKem.nativeValidateEk(hex(modulus.getString(i))) != 0, "KAT cctv_modulus #$i: an out-of-range key was accepted")
         }

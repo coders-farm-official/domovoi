@@ -45,13 +45,17 @@ export ANDROID_NDK_HOME=$NDK
 
 fetch() {
   for t in curl unzip sha256sum git; do command -v "$t" >/dev/null || die "needs $t"; done
-  # The NDK, by content.
-  if [ ! -f "$NDK/source.properties" ]; then
+  # The NDK, by content. A folder already in WORK is used only if this
+  # script unpacked it from the pinned zip (its stamp); a canonical run in CI
+  # starts from an empty WORK anyway.
+  if [ "$(cat "$WORK/ndk/.verified" 2>/dev/null)" != "$NDK_SHA256" ]; then
+    rm -rf "$WORK/ndk"
     mkdir -p "$WORK/dl" "$WORK/ndk"
     curl -fsSL --retry 3 -o "$WORK/dl/$NDK_ZIP" "$NDK_URL"
     echo "$NDK_SHA256  $WORK/dl/$NDK_ZIP" | sha256sum -c --quiet - || die "$NDK_ZIP is not the pinned file"
     unzip -q "$WORK/dl/$NDK_ZIP" -d "$WORK/ndk"
     rm -f "$WORK/dl/$NDK_ZIP"
+    echo "$NDK_SHA256" > "$WORK/ndk/.verified"
   fi
   grep -q "^Pkg.Revision = $NDK_REVISION\$" "$NDK/source.properties" || die "the NDK unpacked is not $NDK_REVISION"
 
@@ -81,11 +85,29 @@ check_rust() {
   vv=$(rustc -vV)
   echo "$vv" | grep -qx "release: $RUST_VERSION" || die "rustc is not $RUST_VERSION: $vv"
   echo "$vv" | grep -qx "commit-hash: $RUST_COMMIT" || die "rustc's commit is not $RUST_COMMIT: $vv"
+  rust_manifest_line > /dev/null
+}
+
+# "rust manifest: <sha256> (pinned)", or "(UNPINNED)" while pins.sh says
+# unpinned (compare.py fails such a build); a manifest that differs from the
+# pin stops here.
+rust_manifest_line() {
+  local f got
+  f=$RUSTUP_HOME/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu/lib/rustlib/multirust-channel-manifest.toml
+  [ -f "$f" ] || die "no release manifest in the toolchain ($f)"
+  got=$(sha256sum "$f" | cut -d' ' -f1)
+  if [ "$RUST_MANIFEST_SHA256" = unpinned ]; then
+    echo "::warning::the Rust release manifest is not pinned yet: its SHA-256 is $got (pins.sh RUST_MANIFEST_SHA256)" >&2
+    echo "rust manifest: $got (UNPINNED)"
+  else
+    [ "$got" = "$RUST_MANIFEST_SHA256" ] || die "the Rust release manifest is $got, not the pinned $RUST_MANIFEST_SHA256"
+    echo "rust manifest: $got (pinned)"
+  fi
 }
 
 build() {
   check_rust
-  [ -f "$NDK/source.properties" ] || die "no NDK in $WORK: run fetch first"
+  [ "$(cat "$WORK/ndk/.verified" 2>/dev/null)" = "$NDK_SHA256" ] || die "no verified NDK in $WORK: run fetch first"
   # Nothing from the network from here on: cargo works from what fetch
   # checked into $CARGO_HOME (with --locked in build-android.sh, that is
   # --frozen), and the calls build never clones.
@@ -93,27 +115,40 @@ build() {
   local out=$WORK/out
   rm -rf "$out"
   mkdir -p "$out"
-  # Each script compares with the hashes the repository records and stops
-  # on a difference; here that comparison is compare.py's job (a build of
-  # new bytes, to be recorded, must still finish), so its verdict is only
-  # logged.
+  # The scripts' own comparison with the recorded hashes is compare.py's
+  # job here (a build of new bytes, to be recorded, must still finish), so
+  # only that is skipped (DOMOVOI_NO_COMPARE); any other failure stops.
   for lib in "${LIBS[@]}"; do
-    ABIS="${ABIS[*]}" DOMOVOI_TOR_OUT="$out/tor" DOMOVOI_CALLS_OUT="$out/calls" \
+    ABIS="${ABIS[*]}" DOMOVOI_TOR_OUT="$out/tor" DOMOVOI_CALLS_OUT="$out/calls" DOMOVOI_NO_COMPARE=1 \
       bash "$repo/native/domovoi-$lib/build-android.sh" > "$out/build-$lib.log" 2>&1 \
-      || echo "build-android.sh ($lib): $(tail -1 "$out/build-$lib.log")"
+      || { tail -40 "$out/build-$lib.log" >&2; die "build-android.sh ($lib) failed"; }
     for abi in "${ABIS[@]}"; do
       [ -f "$out/$lib/jniLibs/$abi/libdomovoi_$lib.so" ] \
         || { tail -40 "$out/build-$lib.log" >&2; die "$lib: no library for $abi"; }
     done
   done
   ( cd "$out" && find tor calls -name '*.so' | LC_ALL=C sort | xargs sha256sum ) > "$out/SHA256SUMS"
+  # The canonical lines, under each library's own BUILD-INFO.txt (which the
+  # script wrote beside its files, in the form sbom.py reads) and in one
+  # BUILD-INFO.txt for the whole build.
+  local canon
+  canon=$(
+    echo "canonical: native/canonical/build.sh (native/canonical/README.md)"
+    echo "builder: $BUILDER ($(. /etc/os-release && echo "$PRETTY_NAME"), $(uname -srm))"
+    [ -z "${GITHUB_RUN_ID:-}" ] || echo "run: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/$GITHUB_RUN_ID"
+    echo "commit: $(git -C "$repo" rev-parse HEAD)"
+    echo "rustc -vV:"; rustc -vV | sed 's/^/  /'
+    rust_manifest_line
+    echo "cargo-ndk: $(cargo ndk --version | head -1)"
+    echo "NDK zip: $NDK_ZIP, SHA-256 $NDK_SHA256"
+  )
+  for lib in "${LIBS[@]}"; do
+    [ -f "$out/$lib/BUILD-INFO.txt" ] || die "$lib: the build wrote no BUILD-INFO.txt"
+    echo "$canon" >> "$out/$lib/BUILD-INFO.txt"
+  done
   {
     echo "libdomovoi_tor.so and libdomovoi_calls.so, built by native/canonical/build.sh"
-    echo "builder: $BUILDER ($(. /etc/os-release && echo "$PRETTY_NAME"), $(uname -srm))"
-    echo "source: commit $(git -C "$repo" rev-parse HEAD)"
-    echo "rustc -vV:"; rustc -vV | sed 's/^/  /'
-    echo "cargo-ndk: $(cargo ndk --version | head -1)"
-    echo "NDK: $NDK_REVISION ($NDK_ZIP, SHA-256 $NDK_SHA256)"
+    echo "$canon"
     echo "calls sources: $(git -C "$repo" submodule status native/domovoi-calls | awk '{print $2"@"$1}' | tr '\n' ' ')"
   } > "$out/BUILD-INFO.txt"
   cat "$out/SHA256SUMS"

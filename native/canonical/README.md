@@ -25,7 +25,7 @@ The two share no userland. The container's offline build shows that nothing in t
 ## The pins (`pins.sh`)
 
 - **The NDK:** the r29 Linux zip, by SHA-256. It is the same file sherpa-onnx's rebuild pins.
-- **Rust:** 1.100.1, installed by rustup, which checks each component against the release manifest. The build then checks the compiler's commit hash (`rustc -vV`). A toolchain that only calls itself 1.100.1 is refused.
+- **Rust:** 1.100.1, installed by rustup, which checks each component against the release manifest. The manifest itself is pinned by SHA-256 (`RUST_MANIFEST_SHA256`; rustup keeps it as `lib/rustlib/multirust-channel-manifest.toml`), so every component is pinned through it. The build also checks the compiler's commit hash (`rustc -vV`). `compare.py` fails any build made while the manifest pin says `unpinned`.
 - **cargo-ndk:** 4.1.2, from crates.io, built with `--locked`.
 - **The Tor crate's dependencies:** `cargo fetch --locked`, each checked against `native/domovoi-tor/Cargo.lock`. Only `sysinfo` is vendored, in `native/domovoi-tor/vendor/`.
 - **The calls library's C sources:** the submodule pins, checked by `native/domovoi-calls/sources.sh`.
@@ -40,7 +40,9 @@ bash native/canonical/build.sh build   # no network needed
 python3 native/canonical/compare.py native/canonical/work/out
 ```
 
-The build calls the per-library scripts (`native/domovoi-{tor,calls}/build-android.sh`) with an output folder of its own. It writes `out/SHA256SUMS` and `out/BUILD-INFO.txt`, which record the builder, the commit, `rustc -vV`, cargo-ndk, the NDK zip's SHA-256 and the submodule pins.
+The build calls the per-library scripts (`native/domovoi-{tor,calls}/build-android.sh`) with an output folder of its own and `DOMOVOI_NO_COMPARE=1`. That skips only their comparison with the recorded hashes, which `compare.py` does; any other failure stops the build. Each script writes its `BUILD-INFO.txt` beside its files, in the form `scripts/release/sbom.py` reads, with the source line naming the trees compiled in. The build adds the canonical lines to it: the builder, the CI run, the commit, `rustc -vV`, the Rust manifest's SHA-256, cargo-ndk and the NDK zip's SHA-256.
+
+A canonical run starts from an empty `WORK`. If an NDK is already there, it is used only if this script unpacked it from the pinned zip.
 
 ## The checks
 
@@ -64,8 +66,12 @@ The build calls the per-library scripts (`native/domovoi-{tor,calls}/build-andro
 The per-library scripts' `--install` no longer records Android hashes. When a source or a pin changes:
 
 1. Push the change. The `native-libs` job fails, and its log lists each builder's eight hashes.
-2. When both builders agree, put those hashes in `android/native/domovoi-{tor,calls}/SHA256SUMS`. Put the builders' `BUILD-INFO.txt` in `android/native/domovoi-{tor,calls}/BUILD-INFO.txt`.
+2. When both builders agree, put those hashes in `android/native/domovoi-{tor,calls}/SHA256SUMS`. Put the runner's `tor/BUILD-INFO.txt` and `calls/BUILD-INFO.txt` (from the job's artifact `native-libs-runner`) in `android/native/domovoi-{tor,calls}/BUILD-INFO.txt`.
 3. Push again. The job must now pass.
+
+`domovoi/tests/test_native_canonical.py` holds the Android and iPhone records to the same source trees, and to this commit's.
+
+**What this proves, and what it doesn't.** The check proves that the recorded hashes are what this commit's recipe builds, on two unlike machines. A change to the recipe together with the hashes still passes. So every change to `native/canonical/`, the two `build-android.sh` files, `pins.sh` or `android/native/*/SHA256SUMS` needs the owner's eye.
 
 ## Publishing
 
@@ -75,6 +81,17 @@ The owner does this by hand. No workflow holds a token for `domovoi-models`.
 2. Create a **new** release in `coders-farm-official/domovoi-models`, for example `domovoi-tor-arti-0.49.0-pq1-linux1` and `domovoi-calls-1.0.2-linux1`. Upload `tor/*` and `calls/*` respectively. A published release is never replaced; the Mac-built releases stay, because app 1.6.0 pins them.
 3. Point `domovoiTorRelease` and `domovoiCallsRelease` in `android/app/build.gradle.kts` at the new releases.
 4. After the merge, run the publish workflow again **on main**. It rebuilds the same bytes and attests them. Add its `domovoi-native-libs.intoto.jsonl` to both releases, beside the files.
+
+**Checking a file.** The attestation's certificate names the workflow and the ref it ran on. A run dispatched from another branch takes that branch's copy of the workflow, so a verifier must ask for both:
+
+```bash
+gh attestation verify libdomovoi_tor-arm64-v8a.so \
+  --repo coders-farm-official/domovoi \
+  --signer-workflow coders-farm-official/domovoi/.github/workflows/native-libs-publish.yml \
+  --source-ref refs/heads/main
+```
+
+Or rebuild it: `native/canonical/build.sh all` at the commit `BUILD-INFO.txt` names, then `sha256sum`.
 
 ## The iPhone
 
