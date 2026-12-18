@@ -1,5 +1,5 @@
-libdomovoi_calls.so 1.0.2, built by native/domovoi-calls/build-android.sh
-source: domovoi-calls at commit ff01f08a9e7a6d432979f5c93bf7b1c68569df63 (native/domovoi-calls/src tree ee4fafde4d522c96ba91f9817b8694dd26e0f902, include tree ed9e5467fe1d0a077a2d49de4b04df01f670fbf7)
+libdomovoi_calls.so 1.0.3, built by native/domovoi-calls/build-android.sh
+source: domovoi-calls at commit 027bd2b0581ce272aa7157548ab2b9c518fc5155 (native/domovoi-calls/src tree deb54b45908773a21a4e57e4558ba9ce718e8b2e, include tree ed9e5467fe1d0a077a2d49de4b04df01f670fbf7)
 NDK: 29.0.14206865 (Android (13989888, +pgo, -bolt, +lto, -mlgo, based on r563880c) clang version 21.0.0 (https://android.googlesource.com/toolchain/llvm-project 5e96669f06077099aa41290cdb4c5e6fa0f59349))
 API: 26
 libsodium: 79a59b7a0ace344ccf02e82e8609c88974e76a3b (libsodium 1.0.21 (ISC), the commit sodium-native 5.2.2 builds)

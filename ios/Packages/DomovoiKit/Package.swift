@@ -50,7 +50,7 @@ import PackageDescription
 //
 // `DomovoiCalls.xcframework` (native/domovoi-calls: the direct link and the
 // call codec, libsodium, libopus, libuv and libudx, all permissive), the
-// module `DomovoiCallsFFI`: the published domovoi-calls-1.0.2 release,
+// module `DomovoiCallsFFI`: the published domovoi-calls-1.0.3 release,
 // checksummed, or a local build DOMOVOI_CALLS_XCFRAMEWORK names
 // (ios/Vendor/README.md). `DirectCallNative` compiles its binding only where
 // the module is there (not while a new version's package is the stand-in).

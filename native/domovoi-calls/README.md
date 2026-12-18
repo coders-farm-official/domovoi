@@ -147,7 +147,7 @@ these yet.
 
 As native/domovoi-tor's. Each version's binaries are a release of
 [coders-farm-official/domovoi-models](https://github.com/coders-farm-official/domovoi-models),
-tagged `domovoi-calls-<version>` (`DC_VERSION` in `sources.sh`, today 1.0.2, the published one the apps pin):
+tagged `domovoi-calls-<version>` (`DC_VERSION` in `sources.sh`, today 1.0.3, the published one the apps pin):
 `libdomovoi_calls-<abi>.so` (arm64-v8a, armeabi-v7a, x86_64, x86),
 `DomovoiCalls.xcframework.zip`, `SHA256SUMS`, `BUILD-INFO.txt` and
 `THIRD-PARTY-LICENSES.txt`. The repository keeps only the hashes and what
@@ -155,11 +155,12 @@ built them: `android/native/domovoi-calls/SHA256SUMS` and `BUILD-INFO.txt`,
 `ios/Vendor/domovoi-calls/SHA256SUMS`, `BUILD-INFO.txt` and the `checksum`
 in its `Package.swift`.
 
-**Published.** The owner published `domovoi-calls-1.0.2`, so normal builds
+**Published.** `domovoi-calls-1.0.3` (staged: the pins name it before the owner
+publishes it, so they don't merge first), so normal builds
 fetch it and check every byte:
 
 - Android: `domovoiCallsRelease` in `android/app/build.gradle.kts` is
-  `"domovoi-calls-1.0.2"`, so every build packages the library for each ABI
+  `"domovoi-calls-1.0.3"`, so every build packages the library for each ABI
   it ships (`NativeCalls.available` is true). `-Pdomovoi.calls.fromSource`
   (this computer's build-android.sh output, held to SHA256SUMS) or
   `-Pdomovoi.calls.url` take it from elsewhere, still hash-checked.
@@ -249,7 +250,7 @@ copy of `udp.c` in the build folder, never to the submodule, and stop unless
 the file before and after is exactly the git blob `sources.sh` pins; the
 build also refuses a patched `udp.c` that still names either call. Android
 and the Linux host compile libuv untouched, so 1.0.3's Android libraries
-differ from 1.0.2's only by the version string. BUILD-INFO.txt records the
+differ from 1.0.2's only by the version string and the content-derived build id. BUILD-INFO.txt records the
 patch. To check a binary: `nm -u` on the device slice must list neither
 `_sendmsg_x` nor `_recvmsg_x` (`build-ios.sh` also stops on `_sendmmsg` or
 `_recvmmsg`, which a Mac doesn't have). The slice still imports `_fork`,
