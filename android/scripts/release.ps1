@@ -222,6 +222,12 @@ if ($null -eq $dac2) {
     else { Die 'the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)' }
 }
 # R8M-CALLSNATIVE-1: the apps pin the calls library the sources are (none staged).
+$torPin = Invoke-Tool $python @((Join-Path $repo 'scripts\release\check_tor_pin.py'))
+if ($null -eq $torPin) {
+    Show-ToolError
+    if ($NoPublish) { Write-Warning 'the Tor library pin check refuses this tree; going on only because -NoPublish publishes nothing' }
+    else { Die 'the Tor library pin check refuses this tree (scripts/release/check_tor_pin.py)' }
+}
 $callsPin = Invoke-Tool $python @((Join-Path $repo 'scripts\release\check_calls_pin.py'))
 if ($null -eq $callsPin) {
     Show-ToolError
