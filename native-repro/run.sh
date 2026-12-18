@@ -113,3 +113,14 @@ for lib in tor calls; do
          <(awk '/^ *\[/{print $2, $3, $6}' "$OUT/sections-$lib-$abi-published.txt") | head -40
   done
 done
+
+# What each side's compilers recorded, and the strings only one side has.
+for lib in tor calls; do
+  for abi in arm64-v8a armeabi-v7a; do
+    a=$OUT/A/libdomovoi_$lib-$abi.so p=$OUT/published/libdomovoi_$lib-$abi.so
+    echo; echo "======== .comment $lib $abi: A (Linux)"; readelf -p .comment "$a" | sed -n '3,$p'
+    echo "======== .comment $lib $abi: published (Mac)"; readelf -p .comment "$p" | sed -n '3,$p'
+    echo "======== strings only in one ($lib $abi; < Linux, > Mac), first 80"
+    diff <(strings -n 6 "$a" | LC_ALL=C sort -u) <(strings -n 6 "$p" | LC_ALL=C sort -u) | grep '^[<>]' | head -80
+  done
+done
