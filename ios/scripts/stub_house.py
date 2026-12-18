@@ -166,7 +166,8 @@ def tracks() -> list[dict]:
 
 def books() -> list[dict]:
     return [{"id": i + 1, "library_id": "audiobooks", "rel": f"{t}.m4b", "title": t, "author": a,
-             "narrator": n, "duration_sec": d, "name": t}
+             "narrator": n, "duration_sec": d, "name": t,
+             "artwork": f"/api/audiobooks/{i + 1}/cover", "cover_url": f"/api/audiobooks/{i + 1}/cover"}
             for i, (t, a, n, d) in enumerate(BOOKS)]
 
 

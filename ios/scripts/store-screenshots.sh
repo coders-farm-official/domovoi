@@ -7,8 +7,10 @@
 # It boots each Simulator, installs a Debug build, starts the stub house on
 # 127.0.0.1, launches the app once per screen with the DEBUG-only launch
 # arguments (-domovoi-server, -domovoi-token, -domovoi-audit-push,
-# -domovoi-server-label (a friendly name for the pill, DEBUG only), -domovoi-room-feed (an in-memory room store, so a Simulator that was once
-# a room is not photographed as one), -domovoi-audit-settings: see DomovoiApp.store(vault:) and
+# -domovoi-server-label and -domovoi-server-pin-key (a friendly name and a pinned
+# identity, so the pill reads "Maple House, live"; DEBUG only),
+# -domovoi-room-feed (an in-memory room store, so a Simulator that was once a
+# room is not photographed as one), -domovoi-audit-settings: see DomovoiApp.store(vault:) and
 # WorkspaceView.swift), and saves one PNG per screen, in a fixed order, into
 # an UNTRACKED folder. Nothing it makes is committed.
 #
