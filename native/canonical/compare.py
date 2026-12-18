@@ -51,7 +51,7 @@ ALLOWED_IDENTS = {
     ("tor", abi): frozenset({CLANG21, LLD21, RUSTC} | ({CLANG17_STD} if abi == "armeabi-v7a" else set()))
     for abi in ABIS
 } | {("calls", abi): frozenset() for abi in ABIS}
-REQUIRED_IDENTS = {("tor", abi): frozenset({CLANG21, RUSTC}) for abi in ABIS} | {
+REQUIRED_IDENTS = {("tor", abi): frozenset({CLANG21, RUSTC, LLD21}) for abi in ABIS} | {
     ("calls", abi): frozenset() for abi in ABIS}
 
 
