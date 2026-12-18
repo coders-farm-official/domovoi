@@ -31,6 +31,21 @@ DC_PINS=(
   "libudx|https://github.com/holepunchto/libudx|040a316f300aa47ed5223de53eea91d90d00748b|libudx (Apache-2.0), the commit udx-native 1.22.2 builds"
 )
 
+# The one change to a pinned source (Apple builds only; Android and the Linux
+# test host compile libuv untouched): libuv's Darwin UDP code batches
+# datagrams with sendmsg_x and recvmsg_x, undeclared Apple system calls
+# (libuv declares them itself, src/unix/darwin-syscalls.h) that App Review's
+# scanners can flag as private API. patches/libuv-darwin-no-sendmsg_x.patch
+# takes __APPLE__ out of libuv's sendmmsg/recvmmsg conditions in
+# src/unix/udp.c, so Apple sends with sendmsg, one datagram at a time, as
+# libuv does on every platform without sendmmsg, and never batch-receives
+# (libudx never asks for UV_UDP_RECVMMSG; its reads were always recvmsg).
+# dc_compile applies the patch to a copy of udp.c, never to the submodule,
+# and stops unless the file before and after is exactly the one pinned here.
+DC_UDP_C_PRISTINE=c4a3559d61e350d492b38089042407e836fa71ca   # git blob id of libuv 1.51.0 src/unix/udp.c
+DC_UDP_C_PATCHED=071b095d72c6bcd5fb259eb110f8517e497eba32    # ...and of the file once the patch is applied
+DC_UDP_PATCH=patches/libuv-darwin-no-sendmsg_x.patch
+
 dc_die() {
   echo "domovoi-calls: $*" >&2
   exit 1
@@ -182,6 +197,22 @@ dc_cflags() {
   esac
 }
 
+# dc_patch_udp HERE OUT: OUT/patched/src/unix/udp.c, libuv's udp.c with
+# DC_UDP_PATCH applied (an Apple build's copy), checked before and after.
+dc_patch_udp() {
+  local here=$1 out=$2 d=$2/patched/src/unix
+  [ "$(git hash-object "$DC_SRC_LIBUV/src/unix/udp.c")" = "$DC_UDP_C_PRISTINE" ] \
+    || dc_die "libuv's src/unix/udp.c isn't the pinned file $DC_UDP_C_PRISTINE: the patch is for libuv 1.51.0"
+  rm -rf "$out/patched"
+  mkdir -p "$d"
+  cp "$DC_SRC_LIBUV/src/unix/udp.c" "$d/udp.c"
+  patch -s -p1 -d "$out/patched" < "$here/$DC_UDP_PATCH" >/dev/null || dc_die "$DC_UDP_PATCH doesn't apply"
+  rm -f "$d"/udp.c.orig "$d"/udp.c.rej
+  [ "$(git hash-object "$d/udp.c")" = "$DC_UDP_C_PATCHED" ] \
+    || dc_die "$DC_UDP_PATCH gave a different udp.c than the pinned $DC_UDP_C_PATCHED"
+  ! grep -q 'sendmsg_x\|recvmsg_x' "$d/udp.c" || dc_die "the patched udp.c still names sendmsg_x or recvmsg_x"
+}
+
 # dc_compile HERE OUT PLATFORM ARCH CC CFLAGS...: every source into OUT/obj/,
 # in parallel, through a generated Makefile; lists the objects, in order, in
 # OUT/objects.txt.
@@ -203,26 +234,30 @@ dc_compile() {
   # A host build with gcc (build-host.sh sets DC_HOST_GCC=1; the phone builds
   # never do, so their flags and bytes are unchanged): gcc has no
   # -Wno-everything, so the upstream libraries get -w instead (their warnings
-  # stay non-fatal and quiet), and our own code keeps -Werror except for
-  # -Wsign-compare, which gcc 13 raises at dc_link.c's STUN_RESEND_MS compare
-  # (correct with its positive constants; the cast waits for the next source
-  # release, since src/ is pinned).
+  # stay non-fatal and quiet). Our own code keeps -Werror.
   if [ "${DC_HOST_GCC:-}" = 1 ]; then
     for group in sodium opus uv udx; do
       gf=F_$group
       printf -v "F_$group" '%s' "${!gf//-Wno-everything/-w}"
     done
-    F_dc="$F_dc -Wno-error=sign-compare"
   fi
   {
     echo ".SUFFIXES:"
     echo "all:"
   } >>"$mk"
+  local extra patched=""
+  case $platform in ios | macos) dc_patch_udp "$here" "$out"; patched=$out/patched ;; esac
   while read -r group path; do
+    extra=""
     case $group in
       sodium) src=$DC_SRC_LIBSODIUM/$path ;;
       opus) src=$DC_SRC_OPUS/$path ;;
-      uv) src=$DC_SRC_LIBUV/$path ;;
+      uv) src=$DC_SRC_LIBUV/$path
+        # Apple: the patched udp.c, still finding libuv's own headers
+        if [ -n "$patched" ] && [ "$path" = src/unix/udp.c ]; then
+          src=$patched/$path
+          extra="-iquote $DC_SRC_LIBUV/src/unix"
+        fi ;;
       udx) src=$DC_SRC_LIBUDX/$path ;;
       dc) src=$here/$path ;;
     esac
@@ -233,7 +268,7 @@ dc_compile() {
     {
       echo "all: $obj"
       echo "$obj: $src"
-      printf '\t@mkdir -p %s && %s %s %s -c %s -o %s\n' "$(dirname "$obj")" "$cc" "$common" "${!gf}" "$src" "$obj"
+      printf '\t@mkdir -p %s && %s %s %s %s -c %s -o %s\n' "$(dirname "$obj")" "$cc" "$common" "${!gf}" "$extra" "$src" "$obj"
     } >>"$mk"
   done < <(dc_list "$platform")
   jobs=$( (sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4) | head -1)

@@ -79,6 +79,12 @@ slice() { # name target sdk arch
   # shellcheck disable=SC2046
   xcrun --sdk "$sdk" ld -r -arch "$([ "$arch" = arm64 ] && echo arm64 || echo x86_64)" \
     -exported_symbols_list "$built/exports.txt" -o "$built/$name/domovoi_calls.o" $(cat "$obj/objects.txt")
+  # No batched UDP system calls: Apple's sendmsg_x and recvmsg_x (the libuv
+  # patch, native/domovoi-calls/patches/, removes them) and Linux's
+  # sendmmsg/recvmmsg (which a Mac doesn't have) must not be imported.
+  if xcrun --sdk "$sdk" nm -u "$built/$name/domovoi_calls.o" | grep -E '^_(sendmsg_x|recvmsg_x|sendmmsg|recvmmsg)$'; then
+    die "$name imports a batched UDP system call (see sources.sh, dc_patch_udp)"
+  fi
   xcrun --sdk "$sdk" libtool -static -D -o "$built/$name/libdomovoi_calls.a" "$built/$name/domovoi_calls.o" 2>/dev/null
   xcrun --sdk "$sdk" strip -S -x "$built/$name/libdomovoi_calls.a" -o "$built/$name/libdomovoi_calls.stripped.a" 2>/dev/null
   mv "$built/$name/libdomovoi_calls.stripped.a" "$built/$name/libdomovoi_calls.a"
