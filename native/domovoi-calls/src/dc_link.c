@@ -638,7 +638,7 @@ static void stun_resolved(stun_req *r, int status, struct addrinfo *res) {
   r->resend_i = 0;
   /* the deadline has been running since the lookup began */
   uint64_t left = uv_timer_get_due_in(&r->deadline);
-  if (STUN_RESEND_MS[0] < left) uv_timer_start(&r->resend, on_stun_resend, (uint64_t) STUN_RESEND_MS[0], 0);
+  if ((uint64_t) STUN_RESEND_MS[0] < left) uv_timer_start(&r->resend, on_stun_resend, (uint64_t) STUN_RESEND_MS[0], 0);
 }
 
 static void on_stun_resolved(uv_getaddrinfo_t *g, int status, struct addrinfo *res) {
