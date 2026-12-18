@@ -26,6 +26,57 @@ LIBS = ("tor", "calls")
 ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 LINE = re.compile(r"^([0-9a-f]{64})  jniLibs/([A-Za-z0-9_-]+)/(libdomovoi_[a-z]+\.so)$")
 
+#: The toolchain idents a canonical library's ``.comment`` may hold, and no
+#: other (Security, condition 2): the pinned NDK r29 clang and LLD (as
+#: Google's linux-x86_64 build names them), the pinned rustc, and the clang
+#: 17 that built the Rust std objects shipped for armv7 (rust-std's own
+#: prebuilt compiler-builtins). Any other ident means another compiler took
+#: part (the Mac's NDK clang names itself "-bolt ... -mlgo"; a runner's own
+#: cc would name itself too). The calls library has no .comment (stripped).
+ALLOWED_IDENTS = frozenset({
+    "Android (13989888, +pgo, +bolt, +lto, +mlgo, based on r563880c) clang version 21.0.0 "
+    "(https://android.googlesource.com/toolchain/llvm-project 5e96669f06077099aa41290cdb4c5e6fa0f59349)",
+    "Linker: LLD 21.0.0 (/mnt/disks/build-disk/src/googleplex-android/llvm-r563880-release/out/llvm-project/llvm "
+    "5e96669f06077099aa41290cdb4c5e6fa0f59349)",
+    "rustc version 1.100.1 (20ddd0171 2026-11-25)",
+    "Android (11349228, +pgo, +bolt, +lto, -mlgo, based on r487747e) clang version 17.0.2 "
+    "(https://android.googlesource.com/toolchain/llvm-project d9f89f4d16663d5012e5c09495f3b30ece3d2362)",
+})
+
+
+def comment_idents(data: bytes) -> list[str] | None:
+    """The NUL-separated strings of an ELF file's ``.comment`` section; None
+    when it has none; raises ValueError for a file that isn't ELF."""
+    import struct
+    if data[:4] != b"\x7fELF":
+        raise ValueError("not an ELF file")
+    is64 = data[4] == 2
+    end = "<" if data[5] == 1 else ">"
+    if is64:
+        shoff, = struct.unpack_from(end + "Q", data, 0x28)
+        shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", data, 0x3A)
+    else:
+        shoff, = struct.unpack_from(end + "I", data, 0x20)
+        shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", data, 0x2E)
+
+    def section(i: int) -> tuple[int, int, int]:
+        base = shoff + i * shentsize
+        if is64:
+            name, = struct.unpack_from(end + "I", data, base)
+            off, size = struct.unpack_from(end + "QQ", data, base + 0x18)
+        else:
+            name, = struct.unpack_from(end + "I", data, base)
+            off, size = struct.unpack_from(end + "II", data, base + 0x10)
+        return name, off, size
+
+    _n, stroff, _s = section(shstrndx)
+    for i in range(shnum):
+        name, off, size = section(i)
+        label = data[stroff + name:data.index(b"\0", stroff + name)]
+        if label == b".comment":
+            return [x.decode("utf-8", "replace") for x in data[off:off + size].split(b"\0") if x]
+    return None
+
 
 def expected(repo: Path = REPO) -> tuple[dict[tuple[str, str], str], list[str]]:
     """``(lib, abi) -> sha256`` from the repository's records, and problems."""
@@ -83,6 +134,19 @@ def check(outs: list[Path], repo: Path = REPO) -> list[str]:
         got, p = built(out)
         problems += p
         builds.append((out, got))
+        for lib in LIBS:
+            for abi in ABIS:
+                f = out / lib / "jniLibs" / abi / f"libdomovoi_{lib}.so"
+                try:
+                    idents = comment_idents(f.read_bytes())
+                except OSError:
+                    continue  # said above
+                except (ValueError, IndexError) as e:
+                    problems.append(f"{out}: {lib} {abi} can't be read as ELF: {e}")
+                    continue
+                for ident in idents or []:
+                    if ident not in ALLOWED_IDENTS:
+                        problems.append(f"{out}: {lib} {abi} was built in part by a toolchain that isn't pinned: {ident!r}")
         for key, sha in sorted(got.items()):
             if key in want and want[key] != sha:
                 problems.append(f"{out}: {key[0]} {key[1]} is {sha}, the repository records {want[key]}")

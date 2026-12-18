@@ -33,6 +33,36 @@ def _compare():
 compare = _compare()
 
 
+def _elf(tag: str, comments: list[str] | None = None) -> bytes:
+    """A minimal 64-bit little-endian ELF with a .comment section (or none)."""
+    import struct
+    shstr = b"\0.comment\0.shstrtab\0"
+    junk = tag.encode()
+    body = b"\0".join(c.encode() for c in comments) + b"\0" if comments else b""
+    off_shstr = 64
+    off_junk = off_shstr + len(shstr)
+    off_comment = off_junk + len(junk)
+    off_sh = off_comment + len(body)
+    sections = [(0, 0, 0)]
+    if comments is not None:
+        sections.append((1, off_comment, len(body)))
+    sections.append((10, off_shstr, len(shstr)))
+    hdr = bytearray(64)
+    hdr[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<Q", hdr, 0x28, off_sh)
+    struct.pack_into("<HHH", hdr, 0x3A, 64, len(sections), len(sections) - 1)
+    shdrs = b""
+    for name, off, size in sections:
+        sh = bytearray(64)
+        struct.pack_into("<I", sh, 0, name)
+        struct.pack_into("<QQ", sh, 0x18, off, size)
+        shdrs += bytes(sh)
+    return bytes(hdr) + shstr + junk + body + shdrs
+
+
+RUSTC = "rustc version 1.100.1 (20ddd0171 2026-11-25)"
+
+
 def _fake(tmp: Path, *, tamper: str | None = None, drop_line: str | None = None,
           drop_file: str | None = None) -> tuple[Path, Path]:
     """A repository with records and a build that matches them."""
@@ -40,7 +70,7 @@ def _fake(tmp: Path, *, tamper: str | None = None, drop_line: str | None = None,
     for lib in compare.LIBS:
         lines = []
         for abi in compare.ABIS:
-            data = f"{lib}-{abi}".encode()
+            data = _elf(f"{lib}-{abi}", [RUSTC] if lib == "tor" else None)
             f = out / lib / "jniLibs" / abi / f"libdomovoi_{lib}.so"
             f.parent.mkdir(parents=True, exist_ok=True)
             if drop_file != f"{lib}/{abi}":
@@ -209,3 +239,26 @@ def test_a_release_rebuilds_the_libraries_before_signing() -> None:
     # when nothing is signed.
     assert "needs.native-libs.result == 'success'" in rel["if"]
     assert "needs.plan.outputs.sign_app != 'true'" in rel["if"]
+
+
+def test_a_library_built_in_part_by_another_compiler_fails(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    mac = ("Android (13989888, +pgo, -bolt, +lto, -mlgo, based on r563880c) clang version 21.0.0 "
+           "(https://android.googlesource.com/toolchain/llvm-project 5e96669f06077099aa41290cdb4c5e6fa0f59349)")
+    f = out / "tor" / "jniLibs" / "arm64-v8a" / "libdomovoi_tor.so"
+    f.write_bytes(_elf("tor-arm64-v8a", [RUSTC, mac]))
+    problems = compare.check([out], repo)
+    assert any("isn't pinned" in p and "-mlgo" in p for p in problems), problems
+
+
+def test_the_pinned_idents_and_no_comment_pass(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    assert compare.check([out], repo) == []
+    assert compare.comment_idents(_elf("x")) is None
+    assert compare.comment_idents(_elf("x", [RUSTC])) == [RUSTC]
+
+
+def test_a_file_that_is_not_elf_fails(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    (out / "calls" / "jniLibs" / "x86" / "libdomovoi_calls.so").write_bytes(b"not an elf")
+    assert any("can't be read as ELF" in p for p in compare.check([out], repo))

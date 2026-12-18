@@ -85,4 +85,8 @@ The iPhone's `DomovoiTor.xcframework` and `DomovoiCalls.xcframework` are still b
 The 2026-12-18 diagnostic compared Linux builds with the published Mac-built files:
 
 - **`libdomovoi_calls.so`:** only the GNU build-id differs. The code and data are identical. The build-id is computed before `llvm-strip`, over symbols that stripping removes.
-- **`libdomovoi_tor.so`:** the code differs. TO BE FILLED from the diagnostic's `.comment` and one-sided strings, before 1.6.1 ships.
+- **`libdomovoi_tor.so`:** the code differs.
+  - Its `.comment` shows that a second build of the NDK's clang took part on the Mac. Beside the r29 clang 21.0.0 that both sides record (`+pgo, +bolt, +lto, +mlgo`, the ident of the prebuilt objects in the NDK and Rust std), the Mac file also names the **macOS-hosted** r29 clang: the same version and LLVM commit 5e96669f, but built `-bolt, -mlgo`. That is the compiler that built the C parts of the Mac's Tor library. On Linux, the C parts are built by the Linux-hosted clang, whose ident is the same as the prebuilt objects'.
+  - The linker line differs only in the path where Google built LLD.
+  - Whether the Rust code also differs by host (cargo's metadata hash takes in the host) is checked next, crate by crate. TO BE FILLED before 1.6.1 ships.
+- **The guard:** `compare.py` allows only the pinned toolchains' idents in a canonical library's `.comment` (`ALLOWED_IDENTS`). Any other ident, the Mac's `-bolt, -mlgo` clang or a runner's own `cc`, fails the check.
