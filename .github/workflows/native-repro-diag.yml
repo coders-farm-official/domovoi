@@ -1,0 +1,48 @@
+# TEMPORARY (owner-approved 2026-12-18): does the phone app's native code
+# (libdomovoi_tor.so, libdomovoi_calls.so) build to the same bytes on Linux
+# as the published, Mac-built files? F-Droid builds on Linux and must match
+# our signed APK. Lives on the throwaway branch wf/native-repro-diag only:
+# never merged to main, and the branch is deleted afterwards. The steps are
+# native-repro/run.sh; the libraries, logs and diffoscope reports are the
+# artifact.
+name: native repro diag (temporary)
+
+on:
+  push:
+    branches: [wf/native-repro-diag]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    name: build on Linux and compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Submodules (the calls library's only)
+        run: git submodule update --init native/domovoi-calls
+      - name: NDK r29, rustc 1.100.1, cargo-ndk 4.1.2 (the build scripts' pins)
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          rustup toolchain install 1.100.1 --profile minimal \
+            --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          rustup default 1.100.1
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build twice, compare
+        run: bash native-repro/run.sh
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-repro
+          path: out/
+          if-no-files-found: warn
