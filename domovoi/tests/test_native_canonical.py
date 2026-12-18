@@ -378,7 +378,7 @@ def _components(tmp: Path, manifest: str) -> tuple[int, str]:
     f = tmp / "manifest.toml"
     f.write_text(manifest, encoding="utf-8", newline="\n")
     script = (CANON / "build.sh").read_text(encoding="utf-8")
-    body = script[script.index("manifest_components() {"):]
+    body = script[script.index("MANIFEST_LINE="):]
     body = body[:body.index("\n}\n") + 3]
     prog = 'die() { echo "DIE: $*"; exit 1; }\n' + body + 'manifest_components "$1"\n'
     r = subprocess.run([bash, "-c", prog, "x", f.as_posix()], capture_output=True, text=True)
@@ -423,10 +423,30 @@ def test_the_rust_digest_reads_rustups_star_target(tmp_path: Path) -> None:
 ])
 def test_the_rust_digest_refuses_a_header_rustup_does_not_write(tmp_path: Path, header: str) -> None:
     rc, out = _components(tmp_path, header + '\nhash = "aa11"\n')
-    assert rc != 0 and "table header" in out
+    assert rc != 0 and "lines rustup doesn't write" in out
 
 
 def test_rustups_own_headers_pass(tmp_path: Path) -> None:
     rc, _out = _components(tmp_path, '[pkg.rust-std]\n[[artifacts.x]]\n[pkg.rust-std.target.aarch64-linux-android]\n'
                                      'hash = "aa11"\n[renames.rls]\n[profiles]\n')
     assert rc == 0
+
+
+def test_rustups_quoted_dotted_target_passes(tmp_path: Path) -> None:
+    """rustup puts a target with a dot in its name in double quotes (Security
+    ran a real 1.29.3 manifest: 9 such headers)."""
+    rc, out = _components(tmp_path, '[pkg.rust-std.target."thumbv8m.base-none-eabi"]\navailable = true\n'
+                                     'url = "https://x/a.tar.gz"\nhash = "aa11"\ncomponents = ["a", "b"]\n')
+    assert rc == 0 and out.strip() == "rust-std thumbv8m.base-none-eabi hash aa11"
+
+
+@pytest.mark.parametrize("line", [
+    '  hash = "aa11"',                 # indented
+    '"hash" = "aa11"',                 # a quoted key
+    'h\\u0061sh = "aa11"',            # an escaped key
+    'x = { hash = "aa11" }',           # an inline table
+    'hash = "AA11"',                   # not lowercase hex
+])
+def test_any_line_rustup_does_not_write_stops_the_build(tmp_path: Path, line: str) -> None:
+    rc, out = _components(tmp_path, "[pkg.cargo.target.x86_64-unknown-linux-gnu]\n" + line + "\n")
+    assert rc != 0 and "DIE" in out

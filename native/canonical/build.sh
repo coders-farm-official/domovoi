@@ -117,23 +117,21 @@ rust_manifest_line() {
 # later kind), so an added download format changes the digest.
 #
 # This reads rustup's own rewrite of the manifest (it writes its parsed
-# struct back out, dropping unknown keys), never the server's bytes. The
-# tripwire stops on anything rustup doesn't write, a triple quote or a line
-# with "hash" in it not of the form  key = "hex" , so a file in some other
-# formatting can't pass for it.
+# struct back out, dropping unknown keys), never the server's bytes. Every
+# line must be one of the six shapes rustup writes, or the build stops: an
+# empty line; a header of bare segments; a pkg target header whose target is
+# in double quotes (rustup quotes a target with a dot or "*" in it); a bare
+# key = "plain string"; a bare key = true|false; a bare key = a one-line list
+# of plain strings. With no indentation, no quoted or escaped keys, no
+# multi-line values and "target" always bare, what this awk reads is what a
+# TOML reader reads. Hash values must be hex.
+MANIFEST_LINE='^$|^\[\[?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\]\]?$|^\[\[?pkg\.[A-Za-z0-9_-]+\.target\."[A-Za-z0-9_.*-]+"(\.[A-Za-z0-9_-]+)?\]\]?$|^[A-Za-z0-9_-]+ = "[^"\\]*"$|^[A-Za-z0-9_-]+ = (true|false)$|^[A-Za-z0-9_-]+ = \[("[^"\\]*"(, "[^"\\]*")*)?\]$'
 manifest_components() {
-  if grep -qE "'''|\"\"\"" "$1"; then
-    die "the release manifest holds a multi-line string: not rustup's own copy"
-  fi
-  if grep -i 'hash' "$1" | grep -Evq '^[a-z_]*hash = "[0-9a-f]*"$'; then
-    die "the release manifest has a hash line rustup doesn't write: not rustup's own copy"
-  fi
-  # Table headers only in rustup's plain form: segments of letters, digits,
-  # "_" and "-" joined by dots, "*" in double quotes as a whole segment, in
-  # one or two pairs of brackets. A quoted or spaced header could name the
-  # same table another way, or another table the same way.
-  if grep '^\[' "$1" | grep -Evq '^\[\[?([A-Za-z0-9_-]+|"\*")(\.([A-Za-z0-9_-]+|"\*"))*\]\]?$'; then
-    die "the release manifest has a table header rustup doesn't write: not rustup's own copy"
+  local bad
+  bad=$(grep -Evn "$MANIFEST_LINE" "$1" | head -3) || true
+  [ -z "$bad" ] || die "the release manifest has lines rustup doesn't write (not rustup's own copy): $bad"
+  if grep -E '^[A-Za-z0-9_-]*hash = ' "$1" | grep -Evq '^[a-z_]*hash = "[0-9a-f]*"$'; then
+    die "the release manifest has a hash that isn't hex: not rustup's own copy"
   fi
   awk '
     /^\[pkg\.[^]]+\.target\.[^]]+\]$/ {
