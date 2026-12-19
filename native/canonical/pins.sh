@@ -23,7 +23,7 @@ RUST_COMMIT=20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
 # each; build.sh manifest_components), so this one pin pins the whole
 # toolchain whichever rustup wrote the copy. "unpinned" until the first
 # canonical run reports it; compare.py fails every build made while it is.
-RUST_MANIFEST_SHA256=unpinned
+RUST_MANIFEST_SHA256=c61c219528e932f2b0cc90c883faab37669fa16faa4f6c369a74595473261ef0
 RUST_TARGETS=(aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android)
 
 # cargo-ndk, from crates.io with its own lock file.
