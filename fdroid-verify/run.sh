@@ -1,17 +1,27 @@
 #!/bin/bash
-# F-Droid verification of the app-1.6.0 recipe (temporary; branch
+# F-Droid verification of the app recipe (1.6.0, then 1.6.1) (temporary; branch
 # wf/fdroid-verify-160, never merged). Runs as root inside F-Droid's
 # buildserver image, the way fdroiddata's own "fdroid build" CI job does
 # (fdroiddata .gitlab-ci.yml), for ONE versionCode:
 #   rewritemeta (no changes), lint, scanner, then fdroid build --on-server,
 #   whose `binary:` check compares the build with the signed APK on the
 #   GitHub release; then apksigcopier compare on top.
-# Usage: run.sh <versionCode> <abi>
+# Usage: run.sh <versionCode> <abi>. The version and the versionCode are
+# taken from the recipe (CurrentVersion, CurrentVersionCode: armeabi-v7a is
+# base*10+1, arm64-v8a base*10+2), so a new app version needs no workflow
+# change; the matrix's versionCode is only a fallback.
 set -uo pipefail
-VC=$1
 ABI=$2
 APP=com.domovoi.app
 CI=/ci
+VER=$(sed -n 's/^CurrentVersion: *//p' "$CI/fdroid-verify/$APP.yml" | tr -d '\r')
+CVC=$(sed -n 's/^CurrentVersionCode: *//p' "$CI/fdroid-verify/$APP.yml" | tr -d '\r')
+case "$ABI" in
+  armeabi-v7a) VC=$(( CVC / 10 * 10 + 1 )) ;;
+  arm64-v8a) VC=$(( CVC / 10 * 10 + 2 )) ;;
+  *) VC=$1 ;;
+esac
+echo "recipe: $VER, $ABI is versionCode $VC"
 DATA=$CI/fdroiddata
 OUT=$CI/out
 mkdir -p "$OUT"
@@ -112,8 +122,8 @@ if [ -e "$BINARY" ]; then
 else
   result "fdroid binary check" "FAIL (no binary.apk: no match, or the build didn't finish)"
 fi
-REL=$OUT/apk/domovoi-1.6.0-$ABI.signed-release.apk
-curl -fsSL -o "$REL" "https://github.com/coders-farm-official/domovoi/releases/download/app-1.6.0/domovoi-1.6.0-$ABI.apk" || true
+REL=$OUT/apk/domovoi-$VER-$ABI.signed-release.apk
+curl -fsSL -o "$REL" "https://github.com/coders-farm-official/domovoi/releases/download/app-$VER/domovoi-$VER-$ABI.apk" || true
 if [ -e "$UNSIGNED" ] && [ -e "$REL" ]; then
   python3 -m pip install --quiet --break-system-packages apksigcopier > /dev/null 2>&1 || apt-get install -y apksigcopier > /dev/null 2>&1 || true
   if apksigcopier compare "$REL" --unsigned "$UNSIGNED" 2>&1 | tee "$OUT/apksigcopier.log"; then
