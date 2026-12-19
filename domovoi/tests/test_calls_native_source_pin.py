@@ -56,6 +56,7 @@ def test_the_sources_are_the_ones_the_pinned_binaries_were_built_from() -> None:
 
 def test_both_apps_pin_that_version() -> None:
     gradle = (REPO / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert f'"domovoi-calls-{VERSION}"' in gradle
+    # Android: that release, or its canonical Linux build (-linux<N>).
+    assert re.search(rf'"domovoi-calls-{re.escape(VERSION)}(-linux[0-9]+)?"', gradle)
     swift = (REPO / "ios/Vendor/domovoi-calls/Package.swift").read_text(encoding="utf-8")
     assert f"domovoi-calls-{VERSION}" in swift

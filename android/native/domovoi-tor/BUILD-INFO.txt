@@ -2,6 +2,21 @@ libdomovoi_tor.so, built by native/domovoi-tor/build-android.sh
 rustc: rustc 1.100.1 (20ddd0171 2026-11-25)
 cargo-ndk: cargo-ndk 4.1.2
 NDK: 29.0.14206865
-source: domovoi-tor at commit adc60e6d6b74211f9b7c6e4db99a07ab2a836cf4 (native/domovoi-tor src 463b0d63f52afb5c5cba982d58465e2c867e698e, include 50b1f88ef6633a498ce276e84f76c4155745bf31, vendor 56cb7c9975741c1ab18a8f06f3c8978999ca2728, Cargo.toml af092a50183a0d6fa7e52bd5ac67329833afc21c, Cargo.lock e256d7210ab7a6b1400e0f28674e5dddf118cb24)
+source: domovoi-tor at commit 3d2b6a1aa72d1f85197585ed50447297e6d704a3 (native/domovoi-tor src 463b0d63f52afb5c5cba982d58465e2c867e698e, include 50b1f88ef6633a498ce276e84f76c4155745bf31, vendor 56cb7c9975741c1ab18a8f06f3c8978999ca2728, Cargo.toml af092a50183a0d6fa7e52bd5ac67329833afc21c, Cargo.lock e256d7210ab7a6b1400e0f28674e5dddf118cb24)
 arti-client: 0.49.0
 API: 26
+canonical: native/canonical/build.sh (native/canonical/README.md)
+builder: ubuntu-runner (Ubuntu 24.04.5 LTS, Linux 7.0.0-1018-aws x86_64)
+run: https://github.com/coders-farm-official/domovoi/actions/runs/50417477112
+commit: 3d2b6a1aa72d1f85197585ed50447297e6d704a3
+rustc -vV:
+  rustc 1.100.1 (20ddd0171 2026-11-25)
+  binary: rustc
+  commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+  commit-date: 2026-11-25
+  host: x86_64-unknown-linux-gnu
+  release: 1.100.1
+  LLVM version: 23.1.5
+rust manifest: c61c219528e932f2b0cc90c883faab37669fa16faa4f6c369a74595473261ef0 (pinned)
+cargo-ndk: cargo-ndk 4.1.2
+NDK zip: android-ndk-r29-linux.zip, SHA-256 4abbbcdc842f3d4879206e9695d52709603e52dd68d3c1fff04b3b5e7a308ecf

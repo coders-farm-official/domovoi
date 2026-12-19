@@ -150,6 +150,10 @@ if ! "$python" scripts/release/check_dac2_floor.py; then
   echo "warning: the DAC2 floor check refuses this tree; going on only because --no-publish publishes nothing" >&2
 fi
 # R8M-CALLSNATIVE-1: the apps pin the calls library the sources are (none staged).
+if ! "$python" scripts/release/check_tor_pin.py; then
+  [ "$publish" = 1 ] && die "the Tor library pin check refuses this tree (scripts/release/check_tor_pin.py)"
+  echo "warning: the Tor library pin check refuses this tree; going on only because --no-publish publishes nothing" >&2
+fi
 if ! "$python" scripts/release/check_calls_pin.py; then
   [ "$publish" = 1 ] && die "the calls library pin check refuses this tree (scripts/release/check_calls_pin.py)"
   echo "warning: the calls library pin check refuses this tree; going on only because --no-publish publishes nothing" >&2

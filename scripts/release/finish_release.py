@@ -1173,6 +1173,32 @@ def _dac2_floor_check(t: Tools, rev: str) -> None:
             f"{rev[:12]}: " + "; ".join(bad))
 
 
+def _tor_pin_check(t: Tools, rev: str) -> None:
+    """Both apps pin the Tor library of the tree's own sources
+    (scripts/release/check_tor_pin.py), on the files of ``rev``. A commit
+    with no Tor crate has nothing to hold."""
+    import importlib.util
+    import tempfile
+
+    spec = importlib.util.spec_from_file_location("check_tor_pin", Path(__file__).with_name("check_tor_pin.py"))
+    chk = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(chk)  # type: ignore[union-attr]
+    with tempfile.TemporaryDirectory(prefix="domovoi-tor-pin-") as tmp:
+        for rel_path in [chk.LOCK, *(p for p, _rx in chk.PINS.values())]:
+            data = t.git_bytes("show", f"{rev}:{rel_path}")
+            if data is None:
+                if rel_path == chk.LOCK:
+                    return
+                continue
+            dest = Path(tmp) / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        bad = chk.problems(Path(tmp))
+    if bad:
+        die("the Tor library pin check (scripts/release/check_tor_pin.py) fails at "
+            f"{rev[:12]}: " + "; ".join(bad))
+
+
 def _calls_pin_check(t: Tools, rev: str) -> None:
     """R8M-CALLSNATIVE-1: never a release with a calls library STAGED (its
     sources at ``rev``, the apps still pinning the published one). The same
@@ -1748,6 +1774,7 @@ def plan(t: Tools, repo: Path, tag_arg: str | None = None) -> dict[str, Any]:
             doc["app"] = {"version_name": name, "version_code": code}
         _dac2_floor_check(t, head)
         _calls_pin_check(t, head)
+        _tor_pin_check(t, head)
         return doc
 
     if on_github == head:
@@ -1755,6 +1782,7 @@ def plan(t: Tools, repo: Path, tag_arg: str | None = None) -> dict[str, Any]:
         doc.update(path="app" if app_changed else "server", sign_app=False, finish_at=head)
         _dac2_floor_check(t, head)
         _calls_pin_check(t, head)
+        _tor_pin_check(t, head)
         return doc
     parent = t.git("rev-parse", "--verify", "--quiet", f"{on_github}^", check=False).strip()
     if (parent == head and t.git("diff", "--name-only", head, on_github).split() == ["android/release.json"]
@@ -1762,6 +1790,7 @@ def plan(t: Tools, repo: Path, tag_arg: str | None = None) -> dict[str, Any]:
         doc.update(path="app", sign_app=False, finish_at=on_github)
         _dac2_floor_check(t, on_github)
         _calls_pin_check(t, on_github)
+        _tor_pin_check(t, on_github)
         return doc
     die(f"the tag {tag} on GitHub is {on_github[:12]}, which is neither HEAD {head[:12]} nor its "
         "android/release.json commit: nothing for this run to make or finish")
@@ -1872,6 +1901,7 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
         tag_commit = t.git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}").strip()
     _dac2_floor_check(t, tag_commit)
     _calls_pin_check(t, tag_commit)
+    _tor_pin_check(t, tag_commit)
     rel = _manifest_at(t, tag_commit)
     if not rel:
         die("the tag's android/release.json names no release: android/scripts/release.ps1 makes the first one")

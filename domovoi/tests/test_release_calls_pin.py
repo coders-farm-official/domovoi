@@ -69,3 +69,14 @@ def test_every_release_path_runs_it() -> None:
         assert "check_calls_pin.py" in (REPO / script).read_text(encoding="utf-8"), script
     fin = (REPO / "scripts/release/finish_release.py").read_text(encoding="utf-8")
     assert fin.count("_calls_pin_check(t, ") == fin.count("_dac2_floor_check(t, ") >= 4
+
+
+def test_android_may_pin_the_canonical_linux_build(tmp_path) -> None:
+    """native/canonical/README.md: the Linux files of the same sources are
+    published as domovoi-calls-<version>-linux<N>."""
+    assert chk.problems(_tree(tmp_path, "1.0.2", "1.0.2-linux1", "1.0.2")) == []
+
+
+def test_a_linux_suffix_does_not_hide_a_staged_version(tmp_path) -> None:
+    bad = chk.problems(_tree(tmp_path, "1.0.3", "1.0.2-linux1", "1.0.3"))
+    assert len(bad) == 1 and bad[0].startswith("android")

@@ -94,12 +94,25 @@ gradle_run() {
   done
 }
 
+# DOMOVOI_NATIVE_FROM=<dir> (CI's android-repro-source): the phone's native
+# libraries from a canonical build's output (<dir>/tor/jniLibs/<abi>/,
+# <dir>/calls/jniLibs/<abi>/; native/canonical/README.md) instead of the
+# published files. Gradle holds them to the same SHA256SUMS, so the APK must
+# come out byte for byte the same: what F-Droid's build from source relies on.
+native=()
+if [ -n "${DOMOVOI_NATIVE_FROM:-}" ]; then
+  [ -d "$DOMOVOI_NATIVE_FROM/tor/jniLibs" ] && [ -d "$DOMOVOI_NATIVE_FROM/calls/jniLibs" ] \
+    || { echo "build-apks: DOMOVOI_NATIVE_FROM has no tor/jniLibs or calls/jniLibs" >&2; exit 2; }
+  native=("-Pdomovoi.tor.fromSource=$DOMOVOI_NATIVE_FROM/tor" "-Pdomovoi.calls.fromSource=$DOMOVOI_NATIVE_FROM/calls")
+  echo "== the native libraries from $DOMOVOI_NATIVE_FROM (built from source)"
+fi
+
 cd "$src/android"
 first=""
 for abi in "$@"; do
   case "$abi" in *,*) echo "build-apks: one ABI per run, not $abi" >&2; exit 2 ;; esac
   echo "== :app:assembleRelease, ABI $abi"
-  gradle_run clean :app:assembleRelease -Pdomovoi.apkPerAbi "-Pdomovoi.abis=$abi"
+  gradle_run clean :app:assembleRelease -Pdomovoi.apkPerAbi "-Pdomovoi.abis=$abi" ${native[@]+"${native[@]}"}
   cp "app/build/outputs/apk/release/app-$abi-release-unsigned.apk" "$out/"
   cp app/build/outputs/mapping/release/mapping.txt "$out/mapping-$abi.txt"
   [ -n "$first" ] || first="$abi"

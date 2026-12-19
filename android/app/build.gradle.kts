@@ -574,7 +574,7 @@ abstract class DomovoiTorLibsTask : DefaultTask() {
 
 /** The release of coders-farm-official/domovoi-models that holds this
  *  Arti's libraries (native/domovoi-tor/README.md, "Releases"). */
-val domovoiTorRelease = "domovoi-tor-arti-0.49.0-pq1"
+val domovoiTorRelease = "domovoi-tor-arti-0.49.0-pq1-linux1"
 val domovoiTorUrl = ((findProperty("domovoi.tor.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
     ?: "https://github.com/coders-farm-official/domovoi-models/releases/download/$domovoiTorRelease").trimEnd('/')
 val domovoiTorSource: File? = (findProperty("domovoi.tor.fromSource") as String?)?.trim()?.let { p ->
@@ -753,7 +753,7 @@ abstract class DomovoiCallsLibsTask : DefaultTask() {
  *  library (native/domovoi-calls/README.md, "Releases"):
  *  "domovoi-calls-<version>", the one its SHA256SUMS records (null only
  *  while a new version isn't published yet). */
-val domovoiCallsRelease: String? = "domovoi-calls-1.0.2"
+val domovoiCallsRelease: String? = "domovoi-calls-1.0.2-linux1"
 val domovoiCallsUrl: String? = ((findProperty("domovoi.calls.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
     ?: domovoiCallsRelease?.let { "https://github.com/coders-farm-official/domovoi-models/releases/download/$it" })?.trimEnd('/')
 val domovoiCallsSource: File? = (findProperty("domovoi.calls.fromSource") as String?)?.trim()?.let { p ->

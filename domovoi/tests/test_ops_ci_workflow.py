@@ -41,6 +41,11 @@ def test_every_action_is_pinned_by_commit_sha_with_its_release(path: Path) -> No
             continue
         found += 1
         ref = m.group("ref")
+        # A reusable workflow of this repository (native-libs.yml), at the
+        # caller's own commit: nothing to pin.
+        if re.fullmatch(r"\./\.github/workflows/[\w.-]+\.ya?ml", ref):
+            assert (REPO_ROOT / ref).is_file(), f"{path.name}: {ref} doesn't exist"
+            continue
         assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), f"{path.name}: {line.strip()}"
         assert re.search(r"#\s*v\d+\.\d+\.\d+", m.group("rest")), f"{path.name}: no version comment: {line.strip()}"
     assert found, f"{path.name} uses no actions?"
@@ -89,6 +94,14 @@ def test_permissions_are_declared_and_read_only(path: Path) -> None:
                     ("release.yml", "release-pr", "contents", "write"),
                     ("release.yml", "release-pr", "pull-requests", "write"),
                     ("release.yml", "release-pr", "actions", "write")):
+                assert "environment" not in job and "secrets." not in str(job), job_name
+                continue
+            # And native-libs-publish.yml's provenance job: the OIDC token
+            # and the stored attestation of the eight native libraries, with
+            # no environment and no secret (test_native_canonical.py).
+            if (path.name, job_name, scope, level) in (
+                    ("native-libs-publish.yml", "provenance", "id-token", "write"),
+                    ("native-libs-publish.yml", "provenance", "attestations", "write")):
                 assert "environment" not in job and "secrets." not in str(job), job_name
                 continue
             # And scorecard.yml's one job: code scanning upload, and the OIDC
