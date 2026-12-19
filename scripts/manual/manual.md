@@ -2257,6 +2257,13 @@ the 32-bit app from the same page. [More detail](docs/ANDROID_COMPATIBILITY.md)
   device**. From your device you can upload to the server. In Files,
   **add folder** shows a folder of the phone's own.
 
+**Listening along:** a phone at home can play the music a room is playing,
+on its own speaker or headphones. It plays about 1 to 3 seconds behind the
+room, follows the music when it moves to another room, and stops when the
+music stops. Leaving changes nothing in the room. It works on your home
+network only, a guest's phone can't listen along, and the room's card on
+the Music page shows who is listening.
+
 [More detail](docs/FAQ.md#can-i-save-music-podcasts-or-audiobooks-to-my-phone-or-computer)
 
 ### Chat on the phone

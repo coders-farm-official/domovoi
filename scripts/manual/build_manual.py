@@ -206,7 +206,7 @@ PIECES: dict[str, tuple] = {
     "Cooking in a room": ("cooking", "a step at a time, with timers", ["let's cook", "cook", "cooking", "next step", "repeat", "go back", "ingredients", "how much", "timer", "stop cooking"], {}),
     # Your phone
     "Get the app and connect": ("connect", "from your own server", ["install", "apk", "connect", "pair", "household token", "server", "qr"], {}),
-    "Music on the phone": ("phone-music", "here or in a room, saved offline", ["offline", "download", "save to device", "player", "your device", "add folder"], {}),
+    "Music on the phone": ("phone-music", "here or in a room, saved offline", ["offline", "download", "save to device", "player", "your device", "add folder", "listen along"], {}),
     "Chat on the phone": ("phone-chat", "one list, typed or spoken", ["chat mic", "talk", "push to talk", "photo", "heic", "picture", "document", "pdf", "phone chat"], {}),
     "Domovoi on this phone": ("assistant", "a chat with no server", ["assistant", "offline", "no server", "airplane", "phone chat", "on this phone", "set up"], {}),
     "Doing things from a phone chat": ("phone-actions", "timers, alarms, music, undo", ["clock", "alarm", "timer", "wake me", "undo", "sleep timer", "text", "call", "directions", "share"], {}),
