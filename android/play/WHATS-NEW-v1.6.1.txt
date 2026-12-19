@@ -1,0 +1,5 @@
+Domovoi 1.6.1
+
+- The app's away-chat Tor and calls libraries are now built from source on Linux, so anyone can rebuild them and get the same bytes
+- This lets F-Droid build the app itself
+- Nothing changes in how the app works
