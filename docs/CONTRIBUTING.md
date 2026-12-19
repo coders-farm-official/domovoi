@@ -773,8 +773,10 @@ C both apps share: the phone's side of the house helper's direct link
 built from four pinned git submodules (libsodium, libopus, libuv, libudx;
 `git submodule update --init native/domovoi-calls`). Its binaries follow
 the same release rule as Tor's (Gradle's `domovoiCallsLibs`, SwiftPM's
-`ios/Vendor/domovoi-calls`): both apps fetch the published
-`domovoi-calls-1.0.2` and check it, or take a local build with
+`ios/Vendor/domovoi-calls`): both apps fetch the published 1.0.2
+(Android its canonical Linux build `domovoi-calls-1.0.2-linux1`,
+[native/canonical/README.md](../native/canonical/README.md); the iPhone
+`domovoi-calls-1.0.2`) and check it, or take a local build with
 `-Pdomovoi.calls.fromSource` (Android) or `DOMOVOI_CALLS_XCFRAMEWORK`
 (iPhone, Debug only). A change to it means
 `bash native/domovoi-calls/tests/interop.sh` (the house's own helper code

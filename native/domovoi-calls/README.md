@@ -159,7 +159,10 @@ in its `Package.swift`.
 fetch it and check every byte:
 
 - Android: `domovoiCallsRelease` in `android/app/build.gradle.kts` is
-  `"domovoi-calls-1.0.2"`, so every build packages the library for each ABI
+  `"domovoi-calls-1.0.2-linux1"`, the canonical Linux build of the same
+  sources (`native/canonical/README.md`: two unlike builders made the same
+  bytes; from app 1.6.1 the Android hashes come only from there), so every
+  build packages the library for each ABI
   it ships (`NativeCalls.available` is true). `-Pdomovoi.calls.fromSource`
   (this computer's build-android.sh output, held to SHA256SUMS) or
   `-Pdomovoi.calls.url` take it from elsewhere, still hash-checked.
