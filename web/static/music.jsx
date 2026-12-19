@@ -243,9 +243,10 @@ const NPCard = ({ np, tick, guest, onPlayRandom, onPause, onResume, onSkip, onSt
             <div className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)', flex: 1 }}>
               {fmtDur(elapsed)} {songDur ? `/ ${fmtDur(songDur)}` : ''}
             </div>
-            <IconButton name="skip-back" disabled/>
-            <IconButton name={playing ? 'pause' : 'play'} onClick={() => playing ? onPause(np.room_id) : onResume(np.room_id)}/>
-            <IconButton name="skip-forward" onClick={() => onSkip(np.room_id)}/>
+            <IconButton name="skip-back" disabled title="previous" aria-label="previous"/>
+            <IconButton name={playing ? 'pause' : 'play'} title={playing ? 'pause' : 'play'} aria-label={playing ? 'pause' : 'play'}
+                        onClick={() => playing ? onPause(np.room_id) : onResume(np.room_id)}/>
+            <IconButton name="skip-forward" title="next" aria-label="next" onClick={() => onSkip(np.room_id)}/>
             {!guest && <IconButton name="square"
                                   title={np.group && np.group.rooms && np.group.rooms.length > 1
                                     ? `stop ${np.group.name || 'the group'}: ${np.group.rooms.join(', ')}` : 'stop'}
