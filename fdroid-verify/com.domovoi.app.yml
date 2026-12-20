@@ -20,7 +20,7 @@ Repo: https://github.com/coders-farm-official/domovoi.git
 Builds:
   - versionName: 1.6.1
     versionCode: 261219011
-    commit: APP_161_COMMIT
+    commit: 10c4c2411e873bf9efe619d18bc5be5c8e7be403
     subdir: android/app
     submodules: true
     sudo:
@@ -71,7 +71,7 @@ Builds:
 
   - versionName: 1.6.1
     versionCode: 261219012
-    commit: APP_161_COMMIT
+    commit: 10c4c2411e873bf9efe619d18bc5be5c8e7be403
     subdir: android/app
     submodules: true
     sudo:
