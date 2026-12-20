@@ -28,8 +28,9 @@ summary is `docs/release/v1.6.1.md`.
   their sources, records or build gates change, weekly, and before a
   release is signed, on the bare Ubuntu runner and in a Debian container
   with the network off, and refuses any difference from the recorded
-  hashes or between the two. A release also builds the APKs with the
-  libraries from source and requires them to equal the normal build.
+  hashes or between the two. CI also builds the APKs with the libraries
+  from source and requires them to equal the normal build, whenever the
+  libraries' sources, records or build gates change.
 * **Recording hashes:** the per-library `build-android.sh --install` no
   longer records Android hashes; they come only from the two builders'
   agreement (`native/canonical/README.md`, "Recording new hashes").
