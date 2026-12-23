@@ -598,4 +598,22 @@ final class RoomsRulesTests: XCTestCase {
             "a shape no field type promises"
         )
     }
+
+    // MARK: - hang up while a room rings a person
+
+    /// Hang up shows while a call is live or the room rings a person, and
+    /// not otherwise; a call outranks the ringing, as on the dashboard.
+    func testHangUpShowsOnlyForACallOrARingingPerson() {
+        func r(_ call: String? = nil, ringing: Bool = false, duplex: Bool = true) -> RoomsSatellite {
+            RoomsSatellite(roomID: "kitchen", status: "online", fullDuplex: duplex,
+                           inCallWith: call, ringingPerson: ringing)
+        }
+        XCTAssertTrue(roomsShowsHangUp(r(ringing: true)))
+        XCTAssertEqual(.ringingPerson, roomsDropInState(r(ringing: true)))
+        XCTAssertTrue(roomsShowsHangUp(r("office")))
+        XCTAssertEqual(.inCall("office"), roomsDropInState(r("office", ringing: true)))
+        XCTAssertFalse(roomsShowsHangUp(r()))
+        XCTAssertFalse(roomsShowsHangUp(r(duplex: false)))
+        XCTAssertFalse(roomsPhoneDropInEnabled(r(ringing: true), callIsBusy: false))
+    }
 }
