@@ -443,7 +443,7 @@ test('with the real natpmpc, removal takes away only our own mapping', { skip: !
   const { sock, requests } = await gateway(mappings)
   const said = [] // what natpmpc printed, for a failure's message
   const run = (cmd, args) => new Promise(resolve => {
-    if (cmd !== 'natpmpc') return resolve({ ok: false, out: '' })
+    if (cmd !== 'natpmpc') return resolve(NO_IGD)
     execFile(cmd, ['-g', '127.0.0.1', ...args], { timeout: 10000 }, (err, stdout, stderr) => {
       said.push(`${args.join(' ')} -> ${err ? err.code || err.signal : 0}: ${stdout}${stderr}`)
       resolve({ ok: !err, out: String(stdout) })
