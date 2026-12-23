@@ -432,14 +432,19 @@ function gateway (mappings) {
 test('with the real natpmpc, removal takes away only our own mapping', { skip: !hasNatpmpc() && 'natpmpc is not installed here', timeout: 60000 }, async () => {
   const mappings = new Set([5000]) // another program's, on this computer
   const { sock, requests } = await gateway(mappings)
+  const said = [] // what natpmpc printed, for a failure's message
   const run = (cmd, args) => new Promise(resolve => {
     if (cmd !== 'natpmpc') return resolve({ ok: false, out: '' })
-    execFile(cmd, ['-g', '127.0.0.1', ...args], { timeout: 10000 }, (err, stdout) => resolve({ ok: !err, out: String(stdout) }))
+    execFile(cmd, ['-g', '127.0.0.1', ...args], { timeout: 10000 }, (err, stdout, stderr) => {
+      said.push(`${args.join(' ')} -> ${err ? err.code || err.signal : 0}: ${stdout}${stderr}`)
+      resolve({ ok: !err, out: String(stdout) })
+    })
   })
   try {
     const r = new upnp.Router({ run })
     r.kind = 'natpmp'
-    assert.equal((await r.map(6372)).ok, true)
+    const made = await r.map(6372)
+    assert.equal(made.ok, true, said.join('\n'))
     assert.deepEqual([...mappings].sort(), [5000, 6372])
     assert.deepEqual(await r.unmap(), { ok: true })
     assert.deepEqual([...mappings], [5000])
