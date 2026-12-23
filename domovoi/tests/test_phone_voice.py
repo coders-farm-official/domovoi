@@ -52,10 +52,14 @@ ROOM = "phone-android-test1"
 
 
 def _pcm(seconds: float = 1.0) -> bytes:
-    """A quiet 220 Hz tone: enough samples to count as speech-length."""
+    """A quiet 220 Hz tone, then the pause a capture ends on: enough samples
+    to count as speech-length, and something said in it (a lone "pause" with
+    nothing said is the speech hint coming back)."""
     n = int(16_000 * seconds)
     t = np.arange(n) / 16_000
-    return (np.sin(2 * np.pi * 220 * t) * 2000).astype("<i2").tobytes()
+    tone = np.sin(2 * np.pi * 220 * t) * 2000
+    tone[int(n * 0.7):] = 0
+    return tone.astype("<i2").tobytes()
 
 
 def _wav(pcm: bytes, rate: int = 16_000, channels: int = 1) -> bytes:

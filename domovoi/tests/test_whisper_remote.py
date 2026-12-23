@@ -39,7 +39,10 @@ URL = "http://host.lima.internal:6371"
 
 
 def _pcm(seconds: float) -> bytes:
-    return bytes(int(seconds * 16000) * 2)
+    """Something said, then silence (a lone "Stop." over silence alone is
+    dropped as the speech hint coming back)."""
+    n = int(seconds * 16000)
+    return b"\x00\x10" * (n * 2 // 5) + bytes((n - n * 2 // 5) * 2)
 
 
 def _verbose(text: str, *, avg_logprob: float = -0.2, no_speech: float = 0.01, tokens: int = 5) -> dict:
