@@ -45,6 +45,8 @@ class FakeHelper:
     """The helper's side of the call orders, recorded."""
 
     running = True
+    bound = True
+    port = 6372
 
     def __init__(self, *, step_ok=True, pq=True, calls_ok=True):
         self.calls = calls_ok
