@@ -65,7 +65,7 @@ import logging
 from typing import Any
 
 from domovoi.config import settings
-from domovoi.dropin_common import OK
+from domovoi.dropin_common import OK, room_cancels_echo
 
 log = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ def phone_dropin_feasibility(app: Any, phone_id: str, target_room: str) -> str:
     state = app.state
     if target_room not in state.active_sessions:
         return "target_offline"
-    if not state.satellite_full_duplex.get(target_room, False):
+    if not room_cancels_echo(state, target_room):
         return "target_no_aec"
     if target_room in state.active_dropins or target_room in (getattr(state, "calls_ringing", None) or {}):
         return "target_busy"

@@ -1,0 +1,140 @@
+"""Echo cancelling is kept per SATELLITE. A room may hold several, and a
+satellite's id need not be its room's, so drop-in asks about the satellite
+whose microphone the call would open: never the room id's own entry."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from domovoi.config import settings
+from domovoi.dropin_common import OK, dropin_feasibility, room_cancels_echo
+from domovoi.handlers.dropin import DropInHandler
+from domovoi.phone_dropin import phone_dropin_feasibility
+from domovoi.streaming import StreamSession
+from domovoi.tests.test_dropin import FakeWS, ctx_for, make_app
+
+
+def _room(app, room_id: str, satellite_id: str, cancels: bool) -> StreamSession:
+    """``room_id`` with ``satellite_id`` as its speaker."""
+    sess = StreamSession(FakeWS(app), room_id)
+    sess.satellite_id = satellite_id
+    sess.token_authenticated = True
+    app.state.active_sessions[room_id] = sess
+    app.state.satellite_full_duplex[satellite_id] = cancels
+    return sess
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch):
+    monkeypatch.setattr(settings, "dropin_silence_timeout_sec", 0.0, raising=False)
+
+
+def test_a_capable_speaker_with_another_id_is_not_refused():
+    app = make_app()
+    _room(app, "kitchen", "spare_pi", True)
+    _room(app, "office", "desk_pi", True)
+    assert room_cancels_echo(app.state, "kitchen")
+    assert dropin_feasibility(app, "office", "kitchen") == OK
+    assert phone_dropin_feasibility(app, "phone-x", "kitchen") == OK
+
+
+@pytest.mark.parametrize("namesake", [True, False])
+def test_the_namesakes_flag_never_stands_in_for_the_speaker(namesake):
+    app = make_app()
+    _room(app, "kitchen", "spare_pi", False)
+    _room(app, "office", "office", True)
+    app.state.satellite_full_duplex["kitchen"] = namesake
+    assert dropin_feasibility(app, "office", "kitchen") == "target_no_aec"
+    assert dropin_feasibility(app, "kitchen", "office") == "initiator_no_aec"
+    assert phone_dropin_feasibility(app, "phone-x", "kitchen") == "target_no_aec"
+
+
+@pytest.mark.parametrize("cancels", [True, False])
+def test_the_asking_satellite_is_the_one_checked(cancels):
+    """Not the room's speaker: the asker's microphone is what opens."""
+    app = make_app()
+    _room(app, "office", "desk_pi", not cancels)
+    _room(app, "kitchen", "kitchen", True)
+    app.state.satellite_full_duplex["second_pi"] = cancels
+    got = dropin_feasibility(app, "office", "kitchen", initiator_satellite="second_pi")
+    assert got == (OK if cancels else "initiator_no_aec")
+
+    from domovoi.clients import mpd as mpd_module
+
+    before = mpd_module._room_ports
+    mpd_module._room_ports = {"office": (6600, 8001), "kitchen": (6601, 8002)}
+    try:
+        ctx = ctx_for("office", app).model_copy(update={"satellite_id": "second_pi"})
+        r = DropInHandler()._start("the kitchen", ctx)
+    finally:
+        mpd_module._room_ports = before
+    assert (r.dropin_action == "request") is cancels
+
+
+@pytest.mark.parametrize("bad_end", ["caller", "called"])
+async def test_no_call_opens_beside_a_speaker_that_cant_cancel_echo(bad_end):
+    """The bridge's own check, whatever asked for the call."""
+    app = make_app()
+    a = _room(app, "office", "desk_pi", True)
+    b = _room(app, "kitchen", "spare_pi", True)
+    app.state.satellite_full_duplex[(a if bad_end == "caller" else b).satellite_id] = False
+    app.state.satellite_full_duplex.update(office=True, kitchen=True)
+    await a._begin_dropin(b)
+    assert a.dropin_peer is None and b.dropin_peer is None
+    assert app.state.active_dropins == {}
+    assert a.ws.sent_text == [] and b.ws.sent_text == []
+
+
+async def test_both_ends_are_told_full_duplex_when_the_ids_differ():
+    app = make_app()
+    a = _room(app, "office", "desk_pi", True)
+    b = _room(app, "kitchen", "spare_pi", True)
+    await a._begin_dropin(b)
+    try:
+        assert a.dropin_peer is b
+        for side in (a, b):
+            start = next(t for t in side.ws.sent_text if '"dropin_start"' in t)
+            assert '"full_duplex": true' in start
+    finally:
+        await a._end_dropin(ended_by="office")
+
+
+async def test_a_yes_from_a_speaker_that_cant_cancel_echo_opens_nothing():
+    from domovoi import dropin_common
+
+    app = make_app()
+    _room(app, "kitchen", "kitchen", True)
+    app.state.satellite_full_duplex["second_pi"] = False
+    ask = dropin_common.note_ask(app, "kitchen", "office")
+    ctx = ctx_for("kitchen", app).model_copy(update={"satellite_id": "second_pi"})
+    r = await DropInHandler().handle_confirmation(
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, True, ctx, None,
+    )
+    assert r.dropin_action is None
+    assert "cancels echo" in r.text
+    assert dropin_common.ask_for(app, "kitchen")["outcome"] == dropin_common.ASK_DECLINED
+
+
+async def test_the_snapshot_answers_a_room_with_its_speakers_flag(monkeypatch):
+    """The dashboard and the phone apps ask the snapshot by room id."""
+    from domovoi import main as core_main
+
+    for name in ("resumable_music", "wifi_status", "current_playlist", "active_dropins",
+                 "satellite_display", "satellite_voice", "satellite_volume", "satellite_synced_sha",
+                 "satellite_sat_type", "satellite_mic_enabled", "satellite_upgrades",
+                 "satellite_health", "satellite_last_outage", "satellite_wake_word",
+                 "satellite_mic_dsp"):
+        monkeypatch.setattr(core_main.app.state, name, {}, raising=False)
+    monkeypatch.setattr(core_main.app.state, "active_satellites", {}, raising=False)
+    flags = {"spare_pi": True, "kitchen": False, "office": True, "desk_pi": False}
+    monkeypatch.setattr(core_main.app.state, "satellite_full_duplex", flags, raising=False)
+    monkeypatch.setattr(core_main.app.state, "active_sessions", {
+        "kitchen": SimpleNamespace(satellite_id="spare_pi"),
+        "office": SimpleNamespace(satellite_id="desk_pi"),
+    }, raising=False)
+    snap = await core_main.admin_snapshot()
+    got = snap["satellite_full_duplex"]
+    assert got["kitchen"] is True and got["office"] is False
+    assert got["spare_pi"] is True

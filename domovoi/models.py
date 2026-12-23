@@ -54,6 +54,9 @@ class Intent(BaseModel):
 
 class Context(BaseModel):
     room_id: str | None = None
+    # The satellite that heard this turn (a room may hold several); None for
+    # a turn no satellite heard.
+    satellite_id: str | None = None
     session_id: UUID | None = None
     online: bool = True
     bot_name: str = "Domovoi"

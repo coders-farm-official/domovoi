@@ -80,7 +80,7 @@ from domovoi.db.repositories import (  # noqa: E402
     SatelliteOutageRepository,
 )
 from domovoi.db.repositories import VoicesRepository  # noqa: E402
-from domovoi import satellite_abilities, satellite_health  # noqa: E402
+from domovoi import dropin_common, satellite_abilities, satellite_health  # noqa: E402
 from domovoi import satellite_diagnostics  # noqa: E402
 from domovoi import satellite_upgrades  # noqa: E402
 from domovoi.guest_queue import (  # noqa: E402
@@ -3637,7 +3637,13 @@ async def admin_snapshot() -> dict[str, Any]:
         "lyrics_index": lyrics_index_status(),
         # Per-room AEC capability (from the hello frame) so the web UI can
         # offer drop-in only between full-duplex (XVF3800) satellites.
-        "satellite_full_duplex": dict(app.state.satellite_full_duplex),
+        # Kept per satellite; a ROOM's entry here is its speaker's, the one a
+        # call into the room opens (a room's readers ask by room id).
+        "satellite_full_duplex": {
+            **app.state.satellite_full_duplex,
+            **{room: dropin_common.room_cancels_echo(app.state, room)
+               for room in app.state.active_sessions},
+        },
         # Per-room satellite type ("voice" | "video") from the hello frame, so
         # the web UI can gate type-specific controls for ONLINE satellites
         # (offline ones resolve from the `satellites` table instead).

@@ -14,6 +14,8 @@ import secrets
 import time
 from typing import Any
 
+from domovoi.models import is_phone_room
+
 # Feasibility result codes. "ok" means a drop-in can be opened right now;
 # every other value is a refusal reason the caller maps to spoken text
 # (DropInHandler) or an HTTP status (the admin endpoint).
@@ -185,13 +187,51 @@ def room_may_reach_other_rooms(app: Any, room_id: str | None) -> bool:
     return getattr(sess, "token_authenticated", True) is not False
 
 
-def dropin_feasibility(app: Any, initiator_room: str, target_room: str) -> str:
+# ─── Echo cancelling ─────────────────────────────────────────────────────
+#
+# ``satellite_full_duplex`` is kept per SATELLITE (a room may hold several,
+# and a satellite's id need not be its room's). What counts is always the
+# satellite whose microphone the call would open. Phone legs have no
+# satellite; they are entered under their own "phone-…" id.
+
+
+def satellite_cancels_echo(state: Any, session: Any, room_id: str) -> bool:
+    """Whether the satellite behind ``session`` cancels echo. ``room_id``
+    stands in only for a session that names no satellite (every device from
+    before 1.5.0 has its room's id)."""
+    sid = getattr(session, "satellite_id", None) or room_id
+    return bool(state.satellite_full_duplex.get(sid, False))
+
+
+def room_cancels_echo(state: Any, room_id: str) -> bool:
+    """The same for the room's speaker, the satellite a call INTO the room
+    opens. False for a room with no live speaker."""
+    speaker = state.active_sessions.get(room_id)
+    return speaker is not None and satellite_cancels_echo(state, speaker, room_id)
+
+
+def side_cancels_echo(state: Any, side: Any) -> bool:
+    """One end of a call about to open. A phone's leg cancels echo by
+    construction (its voice-call audio path); anything else by its
+    satellite's own flag."""
+    if getattr(side, "satellite_id", None) is None and is_phone_room(side.room_id):
+        return True
+    return satellite_cancels_echo(state, side, side.room_id)
+
+
+def dropin_feasibility(
+    app: Any, initiator_room: str, target_room: str, *, initiator_satellite: str | None = None,
+) -> str:
     """Can ``initiator_room`` open a live drop-in on ``target_room`` *now*?
 
     Reads the live registries the streaming layer maintains on ``app.state``:
       * ``active_sessions``       — which rooms have a connected Pi.
-      * ``satellite_full_duplex`` — which rooms have on-chip AEC (XVF3800).
+      * ``satellite_full_duplex`` — which satellites have on-chip AEC
+        (XVF3800).
       * ``active_dropins``        — which rooms are already mid-call.
+
+    ``initiator_satellite``: the satellite that asked, when a room's voice
+    did; its microphone is the one that opens. Without it, the room's speaker.
 
     Returns ``OK`` or one of: ``same_room``, ``initiator_offline``,
     ``target_offline``, ``initiator_no_aec``, ``target_no_aec``,
@@ -204,7 +244,6 @@ def dropin_feasibility(app: Any, initiator_room: str, target_room: str) -> str:
 
     state = app.state
     sessions = state.active_sessions
-    full_duplex = state.satellite_full_duplex
     active = state.active_dropins
 
     if initiator_room not in sessions:
@@ -213,9 +252,13 @@ def dropin_feasibility(app: Any, initiator_room: str, target_room: str) -> str:
         return "target_offline"
     # Both ends must capture-while-playing without howling. No AEC → refuse
     # (no half-duplex fallback — drop-in is XVF3800-only by decision).
-    if not full_duplex.get(initiator_room, False):
+    if initiator_satellite:
+        initiator_ok = bool(state.satellite_full_duplex.get(initiator_satellite, False))
+    else:
+        initiator_ok = room_cancels_echo(state, initiator_room)
+    if not initiator_ok:
         return "initiator_no_aec"
-    if not full_duplex.get(target_room, False):
+    if not room_cancels_echo(state, target_room):
         return "target_no_aec"
     # A room ringing a person (1.6.0 calls, domovoi/calls.py) is busy too.
     ringing = getattr(state, "calls_ringing", None) or {}

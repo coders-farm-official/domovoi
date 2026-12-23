@@ -6577,6 +6577,7 @@ class StreamSession:
                 interim = _InterimSpeech(self, satellite_voice)
                 ctx = Context(
                     room_id=self.room_id,
+                    satellite_id=self.satellite_id,
                     session_id=self.session_id,
                     online=probe.online,
                     bot_name=settings.bot_name,
@@ -9592,6 +9593,17 @@ class StreamSession:
                     self.room_id, peer.room_id,
                 )
                 return
+            # The check of record: whichever way the call was asked for (and
+            # whichever satellite of a room said "yes"), no microphone opens
+            # beside a speaker that doesn't cancel echo.
+            from domovoi.dropin_common import side_cancels_echo
+
+            if not (side_cancels_echo(app.state, self) and side_cancels_echo(app.state, peer)):
+                log.warning(
+                    "drop-in: begin refused — %s or %s can't cancel echo",
+                    self.room_id, peer.room_id,
+                )
+                return
             self.dropin_peer = peer
             peer.dropin_peer = self
             # A capture already open on either side now carries call audio:
@@ -9662,9 +9674,11 @@ class StreamSession:
         await self._suppress_music_for(peer)
 
         # Enter open-mic on both ends. full_duplex is true for both by
-        # construction (feasibility gated on AEC); pass it through so the
-        # Pi can assert/relax its own half-duplex guard.
-        fd = app.state.satellite_full_duplex
+        # construction (checked above); pass it through so the Pi can
+        # assert/relax its own half-duplex guard.
+        from domovoi.dropin_common import side_cancels_echo
+
+        both_cancel = side_cancels_echo(app.state, self) and side_cancels_echo(app.state, peer)
         started_ok = True
         # A phone's leg names the room by its Settings name ("Kitchen"), as
         # the ring does; a room's leg keeps the id with spaces (1.6.0).
@@ -9682,9 +9696,7 @@ class StreamSession:
                 "peer_room": far.room_id,
                 "peer_label": far.room_id.replace("_", " "),
                 "audio_sample_rate": PCM_INPUT_SAMPLE_RATE,
-                "full_duplex": bool(
-                    fd.get(near.room_id, False) and fd.get(far.room_id, False)
-                ),
+                "full_duplex": both_cancel,
             }
             if near.room_id in phone_sees:
                 frame["peer_label"] = phone_sees[near.room_id]
