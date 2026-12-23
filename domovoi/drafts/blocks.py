@@ -45,7 +45,7 @@ def _xml_ok(c: int) -> bool:
     return (c in (0x9, 0xA, 0xD) or 0x20 <= c <= 0xD7FF or 0xE000 <= c <= 0xFFFD or 0x10000 <= c <= 0x10FFFF)
 
 
-def strip_links(text: str) -> str:
+def strip_links(text: str, *, need_label: bool = False, need_target: bool = False) -> str:
     """``text`` with each ``[label](target)`` replaced by its label: exactly
     ``re.sub(r"\\[([^\\]]*)\\]\\([^)]*\\)", r"\\1", text)``, in one pass.
 
@@ -53,7 +53,11 @@ def strip_links(text: str) -> str:
     "]" (and that "]"'s "(" to the next ")"), so a line of "[" with no "]"
     is read once per "[" — a 200,000-character draft took half a minute
     (CodeQL py/polynomial-redos, 2026-11). Every "[" before the same "]"
-    shares that "]", so it is looked up once."""
+    shares that "]", so it is looked up once.
+
+    ``need_label`` / ``need_target``: an empty label / target is no link
+    (``[^\\]]+`` / ``[^)]+`` in place of ``*``), as read-aloud and printing
+    have it."""
     out: list[str] = []
     done = pos = 0  # copied up to ``done``; next "[" searched from ``pos``
     close = paren = -1  # the "]" / ")" last found (each the first after where it was looked for)
@@ -62,16 +66,19 @@ def strip_links(text: str) -> str:
             close = text.find("]", start + 1)
             if close < 0:
                 break  # no "]" after this "[", so none after any later one
-        if text.startswith("(", close + 1):
+        if text.startswith("(", close + 1) and not (need_label and close == start + 1):
             if paren < close + 2:
                 paren = text.find(")", close + 2)
                 if paren < 0:
                     break  # no ")" after this "](", so none after any later one
+            if need_target and paren == close + 2:
+                pos = close + 1
+                continue
             out.append(text[done:start])
             out.append(text[start + 1:close])
             done = pos = paren + 1
         else:
-            pos = start + 1
+            pos = close + 1  # every later "[" before this "]" fails on it too
     out.append(text[done:])
     return "".join(out)
 
