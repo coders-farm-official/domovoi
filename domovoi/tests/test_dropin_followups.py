@@ -513,6 +513,21 @@ def turn(monkeypatch, _quiet_calls):
     async def _no_db():
         yield None
 
+    class _CallLog:
+        """A call whose row can't be written doesn't open."""
+
+        def __init__(self, _s):
+            pass
+
+        async def start(self, *_a, **_kw):
+            return 1
+
+        async def finish(self, *_a, **_kw):
+            pass
+
+    from domovoi.db import repositories
+
+    monkeypatch.setattr(repositories, "DropInCallsRepository", _CallLog)
     monkeypatch.setattr(streaming, "get_whisper_client", lambda: _Whisper())
     monkeypatch.setattr(streaming, "get_tts_client", lambda: _TTS())
     monkeypatch.setattr(streaming, "route", _route)

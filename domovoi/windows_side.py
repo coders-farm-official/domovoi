@@ -115,7 +115,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -239,7 +239,7 @@ def _read_setup(doc: object) -> dict | None:
         "result": doc["result"],
         "version": doc["version"] if valid_version(doc.get("version")) else None,
         "step": step if isinstance(step, str) and _STEP_RE.match(step) else None,
-        "error": (_clean_text(doc.get("error"), 300) or "no reason was given") if failed else None,
+        "error": (_scrubbed(doc.get("error"), 300) or "no reason was given") if failed else None,
         "at": at,
         "generation": gen if isinstance(gen, int) and not isinstance(gen, bool) and 0 <= gen < 2**31 else 0,
     }
@@ -523,12 +523,85 @@ def _result_kind(kind: object, outcome: object, request_id: object, version: obj
     return "windows"
 
 
+def _shown_log(path: object) -> object:
+    """A Windows log path as the version answer may carry it. Whole only in
+    Domovoi's own ProgramData folder, where the tray's Setup logs are; any
+    other path is cut to its file name, so a home folder (and the account
+    name in it) never leaves the PC; a path that doesn't end in a log file's
+    name is dropped (a folder's name may be the account's). Anything else (a
+    Mac path, None) as is."""
+    if not isinstance(path, str) or not _LOG_RE.match(path):
+        return path
+    p = PureWindowsPath(path)
+    if _in_our_folder(p):
+        return path
+    return _log_name(p)
+
+
+def _in_our_folder(p: PureWindowsPath) -> bool:
+    return (p.drive[1:] == ":" and ".." not in p.parts
+            and tuple(x.lower() for x in p.parts[1:3]) == ("programdata", "domovoi"))
+
+
+def _log_name(p: PureWindowsPath) -> str | None:
+    """A path's log file name, or None: not a .log or .txt, or the name is
+    the home folder itself."""
+    if p.suffix.lower() not in (".log", ".txt"):
+        return None
+    if len(p.parts) >= 2 and p.parts[-2].lower() in ("users", "home", "documents and settings"):
+        return None
+    return p.name
+
+
+# Where a path starts inside free text: a drive, a share (\\server or
+# //server, WSL's \\wsl.localhost among them; not a web address), or a home
+# folder of Linux, WSL's view of Windows or a Mac.
+_PATH_START = (
+    r"""(?:(?<![A-Za-z])[A-Za-z]:[\\/]"""
+    r"""|\\\\\?\\UNC\\"""
+    r"""|(?<![A-Za-z\\])\\\\(?![?.]\\)"""
+    r"""|(?<![^\s"'`=(\[{<>|,;:])(?<!http:)(?<!https:)(?<!ws:)(?<!wss:)//(?=[^/\s])"""
+    r"""|(?<![\w.\\/])/*(?:/mnt/[A-Za-z]|/[A-Za-z])?/(?:home|(?i:users)|var/home)/)""")
+# A path runs from its start to a character no path holds, or to the next
+# path's start: spaces are part of it (account names have them), so it may
+# take words after the path with it, which only cuts more.
+_TEXT_PATH_RE = re.compile(_PATH_START + r"""(?:(?!""" + _PATH_START + r""")[^"<>|?*:\r\n])*""")
+_QUOTE_END_RE = re.compile(r"""'(?![A-Za-z])""")
+
+
+def _scrub_paths(text: str | None) -> str | None:
+    """The log path's rule for paths inside free text (an error message): one
+    in Domovoi's ProgramData folder stays, any other becomes its log file's
+    name or "(a file on the PC)"."""
+    if not text:
+        return text
+    out: list[str] = []
+    at = 0
+    for m in _TEXT_PATH_RE.finditer(text):
+        if m.start() < at:
+            continue
+        found = m.group(0)
+        if m.start() and text[m.start() - 1] == "'":
+            quoted = _QUOTE_END_RE.search(found)
+            if quoted:
+                found = found[:quoted.start()]
+        found = found.rstrip(" .,;)('")
+        p = PureWindowsPath(found)
+        out.append(text[at:m.start()])
+        out.append(found if _in_our_folder(p) else _log_name(p) or "(a file on the PC)")
+        at = m.start() + len(found)
+    out.append(text[at:])
+    return "".join(out)
+
+
 def read_result() -> dict | None:
     doc = _read_json("result.json")
     if not isinstance(doc, dict) or doc.get("outcome") not in OUTCOMES:
         return None
     out = {k: doc.get(k) for k in ("outcome", "detail", "log", "version", "at", "request_id", "tag", "after_linux")}
     out["kind"] = _result_kind(doc.get("kind"), out["outcome"], out["request_id"], out["version"])
+    out["log"] = _shown_log(out["log"])  # kept whole by a core before this one
+    out["detail"] = _scrubbed(out["detail"], 400)
     if out["kind"] == "linux":
         # Kept by a core before this one: the release the Linux side
         # included when it answered, which nothing on Windows ran.
@@ -546,6 +619,15 @@ def _clean_text(s: object, limit: int) -> str | None:
         return None
     out = "".join(c for c in s if c.isprintable())[:limit].strip()
     return out or None
+
+
+def _scrubbed(s: object, limit: int) -> str | None:
+    """:func:`_clean_text` with paths scrubbed first, so a cut can't leave
+    half of one."""
+    if isinstance(s, str):
+        s = re.sub(r"[\r\n\t]+", " ", s)  # dropped, they'd glue a path to a word
+    out = _scrub_paths(_clean_text(s, 10_000))
+    return _clean_text(out, limit)
 
 
 def record_result(body: dict, target_tag: str | None, host: str = "windows") -> dict:
@@ -577,8 +659,9 @@ def record_result(body: dict, target_tag: str | None, host: str = "windows") -> 
     answered = req is not None and req["id"] == rid
     doc = {
         "outcome": outcome,
-        "detail": _clean_text(body.get("detail"), 400),
-        "log": log_path if isinstance(log_path, str) and (_MAC_LOG_RE if host == "mac" else _LOG_RE).match(log_path) else None,
+        "detail": _scrubbed(body.get("detail"), 400),
+        "log": _shown_log(log_path) if isinstance(log_path, str)
+        and (_MAC_LOG_RE if host == "mac" else _LOG_RE).match(log_path) else None,
         "version": version,
         "at": _iso(_now()),
         "request_id": rid,

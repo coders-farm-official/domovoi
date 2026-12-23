@@ -13836,7 +13836,7 @@
           "satellites"
         ],
         "summary": "Dropin End",
-        "description": "Hang up whatever drop-in ``room_id`` is in (Feature 4). 404 when the\nroom isn't in a call.",
+        "description": "Hang up whatever drop-in ``room_id`` is in (Feature 4), or stop it\nringing a person. 404 when the room is in no call and rings nothing.",
         "operationId": "dropin_end_api_satellites__room_id__dropin_end_post",
         "parameters": [
           {
@@ -44883,6 +44883,11 @@
               }
             ],
             "title": "In Call With"
+          },
+          "ringing_person": {
+            "type": "boolean",
+            "title": "Ringing Person",
+            "default": false
           },
           "voice": {
             "anyOf": [

@@ -19,7 +19,7 @@ import time
 import pytest
 
 from domovoi.doc_extract import plain
-from domovoi.drafts import blocks, layout, metrics, prompts
+from domovoi.drafts import blocks, layout, metrics, phrases, prompts
 from domovoi.tests.linear_time import assert_linear
 from web.backend.api import chat_drafts
 
@@ -275,3 +275,37 @@ def test_a_hand_edit_is_parsed_off_the_event_loop(monkeypatch) -> None:
         assert refused.value.status_code == 422
 
     assert asyncio.run(_ticks_during(edit())) >= 5
+
+
+# ─── Polite endings (phrases.py) ────────────────────────────────────────
+
+OLD_POLITE_END = re.compile(r"(?:,? (?:please|thanks|thank you))+$")
+
+
+def test_polite_endings_come_off_as_before() -> None:
+    cases = [
+        "", "please", " please", ", please", "a please", "a, please", "a,, please", "a , please",
+        "a please,", "a thanks, please thank you", "a thankyou", "a thank  you", "a pleased",
+        "aplease", "a please x", "thank you", "a, thanks, thanks, thank you",
+    ]
+    rng = random.Random(3)
+    pieces = [" please", " thanks", " thank you", ",", " ", "please", "thank", " you", "shorter", "s"]
+    cases += ["".join(rng.choice(pieces) for _ in range(rng.randrange(10))) for _ in range(20_000)]
+    for text in cases:
+        assert phrases._without_polite_end(text) == OLD_POLITE_END.sub("", text), repr(text)
+
+
+POLITE_HOSTILE = {
+    "all please": lambda n: "please " * (n // 7),
+    "please in the middle": lambda n: "x " + "please " * (n // 7) + "x",
+    "thanks in the middle": lambda n: "shorter" + ", thanks" * (n // 8) + " x",
+    "a long ending": lambda n: "shorter" + ", thank you" * (n // 11),
+    "openings": lambda n: "can you " * (n // 8),
+}
+
+
+@pytest.mark.parametrize("name", list(POLITE_HOSTILE))
+def test_polite_messages_are_read_quickly(name: str) -> None:
+    make = POLITE_HOSTILE[name]
+    assert_linear(phrases.revision_request, lambda n: (make(n),), CAP)
+    assert_linear(phrases.print_request, lambda n: (make(n),), CAP)

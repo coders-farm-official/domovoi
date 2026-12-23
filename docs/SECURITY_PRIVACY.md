@@ -5716,7 +5716,10 @@ change it.
 **Home network only.** The away path (Tor) carries chat, never a call, so
 listening in works only on the home network; a caller on the public
 internet is refused. Ordinary drop-in calls (from a phone, from another
-room, or the dashboard's start call) can't reach a kids' room.
+room, or the dashboard's start call) can't reach a kids' room. The house
+reads this again just before any call opens a microphone, so a room marked
+while a call to or from it is on its way is not connected; if it can't read
+it, it opens nothing. A listen-in refused at that point is logged as refused.
 
 **What this can't do.** Domovoi has one admin password per house, not one
 per person: anyone who knows it is "an admin" and can listen, turn the chime
@@ -5754,7 +5757,14 @@ anyone.
 **A kids' room.** Nobody can call into a kids' room: only listen-in reaches
 its microphone. A child in a kids' room can call out ("call Mom"). Then only
 the phones confirmed for that kids' room ring (the same rule listen-in uses),
-because the phone that answers hears the child's room.
+because the phone that answers hears the child's room. A child there can
+also drop in on another room by voice. If that room is asked first and says
+yes, the child's room is then asked "Do you still want to talk?", and only a
+yes there opens the call: a child who has walked away leaves it closed.
+
+**No log, no call.** A call whose row can't be written in the call log doesn't
+open, and the room or phone is told. A "hang up" said while a call is still
+opening stops it.
 
 **What the room hears.** "Calling Mom", a soft ringback, then "Mom answered"
 and the connected chime, or how it ended: "Mom didn't answer" (a decline

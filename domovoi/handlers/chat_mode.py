@@ -56,6 +56,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi import off_answers
 from domovoi.db.repositories import SessionRepository
+from domovoi.dropin_common import satellite_cancels_echo
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.models import Context, Intent, Response
 from domovoi.satellite_abilities import room_allows
@@ -215,7 +216,12 @@ class ChatModeHandler(Handler):
         # allowed (the Pi's own AEC gate + the inbound chat_end teardown are the
         # backstop).
         full_duplex = getattr(app.state, "satellite_full_duplex", {}) or {}
-        if ctx.room_id in full_duplex and not full_duplex.get(ctx.room_id):
+        # Kept per satellite: the one this turn came from (else the room's
+        # speaker) is the one whose mic would open.
+        speaker = live_rooms.get(ctx.room_id)
+        turn = ctx if ctx.satellite_id else speaker
+        sat = getattr(turn, "satellite_id", None) or ctx.room_id
+        if sat in full_duplex and not satellite_cancels_echo(app.state, turn, ctx.room_id):
             return Response(
                 text=(
                     "Chat mode needs a room device with echo cancellation, and "

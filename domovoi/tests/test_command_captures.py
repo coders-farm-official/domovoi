@@ -706,6 +706,21 @@ def turn(monkeypatch):
 
     monkeypatch.setattr(streaming, "route", _route)
     monkeypatch.setattr(streaming, "merge_post_route", _merge)
+    class _CallLog:
+        """A call whose row can't be written doesn't open."""
+
+        def __init__(self, _s):
+            pass
+
+        async def start(self, *_a, **_kw):
+            return 1
+
+        async def finish(self, *_a, **_kw):
+            pass
+
+    from domovoi.db import repositories
+
+    monkeypatch.setattr(repositories, "DropInCallsRepository", _CallLog)
     monkeypatch.setattr(streaming, "session_scope", _no_db)
     monkeypatch.setattr(streaming, "get_whisper_client", lambda: _Whisper())
     monkeypatch.setattr("domovoi.voice_identifier.identify", _identify)
@@ -836,7 +851,7 @@ async def test_a_call_that_starts_and_ends_mid_capture_is_never_kept(turn, monke
     caller = StreamSession(_FakeWS(), "garage")  # type: ignore[arg-type]
     caller.ws.app.state.dropin_lock = asyncio.Lock()
     caller.ws.app.state.active_dropins = {}
-    caller.ws.app.state.satellite_full_duplex = {}
+    caller.ws.app.state.satellite_full_duplex = {"kitchen": True, "garage": True}
     for s in (sess, caller):
         monkeypatch.setattr(s, "_suppress_music_for", _no_music)
     await sess._on_control({"type": "utterance_start", "trigger": "wake_word"})
