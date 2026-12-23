@@ -238,15 +238,11 @@ async def test_a_yes_in_a_room_that_became_a_kids_room_opens_nothing(monkeypatch
 
 
 @pytest.mark.parametrize("from_dashboard", [True, False])
-async def test_a_dashboard_ask_from_a_room_now_a_kids_room_opens_nothing(monkeypatch, from_dashboard):
+async def test_a_yes_to_a_room_now_a_kids_room_opens_nothing(monkeypatch, from_dashboard):
     app = make_app()
     a, b = _room(app, "office"), _room(app, "kitchen")
     _fake_log(monkeypatch)
-
-    async def is_kids(room_id):
-        return room_id == "office"
-
-    monkeypatch.setattr(kids_room, "is_kids_room", is_kids)
+    _kids(monkeypatch, "office")
     ask = dropin_common.note_ask(app, "kitchen", "office", caller=a)
     dropin_common.settle_ask(app, "kitchen", ask, dropin_common.ASK_ACCEPTED)
     dropin_common.ask_for(app, "kitchen")["from_dashboard"] = from_dashboard
@@ -254,9 +250,315 @@ async def test_a_dashboard_ask_from_a_room_now_a_kids_room_opens_nothing(monkeyp
         text="Okay.", matched_handler="dropin", dropin_action="accept", dropin_room="office",
         dropin_ask_id=ask,
     ))
-    assert (b.dropin_peer is None) is from_dashboard
-    if b.dropin_peer is not None:
-        await a._end_dropin(ended_by="office")
+    assert b.dropin_peer is None and a.dropin_peer is None
+
+
+def _kids(monkeypatch, *rooms: str) -> set[str]:
+    """The kids' rooms, as a set a test can change while a call opens."""
+    marked = set(rooms)
+
+    async def is_kids(room_id):
+        return room_id in marked
+
+    monkeypatch.setattr(kids_room, "is_kids_room", is_kids)
+    return marked
+
+
+def _nothing_opened(app, *sessions) -> None:
+    for sess in sessions:
+        assert sess.dropin_peer is None
+        assert "dropin_start" not in _types(sess)
+    assert app.state.active_dropins == {}
+
+
+@pytest.mark.parametrize("marked", ["office", "kitchen"])
+async def test_pairing_refuses_a_kids_room_on_either_side(monkeypatch, marked):
+    app = make_app()
+    a, b = _room(app, "office"), _room(app, "kitchen")
+    _fake_log(monkeypatch)
+    _kids(monkeypatch, marked)
+    assert await a._begin_dropin(b) == "kids_room"
+    _nothing_opened(app, a, b)
+
+
+@pytest.mark.parametrize("how", ["raises", "hangs"])
+async def test_pairing_refuses_when_the_kids_rooms_cannot_be_read(monkeypatch, how):
+    app = make_app()
+    a, b = _room(app, "office"), _room(app, "kitchen")
+    _fake_log(monkeypatch)
+
+    async def broken(_room_id):
+        if how == "raises":
+            raise OSError("database gone")
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(kids_room, "is_kids_room", broken)
+    monkeypatch.setattr(kids_room, "PAIRING_CHECK_TIMEOUT_SEC", 0.05)
+    assert await a._begin_dropin(b) == "kids_room"
+    _nothing_opened(app, a, b)
+
+
+async def test_a_hang_up_while_the_kids_rooms_are_read_opens_nothing(monkeypatch):
+    app = make_app()
+    a, b = _room(app, "office"), _room(app, "kitchen")
+    _fake_log(monkeypatch)
+    _kids(monkeypatch)
+    wanted = [True]
+    real = kids_room.pairing_refusal
+
+    async def slow(x, y, **kw):
+        got = await real(x, y, **kw)
+        wanted[0] = False
+        return got
+
+    monkeypatch.setattr(kids_room, "pairing_refusal", slow)
+    await a._begin_dropin(b, still_wanted=lambda: wanted[0])
+    _nothing_opened(app, a, b)
+
+
+async def test_dropping_in_on_a_room_just_made_a_kids_room_says_so_and_restores_music(monkeypatch):
+    app = make_app()
+    a, b = _room(app, "office"), _room(app, "kitchen")
+    _fake_log(monkeypatch)
+    _kids(monkeypatch, "kitchen")
+    monkeypatch.setattr(settings, "dropin_accept_mode", "auto", raising=False)
+    from domovoi import calls_store
+
+    async def no_ask_first(*_a, **_kw):
+        return False
+
+    monkeypatch.setattr(calls_store, "asks_first_now", no_ask_first)
+    said, restored = [], []
+
+    async def say(line, **_kw):
+        said.append(line)
+
+    async def restore(target):
+        restored.append(target.room_id)
+
+    a.say_call_line, a._restore_music_for = say, restore
+    # The turn that says "Dropping in on …" is a task of its own.
+    await asyncio.create_task(a._handle_dropin_action(Response(
+        text="Dropping in on the kitchen.", matched_handler="dropin", dropin_action="request",
+        dropin_room="kitchen",
+    )))
+    await asyncio.sleep(0.05)
+    _nothing_opened(app, a, b)
+    assert restored == ["office"]
+    assert len(said) == 1 and "kids' room" in said[0]
+
+
+@pytest.mark.parametrize("marked", ["office", "kitchen"])
+async def test_the_dashboard_start_refuses_a_room_marked_while_it_checked(monkeypatch, marked):
+    from fastapi import HTTPException
+
+    from domovoi import calls_store
+    from domovoi.main import _AdminDropInStartBody, admin_dropin_start, app
+
+    fake = make_app()
+    a, b = _room(fake, "office"), _room(fake, "kitchen")
+    _fake_log(monkeypatch)
+    for name, value in vars(fake.state).items():
+        monkeypatch.setattr(app.state, name, value, raising=False)
+    a.ws.app = b.ws.app = app
+    monkeypatch.setattr(settings, "dropin_accept_mode", "auto", raising=False)
+    rooms = _kids(monkeypatch)
+
+    async def marked_meanwhile(*_a, **_kw):
+        rooms.add(marked)
+        return False
+
+    monkeypatch.setattr(calls_store, "asks_first_now", marked_meanwhile)
+    with pytest.raises(HTTPException) as e:
+        await admin_dropin_start(_AdminDropInStartBody(initiator_room="office", target_room="kitchen"))
+    assert (e.value.status_code, e.value.detail) == (409, "kids_room")
+    _nothing_opened(app, a, b)
+
+
+@pytest.mark.parametrize("kids, phones, opens", [
+    (False, [], True),
+    (True, ["sam-phone"], True),
+    (True, ["other-phone"], False),
+])
+async def test_a_person_call_out_of_a_kids_room_reaches_only_its_confirmed_phones(
+        monkeypatch, kids, phones, opens):
+    from domovoi import calls_store
+    from domovoi.db import session as db_session_mod
+
+    async def ringable(_s, _person, *, kids_room_id=None):
+        assert kids_room_id == "office"
+        return phones
+
+    @asynccontextmanager
+    async def scope():
+        yield None
+
+    _kids(monkeypatch, *(["office"] if kids else []))
+    monkeypatch.setattr(calls_store, "ringable_phones", ringable)
+    monkeypatch.setattr(db_session_mod, "session_scope", scope)
+    room = SimpleNamespace(room_id="office", satellite_id="office")
+    leg = SimpleNamespace(room_id="phone-1", call=SimpleNamespace(person_id=7, answered_by="sam-phone"))
+    assert (await kids_room.pairing_refusal(room, leg) is None) is opens
+
+
+@pytest.mark.parametrize("code, moved, expected", [
+    (None, False, None),
+    ("not_allowed", False, "not_allowed"),
+    ("not_kids_room", False, "not_kids_room"),
+    (None, True, "not_kids_room"),
+])
+async def test_a_listen_in_is_checked_again_at_the_pairing_point(monkeypatch, code, moved, expected):
+    from domovoi.db import session as db_session_mod
+
+    async def authorize(_s, room_id, _who):
+        assert room_id == "nursery"
+        return None, code
+
+    @asynccontextmanager
+    async def scope():
+        yield None
+
+    async def who(_s):
+        return None
+
+    monkeypatch.setattr(kids_room, "authorize", authorize)
+    monkeypatch.setattr(db_session_mod, "session_scope", scope)
+    room = SimpleNamespace(room_id="office" if moved else "nursery", satellite_id="s")
+    leg = SimpleNamespace(room_id="phone-1", kids_listen=True, resolve_listener=who,
+                          room=SimpleNamespace(room_id="nursery"))
+    assert await kids_room.pairing_refusal(room, leg) == expected
+
+
+# ─── The room's music, whichever of its satellites holds the call ────────
+
+
+def _music_house(monkeypatch, playing_on: str | None):
+    """The office has two satellites; ``playing_on`` has the plain stream."""
+    app = make_app()
+    speaker = _room(app, "office", "desk_pi")
+    second = _room(app, "office", "second_pi", speaker=False)
+    other = _room(app, "kitchen")
+    app.state.active_satellites = {"desk_pi": speaker, "second_pi": second, "kitchen": other}
+    app.state.resumable_music["office"] = "http://house:6680/office"
+    _fake_log(monkeypatch)
+    _kids(monkeypatch)
+    from domovoi.streaming import _plain_players
+
+    for sess in (speaker, second):
+        if sess.satellite_id == playing_on:
+            _plain_players(app)["office"] = sess
+    started: list[str] = []
+    for sess in (speaker, second):
+        async def start(_url, _sid=sess.satellite_id):
+            started.append(_sid)
+            return True
+
+        sess.start_music = start
+    return app, speaker, second, other, started
+
+
+@pytest.mark.parametrize("holder", ["desk_pi", "second_pi"])
+@pytest.mark.parametrize("playing_on", ["desk_pi", "second_pi", None])
+async def test_a_call_stops_the_rooms_music_everywhere_and_gives_it_back(monkeypatch, holder, playing_on):
+    app, speaker, second, other, started = _music_house(monkeypatch, playing_on)
+    leg = speaker if holder == "desk_pi" else second
+    # A ring first, then the call: the second stop must not forget who played.
+    await leg._suppress_music_for(leg)
+    await leg._begin_dropin(other)
+    assert leg.dropin_peer is other
+    assert "music_stop" in _types(speaker) and "music_stop" in _types(second)
+    await leg._end_dropin(ended_by="office")
+    assert started == [playing_on or "desk_pi"]
+
+
+async def test_no_music_starts_on_one_satellite_while_the_other_is_on_a_call(monkeypatch):
+    app, speaker, second, other, _started = _music_house(monkeypatch, None)
+    assert speaker.music_block() is None
+    await second._begin_dropin(other)
+    assert speaker.music_block() == "in_call"
+    await second._end_dropin(ended_by="office")
+    assert speaker.music_block() is None
+
+
+async def test_a_held_start_on_a_busy_second_satellite_is_not_lost(monkeypatch):
+    from domovoi import streaming
+
+    app, speaker, second, _other, _started = _music_house(monkeypatch, "second_pi")
+    del second.start_music
+    sent: list[str] = []
+
+    async def send(_app, session, _room_id, _url, **_kw):
+        sent.append(session.satellite_id)
+        return True
+
+    monkeypatch.setattr(streaming, "send_music_start", send)
+    monkeypatch.setattr(streaming, "MUSIC_HOLD_POLL_SEC", 0.01)
+    second.utterance_active = True
+    second._capturing = lambda _now: second.utterance_active
+    await speaker._restore_music_for(speaker)
+    await asyncio.sleep(0.05)
+    assert sent == []
+    second.utterance_active = False
+    await asyncio.sleep(0.05)
+    assert sent == ["second_pi"]
+
+
+@pytest.mark.parametrize("gone", ["office", "kitchen"])
+async def test_a_satellite_that_disconnects_during_the_check_is_not_paired(monkeypatch, gone):
+    app = make_app()
+    a, b = _room(app, "office"), _room(app, "kitchen")
+    _fake_log(monkeypatch)
+
+    async def disconnects(room_id):
+        app.state.active_sessions.pop(gone, None)
+        return False
+
+    monkeypatch.setattr(kids_room, "is_kids_room", disconnects)
+    await a._begin_dropin(b)
+    _nothing_opened(app, a, b)
+
+
+@pytest.mark.parametrize("marked_before, opens", [(True, True), (False, False)])
+async def test_a_child_may_still_drop_in_from_their_own_room_by_voice(monkeypatch, marked_before, opens):
+    """Marked before they asked: allowed, as before. Marked after: not."""
+    app = make_app()
+    a, b = _room(app, "nursery"), _room(app, "kitchen")
+    _fake_log(monkeypatch)
+    _kids(monkeypatch, "nursery")
+    ask = dropin_common.note_ask(app, "kitchen", "nursery", caller=a)
+    dropin_common.ask_for(app, "kitchen")["voice_from"] = "nursery" if marked_before else None
+    dropin_common.settle_ask(app, "kitchen", ask, dropin_common.ASK_ACCEPTED)
+    await b._handle_dropin_action(Response(
+        text="Okay.", matched_handler="dropin", dropin_action="accept", dropin_room="nursery",
+        dropin_ask_id=ask,
+    ))
+    assert (b.dropin_peer is a) is opens
+    if opens:
+        await a._end_dropin(ended_by="nursery")
+
+
+async def test_the_voice_exception_never_covers_the_room_called(monkeypatch):
+    app = make_app()
+    a, b = _room(app, "nursery"), _room(app, "kitchen")
+    _fake_log(monkeypatch)
+    _kids(monkeypatch, "nursery", "kitchen")
+    assert await a._begin_dropin(b, voice_from="nursery") == "kids_room"
+    _nothing_opened(app, a, b)
+
+
+# ─── A room ringing a person, on the dashboard ───────────────────────────
+
+
+async def test_the_registry_lists_rooms_ringing_until_they_hang_up():
+    from domovoi import calls
+
+    reg = calls.CallRegistry()
+    call = reg.open_call(room_id="kitchen", room_label="Kitchen", person_id=7, person_name="Sam",
+                         devices=["sam-phone"], kids_room=False, caller_person_id=None)
+    assert reg.rooms_ringing() == ["kitchen"]
+    reg.cancel_room("kitchen")
+    assert reg.rooms_ringing() == []
+    reg.close_call(call)
 
 
 async def test_announcements_wait_while_the_rooms_other_satellite_is_on_a_call(monkeypatch):

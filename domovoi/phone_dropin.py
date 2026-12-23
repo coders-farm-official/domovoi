@@ -62,7 +62,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from domovoi.config import settings
 from domovoi.dropin_common import OK, room_cancels_echo
@@ -119,6 +119,9 @@ class PhoneDropinSession:
         # Peer surface StreamSession's drop-in code touches:
         self.dropin_peer: Any = None
         self.dropin_call_id: int | None = None
+        # True once this phone stopped waiting for a rung room: a "yes"
+        # still being checked then connects nothing.
+        self.ring_over = False
         # The socket read left waiting while a room is asked.
         self._reading: asyncio.Future[Any] | None = None
         # A phone's call from away (domovoi/calls_away_media.py) says so:
@@ -144,7 +147,11 @@ class PhoneDropinSession:
         if peer is not None:
             await peer._end_dropin(ended_by=ended_by, status=status)
 
-    async def _begin_dropin(self, peer: Any, *, rooms: tuple[tuple[Any, str], ...] = ()) -> None:
+    async def _begin_dropin(
+        self, peer: Any, *, rooms: tuple[tuple[Any, str], ...] = (),
+        still_wanted: Callable[[], bool] | None = None,
+        voice_from: str | None = None,
+    ) -> str | None:
         """Pair this phone with ``peer``'s room for a live call.
 
         A phone is a duck-typed peer, not a session that can drive
@@ -154,13 +161,15 @@ class PhoneDropinSession:
         room's accept turn can pair with a phone exactly as it would with
         another room (``_handle_dropin_action``).
         """
-        await peer._begin_dropin(self, rooms=rooms)
+        refusal = await peer._begin_dropin(
+            self, rooms=rooms, still_wanted=still_wanted, voice_from=voice_from)
         if self.dropin_peer is not peer:
-            return
+            return refusal
         active = self.ws.app.state.active_dropins
         if self.room_id in active and peer.room_id in active:
             active[self.room_id]["initiator"] = True
             active[peer.room_id]["initiator"] = False
+        return refusal
 
     async def _await_accept(self, timeout: float) -> bool | str:
         """Wait for a rung room to say yes — i.e. for its accept turn to
@@ -183,6 +192,7 @@ class PhoneDropinSession:
             if getattr(self.ws, "closed", False) is True or await self._hung_up_while_ringing():
                 # The caller is gone (an away call hung up, or its switch
                 # went off): stop ringing the room now.
+                self.ring_over = True
                 if ask_id is not None:
                     dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
                 return "gone"
@@ -191,6 +201,9 @@ class PhoneDropinSession:
                 if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_DECLINED:
                     return "declined"
             await self._ring_tick()
+        if self.dropin_peer is None:
+            # Also for a "yes" already on its way to pairing.
+            self.ring_over = True
         if ask_id is not None:
             # Given up: a "yes" from now on is refused there.
             dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
@@ -322,13 +335,13 @@ class PhoneDropinSession:
                                              "declined" if declined else "no_answer")
                     return
             else:
-                await self._begin_dropin(target, rooms=((target, self.target_room),))
+                refusal = await self._begin_dropin(target, rooms=((target, self.target_room),))
                 if self.dropin_peer is not target:
                     # Lost a race (target got into another call, or moved,
                     # between the feasibility check and the lock).
                     moved = target.room_id != self.target_room
                     await self._safe_send_text(
-                        {"type": "error", "code": "target_offline" if moved else "target_busy"}
+                        {"type": "error", "code": refusal or ("target_offline" if moved else "target_busy")}
                     )
                     return
 
