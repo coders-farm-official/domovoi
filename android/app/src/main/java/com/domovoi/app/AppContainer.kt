@@ -106,6 +106,16 @@ class AppContainer(context: Context) {
     val tokenHealth = TokenHealth(prefs, clock = SystemClock::elapsedRealtime, log = { Log.i("TokenHealth", it) })
     val api: ApiClient = ApiClient(prefs, identity, tokenHealth)
 
+    /** Away chat messages not yet at the house, sealed on the phone so a
+     *  killed app keeps them (away/AwayKeptStore.kt). Never sends them. */
+    val awayKept = com.domovoi.app.away.AwayKeptStore(
+        java.io.File(context.applicationContext.filesDir, com.domovoi.app.away.AwayKeptStore.DIR),
+        com.domovoi.app.data.KeystoreSealer(
+            com.domovoi.app.away.AwayKeptStore.KEY_ALIAS, com.domovoi.app.away.AwayKeptStore.KEY_AAD,
+        ),
+        log = { Log.w("AwayKept", it) },
+    )
+
     /** Admin on this phone (net/AdminSession.kt): the password signs in, the
      *  Bearer is held in memory only, and today's grant may be kept sealed
      *  under the phone's biometrics (net/AdminGrant.kt). One for the app,
@@ -417,6 +427,11 @@ class AppContainer(context: Context) {
     }
 
     init {
+        // What waits on the phone for a house goes with the house (forgotten,
+        // unpaired, away chat turned off here, revoked). Before anything can
+        // wipe.
+        com.domovoi.app.away.AwayLinks.onHouseGone(awayKept::forget)
+        scope.launch(Dispatchers.IO) { awayKept.purge() }
         // Away chat's Tor client-auth key in plain text, left behind when
         // the process was killed while Tor ran (R7-TOR-3): gone before any
         // away session can exist. With no enrolment left, Tor's state and
@@ -523,6 +538,9 @@ class AppContainer(context: Context) {
             // claim on a phone that was nobody's) ends the admin sign-in,
             // the hour's session and the kept day grant alike.
             if (com.domovoi.app.net.PersonScope.personLeft(old, new)) {
+                // What the last person wrote and didn't send is not the next one's.
+                awayKept.forget(old.server)
+                com.domovoi.app.ui.screens.chat.awayUnsentShelf.forget(old.server)
                 com.domovoi.app.net.AdminSessions.ownerChanged()
                 // "Who's using this phone?" asks the next person, whatever
                 // the last one said to it.

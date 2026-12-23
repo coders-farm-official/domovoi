@@ -1,12 +1,15 @@
 package com.domovoi.app.ui.screens.chat
 
+import com.domovoi.app.away.AwayKeptStore
 import com.domovoi.app.away.AwayText
+import com.domovoi.app.away.KeptMessage
 
 /*
  * A message the person sent never silently disappears. When the conversation
  * closes (back to the list, a switch of house) while a message is still
  * waiting or "Not sent", the message is parked here, in memory, under its
- * house and chat. Opening that chat of that house shows it again as "Not
+ * house and chat (and, so that a killed app keeps it, sealed on the phone:
+ * away/AwayKeptStore.kt). Opening that chat of that house shows it again as "Not
  * sent. Tap to retry" (or "May have been sent. Tap to retry" when a try may
  * have written it). Nothing is sent by being parked or shown: only the
  * person's tap sends it, with the same client id, so the house still
@@ -36,7 +39,7 @@ internal class AwayUnsentShelf<T : Any> {
     fun take(house: String, chat: Long?): List<T> = shelf.remove(house to chat).orEmpty()
 }
 
-/** The one shelf of the app (memory only; a stopped process has nothing to show). */
+/** The one shelf of the app (memory only; what outlives the process is AwayKeptStore's). */
 internal val awayUnsentShelf = AwayUnsentShelf<AwayEntry>().also { s ->
     com.domovoi.app.away.AwayLinks.onHouseGone(s::forget)
 }
@@ -80,11 +83,63 @@ internal fun awayPark(e: AwayEntry) {
 }
 
 /** The line under a message that didn't go. */
-internal fun awayNotSentHeadline(e: AwayEntry): String = if (e.mayHaveSent) AwayText.MAY_HAVE_BEEN_SENT else NOT_SENT_LINE
+internal fun awayNotSentHeadline(e: AwayEntry, now: Long = System.currentTimeMillis()): String = when {
+    // Past the house's memory of client ids: sending again could show it twice.
+    e.mayHaveSent && e.writtenAt?.let { now - it > AwayKeptStore.DEDUP_SAFE_MS } == true -> AWAY_MAY_BE_THERE
+    e.mayHaveSent -> AwayText.MAY_HAVE_BEEN_SENT
+    else -> NOT_SENT_LINE
+}
+
+internal const val AWAY_MAY_BE_THERE = "May already be in the chat. Check before sending it again"
+internal const val AWAY_PICTURE_NOT_KEPT = "The picture wasn't kept. Sending it now sends the words only."
+internal const val AWAY_PICTURE_LOST = "The picture wasn't kept, so there is nothing to send."
+internal const val AWAY_CANT_SEND_AS_IS = "Your house can't take this message as it is."
+internal const val AWAY_NOT_KEPT = "This phone couldn't save a copy. If the app closes before it's sent, it's lost."
+internal const val AWAY_CHAT_MOVED = "That chat is gone. Your message is saved for a new chat."
+internal const val AWAY_SEND_NOW = "Send now"
+internal const val AWAY_DELETE_UNSENT = "Delete"
+
+internal fun awaySendAllLabel(count: Int): String = "Send all ($count)"
+
+/** The unsent messages a tap may send, oldest first. */
+internal fun awaySendable(entries: List<AwayEntry>): List<AwayEntry> =
+    awayUnsentOf(entries).filter { !it.sending && it.retryable }
+
+/** A kept message as the line of a conversation: shown "Not sent", never
+ *  queued. [picture]: the kept one, if it could be read. */
+internal fun awayKeptEntry(m: KeptMessage, picture: ByteArray?): AwayEntry =
+    AwayEntry(
+        LiveMessage("user", m.text, device = "this phone"), if (picture != null) 1 else 0, picture,
+        clientId = m.clientId, text = m.text, picture = picture,
+    ).also {
+        val lost = (m.picture || m.pictureDropped) && picture == null
+        val empty = m.text.isBlank() && picture == null
+        it.failed = when {
+            empty -> AWAY_PICTURE_LOST
+            !m.retryable -> AWAY_CANT_SEND_AS_IS
+            lost -> AWAY_PICTURE_NOT_KEPT
+            else -> ""
+        }
+        it.retryable = m.retryable && !empty
+        it.mayHaveSent = m.writtenAt != null
+        it.writtenAt = m.writtenAt
+        // It was tried: an answer the house already has is read back.
+        if (m.writtenAt != null) it.attempts = 1
+    }
 
 /** Opening [house]'s [chat]: what was parked for it comes back into [entries]
  *  as "Not sent" / "May have been sent". It is only shown: it does not go to
  *  the outbox, so nothing is sent until the person taps (send again, same id). */
-internal fun awayRestore(shelf: AwayUnsentShelf<AwayEntry>, house: String, chat: Long?, entries: MutableList<AwayEntry>) {
+internal fun awayRestore(
+    shelf: AwayUnsentShelf<AwayEntry>,
+    house: String,
+    chat: Long?,
+    entries: MutableList<AwayEntry>,
+    kept: AwayKeptStore? = null,
+) {
     entries.addAll(shelf.take(house, chat))
+    if (kept == null) return
+    val shown = entries.mapNotNull { it.clientId }.toSet()
+    kept.forChat(house, chat).filter { it.clientId !in shown }
+        .forEach { m -> entries.add(awayKeptEntry(m, if (m.picture) kept.picture(m.clientId) else null)) }
 }
