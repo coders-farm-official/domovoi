@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -130,9 +131,15 @@ class MainActivity : ComponentActivity() {
         (application as DomovoiApplication).container.calls.appStarted(intent.action)
     }
 
+    // A picker shown beside or over the app may never stop it: a touch here
+    // says the app is in front again.
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) (application as DomovoiApplication).container.calls.appTouched()
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onResume() {
         super.onResume()
-        (application as DomovoiApplication).container.calls.appResumed()
         if (toRoomIfLocked()) return
         (application as DomovoiApplication).container.alerts.onAppResumed()
         // The container guard re-reads on every return: an incident may have

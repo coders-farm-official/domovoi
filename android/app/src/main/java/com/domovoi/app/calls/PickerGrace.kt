@@ -33,7 +33,7 @@ private val PICKER_ACTIONS = setOf(
 fun opensPicker(action: String?): Boolean = action in PICKER_ACTIONS
 
 /** Holds from the moment the app opens a picker until it is back in front,
- *  and never longer than [PICKER_GRACE_MS]. [now] is a clock that only
+ *  never longer than [PICKER_GRACE_MS], and not with the screen off. [now] is a clock that only
  *  goes forward. */
 class PickerGrace(private val now: () -> Long) {
     @Volatile private var until: Long? = null
@@ -50,5 +50,5 @@ class PickerGrace(private val now: () -> Long) {
         until = null
     }
 
-    fun holds(): Boolean = until?.let { now() < it } == true
+    fun holds(screenOn: Boolean = true): Boolean = screenOn && until?.let { now() < it } == true
 }

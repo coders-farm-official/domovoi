@@ -85,11 +85,6 @@ class CallActivity : ComponentActivity() {
         super.onStop()
     }
 
-    override fun onResume() {
-        super.onResume()
-        calls.appResumed()
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

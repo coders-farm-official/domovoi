@@ -43,6 +43,11 @@ class PickerGraceTest {
         assertTrue(ends())
     }
 
+    @Test fun aLockedPhoneGetsNoGrace() {
+        grace.opened(pick, onScreen = true)
+        assertTrue(callUnseen(screens = 0, hangUpInShade = false, inPicker = grace.holds(screenOn = false)))
+    }
+
     @Test fun theGraceIsOverOnceTheAppIsBack() {
         grace.opened(pick, onScreen = true)
         grace.back()
