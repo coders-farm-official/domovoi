@@ -246,7 +246,7 @@ object AwayCallText {
     fun forErr(code: String, detail: String): String = detail.trim().ifEmpty { REASONS[code] ?: "The call couldn't connect." }
 
     /** An `ended` event's reason, in plain words. */
-    fun ended(reason: String): String = REASONS[reason] ?: when (reason) {
+    fun ended(reason: String): String = if (reason == "no_direct_path") NO_WAY_THROUGH else REASONS[reason] ?: when (reason) {
         "ended" -> "Call ended."
         "damaged" -> "The call's connection was damaged, so it ended."
         "declined" -> "The room said no."
@@ -259,11 +259,16 @@ object AwayCallText {
     fun linkFailed(reason: String): String = when (reason) {
         "timeout" -> "The call couldn't connect in time."
         "udp_blocked" -> "This network blocks the call's direct connection."
-        "no_direct_path", "link_lost", "cancelled" -> REASONS.getValue(reason)
+        // The house had already taken the phone's addresses, and the direct
+        // link heard nothing (the library says no_direct_path for that too):
+        // not "no address", which only the house's own refusal may say.
+        "no_direct_path" -> NO_WAY_THROUGH
+        "link_lost", "cancelled" -> REASONS.getValue(reason)
         else -> COULDNT_CONNECT
     }
 
     const val COULDNT_CONNECT = "The call couldn't connect."
+    const val NO_WAY_THROUGH = "Couldn't reach home from this network. Try again, or try Wi-Fi."
     const val CALL_ENDED = "Call ended."
     const val CONNECTING = "Connecting…"
 
@@ -281,6 +286,7 @@ object AwayCallText {
         "kids_room" to "That's a kids' room. Only its parents or an admin can listen in, at home.",
         "not_allowed" to "This connection can't do that.",
         "no_direct_path" to "This network doesn't give the phone an address the house can reach.",
+        "timeout" to "The call didn't connect in time. Try again, or try from another network.",
         "helper_down" to "This house can't carry calls from away right now.",
         "internet_off" to "This house's internet setting doesn't allow calls from away.",
         "already_answered" to "Another phone answered.",
