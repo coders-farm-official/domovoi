@@ -290,6 +290,8 @@ const FhDirectSettings = ({ data, fire, onChanged }) => {
             <div style={fhDirectMuted}>
               Not required, only more reliable. You can go without one, and come back to it only if direct connections
               stop working, which may be temporary.
+              A port Domovoi opens itself (step 1) is closed by the router within an hour, even if Domovoi stops
+              suddenly. A forward you add yourself stays until you remove it in your router.
             </div>
           </span>
         </label>
@@ -468,7 +470,7 @@ const FhDirectCard = ({ fire }) => {
           <FhDirectTurnOn data={data} fire={fire} onChanged={load}/>
         ) : (
           <React.Fragment>
-            {data.helper && !data.helper.running && (
+            {data.helper && (!data.helper.running || data.helper.problem === 'port_busy') && (
               <div className="chat-note warn" role="note">
                 {data.helper.problem === 'port_busy'
                   ? `UDP port ${s.port} is in use by another program. Pick another port in the connection settings.`

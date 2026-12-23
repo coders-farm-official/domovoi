@@ -28,6 +28,11 @@ function defaultRun (cmd, args, timeoutMs = TIMEOUT_MS) {
   })
 }
 
+// Whether `upnpc -l` lists a UDP mapping of this external port.
+function listed (out, port) {
+  return new RegExp(`UDP\\s+${port}->`).test(out)
+}
+
 function checkPort (port) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('port')
 }
@@ -63,7 +68,8 @@ class Router {
     this.kind = 'none' // none | upnp | natpmp | igd2
     this.external = null
     this.lan = null
-    this.mapped = null // { port, via }
+    this.mapped = null // { port, via }: made, or maybe made, and not yet confirmed removed
+    this.mapping = null // the add in flight
   }
 
   async detect () {
@@ -87,17 +93,33 @@ class Router {
 
   async map (port, lanAddress) {
     checkPort(port)
+    const adding = this._map(port, lanAddress)
+    this.mapping = adding
+    try {
+      return await adding
+    } finally {
+      if (this.mapping === adding) this.mapping = null
+    }
+  }
+
+  async _map (port, lanAddress) {
     if (this.kind === 'upnp' || this.kind === 'igd2') {
       const lan = lanAddress || this.lan
       if (!lan || !net.isIPv4(lan)) return { ok: false }
+      // Noted before asking: a stop while the router answers still removes it.
+      this.mapped = { port, via: 'upnp', externalPort: port }
       const r = await this.run('upnpc', ['-e', DESCRIPTION, '-a', lan, String(port), String(port), 'UDP', String(LEASE_SEC)])
       // Read back: the mapping must be listed now.
       const list = await this.run('upnpc', ['-l'])
       const ok = r.ok && new RegExp(`UDP\\s+${port}->${lan.replace(/\./g, '\\.')}:${port}\\b`).test(list.out)
-      if (ok) this.mapped = { port, via: 'upnp', externalPort: port }
+      // The router answered and doesn't list it: there is nothing to remove.
+      if (!ok && list.ok && !listed(list.out, port)) this.mapped = null
       return { ok, externalPort: ok ? port : null }
     }
     if (this.kind === 'natpmp') {
+      // Kept even if the answer is lost: a NAT-PMP removal only ever touches
+      // this computer's own mapping, so asking again is harmless.
+      this.mapped = { port, via: 'natpmp', externalPort: port }
       const r = await this.run('natpmpc', ['-a', String(port), String(port), 'udp', String(LEASE_SEC)])
       const m = parseNatpmpMap(r.out)
       const ok = r.ok && !!m && m.internal === port
@@ -107,16 +129,30 @@ class Router {
     return { ok: false }
   }
 
+  // ok only when the removal is confirmed; else the mapping stays noted and
+  // is tried again.
   async unmap () {
+    if (this.mapping) await this.mapping.catch(() => {})
     const m = this.mapped
     if (!m) return { ok: true }
-    this.mapped = null
-    if (m.via === 'upnp') {
-      const r = await this.run('upnpc', ['-d', String(m.port), 'UDP'])
-      return { ok: r.ok }
-    }
-    const r = await this.run('natpmpc', ['-a', String(m.port), '0', 'udp', '0'])
-    return { ok: r.ok }
+    const ok = m.via === 'upnp' ? await this._removeUpnp(m.port)
+      : m.via === 'natpmp' ? await this._removeNatpmp(m.port)
+        : (await Promise.all([this._removeUpnp(m.port), this._removeNatpmp(m.port)])).some(Boolean)
+    if (ok && this.mapped === m) this.mapped = null
+    return { ok }
+  }
+
+  async _removeUpnp (port) {
+    if ((await this.run('upnpc', ['-d', String(port), 'UDP'])).ok) return true
+    const list = await this.run('upnpc', ['-l'])
+    return list.ok && !listed(list.out, port) // gone already
+  }
+
+  // RFC 6886: removal is our PRIVATE port with public port and lifetime 0
+  // (natpmpc: public, private, protocol, lifetime). Private port 0 would
+  // remove every UDP mapping of this computer, other programs' too.
+  async _removeNatpmp (port) {
+    return (await this.run('natpmpc', ['-a', '0', String(port), 'udp', '0'])).ok
   }
 
   // A mapping an earlier helper made and never removed (it died, or core
@@ -124,10 +160,11 @@ class Router {
   // the answer is ok when either tool removed it or none was there.
   async unmapStale (port) {
     checkPort(port)
-    this.mapped = null
-    const a = await this.run('upnpc', ['-d', String(port), 'UDP'])
-    const b = await this.run('natpmpc', ['-a', String(port), '0', 'udp', '0'])
-    return { ok: a.ok || b.ok }
+    const a = await this._removeUpnp(port)
+    const b = await this._removeNatpmp(port)
+    // Not removed: noted, so the helper's next unmap tries again.
+    if (!a && !b && !this.mapped) this.mapped = { port, via: 'any', externalPort: port }
+    return { ok: a || b }
   }
 
   report () {

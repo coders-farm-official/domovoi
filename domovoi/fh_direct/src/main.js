@@ -141,7 +141,9 @@ class Helper {
       }
       report.router = r.router
       report.external = r.external
-      if (o.map && r.router !== 'none') {
+      // Never a port this helper doesn't hold: another program's would be
+      // opened to the internet.
+      if (o.map && this.bound && r.router !== 'none') {
         const m = await this.router.map(this.port, local.lan[0])
         report.mapping_ok = m.ok
         report.external_port = m.externalPort
@@ -440,6 +442,31 @@ class Helper {
   }
 }
 
+// Longer than this and the process goes anyway: the router's one-hour lease
+// is the backstop. (docker stop waits 10 s before it kills.)
+const STOP_DEADLINE_MS = 9000
+
+// The one way out, for a closed stdin, SIGTERM (docker stop: the helper is
+// PID 1, which gets no default handler) and SIGINT: remove the router
+// mapping, then exit.
+function installStop (helper, proc = process) {
+  let stopping = null
+  const stop = () => {
+    if (!stopping) {
+      stopping = (async () => {
+        const deadline = setTimeout(() => proc.exit(1), STOP_DEADLINE_MS)
+        await helper.shutdown()
+        clearTimeout(deadline)
+        proc.exit(0)
+      })()
+    }
+    return stopping
+  }
+  proc.on('SIGTERM', stop)
+  proc.on('SIGINT', stop)
+  return stop
+}
+
 function main (argv = process.argv.slice(2)) {
   let port = DEFAULT_PORT
   const i = argv.indexOf('--port')
@@ -452,14 +479,12 @@ function main (argv = process.argv.slice(2)) {
   helper.start()
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
   rl.on('line', line => { helper.handle(line.slice(0, control.LINE_MAX + 1)) })
-  rl.on('close', async () => {
-    // Core went away: nothing of this helper outlives it.
-    await helper.shutdown()
-    process.exit(0)
-  })
+  const stop = installStop(helper)
+  // Core went away: nothing of this helper outlives it.
+  rl.on('close', stop)
   helper.write({ ev: 'ready', version: VERSION, port: helper.port, bound: helper.bound, calls: helper.callsAvailable })
 }
 
 if (require.main === module) main()
 
-module.exports = { Helper, VERSION, DEFAULT_PORT }
+module.exports = { Helper, installStop, VERSION, DEFAULT_PORT }

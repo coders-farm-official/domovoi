@@ -60,6 +60,7 @@ _STATE: dict[str, Any] = {
     "vendor_next": 0.0,  # monotonic time before which no new download of the helper's files starts
     "vendor_note": None,  # why the last download failed (logs only)
     "vendor_refused": False,  # the files here were refused at build time: download the pinned ones
+    "swept": False,      # an old router mapping was looked for since this core started
 }
 #: After a failed download of the helper's files, the next try waits this long.
 VENDOR_RETRY_SEC = 15 * 60
@@ -655,7 +656,8 @@ async def reconcile() -> None:
     if h is None and (not _fh_enabled() or _policy() == "never" or is_mac() or _native_windows()):
         if not _native_windows():
             _note_firewall(False, dr.DEFAULT_PORT)
-        return  # nothing runs and nothing should: no database read needed
+        await _sweep_mapping()
+        return  # nothing runs and nothing should
     house = await load_settings()
     want = wanted(house)
     if want and not await _ensure_vendor():
@@ -668,14 +670,15 @@ async def reconcile() -> None:
         for live in list(_LIVE.values()):
             live.cancel(dw.Reason.HELPER_DOWN if want else dw.Reason.OFF_HERE)
         _calls_helper_gone()
+        await _unmap_before_stop(h)
         await h.stop()
-        await _mapping_record(None)          # a helper that stops cleanly removes its own mapping
         _STATE["helper"] = None
         _STATE["map_users"] = 0
         h = None
     if not want:
         if _STATE.get("problem") != "not_installed":
             _STATE["problem"] = None
+        await _sweep_mapping()
         return
     if h is None:
         h = await _start_helper(house.port)
@@ -730,8 +733,8 @@ async def shutdown() -> None:
     _STATE["helper"] = None
     if h is not None:
         _calls_helper_gone()
+        await _unmap_before_stop(h)
         await h.stop()
-        await _mapping_record(None)
     # What the helper reported sending since the last 2 MiB write, written
     # now, while the database is still there (Testing r18/r20: a core
     # restart left the sender's usage short by exactly that, 1,054,028
@@ -769,6 +772,10 @@ async def probe(house: dr.Settings, *, map_router: bool, quick: bool = False) ->
     if mapping:
         _STATE["map_users"] += 1
     try:
+        if mapping:
+            # Recorded BEFORE the router is asked: a crash in between still
+            # leaves the next start something to remove.
+            await _mapping_record(house.port)
         report = await h.call("probe-nat", timeout=60.0, stun=_pick_stun(house), router=house.upnp, map=mapping,
                               quick=quick)
     except BaseException:
@@ -780,8 +787,6 @@ async def probe(house: dr.Settings, *, map_router: bool, quick: bool = False) ->
             await release_mapping()
         raise HelperDown()
     report["_mapped"] = mapping
-    if mapping and report.get("mapping_ok"):
-        await _mapping_record(house.port)
     if quick:
         return report
     _STATE["last_probe"] = {
@@ -803,10 +808,11 @@ MAPPING_KEY = "friend_houses_direct_mapping"
 
 
 async def _mapping_record(port: int | None) -> None:
-    """The port of the router mapping this house has made and not yet had
-    removed (None: none). If a helper dies, or core stops, with a mapping up,
-    the next helper removes it by this record instead of waiting out the
-    router's lease (R8M-DIRECT-7). Best effort."""
+    """The port of a router mapping this house asked for and hasn't had
+    confirmed removed (None: none). Written before the router is asked and
+    cleared only on a confirmed removal. If a helper dies, or core stops,
+    with a mapping up, the next start removes it by this record instead of
+    waiting out the router's lease (R8M-DIRECT-7). Best effort."""
     try:
         async with _db() as s:
             if port is None:
@@ -820,12 +826,16 @@ async def _mapping_record(port: int | None) -> None:
         log.info("fast transfer: the mapping record couldn't be kept (%s)", type(e).__name__)
 
 
+async def _mapping_row() -> Any:
+    async with _db() as s:
+        return (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"),
+                                {"k": MAPPING_KEY})).first()
+
+
 async def _remove_stale_mapping(h: Any) -> None:
     """A fresh helper: remove the router mapping an earlier one left."""
     try:
-        async with _db() as s:
-            row = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"),
-                                   {"k": MAPPING_KEY})).first()
+        row = await _mapping_row()
         if row is None:
             return
         port = row[0].get("port") if isinstance(row[0], dict) else None
@@ -841,18 +851,70 @@ async def _remove_stale_mapping(h: Any) -> None:
         log.info("fast transfer: an old router mapping couldn't be removed (%s)", type(e).__name__)
 
 
+async def _unmap(h: Any, timeout: float) -> bool:
+    """Ask the helper to remove its mapping: True when it confirms."""
+    try:
+        out = await h.call("upnp-unmap", timeout=timeout)
+    except HelperDown:
+        return False
+    return out.get("ev") == "unmapped" and out.get("ok") is not False
+
+
 async def release_mapping() -> None:
     """One user of the router mapping is done; the last one removes it."""
     _STATE["map_users"] = max(0, _STATE["map_users"] - 1)
     if _STATE["map_users"] == 0:
         h = helper()
-        if h is not None:
-            try:
-                out = await h.call("upnp-unmap", timeout=20.0)
-                if out.get("ok") is not False:
-                    await _mapping_record(None)
-            except HelperDown:
-                pass
+        # (Not forgotten if another attempt asked for one meanwhile.)
+        if h is not None and await _unmap(h, 20.0) and _STATE["map_users"] == 0:
+            await _mapping_record(None)
+
+
+async def _unmap_before_stop(h: Any) -> None:
+    """A helper about to be stopped: have it remove a recorded mapping
+    and say so. It tries again itself as it stops; only a confirmed removal
+    forgets the record."""
+    try:
+        if await _mapping_row() is not None and await _unmap(h, 15.0):
+            await _mapping_record(None)
+    except Exception as e:  # noqa: BLE001 - never stops the stop
+        log.info("fast transfer: the router mapping couldn't be removed (%s)", type(e).__name__)
+
+
+async def _sweep_mapping() -> None:
+    """No helper is wanted (fast transfer is off), yet a router mapping is
+    recorded (the core or the helper died with it up): once per core start,
+    run a helper just long enough to remove it. Not under the internet
+    answer "No" (nothing of the helper runs then; the router's one-hour
+    lease closes it), nor where the helper can't run."""
+    if _STATE.get("swept") or is_mac() or _native_windows() or _policy() == "never":
+        return
+    from domovoi.friend_houses import direct_runtime as drt
+
+    try:
+        row = await _mapping_row()
+    except Exception as e:  # noqa: BLE001 - looked for again at the next change
+        log.debug("fast transfer: the mapping record couldn't be read (%s)", type(e).__name__)
+        return
+    _STATE["swept"] = True
+    port = row[0].get("port") if row is not None and isinstance(row[0], dict) else None
+    if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
+        return
+    if not drt.installed():
+        log.info("fast transfer: an old router mapping is left to the router's lease (no helper here)")
+        return
+    h = HelperProc(port)
+    try:
+        await h.start()
+        if not await asyncio.wait_for(h.ready, 120.0):
+            raise HelperDown()
+        await _remove_stale_mapping(h)
+    except Exception as e:  # noqa: BLE001 - Docker may not be up yet: again later
+        log.warning("fast transfer: an old router mapping couldn't be removed yet (%s)", type(e).__name__)
+        _STATE["swept"] = False
+        _retry_later("an old router mapping is still to be removed")
+    finally:
+        await h.stop()
 
 
 def candidates(report: dict[str, Any], house: dr.Settings) -> list[dw.Candidate]:

@@ -4825,6 +4825,13 @@ open one UDP port (6372 by default, changeable), only to this computer,
 backstop, and removes it after (owner decision, 2026-12-02). Never TCP,
 never a range. A port forward made by hand is never required.
 
+If Domovoi or the helper stops suddenly, the lease closes that port within
+an hour (on a router that honours leases), and the next start removes it:
+the port is noted before the router is asked, and forgotten only once the
+removal is confirmed, even if fast transfer has been turned off since
+(except under the internet answer "No", when the helper doesn't run). A
+port forward you made yourself stays until you remove it in your router.
+
 **The socket.** Only the router mapping is limited to a Test or a transfer.
 The helper's own UDP socket is bound on all interfaces from the moment fast
 transfer is turned on until it is turned off (or the internet answer is
