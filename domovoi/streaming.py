@@ -932,6 +932,13 @@ def advertised_server_names() -> list[str]:
 
 PROTOCOL_VERSION = "0.1"
 PCM_INPUT_SAMPLE_RATE = 16_000  # Whisper requirement; clients must send at this rate
+
+# A timer or reminder said over a live call (`_announce_into_call`): sent in
+# chunks this long, at most this far ahead of real time, and the call stays
+# muted this much longer than the audio (the speaker's own buffer).
+CALL_ALARM_CHUNK_MS = 40
+CALL_ALARM_LEAD_SEC = 0.12
+CALL_ALARM_TAIL_SEC = 0.5
 DEFAULT_AUDIO_CHUNK_BYTES = 16 * 1024
 MAX_UTTERANCE_BYTES = 60 * PCM_INPUT_SAMPLE_RATE * 2  # 60s of int16 PCM
 
@@ -2305,6 +2312,12 @@ class StreamSession:
         # The silent response after a reply in a call is going out
         # (`_release_reply_wait_in_call`): no call audio to this room.
         self._releasing_reply: bool = False
+        # A timer or reminder is being said over a call in this room
+        # (`announce(over_call=True)`), until these monotonic times: this
+        # microphone's audio isn't relayed (the far end doesn't hear the
+        # alarm), and no call audio goes to this speaker while it says one.
+        self._call_mic_muted_until: float = 0.0
+        self._call_alarm_until: float = 0.0
         # ── Conversational chat mode (Feature 8) ─────────────────────
         # In-memory mirror of sessions.context["conversational_mode"], refreshed
         # at the top of every turn so the tool bridge + watchdog can read it
@@ -2769,6 +2782,8 @@ class StreamSession:
             if gate > -120.0 and _pcm_dbfs(data) < gate:
                 return
             self._dropin_last_audio = asyncio.get_running_loop().time()
+            if now < self._call_mic_muted_until:
+                return  # an alarm is being said in this room
             if getattr(peer, "_dropin_awaiting_ready", False) is True:
                 # The peer is still playing the reply that announced the
                 # call: its speaker isn't the call's yet (`dropin_ready`).
@@ -8699,14 +8714,20 @@ class StreamSession:
             return True
         return self.room_id in (getattr(self.ws.app.state, "active_dropins", None) or {})
 
-    def announce_block(self, now: float | None = None) -> tuple[str, bool] | None:
+    def announce_block(
+        self, now: float | None = None, *, over_call: bool = False,
+    ) -> tuple[str, bool] | None:
         """Why an out-of-turn announcement should wait right now, as
         ``(reason, hard)``, or None when the room can take one. Hard
         reasons are always waited out; soft ones only for a while
-        (domovoi/timer_delivery.py). First hit wins, in this order."""
+        (domovoi/timer_delivery.py). First hit wins, in this order.
+        ``over_call``: the caller will say it over a live call, so the
+        call itself is no reason to wait (one still opening is)."""
         if now is None:
             now = time.monotonic()
-        if self._room_has_call():
+        if self._room_has_call() and (
+            not over_call or (self.dropin_peer is not None and self._dropin_awaiting_ready)
+        ):
             return ("in_call", True)
         if self.wake_recording is not None:
             return ("recording", True)
@@ -8726,13 +8747,13 @@ class StreamSession:
             return ("settling", False)
         return None
 
-    def _capture_block(self, now: float | None = None) -> str | None:
+    def _capture_block(self, now: float | None = None, *, over_call: bool = False) -> str | None:
         """The part of ``announce_block`` an announcement already under way
         re-checks: the room is listening (a live capture), in a call, or
         recording wake-word clips. None when it is none of those."""
         if now is None:
             now = time.monotonic()
-        if self._room_has_call():
+        if self._room_has_call() and not over_call:
             return "in_call"
         if self.wake_recording is not None:
             return "recording"
@@ -8740,10 +8761,10 @@ class StreamSession:
             return "capturing"
         return None
 
-    def _refuse_during_capture(self) -> None:
+    def _refuse_during_capture(self, *, over_call: bool = False) -> None:
         """announce(defer_to_capture=True): nothing has been sent yet, and
         the room is listening, in a call or recording — step aside."""
-        reason = self._capture_block()
+        reason = self._capture_block(over_call=over_call)
         if reason is not None:
             log.info("intercom: room=%s %s, deferring announce", self.room_id, reason)
             raise AnnounceNotStarted(
@@ -8760,8 +8781,15 @@ class StreamSession:
         pi_action_arg: str | None = None,
         kind: str = "notice",
         question: bool = False,
+        over_call: bool = False,
     ) -> None:
         """Inject a TTS-synthesized announcement into this Pi's stream.
+
+        ``over_call`` (timers and reminders only, after a short wait:
+        domovoi/timer_delivery.py): say it although the room is on a call.
+        On the satellite in the call it goes down the call's own audio path
+        (``_announce_into_call``); either way the call's microphone in this
+        room is not relayed while it plays.
 
         ``question``: ``text`` asks something; its ``response_end`` carries
         ``expect_followup`` so the answer needs no wake word (the caller has
@@ -8860,6 +8888,7 @@ class StreamSession:
         try:
             await self._announce(
                 text, defer_to_capture, voice, pi_action, pi_action_arg, kind, question,
+                over_call,
             )
         finally:
             self._announce_callers -= 1
@@ -8873,6 +8902,7 @@ class StreamSession:
         pi_action_arg: str | None = None,
         kind: str = "notice",
         question: bool = False,
+        over_call: bool = False,
     ) -> None:
         """`announce`'s body, run while it is counted in
         `_announce_callers`; see there."""
@@ -8895,7 +8925,7 @@ class StreamSession:
                     reason="responding",
                 )
             if defer_to_capture:
-                self._refuse_during_capture()
+                self._refuse_during_capture(over_call=over_call)
 
             tts = get_tts_client()
             sentences = _split_sentences(text) or [text]
@@ -8903,6 +8933,9 @@ class StreamSession:
             a_engine, a_voice = await resolve_voice(
                 voice or self.ws.app.state.satellite_voice.get(self.room_id)
             )
+            if over_call and self.dropin_peer is not None:
+                await self._announce_into_call(sentences, a_engine, a_voice)
+                return
             try:
                 first_pcm, sr = _wav_to_pcm(
                     await tts.synthesize(sentences[0], engine=a_engine, voice=a_voice)
@@ -8923,7 +8956,7 @@ class StreamSession:
                     reason="tts_failed",
                 )
             if defer_to_capture:
-                self._refuse_during_capture()
+                self._refuse_during_capture(over_call=over_call)
             # A capture that began while the first sentence synthesized would
             # have cut the announcement off anyway, and nothing has been sent
             # yet: step aside rather than talk over it.
@@ -8946,8 +8979,17 @@ class StreamSession:
                     reason="responding",
                 )
 
-            if getattr(settings, "announce_chime_enabled", True):
-                first_pcm = announce_chime.chime_pcm(sr) + first_pcm
+            first_pcm = self._with_chime(first_pcm, sr)
+
+            # Another satellite of this room holds the call: its microphone
+            # would carry this announcement to the far end.
+            muted = None
+            if over_call:
+                from domovoi.dropin_common import call_holder
+
+                muted = call_holder(self.ws.app, self.room_id)
+            if muted is not None:
+                muted._call_mic_muted_until = float("inf")
 
             task = asyncio.create_task(
                 self._send_announcement(
@@ -8995,12 +9037,105 @@ class StreamSession:
                 if self._announce_task is task:
                     self._announce_task = None
                 self._announce_cut = False
+                if muted is not None:
+                    muted._call_mic_muted_until = (
+                        max(time.monotonic(), self._playout_until) + CALL_ALARM_TAIL_SEC
+                    )
 
             # Resume music if this room had something playing — on its own
             # task (see `_restart_music_after_announce`).
             url = self.ws.app.state.resumable_music.get(self.room_id)
             if url:
                 self._restart_music_after_announce(url)
+
+    @staticmethod
+    def _with_chime(pcm: bytes, rate: int) -> bytes:
+        """An announcement's audio with the chime ahead of it, when that is
+        on. Announcements only: a reply never has it."""
+        if getattr(settings, "announce_chime_enabled", True):
+            return announce_chime.chime_pcm(rate) + pcm
+        return pcm
+
+    async def _announce_into_call(
+        self, sentences: list[str], a_engine: Any, a_voice: Any,
+    ) -> None:
+        """A timer or reminder on the satellite that is on the call: the
+        line goes down the call's own audio path (16 kHz, no response
+        frames, as the call chimes do), at the pace it plays, with the other
+        room's audio held off this speaker and this microphone not relayed.
+
+        ``AnnounceNotStarted`` when the call ended or changed, or a command
+        capture began, before it was all said: the delivery says it again,
+        whole. ``AnnounceInterrupted`` when the room cut it off."""
+        peer, token = self.dropin_peer, getattr(self, "_dropin_token", None)
+
+        def _gone() -> bool:
+            return (peer is None or self.dropin_peer is not peer
+                    or getattr(self, "_dropin_token", None) is not token)
+
+        def _stepped_aside(reason: str) -> AnnounceNotStarted:
+            return AnnounceNotStarted(
+                f"room {self.room_id} {reason}, announce deferred", reason=reason,
+            )
+
+        tts = get_tts_client()
+        rate = PCM_INPUT_SAMPLE_RATE
+        pcm = bytearray()
+        for i, sentence in enumerate(sentences):
+            try:
+                part, sr = _wav_to_pcm(
+                    await tts.synthesize(sentence, engine=a_engine, voice=a_voice)
+                )
+            except Exception as e:  # noqa: BLE001
+                log.warning("intercom: TTS synth failed for room=%s: %s", self.room_id, e)
+                part, sr = b"", rate
+            if not part:
+                if i == 0:
+                    raise _stepped_aside("tts_failed")
+                break
+            pcm += _resample_pcm(part, sr, rate)
+        pcm = self._with_chime(bytes(pcm), rate)
+
+        self._refuse_during_capture(over_call=True)
+        if _gone() or self._dropin_awaiting_ready:
+            raise _stepped_aside("in_call")
+        if self._announce_cut:
+            raise _stepped_aside("capturing")
+
+        chunk_bytes = rate * 2 * CALL_ALARM_CHUNK_MS // 1000
+        duration = len(pcm) / (2 * rate)
+        started = time.monotonic()
+        until = started + duration + CALL_ALARM_TAIL_SEC
+        self._call_mic_muted_until = self._call_alarm_until = until
+        sent = 0
+        try:
+            while sent < len(pcm):
+                if _gone():
+                    raise _stepped_aside("in_call")
+                if self._announce_cut or self._capturing(time.monotonic()):
+                    if not sent:
+                        raise _stepped_aside("capturing")
+                    raise AnnounceInterrupted(f"room {self.room_id}: announcement interrupted")
+                chunk = bytes(pcm[sent:sent + chunk_bytes])
+                try:
+                    await self.ws.send_bytes(chunk)
+                except Exception as e:  # noqa: BLE001 — a dead socket
+                    raise _stepped_aside("send_failed") from e
+                sent += len(chunk)
+                self._note_audio_sent(len(chunk), rate)
+                # A little ahead of real time: the satellite drops the
+                # oldest audio of a call that backs up.
+                ahead = sent / (2 * rate) - (time.monotonic() - started)
+                if ahead > CALL_ALARM_LEAD_SEC:
+                    await asyncio.sleep(ahead - CALL_ALARM_LEAD_SEC)
+            await asyncio.sleep(max(0.0, started + duration - time.monotonic()))
+            if _gone():
+                raise _stepped_aside("in_call")
+        finally:
+            done = time.monotonic()
+            if done < until - CALL_ALARM_TAIL_SEC:  # cut short
+                self._call_mic_muted_until = self._call_alarm_until = done
+            self._announce_cut = False
 
     async def _send_announcement(
         self,
@@ -9029,8 +9164,9 @@ class StreamSession:
         the teardown, often while a first sentence is synthesizing."""
         tts = get_tts_client()
         # 1.5.0: a timer, an alarm or an announcement in a room with several
-        # devices plays from every speaker, on the synced playout.
-        self._room_reply = self._reply_via_room()
+        # devices plays from every speaker, on the synced playout. Never
+        # while the room is on a call: the satellite in it would get it too.
+        self._room_reply = not self._room_has_call() and self._reply_via_room()
         self._room_reply_rate = sr
         try:
             await self.ws.send_text(json.dumps({
@@ -9286,7 +9422,7 @@ class StreamSession:
         utterance_end (a phone muted mid-command) holds nothing."""
         if now is None:
             now = time.monotonic()
-        if self._releasing_reply or self._capturing(now):
+        if self._releasing_reply or self._capturing(now) or now < self._call_alarm_until:
             return True
         task = self._response_task
         return task is not None and not task.done()
