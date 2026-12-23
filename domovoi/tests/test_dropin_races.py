@@ -555,7 +555,7 @@ async def test_a_voice_ask_that_rings_first_keeps_who_may_call_out(monkeypatch, 
     async def no_ask_first(*_a, **_kw):
         return False
 
-    async def prompt(target, *, voice_from=None):
+    async def prompt(target, *, voice_from=None, **_kw):
         dropin_common.note_ask(app, target.room_id, "nursery", caller=a, voice_from=voice_from)
 
     monkeypatch.setattr(calls_store, "asks_first_now", no_ask_first)

@@ -3961,9 +3961,6 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
         if not still_wanted():
             raise HTTPException(status_code=409, detail="couldn't open drop-in")
         await initiator._prompt_target_for_dropin(target)
-        ask = dropin_common.ask_for(app, body.target_room)
-        if ask is not None and ask.get("initiator") == body.initiator_room:
-            ask["from_dashboard"] = True
         return {
             "status": "ringing",
             "initiator": body.initiator_room,
