@@ -327,10 +327,14 @@ jobs:
           "$chrome" --version
           echo "DOMOVOI_TEST_CHROME=$chrome" >>"$GITHUB_ENV"
           echo "DOMOVOI_REQUIRE_CHROME=1" >>"$GITHUB_ENV"
+      # A stuck mirror once held shards for half an hour: apt gives up on a
+      # silent connection and retries, and the step has a limit of its own.
       - name: System tools some tests use (ffmpeg; tesseract for the scan reader's real OCR test)
+        timeout-minutes: 10
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng >/dev/null
+          opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          sudo apt-get $opts update -qq
+          sudo apt-get $opts install -y -qq --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng >/dev/null
       - name: Install (requirements.lock, hash-checked)
         run: |
           python -m pip install --require-hashes -r requirements.lock

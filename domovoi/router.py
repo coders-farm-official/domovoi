@@ -869,13 +869,19 @@ def tool_action_offered(handler: Any, args: Any) -> bool:
     return str(action).strip().lower() in allowed
 
 
+def _ends_with_question(answer: str) -> bool:
+    """True when the reply ends with a question mark, closing quotes and
+    brackets aside: an offer after it would ask two at once."""
+    return answer.rstrip("\"')]*_ \u201d\u2019\n").endswith("?")
+
+
 def _place_for_memory_offer(transcript: str, answer: str) -> bool:
     """Only after a remark or a bit of chat: never after a question, a
     request or a command, one the house misheard included, nor after a
     reply saying it couldn't do what was asked. Never after a reply that
     ends with a question of its own: that would ask two at once."""
     return (
-        not answer.rstrip("\"')]*_ \u201d\u2019\n").endswith("?")
+        not _ends_with_question(answer)
         and is_remark(transcript)
         and misheard_play_rest(strip_leading_filler(normalize_transcript(transcript))) is None
         and not answer_says_unfulfilled(answer)
@@ -2285,7 +2291,12 @@ async def _finish_qa(
     )
     # No follow-up question after a long capture (domovoi/overheard.py):
     # its mic stays closed, and the TV that kept it open would answer.
-    should_offer = ctx.online and not ctx.long_capture and (category is not None or self_doubt)
+    # Nor after a question of the model's own: the person would hear two.
+    # Its own offer to look it up is the exception: that one gets parked.
+    should_offer = (
+        ctx.online and not ctx.long_capture and (category is not None or self_doubt)
+        and (offers_itself or not _ends_with_question(answer))
+    )
     expect_followup = False
     offer = ""
     memory_offer_made = False
