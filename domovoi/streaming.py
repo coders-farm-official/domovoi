@@ -1500,9 +1500,11 @@ async def consume_music_failed(app: Any, room_id: str, ctrl: dict[str, Any]) -> 
     # Satellite-supplied: bounded, and quoted (%r) so a newline cannot
     # forge a journal line. A URL longer than any stream URL the core hands
     # out matches no resumable entry below either.
+    from domovoi.player_relay import url_hash
+
     log.warning(
-        "music: satellite in room=%s could not play %r (%s attempt(s)): %r",
-        room_id, url[:300] if url else "?",
+        "music: satellite in room=%s could not play %s (%s attempt(s)): %r",
+        room_id, url_hash(url) if url else "?",
         attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else "?",
         reason or "?",
     )
@@ -8563,8 +8565,13 @@ class StreamSession:
         pi_action: str | None = None,
         pi_action_arg: str | None = None,
         kind: str = "notice",
+        question: bool = False,
     ) -> None:
         """Inject a TTS-synthesized announcement into this Pi's stream.
+
+        ``question``: ``text`` asks something; its ``response_end`` carries
+        ``expect_followup`` so the answer needs no wake word (the caller has
+        parked the pending confirmation in this session).
 
         ``kind`` (domovoi/quiet_hours.py, 2026-10-25): ``notice`` (the
         default: a low battery, a printer problem, a voice that finished
@@ -8657,7 +8664,9 @@ class StreamSession:
         # still to come (`_restart_music_after_announce`).
         self._announce_callers += 1
         try:
-            await self._announce(text, defer_to_capture, voice, pi_action, pi_action_arg, kind)
+            await self._announce(
+                text, defer_to_capture, voice, pi_action, pi_action_arg, kind, question,
+            )
         finally:
             self._announce_callers -= 1
 
@@ -8669,6 +8678,7 @@ class StreamSession:
         pi_action: str | None = None,
         pi_action_arg: str | None = None,
         kind: str = "notice",
+        question: bool = False,
     ) -> None:
         """`announce`'s body, run while it is counted in
         `_announce_callers`; see there."""
@@ -8749,6 +8759,7 @@ class StreamSession:
                 self._send_announcement(
                     text, sentences, first_pcm, sr, a_engine, a_voice,
                     end_extra=self._pi_action_fields(pi_action, pi_action_arg),
+                    question=question,
                 ),
                 name=f"announce-{self.room_id}",
             )
@@ -8806,6 +8817,7 @@ class StreamSession:
         a_engine: Any,
         a_voice: Any,
         end_extra: dict[str, Any] | None = None,
+        question: bool = False,
     ) -> None:
         """announce()'s frames: response_start, the audio, response_end.
         Raw `self.ws.send_*` (not `_safe_send_text`) so any
@@ -8832,7 +8844,7 @@ class StreamSession:
                 "text": text,
                 "matched_handler": "intercom",
                 "matched_path": "intercom_broadcast",
-                "session_id": None,
+                "session_id": str(self.session_id) if question and self.session_id else None,
                 "online": True,
                 "audio_sample_rate": sr,
                 **({"room_audio": True} if self._room_reply else {}),
@@ -8866,13 +8878,17 @@ class StreamSession:
                 self._note_audio_sent(len(chunk), _sr)
         room_end = ({"play_end_us": int(self._room_play_end_us)} if self._room_reply else {})
         self._room_reply = False
-        await self.ws.send_text(json.dumps({
+        end_frame = {
             "type": "response_end",
             "interrupted": False,
-            "expect_followup": False,
+            "expect_followup": question,
             **(end_extra or {}),
             **room_end,
-        }))
+        }
+        await self.ws.send_text(json.dumps(end_frame))
+        if question:
+            # Holds the room's music while the answer may still start.
+            self._note_response_end(end_frame)
 
     def _restart_music_after_announce(self, url: str) -> None:
         """Send the music_start that follows an announcement, without making

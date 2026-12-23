@@ -43,7 +43,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from domovoi import egress, registered_values
+from domovoi import egress, registered_values, stream_watchdog
 from domovoi.clients.mpd import (
     MPDClient,
     get_mpd_client_for,
@@ -103,6 +103,9 @@ class PlaybackAPI:
         # with kind="radio" itself).
         from domovoi.relay_queue import is_internet_uri
 
+        # Fetched from the internet (a plugin may hand in the relay URL it
+        # made itself, or the remote one): watched once it is queued.
+        internet = is_internet_uri(player_relay.target_for(stream_url) or stream_url)
         if is_internet_uri(stream_url):
             try:
                 stream_url = await self.relay_url(room_id, stream_url, kind="file")
@@ -167,6 +170,14 @@ class PlaybackAPI:
 
         if self._streams_songs():
             await self._follow_with_up_next(room_id, title, artist, data)
+
+        if internet:
+            # "Queued" is not "playing": a voice or chat turn's stream is
+            # watched until it moves (domovoi/stream_watchdog.py).
+            stream_watchdog.arm(
+                room_id, stream_url, title=title, ref=play_ref,
+                offer_retry=self._streams_songs(),
+            )
 
         label = f"{title} by {artist}" if artist else title
         return Response(

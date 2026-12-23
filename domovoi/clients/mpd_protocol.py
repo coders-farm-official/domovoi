@@ -269,6 +269,9 @@ class MPDConnection:
     async def addtagid(self, song_id: Any, tag: str, value: str) -> None:
         await self._nothing("addtagid", song_id, tag, value)
 
+    async def clearerror(self) -> None:
+        await self._nothing("clearerror")
+
     async def clear(self) -> None:
         await self._nothing("clear")
 
