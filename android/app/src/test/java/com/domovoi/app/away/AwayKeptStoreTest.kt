@@ -51,7 +51,8 @@ class AwayKeptStoreTest {
     private val dir: File by lazy { File(tmp.root, "away-outbox") }
 
     /** A fresh store over the same files: the app after the system killed it. */
-    private fun store() = AwayKeptStore(dir, sealer, { clock }, { logs += it })
+    private var pins = mutableMapOf("http://a:6369" to "id-a", "http://b:6369" to "id-b")
+    private fun store() = AwayKeptStore(dir, sealer, { pins[it] }, { clock }, { logs += it })
 
     private fun msg(id: String, text: String = "milk $id", chat: Long? = 7L, house: String = "http://a:6369") =
         KeptMessage(house, id, text, clock, chatId = chat, chatTitle = "shopping")
@@ -179,6 +180,90 @@ class AwayKeptStoreTest {
         assertFalse(s.keep(msg("one-too-many")))
         assertTrue("an update of a kept one still works", s.keep(msg("n${n - 1}", "changed")))
         assertEquals(AwayKeptStore.MAX_MESSAGES, store().forHouse("http://a:6369").size)
+    }
+
+    @Test fun aWipeSinceTheConversationOpenedRefusesTheSave() {
+        val s = store()
+        val seen = s.wipes("http://a:6369")
+        s.forget("http://a:6369")
+        assertFalse(s.keep(msg("late"), wipesSeen = seen))
+        assertTrue(store().forHouse("http://a:6369").isEmpty())
+        assertTrue("a conversation opened since keeps", s.keep(msg("new"), wipesSeen = s.wipes("http://a:6369")))
+    }
+
+    @Test(timeout = 30_000) fun aWipeStillQueuedWhenTheAppIsKilledIsNotUndone() {
+        store().keep(msg("a1"))
+        store().keep(msg("b1", house = "http://b:6369"))
+        val busy = java.util.concurrent.CountDownLatch(1)
+        val s = AwayKeptStore(dir, sealer, { pins[it] }, { clock }, background = true)
+        s.submit { busy.await() }
+        s.forget("http://a:6369")
+        assertEquals("counted at once", 1, s.wipes("http://a:6369"))
+        // The process that comes next, before the queue ever got to it.
+        val next = store()
+        assertTrue(next.forHouse("http://a:6369").isEmpty())
+        assertEquals(listOf("b1"), next.forHouse("http://b:6369").map { it.clientId })
+        busy.countDown()
+        s.submit { }.let { kotlinx.coroutines.runBlocking { it.await() } }
+        // The marker is gone with it: what is kept afterwards stays.
+        assertTrue(store().keep(msg("a2")))
+        assertEquals(listOf("a2"), store().forHouse("http://a:6369").map { it.clientId })
+    }
+
+    @Test(timeout = 30_000) fun theQueueRunsInTheOrderAskedOffTheCallersThread() = kotlinx.coroutines.runBlocking {
+        val s = store()
+        val caller = Thread.currentThread()
+        val saved = s.submit { keep(msg("q1")) && Thread.currentThread() !== caller }
+        val read = s.submit { forHouse("http://a:6369").map { it.clientId } }
+        assertTrue(saved.await())
+        assertEquals(listOf("q1"), read.await())
+    }
+
+    @Test fun aMessageIsKeptAndShownOnlyForTheIdentityItWasWrittenFor() {
+        assertFalse("no pinned identity: nothing kept", store().keep(msg("x", house = "http://c:6369")))
+        store().keep(msg("a1"), byteArrayOf(1))
+        store().keep(msg("b1", house = "http://b:6369"))
+        pins["http://a:6369"] = "someone-else"
+        assertTrue(store().forHouse("http://a:6369").isEmpty())
+        assertNull(store().picture("a1"))
+        pins["http://a:6369"] = "id-a"
+        assertTrue("dropped, not hidden", store().forHouse("http://a:6369").isEmpty())
+        pins.remove("http://b:6369")
+        assertTrue(store().forHouse("http://b:6369").isEmpty())
+    }
+
+    @Test fun aDeleteThatCannotBeWrittenIsSaidAndTriedAgain() {
+        val s = store()
+        s.keep(msg("a1"))
+        s.keep(msg("a2"))
+        sealer.broken = true
+        assertFalse(s.remove("a1"))
+        assertEquals(listOf("a2"), s.forHouse("http://a:6369").map { it.clientId })
+        sealer.broken = false
+        s.forHouse("http://a:6369") // the next read writes it
+        assertEquals(listOf("a2"), store().forHouse("http://a:6369").map { it.clientId })
+        assertTrue(s.remove("a2"))
+    }
+
+    @Test fun aDeleteWhileTheStoreCannotBeReadIsDoneWhenItCan() {
+        store().keep(msg("a1"))
+        val s = store()
+        sealer.broken = true
+        assertFalse(s.remove("a1"))
+        sealer.broken = false
+        assertTrue(s.forHouse("http://a:6369").isEmpty())
+        assertTrue(store().forHouse("http://a:6369").isEmpty())
+    }
+
+    @Test fun aMessageWhoseWrittenMarkCouldNotBeSavedStillSaysItMayHaveBeenSent() {
+        val s = store()
+        s.keep(msg("a1"))
+        assertNull(store().forHouse("http://a:6369").single().writtenAt)
+        sealer.broken = true
+        s.markWritten("a1")
+        sealer.broken = false
+        // The app is killed before anything is written again.
+        assertEquals(clock, store().forHouse("http://a:6369").single().writtenAt)
     }
 
     @Test fun totalWordsAreBounded() {

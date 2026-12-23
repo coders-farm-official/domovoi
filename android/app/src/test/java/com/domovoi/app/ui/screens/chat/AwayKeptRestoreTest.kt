@@ -32,7 +32,7 @@ class AwayKeptRestoreTest {
     }
 
     private var clock = System.currentTimeMillis()
-    private fun store() = AwayKeptStore(File(tmp.root, "o"), Plain, { clock })
+    private fun store() = AwayKeptStore(File(tmp.root, "o"), Plain, { "id-$it" }, { clock })
 
     private fun message(id: String, text: String = "note $id", written: Long? = null) =
         KeptMessage("http://a", id, text, clock, chatId = 7L, writtenAt = written)
@@ -82,7 +82,10 @@ class AwayKeptRestoreTest {
         assertTrue(other.isEmpty())
 
         val shelf = AwayUnsentShelf<AwayEntry>()
-        val shelved = AwayEntry(LiveMessage("user", "note"), clientId = "id-1", text = "note").also { it.failed = "" }
+        val shelved = AwayEntry(LiveMessage("user", "note"), clientId = "id-1", text = "note").also {
+            it.failed = ""
+            it.identity = "id-http://a"
+        }
         shelf.park("http://a", 7L, listOf(shelved))
         val entries = mutableListOf<AwayEntry>()
         awayRestore(shelf, "http://a", 7L, entries, store())
@@ -107,6 +110,60 @@ class AwayKeptRestoreTest {
         val entries = mutableListOf<AwayEntry>()
         awayRestore(AwayUnsentShelf(), "http://a", null, entries, store())
         assertTrue(entries.single().forNewChat)
+    }
+
+    @Test fun whatWasParkedForAnotherIdentityIsNotShown() {
+        val shelf = AwayUnsentShelf<AwayEntry>()
+        val old = AwayEntry(LiveMessage("user", "note"), clientId = "1", text = "note").also { it.identity = "the-old-one" }
+        shelf.park("http://a", 7L, listOf(old))
+        val entries = mutableListOf<AwayEntry>()
+        awayRestore(shelf, "http://a", 7L, entries, store())
+        assertTrue(entries.isEmpty())
+    }
+
+    @Test fun nothingIsParkedAfterAWipeSinceTheConversationOpened() {
+        val shelf = AwayUnsentShelf<AwayEntry>()
+        val seen = shelf.wipes("http://a")
+        shelf.forget("http://a")
+        shelf.park("http://a", 7L, listOf(AwayEntry(LiveMessage("user", "x"), clientId = "1", text = "x")), seen)
+        assertTrue(shelf.take("http://a", 7L).isEmpty())
+    }
+
+    @Test fun olderNewChatMessagesLeaveWhenAnotherMessageMakesTheChat() {
+        store().keep(message("old").copy(chatId = null))
+        val entries = mutableListOf<AwayEntry>()
+        awayRestore(AwayUnsentShelf(), "http://a", null, entries, store())
+        val typed = AwayEntry(LiveMessage("user", "weather?"), clientId = "new", text = "weather?")
+        entries.add(typed)
+        assertTrue("never sent into an existing chat", awaySendable(entries, clock, inChat = true).isEmpty())
+        assertEquals(1, awaySendable(entries, clock).size)
+
+        val shelf = AwayUnsentShelf<AwayEntry>()
+        assertTrue(awayParkForNewChat(shelf, "http://a", entries))
+        assertEquals(listOf(typed), entries)
+        assertEquals(listOf("old"), shelf.take("http://a", null).map { it.clientId })
+        assertFalse(awayParkForNewChat(shelf, "http://a", entries))
+    }
+
+    @Test fun olderOnesGoAboveTheMessageAlreadySent() {
+        store().keep(message("old").copy(chatId = null))
+        val first = AwayEntry(LiveMessage("user", "now"), clientId = "new", text = "now")
+        val entries = mutableListOf(first)
+        awayRestoreKept(entries, null, awayReadKept(store(), "http://a", null), above = first)
+        assertEquals(listOf("old", "new"), entries.map { it.clientId })
+    }
+
+    @Test fun aWipedConversationGoesBackToTheListAndSaysWhatItCouldNotSave() {
+        val place = main("java/com/domovoi/app/ui/screens/chat/AwayChatPlace.kt").readText().replace("\r\n", "\n")
+        // The counts are read before anything is restored.
+        assertTrue(place.indexOf("val wipesAtOpen") in 0 until place.indexOf("awayRestoreShelved("))
+        assertTrue(place.contains("LaunchedEffect(wipeTick, pinsNow) { if (stale()) frame.onBack() }"))
+        assertTrue(place.contains("toast(AWAY_NOT_SAVED_NOT_SENT)"))
+        assertTrue(place.contains("keep(message, jpeg, wipesAtOpen)"))
+        assertTrue(place.contains("toast(AWAY_DELETE_NOT_SAVED)"))
+        val app = main("java/com/domovoi/app/AppContainer.kt").readText()
+        assertTrue(app.contains("identity = { prefs.pinForServer(it)?.fingerprint }"))
+        assertTrue(app.contains("background = true"))
     }
 
     @Test fun aLostPictureIsSaidAndAPictureAloneHasNothingToSend() {

@@ -19,10 +19,18 @@ import com.domovoi.app.away.KeptMessage
 /** Unsent messages by house and chat ([chat] null: a chat not made yet). */
 internal class AwayUnsentShelf<T : Any> {
     private val shelf = LinkedHashMap<Pair<String, Long?>, MutableList<T>>()
+    private val gone = HashMap<String, Int>()
 
+    /** How often [house] was wiped from this shelf. */
     @Synchronized
-    fun park(house: String, chat: Long?, items: List<T>) {
+    fun wipes(house: String): Int = gone[house] ?: 0
+
+    /** Park [items]; with [wipesSeen] (from [wipes], read when the
+     *  conversation opened) only if [house] wasn't wiped since. */
+    @Synchronized
+    fun park(house: String, chat: Long?, items: List<T>, wipesSeen: Int? = null) {
         if (items.isEmpty()) return
+        if (wipesSeen != null && wipes(house) != wipesSeen) return
         val list = shelf.getOrPut(house to chat) { mutableListOf() }
         items.forEach { item -> if (list.none { it === item }) list.add(item) }
     }
@@ -31,6 +39,7 @@ internal class AwayUnsentShelf<T : Any> {
      *  nothing of it is kept. */
     @Synchronized
     fun forget(house: String) {
+        gone[house] = wipes(house) + 1
         shelf.keys.removeAll { it.first == house }
     }
 
@@ -97,14 +106,34 @@ internal const val AWAY_CANT_SEND_AS_IS = "Your house can't take this message as
 internal const val AWAY_NOT_KEPT = "This phone couldn't save a copy. If the app closes before it's sent, it's lost."
 internal const val AWAY_PICTURE_NOT_SAVED = "This phone couldn't save a copy of the picture. If the app closes before it's sent, only the words are kept."
 internal const val AWAY_CHAT_MOVED = "That chat is gone. Your message is saved for a new chat."
+internal const val AWAY_NOT_SAVED_NOT_SENT = "This phone couldn't save your message, so it wasn't sent."
+internal const val AWAY_OTHERS_KEPT_FOR_NEW = "Your other unsent messages are still saved under a new chat."
+internal const val AWAY_DELETE_NOT_SAVED = "This phone couldn't save that delete, so the message may come back."
 internal const val AWAY_SEND_NOW = "Send now"
 internal const val AWAY_DELETE_UNSENT = "Delete"
 
 internal fun awaySendAllLabel(count: Int): String = "Send all ($count)"
 
-/** The unsent messages a tap may send, oldest first. */
-internal fun awaySendable(entries: List<AwayEntry>, now: Long = System.currentTimeMillis()): List<AwayEntry> =
-    awayUnsentOf(entries).filter { !it.sending && it.retryable && awayNotSentHeadline(it, now) != AWAY_MAY_BE_THERE }
+/** The unsent messages a tap may send, oldest first. [inChat]: the chat
+ *  exists, so what was written for a new one is not sent into it. */
+internal fun awaySendable(entries: List<AwayEntry>, now: Long = System.currentTimeMillis(), inChat: Boolean = false): List<AwayEntry> =
+    awayUnsentOf(entries).filter {
+        !it.sending && it.retryable && !(inChat && it.forNewChat) && awayNotSentHeadline(it, now) != AWAY_MAY_BE_THERE
+    }
+
+/** A new chat got its id from another message: what was written for "a new
+ *  chat" leaves the screen and waits under it again. True if anything did. */
+internal fun awayParkForNewChat(
+    shelf: AwayUnsentShelf<AwayEntry>,
+    house: String,
+    entries: MutableList<AwayEntry>,
+    wipesSeen: Int? = null,
+): Boolean {
+    val old = entries.filter { it.forNewChat }
+    shelf.park(house, null, old, wipesSeen)
+    entries.removeAll(old)
+    return old.isNotEmpty()
+}
 
 /** A kept message as the line of a conversation: shown "Not sent", never
  *  queued. [picture]: the kept one, if it could be read. */
@@ -124,6 +153,7 @@ internal fun awayKeptEntry(m: KeptMessage, picture: ByteArray?): AwayEntry =
         it.retryable = m.retryable && !empty
         it.mayHaveSent = m.writtenAt != null
         it.writtenAt = m.writtenAt
+        it.identity = m.pin
         // It was tried: an answer the house already has is read back.
         if (m.writtenAt != null) it.attempts = 1
     }
@@ -138,11 +168,40 @@ internal fun awayRestore(
     entries: MutableList<AwayEntry>,
     kept: AwayKeptStore? = null,
 ) {
-    entries.addAll(shelf.take(house, chat))
-    if (kept != null) {
-        val shown = entries.mapNotNull { it.clientId }.toSet()
-        kept.forChat(house, chat).filter { it.clientId !in shown }
-            .forEach { m -> entries.add(awayKeptEntry(m, if (m.picture) kept.picture(m.clientId) else null)) }
-    }
+    awayRestoreShelved(shelf, house, chat, entries, kept?.identityOf(house))
+    if (kept != null) awayRestoreKept(entries, chat, awayReadKept(kept, house, chat))
+}
+
+/** The part of [awayRestore] held in memory. [identity]: the pin now; what
+ *  was parked for another identity is dropped. */
+internal fun awayRestoreShelved(
+    shelf: AwayUnsentShelf<AwayEntry>,
+    house: String,
+    chat: Long?,
+    entries: MutableList<AwayEntry>,
+    identity: String?,
+) {
+    entries.addAll(shelf.take(house, chat).filter { identity == null || it.identity == identity })
     if (chat == null) entries.forEach { it.forNewChat = true }
+}
+
+/** What the phone keeps for [house]'s [chat], pictures read (Keystore work:
+ *  the app calls this on the store's queue). */
+internal fun awayReadKept(kept: AwayKeptStore, house: String, chat: Long?): List<Pair<KeptMessage, ByteArray?>> =
+    kept.forChat(house, chat).map { it to if (it.picture) kept.picture(it.clientId) else null }
+
+/** Adds [records] to [entries] as "Not sent", once each: above [above]
+ *  (a newer message already there), else at the end. */
+internal fun awayRestoreKept(
+    entries: MutableList<AwayEntry>,
+    chat: Long?,
+    records: List<Pair<KeptMessage, ByteArray?>>,
+    above: AwayEntry? = null,
+) {
+    val shown = entries.mapNotNull { it.clientId }.toSet()
+    val older = records.filter { it.first.clientId !in shown }.map { (m, picture) ->
+        awayKeptEntry(m, picture).also { if (chat == null) it.forNewChat = true }
+    }
+    val at = entries.indexOfFirst { it === above }
+    if (at < 0) entries.addAll(older) else entries.addAll(at, older)
 }

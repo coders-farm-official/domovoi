@@ -4189,8 +4189,13 @@ under an Android Keystore key of its own, in the app's private files,
 which no backup or device-to-device transfer includes (the same
 protection as the away keys). At most 50 messages and 5 pictures are
 kept, each for 7 days; Delete removes one sooner. Forgetting the house,
-"forget the token", turning chat from away off on the phone, the house
-revoking the phone and "not me" wipe them. A kept message is **never
+"forget the token", turning chat from away off on the phone and "not me"
+wipe them. Revoking the phone at the house wipes them **when the phone
+hears it**: an open connection is told "revoked", but a phone that wasn't
+connected only finds the house silent, and keeps them (unsendable through a
+house that refuses it) until the 7 days are up or one of the above. A kept
+message is shown and sent only while the phone still has the same pinned
+identity for that house; otherwise it is dropped. A kept message is **never
 sent by itself**: after the app was closed it shows as not sent until the
 person taps **Send now**, and it goes with the id it first had, so the
 house stores it once (the house remembers ids for 24 hours; after that the

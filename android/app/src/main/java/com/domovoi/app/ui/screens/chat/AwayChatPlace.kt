@@ -299,6 +299,13 @@ internal class AwayEntry(
 
     /** Brought back for a chat not made yet: it stays that until sent. */
     var forNewChat = false
+
+    /** The house's pinned identity it was written for (this phone's own). */
+    var identity: String? = null
+
+    /** Bumped by every send and take-back: a save still in flight for an
+     *  earlier one queues nothing. */
+    var turn = 0
 }
 
 /** What a refused send says under its message, by the house's code
@@ -336,10 +343,29 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     // The house this conversation is for, read once: a switch later must not
     // move what is parked into the other house's chat.
     val house = remember { session.activeHouse() }
-    // Messages left unsent when this chat was closed before come back as "Not sent".
-    val entries = remember { mutableStateListOf<AwayEntry>().also { awayRestore(awayUnsentShelf, house, thread?.id, it, app.awayKept) } }
-    var askDelete by remember { mutableStateOf<AwayEntry?>(null) }
+    // Read before anything is restored: a wipe from here on keeps nothing of this screen.
     val wipesAtOpen = remember { app.awayKept.wipes(house) }
+    val shelfWipesAtOpen = remember { awayUnsentShelf.wipes(house) }
+    val identityAtOpen = remember { app.awayKept.identityOf(house) }
+    // Messages left unsent when this chat was closed before come back as "Not sent"
+    // (what the phone keeps is read below, off the main thread).
+    val entries = remember {
+        mutableStateListOf<AwayEntry>().also { awayRestoreShelved(awayUnsentShelf, house, thread?.id, it, identityAtOpen) }
+    }
+    var askDelete by remember { mutableStateOf<AwayEntry?>(null) }
+    // Deleted on this screen: a read still on its way must not bring them back.
+    val deletedHere = remember { mutableSetOf<String>() }
+    // The last send waiting for its save: the next is queued after it.
+    val lastQueued = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+
+    /** Wiped, or the house's pinned identity replaced, since this opened. */
+    fun stale(): Boolean = app.awayKept.wipes(house) != wipesAtOpen ||
+        (identityAtOpen != null && app.awayKept.identityOf(house) != identityAtOpen)
+
+    // Then what this screen shows goes with it: back to the list, built anew.
+    val wipeTick by app.awayKept.wipeTicks.collectAsState()
+    val pinsNow by app.prefs.identityPins.collectAsState()
+    LaunchedEffect(wipeTick, pinsNow) { if (stale()) frame.onBack() }
     var more by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var picture by remember { mutableStateOf<ByteArray?>(null) }
@@ -389,14 +415,27 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         return AwayEntry(m, awayPictures(o), r.id.takeIf { it > 0 }?.let { session.heldPicture(it) })
     }
 
+    /** The house has it: the kept copy goes (tried again on the next read if it can't). */
+    fun forgetKept(id: String) {
+        app.awayKept.submit { remove(id) }
+    }
+
+    /** The person deleted it: said if that couldn't be saved. Heard even if the chat closes. */
+    fun deleteKept(id: String) {
+        deletedHere.add(id)
+        val removing = app.awayKept.submit { remove(id) }
+        app.scope.launch { if (!removing.await()) toast(AWAY_DELETE_NOT_SAVED) }
+    }
+
     /** This chat is gone on the house: [unsent] waits for a new chat instead. */
     fun moveToNewChat(unsent: List<AwayEntry>) {
         unsent.forEach {
             it.sending = false
             if (it.failed == null) it.failed = ""
         }
-        app.awayKept.move(unsent.mapNotNull { it.clientId }, null)
-        awayUnsentShelf.park(house, null, unsent)
+        val ids = unsent.mapNotNull { it.clientId }
+        app.awayKept.submit { move(ids, null) }
+        awayUnsentShelf.park(house, null, unsent, shelfWipesAtOpen)
         entries.removeAll(unsent)
         toast(AWAY_CHAT_MOVED)
     }
@@ -530,18 +569,24 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             var last = follow(session.client.send(chatId, text, pic, entry.clientId!!, onWriting = {
                 entry.mayHaveSent = true
                 if (entry.writtenAt == null) entry.writtenAt = System.currentTimeMillis()
-                app.awayKept.markWritten(entry.clientId)
+                // Before the request goes, without the Keystore; the rest follows.
+                val id = entry.clientId
+                app.awayKept.noteWriting(id)
+                app.awayKept.submit { markWritten(id) }
             }, via = via), { reply }, via) { s ->
                 stored = true
                 // The house has it: the kept copy goes.
-                app.awayKept.remove(entry.clientId)
+                forgetKept(entry.clientId)
                 entry.note = null
                 entry.sending = false
                 sending = true
                 if (chatId == null && s.chatId != null) {
                     chatId = s.chatId
+                    // Older ones written for "a new chat" are not for this one.
+                    if (awayParkForNewChat(awayUnsentShelf, house, entries, shelfWipesAtOpen)) toast(AWAY_OTHERS_KEPT_FOR_NEW)
                     // What else waits in this new chat now belongs to it.
-                    app.awayKept.move(entries.filter { !it.forNewChat }.mapNotNull { it.clientId }, s.chatId)
+                    val ids = entries.mapNotNull { it.clientId }
+                    app.awayKept.submit { move(ids, s.chatId) }
                     onCreated()
                 }
                 s.messageId?.let { id ->
@@ -559,7 +604,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             // A reply still lost after the one try to pick it up: the re-check asks again.
             catchUpChat = if (stored && last is SendUpdate.Dropped && last.byeCode == null) chatId else null
             catchUpHistory = false
-            if (last is SendUpdate.Done || last is SendUpdate.Failed) app.awayKept.remove(entry.clientId)
+            if (last is SendUpdate.Done || last is SendUpdate.Failed) forgetKept(entry.clientId)
             when (val l = last) {
                 is SendUpdate.Refused -> {
                     entries.remove(replyEntry)
@@ -576,7 +621,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         // message stays as said (nothing is stored there).
                         "ai_off" -> {
                             // The house answered: nothing is waiting.
-                            app.awayKept.remove(entry.clientId)
+                            forgetKept(entry.clientId)
                             session.noteAiOff(true)
                             reply.pending = false
                             reply.content = l.detail.ifBlank { AwayText.AI_OFF }
@@ -585,7 +630,10 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         else -> {
                             entry.failed = awaySendRefusalLine(l.code, l.detail)
                             entry.retryable = awayRetryable(l.code)
-                            if (!entry.retryable) app.awayKept.setRetryable(entry.clientId, false)
+                            if (!entry.retryable) {
+                                val id = entry.clientId
+                                app.awayKept.submit { setRetryable(id, false) }
+                            }
                             // A message too long can't go as it is: back in the box to shorten.
                             if (l.code == "too_long" && draft.isEmpty()) draft = text
                             l.retryAfter?.takeIf { it > 0 }?.let {
@@ -642,10 +690,11 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                     // The active house is not this conversation's: nothing goes;
                     // the message waits, "Not sent", for its own house's chat.
                     awayPark(e)
-                    awayUnsentShelf.park(house, chatId, listOf(e))
+                    awayUnsentShelf.park(house, chatId, listOf(e), shelfWipesAtOpen)
                     entries.remove(e)
                 },
-            ) { attemptNow.value(it) },
+            // Nothing goes from a screen a wipe has passed over.
+            ) { if (stale()) AwayAttempt.Refused else attemptNow.value(it) },
             holdUntilMs = { holdUntil.get() },
             gaveUp = { e ->
                 e.sending = false
@@ -660,12 +709,12 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         onDispose {
             // Not after a wipe (forgotten, unpaired, turned off, "not me"):
             // what this screen still shows goes with it.
-            if (app.awayKept.wipes(house) == wipesAtOpen) {
+            if (!stale()) {
                 val unsent = awayUnsentOf(entries)
                 unsent.forEach(::awayPark)
                 val (unmade, here) = unsent.partition { it.forNewChat }
-                awayUnsentShelf.park(house, null, unmade)
-                awayUnsentShelf.park(house, chatId, here)
+                awayUnsentShelf.park(house, null, unmade, shelfWipesAtOpen)
+                awayUnsentShelf.park(house, chatId, here, shelfWipesAtOpen)
             }
             outbox.close()
         }
@@ -680,11 +729,12 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     LaunchedEffect(enrolledNow) {
         if (!enrolledNow) {
             outbox.close()
+            val kept = app.awayKept.submit { forHouse(house).map { it.clientId }.toSet() }.await()
             entries.filter { it.sending }.forEach {
                 it.sending = false
                 it.failed = AwayText.NOT_SET_UP
                 // Still kept (being set up again): it can be sent after.
-                it.retryable = app.awayKept.forHouse(house).any { k -> k.clientId == it.clientId }
+                it.retryable = it.clientId in kept
             }
         }
     }
@@ -727,11 +777,12 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     fun dontSend(e: AwayEntry) {
         outbox.cancel(e)
         e.sending = false
+        e.turn++
         awayRemovePlaceholderAfter(entries, e) { it.m.role != "user" && it.m.content.isEmpty() && it.m.error == null }
         when (awayTakeBack(e.mayHaveSent)) {
             AwayTakeBack.Remove -> {
                 entries.remove(e)
-                e.clientId?.let { app.awayKept.remove(it) }
+                e.clientId?.let { deleteKept(it) }
             }
             AwayTakeBack.KeepMayHaveBeenSent -> {
                 e.failed = ""
@@ -750,6 +801,11 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
      */
     fun send(text: String, pic: ByteArray?, again: AwayEntry? = null) {
         if (waiting || (text.isBlank() && pic == null)) return
+        // Wiped since this opened: it can't be saved, so it isn't sent, and that is said.
+        if (stale()) {
+            toast(AWAY_NOT_SAVED_NOT_SENT)
+            return
+        }
         line = null
         val entry = again ?: AwayEntry(
             LiveMessage("user", text, device = "this phone"), if (pic != null) 1 else 0, pic,
@@ -758,23 +814,29 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         entry.failed = null
         entry.retryable = true
         entry.sending = true
-        // Sealed on the phone before the first try, so a killed app keeps it.
-        // It is never sent from there without a tap.
-        // Never after a wipe: a screen left up must not put a copy back.
         entry.forNewChat = false
-        if (app.prefs.holdsAway(house) && app.awayKept.wipes(house) == wipesAtOpen) {
-            val saved = app.awayKept.keep(
-                KeptMessage(
-                    house = house, clientId = entry.clientId!!, text = entry.text, queuedAt = System.currentTimeMillis(),
-                    chatId = chatId, chatTitle = title, writtenAt = entry.writtenAt,
-                ),
-                entry.picture,
+        entry.identity = identityAtOpen
+        val turn = ++entry.turn
+        // Sealed on the phone before the first try, so a killed app keeps it.
+        // It is never sent from there without a tap. Never after a wipe (the
+        // store refuses it): a screen left up must not put a copy back. The
+        // save runs on the store's queue even if this screen closes.
+        val saving = if (app.prefs.holdsAway(house) && app.awayKept.wipes(house) == wipesAtOpen) {
+            val message = KeptMessage(
+                house = house, clientId = entry.clientId!!, text = entry.text, queuedAt = System.currentTimeMillis(),
+                chatId = chatId, chatTitle = title, writtenAt = entry.writtenAt,
             )
-            entry.note = when {
-                !saved -> AWAY_NOT_KEPT
-                entry.picture != null && app.awayKept.pictureDropped(entry.clientId) -> AWAY_PICTURE_NOT_SAVED
-                else -> null
+            val jpeg = entry.picture
+            app.awayKept.submit {
+                val saved = keep(message, jpeg, wipesAtOpen)
+                when {
+                    !saved -> AWAY_NOT_KEPT
+                    jpeg != null && pictureDropped(message.clientId) -> AWAY_PICTURE_NOT_SAVED
+                    else -> null
+                }
             }
+        } else {
+            null
         }
         // A retry goes back to the end, where its reply will be.
         if (again != null && entries.lastOrNull() !== again) {
@@ -782,7 +844,22 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             entries.add(again)
         }
         frame.onSent()
-        outbox.enqueue(entry)
+        // Queued once the save is done, in the order of the taps.
+        val before = lastQueued[0]
+        lastQueued[0] = scope.launch {
+            before?.join()
+            val note = saving?.await()
+            // Taken back meanwhile.
+            if (entry.turn != turn || !entry.sending) return@launch
+            if (stale()) {
+                entries.remove(entry)
+                toast(AWAY_NOT_SAVED_NOT_SENT)
+                return@launch
+            }
+            // Not saved anew (no keys just now): what was said under it stays.
+            if (saving != null) entry.note = note
+            outbox.enqueue(entry)
+        }
     }
 
     /**
@@ -848,12 +925,22 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
 
     fun deleteUnsent(e: AwayEntry) {
         outbox.cancel(e)
+        e.turn++
         entries.remove(e)
-        e.clientId?.let { app.awayKept.remove(it) }
+        e.clientId?.let { deleteKept(it) }
     }
 
-    // A new chat from the list's "Message Domovoi…" box: sent as it opens.
-    LaunchedEffect(Unit) { frame.firstMessage?.let { send(it, null) } }
+    // What the phone keeps for this chat, and the message from the list's
+    // "Message Domovoi…" box. That one is sent (and saved) at once, so leaving
+    // before the read is done loses nothing; the older ones go above it.
+    LaunchedEffect(Unit) {
+        val reading = app.awayKept.submit { awayReadKept(this, house, thread?.id) }
+        val had = entries.size
+        frame.firstMessage?.let { send(it, null) }
+        val first = entries.getOrNull(had)
+        val records = reading.await().filter { it.first.clientId !in deletedHere }
+        if (!stale() && (thread != null || chatId == null)) awayRestoreKept(entries, thread?.id, records, above = first)
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -948,7 +1035,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 }
             }
         }
-        val sendable = if (writable) awaySendable(entries) else emptyList()
+        val sendable = if (writable) awaySendable(entries, inChat = chatId != null) else emptyList()
         if (sendable.size > 1) {
             TextButton(enabled = !waiting, onClick = { sendable.forEach { send(it.text, it.picture, again = it) } }) {
                 Text(awaySendAllLabel(sendable.size))
