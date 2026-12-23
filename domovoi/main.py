@@ -3935,18 +3935,27 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
 
     from domovoi import calls_store
 
+    # The rooms checked above are the ones that are opened: a satellite
+    # moved while the database was read is refused.
+    checked = ((initiator, body.initiator_room), (target, body.target_room))
     # Ring mode rings; so does a target room whose "Ask first for calls
     # from away and in quiet hours" is on, in its quiet hours (1.6.0).
-    if (getattr(settings, "dropin_accept_mode", "auto") == "ring"
-            or await calls_store.asks_first_now(body.target_room)):
+    ring = (getattr(settings, "dropin_accept_mode", "auto") == "ring"
+            or await calls_store.asks_first_now(body.target_room))
+    if any(sess.room_id != room for sess, room in checked):
+        raise HTTPException(status_code=404, detail="room not connected")
+    if ring:
         await initiator._prompt_target_for_dropin(target)
+        ask = dropin_common.ask_for(app, body.target_room)
+        if ask is not None and ask.get("initiator") == body.initiator_room:
+            ask["from_dashboard"] = True
         return {
             "status": "ringing",
             "initiator": body.initiator_room,
             "target": body.target_room,
         }
 
-    await initiator._begin_dropin(target)
+    await initiator._begin_dropin(target, rooms=checked)
     # _begin_dropin refuses under the lock (already paired) or tears down if
     # an open-mic frame fails to send — confirm the pairing actually stuck.
     if initiator.dropin_peer is not target:
@@ -3964,8 +3973,9 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     dependencies=[Depends(require_device)],
 )
 async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[str, Any]:
-    """Hang up whatever drop-in ``room_id`` is in (Feature 4). 404 when the
-    room isn't in a call. A kids' room listen-in (1.6.0) ends only for
+    """Hang up whatever drop-in ``room_id`` is in (Feature 4), and stop what
+    it is still ringing (another room, or a person's phones). 404 when the
+    room is in no call and rings nothing. A kids' room listen-in (1.6.0) ends only for
     someone who may listen to that room, or an admin (403 with the kids'
     room code), and the listen log names who ended it (R8-KIDS-2)."""
     # A ring this room started stops too.
@@ -3977,6 +3987,19 @@ async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[
             app, body.room_id, float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
             + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC)
     sess = dropin_common.call_holder(app, body.room_id)
+    if sess is None and not is_phone_room(body.room_id):
+        # A room ringing a person: stop ringing everywhere. No turn follows
+        # a dashboard click, so the music set aside for the ring comes back
+        # here.
+        from domovoi import calls
+
+        stopped = calls.registry(app).cancel_room(body.room_id)
+        if stopped is not None:
+            speaker = app.state.active_sessions.get(body.room_id)
+            restore = getattr(speaker, "_restore_music_for", None)
+            if restore is not None:
+                await restore(speaker)
+            return {"ended": True, "peer": f"person-{stopped.person_id}"}
     if sess is None and asked:
         return {"ended": True, "peer": asked[0]}
     if sess is None:

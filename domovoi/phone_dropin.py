@@ -144,7 +144,7 @@ class PhoneDropinSession:
         if peer is not None:
             await peer._end_dropin(ended_by=ended_by, status=status)
 
-    async def _begin_dropin(self, peer: Any) -> None:
+    async def _begin_dropin(self, peer: Any, *, rooms: tuple[tuple[Any, str], ...] = ()) -> None:
         """Pair this phone with ``peer``'s room for a live call.
 
         A phone is a duck-typed peer, not a session that can drive
@@ -154,7 +154,7 @@ class PhoneDropinSession:
         room's accept turn can pair with a phone exactly as it would with
         another room (``_handle_dropin_action``).
         """
-        await peer._begin_dropin(self)
+        await peer._begin_dropin(self, rooms=rooms)
         if self.dropin_peer is not peer:
             return
         active = self.ws.app.state.active_dropins
@@ -284,6 +284,10 @@ class PhoneDropinSession:
                     await self._safe_send_text({"type": "error", "code": "initiator_busy"})
                     return
                 app.state.pending_dropins[self.room_id] = self
+                if target.room_id != self.target_room:
+                    # Moved since it was looked up: the new room isn't rung.
+                    await self._safe_send_text({"type": "error", "code": "target_offline"})
+                    return
                 named = {"caller_label": self.caller_label} if self.caller_label else {}
                 if not await ring_target_for_dropin(self.room_id, target, caller=self, **named):
                     await self._safe_send_text(
@@ -318,12 +322,13 @@ class PhoneDropinSession:
                                              "declined" if declined else "no_answer")
                     return
             else:
-                await self._begin_dropin(target)
+                await self._begin_dropin(target, rooms=((target, self.target_room),))
                 if self.dropin_peer is not target:
-                    # Lost a race (target got into another call between the
-                    # feasibility check and the lock).
+                    # Lost a race (target got into another call, or moved,
+                    # between the feasibility check and the lock).
+                    moved = target.room_id != self.target_room
                     await self._safe_send_text(
-                        {"type": "error", "code": "target_busy"}
+                        {"type": "error", "code": "target_offline" if moved else "target_busy"}
                     )
                     return
 

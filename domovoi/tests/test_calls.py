@@ -1072,9 +1072,9 @@ async def test_hang_up_after_the_answer_never_bridges_the_microphone(db_session,
     bridged = []
     real_begin = room._begin_dropin
 
-    async def begin(peer):
+    async def begin(peer, **kw):
         bridged.append(peer)
-        await real_begin(peer)
+        await real_begin(peer, **kw)
     room._begin_dropin = begin
     call = await _ring(app, room, ids)
     assert await _wait(lambda: phone.ws.frames("ring"))
