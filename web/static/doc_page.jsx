@@ -9,8 +9,9 @@
  * the app has checked this server's identity) and is held in memory only,
  * never stored and never in an address. A browser uses what it already
  * holds; a `device_token` in the address is used for this page only, and
- * only when the browser holds no token of its own, then removed from the
- * address bar.
+ * only when the browser holds no token of its own and the server accepts
+ * it (tried as `?device_token=`, so junk in a link is never sent as this
+ * browser's header), then removed from the address bar.
  *
  * The app's bridge, when present (all optional):
  *   deviceToken() → the household token (once), darkTheme() → the app's theme
@@ -22,6 +23,7 @@
 (() => {
   const params = new URLSearchParams(window.location.search);
   const path = (params.get('path') || '').trim();
+  let ready = Promise.resolve();
   // The app's bridge (WebEditorHost.kt). DomovoiApp is its first name, kept
   // for builds that still use it.
   const app = window.DomovoiAppBridge || window.DomovoiApp || null;
@@ -46,14 +48,18 @@
     const t = (params.get('device_token') || '').trim();
     let stored = null;
     try { stored = Auth.storedDeviceToken ? Auth.storedDeviceToken() : null; } catch (e) { stored = null; }
-    if (t && !stored && typeof Auth !== 'undefined' && Auth.holdDeviceTokenInMemory) Auth.holdDeviceTokenInMemory(t);
+    if (t && !stored && typeof Auth !== 'undefined' && Auth.holdDeviceTokenInMemory) {
+      ready = fetch(`${API_BASE}/api/satellites?device_token=${encodeURIComponent(t)}`,
+        { credentials: 'omit', cache: 'no-store' })
+        .then((r) => r.status, () => 0)
+        .then((status) => { if (![401, 403, 429].includes(status)) Auth.holdDeviceTokenInMemory(t); });
+    }
     params.delete('device_token');
     try {
       const rest = params.toString();
       window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
     } catch (e) { /* the address keeps it; harmless */ }
   }
-  const ready = Promise.resolve();
 
   const leave = () => {
     if (app && typeof app.close === 'function') { app.close(); return; }

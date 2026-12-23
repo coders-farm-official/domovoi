@@ -2193,20 +2193,36 @@ DeviceCheckResult = Literal[
 # nothing about where an ``<img>`` came from, so another site's page can
 # send wrong query tokens from a household member's own address.
 _QUERY_LEDGER = "query:"
+# And a query token a browser marks as coming from another site: it may be
+# the server switcher's own picture, so it is judged, but on a ledger only
+# such requests share.
+_OTHER_SITE_LEDGER = "othersite:"
 
 
 def _from_another_sites_page(conn: Any) -> bool:
     """Whether a browser says a page that is not on the home network made
-    this request. Such a page cannot know the household token, so what it
-    presents is neither looked at nor charged to the address it came from
-    (CORE-27). ``Origin`` (on every socket and CORS request) decides when
-    present; otherwise ``Sec-Fetch-Site``, which browsers send only to
-    https and localhost. Clients that are not browsers send neither."""
+    this request with an ``Origin`` (every socket and CORS request has one;
+    a header token cannot cross origins without it). Such a page cannot know
+    the household token, so what it presents is neither looked at nor
+    charged to the address it came from (CORE-27). Clients that are not
+    browsers send no ``Origin``."""
     headers = getattr(conn, "headers", None) or {}
     origin = (headers.get("origin") or "").strip()
-    if origin:
+    if not origin:
+        return False
+    try:
         return not origin_allowed(origin)
-    return (headers.get("sec-fetch-site") or "").strip().lower() == "cross-site"
+    except ValueError:  # not a URL at all
+        return True
+
+
+def _query_token_ledger(request: Request) -> str:
+    """Which ledger a ``?device_token=`` is counted on. A picture or a video
+    loaded by URL has no ``Origin``; on https and localhost the browser
+    still says ``Sec-Fetch-Site: cross-site``, for another site's ``<img>``
+    and for the server switcher's alike."""
+    site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    return _OTHER_SITE_LEDGER if site == "cross-site" else _QUERY_LEDGER
 
 
 async def _classify_device(
@@ -2934,11 +2950,12 @@ async def _device_read_gate(request: Request, *, media_cookie: bool) -> None:
         # Through the classifier, not straight to validate_device_token:
         # the query is a full-strength presentation of the household token
         # and has to sit behind the same backoff as the header.
-        result = await check_device_credential(request, candidate, ledger=_QUERY_LEDGER)
+        ledger = _query_token_ledger(request)
+        result = await check_device_credential(request, candidate, ledger=ledger)
         if result in ("ok", "admin", "pre-setup", "cookie-only"):
             return
         if result == "throttled":
-            raise device_token_throttled_error(request, ledger=_QUERY_LEDGER)
+            raise device_token_throttled_error(request, ledger=ledger)
     if result == "throttled":
         raise device_token_throttled_error(request)
     raise HTTPException(

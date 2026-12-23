@@ -21,10 +21,10 @@ TOKEN = "household-token"
 FREE = admin_auth.DEVICE_TOKEN_FREE_ATTEMPTS
 #: What a browser says for a page that is not on the home network.
 ELSEWHERE = [
-    {"sec-fetch-site": "cross-site"},
     {"sec-fetch-site": "cross-site", "origin": "https://evil.example.com"},
     {"origin": "https://evil.example.com"},
     {"origin": "null"},
+    {"origin": "http://["},
 ]
 
 
@@ -82,7 +82,6 @@ async def test_wrong_query_tokens_do_not_lock_out_the_header() -> None:
 @pytest.mark.parametrize("says", [
     {},
     {"origin": "http://192.168.1.20:6369"},
-    # The server switcher over https: another site, on the home network.
     {"origin": "http://domovoi.local:6369", "sec-fetch-site": "cross-site"},
     {"sec-fetch-site": "same-origin"},
 ])
@@ -92,3 +91,39 @@ async def test_the_households_own_callers_still_pass_and_still_pay(says) -> None
         for i in range(FREE + 2):
             await c.post("/write", headers={**says, HEADER: f"junk-{i}"})
         assert (await c.post("/write", headers={**says, HEADER: TOKEN})).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_a_cross_site_picture_load_has_its_own_ledger() -> None:
+    """https and localhost: ``<img>`` sends ``Sec-Fetch-Site`` and no
+    ``Origin``, from another site's page and from the server switcher
+    alike. The switcher's good token passes; junk locks out nothing else."""
+    cross = {"sec-fetch-site": "cross-site"}
+    async with _client() as c:
+        assert (await c.get("/read", params={"device_token": TOKEN}, headers=cross)).status_code == 200
+        for i in range(FREE + 4):
+            await c.get("/read", params={"device_token": f"junk-{i}"}, headers=cross)
+        assert (await c.get("/read", params={"device_token": TOKEN}, headers=cross)).status_code == 429
+        assert (await c.get("/read", params={"device_token": TOKEN})).status_code == 200
+        assert (await c.get("/read", headers={HEADER: TOKEN})).status_code == 200
+
+
+class _Socket:
+    """As much of a WebSocket upgrade as the check reads."""
+
+    cookies: dict = {}
+    scope: dict = {}
+
+    def __init__(self, origin: str) -> None:
+        self.headers = {"origin": origin}
+        self.client = type("C", (), {"host": "192.168.1.30"})()
+
+
+@pytest.mark.asyncio
+async def test_another_sites_socket_is_not_charged() -> None:
+    for i in range(FREE + 5):
+        r = await admin_auth.check_device_credential(_Socket("https://evil.example.com"), f"junk-{i}")
+        assert r == "invalid"
+    assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("192.168.1.30") == 0.0
+    assert await admin_auth.check_device_credential(
+        _Socket("http://192.168.1.20:6369"), TOKEN) == "ok"

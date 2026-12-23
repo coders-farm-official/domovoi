@@ -342,7 +342,8 @@ def main(argv: list[str]) -> int:
     try:
         from PIL import Image
 
-        # Pictures and scanner pages past this are refused, not decoded.
+        # Scanner pages past this are refused, not decoded. (A picture to
+        # print is held to templates.MAX_PRINT_PICTURE_PIXELS.)
         Image.MAX_IMAGE_PIXELS = limits.MAX_SHEET_PIXELS
         if req["action"] == "prepare":
             result = prepare(req, d)

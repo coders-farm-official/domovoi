@@ -148,15 +148,17 @@ same throttle, including the WebSocket subprotocol.
 
 **Another site's page can't use up your allowance.** A page on the internet
 can make your browser send this server a wrong token from your own address.
-A browser says where such a request came from on a socket or a cross-origin
-call (`Origin`), and on https and localhost everywhere else
-(`Sec-Fetch-Site`): a token from a page that is not on the home network is
-refused without being looked at or counted. Over plain http a picture load
-says nothing about its page, so wrong `?device_token=` values are counted
-apart from the header's: they can make that address's query reads wait, never
-its signed-in header requests or sockets. The price is that a guesser gets
-two per-address allowances instead of one. A page served by another device or
-port on the home network is not covered by either rule.
+On a socket or a cross-origin call the browser names the page (`Origin`): a
+token from a page that is not on the home network is refused without being
+looked at or counted. (A reverse proxy under a public name has to be listed
+in `TRUSTED_HOSTS`, or its pages count as that.) A picture or video loaded by
+URL names no page, so wrong `?device_token=` values are counted apart from
+the header's, and those a browser marks `Sec-Fetch-Site: cross-site` (it does
+on https and localhost) apart again: they can make query reads wait, never
+the address's header requests or sockets. The kiosk and document pages try a
+token from their address the same way, as a query. The price is that a
+guesser gets three per-address allowances instead of one. A page served by
+another device or port on the home network is not covered.
 
 **What that means for a token you chose.** The backoff is the *only* thing
 standing behind it. A generated phrase is 64 bits and no guesser reaches it;

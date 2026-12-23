@@ -140,14 +140,15 @@ def test_a_rotated_kiosk_url_still_re_pairs(status) -> None:
     assert out["pairs"] == ["new-token"]
 
 
-def test_the_probe_carries_the_url_token_alone() -> None:
+def test_the_probe_carries_the_url_token_alone_in_the_query() -> None:
     """No cookie (``credentials: 'omit'``) and no stored token can vouch for
-    the candidate: the header is the URL's token, and nothing else rides."""
+    the candidate. It goes in the query, never the header: junk from a link
+    is counted apart from this address's own requests (CORE-27)."""
     out = _run("?room=kitchen&device_token=new-token", stored="old-token")
     (probe,) = out["probes"]
     assert probe["credentials"] == "omit"
-    assert probe["headers"] == {"X-Device-Token": "new-token"}
-    assert probe["url"] == "/api/satellites/kitchen"
+    assert probe["headers"] == {}
+    assert probe["url"] == "/api/satellites/kitchen?device_token=new-token"
 
 
 def test_the_same_token_again_is_not_probed() -> None:
@@ -156,11 +157,25 @@ def test_the_same_token_again_is_not_probed() -> None:
     assert out["probes"] == []
 
 
-def test_a_first_pairing_needs_no_probe() -> None:
+def test_a_first_pairing_is_tried_before_anything_renders() -> None:
     out = _run("?room=kitchen&device_token=first", stored="")
     assert out["pairs"] == ["first"]
-    assert out["probes"] == []
+    assert [p["url"] for p in out["probes"]] == ["/api/satellites/kitchen?device_token=first"]
     assert out["pairedBeforeRender"]
+
+
+@pytest.mark.parametrize("status", ["401", "403", "429"])
+def test_a_first_pairing_the_server_refuses_is_not_stored(status) -> None:
+    out = _run("?room=kitchen&device_token=junk", stored="", probe_status=status)
+    assert out["pairs"] == []
+    assert out["rendered"]
+
+
+@pytest.mark.parametrize("status", ["500", "503", "network"])
+def test_a_first_pairing_survives_a_server_that_cannot_answer(status) -> None:
+    out = _run("?room=kitchen&device_token=first", stored="", probe_status=status)
+    assert out["pairs"] == ["first"]
+    assert out["rendered"]
 
 
 # ─── what the screen says about itself ─────────────────────────────────
