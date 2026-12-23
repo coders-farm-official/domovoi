@@ -1168,6 +1168,17 @@ _UNKEPT_SAVE = (
 _XLSX_MAX_INFLATED_BYTES = 256 * 1024 * 1024
 
 
+def _zipfile_opens(target: Path) -> bool:
+    """Whether ``zipfile`` (so openpyxl) can open ``target``. Asked after the
+    precheck refused it: a forged end record can fail that and still open, and
+    ``zipfile.is_zipfile`` answers differently from one Python to the next."""
+    try:
+        with zipfile.ZipFile(target):
+            return True
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+        return False
+
+
 def _assert_xlsx_fits(target: Path) -> None:
     """413 when ``target``'s zip directory says its entries unpack to more
     than ``_XLSX_MAX_INFLATED_BYTES`` in all; 422 when a part can't be read
@@ -1183,9 +1194,8 @@ def _assert_xlsx_fits(target: Path) -> None:
     except (zipfile.BadZipFile, OSError):
         return
     except safe.Refused as e:
-        # A forged end record fails the precheck, yet zipfile (so openpyxl)
-        # still opens the file: only a file that is no zip at all goes on.
-        if not zipfile.is_zipfile(target):
+        # Only a file openpyxl couldn't open either goes on unchecked.
+        if not _zipfile_opens(target):
             return
         raise HTTPException(status_code=422, detail=f"{target.name} can't be opened here. {e}") from e
     if total > _XLSX_MAX_INFLATED_BYTES:
@@ -1231,8 +1241,8 @@ def _size_past_limit(size: int, limit: int) -> str:
 
 def _assert_sheet_save_fits(target: Path) -> None:
     """413 when the sheet already at ``target`` is too large to save into
-    (above). A new file, or one whose zip directory can't be read (the
-    caller refuses that in its own words), passes."""
+    (above). A new file, or one that is no zip (the caller refuses that in
+    its own words), passes."""
     try:
         if not target.is_file():
             return
@@ -1248,8 +1258,12 @@ def _assert_sheet_save_fits(target: Path) -> None:
             what = "unpacks to"
     except safe.TooManyParts as e:
         raise HTTPException(status_code=413, detail=f"{target.name} can't be saved from the sheet editor. {e} Nothing was changed.") from e
-    except (zipfile.BadZipFile, OSError, safe.Refused):
+    except (zipfile.BadZipFile, OSError):
         return
+    except safe.Refused as e:
+        if not _zipfile_opens(target):
+            return
+        raise HTTPException(status_code=422, detail=f"{target.name} can't be saved from the sheet editor. {e} Nothing was changed.") from e
     if size > limit:
         raise HTTPException(
             status_code=413,

@@ -39,11 +39,15 @@ Python's zipfile holds while reading it.
 * A Deflate part read in pieces is bounded; read whole (``ZipFile.read``,
   as openpyxl does) it inflates everything before trimming. So before a
   library is handed a zip, :func:`check_for_library` inflates each part a
-  piece at a time and refuses one that holds more than it declares.
+  piece at a time and refuses one that holds more than it declares, with a
+  cap on each part, on all of them, and the ratio rule
+  (:data:`LIBRARY_MAX_PART`, :data:`LIBRARY_MAX_UNZIPPED`).
 """
 
 from __future__ import annotations
 
+import bz2
+import lzma
 import stat
 import struct
 import zipfile
@@ -150,28 +154,90 @@ def read_member(zf: zipfile.ZipFile, member: str | zipfile.ZipInfo, cap: int,
                 raise Refused(f"Part of that {what} is too large to read.")
 
 
+#: The most one part may declare when a library that reads parts whole is
+#: handed the zip (about twice this in memory). openpyxl reads several
+#: parts that way, and all but a few may be named anything, so the cap is
+#: on every part. A sheet of a million cells is about half of it.
+LIBRARY_MAX_PART = 128 * 1024 * 1024
+#: The most all parts may declare then (the sheet editor's own limit).
+LIBRARY_MAX_UNZIPPED = 256 * 1024 * 1024
+
+
+def _data_start(f: "object", zi: zipfile.ZipInfo) -> int:
+    """Where member ``zi``'s packed bytes start in the open file ``f``."""
+    f.seek(zi.header_offset)                     # type: ignore[attr-defined]
+    head = f.read(30)                            # type: ignore[attr-defined]
+    if len(head) != 30 or head[:4] != b"PK\x03\x04":
+        raise ValueError("no local header")
+    name_len, extra_len = struct.unpack_from("<HH", head, 26)
+    return zi.header_offset + 30 + name_len + extra_len
+
+
+def read_head(path: Path | str, zi: zipfile.ZipInfo, n: int = 8) -> bytes:
+    """The first ``n`` bytes of an unlocked BZip2, LZMA or Zstandard member,
+    for the friend-file check, which must see a program's first bytes in a
+    part Domovoi won't otherwise read. The decompressor is asked for no more
+    than ``n`` bytes (zipfile's own reader asks without a limit), and LZMA
+    gets a small dictionary whatever the zip names: the first bytes need no
+    history. Raises on anything it can't read."""
+    with open(path, "rb") as f:
+        f.seek(_data_start(f, zi))
+        left = zi.compress_size
+        if zi.compress_type == zipfile.ZIP_BZIP2:
+            unpack = bz2.BZ2Decompressor()
+        elif zi.compress_type == zipfile.ZIP_LZMA:
+            head = f.read(9)          # version, properties size (5), properties
+            if len(head) != 9 or head[2:4] != b"\x05\x00" or head[4] >= 225:
+                raise ValueError("not an LZMA part")
+            rest, lc = divmod(head[4], 9)
+            pb, lp = divmod(rest, 5)
+            left -= len(head)
+            unpack = lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=[
+                {"id": lzma.FILTER_LZMA1, "dict_size": 4096, "lc": lc, "lp": lp, "pb": pb}])
+        elif zi.compress_type == 93:             # Zstandard: Python 3.14 reads it
+            from compression import zstd
+
+            unpack = zstd.ZstdDecompressor(
+                options={zstd.DecompressionParameter.window_log_max: 23})
+        else:
+            raise NotImplementedError(f"compression type {zi.compress_type}")
+        out = b""
+        while len(out) < n and not unpack.eof:
+            data = b""
+            if unpack.needs_input:
+                data = f.read(min(_PIECE, left)) if left > 0 else b""
+                if not data:
+                    break
+                left -= len(data)
+            out += unpack.decompress(data, n - len(out))
+        return out
+
+
 def check_for_library(path: Path | str, what: str = "document") -> None:
     """For a zip about to be read by code that calls ``ZipFile.read``
     (openpyxl): refuse a part packed by an unbounded method, parts whose
     compressed bytes overlap or aren't all in the file, and a Deflate part
-    that inflates past its declared size. The caller bounds the declared
-    sizes. Inflates a piece at a time and keeps nothing; each byte of the
-    file at most once."""
+    that inflates past its declared size; and, from the declared sizes, a
+    part over :data:`LIBRARY_MAX_PART`, parts over
+    :data:`LIBRARY_MAX_UNZIPPED` in all and the ratio rule. Inflates a piece
+    at a time and keeps nothing; each byte of the file at most once."""
     damaged = Refused(f"That {what} is damaged and couldn't be read.")
     precheck_zip(path, what)
     try:
         with zipfile.ZipFile(path) as z, open(path, "rb") as f:
             size = f.seek(0, 2)
-            end = 0             # where the part before this one stopped
+            end = total = 0     # where the part before this one stopped
             for zi in sorted(z.infolist(), key=lambda i: i.header_offset):
                 if not bounded_method(zi):
                     raise UnsupportedCompression(what)
-                f.seek(zi.header_offset)
-                head = f.read(30)
-                if len(head) != 30 or head[:4] != b"PK\x03\x04":
-                    raise damaged
-                name_len, extra_len = struct.unpack_from("<HH", head, 26)
-                start = zi.header_offset + 30 + name_len + extra_len
+                total += zi.file_size
+                if zi.file_size > LIBRARY_MAX_PART or total > LIBRARY_MAX_UNZIPPED:
+                    raise Refused(f"That {what} unpacks to more than Domovoi will open.")
+                if zi.file_size > RATIO_FLOOR and zi.file_size > MAX_RATIO * max(zi.compress_size, 1):
+                    raise Refused(f"That {what} looks like a zip bomb (a part inflates "
+                                  f"{zi.file_size // max(zi.compress_size, 1):,} times), "
+                                  "so Domovoi won't read it.")
+                start = _data_start(f, zi)
                 # Overlap: thousands of entries over one stream would be
                 # inflated thousands of times.
                 if zi.header_offset < end or start + zi.compress_size > size:

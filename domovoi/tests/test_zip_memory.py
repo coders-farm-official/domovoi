@@ -9,6 +9,7 @@ hundreds of MiB. Each path that opens such a zip is measured here.
 from __future__ import annotations
 
 import io
+import os
 import struct
 import tracemalloc
 import zipfile
@@ -194,6 +195,79 @@ def test_a_file_that_is_no_zip_is_left_to_the_caller(tmp_path):
     path = tmp_path / "x.xlsx"
     path.write_bytes(b"not a zip at all")
     documents._assert_xlsx_fits(path)
+
+
+@pytest.mark.parametrize("check", [documents._assert_xlsx_fits, documents._assert_sheet_save_fits])
+def test_the_sheet_checks_do_not_ask_is_zipfile(tmp_path, monkeypatch, check):
+    """Python 3.14's is_zipfile says no to a disk number zipfile ignores."""
+    path = tmp_path / "x.xlsx"
+    path.write_bytes(_workbook())
+    raw = bytearray(path.read_bytes())
+    end = raw.rfind(b"PK\x05\x06")
+    struct.pack_into("<H", raw, end + 4, 1)
+    struct.pack_into("<HH", raw, end + 8, 5000, 5000)
+    path.write_bytes(bytes(raw))
+    monkeypatch.setattr(zipfile, "is_zipfile", lambda _p: False)
+    with zipfile.ZipFile(path) as z:        # openpyxl would open it
+        assert z.namelist()
+    with pytest.raises(HTTPException) as e:
+        check(path)
+    assert e.value.status_code == 422
+
+
+def _workbook_with(path: Path, data: bytes) -> Path:
+    buf = io.BytesIO(_workbook())
+    with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/extra.bin", data)
+    path.write_bytes(buf.getvalue())
+    return path
+
+
+def test_an_honest_bomb_is_refused_by_its_ratio(tmp_path):
+    path = _workbook_with(tmp_path / "x.xlsx", bytes(4 * 1024 * 1024))
+    with bounded():
+        with pytest.raises(safe.Refused, match="zip bomb"):
+            safe.check_for_library(path, "workbook")
+
+
+@pytest.mark.parametrize("cap", ["LIBRARY_MAX_PART", "LIBRARY_MAX_UNZIPPED"])
+def test_a_library_is_handed_no_part_or_total_over_its_cap(tmp_path, monkeypatch, cap):
+    path = _workbook_with(tmp_path / "x.xlsx", os.urandom(300_000))
+    safe.check_for_library(path, "workbook")
+    monkeypatch.setattr(safe, cap, 200_000)
+    with pytest.raises(safe.Refused, match="more than Domovoi will open"):
+        safe.check_for_library(path, "workbook")
+
+
+@pytest.mark.parametrize("start", [b"MZ\x90\x00", b"\x7fELF\x02\x01", b"#!/bin/sh\n"])
+@pytest.mark.parametrize("method", UNBOUNDED)
+def test_a_program_with_a_harmless_name_is_still_a_program(tmp_path, method, start):
+    path = tmp_path / "x.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("holiday", start + os.urandom(2000), compress_type=method)
+    assert file_flags.of_file(path) == "program"
+
+
+@pytest.mark.parametrize("method", UNBOUNDED)
+def test_an_unreadable_part_says_it_cannot_be_checked(tmp_path, method):
+    path = tmp_path / "x.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("notes", b"hello " * 100, compress_type=method)
+    assert file_flags.of_file(path) == "nested"
+    raw = bytearray(path.read_bytes())
+    start = 30 + len("notes")
+    raw[start:start + 12] = b"\xff" * 12
+    path.write_bytes(bytes(raw))
+    assert file_flags.of_file(path) == "nested"
+    assert file_flags.lines(["nested"])[0].startswith("Can't be fully checked")
+
+
+def test_a_zstandard_program_is_still_a_program(tmp_path):
+    pytest.importorskip("compression.zstd")          # Python 3.14
+    path = tmp_path / "x.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("holiday", b"MZ" + os.urandom(2000), compress_type=zipfile.ZIP_ZSTANDARD)
+    assert file_flags.of_file(path) == "program"
 
 
 def test_parts_that_share_their_bytes_are_refused(tmp_path):
