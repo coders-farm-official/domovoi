@@ -109,6 +109,7 @@ def starts_live_audio(response: Any) -> bool:
 
 ASK_ACCEPTED, ASK_DECLINED, ASK_EXPIRED = "accepted", "declined", "expired"
 ASK_CANCELLED = "cancelled"   # the asking room hung up
+ASK_UNLOGGED = "unlogged"     # said yes, but the call log couldn't be written
 
 
 def _asks(app: Any) -> dict[str, dict[str, Any]]:
@@ -120,14 +121,23 @@ def _asks(app: Any) -> dict[str, dict[str, Any]]:
     return asks
 
 
-def note_ask(app: Any, target_room: str, initiator_room: str, caller: Any = None) -> str:
+def note_ask(
+    app: Any, target_room: str, initiator_room: str, caller: Any = None,
+    voice_from: str | None = None,
+) -> str:
     """Record that ``target_room`` is being asked about a call from
     ``initiator_room``; returns the ask's id (parked with the question).
     ``caller`` is the calling phone's own session, when the caller is a
-    phone: a "yes" connects only that object (R8-CALLS-1)."""
+    phone: a "yes" connects only that object (R8-CALLS-1).
+
+    ``voice_from``: the kids' room someone asked from by voice
+    (``kids_room.pairing_refusal``). It is the initiator when the child's
+    ask is first put to another room, and the asked room when that room's
+    "yes" is checked back with the child. Stored with the ask itself, so it
+    can't land on a different one."""
     ask_id = secrets.token_hex(8)
     _asks(app)[target_room] = {"id": ask_id, "initiator": initiator_room, "at": time.monotonic(),
-                               "outcome": None, "caller": caller}
+                               "outcome": None, "caller": caller, "voice_from": voice_from}
     return ask_id
 
 
@@ -166,16 +176,62 @@ def settle_ask(app: Any, target_room: str, ask_id: Any, outcome: str) -> bool:
 
 def cancel_asks(app: Any, initiator_room: str, timeout: float) -> list[str]:
     """``initiator_room`` hung up: every ask it has ringing (or said yes to
-    and not yet opened, ``done``) is cancelled. Returns the asked rooms."""
+    and not yet opened, ``done``) is cancelled. So is the second question
+    put to a child's own room (``voice_from``): there the child's hang-up
+    reads as a "no", so the room that said yes hears it didn't answer.
+    Returns the asked rooms."""
     now = time.monotonic()
     stopped: list[str] = []
     for target, ask in _asks(app).items():
-        if ask.get("initiator") != initiator_room or now - float(ask.get("at", 0.0)) > timeout:
+        childs_own = target == initiator_room and ask.get("voice_from") == initiator_room
+        if (ask.get("initiator") != initiator_room and not childs_own) or now - float(ask.get("at", 0.0)) > timeout:
             continue
         if ask.get("outcome") is None or (ask.get("outcome") == ASK_ACCEPTED and not ask.get("done")):
-            ask["outcome"] = ASK_CANCELLED
+            ask["outcome"] = ASK_DECLINED if childs_own else ASK_CANCELLED
             stopped.append(target)
     return stopped
+
+
+# ─── Hang-ups while a call is still opening ──────────────────────────────
+#
+# Between "drop in on X" and the pairing there is no call and no ask to
+# cancel, so a "hang up" has nothing to find. It is counted per room
+# instead, and whoever is opening a call asks whether the count moved.
+
+
+def _hang_ups(app: Any) -> dict[str, int]:
+    state = app.state
+    counts = getattr(state, "dropin_hang_ups", None)
+    if not isinstance(counts, dict):
+        counts = state.dropin_hang_ups = {}
+    return counts
+
+
+def note_hang_up(app: Any, room_id: str | None) -> None:
+    """Someone hung up in (or for) ``room_id``, whether or not it was in a
+    call yet."""
+    if app is None or not room_id:
+        return
+    counts = _hang_ups(app)
+    counts[room_id] = counts.get(room_id, 0) + 1
+
+
+def hang_up_counts(app: Any, *rooms: str | None) -> dict[str, int]:
+    """A mark to hand to :func:`hung_up_since`, taken before any await."""
+    counts = _hang_ups(app)
+    return {r: counts.get(r, 0) for r in rooms if r}
+
+
+def hung_up_since(app: Any, mark: dict[str, int]) -> bool:
+    """Whether any of ``mark``'s rooms was hung up on since it was taken."""
+    counts = _hang_ups(app)
+    return any(counts.get(r, 0) != n for r, n in mark.items())
+
+
+#: A call whose log row can't be written doesn't open: the code, and the
+#: sentence a person hears or reads.
+LOG_UNAVAILABLE = "log_unavailable"
+LOG_UNAVAILABLE_WORDS = "The call didn't connect, because it couldn't be saved in the call log."
 
 
 def pretty_room(room_id: str) -> str:

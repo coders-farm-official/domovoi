@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from domovoi import calls_store
+from domovoi import calls_store, dropin_common
 from domovoi.calls_store import b64url, unb64url
 from domovoi.config import settings
 from domovoi.phone_dropin import PhoneDropinSession
@@ -672,6 +672,7 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
     ring_task: asyncio.Task[None] | None = None
     stop_ring = asyncio.Event()
     opened = False
+    refusal: str | None = None
     try:
         call.log_id = await _log(calls_store.log_person_call, room_id=call.room_id, person_id=call.person_id,
                                  caller_person_id=call.caller_person_id)
@@ -768,8 +769,8 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             else:
                 peer.call_log_id = call.log_id
                 peer.call_peer_label = who
-                await room._begin_dropin(peer, rooms=((room, call.room_id),),
-                                         still_wanted=lambda: call.outcome != "cancelled")
+                refusal = await room._begin_dropin(peer, rooms=((room, call.room_id),),
+                                                   still_wanted=lambda: call.outcome != "cancelled")
                 opened = room.dropin_peer is peer
                 if not opened:
                     if call.outcome != "cancelled":
@@ -785,6 +786,8 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
                 await _log(calls_store.log_not_opened, call.log_id,
                            "not_connected" if outcome == "not_connected_away" else outcome)
             words = outcome_words(outcome, name)
+            if refusal == dropin_common.LOG_UNAVAILABLE and outcome != "cancelled":
+                words = dropin_common.LOG_UNAVAILABLE_WORDS
             if words:
                 await _say(room, words)
             restore = getattr(room, "_restore_music_for", None)

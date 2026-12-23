@@ -385,6 +385,16 @@ async def log_end(s: Any, log_id: int, reason: str) -> None:
     )
 
 
+async def log_turned_refused(s: Any, log_id: int, code: str) -> None:
+    """A session's line whose listener was refused at the pairing, before
+    any audio: the line becomes a ``refused`` one, with why."""
+    await s.execute(
+        text("UPDATE kids_listen_log SET kind = 'refused', ended_at = now(), end_reason = :why "
+             "WHERE id = :id AND kind = 'listen' AND ended_at IS NULL"),
+        {"id": log_id, "why": _clip(code, 40)},
+    )
+
+
 _REFUSALS_LOGGED: dict[tuple[str, str], float] = {}
 
 

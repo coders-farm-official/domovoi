@@ -1472,6 +1472,10 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         fire(kidsRoomRefusal(kidsNames, [peer, s.room_id]), { tone: 'warn' });
         return;
       }
+      if (e && e.detail && e.detail.detail === 'log_unavailable') {
+        fire('The call didn’t connect, because it couldn’t be saved in the call log.', { tone: 'warn' });
+        return;
+      }
       reportMutationFailure(fire, 'drop-in', e);
     }
   };
@@ -2352,6 +2356,7 @@ const KIDS_END = {
 const KIDS_REFUSED = {
   not_allowed: 'not a parent here', parent_device_unconfirmed: 'phone not allowed yet',
   shared_screen: 'a shared screen', device_key_missing: 'unregistered phone',
+  not_kids_room: 'no longer a kids’ room', kids_room: 'the room couldn’t be checked',
 };
 const kidsWhen = (iso) => (iso ? new Date(iso).toLocaleString() : '');
 // What the room sees while someone listens, from the core's live word on

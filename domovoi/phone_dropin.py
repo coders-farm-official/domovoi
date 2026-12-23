@@ -92,6 +92,13 @@ def phone_dropin_feasibility(app: Any, phone_id: str, target_room: str) -> str:
     return OK
 
 
+def _log_unavailable_frame() -> dict[str, Any]:
+    from domovoi import dropin_common
+
+    return {"type": "error", "code": dropin_common.LOG_UNAVAILABLE,
+            "detail": dropin_common.LOG_UNAVAILABLE_WORDS}
+
+
 class PhoneDropinSession:
     """One phone call: joins the existing bridge as the duck-typed peer of
     the target room's ``StreamSession``, relays the phone's mic frames to
@@ -200,6 +207,8 @@ class PhoneDropinSession:
                 now = dropin_common.ask_for(app, self.target_room)
                 if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_DECLINED:
                     return "declined"
+                if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_UNLOGGED:
+                    return "unlogged"
             await self._ring_tick()
         if self.dropin_peer is None:
             # Also for a "yes" already on its way to pairing.
@@ -208,6 +217,36 @@ class PhoneDropinSession:
             # Given up: a "yes" from now on is refused there.
             dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
         return self.dropin_peer is not None
+
+    def _gave_up(self) -> bool:
+        """Whether this phone hung up or left, as far as is known without
+        waiting: its call closed, or the read left open brought a
+        disconnect or ``dropin_end``."""
+        if getattr(self.ws, "closed", False) is True:
+            return True
+        read = self._reading
+        if read is None or not read.done():
+            return False
+        if read.cancelled() or read.exception() is not None:
+            return True
+        msg = read.result()
+        if msg.get("type") == "websocket.disconnect":
+            return True
+        try:
+            return bool(msg.get("text")) and json.loads(msg["text"]).get("type") == "dropin_end"
+        except ValueError:
+            return False
+
+    def _still_wanted_from_now(self, mark: dict[str, int]) -> Callable[[], bool]:
+        """A ``still_wanted`` for pairing this phone: a read is left open
+        for its own hang-up (the pump takes it over), and ``mark`` is the
+        room's hang-up count from before."""
+        from domovoi import dropin_common
+
+        if self._reading is None:
+            self._reading = asyncio.ensure_future(self.ws.receive())
+        app = self.ws.app
+        return lambda: not (dropin_common.hung_up_since(app, mark) or self._gave_up())
 
     async def _ring_tick(self) -> None:
         """A tenth of a second of ringing. A LAN phone says it gave up only
@@ -257,6 +296,11 @@ class PhoneDropinSession:
             log.warning("phone dropin: the call log couldn't be written (%s)", type(e).__name__)
 
     async def run(self) -> None:
+        # Before anything is awaited: a "hang up" in the room from here on
+        # opens nothing.
+        from domovoi import dropin_common
+
+        mark = dropin_common.hang_up_counts(self.ws.app, self.target_room)
         await self.ws.accept()
         app = self.ws.app
 
@@ -326,6 +370,9 @@ class PhoneDropinSession:
                     reason = "calls_off" if why in ("calls_off", "calls_away_off") else "caller_cancelled"
                     await self._log_unopened("cancelled", reason)
                     return
+                if answer == "unlogged":
+                    await self._safe_send_text(_log_unavailable_frame())
+                    return
                 if answer is not True:
                     declined = answer == "declined"
                     await self._safe_send_text(
@@ -335,7 +382,16 @@ class PhoneDropinSession:
                                              "declined" if declined else "no_answer")
                     return
             else:
-                refusal = await self._begin_dropin(target, rooms=((target, self.target_room),))
+                # The room saying "hang up", or this phone giving up, before
+                # the pairing opens nothing.
+                refusal = await self._begin_dropin(
+                    target, rooms=((target, self.target_room),),
+                    still_wanted=self._still_wanted_from_now(mark))
+                if self.dropin_peer is not target and self._gave_up():
+                    return
+                if refusal == dropin_common.LOG_UNAVAILABLE:
+                    await self._safe_send_text(_log_unavailable_frame())
+                    return
                 if self.dropin_peer is not target:
                     # Lost a race (target got into another call, or moved,
                     # between the feasibility check and the lock).

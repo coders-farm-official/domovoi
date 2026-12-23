@@ -518,23 +518,30 @@ async def test_a_satellite_that_disconnects_during_the_check_is_not_paired(monke
     _nothing_opened(app, a, b)
 
 
-@pytest.mark.parametrize("marked_before, opens", [(True, True), (False, False)])
-async def test_a_child_may_still_drop_in_from_their_own_room_by_voice(monkeypatch, marked_before, opens):
-    """Marked before they asked: allowed, as before. Marked after: not."""
+@pytest.mark.parametrize("marked_before", [True, False])
+async def test_a_child_may_still_drop_in_from_their_own_room_by_voice(monkeypatch, marked_before):
+    """Marked before they asked: the yes is checked back with the child's
+    room (test_dropin_log_and_hangup has the rest). Marked after: refused."""
     app = make_app()
     a, b = _room(app, "nursery"), _room(app, "kitchen")
     _fake_log(monkeypatch)
     _kids(monkeypatch, "nursery")
-    ask = dropin_common.note_ask(app, "kitchen", "nursery", caller=a)
-    dropin_common.ask_for(app, "kitchen")["voice_from"] = "nursery" if marked_before else None
+    asked_again: list = []
+
+    async def ask_again(target, **kw):
+        asked_again.append((target, kw.get("voice_from")))
+        return True
+
+    b._prompt_target_for_dropin = ask_again
+    ask = dropin_common.note_ask(
+        app, "kitchen", "nursery", caller=a, voice_from="nursery" if marked_before else None)
     dropin_common.settle_ask(app, "kitchen", ask, dropin_common.ASK_ACCEPTED)
     await b._handle_dropin_action(Response(
         text="Okay.", matched_handler="dropin", dropin_action="accept", dropin_room="nursery",
         dropin_ask_id=ask,
     ))
-    assert (b.dropin_peer is a) is opens
-    if opens:
-        await a._end_dropin(ended_by="nursery")
+    _nothing_opened(app, a, b)
+    assert asked_again == ([(a, "nursery")] if marked_before else [])
 
 
 @pytest.mark.parametrize("from_kids_room", [True, False])
@@ -548,8 +555,8 @@ async def test_a_voice_ask_that_rings_first_keeps_who_may_call_out(monkeypatch, 
     async def no_ask_first(*_a, **_kw):
         return False
 
-    async def prompt(target):
-        dropin_common.note_ask(app, target.room_id, "nursery", caller=a)
+    async def prompt(target, *, voice_from=None):
+        dropin_common.note_ask(app, target.room_id, "nursery", caller=a, voice_from=voice_from)
 
     monkeypatch.setattr(calls_store, "asks_first_now", no_ask_first)
     a._prompt_target_for_dropin = prompt
