@@ -31,6 +31,12 @@ class AwayEnrollTest {
         override fun awayPqStateFor(server: String) = pq[server]
         override fun setAwayPqState(server: String, state: AwayPqState?) { if (state == null) pq.remove(server) else pq[server] = state }
         override var awayWipes = 0L
+        /** Keys dropped only to set away chat up again (unsent messages stay). */
+        var setUpAgainDrops = 0
+        override fun dropAwayKeysForSetUpAgain(server: String): Boolean {
+            setUpAgainDrops++
+            return rememberAwayEnrolment(server, null)
+        }
 
         /** What Prefs does on unpairing or starting over: wipe, and count it. */
         fun wipe(server: String) {
@@ -190,6 +196,7 @@ class AwayEnrollTest {
         AwayEnroll.enroll(Http { _, _, b -> ok(b) }, book, "s", trust)
         assertFalse(AwayEnroll.unenroll(Http { _, _, _ -> 503 to "{}" }, book, "s"))
         assertTrue("wiped anyway", book.map.isEmpty())
+        assertEquals("turning it off is never a set-up-again", 0, book.setUpAgainDrops)
     }
 
     @Test fun statusSaysWhy() = runBlocking {

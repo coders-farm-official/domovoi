@@ -329,7 +329,9 @@ for e in json.load(sys.stdin)["release"]["apks"]:
       printf '%s  %s\n' "$sha" "$file" >> "$signed/SHA256SUMS"
       assets+=("$signed/$file")
     done < "$work/apks"
-    flag=--latest; kind="the Latest release"
+    # Never Latest here: finish-release marks it Latest once the Setup and
+    # the rest are on it, so releases/latest/download never 404s.
+    flag=--latest=false; kind="a full release (Latest once finish-release has added the rest)"
     if [ "$is_prerelease" = 1 ]; then flag=--prerelease; kind="a pre-release"; fi
     say "publishing $tag on $REPO_SLUG at ${release_commit:0:12}, $kind…"
     gh release create "$tag" "${assets[@]}" "$signed/SHA256SUMS" --repo "$REPO_SLUG" --target "$release_commit" --verify-tag \
@@ -442,7 +444,7 @@ version_code="${base_code}0"
 # versionName (owner decision 2026-11-14). The manifest's tag and URLs name it.
 tag="$("$python" -m domovoi.android_app tag pyproject.toml | tr -d '\r')" \
   || die "pyproject.toml names no X.Y.Z or X.Y.Z(a|b|rc)N version"
-# A full release, marked Latest, unless --prerelease (a release candidate too:
+# A full release (finish-release marks it Latest), unless --prerelease (a release candidate too:
 # the suffix says what it is, owner decision 2026-10-15).
 is_prerelease="$prerelease"
 say "the Android app $version_name (versionCode $base_code; each APK base*10 + its ABI's digit), commit ${commit:0:12}, published as Domovoi's release $tag"
@@ -616,7 +618,7 @@ if [ "$not_reproducible" = 1 ]; then
   echo "release: WARNING: built with ./gradlew here, not in the pinned Linux image: F-Droid's build of this commit will not match these APKs." >&2
 fi
 if [ "$publish" = 0 ]; then
-  kind="the Latest release"; [ "$is_prerelease" = 1 ] && kind="a pre-release"
+  kind="a full release (Latest once finish-release has added the rest)"; [ "$is_prerelease" = 1 ] && kind="a pre-release"
   say "not published (--no-publish). Signed APKs, SHA256SUMS and the manifest it would commit: $signed/"
   say "A real run commits that manifest (android: release $version_name), pushes it, and publishes $tag at that commit as $kind."
   exit 0

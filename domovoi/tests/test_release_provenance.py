@@ -36,6 +36,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from domovoi.tests.test_apply_update_script import BASH, requires_bash
+
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "release.yml"
 TEXT = WORKFLOW.read_text(encoding="utf-8")
@@ -118,8 +120,8 @@ def test_there_is_no_provenance_only_run():
         assert "plan" in (needs if isinstance(needs, list) else [needs]), name
         assert "always()" not in str(JOBS[name].get("if", "")), name
     assert "needs.plan.result == 'success'" in JOBS["release"]["if"]
-    # The signing job, the one behind the release environment's approval,
-    # is the only source of the subjects.
+    # The finishing job, behind the release environment's approval, is the
+    # only source of the subjects.
     assert JOBS["release"]["environment"] == "release"
 
 
@@ -152,7 +154,7 @@ def test_the_signing_job_hands_on_the_sha256sums_it_published():
 def test_the_key_alias_is_a_variable_not_a_secret():
     """A secret alias is masked in every output, and `domovoi` is in every file name."""
     assert "secrets.ANDROID_KEY_ALIAS" not in TEXT
-    (step,) = [s for s in JOBS["release"]["steps"] if str(s.get("name", "")).startswith("Sign and publish the app")]
+    (step,) = [s for s in JOBS["sign-app"]["steps"] if str(s.get("name", "")).startswith("Sign and publish the app")]
     assert step["env"]["ANDROID_KEY_ALIAS"] == "${{ vars.ANDROID_KEY_ALIAS }}"
     assert '"$env:ANDROID_KEY_ALIAS".Trim()' in step["run"]
 
@@ -359,7 +361,7 @@ def test_finish_release_leaves_the_bundle_where_publish_provenance_put_it():
 # ─── the app path's release branch and its pull request ──────────────────
 
 def test_the_app_path_commits_on_release_tag_never_main():
-    steps = JOBS["release"]["steps"]
+    steps = JOBS["sign-app"]["steps"]
     names = [str(s.get("name", "")) for s in steps]
     branch = names.index("The release branch, release/<tag>, at the dispatched commit")
     sign = names.index("Sign and publish the app (release.ps1)")
@@ -374,8 +376,8 @@ def test_the_app_path_commits_on_release_tag_never_main():
     assert "--force" not in run and " -f " not in run and "+$DISPATCHED" not in run
     assert 'git merge-base --is-ancestor "$there" "$DISPATCHED"' in run
     assert 'git branch --quiet --set-upstream-to="origin/$branch" "$branch"' in run
-    # Nothing in the release job pushes to main any more.
-    for s in steps:
+    # Nothing in the jobs with secrets pushes to main.
+    for s in steps + JOBS["release"]["steps"]:
         assert "refs/heads/main" not in str(s.get("run", "")).replace("+refs/heads/main:refs/remotes/origin/main", "")
     assert fr.release_branch("v1.6.0") == "release/v1.6.0"
 
@@ -384,9 +386,9 @@ def test_the_release_pr_job_opens_the_pull_request_and_waits_for_nobody():
     job = JOBS["release-pr"]
     assert job["permissions"] == {"contents": "write", "pull-requests": "write", "actions": "write"}
     assert "environment" not in job and "secrets." not in _job_text("release-pr")
-    assert set(job["needs"]) == {"plan", "release"}
+    assert set(job["needs"]) == {"plan", "sign-app"}
     cond = job["if"]
-    assert "needs.plan.outputs.path == 'app'" in cond and "needs.release.result == 'success'" in cond
+    assert "needs.plan.outputs.path == 'app'" in cond and "needs.sign-app.result == 'success'" in cond
     assert "github.ref == 'refs/heads/main'" in cond and "!cancelled()" in cond
     assert not [s for s in job["steps"] if "uses" in s], "no action, no checkout: gh alone"
     (step,) = job["steps"]
@@ -449,15 +451,15 @@ def test_the_app_tag_release_comes_from_finish_release_after_release_ps1_with_no
     job = JOBS["release"]
     assert job["permissions"] == {"contents": "write"}
     names = [str(s.get("name", "")) for s in job["steps"]]
-    sign = names.index("Sign and publish the app (release.ps1)")
+    assert "Sign and publish the app (release.ps1)" in [str(s.get("name", "")) for s in JOBS["sign-app"]["steps"]]
+    assert "sign-app" in job["needs"]
     finish = next(i for i, n in enumerate(names) if n.startswith("Finish the release"))
-    assert sign < finish
     step = job["steps"][finish]
     assert "if" not in step, "finish-release runs on every release; it decides from the tag's android/release.json"
     assert set(step["env"]) == {"RELEASE_SIGNING_KEY", "RELEASE_SIGNING_KEY_PASSPHRASE", "GH_TOKEN"}
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert "scripts/release/finish_release.py --tag" in step["run"]
-    for s in job["steps"]:
+    for s in job["steps"] + JOBS["sign-app"]["steps"]:
         run = str(s.get("run", ""))
         assert "app-" not in run or "release create" not in run
         assert "git tag" not in run
@@ -512,8 +514,109 @@ def test_the_signing_job_waits_for_the_mac_build_and_hands_it_to_finish_release(
     assert '--mac-pkg "$RUNNER_TEMP/mac/DomovoiSetup-mac.pkg"' in finish["run"]
 
 
-def test_only_the_signing_job_runs_in_the_release_environment():
-    assert [n for n, j in JOBS.items() if "environment" in j] == ["release"]
+def test_only_the_signing_and_finishing_jobs_run_in_the_release_environment():
+    assert [n for n, j in JOBS.items() if "environment" in j] == ["sign-app", "release"]
+    assert all(JOBS[n]["environment"] == "release" and JOBS[n]["permissions"] == {"contents": "write"}
+               for n in ("sign-app", "release"))
+
+
+# ─── finishing only after the release's pull request is on main ───────────
+
+def test_the_finishing_job_has_no_app_key_and_waits_for_the_merge():
+    finish = _job_text("release")
+    for secret in ("ANDROID_KEYSTORE", "ANDROID_KEY_PASSWORD", "ANDROID_KEY_ALIAS"):
+        assert secret not in finish, secret
+    names = [str(s.get("name", "")) for s in JOBS["release"]["steps"]]
+    wait = names.index("The release's pull request is merged (the tag is on main)")
+    assert names.index("Check out the tag to finish at") < wait
+    assert wait < next(i for i, n in enumerate(names) if n.startswith("Finish the release"))
+    step = JOBS["release"]["steps"][wait]
+    assert "env" not in step, "the wait is handed no secret and no token"
+    assert step["if"] == "steps.plan.outputs.finish_at != github.sha"
+    assert step["run"].endswith('--tag "$TAG" --wait-for-main 60')
+    # The job outlives the wait.
+    assert step["timeout-minutes"] > 60 and JOBS["release"]["timeout-minutes"] > step["timeout-minutes"]
+    # It starts only after the pull request is open, and not after a failure.
+    cond = JOBS["release"]["if"]
+    assert "release-pr" in JOBS["release"]["needs"] and "!cancelled()" in cond
+    assert "needs.release-pr.result == 'success'" in cond
+    assert "needs.release-pr.result == 'skipped' && needs.plan.outputs.path != 'app'" in cond
+    assert "needs.sign-app.result == 'skipped' && needs.plan.outputs.sign_app != 'true'" in cond
+
+
+def test_signing_the_app_runs_only_when_the_app_changed():
+    cond = JOBS["sign-app"]["if"]
+    assert "needs.plan.outputs.sign_app == 'true'" in cond and "!cancelled()" in cond
+    for need in ("sbom", "build-mac", "fh-direct", "build-app", "native-libs"):
+        assert need in JOBS["sign-app"]["needs"] and f"needs.{need}.result == 'success'" in cond, need
+
+
+def test_the_files_the_second_approval_needs_are_kept_long_enough():
+    """The finish job starts after the pull request merges, maybe days on."""
+    for name in ("sbom", "build-mac", "fh-direct"):
+        (up,) = [s for s in JOBS[name]["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+        assert up["with"]["retention-days"] >= 14, name
+
+
+FAKE_GH_PR = r"""#!/bin/sh
+# A fake gh: state from the environment, every call logged.
+echo "$*" >>"$FAKE_LOG"
+case "$*" in
+  *git/ref/tags/*) echo "commit $FAKE_TAG_SHA" ;;
+  *compare/*) echo "$FAKE_COMPARE" ;;
+  *git/ref/heads/*) [ -n "$FAKE_HEAD" ] || exit 1; echo "$FAKE_HEAD" ;;
+  "pr list"*--state\ open*) echo 7 ;;
+  "pr list"*) echo "$FAKE_PR" ;;
+  "pr create"*|"workflow run"*|"pr merge"*) exit 0 ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def _release_pr(tmp_path: Path, *, compare: str, head: str, pr: str = "null null") -> tuple[int, str, str]:
+    (step,) = JOBS["release-pr"]["steps"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "gh").write_bytes(FAKE_GH_PR.encode("ascii"))
+    (bin_dir / "gh").chmod(0o755)
+    script = tmp_path / "release-pr.sh"
+    script.write_bytes(('PATH="$(cd "$(dirname "$0")/bin" && pwd):$PATH"\n' + step["run"]).encode("utf-8"))
+    log = tmp_path / "calls.log"
+    log.write_text("", encoding="utf-8")
+    env = {**os.environ, "TAG": "v1.3.0", "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://example.invalid",
+           "GITHUB_RUN_ID": "1", "RUNNER_TEMP": tmp_path.as_posix(), "FAKE_LOG": log.as_posix(),
+           "GITHUB_STEP_SUMMARY": (tmp_path / "summary.md").as_posix(),
+           "FAKE_TAG_SHA": "a" * 40, "FAKE_COMPARE": compare, "FAKE_HEAD": head, "FAKE_PR": pr}
+    p = subprocess.run([BASH, script.as_posix()], capture_output=True, text=True, env=env, timeout=60)
+    return p.returncode, p.stdout + p.stderr, log.read_text(encoding="utf-8")
+
+
+@requires_bash
+@pytest.mark.parametrize("compare", ["ahead", "identical"])
+def test_release_pr_succeeds_with_a_note_once_the_tag_is_on_main(tmp_path, compare):
+    """Merged already, its branch deleted: nothing to open, nothing to fail."""
+    code, out, calls = _release_pr(tmp_path, compare=compare, head="")
+    assert code == 0, out
+    assert "on main already" in out and "pr create" not in calls and "heads" not in calls
+
+
+@requires_bash
+def test_release_pr_opens_the_pull_request_while_the_tag_is_off_main(tmp_path):
+    code, out, calls = _release_pr(tmp_path, compare="diverged", head="a" * 40)
+    assert code == 0, out
+    assert "pr create" in calls and "workflow run ci.yml" in calls and "pr merge 7" in calls
+
+
+@requires_bash
+@pytest.mark.parametrize("head, pr, why", [
+    ("", "null null", "no branch"),
+    ("b" * 40, "null null", "would not carry the tag's commit"),
+    ("a" * 40, "7 MERGED", "squash or rebase"),
+])
+def test_release_pr_refuses_what_would_leave_the_tag_off_main(tmp_path, head, pr, why):
+    code, out, calls = _release_pr(tmp_path, compare="diverged", head=head, pr=pr)
+    assert code == 1 and why in out, out
+    assert "pr create" not in calls and "pr merge" not in calls
 
 
 def test_ci_builds_the_mac_package_with_the_same_xcode():
