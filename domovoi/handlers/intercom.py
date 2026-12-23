@@ -551,11 +551,15 @@ def _room_connected(ctx: Context, room_id: str) -> bool:
 def _room_on_call(ctx: Context, room_id: str) -> bool:
     """Whether ``room_id``'s speaker is on a call now, so it says an
     announcement only afterwards (``StreamSession.announce``)."""
-    sessions = getattr(getattr(getattr(ctx, "app", None), "state", None), "active_sessions", None)
+    state = getattr(getattr(ctx, "app", None), "state", None)
     want = house_names.fold(room_id)
+    # The calls first: a house with none asks nothing of its speakers.
+    calls = getattr(state, "active_dropins", None) or {}
+    if not any(house_names.fold(str(r)) == want for r in list(calls)):
+        return False
     return any(
         house_names.fold(str(r)) == want and getattr(s, "dropin_peer", None) is not None
-        for r, s in list((sessions or {}).items())
+        for r, s in list((getattr(state, "active_sessions", None) or {}).items())
     )
 
 
