@@ -441,7 +441,7 @@ def test_export_then_import_is_listed_and_pushable(dirs, clean_words, monkeypatc
     with TestClient(web_app, headers={"X-Requested-With": "domovoi-tests"}) as client:
         row = next(w for w in client.get("/api/wake-words").json() if w["id"] == added["id"])
         assert (row["status"], row["model_ref"], row["imported"]) == ("ready", "visitor", True)
-        assert row["threshold"] == 0.62
+        assert row["threshold"] == pytest.approx(0.62)
         # Used as it is: never trained over.
         for path in ("train", "synthetic-copy"):
             r = client.post(f"/api/wake-words/{added['id']}/{path}")
@@ -520,8 +520,11 @@ def test_the_web_hop_passes_the_file_and_the_refusals_through(monkeypatch):
     from fastapi.testclient import TestClient
 
     import web.backend.api.wake_words as wake_api
+    from domovoi import admin_auth
     from web.backend.main import app as web_app
 
+    # The tier is pinned by the route auth matrix; this is about the file.
+    monkeypatch.setitem(web_app.dependency_overrides, admin_auth.require_admin_security, lambda: None)
     calls: list[tuple] = []
 
     async def _fake(path, content, params=None, timeout=90.0, headers=None):

@@ -3974,7 +3974,7 @@ const AddWakeWordFromFile = ({ onAdded }) => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}>
-      <input ref={picker} type="file" accept=".zip,application/zip,application/octet-stream"
+      <input ref={picker} type="file" accept=".zip,application/zip,application/x-zip-compressed,application/x-zip,application/octet-stream"
              aria-label="wake word file" disabled={busy === 'adding'}
              onChange={(e) => pick(e.target.files && e.target.files[0])}/>
       {busy === 'checking' && <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Checking the file…</div>}
@@ -4000,7 +4000,7 @@ const AddWakeWordFromFile = ({ onAdded }) => {
             <Button variant="primary" icon="plus" type="submit"
                     disabled={!!busy || !name.trim() || !phrase.trim()}>
               {busy === 'adding' ? 'Adding…' : 'Add wake word'}</Button>
-            <Button variant="ghost" onClick={reset} disabled={busy === 'adding'}>Cancel</Button>
+            <Button variant="ghost" type="button" onClick={reset} disabled={busy === 'adding'}>Cancel</Button>
           </div>
         </form>
       )}
