@@ -3981,8 +3981,9 @@ async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[
         return {"ended": True, "peer": asked[0]}
     if sess is None:
         raise HTTPException(status_code=404, detail="room not in a call")
-    peer = sess.dropin_peer
-    if getattr(peer, "kids_listen", False):
+    # Whichever leg is the listener: the room asked for may be the phone's.
+    listen = next((leg for leg in (sess, sess.dropin_peer) if getattr(leg, "kids_listen", False) is True), None)
+    if listen is not None:
         from domovoi import kids_room
         from domovoi.db.session import session_scope
 
@@ -3990,10 +3991,10 @@ async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[
             who = await kids_room.listener_from(request, s)
             code = None
             if not who.admin:
-                _, code = await kids_room.authorize(s, peer.room.room_id, who)
+                _, code = await kids_room.authorize(s, listen.room.room_id, who)
         if code is not None:
             raise HTTPException(status_code=403, detail=code)
-        peer.end_reason = kids_room.ended_by_reason(who)
+        listen.end_reason = kids_room.ended_by_reason(who)
     peer_room = sess.dropin_peer.room_id
     await sess._end_dropin(ended_by=body.room_id, status="ended")
     return {"ended": True, "peer": peer_room}
@@ -8137,6 +8138,9 @@ async def _after_moves(moves: list[tuple[str, str]]) -> list[str]:
     live: list[str] = []
     for sid, room in moves:
         before = reg.satellites.get(sid)
+        if before is not None and before.room_id != room:
+            # No call opens on it while it moves (the end below awaits).
+            before._moving = True
         if (before is not None and before.room_id != room
                 and getattr(before, "dropin_peer", None) is not None):
             # A call the device is in ends before it moves, under its old
@@ -8148,6 +8152,8 @@ async def _after_moves(moves: list[tuple[str, str]]) -> list[str]:
             except Exception as e:  # noqa: BLE001 — the move goes on
                 log.warning("rooms: ending %s's call before its move failed: %s", sid, e)
         sess = reg.moved(sid, room)
+        if before is not None:
+            before._moving = False
         if sess is not None:
             live.append(sid)
             try:

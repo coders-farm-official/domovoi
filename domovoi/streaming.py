@@ -9623,6 +9623,7 @@ class StreamSession:
         async with app.state.dropin_lock:
             in_call = app.state.active_dropins
             if (self.dropin_peer is not None or peer.dropin_peer is not None
+                    or getattr(self, "_moving", False) is True or getattr(peer, "_moving", False) is True
                     or self.room_id == peer.room_id
                     or self.room_id in in_call or peer.room_id in in_call):
                 log.warning(
@@ -9677,6 +9678,9 @@ class StreamSession:
             }
             holders = call_holders(app)
             holders[self.room_id], holders[peer.room_id] = self, peer
+            # The rows' keys: a side moved to another room must still free
+            # the one it called from.
+            self._dropin_room, peer._dropin_room = self.room_id, peer.room_id
             now = asyncio.get_running_loop().time()
             self._dropin_last_audio = now
             peer._dropin_last_audio = now
@@ -9739,6 +9743,7 @@ class StreamSession:
                 from domovoi.calls_store import room_label_now
 
                 phone_sees[near.room_id] = await room_label_now(far.room_id)
+        opened: list[Any] = []
         for near, far in ((self, peer), (peer, self)):
             frame = {
                 "type": "dropin_start",
@@ -9774,11 +9779,17 @@ class StreamSession:
                 # Set before the frame goes out: the peer's relay checks it.
                 frame["await_ready"] = True
                 near._dropin_awaiting_ready = True
+            if self.dropin_peer is not peer:
+                break
             try:
+                opened.append(near)
                 await near.ws.send_text(json.dumps(frame))
             except Exception as e:
                 log.warning("drop-in: dropin_start to %s failed: %s", near.room_id, e)
                 started_ok = False
+        if self.dropin_peer is not peer:
+            await self._dropin_ended_while_opening(peer, opened, call_id)
+            return
         if not started_ok:
             # A leg never got the open-mic frame — don't leave it half-open.
             # Tearing down also restores the suppressed music on both sides.
@@ -9797,6 +9808,9 @@ class StreamSession:
                 )
                 continue
             await _send_dropin_start_chime(sess)
+        if self.dropin_peer is not peer:
+            await self._dropin_ended_while_opening(peer, opened, call_id)
+            return
 
         log.info(
             "drop-in: %s ↔ %s connected (call_id=%s)",
@@ -9813,6 +9827,28 @@ class StreamSession:
                 self._dropin_silence_watchdog(timeout),
                 name=f"dropin-silence-{self.room_id}",
             )
+
+    async def _dropin_ended_while_opening(self, peer: Any, opened: list[Any], call_id: int | None) -> None:
+        """The call was torn down while ``_begin_dropin`` was still opening
+        it: a leg sent ``dropin_start`` after its ``dropin_end`` would sit
+        in call mode with no call to hang up. Say the end again, last."""
+        for sess in opened:
+            sess._dropin_awaiting_ready = False
+            try:
+                await sess.ws.send_text(json.dumps({"type": "dropin_end", "reason": "failed"}))
+            except Exception as e:  # noqa: BLE001 - gone already
+                log.debug("drop-in: late dropin_end to %s failed: %s", sess.room_id, e)
+        for sess in (self, peer):
+            if sess.dropin_peer is None:
+                await self._restore_music_for(sess)
+        # The row may have been written after the end looked for it.
+        if call_id is not None:
+            try:
+                from domovoi.db.repositories import DropInCallsRepository
+                async with session_scope() as s:
+                    await DropInCallsRepository(s).finish(call_id, status="failed", ended_by="system")
+            except Exception as e:
+                log.warning("drop-in: failed to finish call row %s: %s", call_id, e)
 
     async def _end_dropin(self, *, ended_by: str, status: str = "ended") -> None:
         """Tear down the call this session is in. Safe to call from either
@@ -9838,13 +9874,13 @@ class StreamSession:
             self._dropin_silence_task = None
             peer._dropin_silence_task = None
             active = app.state.active_dropins
-            active.pop(self.room_id, None)
-            active.pop(peer.room_id, None)
             from domovoi.dropin_common import call_holders
 
             holders = call_holders(app)
-            holders.pop(self.room_id, None)
-            holders.pop(peer.room_id, None)
+            for sess in (self, peer):
+                room = getattr(sess, "_dropin_room", None) or sess.room_id
+                active.pop(room, None)
+                holders.pop(room, None)
             # A leg that never said `dropin_ready` never heard the start
             # chime either: it gets no end chime (its satellite drops the
             # pending call on the dropin_end below).

@@ -344,6 +344,9 @@ def test_the_version_answers_log_path_never_names_a_home_folder(sent, shown) -> 
     ("\\\\nas\\alex\\thing failed", "(a file on the PC)"),
     ("\\\\?\\C:\\Users\\alex\\f", "\\\\?\\(a file on the PC)"),
     ("cp: /home/alex/x: denied", "cp: (a file on the PC): denied"),
+    ("cp: /mnt/c/Users/alex/a.log: denied", "cp: a.log: denied"),
+    ("cp: /c/Users/alex/thing: denied", "cp: (a file on the PC): denied"),
+    ("\\\\?\\UNC\\nas\\alex\\thing failed", "(a file on the PC)"),
     ("The download from https://github.com/home/x failed", "The download from https://github.com/home/x failed"),
     ("Setup ended without saying how it went.", "Setup ended without saying how it went."),
 ])

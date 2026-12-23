@@ -320,3 +320,64 @@ async def test_a_phone_hanging_up_ends_the_satellite_that_answered(monkeypatch):
     ws.feed_disconnect()
     await asyncio.wait_for(task, timeout=30)
     assert second.dropin_peer is None and app.state.active_dropins == {}
+
+
+async def test_a_call_ended_while_it_opens_leaves_no_leg_in_call_mode(monkeypatch):
+    app = make_app()
+    a = _room(app, "office", "office", True)
+    b = _room(app, "kitchen", "kitchen", True)
+
+    async def drop_during(_sess):
+        if a.dropin_peer is b:
+            await b._end_dropin(ended_by="kitchen")
+
+    monkeypatch.setattr(a, "_suppress_music_for", drop_during)
+    await a._begin_dropin(b)
+    for side in (a, b):
+        assert not any('"dropin_start"' in t for t in side.ws.sent_text)
+    assert a.dropin_peer is None and app.state.active_dropins == {}
+
+
+async def test_no_call_opens_on_a_satellite_being_moved_and_a_moved_one_frees_its_room():
+    app = make_app()
+    a = _room(app, "office", "desk_pi", True)
+    b = _room(app, "kitchen", "kitchen", True)
+    a._moving = True
+    await a._begin_dropin(b)
+    assert a.dropin_peer is None
+    a._moving = False
+    await a._begin_dropin(b)
+    a.room_id = "den"                      # moved under the call
+    await a._end_dropin(ended_by="system")
+    assert app.state.active_dropins == {} and app.state.dropin_sessions == {}
+
+
+@pytest.mark.parametrize("how", ["disconnect", "dropin_end"])
+async def test_a_lan_phone_that_hangs_up_while_ringing_is_never_connected(how, monkeypatch):
+    from domovoi import dropin_common
+    from domovoi.tests.test_phone_dropin import FakeWS as PhoneWS
+
+    monkeypatch.setattr(settings, "dropin_accept_mode", "ring", raising=False)
+    app = make_app()
+    _room(app, "kitchen", "kitchen", True)
+
+    async def fake_ring(initiator_room, target, *, caller=None, **_kw):
+        dropin_common.note_ask(app, target.room_id, initiator_room, caller=caller)
+        return True
+
+    async def no_log(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr("domovoi.streaming.ring_target_for_dropin", fake_ring)
+    ws = PhoneWS(app)
+    phone = PhoneDropinSession(ws, phone_id="phone-test", target_room="kitchen")
+    monkeypatch.setattr(phone, "_log_unopened", no_log)
+    task = asyncio.ensure_future(phone.run())
+    for _ in range(600):
+        if dropin_common.ask_for(app, "kitchen"):
+            break
+        await asyncio.sleep(0.05)
+    ws.feed_disconnect() if how == "disconnect" else ws.feed_text({"type": "dropin_end"})
+    await asyncio.wait_for(task, timeout=30)
+    assert dropin_common.ask_for(app, "kitchen")["outcome"] == dropin_common.ASK_EXPIRED
+    assert app.state.pending_dropins == {} and app.state.active_dropins == {}

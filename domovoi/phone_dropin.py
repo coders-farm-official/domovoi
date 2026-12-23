@@ -119,6 +119,8 @@ class PhoneDropinSession:
         # Peer surface StreamSession's drop-in code touches:
         self.dropin_peer: Any = None
         self.dropin_call_id: int | None = None
+        # The socket read left waiting while a room is asked.
+        self._reading: asyncio.Future[Any] | None = None
         # A phone's call from away (domovoi/calls_away_media.py) says so:
         # the room's "Ask first for calls from away" then applies.
         self.away = bool(getattr(type(self), "away", False))
@@ -178,7 +180,7 @@ class PhoneDropinSession:
         while loop.time() < deadline:
             if self.dropin_peer is not None:
                 return True
-            if getattr(self.ws, "closed", False) is True:
+            if getattr(self.ws, "closed", False) is True or await self._hung_up_while_ringing():
                 # The caller is gone (an away call hung up, or its switch
                 # went off): stop ringing the room now.
                 if ask_id is not None:
@@ -188,11 +190,39 @@ class PhoneDropinSession:
                 now = dropin_common.ask_for(app, self.target_room)
                 if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_DECLINED:
                     return "declined"
-            await asyncio.sleep(0.1)
+            await self._ring_tick()
         if ask_id is not None:
             # Given up: a "yes" from now on is refused there.
             dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
         return self.dropin_peer is not None
+
+    async def _ring_tick(self) -> None:
+        """A tenth of a second of ringing. A LAN phone says it gave up only
+        on its socket, so a read is kept waiting there (an away call says so
+        on ``ws.closed``)."""
+        if self.away:
+            await asyncio.sleep(0.1)
+            return
+        if self._reading is None:
+            self._reading = asyncio.ensure_future(self.ws.receive())
+        await asyncio.wait({self._reading}, timeout=0.1)
+
+    async def _hung_up_while_ringing(self) -> bool:
+        """What the waiting read brought: a disconnect or ``dropin_end``.
+        Anything else (no audio is due yet) is dropped."""
+        read = self._reading
+        if read is None or not read.done():
+            return False
+        self._reading = None
+        try:
+            msg = read.result()
+            if msg.get("type") == "websocket.disconnect":
+                return True
+            return bool(msg.get("text")) and json.loads(msg["text"]).get("type") == "dropin_end"
+        except ValueError:
+            return False
+        except Exception:  # noqa: BLE001 - the socket is gone
+            return True
 
     async def _log_unopened(self, status: str, reason: str) -> None:
         """A phone's call into a room that never opened (the room said no,
@@ -270,6 +300,9 @@ class PhoneDropinSession:
                 )
                 answer = await self._await_accept(timeout)
                 if answer == "gone":
+                    # At once: a "yes" from here on finds nobody to connect.
+                    if app.state.pending_dropins.get(self.room_id) is self:
+                        app.state.pending_dropins.pop(self.room_id, None)
                     # The caller stopped while the room was asked: its own
                     # reason, not "no answer" (Testing).
                     why = getattr(self.ws, "reason", None)
@@ -296,6 +329,8 @@ class PhoneDropinSession:
 
             await self._pump()
         finally:
+            if self._reading is not None and not self._reading.done():
+                self._reading.cancel()
             # Only its own entry: a refused or replaced socket leaves the
             # parked caller alone.
             if app.state.pending_dropins.get(self.room_id) is self:
@@ -313,7 +348,8 @@ class PhoneDropinSession:
         either side."""
         while True:
             try:
-                msg = await self.ws.receive()
+                read, self._reading = self._reading, None
+                msg = await (read if read is not None else self.ws.receive())
             except Exception:
                 return  # socket gone; run() tears down
             if msg.get("type") == "websocket.disconnect":

@@ -558,7 +558,8 @@ def _log_name(p: PureWindowsPath) -> str | None:
 # spaces are part of it (account names have them), so it may take words
 # after the path with it, which only cuts more.
 _TEXT_PATH_RE = re.compile(
-    r"""(?<![A-Za-z])(?:[A-Za-z]:[\\/]|\\\\(?![?.]\\)|(?<![\w.\\/:])/(?:home|Users|var/home)/)"""
+    r"""(?<![A-Za-z])(?:[A-Za-z]:[\\/]|\\\\\?\\UNC\\|\\\\(?![?.]\\)"""
+    r"""|(?<![\w.\\/:])(?:/mnt/[A-Za-z]|/[A-Za-z])?/(?:home|Users|var/home)/)"""
     r"""(?:(?![A-Za-z]:[\\/])[^"<>|?*:\r\n])*""")
 _QUOTE_END_RE = re.compile(r"""'(?![A-Za-z])""")
 
