@@ -25,7 +25,8 @@ var Button = ({ onClick, disabled, children }) => React.createElement('button', 
 var Card = ({ action, children }) => React.createElement('div', null, action, children);
 var Pill = () => null;
 var __timers = [];
-var setInterval = (fn) => { __timers.push(fn); return __timers.length; };
+var __ms = [];
+var setInterval = (fn, ms) => { __ms.push(ms); __timers.push(fn); return __timers.length; };
 var clearInterval = (id) => { __timers[id - 1] = null; };
 """
 
@@ -82,23 +83,47 @@ def test_says_starting_then_stops_asking_once_it_runs() -> None:
     assert out["done"] == {"starting": False, "error": False, "live": 0, "gets": 3}
 
 
-def test_gives_up_after_about_a_minute_and_then_says_so() -> None:
-    out = _run("""
+def test_a_long_first_start_is_asked_about_slowly_and_stays_starting() -> None:
+    """A download and an image build can take minutes: every 3 s for one
+    minute, then every 15 s, saying "Starting…" for about 10 minutes."""
+    out = _run(_script(f"""
+      const ms = () => h.global('__ms');
       for (let i = 0; i < 19; i++) await tick();
+      const fast = [...ms()];
+      await tick();
+      const slow = ms()[ms().length - 1];
+      for (let i = 0; i < 35; i++) await tick();
       const before = see();
       await tick();
-      return { before, after: see() };""", _view(False, "helper_down"))
-    assert out["before"]["starting"] and not out["before"]["error"]
-    assert out["after"] == {"starting": False, "error": True, "live": 0, "gets": 21}
+      const after = see();
+      await tick();
+      const still = see();
+      h.api['{GET}'] = RUNNING;
+      await tick();
+      return {{ fast, slow, before, after, still, done: see() }};"""), _view(False))
+    assert out["fast"] == [3000] and out["slow"] == 15000
+    assert out["before"] == {"starting": True, "error": False, "live": 1, "gets": 56}
+    assert out["after"] == {"starting": False, "error": True, "live": 1, "gets": 57}
+    assert out["still"]["gets"] == 58
+    assert out["done"] == {"starting": False, "error": False, "live": 0, "gets": 59}
+
+
+def test_a_failed_start_is_said_at_once_and_still_asked_about() -> None:
+    out = _run(_script(f"""
+      const first = see();
+      h.api['{GET}'] = RUNNING;
+      await tick();
+      return {{ first, done: see() }};"""), _view(False, "helper_down"))
+    assert out["first"] == {"starting": False, "error": True, "live": 1, "gets": 1}
+    assert out["done"] == {"starting": False, "error": False, "live": 0, "gets": 2}
 
 
 def test_a_passing_test_reloads_and_hides_the_banner() -> None:
     passing = {"ok": True, "checks": [{"id": "helper", "ok": True, "text": "running"}]}
     out = _run("""
-      for (let i = 0; i < 20; i++) await tick();
       const before = see();
       await h.click({ type: 'button', text: 'Test this house' });
-      return { before, after: see() };""", _view(False), **{TEST: passing})
+      return { before, after: see() };""", _view(False, "helper_down"), **{TEST: passing})
     assert out["before"]["error"]
     # the view still says "not running": the passing result wins
     assert not out["after"]["error"] and not out["after"]["starting"]
@@ -108,10 +133,9 @@ def test_a_passing_test_reloads_and_hides_the_banner() -> None:
 def test_a_failing_test_reloads_and_keeps_the_banner() -> None:
     failing = {"ok": False, "checks": [{"id": "helper", "ok": False, "text": "no"}]}
     out = _run("""
-      for (let i = 0; i < 20; i++) await tick();
       await h.click({ type: 'button', text: 'Test this house' });
-      return see();""", _view(False), **{TEST: failing})
-    assert out["error"] and out["gets"] == 22
+      return see();""", _view(False, "helper_down"), **{TEST: failing})
+    assert out["error"] and out["gets"] == 2
 
 
 def test_a_helper_that_stops_after_being_seen_running_is_said_again() -> None:

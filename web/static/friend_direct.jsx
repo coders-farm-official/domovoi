@@ -46,10 +46,14 @@ const fhDirectField = { padding: '6px 8px', borderRadius: 'var(--r-sm)', border:
 const fhDirectItem = { padding: '12px 0', borderTop: '1px solid var(--border-soft)', display: 'flex',
   flexDirection: 'column', gap: 8 };
 
-// The helper starts a few seconds after turning on: ask again every 3 s,
-// for about a minute, before saying it isn't running.
+// The helper starts after turning on, and a first start downloads it and
+// builds its image: ask again every 3 s for a minute, then every 15 s for
+// as long as the card is up. "Starting…" lasts about 10 minutes at most,
+// unless the house says sooner that it failed.
 const FH_DIRECT_POLL_MS = 3000;
-const FH_DIRECT_POLL_TRIES = 20;
+const FH_DIRECT_POLL_FAST = 20;
+const FH_DIRECT_POLL_SLOW_MS = 15000;
+const FH_DIRECT_STARTING_POLLS = FH_DIRECT_POLL_FAST + 36;
 
 const fhDirectErr = (e) => (typeof apiErrorText === 'function' ? apiErrorText(e, 0) : String((e && e.message) || e));
 
@@ -451,7 +455,7 @@ const FhDirectCard = ({ fire }) => {
   // The port of a passing "Test this house" still on the screen, until the
   // card itself has seen the helper running.
   const [passedPort, setPassedPort] = React.useState(null);
-  const [gaveUp, setGaveUp] = React.useState(false);
+  const [polls, setPolls] = React.useState(0);
   // Only the newest answer counts: a slow older one must not bring back
   // "not running".
   const asked = React.useRef(0);
@@ -469,17 +473,16 @@ const FhDirectCard = ({ fire }) => {
   React.useEffect(() => { load(); }, [load]);
   const waiting = !!(data && data.available && !data.internet_off && data.settings.enabled
     && data.helper && !data.helper.running);
+  const slow = polls >= FH_DIRECT_POLL_FAST;
+  React.useEffect(() => { if (!waiting) setPolls(0); }, [waiting]);
   React.useEffect(() => {
-    setGaveUp(false);
     if (!waiting) return undefined;
-    let tries = 0;
     const timer = setInterval(() => {
-      tries += 1;
-      if (tries >= FH_DIRECT_POLL_TRIES) { clearInterval(timer); setGaveUp(true); }
+      setPolls((n) => n + 1);
       load();
-    }, FH_DIRECT_POLL_MS);
+    }, slow ? FH_DIRECT_POLL_SLOW_MS : FH_DIRECT_POLL_MS);
     return () => clearInterval(timer);
-  }, [waiting, load]);
+  }, [waiting, slow, load]);
   const tested = (port) => { setPassedPort(port); load(); };
   if (error && !data) {
     return <Card title={FH_DIRECT_TITLE} sub={FH_DIRECT_SUB}><div style={{ padding: '12px 16px', ...fhDirectMuted }}>couldn’t load: {fhDirectErr(error)}</div></Card>;
@@ -507,7 +510,8 @@ const FhDirectCard = ({ fire }) => {
   let helperNote = null;
   const h = data.helper;
   if (h && (!h.running || h.problem === 'port_busy') && passedPort !== s.port && !data.internet_off) {
-    const starting = !h.running && !gaveUp && h.problem !== 'port_busy' && h.problem !== 'not_installed';
+    // No problem named yet: the house is still starting or building it.
+    const starting = !h.running && !h.problem && polls < FH_DIRECT_STARTING_POLLS;
     helperNote = (
       <div className={`chat-note ${starting ? 'info' : 'warn'}`} role="note">
         {starting
