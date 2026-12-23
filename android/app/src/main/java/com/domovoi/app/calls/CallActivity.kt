@@ -140,7 +140,8 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
         // A call from away (C2/C3): its own screen while it is on or just ended.
         val awayView = AwayCallView.of(awayState, awayMuted, awaySpeaker)
         when {
-            awayView != null && (awayView.inCall || r == null) -> {
+            // An old call from away's last words never hide a live call's Hang up.
+            awayView != null && (awayView.inCall || (r == null && call !is CallState.Connecting && call !is CallState.Live)) -> {
                 Title(awayView.title)
                 awayView.line?.let { Line(it) }
                 awayView.label?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = Domovoi.colors.fg) }

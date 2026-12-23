@@ -48,7 +48,6 @@ class CallLiveService : Service() {
             c?.hangUp()
             return START_NOT_STICKY
         }
-        done = false
         val title = c?.liveTitle()
         if (intent?.action == ACTION_REPOST) {
             if (watch == null || title == null) {
@@ -59,6 +58,8 @@ class CallLiveService : Service() {
             }
             return START_NOT_STICKY
         }
+        // A real start (not a late re-post) owes its own end.
+        done = false
         // Android wants the foreground within seconds of the start, even
         // for a call that ended meanwhile.
         val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
