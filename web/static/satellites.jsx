@@ -1457,7 +1457,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   // A kids' room is never offered: only its parents or an admin reach it,
   // by listening in from the phone app.
   const peers = (sats || []).filter(
-    p => p.room_id !== s.room_id && p.status === 'online' && p.full_duplex && !p.in_call_with
+    p => p.room_id !== s.room_id && p.status === 'online' && p.full_duplex && !p.in_call_with && !p.ringing_person
       && !kidsNames[p.room_id]
   );
   const startDropIn = async () => {
@@ -1577,6 +1577,11 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         {s.in_call_with ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Pill tone="live" live>in call with {s.in_call_with}</Pill>
+            <Button icon="x" onClick={hangUp}>Hang up</Button>
+          </div>
+        ) : s.ringing_person ? (
+          <div className="sat-ringing" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Pill tone="live" live>calling someone…</Pill>
             <Button icon="x" onClick={hangUp}>Hang up</Button>
           </div>
         ) : !s.mic_enabled ? (

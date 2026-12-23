@@ -35,6 +35,7 @@ what was heard.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -148,6 +149,22 @@ async def is_kids_room(room_id: str | None) -> bool:
         return True
 
 
+async def known_kids_room(room_id: str | None) -> bool:
+    """Whether ``room_id`` is READ as a kids' room now. The other way round
+    from :func:`is_kids_room`: a database that can't answer counts as NO,
+    for the one caller to whom "yes" would grant something."""
+    if not room_id:
+        return False
+    from domovoi.db.session import session_scope
+
+    try:
+        async with session_scope() as s:
+            return await get_kids_room(s, room_id) is not None
+    except Exception as e:  # noqa: BLE001
+        log.warning("kids' room check for %r failed (%s)", room_id, type(e).__name__)
+        return False
+
+
 async def kids_room_name(room_id: str | None) -> str | None:
     """The kids' room's display name (Settings' name for it), or None when
     ``room_id`` isn't a kids' room. Fails closed like :func:`is_kids_room`:
@@ -164,6 +181,70 @@ async def kids_room_name(room_id: str | None) -> str | None:
                     type(e).__name__)
         return room_id.replace("_", " ").replace("-", " ")
     return room.name if room is not None else None
+
+
+# ─── The check at the pairing point ─────────────────────────────────────
+
+#: How long the check may take before it counts as refused.
+PAIRING_CHECK_TIMEOUT_SEC = 5.0
+
+
+async def pairing_refusal(side: Any, other: Any, *, voice_from: str | None = None) -> str | None:
+    """Whether the kids'-room rules let these two be connected NOW: None,
+    or a refusal code. Asked by ``StreamSession._begin_dropin`` right before
+    it opens any microphone, whatever path asked for the call (voice,
+    dashboard, phone, "yes", listen-in, call-a-person): a room can be marked
+    a kids' room while the call is on its way.
+
+    * a listen-in is the one call into a kids' room: its listener must
+      still be allowed to listen to that room;
+    * a room calling a person may call out of a kids' room, only to a phone
+      confirmed there (``calls_store.ringable_phones``);
+    * any other call reaches no kids' room, from either end. ``voice_from``
+      is the one exception: a room that was already a kids' room when
+      someone in it asked for the call by voice (a child may call out). A
+      room marked only after the ask gets none.
+
+    Fails closed: a check that can't run refuses."""
+    try:
+        return await asyncio.wait_for(
+            _pairing_refusal(side, other, voice_from), PAIRING_CHECK_TIMEOUT_SEC)
+    except Exception as e:  # noqa: BLE001 — can't check: no call
+        log.warning("kids' room check before a call failed (%s); refused", type(e).__name__)
+        return "kids_room"
+
+
+async def _pairing_refusal(side: Any, other: Any, voice_from: str | None) -> str | None:
+    from domovoi.models import is_phone_room
+
+    for leg, room in ((side, other), (other, side)):
+        if getattr(leg, "kids_listen", False) is True:
+            from domovoi.db.session import session_scope
+
+            if room.room_id != leg.room.room_id:
+                return NOT_KIDS_ROOM
+            async with session_scope() as s:
+                _, code = await authorize(s, room.room_id, await leg.resolve_listener(s))
+            return code
+    for leg, room in ((side, other), (other, side)):
+        call = getattr(leg, "call", None)
+        if getattr(call, "person_id", None) is not None:
+            if not await is_kids_room(room.room_id):
+                return None
+            from domovoi import calls_store
+            from domovoi.db.session import session_scope
+
+            async with session_scope() as s:
+                phones = await calls_store.ringable_phones(s, call.person_id, kids_room_id=room.room_id)
+            return None if call.answered_by in phones else "kids_room"
+    for leg in (side, other):
+        if getattr(leg, "satellite_id", None) is None and is_phone_room(leg.room_id):
+            continue
+        if leg.room_id == voice_from:
+            continue
+        if await is_kids_room(leg.room_id):
+            return "kids_room"
+    return None
 
 
 # ─── Who is asking ──────────────────────────────────────────────────────

@@ -401,9 +401,14 @@ async def test_chime_off_when_an_admin_turns_it_off(db_session, quiet):
     assert START_CHIME_PCM in phone.ws.sent_bytes
 
 
-async def test_an_ordinary_phone_dropin_carries_no_listen_in(quiet):
+async def test_an_ordinary_phone_dropin_carries_no_listen_in(quiet, monkeypatch):
     from domovoi.phone_dropin import PhoneDropinSession
 
+    async def ordinary(_room_id):
+        return False
+
+    # The room here is not a kids' room (pairing asks).
+    monkeypatch.setattr(kids_room, "is_kids_room", ordinary)
     app = _app()
     pi = _pi(app)
     monkey = PhoneDropinSession(FakeWS(app), phone_id="phone-x", target_room="nursery")
@@ -456,9 +461,18 @@ async def test_a_room_mode_phone_is_listened_to_and_told_who(db_session, quiet):
     assert rows[0]["kind"] == "listen" and rows[0]["person_name"] == "Sam" and rows[0]["chime"] is True
 
 
-async def test_an_admin_with_no_person_is_a_phone_on_the_room_screen(quiet):
+async def test_an_admin_with_no_person_is_a_phone_on_the_room_screen(quiet, monkeypatch):
     from domovoi.kids_listen import KidsListenSession as S
 
+    async def allowed(_s, _room_id, _who):
+        return None, None
+
+    async def same_listener(_self, _s):
+        return _self.listener
+
+    # Still allowed when pairing asks again.
+    monkeypatch.setattr(kids_room, "authorize", allowed)
+    monkeypatch.setattr(S, "resolve_listener", same_listener)
     app = _app()
     room = _pi(app, hello=ROOM_PHONE_HELLO)
     who = kids_room.Listener(device_id="d", device_name="Admin phone", admin=True)

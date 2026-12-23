@@ -398,6 +398,11 @@ class CallRegistry:
         cid = self.ringing_rooms.get(room_id)
         return self.calls.get(cid) if cid else None
 
+    def rooms_ringing(self) -> list[str]:
+        """Rooms with a person call that has not opened or been hung up."""
+        return sorted(room for room, cid in self.ringing_rooms.items()
+                      if (call := self.calls.get(cid)) is not None and call.state != "ended")
+
     # ── a call ─────────────────────────────────────────────────────────
 
     def open_call(self, *, room_id: str, room_label: str, person_id: int, person_name: str,
@@ -763,10 +768,12 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             else:
                 peer.call_log_id = call.log_id
                 peer.call_peer_label = who
-                await room._begin_dropin(peer, rooms=((room, call.room_id),))
+                await room._begin_dropin(peer, rooms=((room, call.room_id),),
+                                         still_wanted=lambda: call.outcome != "cancelled")
                 opened = room.dropin_peer is peer
                 if not opened:
-                    call.outcome = "not_connected"
+                    if call.outcome != "cancelled":
+                        call.outcome = "not_connected"
                     peer.give_up()
                 else:
                     peer.bridged.set()

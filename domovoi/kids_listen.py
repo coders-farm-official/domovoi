@@ -180,11 +180,15 @@ class KidsListenSession(PhoneDropinSession):
         pump: asyncio.Task[None] | None = None
         try:
             # Never rings: the room's own signs are the chime and the light.
-            await self._begin_dropin(target, rooms=((target, self.target_room),))
+            refusal = await self._begin_dropin(target, rooms=((target, self.target_room),))
             if self.dropin_peer is not target:
                 self.end_reason = "did_not_start"
                 moved = target.room_id != self.target_room
-                await self._safe_send_text({"type": "error", "code": "target_offline" if moved else "target_busy"})
+                code = refusal if refusal in (
+                    kids_room.NOT_KIDS_ROOM, kids_room.NOT_ALLOWED, kids_room.DEVICE_KEY_MISSING,
+                    kids_room.SHARED_SCREEN, kids_room.PARENT_DEVICE_UNCONFIRMED,
+                ) else ("target_offline" if moved else "target_busy")
+                await self._safe_send_text({"type": "error", "code": code})
                 return
             self._set_expiry(expires)
             await self._safe_send_text({
