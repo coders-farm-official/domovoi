@@ -50,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -79,6 +78,7 @@ import com.domovoi.app.backup.mediaLocationMatters
 import com.domovoi.app.backup.mediaReadPermissions
 import com.domovoi.app.backup.pendingOf
 import com.domovoi.app.backup.pickedFolderKey
+import com.domovoi.app.calls.CallDialog
 import com.domovoi.app.net.HouseholdLock
 import com.domovoi.app.net.LocalSharedScreen
 import com.domovoi.app.ui.components.DomovoiCard
@@ -107,7 +107,7 @@ import java.io.IOException
 /** Phone backup as a page over the screen that opened it. */
 @Composable
 fun PhoneBackupOverlay(onClose: () -> Unit) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    CallDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = Domovoi.colors.canvas) { PhoneBackupScreen(onClose) }
     }
 }

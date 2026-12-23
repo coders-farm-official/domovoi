@@ -21,9 +21,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.domovoi.app.LocalApp
+import com.domovoi.app.calls.CallDialog
 import com.domovoi.app.calls.CallNotifier
 import com.domovoi.app.ui.theme.Domovoi
 
@@ -36,15 +36,15 @@ import com.domovoi.app.ui.theme.Domovoi
  */
 @Composable
 internal fun IdentityRefreshCover(line: String) {
-    // This window covers the app's own Hang up: a call with no Hang up in the
-    // shade either ends here.
+    // The phone may be changing hands: a call with no Hang up in the shade
+    // ends here. One that goes on has its Hang up bar in this window.
     val calls = LocalApp.current.calls
     val context = LocalContext.current
     val inCall by calls.callLive.collectAsState(initial = false)
     LaunchedEffect(inCall) {
         if (inCall && !CallNotifier.canShowLive(context)) calls.hangUp()
     }
-    Dialog(
+    CallDialog(
         onDismissRequest = {},
         properties = DialogProperties(
             dismissOnBackPress = false,

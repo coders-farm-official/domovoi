@@ -128,9 +128,11 @@ fun liveCallTitle(dropin: com.domovoi.app.dropin.DropinCallClient.CallState, awa
 
 /**
  * A call that is on must be seen: a screen of the app (which always has Hang
- * up) or a Hang up in the shade. With neither, it ends.
+ * up) or a Hang up in the shade. With neither, it ends, after the bounded
+ * grace of a picker the app itself opened ([PickerGrace]).
  */
-fun callUnseen(screens: Int, hangUpInShade: Boolean): Boolean = screens <= 0 && !hangUpInShade
+fun callUnseen(screens: Int, hangUpInShade: Boolean, inPicker: Boolean = false): Boolean =
+    screens <= 0 && !hangUpInShade && !inPicker
 
 /** Said wherever a call is on and its notification can't show. */
 const val LEAVING_ENDS_CALL = "Notifications are off, so leaving the app ends the call."

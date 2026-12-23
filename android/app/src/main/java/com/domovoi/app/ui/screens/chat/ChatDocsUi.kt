@@ -59,11 +59,11 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.domovoi.app.assistant.docs.DocPdf
 import com.domovoi.app.assistant.docs.PdfBlock
 import com.domovoi.app.assistant.docs.PhonePdfText
+import com.domovoi.app.calls.CallDialog
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -204,7 +204,7 @@ internal fun SourceSheet(source: SourceView, onClose: () -> Unit) {
             boxes = PhonePdfText.page(file, index)?.let { DocPdf.boxesFor(it, source.match) }.orEmpty()
         }
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    CallDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = Domovoi.colors.canvas) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

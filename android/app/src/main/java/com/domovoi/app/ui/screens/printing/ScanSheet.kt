@@ -11,7 +11,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.ui.components.SectionLabel
 import com.domovoi.app.ui.components.runAction
 import com.domovoi.app.ui.screens.settings.SettingsDropdown
@@ -99,7 +99,7 @@ internal fun ScanSheet(
         follow(start, keepGoing = ::scanSheetPolls, fetch = { io.scan(scanId) }, onEach = ::land)
     }
 
-    ModalBottomSheet(
+    CallSheet(
         onDismissRequest = {
             // Leaving mid-scan cancels it, so nothing is half-saved behind the person's back.
             scan?.takeIf { !it.finished }?.let { s -> app.scope.launch { runAction { io.scanCancel(s.id) } } }

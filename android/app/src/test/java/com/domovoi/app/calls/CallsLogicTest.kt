@@ -87,6 +87,7 @@ class CallsLogicTest {
         assertTrue("off screen with no Hang up in the shade", callUnseen(screens = 0, hangUpInShade = false))
         assertFalse(callUnseen(screens = 0, hangUpInShade = true))
         assertFalse("the app on screen has its own Hang up", callUnseen(screens = 1, hangUpInShade = false))
+        assertFalse("its own picker is up", callUnseen(screens = 0, hangUpInShade = false, inPicker = true))
     }
 
     @Test fun aRefusedListenBacksOff() {

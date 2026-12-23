@@ -3,6 +3,8 @@ package com.domovoi.app.calls
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.AudioManager
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import com.domovoi.app.data.Prefs
 import com.domovoi.app.dropin.DropinCallClient
@@ -943,9 +945,25 @@ class CallsController(
     /** Screens of the app now showing; each has Hang up while a call is on. */
     private val screens = MutableStateFlow(0)
 
-    fun screenShown() = screens.update { it + 1 }
+    // Coming back also ends a picker's grace. Here and not at resume: a
+    // result arrives before that, and may open a picker of its own.
+    fun screenShown() {
+        picker.back()
+        screens.update { it + 1 }
+    }
 
     fun screenGone() = screens.update { (it - 1).coerceAtLeast(0) }
+
+    private val picker = PickerGrace(SystemClock::elapsedRealtime)
+
+    /** One of the app's screens started something with [action]. */
+    fun appStarted(action: String?) = picker.opened(action, screens.value > 0)
+
+    /** The person touched one of the app's screens: it is in front. */
+    fun appTouched() = picker.back()
+
+    private fun screenOn(): Boolean =
+        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == true
 
     /** [CallLiveService] is in the foreground with its notification. */
     @Volatile var shadeHeld = false
@@ -983,7 +1001,7 @@ class CallsController(
                     while (live) {
                         // Grace for a rotation, and for the service to start.
                         delay(UNSEEN_GRACE_MS)
-                        if (callUnseen(screens.value, shadeHeld && CallNotifier.canShowLive(context))) {
+                        if (callUnseen(screens.value, shadeHeld && CallNotifier.canShowLive(context), picker.holds(screenOn()))) {
                             Log.i(TAG, "ending a call nothing could show")
                             endLiveCall()
                         }
