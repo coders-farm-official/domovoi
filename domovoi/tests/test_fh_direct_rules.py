@@ -430,3 +430,35 @@ def test_no_public_text_names_the_library() -> None:
               REPO / "domovoi" / "friend_houses" / "direct.py", REPO / "domovoi" / "friend_houses" / "direct_wire.py"]
     for p in public:
         assert banned not in p.read_text(encoding="utf-8").lower(), p.name
+
+
+async def test_a_cleanup_uses_only_an_image_of_this_very_code(monkeypatch) -> None:
+    """prepare_existing: an old router mapping is never a reason to build."""
+    from types import SimpleNamespace
+
+    from domovoi.friend_houses import direct_runtime as drt
+
+    async def nothing():
+        return None
+
+    async def recorded():
+        return "sha256:abc"
+
+    have = {"sha": "old"}
+
+    async def info(ref):
+        return SimpleNamespace(image_id=ref, build_sha=have["sha"])
+
+    async def never():
+        raise AssertionError("built")
+
+    monkeypatch.setattr(drt, "_names_ready", nothing)
+    monkeypatch.setattr(drt, "_recorded", recorded)
+    monkeypatch.setattr(drt, "image_info", info)
+    monkeypatch.setattr(drt, "remove", nothing)
+    monkeypatch.setattr(drt, "build_sha", lambda: "new")
+    monkeypatch.setattr(drt, "ensure_image", never)
+    with pytest.raises(drt.NotInstalled):
+        await drt.prepare_existing()
+    have["sha"] = "new"
+    assert await drt.prepare_existing() == "sha256:abc"

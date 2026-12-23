@@ -1016,9 +1016,10 @@ PC. Release from a `main` whose CI run is green ("CI", above); pushing a
 tag starts no workflow. The `android/release.json` commit the app path
 makes changes only that file, on top of the release commit whose CI
 passed. The release workflow makes it on its own branch,
-`release/v<version>`, never on `main`: the tag and `stable` point at it
-at once, and `main` gets it through a pull request the workflow opens
-(step 9 below). GitHub runs no workflow for a push or pull request made
+`release/v<version>`, never on `main`: the tag points at it at once,
+and `main` gets it through a pull request the workflow opens right after
+signing (step 9 below); the release is finished, and `stable` moves, only
+after that pull request merges. GitHub runs no workflow for a push or pull request made
 with a workflow's own token, so the workflow starts CI on that branch
 itself (`workflow_dispatch`, the one event it may start). Pushed by the
 release scripts on the owner's PC (the fallback), it goes to the branch
@@ -1078,17 +1079,21 @@ switched off; that step is gone.
    `version_code` divided by ten). Its summary shows the plan.
 5. GitHub then asks for the `release` environment's approval: **Review
    deployments → release → Approve and deploy**. Nothing is signed or
-   published before that.
+   published before that. A release that doesn't change the app asks once.
+   One that does asks twice: first for **sign and publish the app**, then,
+   after its pull request is merged (step 9), for **finish the release**.
 6. When the app changed, the **build-app** job (Linux, no secrets) has
    built the unsigned APKs from that commit in the pinned image
    (`android/build-env`; the same bytes CI's reproducibility check and
-   F-Droid build). The **release** job (Windows) takes them, and
+   F-Droid build). The **sign-app** job (Windows) takes them, and
    `android/scripts/release.ps1 -SkipBuild` signs them with the
    keystore from the environment's secrets (`--alignment-preserved`, then
    `apksigcopier compare`), commits `android/release.json`
    on the branch `release/v<version>` (which the job makes at the
    dispatched commit), pushes it with its tag and publishes the release
-   with the APKs (step 2 below). Then, always, `finish_release.py --signing-agent` (what
+   with the APKs, not marked Latest yet (step 2 below). Then the
+   **release** job ("finish the release", its own approval) runs, after the
+   pull request is merged (step 9). Always, `finish_release.py --signing-agent` (what
    `finish-release.sh` runs) builds the Windows Setup from the tag, signs it with the release key
    (loaded into an `ssh-agent` for that one step: no key file, no prompt),
    publishes the files, checks them and moves `stable` (step 3 below). The
@@ -1141,24 +1146,34 @@ switched off; that step is gone.
    provenance by **Re-run failed jobs** on that release's own run, while
    GitHub keeps it. How a user checks a file:
    [SECURITY.md, "Verifying a release"](../SECURITY.md#verifying-a-release).
-9. **Only when the app changed: the release's pull request.** The
+9. **Only when the app changed: the release's pull request.** Between
+   signing and finishing, the
    **release-pr** job (Linux, no secrets) opens the pull request
    `release/v<version>` → `main` ("android: release v<version>"; its only
    change is `android/release.json`), starts CI on that branch
    (`workflow_dispatch`; the pull request itself starts none, being
    opened by the workflow's own token) and turns on auto-merge with a
-   merge commit. The run doesn't wait for it. **Approve it** (its author
+   merge commit. The **finish the release** job waits for that merge
+   (`finish_release.py --wait-for-main`, up to an hour) because
+   `windows/build.ps1 -Pin` takes only a tag on `main`'s history. **Approve
+   the pull request** (its author
    is `github-actions[bot]`, so the owner's review counts); it merges once
    `ci passed` is green. Never squash or rebase it: the tag's commit, and
-   so `stable`, must stay on `main`'s history. If the job's summary lists
+   so `stable`, must stay on `main`'s history. Approve **finish the
+   release** once it has merged (or before: the job then waits). If it gave
+   up waiting, merge the pull request and use **Re-run failed jobs** on the
+   same run (it asks for the approval again; if the run's build artifacts
+   have expired, after 30 days, use **Re-run all jobs**, which builds them
+   again and finishes at the tag). Until then the release is not
+   Latest: `releases/latest` still gives the release before. If the job's summary lists
    a step **By hand** (GitHub refused the workflow's token), do that one:
    open the pull request from the compare link it gives (then another
    maintainer approves it), start **Actions → ci → Run workflow** on
    `release/v<version>`, or merge with **Create a merge commit**. If
    `ci passed` doesn't show on the pull request, run CI on the branch the
-   same way. Until it merges, `stable` (at the tag) is one commit ahead of
-   `main`, and houses on `main` still hand phones the previous app; the
-   next release's plan refuses to start until it is merged.
+   same way. Until it merges, houses on `main` still hand phones the
+   previous app and `stable` hasn't moved; the next release's plan refuses
+   to start until it is merged.
 
 Every check the scripts make still runs; the workflow adds the plan, and a
 check that the release key's secrets load and are the key the commit pins
@@ -1175,8 +1190,9 @@ push. Then:
 - **After a push** (the tag, or the app's `android/release.json` commit
   on `release/v<version>` and its tag, are on GitHub): **Re-run failed
   jobs**, or run the workflow again on `main` while its tip is still the
-  commit the run was started on (for the app path, before the release's
-  pull request is merged). The plan sees the tag and finishes the release from it:
+  commit the run was started on (for the app path that is only before the
+  release's pull request is merged; after it, only **Re-run failed jobs**
+  works). The plan sees the tag and finishes the release from it:
   finish-release replaces its files (`--clobber`) and moves `stable` only
   forward; nothing is signed with the app key again.
 - **The app path, pushed but its APKs not published** (`release.ps1`
@@ -1214,8 +1230,8 @@ workflow runs the same scripts. In order:
    committed meanwhile), pushes that commit, its tag `v<pyproject version>`
    and the app tag `app-<versionName>` on the build commit together, and
    publishes the release on that tag with the APKs, as a full release
-   marked Latest (release candidates too; `-Prerelease` makes it a
-   pre-release). `-NoPublish` is its dry run.
+   (release candidates too; `-Prerelease` makes it a pre-release), not yet
+   marked Latest: step 3 does that. `-NoPublish` is its dry run.
    It pushes to the branch checked out. From `main`, that push is refused
    while the rule *Main through pull requests* is on: switch it off for
    that push (**Settings → Rules → Main through pull requests →
@@ -1225,7 +1241,8 @@ workflow runs the same scripts. In order:
    `git push -u origin release/v<version>`, then the script; then open the
    pull request into `main` yourself, which another maintainer must
    approve (an author can't approve their own), and merge it with a merge
-   commit.
+   commit **before step 3** (the Setup is built only from a tag on
+   `main`'s history).
    [android/README.md, "Publishing a release"](../android/README.md#publishing-a-release-the-app-every-domovoi-server-hands-out)
    has the details. Skip this step for a server and Windows release.
 3. **`scripts/release/finish-release.ps1`** from a clean checkout at the

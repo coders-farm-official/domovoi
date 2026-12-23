@@ -64,6 +64,11 @@ interface AwayKeyBook {
     /** Keep [e] for [server] (null: wipe it). True once it is on disk. */
     fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean
 
+    /** Drop [server]'s keys only to set away chat up again straight away (the
+     *  at-home check): messages waiting on the phone stay (AwayKeptStore).
+     *  Turning away chat off is [rememberAwayEnrolment] null, which wipes them. */
+    fun dropAwayKeysForSetUpAgain(server: String): Boolean = rememberAwayEnrolment(server, null)
+
     /** Bumped by every wipe of away keys, for any server and for any
      *  reason (turned off, unpaired, a new token, starting over, a replaced
      *  pin, a forgotten server), even when nothing was kept yet. */
@@ -359,9 +364,9 @@ object AwayEnroll {
     /** Turn away chat off for this phone: the house revokes its keys
      *  (always `{"ok": true}`), and the phone wipes them whatever the house
      *  answered. True when the house heard it. */
-    suspend fun unenroll(http: AwayHttp, book: AwayKeyBook, server: String): Boolean {
+    suspend fun unenroll(http: AwayHttp, book: AwayKeyBook, server: String, settingUpAgain: Boolean = false): Boolean {
         val told = runCatching { http.delete(ENROLL) }.isSuccess
-        book.rememberAwayEnrolment(server, null)
+        if (settingUpAgain) book.dropAwayKeysForSetUpAgain(server) else book.rememberAwayEnrolment(server, null)
         // The card's DAC2 line goes with the keys, not at the next enrol.
         book.setAwayPqState(server, null)
         return told
@@ -570,7 +575,7 @@ object AwayEnroll {
             }
             AwayKeyCheck.NOT_OURS -> {
                 log("away chat: the house holds keys for this phone that aren't its own (${c.code}); setting it up again")
-                unenroll(http, book, server)
+                unenroll(http, book, server, settingUpAgain = true)
                 HomeCheck.SetUpAgain(enrolAgain())
             }
         }

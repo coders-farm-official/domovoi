@@ -52,10 +52,14 @@ ROOM = "phone-android-test1"
 
 
 def _pcm(seconds: float = 1.0) -> bytes:
-    """A quiet 220 Hz tone: enough samples to count as speech-length."""
+    """A quiet 220 Hz tone, then the pause a capture ends on: enough samples
+    to count as speech-length, and something said in it (a lone "pause" with
+    nothing said is the speech hint coming back)."""
     n = int(16_000 * seconds)
     t = np.arange(n) / 16_000
-    return (np.sin(2 * np.pi * 220 * t) * 2000).astype("<i2").tobytes()
+    tone = np.sin(2 * np.pi * 220 * t) * 2000
+    tone[int(n * 0.7):] = 0
+    return tone.astype("<i2").tobytes()
 
 
 def _wav(pcm: bytes, rate: int = 16_000, channels: int = 1) -> bytes:
@@ -879,6 +883,14 @@ async def test_a_core_that_is_down_is_a_plain_502(monkeypatch) -> None:
 
     monkeypatch.setattr(chat_api, "_core_client", lambda: _Down())
     install_fake_db(monkeypatch, admin=False)
+    # The thread check comes first: let it pass, so this test doesn't depend
+    # on an earlier test having made thread 1.
+    from domovoi import chat_access
+
+    async def thread_ok(*_a, **_kw):
+        return SimpleNamespace(id=1)
+
+    monkeypatch.setattr(chat_access, "thread_for", thread_ok)
     async with _web() as web:
         r = await web.post(
             "/api/chat/threads/1/voice",

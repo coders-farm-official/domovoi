@@ -35,6 +35,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from domovoi.drafts.blocks import strip_links
+
 #: The kinds read aloud (spreadsheets are left out: a sheet read aloud is
 #: a list of numbers, nobody's idea of a document).
 READABLE_EXTS = frozenset({".pdf", ".docx", ".odt", ".txt", ".text", ".md", ".markdown",
@@ -275,11 +277,12 @@ def find_near(query: str, root: Path | None = None) -> list[Doc]:
 
 # ─── Making text speakable ──────────────────────────────────────────────
 
-_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+# Each run of spaces has one place to go: "\s*\|?\s*" read a long one in
+# every split of it, which took seconds (a line can be a whole document).
+_TABLE_RULE = re.compile(r"^\s*(?:\|\s*)?:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*(?:\|\s*)?$")
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+")
 _BULLET = re.compile(r"^\s*(?:[-*+•▪◦‣]|\(?[0-9]{1,3}[.)]|\(?[a-z][.)])\s+")
 _EMPHASIS = re.compile(r"(\*\*|__|\*|`)")
-_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _SPACES = re.compile(r"\s+")
 _SENTENCE_END = re.compile(r"(?<=[.!?…])[\"')\]]*\s+(?=[\"'(\[]?[A-Z0-9])")
 
@@ -289,7 +292,7 @@ def clean_line(line: str) -> str:
     s = line.strip()
     if not s or _TABLE_RULE.match(s):
         return ""
-    s = _LINK.sub(r"\1", s)
+    s = strip_links(s, need_label=True)
     s = _HEADING.sub("", s)
     s = _BULLET.sub("", s)
     if s.startswith("|") or s.count("|") >= 2:
@@ -403,7 +406,8 @@ async def load(rel: str, root: Path | None = None) -> Spoken:
             raise ReadRefused("That document has no text I can read aloud.") from None
         raise ReadRefused("I couldn't read that document.") from None
     parts = result.get("parts") or []
-    sentences = sentences_of(parts)
+    # Off the event loop: a document may be millions of characters.
+    sentences = await asyncio.to_thread(sentences_of, parts)
     if not sentences:
         raise ReadRefused("That document has no text I can read aloud.")
     pdf_pages = None

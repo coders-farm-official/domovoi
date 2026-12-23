@@ -136,8 +136,12 @@ PUBLISHED: dict[str, PublishedWord] = {
     ),
 }
 
+#: The rooms' own models, kept in the same folder as the words on a phone
+#: (RoomModels.BASE): a word by one of these names would replace one.
+_BASE_MODEL_SLUGS = frozenset({"melspectrogram", "embedding_model", "silero_vad"})
+
 #: Slugs a household's trained word may not take.
-RESERVED_SLUGS = STOCK_SLUGS | frozenset(PUBLISHED)
+RESERVED_SLUGS = STOCK_SLUGS | frozenset(PUBLISHED) | _BASE_MODEL_SLUGS
 
 
 def is_reserved_slug(slug: str) -> bool:

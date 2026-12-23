@@ -1567,6 +1567,11 @@ ends, seeded by the `artist` you pass (else `now_playing_data["artist"]` or
 `["channel"]`, else an "Artist - Song" title). Pass the artist when you
 know it. A plugin that isn't a streaming-search provider (a radio station)
 gets no follow-on.
+A `play_url` of an internet stream made during a voice or chat turn is also
+watched: queued is not playing. If it isn't moving within about 20 seconds,
+the core stops the room and says so. A streaming-search provider's song is
+asked about ("Should I try another version?"), and "yes" calls your
+`search` and then `stream` with another upload of it.
 On MPD failure you get a Response with no `music_action` and a spoken
 fallback. **Under `INTERNET_ACCESS=never`** a `stream_url` whose host is
 not on the house network is refused before it reaches MPD (the room's MPD

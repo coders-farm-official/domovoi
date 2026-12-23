@@ -33,6 +33,7 @@ status message.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -384,7 +385,7 @@ class PrintingHandler(Handler):
         except devices.DeviceError as e:
             return self._reply(ctx, _said(self._no_printer_text(str(e), admin=ctx.proven_admin)))
         title = "%s v%d" % (d.title, d.version)
-        path = drafts.pdf_to_temp(d)
+        path = await asyncio.to_thread(drafts.pdf_to_temp, d)
         try:
             pages, r = await jobs.count_pages(path, filename="draft.pdf", title=title, row=row, wanted=wanted)
             lim = await store.get_limits()
@@ -410,7 +411,7 @@ class PrintingHandler(Handler):
             d = await drafts.get(s, int(data.get("draft") or 0), int(data.get("version") or 0))
         if d is None:
             return self._reply(ctx, "That draft isn't in the chat any more.")
-        path = drafts.pdf_to_temp(d)
+        path = await asyncio.to_thread(drafts.pdf_to_temp, d)
         try:
             await jobs.submit(path, filename="%s.pdf" % d.title[:80], title=str(data.get("title") or d.title),
                               printer_id=data.get("printer_id"), wanted=data.get("wanted") or {}, who=self._who(ctx))

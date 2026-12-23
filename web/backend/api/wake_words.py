@@ -59,7 +59,7 @@ from domovoi.admin_auth import (
     require_device_media,
 )
 from domovoi import wake_clip_quality as wq
-from domovoi import wake_default
+from domovoi import wake_default, wake_model_card
 from web.backend.api.files_security import os_error_detail
 from domovoi.canned_sounds import wake_slug
 from domovoi.config import settings
@@ -73,6 +73,7 @@ from web.backend.domovoi_client import (
     get_admin,
     get_admin_bytes,
     post_admin,
+    post_admin_raw,
     put_admin,
 )
 
@@ -110,6 +111,9 @@ class WakeWord(BaseModel):
     # "Tune Domovoi": the published word this is the household's own copy
     # of (domovoi_v1), else None. Private to the house.
     tuned_from: str | None = None
+    # Added from a file (another house's Download): used as it is, so it
+    # takes no recordings and isn't trained here.
+    imported: bool = False
 
 
 class WakeWordCreate(BaseModel):
@@ -307,11 +311,26 @@ def _trained_with(row: dict) -> tuple[int | None, str | None]:
 
 
 async def _with_new_clips(rows: list[dict]) -> list[WakeWord]:
-    def _read() -> list[tuple[int, tuple[int | None, str | None]]]:
-        return [(_new_clips(r), _trained_with(r)) for r in rows]
+    def _read() -> list[tuple[int, tuple[int | None, str | None], bool]]:
+        return [(_new_clips(r), _trained_with(r), _is_imported(r)) for r in rows]
 
     info = await asyncio.to_thread(_read)
-    return [_to_model(r, new_clips=n, trained=t) for r, (n, t) in zip(rows, info)]
+    return [_to_model(r, new_clips=n, trained=t, imported=i)
+            for r, (n, t, i) in zip(rows, info)]
+
+
+def _is_imported(row: dict) -> bool:
+    return wake_model_card.imported(row["slug"]) is not None
+
+
+async def _refuse_imported(row: dict | None) -> None:
+    """A word added from a file is never trained over."""
+    if row is not None and await asyncio.to_thread(_is_imported, row):
+        raise HTTPException(
+            status_code=409,
+            detail=(f"“{row['name']}” was added from a file, so it can't be trained here; "
+                    "create a new wake word instead."),
+        )
 
 
 async def _resync_clip_count(wake_word_id: int, cdir: Path) -> int:
@@ -325,7 +344,8 @@ async def _resync_clip_count(wake_word_id: int, cdir: Path) -> int:
 
 
 def _to_model(row: dict, *, new_clips: int = 0,
-              trained: tuple[int | None, str | None] | None = None) -> WakeWord:
+              trained: tuple[int | None, str | None] | None = None,
+              imported: bool = False) -> WakeWord:
     if trained is None:
         trained = ((int(row["trained_clips"]), "model")
                    if row.get("model_ref") and row.get("trained_clips") is not None
@@ -333,6 +353,7 @@ def _to_model(row: dict, *, new_clips: int = 0,
     from domovoi import wake_tuning
 
     return WakeWord(
+        imported=imported,
         tuned_from=wake_tuning.base_of(row.get("slug")),
         new_clips=new_clips,
         synthetic_only=bool(row.get("synthetic_only")),
@@ -404,6 +425,41 @@ async def create_wake_word(payload: WakeWordCreate) -> WakeWord:
         "status": "recording", "source_room_id": payload.source_room_id,
         "clip_count": 0, "error": None, "synthetic_only": payload.synthetic_only,
     })
+
+
+# ─── "Add a wake word from a file" ────────────────────────────────────────
+# The core checks and stores it (domovoi/wake_import.py); these pass the zip
+# on with the caller's credentials. The body is read here, after the gate.
+
+
+@router.post("/import/check", dependencies=[Depends(require_admin_security)])
+async def import_check(request: Request):
+    """Look inside a wake word zip (the request body) without adding it:
+    its model card, licence notice and a suggested name. Proxies the core;
+    its one-sentence refusals pass through."""
+    status, payload = await post_admin_raw(
+        "/v1/admin/wake/import/check", await request.body(),
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
+@router.post("/import", status_code=201, dependencies=[Depends(require_admin_security)])
+async def import_wake_word(
+    request: Request,
+    name: str = Query(..., max_length=80),
+    phrase: str = Query(..., max_length=120),
+    threshold: float = Query(0.7, ge=0.3, le=0.95),
+):
+    """Add the wake word in a Download zip (the request body) under
+    ``name``. Proxies the core, which checks the file again; ``409`` for a
+    name that is taken or reserved."""
+    status, payload = await post_admin_raw(
+        "/v1/admin/wake/import", await request.body(),
+        params={"name": name, "phrase": phrase, "threshold": threshold},
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
 
 
 # ─── Training on/off: "Turn on wake-word training" ─────────────────────────
@@ -558,6 +614,7 @@ async def train_wake_word(wake_word_id: int) -> WakeWord:
     only the selected set)."""
     min_clips = settings.wake_word_min_clips
     row0 = await _row_or_404(wake_word_id)
+    await _refuse_imported(row0)
     # Gate on SELECTED clips — the curated set is what actually trains. A
     # synthetic-voices-only word uses no clips, so it has no minimum.
     cdir = _guarded_clip_dir(row0["slug"])
@@ -610,6 +667,7 @@ async def synthetic_copy(wake_word_id: int) -> WakeWord:
     two can be compared room by room. 409 when the copy exists already
     (train it from its own row) or the word is itself synthetic-only."""
     src = await _row_or_404(wake_word_id)
+    await _refuse_imported(src)
     if src.get("synthetic_only"):
         raise HTTPException(
             status_code=409,
@@ -1091,7 +1149,7 @@ async def delete_wake_word(wake_word_id: int, request: Request) -> None:
     # to the wake dirs so a crafted slug can't delete arbitrary files.
     slug = removed["slug"]
     mdir = _models_dir().resolve()
-    for suffix in (".onnx", ".onnx.json"):
+    for suffix in (".onnx", ".onnx.json", ".import"):
         f = (mdir / f"{slug}{suffix}").resolve()
         try:
             f.relative_to(mdir)

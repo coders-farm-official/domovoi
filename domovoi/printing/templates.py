@@ -49,6 +49,8 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from domovoi.drafts.blocks import strip_links
+
 MARGIN = 0.75 * inch
 LIGHT_GREY_NOTE = "Very light greys (under about 10-15%) may not print on some lasers."
 
@@ -223,16 +225,46 @@ def _numbered(canv, doc) -> None:
 
 
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
-_ITALIC = re.compile(r"(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])")
+# The two ends of "*italic*", found separately (:func:`_italic`).
+_ITALIC_OPEN = re.compile(r"(?<![*\w])\*(?!\s)")
+_ITALIC_CLOSE = re.compile(r"(?<!\s)\*(?![*\w])")
 _CODE = re.compile(r"`([^`]+)`")
-_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+
+
+def _italic(s: str) -> str:
+    r"""``*words*`` as ``<i>words</i>``: exactly
+    ``(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])``, in one pass. The
+    pattern read on to the end of the line from every "*" with no partner."""
+    closes = [m.start() for m in _ITALIC_CLOSE.finditer(s)]
+    out: list[str] = []
+    done = i = 0
+    newline = -1  # the first "\n" at or after the last place looked from
+    for m in _ITALIC_OPEN.finditer(s):
+        start = m.start()
+        if start < done:
+            continue
+        while i < len(closes) and closes[i] < start + 2:
+            i += 1
+        if i == len(closes):
+            break
+        if newline <= start:
+            newline = s.find("\n", start + 1)
+            newline = len(s) if newline < 0 else newline
+        end = closes[i]
+        if newline < end:
+            continue
+        out.append(s[done:start])
+        out.append(f"<i>{s[start + 1:end]}</i>")
+        done = end + 1
+    out.append(s[done:])
+    return "".join(out)
 
 
 def _inline(text: str) -> str:
     s = html.escape(text, quote=False)
-    s = _LINK.sub(r"\1", s)
+    s = strip_links(s, need_label=True, need_target=True)
     s = _BOLD.sub(r"<b>\1</b>", s)
-    s = _ITALIC.sub(r"<i>\1</i>", s)
+    s = _italic(s)
     s = _CODE.sub(r"<font face='Courier'>\1</font>", s)
     return s
 

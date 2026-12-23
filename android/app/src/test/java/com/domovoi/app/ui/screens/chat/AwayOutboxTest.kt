@@ -275,7 +275,7 @@ class AwayOutboxTest {
     @Test fun theChatWiresWritingAndThePlaceholderCleanup() {
         val root = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val src = File(root, "com/domovoi/app/ui/screens/chat/AwayChatPlace.kt").readText()
-        assertTrue(src.contains("onWriting = { entry.mayHaveSent = true }"))
+        assertTrue(Regex("""onWriting = \{\s*entry\.mayHaveSent = true""").containsMatchIn(src))
         assertTrue(src.contains("catch (c: kotlinx.coroutines.CancellationException)"))
         // The marker's headline comes from awayNotSentHeadline (AwayUnsent.kt: MAY_HAVE_BEEN_SENT when a try may have written it).
         assertTrue(src.contains("awayNotSentHeadline(e)"))
