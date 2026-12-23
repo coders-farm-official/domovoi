@@ -166,6 +166,18 @@ LIMIT_PLACE = "Settings → Household → People"
 #: Patched by tests.
 _disk_usage = shutil.disk_usage
 
+#: A chunk bigger than this is hashed in a worker thread (a smaller one
+#: costs less than the hand-over).
+HASH_ON_LOOP_MAX = 1 * MiB
+
+
+async def _off(fn: Any, *args: Any) -> Any:
+    """``fn(*args)`` in a worker thread. Every disk call these routes make
+    goes through one: on a busy or slow disk a single ``stat`` or
+    ``disk_usage`` can take seconds, and on the loop that stops the whole
+    server (the watchdog then restarts it)."""
+    return await anyio.to_thread.run_sync(functools.partial(fn, *args))
+
 
 # ─── Refusals ────────────────────────────────────────────────────────────
 
@@ -328,9 +340,10 @@ def present_roots() -> dict[str, Path]:
     return out
 
 
-def _invalidate(*libs: str) -> None:
+async def _invalidate(*libs: str) -> None:
+    """Drop the listings of ``libs`` (it deletes their kept files on disk)."""
     for lib in set(libs):
-        listing_cache.invalidate(LIBRARIES[lib])
+        await _off(listing_cache.invalidate, LIBRARIES[lib])
 
 
 def reserve_bytes(total: int) -> int:
@@ -454,7 +467,7 @@ async def ensure_limit(s: Any, person_id: int, root: Path) -> tuple[int, str]:
                            {"p": person_id})).first()
     if row is not None:
         return int(row[0]), str(row[1])
-    default = default_limit(root)
+    default = await _off(default_limit, root)
     await s.execute(text("INSERT INTO phone_backup_limits (person_id, limit_bytes, set_by) "
                          "VALUES (:p, :b, 'default') ON CONFLICT (person_id) DO NOTHING"),
                     {"p": person_id, "b": default})
@@ -532,7 +545,7 @@ async def reconcile(person_id: int, *, force: bool = False) -> int:
     if not force and now - _RECONCILED.get(person_id, -RECONCILE_EVERY_SEC) < RECONCILE_EVERY_SEC:
         return 0
     _RECONCILED[person_id] = now
-    roots = present_roots()
+    roots = await _off(present_roots)
     if not roots:
         return 0
     async with session_scope() as s:
@@ -811,8 +824,8 @@ async def replaceable(s: Any, folder: Folder, rel: str, replaces: str) -> tuple[
     row = await _manifest_row(s, folder.id, rel)
     if row is None or row.sha256 != replaces:
         raise not_replaceable(NOT_THIS_EDIT)
-    p = await anyio.to_thread.run_sync(_intact, present_roots().get(row.library), row.stored_rel,
-                                       row.stored_stamp)
+    p = await _off(_intact, (await _off(present_roots)).get(row.library), row.stored_rel,
+                   row.stored_stamp)
     if p is None:
         raise not_replaceable(CHANGED_ON_HOUSE)
     return row, p
@@ -874,7 +887,7 @@ def place_over(root: Path, target: Path, stamp: str, *, part: Path | None = None
 async def status(request: Request) -> dict[str, Any]:
     """Everything the phone's backup screen shows before it starts."""
     caller = await paced_caller(request)
-    pictures = pictures_root()
+    pictures = await _off(pictures_root)
     await reconcile(caller.person_id)
     async with session_scope() as s:
         bid, person_dir, device_dir = await backup_device(s, caller)
@@ -887,8 +900,9 @@ async def status(request: Request) -> dict[str, Any]:
             "GROUP BY fo.id ORDER BY fo.id"), {"b": bid})).all()
         last = (await s.execute(text("SELECT last_backup_at FROM phone_backup_devices WHERE id = :b"),
                                 {"b": bid})).scalar_one_or_none()
-    d = disk(pictures)
-    videos = present_roots().get(VIDEOS)
+    d = await _off(disk, pictures)
+    videos = (await _off(present_roots)).get(VIDEOS)
+    videos_disk = await _off(disk, videos) if videos is not None else None
 
     def vpath(parts: list[str]) -> str | None:
         return house_path(parts, VIDEOS) if videos is not None else None
@@ -908,7 +922,7 @@ async def status(request: Request) -> dict[str, Any]:
         "limit_reached": used >= limit,
         "limit_message": limit_message(limit) if used >= limit else None,
         "house_disk": d,
-        "videos_disk": disk(videos) if videos is not None else None,
+        "videos_disk": videos_disk,
         "last_backup_at": last.isoformat() if last else None,
         "folders": [{"id": int(r[0]), "key": r[1], "label": r[2],
                      "house_path": house_path([BACKUP_DIR, person_dir, device_dir, r[3]]),
@@ -934,7 +948,7 @@ class FolderIn(BaseModel):
 async def add_folder(request: Request, body: FolderIn) -> dict[str, Any]:
     """Add a folder to back up (the same key again: the same folder)."""
     caller = await paced_caller(request)
-    pictures = pictures_root()
+    pictures = await _off(pictures_root)
     async with session_scope() as s:
         bid, person_dir, device_dir = await backup_device(s, caller)
         row = (await s.execute(text(
@@ -961,10 +975,10 @@ async def add_folder(request: Request, body: FolderIn) -> dict[str, Any]:
             created = False
     parts = [BACKUP_DIR, person_dir, device_dir, str(row[2])]
     await anyio.to_thread.run_sync(_make_dirs, pictures, parts)
-    _invalidate(PICTURES)
+    await _invalidate(PICTURES)
     # The folder's Videos side is made when its first video lands.
     return {"id": int(row[0]), "key": body.key, "label": row[1], "house_path": house_path(parts),
-            "videos_house_path": house_path(parts, VIDEOS) if VIDEOS in present_roots() else None,
+            "videos_house_path": house_path(parts, VIDEOS) if VIDEOS in await _off(present_roots) else None,
             "created": created}
 
 
@@ -1004,8 +1018,8 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
     A file with ``replaces_sha256`` (an edit) is ``have``, ``upload`` with
     ``"replaces": true``, or ``refused`` with ``not_replaceable``."""
     caller = await paced_caller(request)
-    pictures = pictures_root()
-    roots = present_roots()
+    pictures = await _off(pictures_root)
+    roots = await _off(present_roots)
     await reconcile(caller.person_id)
     results: list[dict[str, Any]] = []
     linked: set[str] = set()
@@ -1067,8 +1081,8 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
         limit, _ = await ensure_limit(s, caller.person_id, pictures)
         used = await used_bytes(s, caller.person_id)
     if linked:
-        _invalidate(*linked)
-    return {"files": results, "used_bytes": used, "limit_bytes": limit, "house_disk": disk(pictures)}
+        await _invalidate(*linked)
+    return {"files": results, "used_bytes": used, "limit_bytes": limit, "house_disk": await _off(disk, pictures)}
 
 
 async def _copy_of(s: Any, sql: str, params: dict[str, Any], roots: dict[str, Path]) -> Path | None:
@@ -1136,15 +1150,20 @@ def _staging_if_there(root: Path | None) -> Path | None:
     return d if d.is_dir() else None
 
 
+def _unstage(root: Path | None, part_name: str) -> None:
+    """Delete one part from ``root``'s staging folder, when it is there."""
+    staging = _staging_if_there(root)
+    if staging is not None:
+        (staging / part_name).unlink(missing_ok=True)
+
+
 async def _drop_stale(s: Any, device_id: str, roots: dict[str, Path]) -> None:
     stale = (await s.execute(text(
         "DELETE FROM phone_backup_uploads WHERE device_id = :d AND updated_at < now() - make_interval(secs => :w) "
         "RETURNING id, part_name, library"), {"d": device_id, "w": STALE_UPLOAD_SEC})).all()
     for r in stale:
         _HASHERS.pop(str(r[0]), None)
-        staging = _staging_if_there(roots.get(str(r[2])))
-        if staging is not None:
-            (staging / str(r[1])).unlink(missing_ok=True)
+        await _off(_unstage, roots.get(str(r[2])), str(r[1]))
     # Bytes whose upload row went another way (its person was forgotten,
     # a crash between the two): at most once an hour, anything older than
     # the stale age that no upload names.
@@ -1189,16 +1208,16 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
     if body.size > MAX_FILE_BYTES:
         raise BackupRefused(413, "too_big", f"Files over {fmt_size(MAX_FILE_BYTES)} aren't backed up.",
                             max_file_bytes=MAX_FILE_BYTES)
-    pictures = pictures_root()
+    pictures = await _off(pictures_root)
     # Videos to the Videos folder, everything else to Pictures; the bytes
     # wait in that folder's own staging, so finishing is a move.
     lib = library_for(body.path)
-    root = library_root(lib)
-    staging = await anyio.to_thread.run_sync(staging_dir, root)
+    root = await _off(library_root, lib)
+    staging = await _off(staging_dir, root)
     async with session_scope() as s:
         folder = await folder_for(s, caller, body.folder_id)
         replaced = (await replaceable(s, folder, body.path, replaces))[0] if replaces is not None else None
-        await _drop_stale(s, caller.device_id, present_roots())
+        await _drop_stale(s, caller.device_id, await _off(present_roots))
         row = (await s.execute(text(
             "SELECT id, received, size_bytes, part_name, library FROM phone_backup_uploads "
             "WHERE folder_id = :f AND rel_path = :r AND sha256 = :h"),
@@ -1209,15 +1228,14 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
                 "SELECT replaces_sha256 FROM phone_backup_uploads WHERE id = :i"), {"i": row.id})).scalar_one_or_none()
         if row is not None and row.library != lib:
             # Staged for the other folder (an older house's choice): start again here.
-            other = _staging_if_there(present_roots().get(row.library))
+            other = (await _off(present_roots)).get(row.library)
             await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": row.id})
             _HASHERS.pop(row.id, None)
-            if other is not None:
-                (other / row.part_name).unlink(missing_ok=True)
+            await _off(_unstage, other, row.part_name)
             row = None
         if row is not None and int(row.size_bytes) == body.size and row.part_name:
             part = staging / row.part_name
-            if not part.is_file():
+            if not await _off(part.is_file):
                 await anyio.to_thread.run_sync(lambda: open(part, "wb").close())
                 await s.execute(text("UPDATE phone_backup_uploads SET received = 0, updated_at = now() "
                                      "WHERE id = :i"), {"i": row.id})
@@ -1240,7 +1258,7 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
         if row is not None:      # same content, a different size: a broken client; start again
             await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": row.id})
             _HASHERS.pop(row.id, None)
-            (staging / row.part_name).unlink(missing_ok=True)
+            await _off(functools.partial((staging / row.part_name).unlink, missing_ok=True))
         open_count = int((await s.execute(text(
             "SELECT COUNT(*) FROM phone_backup_uploads WHERE device_id = :d"), {"d": caller.device_id})).scalar_one())
         if open_count >= MAX_OPEN_UPLOADS:
@@ -1260,7 +1278,7 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
             if used + pending + body.size - freed > limit:
                 raise BackupRefused(403, "limit_reached", limit_message(limit), limit_bytes=limit,
                                     used_bytes=used, changed_by="admin")
-        _assert_room(root, body.size)
+        await _off(_assert_room, root, body.size)
         upload_id = secrets.token_urlsafe(18)
         part_name = f"{upload_id}.part"
         await anyio.to_thread.run_sync(lambda: open(staging / part_name, "xb").close())
@@ -1271,7 +1289,7 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
             ":p, :lib, :rh)"),
             {"i": upload_id, "f": folder.id, "d": caller.device_id, "r": body.path, "h": sha,
              "n": body.size, "m": body.mtime_ms, "p": part_name, "lib": lib, "rh": replaces})
-    _HASHERS[upload_id] = (hashlib.sha256(), 0, stamp_of(staging / part_name))
+    _HASHERS[upload_id] = (hashlib.sha256(), 0, await _off(stamp_of, staging / part_name))
     return {"upload_id": upload_id, "received": 0, "size": body.size, "chunk_max_bytes": CHUNK_MAX,
             "resumed": False}
 
@@ -1321,9 +1339,9 @@ async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., g
                                                           "bigger than a chunk may be.", received=received)
         if not data:
             return {"received": received, "size": size}
-        root = library_root(row.library)
-        _assert_room(root, len(data))
-        part = staging_dir(root) / row.part_name
+        root = await _off(library_root, row.library)
+        await _off(_assert_room, root, len(data))
+        part = await _off(staging_dir, root) / row.part_name
 
         def _write() -> tuple[str | None, str | None]:
             before = stamp_of(part)     # must be what the last chunk left (R8M-ARCHIVES-2)
@@ -1349,16 +1367,20 @@ async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., g
         # An entry is kept only for an upload row that is still there
         # (R8M-ARCHIVES-8): a chunk landing after the upload was deleted
         # must not put one back.
-        hasher = _HASHERS.get(upload_id)
+        # Taken out while it is updated (in a worker thread for a big
+        # chunk): a request cut off half way leaves no half-counted hash,
+        # and finish reads the file instead.
+        hasher = _HASHERS.pop(upload_id, None)
         # The running hash goes on only while every chunk went into the same
         # file: a part replaced between two chunks (another file now at its
         # name) drops it, and finish reads the file instead (R8M-ARCHIVES-2).
         if done.rowcount and hasher is not None and hasher[1] == offset \
                 and hasher[2] is not None and hasher[2] == before:
-            hasher[0].update(data)
+            if len(data) > HASH_ON_LOOP_MAX:
+                await _off(hasher[0].update, data)
+            else:
+                hasher[0].update(data)
             _HASHERS[upload_id] = (hasher[0], new, stamp)
-        else:
-            _HASHERS.pop(upload_id, None)
     return {"received": new, "size": size}
 
 
@@ -1387,15 +1409,15 @@ def _hash_file(p: Path) -> str:
 async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
     """Check the whole file against its sha256 and put it in place."""
     caller = await paced_caller(request)
-    pictures = pictures_root()
+    pictures = await _off(pictures_root)
     async with _lock(upload_id):
         async with session_scope() as s:
             row = await _own_upload(s, caller, upload_id)
             folder = await folder_for(s, caller, int(row.folder_id))
         lib = str(row.library)
-        root = library_root(lib)
-        roots = {**present_roots(), lib: root}
-        staging = await anyio.to_thread.run_sync(staging_dir, root)
+        root = await _off(library_root, lib)
+        roots = {**await _off(present_roots), lib: root}
+        staging = await _off(staging_dir, root)
         size, received = int(row.size_bytes), int(row.received)
         if received != size:
             raise BackupRefused(409, "not_complete", "Not all of this file has arrived yet.", received=received)
@@ -1411,7 +1433,7 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
         if await anyio.to_thread.run_sync(_part_is_plain, part, size):
             checked = await anyio.to_thread.run_sync(stamp_of, part)
             if hasher is not None and hasher[1] == size and hasher[2] is not None \
-                    and hasher[2] == stamp_of(part):
+                    and hasher[2] == checked:
                 got = hasher[0].hexdigest()
             else:
                 try:
@@ -1423,7 +1445,7 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
         if got != row.sha256 or checked is None:
             async with session_scope() as s:
                 await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
-            part.unlink(missing_ok=True)
+            await _off(functools.partial(part.unlink, missing_ok=True))
             raise BackupRefused(422, "hash_mismatch", "The file changed or was damaged on the way. "
                                                       "Start it again.")
         segs = check_rel_path(row.rel_path)
@@ -1500,8 +1522,8 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
             stored, stored_lib = (placed.stored_rel, lib) if placed else (previous.stored_rel, previous.library)
             limit, _ = await ensure_limit(s, caller.person_id, pictures)
             used = await used_bytes(s, caller.person_id)
-        part.unlink(missing_ok=True)
-    _invalidate(stored_lib)
+        await _off(functools.partial(part.unlink, missing_ok=True))
+    await _invalidate(stored_lib)
     # ``stored`` is relative to ``library``'s folder (Pictures or Videos).
     return {"status": "saved", "stored": stored, "library": stored_lib,
             "house_path": house_path(stored.split("/"), stored_lib),
@@ -1527,7 +1549,7 @@ async def remove_edit(request: Request, body: RemoveIn) -> dict[str, Any]:
     caller = await paced_caller(request)
     sha = _sha_or_400(body.sha256)
     check_rel_path(body.path)
-    pictures = pictures_root()
+    pictures = await _off(pictures_root)
     if not is_edit_name(body.path):
         raise not_replaceable(NOT_AN_EDIT)
     no_file = BackupRefused(404, "no_file", "There's no backed-up edit there any more.")
@@ -1539,14 +1561,18 @@ async def remove_edit(request: Request, body: RemoveIn) -> dict[str, Any]:
         if row is None:
             # A file there that this phone's backup didn't write (copied in
             # by hand, say) is kept, and said so; nothing there is a 404.
-            here = present_roots().get(library_for(body.path))
-            p = _stored_path(here, "/".join([*folder.parts, body.path])) if here is not None else None
-            if p is not None and await anyio.to_thread.run_sync(lambda: p.exists() or p.is_symlink()):
+            here = (await _off(present_roots)).get(library_for(body.path))
+
+            def _there() -> bool:
+                p = _stored_path(here, "/".join([*folder.parts, body.path])) if here is not None else None
+                return p is not None and (p.exists() or p.is_symlink())
+
+            if await _off(_there):
                 raise not_replaceable(NOT_WRITTEN_HERE)
             raise no_file
         if row.sha256 != sha:
             raise not_replaceable(NOT_THIS_EDIT)
-        root = present_roots().get(row.library)
+        root = (await _off(present_roots)).get(row.library)
         if root is None:
             raise _no_folder(row.library)
 
@@ -1571,7 +1597,7 @@ async def remove_edit(request: Request, body: RemoveIn) -> dict[str, Any]:
     if outcome == "gone":
         # Deleted on the house already: the row is dropped, nothing removed.
         raise no_file
-    _invalidate(str(row.library))
+    await _invalidate(str(row.library))
     return {"status": "removed", "used_bytes": used, "limit_bytes": limit}
 
 
@@ -1583,9 +1609,7 @@ async def cancel_upload(request: Request, upload_id: str) -> dict[str, Any]:
             row = await _own_upload(s, caller, upload_id)
             await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
         _HASHERS.pop(upload_id, None)
-        staging = _staging_if_there(present_roots().get(str(row.library)))
-        if staging is not None:
-            (staging / row.part_name).unlink(missing_ok=True)
+        await _off(_unstage, (await _off(present_roots)).get(str(row.library)), row.part_name)
     return {"cancelled": True}
 
 
@@ -1598,7 +1622,7 @@ async def people(request: Request) -> dict[str, Any]:
     household's to read (backups are visible to everyone in the house);
     ``can_change_limits`` says whether the caller is an admin."""
     try:
-        pictures: Path | None = pictures_root()
+        pictures: Path | None = await _off(pictures_root)
     except BackupRefused:
         pictures = None
     async with session_scope() as s:
@@ -1631,11 +1655,12 @@ async def people(request: Request) -> dict[str, Any]:
                     "folders": [{"label": f[0], "files": int(f[2]), "bytes": int(f[3]),
                                  "house_path": house_path([BACKUP_DIR, d[2], d[1], f[1]])} for f in folders],
                 })
-            limit = int(p[2]) if p[2] is not None else (default_limit(pictures) if pictures else 0)
+            limit = int(p[2]) if p[2] is not None else (await _off(default_limit, pictures) if pictures else 0)
             out.append({"person_id": pid, "name": p[1], "used_bytes": await used_bytes(s, pid),
                         "limit_bytes": limit, "limit_set_by": p[3] or "default",
                         "limit_stored": p[2] is not None, "phones": phones})
-    return {"people": out, "can_change_limits": admin, "house_disk": disk(pictures) if pictures else None,
+    return {"people": out, "can_change_limits": admin,
+            "house_disk": await _off(disk, pictures) if pictures else None,
             "files_library": PICTURES_LIBRARY, "files_path": BACKUP_DIR,
             "videos_files_library": VIDEOS_LIBRARY,
             "default_rule": "the smaller of 50 GB and a tenth of the house's free space when it's first set"}
@@ -1654,7 +1679,7 @@ async def set_limit(person_id: int, body: LimitIn) -> dict[str, Any]:
         if (await s.execute(text("SELECT 1 FROM people WHERE id = :p"), {"p": person_id})).first() is None:
             raise HTTPException(status_code=404, detail="person not found")
         if body.limit_bytes is None:
-            value, set_by = default_limit(pictures_root()), "default"
+            value, set_by = await _off(default_limit, await _off(pictures_root)), "default"
         else:
             value, set_by = int(body.limit_bytes), "admin"
         await s.execute(text(

@@ -492,6 +492,9 @@ SPEECH_READS_ADMIN: list[tuple[str, str]] = [
 RECENT_PROBLEMS_READS: list[tuple[str, str]] = [
     ("core", "/v1/admin/health/recent-problems"),
     ("web", "/api/health/recent-problems"),
+    # The freezes and restarts on the same page: an excerpt of a stack.
+    ("core", "/v1/admin/health/freezes"),
+    ("web", "/api/health/freezes"),
 ]
 
 # Speech gated at the SECURITY tier: the opt-in command recordings (owner

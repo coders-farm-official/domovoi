@@ -14,16 +14,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\u2022)\s+(.*)$")
 _WHOLE_BOLD = re.compile(r"^(?:\*\*|__)(.+?)(?:\*\*|__)$")
 _RULE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
 _FENCE = re.compile(r"^\s*```")
 _BOLD = re.compile(r"(\*\*|__)(.+?)\1")
-_ITALIC = re.compile(r"(?<![A-Za-z0-9_*])([*_])(?![ \t])(.+?)(?<![ \t])\1(?![A-Za-z0-9_*])")
 _CODE = re.compile(r"`([^`]*)`")
 _ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!])")
 _SPACES = re.compile(r"[ \t\u00a0]+")
+#: What can't touch the outside of an italic mark ("a_b" and "2*3" aren't italic).
+_WORDISH = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_*")
 
 
 @dataclass
@@ -76,13 +76,80 @@ def strip_links(text: str) -> str:
     return "".join(out)
 
 
+def split_heading(line: str, *, allow_empty: bool = True) -> tuple[int, str] | None:
+    """``line`` as a markdown heading, ``(level, text)``, or None: exactly
+    ``^(#{1,6})\\s+(.*?)\\s*#*\\s*$`` (``allow_empty=False``: ``(.+?)``), in
+    one pass. The pattern's three "any number of spaces" parts made it
+    cubic on a long run of spaces: 5,000 of them took 98 seconds."""
+    level = 0
+    while level < 7 and line.startswith("#", level):
+        level += 1
+    if not 1 <= level <= 6 or level >= len(line) or not line[level].isspace():
+        return None
+    rest = line[level:].lstrip()
+    if not rest:
+        # Spaces only after the hashes: ".+?" takes the last of them.
+        if allow_empty:
+            return level, ""
+        return (level, line[-1]) if len(line) - level >= 2 else None
+    text = rest.rstrip().rstrip("#").rstrip()  # the closing "##" goes
+    return level, text if text or allow_empty else rest[0]
+
+
+def strip_italics(text: str) -> str:
+    """``text`` with each ``*word*`` or ``_word_`` replaced by what is inside:
+    exactly ``re.sub`` of
+    ``(?<![A-Za-z0-9_*])([*_])(?![ \\t])(.+?)(?<![ \\t])\\1(?![A-Za-z0-9_*])``
+    with ``\\2``, in one pass.
+
+    The pattern read on to the end of the line from every opening mark with no
+    closing one: a 40,000-character line took 3.6 seconds, and the 200,000
+    cap about 90. Here the places a mark can close are listed once, and each
+    opening mark takes the next one."""
+    n = len(text)
+    closers: dict[str, list[int]] = {"*": [], "_": []}
+    for mark, found in closers.items():
+        j = text.find(mark, 1)
+        while j >= 0:
+            if text[j - 1] not in " \t" and (j + 1 == n or text[j + 1] not in _WORDISH):
+                found.append(j)
+            j = text.find(mark, j + 1)
+    if not closers["*"] and not closers["_"]:
+        return text
+    at = {"*": 0, "_": 0}
+    out: list[str] = []
+    done = i = 0  # copied up to ``done``; next opening mark looked for from ``i``
+    newline = -1  # the first line break at or after the opening mark
+    while i < n - 2:
+        mark = text[i]
+        if (mark != "*" and mark != "_") or (i and text[i - 1] in _WORDISH) or text[i + 1] in " \t":
+            i += 1
+            continue
+        found, k = closers[mark], at[mark]
+        while k < len(found) and found[k] < i + 2:  # something must be inside
+            k += 1
+        at[mark] = k
+        if newline <= i:
+            newline = text.find("\n", i + 1)
+            if newline < 0:
+                newline = n
+        if k == len(found) or found[k] > newline:
+            i += 1
+            continue
+        out.append(text[done:i])
+        out.append(text[i + 1:found[k]])
+        done = i = found[k] + 1
+    out.append(text[done:])
+    return "".join(out)
+
+
 def inline(text: str) -> str:
     """``text`` without markdown's inline marks, its spaces collapsed."""
     s = strip_links(text)
     s = _CODE.sub(r"\1", s)
     for _ in range(2):
         s = _BOLD.sub(r"\2", s)
-    s = _ITALIC.sub(r"\2", s)
+    s = strip_italics(s)
     s = _ESCAPE.sub(r"\1", s)
     return _SPACES.sub(" ", s).strip()
 
@@ -98,11 +165,11 @@ def parse(markdown: str) -> list[Block]:
         if not line.strip():
             para = None
             continue
-        m = _HEADING.match(line.strip())
-        if m:
-            text = inline(m.group(2))
+        h = split_heading(line.strip())
+        if h:
+            text = inline(h[1])
             if text:
-                out.append(Block("title" if len(m.group(1)) == 1 else "heading", [text]))
+                out.append(Block("title" if h[0] == 1 else "heading", [text]))
             para = None
             continue
         m = _BULLET.match(line)
