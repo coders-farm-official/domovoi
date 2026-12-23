@@ -27999,6 +27999,31 @@
         }
       }
     },
+    "/api/away/calls": {
+      "get": {
+        "tags": [
+          "away-chat"
+        ],
+        "summary": "Calls Status",
+        "description": "Whether calls from away are on, and if not, why, in one sentence:\n``{\"on\", \"reason\", \"detail\", \"helper\": {\"running\", \"call_audio\"}}``. The\ncore knows (it runs the helper); the caller's own credentials go with the\nquestion, so it applies its admin tier too.",
+        "operationId": "calls_status_api_away_calls_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Calls Status Api Away Calls Get"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "the Domovoi server didn't answer"
+          }
+        }
+      }
+    },
     "/api/away/phones": {
       "get": {
         "tags": [

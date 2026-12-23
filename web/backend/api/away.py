@@ -57,7 +57,13 @@ from domovoi.away import store as away_store
 from domovoi.away import wire
 from web.backend.api.csrf_guard import require_requested_with
 from web.backend.db import session_scope
-from web.backend.domovoi_client import domovoi_url, service_auth_headers
+from web.backend.domovoi_client import (
+    auth_forward_headers,
+    bridge_response,
+    domovoi_url,
+    get_admin,
+    service_auth_headers,
+)
 
 log = logging.getLogger(__name__)
 
@@ -481,6 +487,19 @@ async def status(
 
 
 # ─── System → Chat from away ─────────────────────────────────────────────
+
+
+@router.get(
+    "/calls",
+    dependencies=ADMIN_READ,
+    responses={502: {"description": "the Domovoi server didn't answer"}},
+)
+async def calls_status(request: Request) -> Any:
+    """Whether calls from away are on, and if not, why, in one sentence:
+    ``{"on", "reason", "detail", "helper": {"running", "call_audio"}}``. The
+    core knows (it runs the helper); the caller's own credentials go with the
+    question, so it applies its admin tier too."""
+    return bridge_response(*await get_admin("/v1/admin/away/calls", headers=auth_forward_headers(request)))
 
 
 @router.get("/phones", dependencies=ADMIN_READ)

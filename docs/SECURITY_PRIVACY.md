@@ -5809,6 +5809,16 @@ in?") and opens only when someone there says yes.
 If the setting or the room's quiet hours can't be read, the call rings and
 asks first: it fails closed, and never opens the microphone unasked.
 
+**Which rooms a phone from away is told.** So a phone that has never been
+home on this install can still pick a room, the house's answer to its
+waiting request on the away link names the rooms it may call: their ids and
+names, at most 32, only rooms that are online with a microphone that cancels
+echo, never a kids' room. It goes only to a household member's own phone,
+over the away link, and only while the house can carry a call's sound. If
+the house can't check which rooms are kids' rooms, it names none. The list
+opens nothing: each call is checked again, and a room that asks first still
+asks.
+
 **Limits.** A room starts at most 10 calls in 10 minutes (refused ones
 count); one room rings one person at most 6 times an hour; a phone calls
 rooms at most 20 times an hour.
