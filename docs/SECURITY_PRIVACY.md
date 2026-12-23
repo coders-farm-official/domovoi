@@ -994,13 +994,21 @@ room it is pushed to will load, so the core (`domovoi/wake_import.py`):
   whole file. Nothing is unpacked under a name from the zip: the model is
   saved under the name the admin gives it;
 * reads the model's structure itself and allows only the plain operators
-  Domovoi's trainer writes, in ONNX's own domain: no custom operators,
-  weights kept in other files, subgraphs, functions or training graphs;
-* loads and runs it once in a separate process with a time limit, and refuses
-  one that doesn't have a wake word model's shape.
+  Domovoi's trainer writes, in ONNX's own domain, each with only its known
+  settings: no custom operators, weights kept in other files, subgraphs,
+  functions or training graphs. It works out how big every step's result is
+  and how much each step reads, and refuses a model that would ask a room
+  device for more than a wake word does;
+* loads and runs it once in a separate process with a time limit and 256 MB
+  of memory above what the process already uses (a Linux resource limit, a
+  Windows job object; if the limit can't be set the file is refused), and
+  refuses one that doesn't have a wake word model's shape. macOS offers no
+  such limit: there the server watches the process and ends it at 512 MB,
+  which is a weaker bound.
 
 The model card and licence notice are shown as plain text before anything is
-added. A name a room already knows (openWakeWord's stock words, the
+added, with the wake sensitivity the card suggests, held to 0.3 to 0.95 and
+changeable there. A name a room already knows (openWakeWord's stock words, the
 published words and their tuned copy) or one already in use is refused, and
 nothing is overwritten. The word is then an ordinary trained word, served
 over the signed wake-model channel as above, except that it takes no

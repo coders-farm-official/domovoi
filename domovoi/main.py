@@ -6335,6 +6335,15 @@ async def admin_wake_score(body: _AdminWakeScoreBody) -> dict[str, Any]:
         )
 
     slug = row["slug"]
+    # A model from a file is never loaded into the core's own process, and
+    # there are no clips to score it on.
+    from domovoi import wake_model_card as _wmc
+
+    if _wmc.imported(slug) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"“{row['name']}” was added from a file, so it has no clips to score.",
+        )
     threshold = float(row.get("threshold") or _we.DEFAULT_THRESHOLD)
     slug_dir = _Path(settings.wake_clips_dir) / slug
 
@@ -6438,8 +6447,8 @@ async def _wake_name_problem(repo, name: str, slug: str) -> str | None:
         return f"“{name}” is the name of a wake word rooms already have; pick another name."
     if await repo.get_by_slug(slug) or await repo.get_by_name(name):
         return f"You already have a wake word called “{name}”; pick another name."
-    model = wake_model_card.models_dir() / f"{slug}.onnx"
-    if model.exists():
+    folder = wake_model_card.models_dir()
+    if any((folder / f"{slug}{end}").exists() for end in (".onnx", ".onnx.json", ".import")):
         return f"A model file called “{slug}” is already on this server; pick another name."
     return None
 
@@ -6482,7 +6491,7 @@ async def admin_wake_import(
     request: Request,
     name: str = Query(..., max_length=80),
     phrase: str = Query(..., max_length=120),
-    threshold: float = Query(0.7, ge=0.0, le=1.0),
+    threshold: float = Query(0.7, ge=0.3, le=0.95),
 ) -> dict[str, Any]:
     """Add a wake word from a Download zip (the body), under ``name``. It is
     checked again, then stored with the trained words as ``ready``, so rooms

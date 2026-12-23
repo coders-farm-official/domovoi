@@ -3958,10 +3958,11 @@ const AddWakeWordFromFile = ({ onAdded }) => {
   const add = async (e) => {
     e?.preventDefault?.();
     const n = name.trim(); const p = phrase.trim();
-    if (!found || !n || !p) return;
+    const t = Number(thr);
+    if (!found || !n || !p || !(t >= 0.3 && t <= 0.95)) return;
     setBusy('adding'); setProblem('');
     try {
-      const q = `name=${encodeURIComponent(n)}&phrase=${encodeURIComponent(p)}&threshold=${encodeURIComponent(thr)}`;
+      const q = `name=${encodeURIComponent(n)}&phrase=${encodeURIComponent(p)}&threshold=${encodeURIComponent(t)}`;
       await apiFetchRaw(`/api/wake-words/import?${q}`, { method: 'POST', body: found.file });
       reset();
       onAdded(n);
@@ -3997,8 +3998,15 @@ const AddWakeWordFromFile = ({ onAdded }) => {
             <label style={{ fontSize: 12 }}>What people say{' '}
               <input value={phrase} onChange={(e) => setPhrase(e.target.value)} maxLength={120}
                      style={{ ..._wakeFieldStyle, width: 200 }}/></label>
+            <label style={{ fontSize: 12 }}
+                   title="0.3 to 0.95: lower wakes more easily, and more often by mistake">
+              Wake sensitivity{' '}
+              <input type="number" step="0.05" min="0.3" max="0.95" value={thr}
+                     onChange={(e) => setThr(e.target.value)}
+                     style={{ ..._wakeFieldStyle, width: 72 }}/></label>
             <Button variant="primary" icon="plus" type="submit"
-                    disabled={!!busy || !name.trim() || !phrase.trim()}>
+                    disabled={!!busy || !name.trim() || !phrase.trim()
+                              || !(Number(thr) >= 0.3 && Number(thr) <= 0.95)}>
               {busy === 'adding' ? 'Adding…' : 'Add wake word'}</Button>
             <Button variant="ghost" type="button" onClick={reset} disabled={busy === 'adding'}>Cancel</Button>
           </div>

@@ -226,7 +226,7 @@ def test_checksums_must_match_every_file():
     (_model(initializers=[_tensor("w1", [1], extra=_f(14, 1))]), wi.EXTERNAL),
     # ... also inside a node's constant
     (_model(nodes=[_node("Constant", [], "y", extra=_f(5, _f(1, "value") + _f(5, _tensor(
-        "v", [1], extra=_f(14, 1)))))]), wi.EXTERNAL),
+        "v", [1], extra=_f(14, 1))) + _f(20, 4)))]), wi.EXTERNAL),
     # subgraphs, functions, training graphs, a second graph, sparse weights
     (_model(nodes=[_node("Identity", ["x"], "y", extra=_f(5, _f(1, "g") + _f(6, b"")))]), wi.NOT_PLAIN),
     (_model(model_extra=_f(25, b"")), wi.NOT_PLAIN),
@@ -271,6 +271,137 @@ def test_one_name_means_one_weight():
              _tensor("w2", [1, 4]), _tensor("b2", [1])]
     with pytest.raises(wi.Refused):
         wi.check_model(_model(initializers=twice))
+
+
+# ── the review's two ways past the size check (#168 re-review) ─────────────
+
+
+def _attr(name: str, kind: int, *values: bytes) -> bytes:
+    return _f(5, _f(1, name) + b"".join(values) + _f(20, kind))
+
+
+def _blow_up(n: int, shrink: bytes) -> bytes:
+    """``m + w`` is meant to look like ``[n,1]`` to a checker and be
+    ``[n,n]`` to the runtime."""
+    return _model(
+        nodes=[shrink, _node("Add", ["m", "w"], "big"), _node("ReduceMean", ["big"], "s"),
+               _node("ReduceMean", ["x"], "xm", extra=_attr("keepdims", 2, _f(3, 1))),
+               _node("Flatten", ["xm"], "xf"), _node("Mul", ["s", "xf"], "z"),
+               _node("ReduceMean", ["z"], "z2"), _node("Sigmoid", ["z2"], "y")],
+        initializers=[_tensor("w", [n, 1]), _tensor("c", [n, 1, 1])])
+
+
+# A: "axes" carries ints=[1,2] and also i=1.
+_TWO_FIELDS = _node("ReduceMean", ["c"], "m", extra=(
+    _attr("axes", 7, _f(8, 1), _f(8, 2), _f(3, 1)) + _attr("keepdims", 2, _f(3, 0))))
+# B: keepdims = 2**65, which a 64-bit parser reads as 0.
+_TOO_WIDE = _node("ReduceMean", ["w"], "m", extra=(
+    _attr("axes", 7, _f(8, 1)) + _attr("keepdims", 2, _f(3, 1 << 65))))
+
+
+@pytest.mark.parametrize("shrink", [_TWO_FIELDS, _TOO_WIDE], ids=["two-fields", "65-bit"])
+@pytest.mark.parametrize("n", [100, 20000, 200000])
+def test_an_attribute_the_runtime_would_read_differently_is_refused(shrink, n):
+    with pytest.raises(wi.Refused) as e:
+        wi.check_model(_blow_up(n, shrink))
+    assert str(e.value) == wi.NOT_PLAIN
+
+
+_KEEP = _attr("keepdims", 2, _f(3, 1))
+
+
+@pytest.mark.parametrize("op,attrs", [
+    ("ReduceMean", _f(5, _f(1, "keepdims") + _f(3, 1))),                    # no type
+    ("ReduceMean", _f(5, _f(1, "keepdims") + _f(20, 2))),                   # no value
+    ("ReduceMean", _attr("keepdims", 7, _f(3, 1))),                         # the other field
+    ("ReduceMean", _attr("keepdims", 2, _f(3, 1), _f(3, 0))),               # twice
+    ("ReduceMean", _KEEP + _KEEP),
+    ("ReduceMean", _attr("noop_with_empty_axes", 2, _f(3, 1))),             # unknown
+    ("ReduceMean", _attr("axes", 7)),
+    ("Flatten", _attr("axes", 7, _f(8, 1))),                                # another op's
+    ("Relu", _KEEP),
+    ("ReduceMean", _f(5, _f(1, "keepdims") + _f(1, "axes") + _f(3, 1) + _f(20, 2))),
+])
+def test_only_each_operator_s_own_attributes_are_read(op, attrs):
+    wi.check_model(_model(nodes=[_node("ReduceMean", ["x"], "y", extra=_KEEP)]))
+    with pytest.raises(wi.Refused) as e:
+        wi.check_model(_model(nodes=[_node(op, ["x"], "y", extra=attrs)]))
+    assert str(e.value) == wi.NOT_PLAIN
+
+
+def test_reading_counts_as_work():
+    """250 nodes that each read 921,600 values and write one."""
+    nodes = [_node("Flatten", ["x"], "flat"), _node("Mul", ["flat", "w"], "big")]
+    nodes += [_node("ReduceMean", ["big"], f"r{i}") for i in range(250)]
+    nodes += [_node("Sigmoid", ["r0"], "y")]
+    with pytest.raises(wi.Refused) as e:
+        wi.check_model(_model(nodes=nodes, initializers=[_tensor("w", [600, 1])]))
+    assert str(e.value) == wi.TOO_HEAVY
+
+
+def _trainer_model(frames: int, layer: int = 32) -> bytes:
+    """openWakeWord's export as it really is: the layer norm written out."""
+    gemm = _attr("alpha", 1, _vi(2 << 3 | 5) + struct.pack("<f", 1.0)) + _attr("transB", 2, _f(3, 1))
+    last = _attr("axes", 7, _f(8, (1 << 64) - 1)) + _KEEP
+    two = _attr("value", 4, _f(5, _tensor("two", [])))
+    nodes = [
+        _node("Flatten", ["x"], "flat", extra=_attr("axis", 2, _f(3, 1))),
+        _node("Gemm", ["flat", "w1", "b1"], "h", extra=gemm),
+        _node("ReduceMean", ["h"], "mean", extra=last),
+        _node("Sub", ["h", "mean"], "d"),
+        _node("Constant", [], "p", extra=two),
+        _node("Pow", ["d", "p"], "sq"),
+        _node("ReduceMean", ["sq"], "var", extra=last),
+        _node("Add", ["var", "eps"], "ve"), _node("Sqrt", ["ve"], "std"),
+        _node("Div", ["d", "std"], "nd"), _node("Mul", ["nd", "g"], "sc"),
+        _node("Add", ["sc", "bias"], "ln"), _node("Relu", ["ln"], "r"),
+        _node("Gemm", ["r", "w2", "b2"], "z", extra=gemm),
+        _node("Sigmoid", ["z"], "y"),
+    ]
+    weights = [_tensor("w1", [layer, frames * 96]), _tensor("b1", [layer]), _tensor("eps", []),
+               _tensor("g", [layer]), _tensor("bias", [layer]), _tensor("w2", [1, layer]),
+               _tensor("b2", [1])]
+    return _model(nodes=nodes, initializers=weights, frames=frames)
+
+
+@pytest.mark.parametrize("frames", [16, 256])      # 1,536 and 24,576 input values
+def test_the_trainer_s_models_pass_both_checks(frames):
+    model = _trainer_model(frames)
+    wi.check_model(model)
+    wi.probe_model(model)
+
+
+def test_the_probe_has_a_memory_limit_of_its_own():
+    """With the structure check out of the way, the run itself is bounded."""
+    wi.probe_model(_bomb(100))
+    with pytest.raises(wi.Refused):
+        wi.probe_model(_bomb(12000))     # 576 MB in one tensor
+
+
+def test_a_probe_that_cannot_limit_itself_refuses(monkeypatch):
+    monkeypatch.setattr(wi, "_PROBE", wi._PROBE.replace('startswith("linux")', 'startswith("no")')
+                        .replace('== "win32"', '== "no"').replace('!= "darwin"', '!= "no"'))
+    if __import__("sys").platform == "darwin":
+        pytest.skip("macOS is watched by the parent")
+    with pytest.raises(wi.Refused) as e:
+        wi.probe_model(MODEL)
+    assert str(e.value) == wi.CANT_CHECK
+
+
+@pytest.mark.parametrize("card_says,got", [("0.0001", 0.3), ("1.0", 0.95), ("0.62", 0.62), ("nan", 0.7)])
+def test_the_card_cannot_set_an_extreme_sensitivity(card_says, got):
+    bundle = wi.Bundle("w", b"", None, f"| Recommended threshold | {card_says} |", "", "")
+    assert wi.suggested_threshold(bundle) == got
+
+
+def test_a_declared_intermediate_shape_and_a_gap_in_the_inputs_are_refused():
+    for model in (
+        _model(graph_extra=_f(13, _value("flat", [1, 1]))),
+        _model(nodes=[_node("Gemm", ["x", "", "w1"], "y")]),
+    ):
+        with pytest.raises(wi.Refused) as e:
+            wi.check_model(model)
+        assert str(e.value) == wi.NOT_PLAIN
 
 
 def test_the_probe_runs_a_wake_word_and_refuses_the_wrong_shape():
@@ -502,6 +633,26 @@ def test_an_added_word_takes_no_recordings_and_delete_removes_its_files(dirs, cl
     with TestClient(web_app, headers={"X-Requested-With": "domovoi-tests"}) as client:
         assert client.delete(f"/api/wake-words/{added['id']}").status_code == 204
     assert list(dirs.iterdir()) == []
+
+
+@requires_db
+def test_an_added_word_is_never_loaded_to_be_scored(dirs, clean_words, monkeypatch):
+    from domovoi import main, wake_eval
+
+    added = _import(_zip(), "Porch")
+    monkeypatch.setattr(wake_eval, "load_model", lambda *a, **k: pytest.fail("loaded"))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(main.admin_wake_score(main._AdminWakeScoreBody(wake_word_id=added["id"])))
+    assert e.value.status_code == 409 and "added from a file" in e.value.detail
+
+
+@requires_db
+@pytest.mark.parametrize("end", [".onnx.json", ".import"])
+def test_a_left_over_companion_file_is_not_replaced(dirs, clean_words, end):
+    (dirs / f"porch{end}").write_bytes(b"keep")
+    with pytest.raises(HTTPException) as e:
+        _import(_zip(), "Porch")
+    assert e.value.status_code == 409 and (dirs / f"porch{end}").read_bytes() == b"keep"
 
 
 def test_the_note_of_a_replaced_model_is_ignored(dirs):

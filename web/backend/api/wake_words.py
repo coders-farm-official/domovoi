@@ -449,7 +449,7 @@ async def import_wake_word(
     request: Request,
     name: str = Query(..., max_length=80),
     phrase: str = Query(..., max_length=120),
-    threshold: float = Query(0.7, ge=0.0, le=1.0),
+    threshold: float = Query(0.7, ge=0.3, le=0.95),
 ):
     """Add the wake word in a Download zip (the request body) under
     ``name``. Proxies the core, which checks the file again; ``409`` for a

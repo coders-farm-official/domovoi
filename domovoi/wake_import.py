@@ -25,6 +25,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from dataclasses import dataclass
 
@@ -34,6 +35,8 @@ MAX_MODEL_BYTES = 4 * 1024 * 1024
 MAX_CONFIG_BYTES = 64 * 1024
 MAX_DOC_BYTES = 256 * 1024
 MAX_SUMS_BYTES = 4 * 1024
+# The wake sensitivity a word may be added with (changeable in its row after).
+MIN_THRESHOLD, MAX_THRESHOLD = 0.3, 0.95
 MAX_ENTRIES = 6          # five files and, from a re-zipped folder, the folder
 
 DOCS = ("MODEL_CARD.md", "LICENSE-NOTICE.md")
@@ -50,13 +53,34 @@ ALLOWED_OPS = frozenset({
     "MatMul", "Mul", "Pow", "ReduceMean", "Relu", "Sigmoid", "Sqrt", "Sub",
 })
 _ONNX_DOMAINS = ("", "ai.onnx")
-MAX_OPSET = 17
+MIN_OPSET, MAX_OPSET = 11, 17
 _MAX_NODES = 256
 _MAX_TENSOR_ELEMENTS = 2_000_000
 # What a room device is asked for, per 80 ms of audio. openWakeWord's trainer
 # makes 1,536 to 24,576 input values and layers of 32: well under these.
 _MAX_OUTPUT_ELEMENTS = 1_000_000     # any one node's output
-_MAX_COST = 8_000_000                # all outputs plus multiply-adds
+_MAX_COST = 8_000_000                # all elements read and written, plus multiply-adds
+_MAX_LIST = 1024                     # values in one packed list
+
+# The attributes each operator may carry, with AttributeProto's type number.
+# One each, holding exactly the value field of that type, so the checker and
+# the runtime can't read different values.
+_FLOAT, _INT, _TENSOR, _INTS = 1, 2, 4, 7
+_VALUE_FIELD = {_FLOAT: 2, _INT: 3, _TENSOR: 5, _INTS: 8}
+_OP_ATTRS: dict[str, dict[str, int]] = {
+    "Constant": {"value": _TENSOR},
+    "Flatten": {"axis": _INT},
+    "Gemm": {"alpha": _FLOAT, "beta": _FLOAT, "transA": _INT, "transB": _INT},
+    "LayerNormalization": {"axis": _INT, "epsilon": _FLOAT, "stash_type": _INT},
+    "ReduceMean": {"axes": _INTS, "keepdims": _INT},
+}
+# (fewest, most) inputs.
+_OP_INPUTS = {
+    "Add": (2, 2), "Constant": (0, 0), "Div": (2, 2), "Flatten": (1, 1), "Gemm": (2, 3),
+    "Identity": (1, 1), "LayerNormalization": (2, 3), "MatMul": (2, 2), "Mul": (2, 2),
+    "Pow": (2, 2), "ReduceMean": (1, 1), "Relu": (1, 1), "Sigmoid": (1, 1), "Sqrt": (1, 1),
+    "Sub": (2, 2),
+}
 _MAX_FIELDS = 200_000
 _TENSOR_TYPES = frozenset({1, 6, 7, 9, 10, 11})   # float, int32/64, bool, float16, double
 
@@ -231,6 +255,8 @@ def _varint(buf: memoryview, pos: int) -> tuple[int, int]:
         byte = buf[pos]
         pos += 1
         value |= (byte & 0x7F) << shift
+        if value >= 1 << 64:     # a 64-bit parser would drop the high bits
+            raise Refused(NOT_PLAIN)
         if byte < 0x80:
             return value, pos
         shift += 7
@@ -274,12 +300,13 @@ _L, _V = (_LEN,), (_VARINT,)
 _MODEL_FIELDS = {1: _V, 2: _L, 3: _L, 4: _L, 5: _V, 6: _L, 7: _L, 8: _L, 14: _L}
 # 20 (training_info) and 25 (functions) are left out: both are refused.
 _OPSET_FIELDS = {1: _L, 2: _V}
-_GRAPH_FIELDS = {1: _L, 2: _L, 5: _L, 10: _L, 11: _L, 12: _L, 13: _L, 16: _L}
+# No value_info (13): declared intermediate shapes are nothing the trainer
+# writes, and nothing here would hold the runtime to them.
+_GRAPH_FIELDS = {1: _L, 2: _L, 5: _L, 10: _L, 11: _L, 12: _L, 16: _L}
 _NODE_FIELDS = {1: _L, 2: _L, 3: _L, 4: _L, 5: _L, 6: _L, 7: _L, 9: _L}
-# No graphs (6, 11), sparse tensors (22, 23), tensor lists (10) or
-# references (21): a tensor attribute (5) is the only nested value.
-_ATTR_FIELDS = {1: _L, 2: (_I32,), 3: _V, 4: _L, 5: _L, 7: (_I32, _LEN),
-                8: (_VARINT, _LEN), 9: _L, 13: _L, 20: _V}
+# Name, the four value fields _OP_ATTRS can name, doc and type. No strings,
+# graphs, lists of other things, sparse tensors or references.
+_ATTR_FIELDS = {1: _L, 2: (_I32,), 3: _V, 5: _L, 8: (_VARINT, _LEN), 13: _L, 20: _V}
 # 13 (external_data) is named here only to say why it is refused.
 _TENSOR_FIELDS = {1: (_VARINT, _LEN), 2: _V, 4: (_I32, _LEN), 5: (_VARINT, _LEN),
                   7: (_VARINT, _LEN), 8: _L, 9: _L, 10: (_I64, _LEN),
@@ -295,6 +322,8 @@ def _ints(value, wire: int) -> list[int]:
         while pos < len(value):
             n, pos = _varint(value, pos)
             raw.append(n)
+            if len(raw) > _MAX_LIST:
+                raise Refused(NOT_PLAIN)
     return [n - (1 << 64) if n >= 1 << 63 else n for n in raw]
 
 
@@ -322,6 +351,8 @@ def _check_tensor(walk: _Walk, buf: memoryview) -> tuple[str, list[int]]:
             raise Refused(NOT_PLAIN)
         if field == 1:
             shape += _ints(value, wire)
+            if len(shape) > 8:
+                raise Refused(NOT_PLAIN)
         elif field == 8:
             name = _str(value)
     _size(shape)
@@ -350,10 +381,13 @@ def _input_shape(walk: _Walk, buf: memoryview) -> tuple[str, list[int]]:
                     if f2 != 2:
                         continue
                     for _, _, dim in walk(dims, _SHAPE_FIELDS):
-                        size = 1
+                        size, seen = 1, 0
                         for f3, _, v in walk(dim, _DIM_FIELDS):
-                            if f3 == 1:
-                                size = v
+                            if f3 in (1, 2):     # a number or a name, once
+                                seen += 1
+                                size = v if f3 == 1 else 1
+                        if seen > 1 or len(shape) >= 8:
+                            raise Refused(NOT_PLAIN)
                         shape.append(size)
     return name, shape
 
@@ -367,9 +401,39 @@ class _Node:
     value: list[int] | None          # a Constant's shape
 
 
+def _read_attr(walk: _Walk, buf: memoryview) -> tuple[str, int, list]:
+    """``(name, type, values)`` of one attribute: one name, one type, and
+    only the value field that type names (once, unless it is a list)."""
+    names: list[str] = []
+    types: list[int] = []
+    values: dict[int, list] = {}
+    for field, wire, value in walk(buf, _ATTR_FIELDS):
+        if field == 1:
+            names.append(_str(value))
+        elif field == 20:
+            types.append(value)
+        elif field == 3:
+            values.setdefault(field, []).extend(_ints(value, wire))
+        elif field == 8:
+            values.setdefault(field, []).extend(_ints(value, wire))
+            if len(values[field]) > _MAX_LIST:
+                raise Refused(NOT_PLAIN)
+        elif field == 5:
+            values.setdefault(field, []).append(_check_tensor(walk, value)[1])
+        elif field == 2:
+            values.setdefault(field, []).append(None)
+    if len(names) != 1 or len(types) != 1 or list(values) != [_VALUE_FIELD.get(types[0])]:
+        raise Refused(NOT_PLAIN)
+    got = values[_VALUE_FIELD[types[0]]]
+    if not got or (types[0] != _INTS and len(got) != 1):
+        raise Refused(NOT_PLAIN)
+    return names[0], types[0], got
+
+
 def _read_node(walk: _Walk, buf: memoryview) -> _Node:
     op = None
     node = _Node("", [], [], {}, None)
+    attrs: list[tuple[str, int, list]] = []
     for field, _, value in walk(buf, _NODE_FIELDS):
         if field == 1:
             node.inputs.append(_str(value))
@@ -382,24 +446,27 @@ def _read_node(walk: _Walk, buf: memoryview) -> _Node:
         elif field == 7 and _str(value) not in _ONNX_DOMAINS:
             raise Refused(CUSTOM)
         elif field == 5:
-            name, ints, tensors = "", [], []
-            for f, wire, v in walk(value, _ATTR_FIELDS):
-                if f == 1:
-                    name = _str(v)
-                elif f == 3:
-                    ints = _ints(v, wire)
-                elif f == 8:
-                    ints += _ints(v, wire)
-                elif f == 5:
-                    tensors.append(_check_tensor(walk, v)[1])
-            if len(tensors) > 1 or name in node.ints:
-                raise Refused(NOT_PLAIN)
-            node.ints[name] = ints
-            if name == "value" and tensors:
-                node.value = tensors[0]
-    if op is None or not node.outputs:
+            attrs.append(_read_attr(walk, value))
+    if op is None or not node.outputs or not node.outputs[0]:
+        raise Refused(NOT_PLAIN)
+    # An empty name is an optional input left out; only the last may be.
+    if node.inputs and not node.inputs[-1]:
+        node.inputs.pop()
+    fewest, most = _OP_INPUTS[op]
+    if not fewest <= len(node.inputs) <= most or not all(node.inputs):
         raise Refused(NOT_PLAIN)
     node.op = op
+    allowed, seen = _OP_ATTRS.get(op, {}), set()
+    for name, kind, got in attrs:
+        if allowed.get(name) != kind or name in seen:
+            raise Refused(NOT_PLAIN)
+        seen.add(name)
+        if kind in (_INT, _INTS):
+            node.ints[name] = got
+        elif kind == _TENSOR:
+            node.value = got[0]
+    if op == "Constant" and node.value is None:
+        raise Refused(NOT_PLAIN)
     return node
 
 
@@ -418,19 +485,9 @@ def _output_shape(node: _Node, shapes: list[list[int]]) -> tuple[list[int], int]
     """``(shape, multiply-adds)`` of a node from its inputs' shapes. A node
     this can't work out is refused."""
     op = node.op
-    attr = {k: v[0] for k, v in node.ints.items() if v}
+    attr = {k: v[0] for k, v in node.ints.items()}
     if op == "Constant":
-        if node.value is not None:
-            return node.value, 0
-        for name in ("value_float", "value_int"):
-            if name in node.ints:
-                return [], 0
-        for name in ("value_floats", "value_ints"):
-            if name in node.ints:
-                return [_MAX_OUTPUT_ELEMENTS], 0     # not written by the trainer
-        raise Refused(NOT_PLAIN)
-    if not shapes:
-        raise Refused(NOT_PLAIN)
+        return node.value, 0
     first = shapes[0]
     if op in ("Relu", "Sigmoid", "Sqrt", "Identity", "LayerNormalization"):
         out = first
@@ -480,11 +537,12 @@ def _check_cost(nodes: list[_Node], shapes: dict[str, list[int]]) -> None:
     for node in nodes:
         known = []
         for name in node.inputs:
-            if name:
-                if name not in shapes:
-                    raise Refused(NOT_PLAIN)
-                known.append(shapes[name])
+            if name not in shapes:
+                raise Refused(NOT_PLAIN)
+            known.append(shapes[name])
         out, work = _output_shape(node, known)
+        # What a node reads takes time too, however little it writes.
+        work += sum(_size(s) for s in known)
         size = _size(out)
         cost += work + size * len(node.outputs)
         if size > _MAX_OUTPUT_ELEMENTS or cost > _MAX_COST:
@@ -503,7 +561,7 @@ def check_model(data: bytes) -> None:
     if len(data) > MAX_MODEL_BYTES:
         raise Refused(TOO_BIG, 413)
     walk = _Walk()
-    graphs = opsets = 0
+    graphs = opsets = 0      # one of each
     nodes: list[_Node] = []
     weights: dict[str, list[int]] = {}
     inputs: list[tuple[str, list[int]]] = []
@@ -517,7 +575,7 @@ def check_model(data: bytes) -> None:
                         raise Refused(CUSTOM)
                 else:
                     version = v
-            if not 1 <= version <= MAX_OPSET:
+            if not MIN_OPSET <= version <= MAX_OPSET:
                 raise Refused(NOT_PLAIN)
             opsets += 1
         elif field == 7:
@@ -535,7 +593,7 @@ def check_model(data: bytes) -> None:
                         raise Refused(NOT_PLAIN)
                     nodes.append(_read_node(walk, v))
     fed = [(n, s) for n, s in inputs if n not in weights]
-    if graphs != 1 or not opsets or not nodes or len(fed) != 1:
+    if graphs != 1 or opsets != 1 or not nodes or len(fed) != 1:
         raise Refused(NOT_PLAIN)
     name, shape = fed[0]
     if len(shape) != 3 or shape[0] != 1 or not 1 <= shape[1] <= 256 or shape[2] != 96:
@@ -546,17 +604,72 @@ def check_model(data: bytes) -> None:
 # ── running it once ──────────────────────────────────────────────────────
 
 PROBE_TIMEOUT_SEC = 30.0
+# What loading and running a model may take on top of Python, numpy and
+# onnxruntime; a real wake word needs a few MB.
+PROBE_MEMORY_BYTES = 256 * 1024 * 1024
+# macOS enforces no such limit on a process, so the parent watches the
+# child's size instead and kills it past this (baseline included).
+_MAC_CHILD_BYTES = 2 * PROBE_MEMORY_BYTES
+_MAC_POLL_SEC = 0.05
 # Exit codes: 0 runs as a wake word model, 3 it doesn't; anything else (no
-# onnxruntime, out of memory, a crash) is "couldn't check".
+# onnxruntime, no memory limit, out of memory, a crash) is "couldn't check".
+# The limit is set by the child on itself, after its imports and before it
+# reads the model; a platform where it should work but doesn't exits 4.
 _PROBE = r"""
 import sys
-try:
-    import resource
-    resource.setrlimit(resource.RLIMIT_DATA, (2 << 30, 2 << 30))
-except Exception:
-    pass
 import numpy as np
 import onnxruntime as ort
+ROOM = int(sys.argv[1])
+
+def limit_linux():
+    import resource
+    with open("/proc/self/status") as f:
+        used = next(int(l.split()[1]) * 1024 for l in f if l.startswith("VmData:"))
+    resource.setrlimit(resource.RLIMIT_DATA, (used + ROOM, used + ROOM))
+
+def limit_windows():
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    size = ctypes.c_size_t
+    class Mem(ctypes.Structure):
+        _fields_ = [("cb", w.DWORD), ("faults", w.DWORD)] + [(n, size) for n in
+            ("pws", "ws", "qpp", "qp", "qpnp", "qnp", "commit", "pcommit")]
+    class Basic(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("flags", w.DWORD),
+                    ("minws", size), ("maxws", size), ("procs", w.DWORD),
+                    ("affinity", size), ("priority", w.DWORD), ("sched", w.DWORD)]
+    class Extended(ctypes.Structure):
+        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("process", size),
+                    ("job", size), ("peak_process", size), ("peak_job", size)]
+    k.GetCurrentProcess.restype = w.HANDLE
+    k.CreateJobObjectW.restype = w.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    k.K32GetProcessMemoryInfo.argtypes = [w.HANDLE, ctypes.c_void_p, w.DWORD]
+    me = k.GetCurrentProcess()
+    mem = Mem()
+    mem.cb = ctypes.sizeof(mem)
+    info = Extended()
+    job = k.CreateJobObjectW(None, None)
+    if not job or not k.K32GetProcessMemoryInfo(me, ctypes.byref(mem), mem.cb):
+        raise OSError("no job object")
+    info.basic.flags = 0x100          # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    info.process = mem.commit + ROOM
+    if not (k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+            and k.AssignProcessToJobObject(job, me)):
+        raise OSError("no memory limit")
+
+try:
+    if sys.platform.startswith("linux"):
+        limit_linux()
+    elif sys.platform == "win32":
+        limit_windows()
+    elif sys.platform != "darwin":     # macOS: the parent watches
+        sys.exit(4)
+except Exception:
+    sys.exit(4)
 data = sys.stdin.buffer.read()
 try:
     so = ort.SessionOptions()
@@ -578,21 +691,62 @@ except Exception:
 _PROBE_LOCK = threading.Lock()     # one at a time
 
 
+def _child_bytes(pid: int) -> int:
+    """A process's resident size, from ``ps``. Raises when it can't say."""
+    out = subprocess.run(["/bin/ps", "-o", "rss=", "-p", str(pid)],
+                         capture_output=True, timeout=5.0, check=False)
+    return int(out.stdout.split()[0]) * 1024
+
+
+def _run_watched(args: list[str], model: bytes) -> int:
+    """macOS: run the probe, killing it past :data:`_MAC_CHILD_BYTES`, after
+    :data:`PROBE_TIMEOUT_SEC`, or when its size can't be read."""
+    deadline = time.monotonic() + PROBE_TIMEOUT_SEC
+    child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    feed: bytes | None = model
+    try:
+        while True:
+            try:
+                child.communicate(input=feed, timeout=_MAC_POLL_SEC)
+                return child.returncode
+            except subprocess.TimeoutExpired:
+                feed = None
+            if time.monotonic() > deadline:
+                raise Refused(CANT_CHECK)
+            try:
+                size = _child_bytes(child.pid)
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
+                if child.poll() is not None:
+                    return child.returncode
+                raise Refused(CANT_CHECK) from e
+            if size > _MAC_CHILD_BYTES:
+                raise Refused(CANT_CHECK)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
 def probe_model(model: bytes) -> None:
-    """Blocking. Load and run the model once, in its own process, so a file
-    that crashes, hangs or eats memory does so there."""
+    """Blocking. Load and run the model once, in its own process with a time
+    and memory limit, so a file that crashes, hangs or eats memory does so
+    there."""
+    args = [sys.executable, "-I", "-c", _PROBE, str(PROBE_MEMORY_BYTES)]
     with _PROBE_LOCK:
         try:
-            done = subprocess.run(
-                [sys.executable, "-I", "-c", _PROBE], input=model,
-                capture_output=True, timeout=PROBE_TIMEOUT_SEC,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            if sys.platform == "darwin":
+                code = _run_watched(args, model)
+            else:
+                code = subprocess.run(
+                    args, input=model, capture_output=True, timeout=PROBE_TIMEOUT_SEC,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                ).returncode
         except (subprocess.TimeoutExpired, OSError) as e:
             raise Refused(CANT_CHECK) from e
-    if done.returncode == 3:
+    if code == 3:
         raise Refused(WONT_RUN)
-    if done.returncode != 0:
+    if code != 0:
         raise Refused(CANT_CHECK)
 
 
@@ -618,4 +772,7 @@ def suggested_threshold(bundle: Bundle) -> float:
         value = float(m.group(1)) if m else 0.7
     except ValueError:
         value = 0.7
-    return value if math.isfinite(value) and 0.0 < value <= 1.0 else 0.7
+    if not math.isfinite(value):
+        return 0.7
+    # A stranger's number: near 0 a room would wake on any sound.
+    return min(max(value, MIN_THRESHOLD), MAX_THRESHOLD)
