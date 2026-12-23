@@ -31,9 +31,10 @@
 Python's zipfile holds while reading it.
 
 * BZip2 and LZMA parts (and any method but Stored and Deflate) are refused
-  (:data:`BOUNDED_METHODS`): zipfile inflates a whole compressed block
-  before it trims to the declared size, so a 277-byte zip took about 437
-  MiB. No Office or OpenDocument file and no ordinary "compress to zip"
+  (:data:`BOUNDED_METHODS`): zipfile (before the fix in later CPython
+  patch releases, which not every install has) inflates a whole compressed
+  block before it trims to the declared size, so a 277-byte zip took about
+  437 MiB. No Office or OpenDocument file and no ordinary "compress to zip"
   uses them.
 * A Deflate part read in pieces is bounded; read whole (``ZipFile.read``,
   as openpyxl does) it inflates everything before trimming. So before a

@@ -1,7 +1,7 @@
 """Somebody else's zip can't make Domovoi hold more than it declares.
 
-zipfile inflates a whole BZip2 or LZMA block (and, read whole, a whole
-Deflate stream) before trimming to the declared size, so the size and
+zipfile inflates a whole BZip2 or LZMA block (before CPython's own fix in
+later patch releases; and, read whole, a whole Deflate stream) before trimming to the declared size, so the size and
 zip-bomb limits alone didn't bound memory: a few hundred bytes took
 hundreds of MiB. Each path that opens such a zip is measured here.
 """
@@ -78,10 +78,11 @@ def bombs(tmp_path_factory) -> dict[int, Path]:
 
 
 def test_the_measure_sees_a_bomb(bombs):
-    """The positive control: zipfile alone, asked for 8 bytes."""
+    """The positive control: zipfile alone, reading a part whole (Deflate:
+    unbounded on every Python; BZip2 and LZMA only on the older ones)."""
     with pytest.raises(AssertionError, match="peak"):
-        with bounded(), zipfile.ZipFile(bombs[zipfile.ZIP_BZIP2]) as z, z.open("a.txt") as f:
-            f.read(8)
+        with bounded(), zipfile.ZipFile(bombs[zipfile.ZIP_DEFLATED]) as z:
+            z.read("a.txt")
 
 
 @pytest.mark.parametrize("method", UNBOUNDED)

@@ -5641,8 +5641,8 @@ gets, with the Files limits: at most 5,000 parts and 20 GB unpacked, no part
 that inflates 1,000 times its packed size past 1 MB, and every part read
 through a bounded stream, so a size the zip lies about is caught as it
 inflates. Only stored and Deflate parts are read: BZip2, LZMA and other
-methods refuse the zip, because Python's zipfile inflates a whole block of
-them before any limit applies (a 277-byte zip took about 437 MiB). The
+methods refuse the zip, because Python's zipfile (before a fix that not
+every install has) inflates a whole block of them before any limit applies (a 277-byte zip took about 437 MiB). The
 friend-file check reads such a zip's names only and marks it "can't be fully
 checked". A part whose name climbs out of the folder (`..`, an absolute
 path, a drive letter) refuses the whole zip; links, devices and pipes are
