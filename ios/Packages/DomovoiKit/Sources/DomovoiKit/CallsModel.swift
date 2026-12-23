@@ -505,7 +505,7 @@ public final class CallsModel {
             ringCancelled(callID, reason: reason)
         case .answered(let callID, let path, _):
             answered(callID, path: path)
-        case .error(let code, let callID):
+        case .error(let code, let callID, _):
             if let callID { callError(code, callID) } else { lineRefusal(code) }
         case .pong, .other:
             break
@@ -781,8 +781,12 @@ public final class CallsModel {
             audioOut.sendText(sig)
             return
         }
-        if let frame = CallsFrames.parse(text), case .error(let code, _) = frame {
-            endCall(c, code == "call_gone" ? CallsStrings.roomHungUp : CallsStrings.couldntOpen, stop: .failed)
+        if let frame = CallsFrames.parse(text), case .error(let code, _, let detail) = frame {
+            // The house's own sentence when it sent a plain one (Android's
+            // `houseRefusalSentence`, `DropinCallClient.kt:271`), else the
+            // answer-lost words as before.
+            endCall(c, DropInStrings.houseRefusalSentence(detail)
+                ?? (code == "call_gone" ? CallsStrings.roomHungUp : CallsStrings.couldntOpen), stop: .failed)
             return
         }
         guard let frame = DropInFrame.parse(text) else { return }

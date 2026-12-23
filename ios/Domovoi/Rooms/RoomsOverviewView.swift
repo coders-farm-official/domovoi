@@ -296,8 +296,8 @@ struct RoomsOverviewView: View {
     ///
     /// **The row's own gate is Android's, term for term**:
     /// ``roomsPhoneDropInEnabled(_:callIsBusy:)`` is
-    /// `s.online && s.full_duplex && s.in_call_with == null`
-    /// (`PhoneDropinCall.kt:81`) plus this phone's own call state, which the
+    /// `s.online && s.full_duplex && s.in_call_with == null && !s.ringing_person`
+    /// (`PhoneDropinCall.kt:91`) plus this phone's own call state, which the
     /// roster lags by a second. Review round 1 found the version that gated
     /// only on this phone's call: a room already in a drop-in with a third
     /// party offered a button whose every press could only get `target_busy`.

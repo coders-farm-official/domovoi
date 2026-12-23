@@ -616,4 +616,18 @@ final class RoomsRulesTests: XCTestCase {
         XCTAssertFalse(roomsShowsHangUp(r(duplex: false)))
         XCTAssertFalse(roomsPhoneDropInEnabled(r(ringing: true), callIsBusy: false))
     }
+
+    /// The ringing state is read before "this room's mic can't do drop-in",
+    /// and "drop in from this phone" is off only while ringing.
+    func testRingingIsCheckedBeforeNoAecAndDropInFromThisPhoneWaits() {
+        let noMic = RoomsSatellite(roomID: "kitchen", status: "online", fullDuplex: false, ringingPerson: true)
+        XCTAssertEqual(.ringingPerson, roomsDropInState(noMic))
+        XCTAssertTrue(roomsShowsHangUp(noMic))
+        let idle = RoomsSatellite(roomID: "kitchen", status: "online", fullDuplex: true)
+        XCTAssertTrue(roomsPhoneDropInEnabled(idle, callIsBusy: false))
+        let ringing = RoomsSatellite(roomID: "kitchen", status: "online", fullDuplex: true, ringingPerson: true)
+        XCTAssertFalse(roomsPhoneDropInEnabled(ringing, callIsBusy: false))
+        XCTAssertEqual("calling someone…", RoomsStrings.callingSomeone)
+        XCTAssertEqual("hang up", RoomsStrings.hangUp)
+    }
 }

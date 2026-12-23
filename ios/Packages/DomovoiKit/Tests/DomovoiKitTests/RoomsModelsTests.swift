@@ -59,8 +59,6 @@ final class RoomsModelsTests: XCTestCase {
         // without a word of complaint, which is the other half of the rule.
     }
 
-    /// The **stub house's own seed** shape: nine keys, which is also every
-    /// older server. Every absent field has to be a default.
     func testRingingPersonDecodesAndIsFalseWhenAbsent() throws {
         let on = try decode(RoomsSatellite.self, #"{"room_id":"kitchen","status":"online","ringing_person":true}"#)
         XCTAssertTrue(on.ringingPerson)
@@ -70,8 +68,22 @@ final class RoomsModelsTests: XCTestCase {
         XCTAssertFalse(nul.ringingPerson)
         let absent = try decode(RoomsSatellite.self, #"{"room_id":"kitchen","status":"online"}"#)
         XCTAssertFalse(absent.ringingPerson)
+        let wrongType = try decode(RoomsSatellite.self, #"{"room_id":"kitchen","status":"online","ringing_person":"yes"}"#)
+        XCTAssertFalse(wrongType.ringingPerson, "a shape no field type promises is the default")
     }
 
+    /// The one place a row is rebuilt from an old one keeps the flag.
+    func testADeviceRowBuiltFromTheRoomsRowKeepsRingingPerson() {
+        let sat = HouseSatellite(satelliteID: "kitchen", connected: true)
+        let ringing = RoomsSatellite(roomID: "kitchen", status: "online", ringingPerson: true)
+        XCTAssertTrue(satelliteDeviceRow(sat, rows: [ringing]).ringingPerson)
+        let quiet = RoomsSatellite(roomID: "kitchen", status: "online")
+        XCTAssertFalse(satelliteDeviceRow(sat, rows: [quiet]).ringingPerson)
+        XCTAssertFalse(satelliteDeviceRow(sat, rows: []).ringingPerson)
+    }
+
+    /// The **stub house's own seed** shape: nine keys, which is also every
+    /// older server. Every absent field has to be a default.
     func testTheNineFieldRowDecodesAndEveryAbsentFieldIsADefault() throws {
         let rows = try decode([RoomsSatellite].self, """
         [{"room_id":"kitchen","status":"online","last_connected_at":"2026-11-02T18:00:00Z",

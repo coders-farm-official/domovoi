@@ -357,11 +357,21 @@ public func roomsDropInState(_ room: RoomsSatellite) -> RoomsDropInState {
     return room.fullDuplex ? .idle : .noAec
 }
 
+/// Whether the `hang up` control is drawn: while the room is in a call, or
+/// is ringing a person. Hidden when `ringing_person` is false or absent.
+public func roomsShowsHangUp(_ room: RoomsSatellite) -> Bool {
+    switch roomsDropInState(room) {
+    case .inCall, .ringingPerson: return true
+    case .noAec, .idle: return false
+    }
+}
+
 /// Whether "drop in from this phone" can do what it says (D54).
 ///
 /// Android's own enable term, field for field: `val enabled = s.online &&
-/// s.full_duplex && s.in_call_with == null` (`PhoneDropinCall.kt:81`), plus
-/// one more this phone knows and the roster does not.
+/// s.full_duplex && s.in_call_with == null && !s.ringing_person`
+/// (`PhoneDropinCall.kt:91`; a room ringing a person would refuse a call as
+/// busy), plus one more this phone knows and the roster does not.
 ///
 /// ### Why `inCallWith == nil` is in here, and why it was the bug
 ///
@@ -390,15 +400,6 @@ public func roomsDropInState(_ room: RoomsSatellite) -> RoomsDropInState {
 /// `SatOverviewTab.kt:564`), and a room that cannot do two-way audio gets
 /// `target_no_aec` (`phone_dropin.py:84-85`). The `.inCall` state is reached
 /// for such a room too, since a peer is checked first.
-/// Whether the `hang up` control is drawn: while the room is in a call, or
-/// is ringing a person. Hidden when `ringing_person` is false or absent.
-public func roomsShowsHangUp(_ room: RoomsSatellite) -> Bool {
-    switch roomsDropInState(room) {
-    case .inCall, .ringingPerson: return true
-    case .noAec, .idle: return false
-    }
-}
-
 public func roomsPhoneDropInEnabled(_ room: RoomsSatellite, callIsBusy: Bool) -> Bool {
     room.online && room.fullDuplex && room.inCallWith == nil && !room.ringingPerson && !callIsBusy
 }
