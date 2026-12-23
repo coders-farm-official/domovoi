@@ -128,6 +128,9 @@ class Helper {
     report.mapping_ok = null
     report.external = null
     report.external_port = null
+    // A removal asked for while this probe still looks for the router (the
+    // caller hung up) means: add nothing.
+    const unmaps = this.router.unmaps
     // The router and STUN at the same time: neither needs the other.
     const routerPart = (async () => {
       if (!o.router) return
@@ -143,7 +146,7 @@ class Helper {
       report.external = r.external
       // Never a port this helper doesn't hold: another program's would be
       // opened to the internet.
-      if (o.map && this.bound && r.router !== 'none') {
+      if (o.map && this.bound && r.router !== 'none' && this.router.unmaps === unmaps) {
         const m = await this.router.map(this.port, local.lan[0])
         report.mapping_ok = m.ok
         report.external_port = m.externalPort
@@ -188,7 +191,7 @@ class Helper {
   async _upnp_unmap (o = {}) {
     // A mapping an earlier helper left (R8M-DIRECT-7): removed by its port.
     if (o.stalePort !== undefined) {
-      const s = await this.router.unmapStale(o.stalePort)
+      const s = await this.router.unmapStale(o.stalePort, this.localAddresses().lan)
       this.log(s.ok ? 'an old router mapping was removed' : 'an old router mapping could not be removed')
       return { ev: 'unmapped', ok: s.ok }
     }

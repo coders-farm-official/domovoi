@@ -28,9 +28,10 @@ function defaultRun (cmd, args, timeoutMs = TIMEOUT_MS) {
   })
 }
 
-// Whether `upnpc -l` lists a UDP mapping of this external port.
-function listed (out, port) {
-  return new RegExp(`UDP\\s+${port}->`).test(out)
+// Where `upnpc -l` says this external UDP port leads.
+function entries (out, port) {
+  return [...String(out).matchAll(new RegExp(`UDP\\s+${port}->([0-9.]+):(\\d+)`, 'g'))]
+    .map(m => ({ address: m[1], port: Number(m[2]) }))
 }
 
 function checkPort (port) {
@@ -70,6 +71,7 @@ class Router {
     this.lan = null
     this.mapped = null // { port, via }: made, or maybe made, and not yet confirmed removed
     this.mapping = null // the add in flight
+    this.unmaps = 0 // removals asked for: a probe that saw one adds nothing after it
   }
 
   async detect () {
@@ -106,14 +108,16 @@ class Router {
     if (this.kind === 'upnp' || this.kind === 'igd2') {
       const lan = lanAddress || this.lan
       if (!lan || !net.isIPv4(lan)) return { ok: false }
+      this.lanUsed = lan
       // Noted before asking: a stop while the router answers still removes it.
       this.mapped = { port, via: 'upnp', externalPort: port }
       const r = await this.run('upnpc', ['-e', DESCRIPTION, '-a', lan, String(port), String(port), 'UDP', String(LEASE_SEC)])
       // Read back: the mapping must be listed now.
       const list = await this.run('upnpc', ['-l'])
       const ok = r.ok && new RegExp(`UDP\\s+${port}->${lan.replace(/\./g, '\\.')}:${port}\\b`).test(list.out)
-      // The router answered and doesn't list it: there is nothing to remove.
-      if (!ok && list.ok && !listed(list.out, port)) this.mapped = null
+      // The router answered and doesn't list it as ours (refused, or another
+      // computer holds the port): there is nothing of ours to remove.
+      if (!ok && list.ok && !entries(list.out, port).some(e => e.address === lan && e.port === port)) this.mapped = null
       return { ok, externalPort: ok ? port : null }
     }
     if (this.kind === 'natpmp') {
@@ -132,20 +136,35 @@ class Router {
   // ok only when the removal is confirmed; else the mapping stays noted and
   // is tried again.
   async unmap () {
+    this.unmaps++
     if (this.mapping) await this.mapping.catch(() => {})
     const m = this.mapped
     if (!m) return { ok: true }
-    const ok = m.via === 'upnp' ? await this._removeUpnp(m.port)
+    const ok = m.via === 'upnp' ? await this._removeUpnp(m.port, this._ours())
       : m.via === 'natpmp' ? await this._removeNatpmp(m.port)
-        : (await Promise.all([this._removeUpnp(m.port), this._removeNatpmp(m.port)])).some(Boolean)
+        : (await Promise.all([this._removeUpnp(m.port, this._ours()), this._removeNatpmp(m.port)])).some(Boolean)
     if (ok && this.mapped === m) this.mapped = null
     return { ok }
   }
 
-  async _removeUpnp (port) {
-    if ((await this.run('upnpc', ['-d', String(port), 'UDP'])).ok) return true
-    const list = await this.run('upnpc', ['-l'])
-    return list.ok && !listed(list.out, port) // gone already
+  // This computer's LAN addresses, as far as the router was told them.
+  _ours (extra = []) {
+    return new Set([this.lan, this.lanUsed, ...extra].filter(Boolean))
+  }
+
+  // `upnpc -d` removes by external port alone, whoever holds it: so the list
+  // is read first, and an entry that leads anywhere but this computer's same
+  // port (another computer, another house) is left alone. The list is read
+  // again after: only its silence confirms.
+  async _removeUpnp (port, ours) {
+    const ourEntry = e => ours.has(e.address) && e.port === port
+    const before = await this.run('upnpc', ['-l'])
+    if (!before.ok) return false
+    const held = entries(before.out, port)
+    if (!held.length || !held.every(ourEntry)) return true // nothing of ours there
+    await this.run('upnpc', ['-d', String(port), 'UDP'])
+    const after = await this.run('upnpc', ['-l'])
+    return after.ok && !entries(after.out, port).some(ourEntry)
   }
 
   // RFC 6886: removal is our PRIVATE port with public port and lifetime 0
@@ -158,9 +177,9 @@ class Router {
   // A mapping an earlier helper made and never removed (it died, or core
   // did): removed by port, whichever tool made it. Only this one UDP port;
   // the answer is ok when either tool removed it or none was there.
-  async unmapStale (port) {
+  async unmapStale (port, lanAddresses = []) {
     checkPort(port)
-    const a = await this._removeUpnp(port)
+    const a = await this._removeUpnp(port, this._ours(lanAddresses))
     const b = await this._removeNatpmp(port)
     // Not removed: noted, so the helper's next unmap tries again.
     if (!a && !b && !this.mapped) this.mapped = { port, via: 'any', externalPort: port }

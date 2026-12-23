@@ -300,11 +300,12 @@ async def test_an_away_phone_is_rung_answers_and_hears_why_it_cant_connect(db_se
     await calls_away.handle(7, 2, "dad-phone", _req({"op": "call.answer", "call_id": call.call_id}),
                             ring_only=False)
     assert sent[-1][1:] == (2, "resp", {}, True)
-    # Its media: only addresses the house may never probe -> no_direct_path.
+    # Its media. No fast-transfer helper runs here: that is what it says, not
+    # a word about the phone's network.
     await calls_away.handle(7, 3, "dad-phone", _req(_media([_c("192.168.1.9"), _c("100.64.0.9")],
                                                             call.call_id)), ring_only=False)
-    assert sent[-1][2] == "err" and sent[-1][3]["code"] == "no_direct_path"
-    assert sent[-1][3]["detail"] == "This network doesn't give the phone an address the house can reach."
+    assert sent[-1][2] == "err" and sent[-1][3] == {"code": "helper_down",
+                                                    "detail": calls_away.REASONS["helper_down"]}
     assert await _wait(lambda: "Dad answered, but the call couldn't connect from where they are." in room.said)
     assert room.dropin_peer is None
     rows = await _log_rows()

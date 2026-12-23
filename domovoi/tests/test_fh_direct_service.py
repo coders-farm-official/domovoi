@@ -1026,7 +1026,8 @@ class _SweepHelper(FakeHelper):
 
     made: list = []
 
-    def __init__(self, port):
+    def __init__(self, port, *, build=True):
+        assert build is False                           # a cleanup never builds
         super().__init__()
         self.port = port
         self.stopped = False

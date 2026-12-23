@@ -4828,8 +4828,11 @@ never a range. A port forward made by hand is never required.
 If Domovoi or the helper stops suddenly, the lease closes that port within
 an hour (on a router that honours leases), and the next start removes it:
 the port is noted before the router is asked, and forgotten only once the
-removal is confirmed, even if fast transfer has been turned off since
-(except under the internet answer "No", when the helper doesn't run). A
+removal is confirmed, even if fast transfer has been turned off since: the
+core then runs the helper for a few seconds, only to remove it, with an
+image it has already built (nothing is built or downloaded, and nothing
+runs under the internet answer "No"). Only a mapping that leads to this
+computer is removed, never another device's. A
 port forward you made yourself stays until you remove it in your router.
 
 **The socket.** Only the router mapping is limited to a Test or a transfer.

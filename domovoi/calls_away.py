@@ -502,12 +502,6 @@ async def _media(app: Any, conn: int, req: int, device_id: str, body: dict[str, 
     if dropped:
         log.info("calls from away: %d of the phone's candidate addresses dropped by the filter (offered: %s)",
                  dropped, kinds_text(offered))
-    if not kept and not audio_ready():
-        # Nothing could take the call without the phone's address.
-        log.info("calls from away: no way through (phone_no_address; offered: %s)", kinds_text(offered))
-        _fail(app, call_id, "no_direct_path")
-        await _err(conn, req, "no_direct_path")
-        return
     if not audio_ready():
         _fail(app, call_id, "helper_down")
         await _err(conn, req, "helper_down")

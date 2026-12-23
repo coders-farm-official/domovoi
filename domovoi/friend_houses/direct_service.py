@@ -349,8 +349,9 @@ class HelperDown(Exception):
 class HelperProc:
     """The helper's container, one JSON line per order and answer."""
 
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, *, build: bool = True) -> None:
         self.port = port
+        self.build = build  # False: only an image already built (a cleanup)
         self.proc: asyncio.subprocess.Process | None = None
         self._next = 1
         self._waiting: dict[int, asyncio.Future] = {}
@@ -372,7 +373,7 @@ class HelperProc:
 
         from domovoi.friend_houses import shares
 
-        image_id = await drt.prepare()
+        image_id = await (drt.prepare() if self.build else drt.prepare_existing())
         outbox, inbox = shares.ensure_staging()
         args = drt.run_args(image_id=image_id, outbox=outbox, inbox=inbox, port=self.port)
         self.proc = await asyncio.create_subprocess_exec(
@@ -867,7 +868,10 @@ async def release_mapping() -> None:
         h = helper()
         # (Not forgotten if another attempt asked for one meanwhile.)
         if h is not None and await _unmap(h, 20.0) and _STATE["map_users"] == 0:
+            port = getattr(h, "port", None)
             await _mapping_record(None)
+            if _STATE["map_users"] and port:
+                await _mapping_record(port)  # asked for again while it was written
 
 
 async def _unmap_before_stop(h: Any) -> None:
@@ -903,12 +907,14 @@ async def _sweep_mapping() -> None:
     if not drt.installed():
         log.info("fast transfer: an old router mapping is left to the router's lease (no helper here)")
         return
-    h = HelperProc(port)
+    h = HelperProc(port, build=False)
     try:
         await h.start()
         if not await asyncio.wait_for(h.ready, 120.0):
             raise HelperDown()
         await _remove_stale_mapping(h)
+    except drt.NotInstalled:
+        log.info("fast transfer: an old router mapping is left to the router's lease (no helper image)")
     except Exception as e:  # noqa: BLE001 - Docker may not be up yet: again later
         log.warning("fast transfer: an old router mapping couldn't be removed yet (%s)", type(e).__name__)
         _STATE["swept"] = False

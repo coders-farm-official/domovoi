@@ -492,6 +492,7 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
     _LIVE[aid] = m
     report: dict[str, Any] = {}
     answered = False
+    asked = False  # whether the helper has had an order for this call
     reason = "failed"
     offered = list(body.get("candidates") or [])
 
@@ -509,6 +510,7 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
             await no_way(True)
             return
         try:
+            asked = True
             prep = await _guard(m, h.call("prepare", attempt=aid))
             report = await _guard(m, ds.probe(house, map_router=True, quick=True))
         except ds.HelperDown:
@@ -548,8 +550,8 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
                                          remote_key=pub.hex(), remote_token=token.hex(), remote=kept, step=step,
                                          delay_ms=GO_DELAY_MS, purpose="call", psk=psk.hex()))
             if not out.get("ok"):
-                # The step ran: it timed out. Anything else: it broke.
-                reason = "timeout" if out.get("ev") == "step" else "failed"
+                # The step ran and heard nothing: it timed out. Else it broke.
+                reason = "timeout" if out.get("ev") == "step" and out.get("reason") == "no_packets" else "failed"
                 log.info("calls from away: the link didn't connect (%s; step %s; usable: %s)",
                          reason, step, kinds_text(kept))
                 fail(reason)
@@ -586,10 +588,11 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
         _LIVE.pop(aid, None)
         if m.link is not None:
             await m.link.close()
-        try:
-            await h.call("cancel", timeout=10.0, attempt=aid)
-        except Exception:  # noqa: BLE001
-            pass
+        if asked:
+            try:
+                await h.call("cancel", timeout=10.0, attempt=aid)
+            except Exception:  # noqa: BLE001
+                pass
         if report.get("_mapped"):
             try:
                 await ds.release_mapping()
