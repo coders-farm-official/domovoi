@@ -1,4 +1,4 @@
-Domovoi is the home computer system that just works. Your music, movies, audiobooks and files live on a computer in your own home, and play in every room and on your phone. A private AI runs at home too, when you want it. No account, no cloud, no subscription, no ads.
+Domovoi is the home computer system that just works. Your music, movies, audiobooks, photos and files live on a computer in your own home, and play in every room and on your phone. Your own server can answer questions too, when you want it. No account, no cloud, no subscription, no ads.
 
 WORKS ON ITS OWN, TOO: NO SERVER NEEDED
 • Play the music and videos on your phone, from your photos or from the folders you choose.
@@ -12,19 +12,31 @@ WITH YOUR DOMOVOI SERVER
 • Movies and videos from your library, on your phone.
 • Audiobooks: listen at home or save a book to your phone for the road. Your place is kept, and if you got further in the kitchen, the app offers to pick up from there.
 • Radio stations and podcasts.
+• Your household's photos: browse the family library, and send a photo to a friend's house.
 • Your household's files and documents: browse, open, edit and add to them from your phone.
 • The whole house at a glance: which rooms are playing, every timer counting down, and anything that needs attention.
 • Timer and reminder alerts on your phone when one goes off anywhere in the house.
-• Drop in on a room like an intercom.
+• Drop in on a room like an intercom, and take calls: a room can ring your phone while you are home.
+• A private assistant, a feature of your server: ask it questions by voice or text through the chat. The phone itself has no chat; every answer comes from your house, on your own hardware.
+• Back up your phone's photos and videos to your house. It runs when the phone lets the app, usually on the charger, and only at home.
+
+AWAY FROM HOME
+• Chat from away: when you are off your home Wi-Fi, the app reaches your own house over Tor, an encrypted network, with no server of ours in between.
+• Call a room in your house from away, with audio only.
+• Your house decides what is allowed, and you can turn it off.
+
+FRIEND HOUSES
+Households can be friends. Message a friend house, share lists, and send photos and files to each other. Nothing is sent unless someone chooses to send it, and an admin chooses which houses are friends.
+
+FOR PARENTS
+Parents and admins can listen in to a kids' room from their phone, and talk back. It works on the home Wi-Fi, and the phone asks for Face ID or your passcode before every listen-in.
 
 TURN A SPARE IPHONE INTO A ROOM
-Got an old iPhone in a drawer? Domovoi turns it into a room: it plays music, rings timers and answers when called, like any Domovoi room. Scan the room code, approve it on your dashboard, plug it in and put it on a shelf. It listens only while Domovoi is open on its screen.
-
-WHEN YOU WANT IT: A PRIVATE ASSISTANT
-Domovoi can also answer questions, by voice or text. At home your own server answers, with a model running on your own hardware. Nothing you ask goes to an AI company.
+Got an old iPhone in a drawer? Domovoi turns it into a room: it plays music, rings timers and answers when called, like any Domovoi room. Scan the room code, approve it on your dashboard, plug it in and put it on a shelf. It listens only while Domovoi is open on its screen, and leaving room mode takes Face ID or your passcode. Guided Access keeps the phone in the app.
 
 PRIVATE BY DESIGN
-• The app talks to your own Domovoi server on your home network, and to nothing run by us.
+• The app talks to your own house and the houses of your friends, and to nothing run by us.
+• Nothing you ask goes to an AI company.
 • Plain connections are allowed only to addresses on your home network; anything on the internet must use HTTPS.
 • Your household pairing is kept in the iPhone's Keychain, on this device only.
 • No analytics, advertising or crash-reporting services.
