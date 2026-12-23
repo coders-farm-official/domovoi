@@ -70,7 +70,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.net.failureText
-import com.domovoi.app.ui.components.MarkdownText
+import com.domovoi.app.ui.components.LongMarkdownText
 import com.domovoi.app.ui.screens.documents.MarkdownToolbar
 import com.domovoi.app.ui.screens.documents.applyMdTool
 import com.domovoi.app.ui.theme.Domovoi
@@ -561,7 +561,9 @@ internal fun DraftCanvas(
                     showChanges && v.changes != null -> Text(changesText(v.changes), style = MaterialTheme.typography.bodyMedium,
                         color = Domovoi.colors.fg,
                         modifier = Modifier.semantics { contentDescription = changesSpoken(v.changes) })
-                    else -> MarkdownText(v.body)
+                    else -> LongMarkdownText(v.body) {
+                        Text("reading the draft…", style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+                    }
                 }
                 v?.saved?.takeIf { it.isNotEmpty() }?.let { files ->
                     Column(Modifier.padding(top = 12.dp)) {

@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,8 +39,11 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.assistant.drafts.DraftBlocks
+import com.domovoi.app.assistant.drafts.DraftSpace
 import com.domovoi.app.ui.theme.Domovoi
 import com.domovoi.app.ui.theme.MonoFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /*
  * A small Markdown renderer for assistant replies — the subset a chat model
@@ -66,11 +71,88 @@ internal sealed interface MdBlock {
 
 internal enum class MdAlign { Start, Center, End }
 
-private val BULLET = Regex("""^(\s*)[-*+]\s+(.*)$""")
-private val NUMBERED = Regex("""^(\s*)(\d{1,3})[.)]\s+(.*)$""")
-private val RULE = Regex("""^\s*([-*_])(\s*\1){2,}\s*$""")
 private val FENCE = Regex("""^\s*(```|~~~)""")
-private val TABLE_SEP = Regex("""^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$""")
+
+/*
+ * Rules, table separators, list lines and emphasis are read by hand: as
+ * patterns and rescans they took quadratic time on a long line, or ran out of
+ * stack. Each gives what it gave before (MarkdownLinearTest).
+ */
+
+/** The longest table drawn as one; a bigger one stays text. Every row is
+ *  padded to the header's width and every cell is drawn, one line each. */
+internal const val MAX_TABLE_COLUMNS = 50
+internal const val MAX_TABLE_CELLS = 5_000
+internal const val MAX_CELL_CHARS = 2_000
+
+/** Emphasis and links nested deeper than this stay as written (a long run
+ *  of `*` nested once for every two of them). */
+private const val MAX_INLINE_DEPTH = 8
+
+private fun skipSpace(s: String, from: Int): Int {
+    var i = from
+    while (i < s.length && DraftSpace.isSpace(s[i])) i++
+    return i
+}
+
+/** Three or more of one of `-`, `*`, `_`, with nothing but spaces between. */
+internal fun isRule(line: String): Boolean {
+    var i = skipSpace(line, 0)
+    if (i == line.length) return false
+    val mark = line[i]
+    if (mark != '-' && mark != '*' && mark != '_') return false
+    var count = 0
+    while (i < line.length) {
+        if (line[i] == mark) count++ else if (!DraftSpace.isSpace(line[i])) return false
+        i++
+    }
+    return count >= 3
+}
+
+/** `|---|:--:|`: cells of dashes, colons at either end, outer pipes optional. */
+internal fun isTableSeparator(line: String): Boolean {
+    var i = skipSpace(line, 0)
+    if (i < line.length && line[i] == '|') i = skipSpace(line, i + 1)
+    fun cell(): Boolean {
+        if (i < line.length && line[i] == ':') i++
+        val dashes = i
+        while (i < line.length && line[i] == '-') i++
+        if (i == dashes) return false
+        if (i < line.length && line[i] == ':') i++
+        i = skipSpace(line, i)
+        return true
+    }
+    if (!cell()) return false
+    while (i < line.length && line[i] == '|') {
+        i = skipSpace(line, i + 1)
+        if (i == line.length) return true
+        if (!cell()) return false
+    }
+    return i == line.length
+}
+
+/** A list line: [number] is null for a bullet. */
+internal data class ListLine(val indent: String, val number: String?, val text: String)
+
+/** [line] as `- item` or `3. item`, or null. */
+internal fun listLine(line: String): ListLine? {
+    val start = skipSpace(line, 0)
+    var i = start
+    if (i == line.length) return null
+    var number: String? = null
+    if (line[i] == '-' || line[i] == '*' || line[i] == '+') {
+        i++
+    } else {
+        while (i < line.length && i - start < 3 && line[i].isDigit()) i++
+        if (i == start || i == line.length || (line[i] != '.' && line[i] != ')')) return null
+        number = line.substring(start, i)
+        i++
+    }
+    if (i == line.length || !DraftSpace.isSpace(line[i])) return null
+    i = skipSpace(line, i)
+    for (k in i until line.length) if (line[k] in "\r\u0085\u2028\u2029") return null
+    return ListLine(line.substring(0, start), number, line.substring(i))
+}
 
 /** The cells of one table row: outer pipes dropped, `\|` kept as a pipe. */
 internal fun tableCells(line: String): List<String> {
@@ -83,7 +165,29 @@ internal fun tableCells(line: String): List<String> {
 /** A header row followed by a `|---|:--:|` separator row. A lone `---` is a rule, not a table. */
 private fun isTableStart(lines: List<String>, i: Int): Boolean =
     i + 1 < lines.size && lines[i].contains('|') &&
-        lines[i + 1].contains('|') && TABLE_SEP.matches(lines[i + 1])
+        lines[i + 1].contains('|') && isTableSeparator(lines[i + 1])
+
+/** The table of lines [from] (the header) until [to], or null when it is too
+ *  big to draw. */
+private fun readTable(lines: List<String>, from: Int, to: Int): MdBlock.Table? {
+    val header = tableCells(lines[from])
+    val width = header.size
+    // The separator line isn't a row.
+    if (width > MAX_TABLE_COLUMNS || width.toLong() * (to - from - 1) > MAX_TABLE_CELLS) return null
+    val align = tableCells(lines[from + 1]).map {
+        when {
+            it.startsWith(":") && it.endsWith(":") -> MdAlign.Center
+            it.endsWith(":") -> MdAlign.End
+            else -> MdAlign.Start
+        }
+    }
+    val rows = (from + 2 until to).map { r ->
+        val cells = tableCells(lines[r])
+        List(width) { cells.getOrElse(it) { "" } }
+    }
+    if (header.any { it.length > MAX_CELL_CHARS } || rows.any { row -> row.any { it.length > MAX_CELL_CHARS } }) return null
+    return MdBlock.Table(header, List(width) { align.getOrElse(it) { MdAlign.Start } }, rows)
+}
 
 internal fun parseMarkdown(src: String): List<MdBlock> {
     val out = mutableListOf<MdBlock>()
@@ -99,6 +203,7 @@ internal fun parseMarkdown(src: String): List<MdBlock> {
         val fence = FENCE.find(line)
         // Not a pattern: that one was cubic in a long run of spaces.
         val heading = DraftBlocks.splitHeading(line)
+        val item = listLine(line)
         when {
             fence != null -> {
                 flush()
@@ -111,38 +216,22 @@ internal fun parseMarkdown(src: String): List<MdBlock> {
             line.isBlank() -> flush()
             isTableStart(lines, i) -> {
                 flush()
-                val header = tableCells(line)
-                val align = tableCells(lines[i + 1]).map {
-                    when {
-                        it.startsWith(":") && it.endsWith(":") -> MdAlign.Center
-                        it.endsWith(":") -> MdAlign.End
-                        else -> MdAlign.Start
-                    }
-                }
-                val width = header.size
-                val rows = mutableListOf<List<String>>()
-                i += 2
-                while (i < lines.size && lines[i].isNotBlank() && lines[i].contains('|')) {
-                    val cells = tableCells(lines[i++])
-                    rows += List(width) { cells.getOrElse(it) { "" } }
-                }
-                out += MdBlock.Table(header, List(width) { align.getOrElse(it) { MdAlign.Start } }, rows)
+                var end = i + 2
+                while (end < lines.size && lines[end].isNotBlank() && lines[end].contains('|')) end++
+                out += readTable(lines, i, end)
+                    ?: MdBlock.Paragraph(lines.subList(i, end).joinToString("\n") { it.trim() })
+                i = end
                 continue
             }
-            RULE.matches(line) -> { flush(); out += MdBlock.Rule }
+            isRule(line) -> { flush(); out += MdBlock.Rule }
             heading != null -> {
                 flush()
                 out += MdBlock.Heading(heading.first, heading.second)
             }
-            BULLET.matches(line) -> {
+            item != null -> {
                 flush()
-                val m = BULLET.find(line)!!
-                out += MdBlock.ListItem("•", m.groupValues[2], depthOf(m.groupValues[1]))
-            }
-            NUMBERED.matches(line) -> {
-                flush()
-                val m = NUMBERED.find(line)!!
-                out += MdBlock.ListItem("${m.groupValues[2]}.", m.groupValues[3], depthOf(m.groupValues[1]))
+                val marker = item.number?.let { "$it." } ?: "•"
+                out += MdBlock.ListItem(marker, item.text, depthOf(item.indent))
             }
             line.trimStart().startsWith(">") -> {
                 flush()
@@ -174,7 +263,16 @@ internal data class MdSpan(
     val link: String? = null,
 )
 
-internal fun parseInline(s: String, bold: Boolean = false, italic: Boolean = false): List<MdSpan> {
+internal fun parseInline(s: String, bold: Boolean = false, italic: Boolean = false): List<MdSpan> =
+    parseInline(s, bold, italic, 0)
+
+private fun parseInline(s: String, bold: Boolean, italic: Boolean, depth: Int): List<MdSpan> {
+    if (depth > MAX_INLINE_DEPTH) return listOf(MdSpan(s, bold, italic))
+    // Where things close is looked for once, not again from every opener.
+    val stars = Closers(s, '*')
+    val unders = Closers(s, '_')
+    val labelEnds = NextOf(s, "](")
+    val parens = NextOf(s, ")")
     val out = mutableListOf<MdSpan>()
     val plain = StringBuilder()
     fun emit(span: MdSpan) {
@@ -198,7 +296,7 @@ internal fun parseInline(s: String, bold: Boolean = false, italic: Boolean = fal
             val end = s.indexOf("$c$c", i + 2)
             if (end > i + 2 && !s[i + 2].isWhitespace()) {
                 if (plain.isNotEmpty()) { out += MdSpan(plain.toString(), bold, italic); plain.clear() }
-                out += parseInline(s.substring(i + 2, end), bold = true, italic = italic)
+                out += parseInline(s.substring(i + 2, end), true, italic, depth + 1)
                 i = end + 2; continue
             }
         }
@@ -206,21 +304,21 @@ internal fun parseInline(s: String, bold: Boolean = false, italic: Boolean = fal
             // `_` only at a word edge, so snake_case stays snake_case.
             val opens = i + 1 < s.length && !s[i + 1].isWhitespace() &&
                 (c == '*' || i == 0 || !s[i - 1].isLetterOrDigit())
-            val end = if (opens) closingEmphasis(s, i + 1, c) else -1
+            val end = if (opens) (if (c == '*') stars else unders).from(i + 1) else -1
             if (end > i + 1) {
                 if (plain.isNotEmpty()) { out += MdSpan(plain.toString(), bold, italic); plain.clear() }
-                out += parseInline(s.substring(i + 1, end), bold = bold, italic = true)
+                out += parseInline(s.substring(i + 1, end), bold, true, depth + 1)
                 i = end + 1; continue
             }
         }
         if (c == '[') {
-            val close = s.indexOf("](", i + 1)
-            val end = if (close > i) s.indexOf(')', close + 2) else -1
+            val close = labelEnds.from(i + 1)
+            val end = if (close > i) parens.from(close + 2) else -1
             if (close > i && end > close + 2) {
                 val label = s.substring(i + 1, close)
                 val url = webLinkOrNull(s.substring(close + 2, end))
                 if (plain.isNotEmpty()) { out += MdSpan(plain.toString(), bold, italic); plain.clear() }
-                out += parseInline(label, bold, italic).map { it.copy(link = url) }
+                out += parseInline(label, bold, italic, depth + 1).map { it.copy(link = url) }
                 i = end + 1; continue
             }
         }
@@ -230,23 +328,82 @@ internal fun parseInline(s: String, bold: Boolean = false, italic: Boolean = fal
     return out
 }
 
-private fun closingEmphasis(s: String, from: Int, c: Char): Int {
-    var j = from
-    while (j < s.length) {
-        val k = s.indexOf(c, j)
-        if (k < 0) return -1
-        val doubled = k + 1 < s.length && s[k + 1] == c
-        val wordEdge = c == '*' || k + 1 >= s.length || !s[k + 1].isLetterOrDigit()
-        if (!doubled && !s[k - 1].isWhitespace() && wordEdge) return k
-        j = if (doubled) k + 2 else k + 1
+/** [what]'s first place at or after a position that only moves forward. */
+private class NextOf(private val s: String, private val what: String) {
+    private var at = -2
+
+    fun from(i: Int): Int {
+        if (at == -2 || (at >= 0 && at < i)) at = s.indexOf(what, i)
+        return at
     }
-    return -1
+}
+
+/**
+ * Where a single `*` or `_` opened before [from] closes. Marks pair off two at
+ * a time from where the search starts, so only the last of a run of odd length
+ * can close. The places are listed once; [from] only moves forward.
+ */
+private class Closers(private val s: String, private val c: Char) {
+    private val found: IntArray by lazy {
+        val at = ArrayList<Int>()
+        var i = s.indexOf(c)
+        while (i >= 0) {
+            var end = i + 1
+            while (end < s.length && s[end] == c) end++
+            if ((end - i) % 2 == 1 && closes(end - 1)) at += end - 1
+            i = s.indexOf(c, end)
+        }
+        at.toIntArray()
+    }
+    private var next = 0
+    private var runEnd = 0
+
+    private fun closes(k: Int): Boolean = k > 0 && !s[k - 1].isWhitespace() &&
+        (c == '*' || k + 1 >= s.length || !s[k + 1].isLetterOrDigit())
+
+    fun from(from: Int): Int {
+        var start = from
+        if (s[from] == c) { // inside a run: it pairs off from here
+            if (runEnd <= from) {
+                runEnd = from
+                while (runEnd < s.length && s[runEnd] == c) runEnd++
+            }
+            if ((runEnd - from) % 2 == 1 && closes(runEnd - 1)) return runEnd - 1
+            start = runEnd
+        }
+        while (next < found.size && found[next] < start) next++
+        return if (next < found.size) found[next] else -1
+    }
 }
 
 /** Assistant text as formatted Markdown. Links open in the browser (http/https only). */
 @Composable
 fun MarkdownText(text: String, modifier: Modifier = Modifier, trailing: String = "") {
     val blocks = remember(text) { parseMarkdown(text) }
+    MarkdownBlocks(blocks, modifier, trailing)
+}
+
+/** A text longer than this is read off the main thread. */
+private const val READ_ON_MAIN_CHARS = 20_000
+
+/** [MarkdownText] for a whole document (a draft): a long one is read off the
+ *  main thread, with [reading] shown meanwhile. */
+@Composable
+internal fun LongMarkdownText(text: String, reading: @Composable () -> Unit) {
+    if (text.length <= READ_ON_MAIN_CHARS) {
+        MarkdownText(text)
+        return
+    }
+    val read by produceState<Pair<String, List<MdBlock>>?>(null, text) {
+        value = text to withContext(Dispatchers.Default) { parseMarkdown(text) }
+    }
+    // Never the version before's text under this one's name.
+    val done = read?.takeIf { it.first == text }
+    if (done == null) reading() else MarkdownBlocks(done.second, Modifier, "")
+}
+
+@Composable
+private fun MarkdownBlocks(blocks: List<MdBlock>, modifier: Modifier, trailing: String) {
     val context = LocalContext.current
     val colors = Domovoi.colors
     val codeBg = colors.sunken
