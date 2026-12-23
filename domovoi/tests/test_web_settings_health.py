@@ -333,7 +333,34 @@ API_GREEN = {
     "GET /api/satellites/android-app": GREEN["phoneApp"],
 }
 
+# A freeze this week (GET /api/house-check, GET /api/health/freezes).
+HOUSE_FROZE = {"ok": False, "attention": 1, "summary": "One thing needs attention: Domovoi froze.",
+               "checks": [{"key": "server", "label": "freezes", "tone": "warn", "text": "froze in the last day",
+                           "fix": "#settings/health/freezes", "fix_label": "details"}]}
+FREEZES = {"week_count": 2, "total": 1, "freezes": [
+    {"at": "2026-12-20T01:53:00+00:00", "kind": "frozen", "seconds": 35, "reason": "the event loop has not run",
+     "title": "Domovoi stopped responding for 35 seconds and restarted itself.",
+     "stack": [{"where": "web/backend/api/phone_backup.py:365 in disk", "code": "u = _disk_usage(root)"}],
+     "stack_of": "the part of Domovoi that froze", "machine": ["io pressure: some avg10=80.00"]}]}
+API_FROZE = {**API_GREEN, "GET /api/satellites": [room("kitchen")], "GET /api/house-check": HOUSE_FROZE,
+             "GET /api/health/freezes": FREEZES}
+_HOUSEHOLD_AUTH = ("globalThis.Auth = { status: { setup_complete: true }, subscribe: () => () => {},"
+                   " isLoggedIn: () => false, isPaired: () => true, headers: () => ({}) };")
+
 SCENARIOS: dict[str, dict] = {
+    "froze_admin": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "api": API_FROZE, "script": _PANEL,
+    },
+    "froze_cookie_only": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "api": {**API_FROZE, "GET /api/health/freezes": {"__error": {"status": 403, "message": "403"}}},
+        "script": _PANEL,
+    },
+    "froze_household": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "setup": _HOUSEHOLD_AUTH, "api": API_FROZE, "script": _PANEL,
+    },
     "checks": {
         "files": [COMPONENTS, HEALTH, HOME], "component": "(window.HomeAttentionRows = HomeAttentionRows, HomePage)",
         "setup": "window.__CASES = " + json.dumps({"green": GREEN, "bad": BAD, "core_down": CORE_DOWN,
@@ -713,6 +740,29 @@ def test_recent_problems_on_the_cookie_alone_says_sign_in_again(driven) -> None:
     assert "nothing to show" not in o["text"]
 
 
+def test_the_health_header_counts_the_house_check(driven) -> None:
+    """No "everything checked looks fine" above an orange freeze line."""
+    o = driven["froze_admin"]
+    assert o["summary"] >= 1 and "everything checked looks fine" not in o["text"]
+    assert ["house-server", "warn"] in o["rows"]
+    assert driven["froze_household"]["summary"] == o["summary"]
+
+
+def test_the_freeze_details_say_when_how_long_and_what_ran(driven) -> None:
+    o = driven["froze_admin"]
+    assert "freezes" in o["parts"] and "/api/health/freezes" in o["fetched"]
+    for words in ("2 times", "stopped responding for 35 seconds", "phone_backup.py:365 in disk",
+                  "io pressure", "use Report a problem"):
+        assert words in o["text"], words
+
+
+def test_the_freeze_details_are_an_admins_sign_in(driven) -> None:
+    cookie = driven["froze_cookie_only"]
+    assert "Sign in again as the admin" in cookie["text"] and "stopped responding" not in cookie["text"]
+    household = driven["froze_household"]
+    assert "freezes" not in household["parts"] and "/api/health/freezes" not in household["fetched"]
+
+
 def test_home_holds_no_rules_of_its_own() -> None:
     home = _src("home.jsx")
     assert "const HomeAttentionRows = (inputs) => healthProblems(healthChecks(inputs));" in home
@@ -727,7 +777,7 @@ def test_home_holds_no_rules_of_its_own() -> None:
 
 def test_the_health_page_has_every_part_and_folds_the_containers_details(driven) -> None:
     o = driven["panel_admin"]
-    assert o["parts"] == ["server", "updates", "rooms", "plugins", "internet", "containers"]
+    assert o["parts"] == ["server", "updates", "rooms", "plugins", "internet", "containers", "freezes"]
     rows = dict(o["rows"])
     assert rows["offline"] == "warn" and rows["core"] == "ok" and rows["containers"] == "ok"
     assert o["summary"] == 1
