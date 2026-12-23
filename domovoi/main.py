@@ -3836,7 +3836,8 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
     `StreamSession.announce` — the same path IntercomHandler uses for
     voice-driven intercom — so a Pi mid-response gets skipped (its
     in-flight TTS would clip the announcement) and resumable music is
-    auto-restored after the announcement plays.
+    auto-restored after the announcement plays. A room whose speaker is on
+    a call hears it afterwards: it is in ``announced_to`` and ``after_call``.
 
     503 when no satellites are connected at all; 404 when a specific
     `room_id` isn't in the active session map.
@@ -3861,13 +3862,17 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
             raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
     announced: list[str] = []
+    after_call: list[str] = []
     for sess in targets:
         try:
-            await sess.announce(body.message, kind="user")
+            held = await sess.announce(body.message, kind="user")
             announced.append(sess.room_id)
+            if held is True:
+                after_call.append(sess.room_id)
         except Exception as e:
             log.warning("admin announce to room=%s failed: %s", sess.room_id, e)
-    return {"announced_to": announced}
+    # `after_call`: rooms on a call, which hear it once the call is over.
+    return {"announced_to": announced, "after_call": after_call}
 
 
 class _AdminDropInStartBody(BaseModel):

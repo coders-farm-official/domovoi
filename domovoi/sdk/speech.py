@@ -186,7 +186,7 @@ class SpeechAPI:
         between the check and the play), so callers branch on the
         returned list, not on exceptions. A room in its quiet hours
         (domovoi/quiet_hours.py) is not reached: nothing is spoken there,
-        then or later."""
+        then or later. Nor is a room whose speaker is on a call."""
         text = await self._said(text)
         if not (text or "").strip():
             return []
@@ -202,6 +202,11 @@ class SpeechAPI:
 
         reached: list[str] = []
         for sess in targets:
+            # A speaker on a call is not reached, and nothing is held for
+            # it: a caller that must be heard keeps its own copy and tries
+            # again.
+            if getattr(sess, "dropin_peer", None) is not None:
+                continue
             try:
                 # Always a notice: quiet hours (domovoi/quiet_hours.py) hold
                 # a plugin's announcement back, and no plugin can say

@@ -1439,6 +1439,11 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
       // Inspect that to give an honest toast.
       const result = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/announce`, { message: msg });
       const delivered = Array.isArray(result?.announced_to) ? result.announced_to : [];
+      if ((result?.after_call || []).includes(s.room_id)) {
+        fire(`${satSaid(s)} is on a call. It will be said when the call ends`);
+        setMsg('');
+        return;
+      }
       if (delivered.includes(s.room_id)) {
         fire(`announced to ${satSaid(s)}`);
       } else {
@@ -3223,8 +3228,12 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
       // sessions map; the truth is in this list.
       const result = await apiPost('/api/satellites/announce-all', { message: words });
       const delivered = Array.isArray(result?.announced_to) ? result.announced_to : [];
+      const later = Array.isArray(result?.after_call) ? result.after_call : [];
       if (delivered.length === 0) {
         fire('broadcast queued but no rooms accepted it (dead connections?)');
+      } else if (later.length) {
+        fire(`broadcast to ${delivered.length} room${delivered.length === 1 ? '' : 's'}. ` +
+             `On a call, so they hear it afterwards: ${later.join(', ')}`);
       } else if (delivered.length < onlineCount) {
         fire(`broadcast partial — ${delivered.length}/${onlineCount} reached (${delivered.join(', ')})`);
       } else {

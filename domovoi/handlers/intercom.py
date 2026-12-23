@@ -548,6 +548,17 @@ def _room_connected(ctx: Context, room_id: str) -> bool:
     return any(house_names.fold(str(r)) == want for r in list(sessions))
 
 
+def _room_on_call(ctx: Context, room_id: str) -> bool:
+    """Whether ``room_id``'s speaker is on a call now, so it says an
+    announcement only afterwards (``StreamSession.announce``)."""
+    sessions = getattr(getattr(getattr(ctx, "app", None), "state", None), "active_sessions", None)
+    want = house_names.fold(room_id)
+    return any(
+        house_names.fold(str(r)) == want and getattr(s, "dropin_peer", None) is not None
+        for r, s in list((sessions or {}).items())
+    )
+
+
 def _friend_houses_on() -> bool:
     from domovoi.config import settings
 
@@ -1514,7 +1525,9 @@ class IntercomHandler(Handler):
         room is connected (:meth:`_deliver_parked`)."""
         response = self._build_response(room, message, ctx)
         if response.announce_to_rooms:
-            response.text = f"Announcing to {person}."
+            busy = any(_room_on_call(ctx, r) for r in response.announce_to_rooms)
+            response.text = (f"{person} is busy right now. I'll say it afterwards." if busy
+                             else f"Announcing to {person}.")
         elif not response.text.startswith("This speaker"):
             # The room went away since it was chosen ("I don't know which
             # room you mean by 'office'" would name it).
@@ -1755,6 +1768,13 @@ class IntercomHandler(Handler):
             confirmation = f"Announcing in the {house_names.room_name(targets[0])}."
         else:
             confirmation = f"Announcing in {len(targets)} rooms."
+
+        busy = [t for t in targets if t != ctx.room_id and _room_on_call(ctx, t)]
+        if busy and len(targets) == 1:
+            confirmation = (f"The {house_names.room_name(targets[0])} is busy right now. "
+                            "I'll say it there afterwards.")
+        elif busy:
+            confirmation += " A busy room will hear it afterwards."
 
         return Response(
             text=confirmation,
