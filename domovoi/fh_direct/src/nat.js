@@ -75,6 +75,12 @@ function usablePhone (address, { loopbackOk = false } = {}) {
   return true
 }
 
+// One spelling per address, to compare them (IPv6 has many).
+function canonical (address) {
+  if (net.isIPv6(address) && !address.includes('%') && !address.includes('.')) return ipv6Bytes(address).toString('hex')
+  return address
+}
+
 function isGlobal6 (address) {
   if (!net.isIPv6(address) || address.includes('.') || address.includes('%')) return false
   const raw = ipv6Bytes(address)
@@ -134,4 +140,4 @@ function routerSituation (externalFromRouter, stunAddress) {
   return out
 }
 
-module.exports = { usable, usablePhone, isCarrierNat, isPrivate4, isGlobal6, localAddresses, classify, routerSituation }
+module.exports = { usable, usablePhone, canonical, isCarrierNat, isPrivate4, isGlobal6, localAddresses, classify, routerSituation }

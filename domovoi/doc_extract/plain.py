@@ -8,15 +8,13 @@ so its parts are labelled by paragraph.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
 from domovoi.doc_extract.sheets import decode_text
 from domovoi.doc_extract.structure import Block, blocks_to_parts
 from domovoi.doc_qa.text import clean as normalize
-
-_MD_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+from domovoi.drafts.blocks import split_heading
 
 
 def blocks_of(text: str, markdown: bool) -> list[Block]:
@@ -34,10 +32,10 @@ def blocks_of(text: str, markdown: bool) -> list[Block]:
             fence = not fence
             para.append(line)
             continue
-        m = _MD_HEADING.match(line) if markdown and not fence else None
-        if m:
+        h = split_heading(line, allow_empty=False) if markdown and not fence else None
+        if h:
             flush()
-            blocks.append(Block("h", m.group(2), len(m.group(1))))
+            blocks.append(Block("h", h[1], h[0]))
         elif not line.strip() and not fence:
             flush()
         else:

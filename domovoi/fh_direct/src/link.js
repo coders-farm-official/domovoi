@@ -34,6 +34,10 @@ const PROBE_EVERY_MS = 50
 const PROBE_WINDOW_MS = 10000
 const MAX_PROBES = 4000
 const MAX_PAIRS = 16
+// How many source addresses, besides the candidates it was given, one
+// attempt may learn from verified probes (#522). A real peer behind a NAT
+// shows one or two.
+const MAX_LEARNED = 16
 const CHOOSE_AFTER_MS = 250
 const STREAM_DEADLINE_MS = 10000
 const KEEPALIVE_MS = 15000
@@ -229,7 +233,10 @@ class Attempt {
   // localToken / remoteToken: each side's 32-byte half.
   // remote: the friend's candidates [{ family, kind, port, address }].
   // psk: core's 32-byte per-attempt secret from the two pq_halfs, or null.
-  constructor (endpoint, { attemptId, initiator, keyPair, localToken, remoteToken, remoteKey, remote, psk = null }) {
+  // allowSource(host, port): in a call, the address rule a verified probe's
+  // SOURCE must pass before it is answered or can become the pair; null
+  // (friend houses, which may be on the same LAN): any source.
+  constructor (endpoint, { attemptId, initiator, keyPair, localToken, remoteToken, remoteKey, remote, psk = null, allowSource = null }) {
     this.ep = endpoint
     this.attemptId = attemptId
     this.initiator = initiator
@@ -243,6 +250,11 @@ class Attempt {
     this.sent = 0
     this.releases = []
     this.reflexive = new Set()
+    this.allowSource = allowSource
+    this.learned = 0
+    // Verified probes not answered: by the address rule, or past MAX_LEARNED.
+    // Counts only, never an address.
+    this.refusedSources = { rule: 0, limit: 0 }
     this.closed = false
     this.stream = null
     this._own = null // this machine's addresses, read once per attempt
@@ -320,8 +332,20 @@ class Attempt {
     if (this._isSelf(rinfo.host, rinfo.port)) return // our own probe, looped back
     const p = probe.verify(this.key, buf)
     if (!p) return // wrong MAC: no answer at all
+    if (this.allowSource && !this.allowSource(rinfo.host, rinfo.port)) {
+      // A call: the source must pass the same rule as a candidate (#522).
+      this.refusedSources.rule++
+      return
+    }
     const k = addrKey(rinfo.host, rinfo.port)
     if (!this.reflexive.has(k)) {
+      if (!this.remote.some(c => c.address === rinfo.host && c.port === rinfo.port)) {
+        if (this.learned >= MAX_LEARNED) {
+          this.refusedSources.limit++
+          return
+        }
+        this.learned++
+      }
       // The MAC proves it is the friend of this attempt: its observed
       // address may be answered (same size as the probe: no amplification).
       this.reflexive.add(k)
@@ -468,4 +492,4 @@ class Attempt {
   }
 }
 
-module.exports = { Endpoint, Attempt, LinkError, streamIds, PROBE_WINDOW_MS, MAX_PROBES, KIND_PRIORITY, STUN_WAIT_MS }
+module.exports = { Endpoint, Attempt, LinkError, streamIds, PROBE_WINDOW_MS, MAX_PROBES, MAX_LEARNED, KIND_PRIORITY, STUN_WAIT_MS }

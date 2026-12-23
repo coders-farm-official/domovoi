@@ -13,11 +13,15 @@ Pure file checks: no network, never skips.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+
+from domovoi.tests.test_apply_update_script import BASH, requires_bash
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
@@ -70,10 +74,11 @@ def test_permissions_are_declared_and_read_only(path: Path) -> None:
         perms_job = job.get("permissions", perms)
         assert isinstance(perms_job, dict), f"{path.name}:{job_name} permissions must be a mapping"
         for scope, level in {**perms, **perms_job}.items():
-            # The one write with secrets: release.yml's `release` job, which
-            # runs in the approval-gated `release` environment, may write
-            # contents (tag, release/<tag>, release, stable).
-            if (path.name, job_name, scope, level) == ("release.yml", "release", "contents", "write"):
+            # The writes with secrets: release.yml's `sign-app` and `release`
+            # jobs, each in the approval-gated `release` environment, may
+            # write contents (tags, release/<tag>, release, stable).
+            if (path.name, job_name, scope, level) in (("release.yml", "sign-app", "contents", "write"),
+                                                       ("release.yml", "release", "contents", "write")):
                 assert job.get("environment") in ("release", {"name": "release"}), \
                     "release.yml's writing job must run in the release environment"
                 continue
@@ -218,3 +223,175 @@ def test_scorecard_sees_the_fuzzer() -> None:
     with a line matching ``import atheris`` (checks/raw/fuzzing.go)."""
     text = (REPO_ROOT / "scripts" / "dev" / "fuzz.py").read_text(encoding="utf-8")
     assert re.search(r"^\s*import atheris\s*$", text, re.M)
+
+
+# ----- which changes start the Apple jobs (macOS runners are scarce) ------
+
+CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def _ci() -> dict:
+    return yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
+
+
+def _filter_script() -> str:
+    (step,) = [s for s in _ci()["jobs"]["changes"]["steps"] if s.get("id") == "filter"]
+    return step["run"]
+
+
+def _apple_paths(job: str) -> re.Pattern[str]:
+    m = re.search(rf"""echo "{job}=\$\(apple {job} '([^']+)'\)\"""", _filter_script())
+    assert m, f"the {job} filter"
+    return re.compile(m.group(1))
+
+
+@pytest.mark.parametrize("job", ["ios", "mac"])
+def test_each_apple_job_is_gated_and_ci_passed_takes_a_skip(job: str) -> None:
+    jobs = _ci()["jobs"]
+    assert jobs[job]["if"] == f"needs.changes.outputs.{job} == 'true'"
+    assert jobs["changes"]["outputs"][job] == f"${{{{ steps.filter.outputs.{job} }}}}"
+    assert job in jobs["ci-ok"]["needs"]
+    assert jobs["ci-ok"]["if"] == "always()"
+    assert 'not in ("success", "skipped")' in jobs["ci-ok"]["steps"][0]["run"]
+
+
+APPLE_CASES = {
+    # path: the Apple jobs it starts
+    ".github/workflows/release.yml": set(),
+    ".github/workflows/native-libs.yml": set(),
+    ".github/workflows/linux-install.yml": set(),
+    "domovoi/main.py": set(),
+    "android/app/build.gradle.kts": set(),
+    "windows/build.ps1": set(),
+    "web/static/chat.jsx": set(),
+    "scripts/release/sbom.py": set(),
+    "README.md": set(),
+    "docs/CONTRIBUTING.md": set(),
+    "ios/Domovoi/Info.plist": {"ios"},
+    "ios/Packages/DomovoiKit/Package.swift": {"ios"},
+    "ios/project.yml": {"ios"},
+    "native/domovoi-tor/Cargo.lock": {"ios"},
+    "native/domovoi-calls/third_party/opus": {"ios"},
+    "android/app/src/main/java/com/domovoi/app/ui/shell/Routes.kt": {"ios"},
+    "android/app/src/test/resources/roommode/identity-fixture.json": {"ios"},
+    "docs/uml/satellite-fixtures.json": {"ios"},
+    "web/static/settings.jsx": {"ios"},
+    "domovoi/tests/vectors/pq_hybrid.json": {"ios"},
+    "mac/build.sh": {"mac"},
+    "mac/installer/pins.conf": {"mac"},
+    "mac/Package.swift": {"mac"},
+    "windows/common/OfflineKit.cs": {"mac"},
+    "windows/tests/release-sig/package.bin": {"mac"},
+    "scripts/linux/provision.sh": {"mac"},
+    "scripts/linux/provision-manifest.conf": {"mac"},
+    "scripts/release/finish_release.py": {"mac"},
+    "domovoi/lan_name/service.py": {"mac"},
+    "docs/LINUX_HOST.md": {"mac"},
+    ".gitattributes": {"ios", "mac"},
+}
+
+
+@pytest.mark.parametrize("path", APPLE_CASES)
+def test_a_change_starts_only_the_apple_jobs_that_read_it(path: str) -> None:
+    assert {job for job in ("ios", "mac") if _apple_paths(job).search(path)} == APPLE_CASES[path]
+
+
+#: A string in a Swift test (or in the Mac's sources) that names a file or a
+#: folder of the repository outside the two apps.
+_REPO_LITERAL = re.compile(r'"((?:android|domovoi|docs|scripts|web|windows|native)/[^"\\\n]*[^"\\\n/])"')
+
+
+@pytest.mark.parametrize("job, roots", [
+    ("ios", ("ios/Packages/DomovoiKit/Tests",)),
+    ("mac", ("mac/tests/DomovoiMacKitTests", "mac/Sources")),
+])
+def test_every_repo_file_the_swift_tests_open_starts_their_job(job: str, roots: tuple[str, ...]) -> None:
+    rx, missed, seen = _apple_paths(job), [], 0
+    for root in roots:
+        for source in sorted((REPO_ROOT / root).rglob("*.swift")):
+            for line in source.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("//"):
+                    continue
+                for name in _REPO_LITERAL.findall(line):
+                    target = REPO_ROOT / name
+                    if not target.exists():
+                        continue
+                    seen += 1
+                    if not rx.search(f"{name}/x" if target.is_dir() else name):
+                        missed.append(f"{source.relative_to(REPO_ROOT).as_posix()}: {name}")
+    assert seen >= 8, "the scan found too little to prove anything"
+    assert not missed, f"add these to ci.yml's {job} paths:\n" + "\n".join(sorted(set(missed)))
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", *args],
+        cwd=repo, check=True, capture_output=True, text=True, timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout.strip()
+
+
+def _write(repo: Path, rel: str, text: str) -> None:
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_bytes(text.encode("utf-8"))
+
+
+def _outputs(tmp_path: Path, change, event: str = "pull_request") -> dict[str, str]:
+    """The ``changes`` job's outputs for one commit on top of a repository
+    holding this ci.yml."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", ".")
+    _write(repo, ".github/workflows/ci.yml", CI_YML.read_text(encoding="utf-8"))
+    _write(repo, "mac/a.txt", "a\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    before = _git(repo, "rev-parse", "HEAD")
+    change(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "change")
+    # The script fetches the base from origin; here the repository is its own.
+    _git(repo, "remote", "add", "origin", repo.as_posix())
+    _git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    script = tmp_path / "filter.sh"
+    script.write_bytes(_filter_script().encode("utf-8"))
+    output = tmp_path / "output"
+    output.write_bytes(b"")
+    env = {**os.environ, "EVENT": event, "BEFORE": before, "AFTER": _git(repo, "rev-parse", "HEAD"),
+           "RUNNER_TEMP": tmp_path.as_posix(), "GITHUB_OUTPUT": output.as_posix()}
+    p = subprocess.run([BASH, "-e", script.as_posix()], cwd=repo, env=env, capture_output=True, text=True,
+                       timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert p.returncode == 0, p.stdout + p.stderr
+    return dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+
+
+def _edit_ci(old: str, new: str):
+    def change(repo: Path) -> None:
+        text = (repo / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        assert old in text, old
+        _write(repo, ".github/workflows/ci.yml", text.replace(old, new, 1))
+    return change
+
+
+@requires_bash
+@pytest.mark.parametrize("change, ios, mac", [
+    pytest.param(lambda r: _write(r, ".github/workflows/release.yml", "x\n"), "false", "false", id="release.yml"),
+    pytest.param(lambda r: _write(r, "mac/b.txt", "b\n"), "false", "true", id="mac-file"),
+    pytest.param(lambda r: (r / "mac/a.txt").rename(r / "moved.txt"), "false", "true", id="moved-out-of-mac"),
+    pytest.param(_edit_ci("name: docs gates", "name: the docs gates"), "false", "false", id="another-job"),
+    pytest.param(_edit_ci("# A newer push", "# Any newer push"), "false", "false", id="a-comment"),
+    pytest.param(_edit_ci("run: swift build && swift test", "run: swift build && swift test -v"),
+                 "false", "true", id="mac-section"),
+    pytest.param(_edit_ci("run: brew install xcodegen", "run: brew install --quiet xcodegen"),
+                 "true", "false", id="ios-section"),
+    pytest.param(_edit_ci('PYTHON_VERSION: "3.12"', 'PYTHON_VERSION: "3.13"'), "true", "true", id="workflow-env"),
+])
+def test_the_filter_step_starts_the_apple_jobs_a_change_reaches(tmp_path, change, ios, mac) -> None:
+    out = _outputs(tmp_path, change)
+    assert (out["ios"], out["mac"]) == (ios, mac)
+
+
+@requires_bash
+def test_a_run_started_by_hand_runs_the_apple_jobs(tmp_path) -> None:
+    out = _outputs(tmp_path, lambda r: _write(r, "README.md", "x\n"), event="workflow_dispatch")
+    assert (out["ios"], out["mac"]) == ("true", "true")

@@ -29,13 +29,19 @@ daemons; the tick itself is unit-tested with patched clients.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
+from domovoi import stream_watchdog
 from domovoi.clients.mpd import get_mpd_client_for
+from domovoi.music_pause import paused_by_person
 from domovoi.now_playing import NOW_PLAYING
 from domovoi.workers.base import Worker
 
 log = logging.getLogger(__name__)
+
+#: A room told to play that has not played for this long has failed.
+NEVER_PLAYED_SEC = 60.0
 
 
 class PlaybackStateSweeper(Worker):
@@ -53,6 +59,9 @@ class PlaybackStateSweeper(Worker):
         # Guards `_sweep_pi_music` against stopping a room in the brief
         # window between arming playback and MPD catching up.
         self._music_seen_playing: set[str] = set()
+        # Rooms told to play whose MPD has been stopped since (monotonic)
+        # without ever having played.
+        self._never_played_since: dict[str, float] = {}
 
     async def tick(self) -> int:
         """Sweep once. Returns the total number of entries pruned across
@@ -138,6 +147,8 @@ class PlaybackStateSweeper(Worker):
         # Forget rooms no longer armed (an explicit stop popped them via the
         # streaming layer) so the seen-set can't leak across songs.
         self._music_seen_playing &= set(resumable.keys())
+        for gone in set(self._never_played_since) - set(resumable.keys()):
+            self._never_played_since.pop(gone, None)
         if not resumable:
             return 0
         sessions: dict[str, Any] = getattr(
@@ -145,6 +156,10 @@ class PlaybackStateSweeper(Worker):
         ) or {}
         stopped = 0
         for room_id in list(resumable.keys()):
+            if stream_watchdog.watching(self.app, room_id):
+                # Its watch decides, and asks; no time counted here meanwhile.
+                self._never_played_since.pop(room_id, None)
+                continue
             try:
                 state = await get_mpd_client_for(room_id).state()
             except Exception as e:
@@ -152,10 +167,19 @@ class PlaybackStateSweeper(Worker):
                 continue
             if state in ("play", "pause"):
                 self._music_seen_playing.add(room_id)
+                self._never_played_since.pop(room_id, None)
                 continue
             if room_id not in self._music_seen_playing:
                 # Armed but never yet observed playing — MPD is probably
                 # still catching up to the music_start. Don't stop early.
+                if not self._never_played(room_id):
+                    continue
+                # ... but not for ever: the satellite is playing silence
+                # with its ring lit.
+                log.info("room=%s was told to play and never did; stopping it", room_id)
+                self._never_played_since.pop(room_id, None)
+                await stream_watchdog.give_up(self.app, room_id, clear_queue=False)
+                stopped += 1
                 continue
             # Confirmed natural end. Clear resume intent + dashboard state
             # BEFORE the send so a racing turn can't re-arm behind us.
@@ -177,3 +201,20 @@ class PlaybackStateSweeper(Worker):
             except Exception as e:
                 log.debug("pi-music sweep: music_stop to room=%s failed: %s", room_id, e)
         return stopped
+
+    def _never_played(self, room_id: str) -> bool:
+        """Whether ``room_id``, told to play and found stopped, has been
+        so for :data:`NEVER_PLAYED_SEC`. A start still being handed over, or
+        music a person or its satellite stopped, is not counted."""
+        from domovoi.streaming import satellite_music_silent
+
+        pending = getattr(self.app.state, "pending_music_start", None) or {}
+        if (
+            room_id in pending
+            or paused_by_person(self.app, room_id)
+            or satellite_music_silent(self.app, room_id)
+        ):
+            self._never_played_since.pop(room_id, None)
+            return False
+        now = time.monotonic()
+        return now - self._never_played_since.setdefault(room_id, now) >= NEVER_PLAYED_SEC

@@ -116,8 +116,11 @@ def clean(reply: str) -> str:
     on the first lines and a sign-off remark on the last ones dropped."""
     lines = (reply or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     lines = [ln for ln in lines if not _FENCE.match(ln) and ln.strip() not in ("DOCUMENT>>>", "<<<DOCUMENT")]
-    while lines and (not lines[0].strip() or _remark(lines[0])):
-        lines.pop(0)
-    while lines and (not lines[-1].strip() or _remark(lines[-1])):
-        lines.pop()
-    return "\n".join(ln.rstrip() for ln in lines).strip()
+    # Found, then cut once: popping the first line again and again is
+    # quadratic (200,000 blank lines took 22 seconds).
+    start, end = 0, len(lines)
+    while start < end and (not lines[start].strip() or _remark(lines[start])):
+        start += 1
+    while end > start and (not lines[end - 1].strip() or _remark(lines[end - 1])):
+        end -= 1
+    return "\n".join(ln.rstrip() for ln in lines[start:end]).strip()

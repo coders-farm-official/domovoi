@@ -513,6 +513,21 @@ def turn(monkeypatch, _quiet_calls):
     async def _no_db():
         yield None
 
+    class _CallLog:
+        """A call whose row can't be written doesn't open."""
+
+        def __init__(self, _s):
+            pass
+
+        async def start(self, *_a, **_kw):
+            return 1
+
+        async def finish(self, *_a, **_kw):
+            pass
+
+    from domovoi.db import repositories
+
+    monkeypatch.setattr(repositories, "DropInCallsRepository", _CallLog)
     monkeypatch.setattr(streaming, "get_whisper_client", lambda: _Whisper())
     monkeypatch.setattr(streaming, "get_tts_client", lambda: _TTS())
     monkeypatch.setattr(streaming, "route", _route)
@@ -529,8 +544,9 @@ def turn(monkeypatch, _quiet_calls):
 async def _say(sess: StreamSession, trigger: str = "wake_word", utt: int = 1) -> list[dict]:
     before = len(_texts(sess.ws))
     await sess._on_control({"type": "utterance_start", "trigger": trigger, "utt": utt})
-    for _ in range(20):
-        await sess._on_audio(FRAME)
+    # Something said, then silence (a lone "Stop." over silence is dropped).
+    for i in range(20):
+        await sess._on_audio(b"\x00\x10" * 480 if i < 10 else FRAME)
     await sess._on_control({"type": "utterance_end", "utt": utt})
     assert sess._response_task is not None
     await sess._response_task

@@ -430,8 +430,14 @@ async def test_cleanup_only_removes_its_own_parked_entry(quiet_dropin, ring_mode
 async def _accept(room, phone_id):
     from domovoi.models import Response
 
-    await room._handle_dropin_action(
-        Response(text="Okay.", dropin_action="accept", dropin_room=phone_id))
+    from domovoi import dropin_common
+
+    # As the handler's "yes" does: the room's open ask, accepted, by id.
+    ask = dropin_common.ask_for(room.ws.app, room.room_id)
+    ask_id = ask["id"] if ask else None
+    dropin_common.settle_ask(room.ws.app, room.room_id, ask_id, dropin_common.ASK_ACCEPTED)
+    await room._handle_dropin_action(Response(
+        text="Okay.", dropin_action="accept", dropin_room=phone_id, dropin_ask_id=ask_id))
 
 
 async def test_a_yes_from_another_room_does_not_connect_the_phone(quiet_dropin, ring_mode):

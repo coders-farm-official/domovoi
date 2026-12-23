@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from domovoi import calls_store
+from domovoi import calls_store, dropin_common
 from domovoi.calls_store import b64url, unb64url
 from domovoi.config import settings
 from domovoi.phone_dropin import PhoneDropinSession
@@ -398,6 +398,11 @@ class CallRegistry:
         cid = self.ringing_rooms.get(room_id)
         return self.calls.get(cid) if cid else None
 
+    def rooms_ringing(self) -> list[str]:
+        """Rooms with a person call that has not opened or been hung up."""
+        return sorted(room for room, cid in self.ringing_rooms.items()
+                      if (call := self.calls.get(cid)) is not None and call.state != "ended")
+
     # ── a call ─────────────────────────────────────────────────────────
 
     def open_call(self, *, room_id: str, room_label: str, person_id: int, person_name: str,
@@ -667,6 +672,7 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
     ring_task: asyncio.Task[None] | None = None
     stop_ring = asyncio.Event()
     opened = False
+    refusal: str | None = None
     try:
         call.log_id = await _log(calls_store.log_person_call, room_id=call.room_id, person_id=call.person_id,
                                  caller_person_id=call.caller_person_id)
@@ -755,13 +761,20 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             elif call.outcome == "cancelled":
                 # The room hung up after the answer: never bridge.
                 peer.give_up()
+            elif room.room_id != call.room_id:
+                # The asking satellite was moved while it rang: its
+                # microphone doesn't open in another room.
+                call.outcome = "not_connected"
+                peer.give_up()
             else:
                 peer.call_log_id = call.log_id
                 peer.call_peer_label = who
-                await room._begin_dropin(peer)
+                refusal = await room._begin_dropin(peer, rooms=((room, call.room_id),),
+                                                   still_wanted=lambda: call.outcome != "cancelled")
                 opened = room.dropin_peer is peer
                 if not opened:
-                    call.outcome = "not_connected"
+                    if call.outcome != "cancelled":
+                        call.outcome = "not_connected"
                     peer.give_up()
                 else:
                     peer.bridged.set()
@@ -773,6 +786,8 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
                 await _log(calls_store.log_not_opened, call.log_id,
                            "not_connected" if outcome == "not_connected_away" else outcome)
             words = outcome_words(outcome, name)
+            if refusal == dropin_common.LOG_UNAVAILABLE and outcome != "cancelled":
+                words = dropin_common.LOG_UNAVAILABLE_WORDS
             if words:
                 await _say(room, words)
             restore = getattr(room, "_restore_music_for", None)

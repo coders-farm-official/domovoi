@@ -32,20 +32,23 @@ from domovoi.db.repositories import (
 from domovoi.dropin_common import END_STOP, END_WEAK, end_call_kind, room_in_call
 from domovoi.handlers import HANDLER_BY_NAME, HANDLERS
 from domovoi.handlers.base import FastPath, Handler, as_fast_path, satellite_setting_refusal
+from domovoi.handlers.music_misheard import misheard_play_rest
 from domovoi.handlers.shared.tool_gate import about_the_house, answers_without_tools
 from domovoi.models import DEFERRED_PATH, Context, Intent, Response
 from domovoi.profile_context import build_profile_prefix, wants_profile
 from domovoi.spoken_answer import SpokenAnswer, StreamedQA
 from domovoi.turn_timings import timings_for_row
-from domovoi import egress, weather
+from domovoi import egress, stream_watchdog, weather
 from domovoi.uncertainty import (
     CATEGORY_WEATHER,
     VOLATILE_CATEGORIES,
     answer_admits_staleness,
     answer_asks_user,
     answer_offers_lookup,
+    answer_says_unfulfilled,
     categorize_question,
     is_local_lookup,
+    is_remark,
     looks_like_question,
 )
 from domovoi.log_privacy import said
@@ -866,16 +869,22 @@ def tool_action_offered(handler: Any, args: Any) -> bool:
     return str(action).strip().lower() in allowed
 
 
-_INFORMATION_REQUEST_RE = re.compile(
-    r"^\s*(?:tell me about|explain|define|describe)\b", re.IGNORECASE
-)
+def _ends_with_question(answer: str) -> bool:
+    """True when the reply ends with a question mark, closing quotes and
+    brackets aside: an offer after it would ask two at once."""
+    return answer.rstrip("\"')]*_ \u201d\u2019\n").endswith("?")
 
 
-def _asks_for_information(transcript: str) -> bool:
-    """A question, or a request for facts ("tell me about Mars"): its
-    answer is no place for a memory offer."""
-    return looks_like_question(transcript) or bool(
-        _INFORMATION_REQUEST_RE.match(transcript or "")
+def _place_for_memory_offer(transcript: str, answer: str) -> bool:
+    """Only after a remark or a bit of chat: never after a question, a
+    request or a command, one the house misheard included, nor after a
+    reply saying it couldn't do what was asked. Never after a reply that
+    ends with a question of its own: that would ask two at once."""
+    return (
+        not _ends_with_question(answer)
+        and is_remark(transcript)
+        and misheard_play_rest(strip_leading_filler(normalize_transcript(transcript))) is None
+        and not answer_says_unfulfilled(answer)
     )
 
 
@@ -1106,7 +1115,8 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
         # R7-CHAT-2/3): never a model, never the chat's own handlers.
         ctx.fast_paths_only = True
     try:
-        return await _route_turn(intent, ctx, session)
+        with stream_watchdog.turn(ctx):
+            return await _route_turn(intent, ctx, session)
     except Exception:
         log.exception("turn %r failed while routing; saying so", said(intent.transcript))
         return await _record_failed_turn(
@@ -1726,6 +1736,29 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
         return Response(text="", session_id=session_id, matched_handler=None,
                         matched_path=DEFERRED_PATH, online=ctx.online)
 
+    # "Clay through heaven's eyes": "play" misheard at the start. A question,
+    # never a play (handlers/music_misheard.py), before a model guesses.
+    music = HANDLER_BY_NAME.get("music")
+    if (
+        hit is None and music is not None and "music" not in ctx.skip_handlers
+        and call_refusal(music, ctx) is None
+    ):
+        response = await music.ask_misheard_play(transcript, ctx, session)
+        if response is not None:
+            response.matched_path = "fast"
+            response.online = ctx.online
+            await _persist_turn(
+                session=session,
+                session_id=session_id,
+                intent=intent,
+                ctx=ctx,
+                response=response,
+                matched_handler="music",
+                matched_path="fast",
+                latency_ms=_elapsed_ms(),
+            )
+            return response
+
     # Answers the house's settings decide, before any model is asked: what
     # Domovoi can't do here, and why, never depends on the small model.
     fixed = await _settings_answer(transcript, ctx)
@@ -1798,6 +1831,9 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # tool model would only answer them itself (thrown away) or reach for
     # a bait tool, and asking it costs a router call either way.
     tool_call = None
+    # A tool model that reached for a tool took the turn for a request, even
+    # if the Q&A model ends up answering it: no memory offer on that answer.
+    took_for_request = False
     # A capped capture (domovoi/overheard.py) never reaches the tool model:
     # an action must come from a fast path said at its start, not from
     # whatever the TV said after it. (A long one that ended on a pause does.)
@@ -1812,6 +1848,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 ctx, warmth, ollama_client.route(intent.transcript, tool_schemas),
             )
     if tool_call is not None:
+        took_for_request = True
         handler = HANDLER_BY_NAME.get(tool_call.get("handler", ""))
         if handler is not None and not any(
             s["name"] == handler.name for s in tool_schemas
@@ -2133,6 +2170,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     ollama_client = qa_client
     finish_qa = functools.partial(
         _finish_qa, session_id=session_id, intent=intent, ctx=ctx, category=category,
+        took_for_request=took_for_request,
     )
 
     # A voice turn asks for the answer as a stream (Context.stream_qa): the
@@ -2189,6 +2227,7 @@ async def _finish_qa(
     qa: Any,
     latency_ms: Any,
     spoken: str,
+    took_for_request: bool = False,
 ) -> tuple[Response, str]:
     """The end of a Q&A turn, once the answer is known: the fixed line for
     no answer, the online-check or memory offer (parked, and appended as a
@@ -2252,7 +2291,12 @@ async def _finish_qa(
     )
     # No follow-up question after a long capture (domovoi/overheard.py):
     # its mic stays closed, and the TV that kept it open would answer.
-    should_offer = ctx.online and not ctx.long_capture and (category is not None or self_doubt)
+    # Nor after a question of the model's own: the person would hear two.
+    # Its own offer to look it up is the exception: that one gets parked.
+    should_offer = (
+        ctx.online and not ctx.long_capture and (category is not None or self_doubt)
+        and (offers_itself or not _ends_with_question(answer))
+    )
     expect_followup = False
     offer = ""
     memory_offer_made = False
@@ -2283,14 +2327,14 @@ async def _finish_qa(
     elif (
         ctx.person_id is not None
         and not ctx.long_capture
-        and not _asks_for_information(intent.transcript)
+        and not took_for_request
+        and _place_for_memory_offer(intent.transcript, answer)
     ):
         # No higher-priority offer is firing — see if the implicit
         # memory extractor has parked anything to surface. Mutually
         # exclusive with the self-doubt offer above so we never park
-        # two pending_confirmations at once. Never after an answer to a
-        # question ("how far is the moon? … By the way, your pets are
-        # …"): only after a remark or a chat, where it reads naturally.
+        # two pending_confirmations at once. Only after a remark or a chat
+        # (_place_for_memory_offer), where it reads naturally.
         memory_offer = await _maybe_offer_pending_memory(ctx, session)
         if memory_offer is not None:
             offer_text, memory_id = memory_offer

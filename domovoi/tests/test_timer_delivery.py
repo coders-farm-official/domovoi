@@ -185,16 +185,16 @@ class FakeRoom:
         self.failures.extend(excs)
         return self
 
-    def announce_block(self, now: float):
+    def announce_block(self, now: float, *, over_call: bool = False):
         for until, reason, hard in self.blocks:
-            if now < until:
+            if now < until and not (over_call and reason == "in_call"):
                 return (reason, hard)
         return None
 
     async def announce(self, text: str, **kwargs) -> None:
         self.calls += 1
         self.kwargs.append(kwargs)
-        block = self.announce_block(self.clock())
+        block = self.announce_block(self.clock(), over_call=kwargs.get("over_call", False))
         assert block is None or not block[1], f"{self.room_id} spoke while {block}"
         if self.failures:
             raise self.failures.pop(0)
@@ -420,13 +420,13 @@ async def test_the_busy_waits_are_hot_settings(monkeypatch) -> None:
     monkeypatch.setattr(settings, "timer_announce_max_wait_sec", 30.0)
     h = House("garage", "kitchen")
     h.room("garage").busy("settling", False, T0 + 1000)
-    h.room("kitchen").busy("in_call", True, T0 + 1000)
+    h.room("kitchen").busy("recording", True, T0 + 1000)
     await h.fire(due(1))
     await h.advance(6.0)
     assert h.outcome(-1, "garage") == ("spoken", "forced_over:settling")
     await h.advance(25.0)
     await h.idle()
-    assert h.outcome(-1, "kitchen") == ("busy_timeout", "in_call")
+    assert h.outcome(-1, "kitchen") == ("busy_timeout", "recording")
 
 
 # ─── C6 retries ──────────────────────────────────────────────────────────
@@ -1248,15 +1248,15 @@ async def test_tts_attempts_are_counted_across_a_reconnect() -> None:
 
 @pytest.mark.asyncio
 async def test_each_queued_fires_caps_count_from_when_it_was_queued() -> None:
-    """Behind a long call a room gives up on every queued fire at the cap
+    """Behind a long recording a room gives up on every queued fire at the cap
     (R3: "from when this room's task began waiting"), not at N x 300 s."""
     h = House("garage")
-    h.room("garage").busy("in_call", True, until=T0 + 10_000_000)
+    h.room("garage").busy("recording", True, until=T0 + 10_000_000)
     await h.fire(due(1, "garage"), due(2, "garage"))
     await h.advance(305, step=1.0)
     await h.idle()
-    assert h.outcome(-1, "garage") == ("busy_timeout", "in_call")
-    assert h.outcome(-2, "garage") == ("busy_timeout", "in_call")
+    assert h.outcome(-1, "garage") == ("busy_timeout", "recording")
+    assert h.outcome(-2, "garage") == ("busy_timeout", "recording")
 
 
 @pytest.mark.asyncio

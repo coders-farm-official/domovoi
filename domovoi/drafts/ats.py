@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import re
+import threading
 import unicodedata
 import zipfile
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ from domovoi.drafts import blocks as blocks_mod
 PASSED = "text readable · single column"
 _WORD = re.compile(r"\S+")
 _BULLETS = frozenset({"•", "-", "*", "·"})
+#: PDFium isn't safe in two threads at once, and a save checks in a thread.
+_PDFIUM = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,11 @@ def compare(read: list[str], want: list[str]) -> Check:
 
 
 def pdf_text(data: bytes) -> str:
+    with _PDFIUM:
+        return _pdf_text(data)
+
+
+def _pdf_text(data: bytes) -> str:
     import pypdfium2 as pdfium
 
     doc = pdfium.PdfDocument(data)

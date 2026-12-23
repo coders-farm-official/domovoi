@@ -13836,7 +13836,7 @@
           "satellites"
         ],
         "summary": "Dropin End",
-        "description": "Hang up whatever drop-in ``room_id`` is in (Feature 4). 404 when the\nroom isn't in a call.",
+        "description": "Hang up whatever drop-in ``room_id`` is in (Feature 4), or stop it\nringing a person. 404 when the room is in no call and rings nothing.",
         "operationId": "dropin_end_api_satellites__room_id__dropin_end_post",
         "parameters": [
           {
@@ -18127,6 +18127,90 @@
                 "schema": {
                   "$ref": "#/components/schemas/WakeWord"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/wake-words/import/check": {
+      "post": {
+        "tags": [
+          "wake-words"
+        ],
+        "summary": "Import Check",
+        "description": "Look inside a wake word zip (the request body) without adding it:\nits model card, licence notice and a suggested name. Proxies the core;\nits one-sentence refusals pass through.",
+        "operationId": "import_check_api_wake_words_import_check_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/wake-words/import": {
+      "post": {
+        "tags": [
+          "wake-words"
+        ],
+        "summary": "Import Wake Word",
+        "description": "Add the wake word in a Download zip (the request body) under\n``name``. Proxies the core, which checks the file again; ``409`` for a\nname that is taken or reserved.",
+        "operationId": "import_wake_word_api_wake_words_import_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 80,
+              "title": "Name"
+            }
+          },
+          {
+            "name": "phrase",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "title": "Phrase"
+            }
+          },
+          {
+            "name": "threshold",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "maximum": 0.95,
+              "minimum": 0.3,
+              "default": 0.7,
+              "title": "Threshold"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -27915,6 +27999,31 @@
         }
       }
     },
+    "/api/away/calls": {
+      "get": {
+        "tags": [
+          "away-chat"
+        ],
+        "summary": "Calls Status",
+        "description": "Whether calls from away are on, and if not, why, in one sentence:\n``{\"on\", \"reason\", \"detail\", \"helper\": {\"running\", \"call_audio\"}}``. The\ncore knows (it runs the helper); the caller's own credentials go with the\nquestion, so it applies its admin tier too.",
+        "operationId": "calls_status_api_away_calls_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Calls Status Api Away Calls Get"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "the Domovoi server didn't answer"
+          }
+        }
+      }
+    },
     "/api/away/phones": {
       "get": {
         "tags": [
@@ -32505,6 +32614,26 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health/freezes": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Freezes",
+        "description": "When Domovoi froze or restarted itself, how long, what was running,\nand how many times this week (the core's ``GET\n/v1/admin/health/freezes``).",
+        "operationId": "freezes_api_health_freezes_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -44755,6 +44884,11 @@
             ],
             "title": "In Call With"
           },
+          "ringing_person": {
+            "type": "boolean",
+            "title": "Ringing Person",
+            "default": false
+          },
           "voice": {
             "anyOf": [
               {
@@ -48065,6 +48199,11 @@
               }
             ],
             "title": "Tuned From"
+          },
+          "imported": {
+            "type": "boolean",
+            "title": "Imported",
+            "default": false
           }
         },
         "type": "object",

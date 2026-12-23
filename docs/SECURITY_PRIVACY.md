@@ -501,6 +501,16 @@ stopped) are in an admin's answer only. A room is never an admin, so the
 voice says the household's words. Whether a friend's house was heard
 from lately is a count, never a name.
 
+**The freeze details are an admin's sign-in.** Settings → System → Health →
+freezes and restarts (`GET /api/health/freezes`, core `GET
+/v1/admin/health/freezes`, `domovoi/freeze_report.py`) reads the loop
+watchdog's own files and stores nothing. It is a security-tier read at both
+hops: an admin Bearer only, `501` before setup. What it passes on is
+rebuilt, not copied: the event loop's stack as file (without the folders
+above the install, the library or the plugin), line, function and source
+line, and the thread-pool and load figures. Any other line of the log is
+dropped, and credentials and home folders are blanked.
+
 **Where the server's memory goes is an admin read (2026-11-10).**
 Settings → System → Health's memory row (`GET /api/models/memory`, and the
 core's `GET /v1/admin/memory` behind it) names the services, the Docker
@@ -978,6 +988,46 @@ voices holds learned weights, not the recordings, but those voices shaped
 it, so sharing it is the household's call; a **Synthetic voices only**
 word carries nobody's voice
 ([`scripts/wake_word/README.md`, section 5](../scripts/wake_word/README.md#5-licence-sharing-a-model-trained-here)).
+
+**Adding a wake word from a file.** An admin can add a Download zip, from
+this house or someone else's, under Settings → Voice → Wake words (core
+`POST /v1/admin/wake/import/check` and `POST /v1/admin/wake/import`,
+dashboard `POST /api/wake-words/import/check` and `POST
+/api/wake-words/import`; all security tier: Bearer only, `501` before setup,
+and the body is read after that check). It is a file from outside that every
+room it is pushed to will load, so the core (`domovoi/wake_import.py`):
+
+* takes at most 6 MiB, and reads only one `<name>.onnx` (4 MiB at most), its
+  `.onnx.json` if it has one (64 KiB), `SHA256SUMS`, `MODEL_CARD.md` and
+  `LICENSE-NOTICE.md` (256 KiB each), flat or in one folder. Any other member,
+  a path, an encrypted member or a checksum that doesn't match refuses the
+  whole file. Nothing is unpacked under a name from the zip: the model is
+  saved under the name the admin gives it;
+* reads the model's structure itself and allows only the plain operators
+  Domovoi's trainer writes, in ONNX's own domain, each with only its known
+  settings: no custom operators, weights kept in other files, subgraphs,
+  functions or training graphs. It works out how big every step's result is
+  and how much each step reads, and refuses a model that would ask a room
+  device for more than a wake word does;
+* loads and runs it in a separate process with a time limit and 128 MB
+  of memory above what the process already uses (a Linux resource limit, a
+  Windows job object; if the limit can't be set the file is refused), and
+  refuses one that doesn't have a wake word model's shape or takes over
+  50 ms a run. macOS offers no
+  such limit: there the server watches the process and ends it at 512 MB,
+  which is a weaker bound.
+
+The model card and licence notice are shown as plain text before anything is
+added, with the wake sensitivity the card suggests, held to 0.3 to 0.95 and
+changeable there. A name a room already knows (openWakeWord's stock words, the
+published words and their tuned copy) or one already in use is refused, and
+nothing is overwritten. The word is then an ordinary trained word, served
+over the signed wake-model channel as above, except that it takes no
+recordings and isn't trained here; its card and notice are kept beside it
+(`wake_models/<slug>.import`, in backups, never served) and go out again with
+**Download**. What no check can tell: what phrase really wakes the model, how
+often it wakes by mistake, or whether its card is true. Add files only from
+people you trust.
 
 **"Tune Domovoi to your household" (1.4.0).** A household can make its own
 copy of the published "Domovoi" word, trained the same way plus its own
@@ -1855,7 +1905,7 @@ admin tier is code execution and configuration, not day-to-day use.
 | **Documents: deleting one, or zipping a selection** (not saving one) | Dashboard: `POST /api/documents/delete` and `POST /api/documents/download-zip`. Everything else on that surface is **device tier**: the reads (`GET /api/documents`, `/text`, `/sheet`, `/raw`, `/export/*`, `/drawings/read`) AND the saves (`POST /api/documents/create`, `/upload`, `PUT /api/documents/text/{path}`, `PUT /api/documents/sheet/{path}`, `POST /api/documents/drawings/write`), and the same saves through `/api/files` when the target library is `core:documents`. | Pre-setup grace. Saving is a household action — a phone or a tablet writes a shopping list without the admin password (2026-09-24). Deleting is not, and neither is `/download-zip`: it is the one request that turns "can read the library" into "holds a copy of the library". |
 | **File deletion** (the verb that destroys something) | Dashboard: `POST /api/files/delete`. Browsing, downloading a file or a whole folder, uploading, moving and importing under `/api/files`, and the `/api/images` / `/api/videos` serves, are **device tier**: a paired phone shouldn't need the admin password to drop a file into the music folder. A **folder** download is device tier too since 1.4.1 (owner decision 2026-11-24; it was admin tier while its zip was built whole in memory): the zip now streams as it is built, at most 5000 files, skipping hidden secret-shaped names, links that leave the library and the server's private folders. The dashboard's Download first asks `POST /api/files/download-ticket` (same tier and checks) for a link whose `?download_token=` is the only credential on the download: random, bound to that one path, one use, 60 seconds, held in the web process's memory only, and blanked in the access log like every `…token=` query. | Pre-setup grace. |
 | **Files device blocks** (takes uploading / moving / importing away from a named device; it can still browse and download) | Dashboard: `POST /api/files/device-blocks`, `DELETE /api/files/device-blocks/{id}`; reads via `GET /api/files/device-blocks`. The block also covers `/api/documents` saves — the same folder through the other door. The caller is identified from the request, not only from the body: body `device_id`, `X-Device-Id`, `?device_id=`, or the `domovoi-device-id` cookie the server sets on `POST /api/devices/register`. A browser is therefore covered without any client change; the Android app keeps no cookie jar and stays unidentified there until it sends the header. | Pre-setup grace. Same reasoning as the queue blocks: gated so it can't be lifted from the blocked device, household policy rather than a security boundary. |
-| **Voices, greetings and wake words** (what every satellite says, in whose voice, and what it listens for; a Piper upload puts a model file on the server) | Dashboard: every `POST` / `PATCH` / `DELETE` under `/api/greetings`, `/api/voices` and `/api/wake-words` (including clip selection and deletion and the record / score / push proxies). Reads stay open. | Pre-setup grace, but for starting a recording take (`POST /api/wake-words/{id}/record/start` and `POST /v1/admin/wake/record/start`), which opens a room's microphone and so **fails closed** (501 until setup). The core routes behind them (`/v1/admin/wake/*` but for the training switch, the next row, and `/v1/admin/sounds/regenerate`) take the same admin tier, so both hops refuse. |
+| **Voices, greetings and wake words** (what every satellite says, in whose voice, and what it listens for; a Piper upload puts a model file on the server) | Dashboard: every `POST` / `PATCH` / `DELETE` under `/api/greetings`, `/api/voices` and `/api/wake-words` (including clip selection and deletion and the record / score / push proxies). Reads stay open. [Adding a wake word from a file](#wake-word-training-the-gpu-runtime-the-trainer-image-and-what-it-downloads) (`POST /api/wake-words/import[/check]`, core `POST /v1/admin/wake/import[/check]`) is security tier. | Pre-setup grace, but for adding a wake word from a file (501 until setup) and for starting a recording take (`POST /api/wake-words/{id}/record/start` and `POST /v1/admin/wake/record/start`), which opens a room's microphone and so **fails closed** (501 until setup). The core routes behind them (`/v1/admin/wake/*` but for the training switch, the next row, and `/v1/admin/sounds/regenerate`) take the same admin tier, so both hops refuse. |
 | **Wake-word training on and off** (on: builds and runs a Docker image as the service user, downloads the training data, and writes `WAKE_WORD_TRAIN_COMMAND` into `.env`; off: writes the two settings off and removes the image, its build cache and the cache volume) | Core: `POST /v1/admin/wake/trainer/enable` and `POST /v1/admin/wake/trainer/disable`, Bearer-only. Their status, `GET /v1/admin/wake/trainer`, and what turning off would free, `GET /v1/admin/wake/trainer/footprint`, are admin **reads** (Bearer or cookie): they name the server's free disk, memory, Docker, GPUs and Docker's sizes, nothing more. Dashboard: `POST /api/wake-words/trainer/enable`, `POST /api/wake-words/trainer/disable`, `GET /api/wake-words/trainer` and `GET /api/wake-words/trainer/footprint`, at the same tiers, forwarding the caller's credentials. Stopping a training (`POST /v1/admin/wake/train/stop`, `POST /api/wake-words/{id}/train/stop`) and removing a deleted word's training files (`POST /v1/admin/wake/forget`) are the admin tier, like Train. | **Fails closed** — 501 until setup (the reads keep the pre-setup grace). |
 | **Voice history** (how long what people say is kept, and deleting all of it; see [Voice history](#voice-history-whats-kept-for-how-long)) | "Keep voice history" is the setting `voice_history_keep`, written through the configuration row above (Core: `POST /v1/admin/config`; Dashboard: `PATCH /api/config/editable`). Delete all: Core `POST /v1/admin/voice-history/delete-all`, Dashboard `POST /api/voice-history/delete-all` (forwards your credentials; both gate). What is kept and since when, `GET /api/voice-history`, is a **paired device's** read (no words in it). | **Fails closed** — 501 until setup, for the setting (every configuration write) and for Delete all (review 2026-10-17: on an unclaimed box nobody on the LAN can wipe the history; the version pull's rule). |
 | **Deleting a person, a library track or a denylist entry** (the rows whose removal loses something the household cannot get back) | Dashboard: `DELETE /api/people/{id}` (cascades to that person's voice profiles, and deletes what they said: their turns), `DELETE /api/people/{id}/profiles/{profile_id}`, `DELETE /api/music/library/{track_id}` (with `?also_file=true` it unlinks the audio file too), `DELETE /api/denylist/{id}`. Listing and browsing them stays open. | Pre-setup grace. Same principle as file deletion above: delete is the verb that destroys something, so it answers to the operator even where the matching read does not. |
@@ -2777,7 +2827,7 @@ recordings, below; it was called "Voice history" before 1.5.0, and its old addre
 home-server chat is kept until it is deleted (see [Data at rest](#data-at-rest)).
 
 Names as a hint to speech-to-text: with each voice command's audio the house
-also sends the household's people's names and the rooms' names to the speech
+also sends a few command words, the household's people's names and the rooms' names to the speech
 service (the home one it already sends the audio to), so it spells them right.
 Nothing else goes with them, nothing logs them, and the `stt_name_hints_enabled` setting (on by
 default) turns it off.
@@ -4131,6 +4181,26 @@ that still holds its away keys can't chat from away either. Every other
 phone sets away chat up again at home, with the new token, as it already
 has to for everything else.
 
+**Messages that haven't reached the house (Android).** So that a note
+isn't lost when the phone's system closes the app, a message sent from
+away is kept on the phone until the house says it has it: its words, a
+picture if it had one, and which house and chat it was for. It is sealed
+under an Android Keystore key of its own, in the app's private files,
+which no backup or device-to-device transfer includes (the same
+protection as the away keys). At most 50 messages and 5 pictures are
+kept, each for 7 days; Delete removes one sooner. Forgetting the house,
+"forget the token", turning chat from away off on the phone and "not me"
+wipe them. Revoking the phone at the house wipes them **when the phone
+hears it**: an open connection is told "revoked", but a phone that wasn't
+connected only finds the house silent, and keeps them (unsendable through a
+house that refuses it) until the 7 days are up or one of the above. A kept
+message is shown and sent only while the phone still has the same pinned
+identity for that house; otherwise it is dropped. A kept message is **never
+sent by itself**: after the app was closed it shows as not sent until the
+person taps **Send now**, and it goes with the id it first had, so the
+house stores it once (the house remembers ids for 24 hours; after that the
+phone warns that it may already be in the chat). Nothing from it is logged.
+
 **Logs.** Nothing from a message's text or a picture is logged, by the
 listener, the core or the dashboard process: device ids, request kinds and
 error codes only.
@@ -4824,6 +4894,36 @@ open one UDP port (6372 by default, changeable), only to this computer,
 **only while a Test or a transfer runs**, with a one-hour lease as a
 backstop, and removes it after (owner decision, 2026-12-02). Never TCP,
 never a range. A port forward made by hand is never required.
+
+If Domovoi or the helper stops suddenly, the lease closes that port within
+an hour (on a router that honours leases), and the next start tries to remove
+it sooner: the port is noted before the router is asked, and forgotten only
+once the removal is confirmed, even if fast transfer has been turned off
+since: the core then runs the helper for a few seconds, only to remove it,
+with an image it has already built (nothing is built or downloaded, and
+nothing runs under the internet answer "No").
+
+What Domovoi removes is narrow: a UPnP mapping only when it leads to this
+computer's same port **and** carries the name "Domovoi fast transfer", and
+only while Domovoi's own helper holds that port. So another device's mapping
+is never removed, nor is a port forward you made yourself, which stays until
+you remove it in your router. Before opening the port Domovoi reads the
+router's list: a port that leads to another device is not taken over, and one
+you already forward to this computer is used as it is. (NAT-PMP has no list
+and no names; its removal only ever touches this computer's own mapping.)
+
+Some openings are therefore left to the lease:
+
+- this computer's address on the home network changed before the removal
+  (the old entry no longer looks like ours, and a new one can't take its
+  place until it ends);
+- another program, or a second house on this computer, holds the port;
+- the router doesn't keep the mapping's name, or its list can't be read;
+- fast transfer's port was changed before an old opening was removed.
+
+A router that ignores leases keeps such an opening until you remove it in its
+settings. Nothing of Domovoi's listens behind it once the helper stops or
+moves.
 
 **The socket.** Only the router mapping is limited to a Test or a transfer.
 The helper's own UDP socket is bound on all interfaces from the moment fast
@@ -5616,7 +5716,10 @@ change it.
 **Home network only.** The away path (Tor) carries chat, never a call, so
 listening in works only on the home network; a caller on the public
 internet is refused. Ordinary drop-in calls (from a phone, from another
-room, or the dashboard's start call) can't reach a kids' room.
+room, or the dashboard's start call) can't reach a kids' room. The house
+reads this again just before any call opens a microphone, so a room marked
+while a call to or from it is on its way is not connected; if it can't read
+it, it opens nothing. A listen-in refused at that point is logged as refused.
 
 **What this can't do.** Domovoi has one admin password per house, not one
 per person: anyone who knows it is "an admin" and can listen, turn the chime
@@ -5654,7 +5757,14 @@ anyone.
 **A kids' room.** Nobody can call into a kids' room: only listen-in reaches
 its microphone. A child in a kids' room can call out ("call Mom"). Then only
 the phones confirmed for that kids' room ring (the same rule listen-in uses),
-because the phone that answers hears the child's room.
+because the phone that answers hears the child's room. A child there can
+also drop in on another room by voice. If that room is asked first and says
+yes, the child's room is then asked "Do you still want to talk?", and only a
+yes there opens the call: a child who has walked away leaves it closed.
+
+**No log, no call.** A call whose row can't be written in the call log doesn't
+open, and the room or phone is told. A "hang up" said while a call is still
+opening stops it.
 
 **What the room hears.** "Calling Mom", a soft ringback, then "Mom answered"
 and the connected chime, or how it ended: "Mom didn't answer" (a decline
@@ -5714,6 +5824,16 @@ in?") and opens only when someone there says yes.
 If the setting or the room's quiet hours can't be read, the call rings and
 asks first: it fails closed, and never opens the microphone unasked.
 
+**Which rooms a phone from away is told.** So a phone that has never been
+home on this install can still pick a room, the house's answer to its
+waiting request on the away link names the rooms it may call: their ids and
+names, at most 32, only rooms that are online with a microphone that cancels
+echo, never a kids' room. It goes only to a household member's own phone,
+over the away link, and only while the house can carry a call's sound. If
+the house can't check which rooms are kids' rooms, it names none. The list
+opens nothing: each call is checked again, and a room that asks first still
+asks.
+
 **Limits.** A room starts at most 10 calls in 10 minutes (refused ones
 count); one room rings one person at most 6 times an hour; a phone calls
 rooms at most 20 times an hour.
@@ -5736,7 +5856,13 @@ local or special one, nor an IPv6 tunnel or translator address (Teredo,
 6to4, NAT64) that could carry a home-network address inside, so a phone
 (or a stolen one) can't aim the house at the home network. The core checks this, again after it learns its own
 public addresses, and the helper checks it a third time, refusing any of
-the house's own addresses on any port. Hanging up, or switching calls from
+the house's own addresses on any port. The same rule is applied to the
+address a verified probe came from before the house answers it or sends the
+call there, and one attempt learns only 16 addresses it wasn't told of. When a
+phone offers no address the house can send to (a mobile network that only
+gives it an IPv6 address, say), the house sends nothing first: it only
+answers the phone's probe, and only when it has a confirmed router mapping
+or a forward you set up for the phone to call into. Hanging up, or switching calls from
 away off, while a call connects stops it before the room is reached; a
 room that asks first stops ringing at once. A room never rings an away
 phone when the house can't carry the sound. The house opens

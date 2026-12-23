@@ -234,12 +234,13 @@ def test_a_release_rebuilds_the_libraries_before_signing() -> None:
     assert job["uses"] == "./.github/workflows/native-libs.yml"
     assert job["permissions"] == {"contents": "read"}
     assert "sign_app == 'true'" in job["if"]
-    rel = doc["jobs"]["release"]
+    rel = doc["jobs"]["sign-app"]
     assert "native-libs" in rel["needs"]
-    # Signing the app needs the rebuild to have passed; skipped is only fine
-    # when nothing is signed.
+    # Signing the app needs the rebuild to have passed; the job runs only
+    # when the app changed, when the rebuild isn't skipped.
     assert "needs.native-libs.result == 'success'" in rel["if"]
-    assert "needs.plan.outputs.sign_app != 'true'" in rel["if"]
+    assert "needs.plan.outputs.sign_app == 'true'" in rel["if"]
+    assert "native-libs.result == 'skipped'" not in rel["if"]
 
 
 def test_a_library_built_in_part_by_another_compiler_fails(tmp_path: Path) -> None:

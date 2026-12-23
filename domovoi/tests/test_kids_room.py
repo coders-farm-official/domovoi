@@ -401,9 +401,14 @@ async def test_chime_off_when_an_admin_turns_it_off(db_session, quiet):
     assert START_CHIME_PCM in phone.ws.sent_bytes
 
 
-async def test_an_ordinary_phone_dropin_carries_no_listen_in(quiet):
+async def test_an_ordinary_phone_dropin_carries_no_listen_in(quiet, monkeypatch):
     from domovoi.phone_dropin import PhoneDropinSession
 
+    async def ordinary(_room_id):
+        return False
+
+    # The room here is not a kids' room (pairing asks).
+    monkeypatch.setattr(kids_room, "is_kids_room", ordinary)
     app = _app()
     pi = _pi(app)
     monkey = PhoneDropinSession(FakeWS(app), phone_id="phone-x", target_room="nursery")
@@ -456,9 +461,18 @@ async def test_a_room_mode_phone_is_listened_to_and_told_who(db_session, quiet):
     assert rows[0]["kind"] == "listen" and rows[0]["person_name"] == "Sam" and rows[0]["chime"] is True
 
 
-async def test_an_admin_with_no_person_is_a_phone_on_the_room_screen(quiet):
+async def test_an_admin_with_no_person_is_a_phone_on_the_room_screen(quiet, monkeypatch):
     from domovoi.kids_listen import KidsListenSession as S
 
+    async def allowed(_s, _room_id, _who):
+        return None, None
+
+    async def same_listener(_self, _s):
+        return _self.listener
+
+    # Still allowed when pairing asks again.
+    monkeypatch.setattr(kids_room, "authorize", allowed)
+    monkeypatch.setattr(S, "resolve_listener", same_listener)
     app = _app()
     room = _pi(app, hello=ROOM_PHONE_HELLO)
     who = kids_room.Listener(device_id="d", device_name="Admin phone", admin=True)
@@ -745,7 +759,8 @@ async def test_device_person_link_before_setup_cannot_make_an_admin_set_parent_d
         assert r.status_code == 200, r.text
 
 
-async def test_ending_a_listen_in_needs_the_right_to_listen_and_is_logged(db_session, quiet, monkeypatch):
+@pytest.mark.parametrize("by", ["the room", "the listener's id"])
+async def test_ending_a_listen_in_needs_the_right_to_listen_and_is_logged(db_session, quiet, monkeypatch, by):
     """R8-KIDS-2: POST /v1/admin/dropin/end on a kids' room listen-in."""
     from fastapi import HTTPException
 
@@ -755,7 +770,8 @@ async def test_ending_a_listen_in_needs_the_right_to_listen_and_is_logged(db_ses
     await _house(db_session)
     app, pi, phone, task = await _start(db_session)
     monkeypatch.setattr(core.app.state, "active_sessions", app.state.active_sessions, raising=False)
-    body = core._AdminDropInEndBody(room_id="nursery")
+    monkeypatch.setattr(core.app.state, "dropin_sessions", app.state.dropin_sessions, raising=False)
+    body = core._AdminDropInEndBody(room_id="nursery" if by == "the room" else phone.room_id)
 
     async def no_admin(request, session=None, **kw):
         return "no-auth"
@@ -811,3 +827,19 @@ def test_unmarking_the_room_logs_its_own_end_reason():
 def test_the_log_keeps_not_kids_room():
     from domovoi import kids_room
     assert "not_kids_room" in kids_room.END_REASONS
+
+
+async def test_a_line_turned_refused_is_finished_and_stays_so(db_session):
+    """A listen-in refused at the pairing: the database takes the change of
+    kind, and the finished line can't be changed again."""
+    await _house(db_session)
+    room = await kids_room.get_kids_room(db_session, "nursery")
+    who = await kids_room._listener_for_device(db_session, "sam-phone", admin=False)
+    log_id = await kids_room.log_start(db_session, room, who, expires_at=kids_room.expiry_from_now())
+    await kids_room.log_turned_refused(db_session, log_id, "not_allowed")
+    await kids_room.log_end(db_session, log_id, "ended")
+    await db_session.commit()
+    row = (await kids_room.read_log(db_session))[0]
+    assert (row["kind"], row["end_reason"]) == ("refused", "not_allowed")
+    assert row["ended_at"] and not row.get("live")
+

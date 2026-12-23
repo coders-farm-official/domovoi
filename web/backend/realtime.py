@@ -513,14 +513,18 @@ class StatePollLoop:
                 # Live drop-in pairings (Feature 4). Normalized + sorted so
                 # the diff only fires when a call actually starts or ends;
                 # the page reacts by refetching /api/satellites (which
-                # carries in_call_with).
+                # carries in_call_with and ringing_person). A room ringing
+                # a person is listed with no target.
                 (
                     "satellites.dropins",
                     sorted(
-                        (
+                        [
                             {"initiator": c.get("initiator"), "target": c.get("target")}
                             for c in (snapshot.get("active_dropins") or [])
-                        ),
+                        ] + [
+                            {"initiator": room, "target": None}
+                            for room in (snapshot.get("ringing_rooms") or [])
+                        ],
                         key=lambda c: (c["initiator"] or "", c["target"] or ""),
                     ),
                 ),

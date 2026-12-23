@@ -28,7 +28,10 @@ The pieces:
   announcement already playing. The softer holds (just connected, a
   follow-up question pending, the reply just finished) are honoured for
   ``timer_announce_busy_wait_sec``; after ``timer_announce_max_wait_sec`` of
-  continuous hard-busy the room is skipped (``busy_timeout``). A room that
+  continuous hard-busy the room is skipped (``busy_timeout``). A call never
+  gets a room skipped: the fire waits ``CALL_WAIT_SEC`` for it to end, then
+  is said over it (``announce(over_call=True)``), and time spent in a call
+  does not count towards the hard cap. A room that
   is offline, or reconnects, gets the fire if it (re)connects within
   ``timer_offline_grace_sec`` — counted from when the server accepts
   satellites again after a restart, so a timer due while the core was down
@@ -131,6 +134,9 @@ TTS_MAX_ATTEMPTS = 3
 # write that records how a room's announcement ended.
 LEDGER_RETRY_SEC = 1.0
 LEDGER_FINISH_BUDGET_SEC = 30.0
+# A timer or reminder in a room on a call waits this long for the call to
+# end, then is said over it.
+CALL_WAIT_SEC = 45.0
 # While V018 is missing the core looks for it again this often.
 PROBE_RETRY_SEC = 600.0
 # The retention prune runs at most this often.
@@ -1015,6 +1021,9 @@ class TimerDelivery:
         # (due order within a tick): the next one then waits out the
         # previous one's playback like any other busy moment.
         self._room_locks: dict[str, asyncio.Lock] = {}
+        # room -> when a delivery last found it on a call: the hard busy
+        # cap counts from there, never from before or during the call.
+        self._call_seen: dict[str, float] = {}
         # (fire, room) deliveries whose announcement is still to come: from
         # the task's start until its announce() is over for good (spoken,
         # cut off, failed) or the task ends. A music restart after another
@@ -1374,7 +1383,8 @@ class TimerDelivery:
         rec, ledger = fire.rec, fire.ledger
         fid = rec.fire_id
         soft_until = queued_at + float(settings.timer_announce_busy_wait_sec)
-        hard_until = queued_at + float(settings.timer_announce_max_wait_sec)
+        max_wait = float(settings.timer_announce_max_wait_sec)
+        hard_until = queued_at + max_wait
 
         def _end_budget() -> float:
             return max(hard_until, self._clock() + LEDGER_FINISH_BUDGET_SEC)
@@ -1403,17 +1413,28 @@ class TimerDelivery:
                 block_fn = getattr(sess, "announce_block", None)
                 block = block_fn(self._clock()) if block_fn is not None else None
                 now = self._clock()
+                over_call = False
+                waiting_on_call = False
+                if block and block[0] == "in_call":
+                    self._call_seen[room_id] = now
+                    if now - queued_at >= CALL_WAIT_SEC:
+                        # The call goes on: say it over the call.
+                        over_call = True
+                        forced = "in_call"
+                        block = block_fn(now, over_call=True)
+                    waiting_on_call = bool(block) and block[0] == "in_call"
+                hard_until = max(queued_at, self._call_seen.get(room_id, queued_at)) + max_wait
                 if block:
                     reason, hard = block
-                    if now >= hard_until:
+                    if now >= hard_until and not waiting_on_call:
                         await self._finish(fire, room_id, "busy_timeout", reason,
                                            retry_until=_end_budget())
                         return
-                    if hard or now < soft_until:
+                    if hard or now < soft_until or waiting_on_call:
                         await self._note(fire, room_id, reason)
                         await self._sleep(self.poll_sec)
                         continue
-                    forced = reason
+                    forced = forced or reason
                 if not await self._retrying(
                     fire, room_id, "claiming the room",
                     lambda: ledger.claim(fid, room_id),
@@ -1434,7 +1455,8 @@ class TimerDelivery:
                     # instead of talking over it.
                     self._speaking[room_id] = fid
                     try:
-                        await sess.announce(line, defer_to_capture=True, kind="alarm")
+                        extra = {"over_call": True} if over_call else {}
+                        await sess.announce(line, defer_to_capture=True, kind="alarm", **extra)
                     finally:
                         if self._speaking.get(room_id) == fid:
                             del self._speaking[room_id]

@@ -1939,6 +1939,9 @@
        "text": "Each room has one shared queue, and anyone in the house can add to it."
       },
       {
+       "text": "When Domovoi only half hears a request to play something, it asks first: \"Did you mean ...?\" or \"What should I play?\". Say yes, no or the name. It shuffles only when you ask for anything (\"surprise me\", \"play some music\")."
+      },
+      {
        "text": "[Music → Room queue](route:music/queue): drag to reorder, tap a song to play it now. The search box at the top adds songs from the library (Enter adds, Shift+Enter plays next). A room card's **queue** button goes straight there. **Save as playlist** keeps the room's queue as a new playlist; radio streams, podcasts and files that aren't in your library are left out, and it says how many.",
        "only": "dashboard"
       },
@@ -2513,6 +2516,12 @@
       },
       {
        "text": "**App: from away:** with **Chat from away** set up (the app offers it after pairing, or in its Settings, on the home network), the app's home-server chats work over mobile data too, text and pictures, through the house's own private connection. {admin} [Settings → System → Chat from away](route:settings/away-chat) turns it off for the house and removes a phone. See [Chat from away](doc:docs/FAQ.md#can-i-chat-with-domovoi-when-im-away-from-home)."
+      },
+      {
+       "text": "**Calls from away: on or off** {admin}: [Settings → System → Chat from away](route:settings/away-chat) has a **Calls from away** card. It says whether phones can call rooms from away, and if not, the thing to fix first. No phone needs to be set up to see it."
+      },
+      {
+       "text": "**App, from away: a message that didn't get home**: the Android app keeps it on the phone for 7 days, even if the app is closed or the phone restarts. Chat's list says \"not sent\"; open it and tap **Send now**, or **Delete**. It is never sent by itself after the app was closed."
       }
      ]
     },
@@ -5637,6 +5646,9 @@
       },
       {
        "text": "**Download** (on a ready word) gives a zip with the model, `SHA256SUMS`, `MODEL_CARD.md` and `LICENSE-NOTICE.md`. You may share it non-commercially, under CC BY-NC-SA 4.0 with that notice ([why](doc:docs/LICENSES.md#the-wake-word-trainer)). A word trained on your household's voices is your call to share: the model card says whether they went in."
+      },
+      {
+       "text": "**Add a wake word from a file** takes that zip (leave it zipped), from this house or another. It shows the model card and licence notice first, then you name it and push it to a room. Only add files from people you trust: Domovoi can't check what really wakes a model."
       }
      ]
     },
@@ -6725,7 +6737,7 @@
        "text": "**A word is said wrong**: [Say it like](node:voice)."
       },
       {
-       "text": "**It hears a person's or room's name when nobody spoke**: the names Domovoi gives speech recognition as a hint came back on their own. That is dropped when the room was quiet; if it still happens, an admin can set `STT_NAME_HINTS_ENABLED=false` (see `.env.example`) and restart."
+       "text": "**It hears a person's or room's name when nobody spoke**: the names and command words Domovoi gives speech recognition as a hint came back on their own. That is dropped when the room was quiet; if it still happens, an admin can set `STT_NAME_HINTS_ENABLED=false` (see `.env.example`) and restart."
       },
       {
        "text": "**Chat says pictures need the vision model**: [Models](node:models)."

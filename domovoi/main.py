@@ -20,7 +20,7 @@ from domovoi import bootstrap  # noqa: E402
 
 bootstrap.register_nvidia_dlls()
 
-from pathlib import Path  # noqa: E402
+from pathlib import Path, PureWindowsPath  # noqa: E402
 
 from fastapi import (  # noqa: E402
     Depends,
@@ -80,7 +80,7 @@ from domovoi.db.repositories import (  # noqa: E402
     SatelliteOutageRepository,
 )
 from domovoi.db.repositories import VoicesRepository  # noqa: E402
-from domovoi import satellite_abilities, satellite_health  # noqa: E402
+from domovoi import dropin_common, satellite_abilities, satellite_health  # noqa: E402
 from domovoi import satellite_diagnostics  # noqa: E402
 from domovoi import satellite_upgrades  # noqa: E402
 from domovoi.guest_queue import (  # noqa: E402
@@ -1470,9 +1470,11 @@ house_backup.register()
 
 # Away chat (1.5.0, domovoi/away/routes.py): the web says the phones
 # changed, and asks whether the away onion is up.
+from domovoi.away.routes import admin_router as away_admin_router  # noqa: E402
 from domovoi.away.routes import router as away_router  # noqa: E402
 
 app.include_router(away_router)
+app.include_router(away_admin_router)
 
 # Faster direct connections between friend houses (1.6.0,
 # domovoi/friend_houses/direct_routes.py): settings, per friend, Test.
@@ -1490,6 +1492,12 @@ app.include_router(fh_share_router)
 from domovoi.recent_problems_routes import router as recent_problems_router  # noqa: E402
 
 app.include_router(recent_problems_router)
+
+# Freezes and restarts for Settings → System → Health, an admin read
+# (domovoi/freeze_report.py).
+from domovoi.freeze_routes import router as freeze_router  # noqa: E402
+
+app.include_router(freeze_router)
 
 # "This is the house now": an admin undoes a wrong copy mark once the old
 # data folder is gone (domovoi/house_copy_routes.py).
@@ -3598,6 +3606,7 @@ async def admin_snapshot() -> dict[str, Any]:
         for room, v in app.state.active_dropins.items()
         if isinstance(v, dict) and v.get("initiator")
     ]
+    from domovoi import calls
     from domovoi.workers.library_alias_fetch import alias_fetch_status
     from domovoi.lyrics.status import lyrics_status
 
@@ -3625,11 +3634,20 @@ async def admin_snapshot() -> dict[str, Any]:
         # Deliberately never carries elapsed_sec (dossier §7 inv. 8).
         "now_playing": NOW_PLAYING.snapshot(),
         "active_dropins": active_dropins,
+        # Rooms ringing a person now (1.6.0 calls): not a call yet, but the
+        # room can hang up. Room ids only, never who is being rung.
+        "ringing_rooms": calls.registry(app).rooms_ringing(),
         # Lyric search's line index (status only, never a lyric).
         "lyrics_index": lyrics_index_status(),
         # Per-room AEC capability (from the hello frame) so the web UI can
         # offer drop-in only between full-duplex (XVF3800) satellites.
-        "satellite_full_duplex": dict(app.state.satellite_full_duplex),
+        # Kept per satellite; a ROOM's entry here is its speaker's, the one a
+        # call into the room opens (a room's readers ask by room id).
+        "satellite_full_duplex": {
+            **app.state.satellite_full_duplex,
+            **{room: dropin_common.room_cancels_echo(app.state, room)
+               for room in app.state.active_sessions},
+        },
         # Per-room satellite type ("voice" | "video") from the hello frame, so
         # the web UI can gate type-specific controls for ONLINE satellites
         # (offline ones resolve from the `satellites` table instead).
@@ -3888,7 +3906,16 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     ``{"status": "ringing"}`` with NO bridge, so the call only becomes
     live when someone in that room says yes to their own satellite.
     """
+    from domovoi import dropin_common
     from domovoi.dropin_common import OK, dropin_feasibility
+
+    # Taken before anything is awaited: a hang-up in either room from here
+    # until the pairing (which reads the database more than once) opens
+    # nothing.
+    mark = dropin_common.hang_up_counts(app, body.initiator_room, body.target_room)
+
+    def still_wanted() -> bool:
+        return not dropin_common.hung_up_since(app, mark)
 
     if not getattr(settings, "dropin_enabled", True):
         raise HTTPException(status_code=409, detail="drop-in is disabled")
@@ -3921,18 +3948,31 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
 
     from domovoi import calls_store
 
+    # The rooms checked above are the ones that are opened: a satellite
+    # moved while the database was read is refused.
+    checked = ((initiator, body.initiator_room), (target, body.target_room))
     # Ring mode rings; so does a target room whose "Ask first for calls
     # from away and in quiet hours" is on, in its quiet hours (1.6.0).
-    if (getattr(settings, "dropin_accept_mode", "auto") == "ring"
-            or await calls_store.asks_first_now(body.target_room)):
+    ring = (getattr(settings, "dropin_accept_mode", "auto") == "ring"
+            or await calls_store.asks_first_now(body.target_room))
+    if any(sess.room_id != room for sess, room in checked):
+        raise HTTPException(status_code=404, detail="room not connected")
+    if ring:
+        if not still_wanted():
+            raise HTTPException(status_code=409, detail="couldn't open drop-in")
         await initiator._prompt_target_for_dropin(target)
+        ask = dropin_common.ask_for(app, body.target_room)
+        if ask is not None and ask.get("initiator") == body.initiator_room:
+            ask["from_dashboard"] = True
         return {
             "status": "ringing",
             "initiator": body.initiator_room,
             "target": body.target_room,
         }
 
-    await initiator._begin_dropin(target)
+    refusal = await initiator._begin_dropin(target, rooms=checked, still_wanted=still_wanted)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     # _begin_dropin refuses under the lock (already paired) or tears down if
     # an open-mic frame fails to send — confirm the pairing actually stuck.
     if initiator.dropin_peer is not target:
@@ -3950,16 +3990,42 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     dependencies=[Depends(require_device)],
 )
 async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[str, Any]:
-    """Hang up whatever drop-in ``room_id`` is in (Feature 4). 404 when the
-    room isn't in a call. A kids' room listen-in (1.6.0) ends only for
+    """Hang up whatever drop-in ``room_id`` is in (Feature 4), and stop what
+    it is still ringing (another room, or a person's phones). 404 when the
+    room is in no call and rings nothing. A kids' room listen-in (1.6.0) ends only for
     someone who may listen to that room, or an admin (403 with the kids'
     room code), and the listen log names who ended it (R8-KIDS-2)."""
-    sessions: dict[str, Any] = app.state.active_sessions
-    sess = sessions.get(body.room_id)
-    if sess is None or sess.dropin_peer is None:
+    # A ring this room started stops too.
+    from domovoi.models import is_phone_room
+
+    asked: list[str] = []
+    if not is_phone_room(body.room_id):
+        # A call still being opened has nothing to cancel yet.
+        dropin_common.note_hang_up(app, body.room_id)
+        asked = dropin_common.cancel_asks(
+            app, body.room_id, float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+            + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC)
+    sess = dropin_common.call_holder(app, body.room_id)
+    if sess is None and not is_phone_room(body.room_id):
+        # A room ringing a person: stop ringing everywhere. No turn follows
+        # a dashboard click, so the music set aside for the ring comes back
+        # here.
+        from domovoi import calls
+
+        stopped = calls.registry(app).cancel_room(body.room_id)
+        if stopped is not None:
+            speaker = app.state.active_sessions.get(body.room_id)
+            restore = getattr(speaker, "_restore_music_for", None)
+            if restore is not None:
+                await restore(speaker)
+            return {"ended": True, "peer": f"person-{stopped.person_id}"}
+    if sess is None and asked:
+        return {"ended": True, "peer": asked[0]}
+    if sess is None:
         raise HTTPException(status_code=404, detail="room not in a call")
-    peer = sess.dropin_peer
-    if getattr(peer, "kids_listen", False):
+    # Whichever leg is the listener: the room asked for may be the phone's.
+    listen = next((leg for leg in (sess, sess.dropin_peer) if getattr(leg, "kids_listen", False) is True), None)
+    if listen is not None:
         from domovoi import kids_room
         from domovoi.db.session import session_scope
 
@@ -3967,10 +4033,10 @@ async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[
             who = await kids_room.listener_from(request, s)
             code = None
             if not who.admin:
-                _, code = await kids_room.authorize(s, peer.room.room_id, who)
+                _, code = await kids_room.authorize(s, listen.room.room_id, who)
         if code is not None:
             raise HTTPException(status_code=403, detail=code)
-        peer.end_reason = kids_room.ended_by_reason(who)
+        listen.end_reason = kids_room.ended_by_reason(who)
     peer_room = sess.dropin_peer.room_id
     await sess._end_dropin(ended_by=body.room_id, status="ended")
     return {"ended": True, "peer": peer_room}
@@ -4251,7 +4317,13 @@ async def admin_version(request: Request = None) -> dict[str, Any]:  # type: ign
     # The last time the loop watchdog ended a frozen core on this box
     # ({at, reason, pid, log}), or None: the Version card says when and
     # why, and where the stacks are (domovoi/loop_watchdog.py).
-    state["last_watchdog_restart"] = await asyncio.to_thread(loop_watchdog.last_stall)
+    stall = await asyncio.to_thread(loop_watchdog.last_stall)
+    if stall and stall.get("log"):
+        # The note on disk holds the full path, the service account's home
+        # folder included: the answer carries the file's name alone.
+        # (PureWindowsPath splits on both kinds of slash.)
+        stall["log"] = PureWindowsPath(str(stall["log"])).name
+    state["last_watchdog_restart"] = stall
     # Which library signs and checks signatures ({backend, cryptography,
     # openssl, signing}; domovoi/crypto_backend.py): "pure" with signing
     # false is an install missing its cryptography package.
@@ -5867,6 +5939,18 @@ async def admin_wake_record_start(
                         "finishes, or stop the training first."
                     ),
                 )
+            # A word added from a file is used as it is: no clips, no
+            # training over it.
+            from domovoi import wake_model_card as _wmc
+
+            if _wmc.imported(row["slug"]) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{label} was added from a file, so it takes no recordings. "
+                        "Create a new wake word to record your own."
+                    ),
+                )
             # A synthetic-voices-only word never trains on recordings, so
             # nobody's voice is captured for it.
             if row.get("synthetic_only"):
@@ -6323,6 +6407,15 @@ async def admin_wake_score(body: _AdminWakeScoreBody) -> dict[str, Any]:
         )
 
     slug = row["slug"]
+    # A model from a file is never loaded into the core's own process, and
+    # there are no clips to score it on.
+    from domovoi import wake_model_card as _wmc
+
+    if _wmc.imported(slug) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"“{row['name']}” was added from a file, so it has no clips to score.",
+        )
     threshold = float(row.get("threshold") or _we.DEFAULT_THRESHOLD)
     slug_dir = _Path(settings.wake_clips_dir) / slug
 
@@ -6394,6 +6487,157 @@ async def admin_wake_export(wake_word_id: int) -> FastAPIResponse:
         headers={"Content-Disposition": f'attachment; filename="{name}"',
                  "Cache-Control": "no-store"},
     )
+
+
+# ─── "Add a wake word from a file" (domovoi/wake_import.py) ───────────────
+# The body is the zip itself, so nothing reads it before the gate has run.
+# Security tier: the file is a model every room loads.
+
+
+async def _read_wake_zip(request: Request):
+    """The posted zip, checked and run once, or the refusal's sentence."""
+    from domovoi import wake_import
+
+    data = await request.body()
+
+    def _check():
+        bundle = wake_import.read_bundle(data)
+        wake_import.probe_model(bundle.model)
+        return bundle
+
+    try:
+        return await asyncio.to_thread(_check)
+    except wake_import.Refused as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
+
+
+async def _wake_name_problem(repo, name: str, slug: str) -> str | None:
+    """Why a word added from a file can't take this name, in one sentence."""
+    from domovoi import wake_default, wake_model_card
+
+    if wake_default.is_reserved_slug(slug):
+        return f"“{name}” is the name of a wake word rooms already have; pick another name."
+    if await repo.get_by_slug(slug) or await repo.get_by_name(name):
+        return f"You already have a wake word called “{name}”; pick another name."
+    folder = wake_model_card.models_dir()
+    if any((folder / f"{slug}{end}").exists() for end in (".onnx", ".onnx.json", ".import")):
+        return f"A model file called “{slug}” is already on this server; pick another name."
+    return None
+
+
+@app.post("/v1/admin/wake/import/check", dependencies=[Depends(require_admin_security)])
+async def admin_wake_import_check(request: Request) -> dict[str, Any]:
+    """Look inside a wake word zip without adding it. The body is the zip
+    Download makes. Returns the model card and licence notice (plain text),
+    a suggested name, phrase and wake sensitivity, the model's size and
+    SHA-256, and ``name_problem`` when the suggested name can't be used.
+    ``422`` with one sentence for a file that isn't a plain wake word, ``413``
+    for one too big."""
+    from domovoi import wake_import
+    from domovoi.canned_sounds import wake_slug
+    from domovoi.db.repositories import WakeWordsRepository
+
+    bundle = await _read_wake_zip(request)
+    phrase = wake_import.suggested_phrase(bundle)
+    name = (phrase or bundle.stem.replace("_", " "))[:80].strip().title()
+    async with session_scope() as s:
+        problem = await _wake_name_problem(WakeWordsRepository(s), name, wake_slug(name))
+    return {
+        "name": name,
+        "phrase": phrase,
+        "threshold": wake_import.suggested_threshold(bundle),
+        "card": bundle.card,
+        "notice": bundle.notice,
+        "size": len(bundle.model),
+        "sha256": bundle.sha256,
+        "name_problem": problem,
+    }
+
+
+@app.post(
+    "/v1/admin/wake/import",
+    status_code=201,
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_wake_import(
+    request: Request,
+    name: str = Query(..., max_length=80),
+    phrase: str = Query(..., max_length=120),
+    threshold: float = Query(0.7, ge=0.3, le=0.95),
+) -> dict[str, Any]:
+    """Add a wake word from a Download zip (the body), under ``name``. It is
+    checked again, then stored with the trained words as ``ready``, so rooms
+    take it over the signed wake-model channel like any other. ``409`` for a
+    name that is taken or reserved, ``422`` / ``413`` as for ``…/check``."""
+    from sqlalchemy.exc import IntegrityError
+
+    import re
+
+    from domovoi import wake_model_card
+    from domovoi.canned_sounds import wake_slug
+    from domovoi.db.repositories import WakeWordsRepository
+
+    name, phrase = name.strip(), phrase.strip()
+    if not name or not name.isprintable():
+        raise HTTPException(status_code=422, detail="Give the wake word a name.")
+    if len(phrase) > MAX_WAKE_PHRASE_CHARS or not re.match(WAKE_PHRASE_PATTERN, phrase):
+        raise HTTPException(
+            status_code=422,
+            detail="Write what people say using letters, numbers, spaces and , . ' - only.",
+        )
+    bundle = await _read_wake_zip(request)
+    slug = wake_slug(name)
+    mdir = wake_model_card.models_dir()
+    files = [(mdir / f"{slug}.onnx", bundle.model)]
+    if bundle.config is not None:
+        files.append((mdir / f"{slug}.onnx.json", bundle.config))
+    placed: list[Path] = []
+    taken = HTTPException(
+        status_code=409, detail=f"You already have a wake word called “{name}”; pick another name.",
+    )
+    try:
+        async with session_scope() as s:
+            repo = WakeWordsRepository(s)
+            problem = await _wake_name_problem(repo, name, slug)
+            if problem:
+                raise HTTPException(status_code=409, detail=problem)
+            new_id = await repo.create(name=name, slug=slug, phrase=phrase, threshold=threshold)
+            await repo.mark_ready(new_id, slug)
+            mdir.mkdir(parents=True, exist_ok=True)
+            for path, blob in files:
+                part = path.with_name(path.name + ".part")
+                placed.append(part)
+                part.write_bytes(blob)
+            wake_model_card.write_import(
+                slug, model_sha256=bundle.sha256, card=bundle.card, notice=bundle.notice)
+            placed.append(mdir / f"{slug}.import")
+            # The companion first: the model's presence is what counts.
+            for path, _ in reversed(files):
+                path.with_name(path.name + ".part").replace(path)
+                placed.append(path)
+            await s.execute(text("SELECT pg_notify('wake_words_changed', 'import')"))
+    except IntegrityError as e:
+        _unlink_all(placed)
+        raise taken from e
+    except OSError as e:
+        _unlink_all(placed)
+        log.warning("wake import: could not save %s: %s", slug, e.strerror or type(e).__name__)
+        raise HTTPException(
+            status_code=500, detail="The server couldn't save the model; check its disk space.",
+        ) from e
+    except BaseException:
+        _unlink_all(placed)
+        raise
+    log.info("wake word added from a file: slug=%s sha256=%s", slug, bundle.sha256)
+    return {"id": new_id, "slug": slug, "name": name}
+
+
+def _unlink_all(paths: list[Path]) -> None:
+    for p in paths:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 # ─── Wake-word training: Settings → Wake words → "Turn on" ────────────────
@@ -7936,6 +8180,9 @@ async def _after_moves(moves: list[tuple[str, str]]) -> list[str]:
     live: list[str] = []
     for sid, room in moves:
         before = reg.satellites.get(sid)
+        if before is not None and before.room_id != room:
+            # No call opens on it while it moves (the end below awaits).
+            before._moving = True
         if (before is not None and before.room_id != room
                 and getattr(before, "dropin_peer", None) is not None):
             # A call the device is in ends before it moves, under its old
@@ -7947,6 +8194,8 @@ async def _after_moves(moves: list[tuple[str, str]]) -> list[str]:
             except Exception as e:  # noqa: BLE001 — the move goes on
                 log.warning("rooms: ending %s's call before its move failed: %s", sid, e)
         sess = reg.moved(sid, room)
+        if before is not None:
+            before._moving = False
         if sess is not None:
             live.append(sid)
             try:

@@ -110,7 +110,7 @@ _EDIT_ONLY = re.compile(
 #: A polite ending ("shorter please", "more formal, thanks"); the polite
 #: opening ("can you", "could you please", "i'd like you to") goes in
 #: :func:`normalize`.
-_POLITE_END = re.compile(r"(?:,? (?:please|thanks|thank you))+$")
+_POLITE_END = (" please", " thanks", " thank you")
 _PRINT = re.compile(
     r"^print(?: (?:it|this|that|out|it out|this out|that out|a copy|me a copy|"
     r"(?:the|my) (?:draft|letter|resume|cv|cover letter|document)))?$"
@@ -130,6 +130,20 @@ def normalize(text: str) -> str:
         prev = s
         s = _POLITE.sub("", s, count=1).strip()
     return s
+
+
+def _without_polite_end(s: str) -> str:
+    """``s`` without the "please"s and "thanks" (a comma before or not) it
+    ends in. A word at a time from the end: as one pattern anchored at the
+    end it took quadratic time on a long message."""
+    end = len(s)
+    while True:
+        word = next((w for w in _POLITE_END if s.endswith(w, 0, end)), None)
+        if word is None:
+            return s[:end]
+        end -= len(word)
+        if s.endswith(",", 0, end):
+            end -= 1
 
 
 @dataclass(frozen=True)
@@ -179,7 +193,7 @@ def revision_request(text: str, after_draft: bool = False) -> bool:
     """Whether ``text`` asks to change the chat's draft; ``after_draft``:
     the message right before it was the reply that wrote (or revised) the
     draft."""
-    s = _POLITE_END.sub("", normalize(text)).rstrip(" ,")
+    s = _without_polite_end(normalize(text)).rstrip(" ,")
     if not s:
         return False
     if _ELSEWHERE.search(s):
@@ -190,7 +204,7 @@ def revision_request(text: str, after_draft: bool = False) -> bool:
 
 
 def print_request(text: str) -> bool:
-    return bool(_PRINT.match(_POLITE_END.sub("", normalize(text))))
+    return bool(_PRINT.match(_without_polite_end(normalize(text))))
 
 
 def title_for(kind_label: str, topic: str) -> str:
