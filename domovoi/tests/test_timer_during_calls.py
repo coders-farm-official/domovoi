@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from domovoi import streaming
+from domovoi import kids_room, streaming
 from domovoi import timer_delivery as td
 from domovoi.config import settings
 from domovoi.streaming import StreamSession
@@ -151,6 +151,10 @@ def quiet(monkeypatch):
     async def voice(_name):
         return (None, None)
 
+    async def no_refusal(*_a, **_kw):
+        return None   # the kids'-room read before pairing (test_kids_room.py)
+
+    monkeypatch.setattr(kids_room, "pairing_refusal", no_refusal)
     monkeypatch.setattr(streaming, "get_tts_client", lambda: _Long())
     monkeypatch.setattr(streaming, "resolve_voice", voice)
 
