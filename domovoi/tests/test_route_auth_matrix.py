@@ -333,6 +333,11 @@ SECURITY_TIER_ROUTES = [
     # A wake-word take opens the room's mic for a long capture run.
     ("core", "POST", "/v1/admin/wake/record/start"),
     ("web", "POST", "/api/wake-words/{wake_word_id}/record/start"),
+    # A wake word from a file is a stranger's model every room loads.
+    ("core", "POST", "/v1/admin/wake/import/check"),
+    ("core", "POST", "/v1/admin/wake/import"),
+    ("web", "POST", "/api/wake-words/import/check"),
+    ("web", "POST", "/api/wake-words/import"),
     ("core", "POST", "/v1/admin/device-token"),
     ("core", "POST", "/v1/admin/device-token/rotate"),
     # REV-32 (2026-10-08): approving a parked satellite binds a room to a

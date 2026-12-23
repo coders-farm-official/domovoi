@@ -5867,6 +5867,18 @@ async def admin_wake_record_start(
                         "finishes, or stop the training first."
                     ),
                 )
+            # A word added from a file is used as it is: no clips, no
+            # training over it.
+            from domovoi import wake_model_card as _wmc
+
+            if _wmc.imported(row["slug"]) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{label} was added from a file, so it takes no recordings. "
+                        "Create a new wake word to record your own."
+                    ),
+                )
             # A synthetic-voices-only word never trains on recordings, so
             # nobody's voice is captured for it.
             if row.get("synthetic_only"):
@@ -6394,6 +6406,157 @@ async def admin_wake_export(wake_word_id: int) -> FastAPIResponse:
         headers={"Content-Disposition": f'attachment; filename="{name}"',
                  "Cache-Control": "no-store"},
     )
+
+
+# ─── "Add a wake word from a file" (domovoi/wake_import.py) ───────────────
+# The body is the zip itself, so nothing reads it before the gate has run.
+# Security tier: the file is a model every room loads.
+
+
+async def _read_wake_zip(request: Request):
+    """The posted zip, checked and run once, or the refusal's sentence."""
+    from domovoi import wake_import
+
+    data = await request.body()
+
+    def _check():
+        bundle = wake_import.read_bundle(data)
+        wake_import.probe_model(bundle.model)
+        return bundle
+
+    try:
+        return await asyncio.to_thread(_check)
+    except wake_import.Refused as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
+
+
+async def _wake_name_problem(repo, name: str, slug: str) -> str | None:
+    """Why a word added from a file can't take this name, in one sentence."""
+    from domovoi import wake_default, wake_model_card
+
+    if wake_default.is_reserved_slug(slug):
+        return f"“{name}” is the name of a wake word rooms already have; pick another name."
+    if await repo.get_by_slug(slug) or await repo.get_by_name(name):
+        return f"You already have a wake word called “{name}”; pick another name."
+    model = wake_model_card.models_dir() / f"{slug}.onnx"
+    if model.exists():
+        return f"A model file called “{slug}” is already on this server; pick another name."
+    return None
+
+
+@app.post("/v1/admin/wake/import/check", dependencies=[Depends(require_admin_security)])
+async def admin_wake_import_check(request: Request) -> dict[str, Any]:
+    """Look inside a wake word zip without adding it. The body is the zip
+    Download makes. Returns the model card and licence notice (plain text),
+    a suggested name, phrase and wake sensitivity, the model's size and
+    SHA-256, and ``name_problem`` when the suggested name can't be used.
+    ``422`` with one sentence for a file that isn't a plain wake word, ``413``
+    for one too big."""
+    from domovoi import wake_import
+    from domovoi.canned_sounds import wake_slug
+    from domovoi.db.repositories import WakeWordsRepository
+
+    bundle = await _read_wake_zip(request)
+    phrase = wake_import.suggested_phrase(bundle)
+    name = (phrase or bundle.stem.replace("_", " "))[:80].strip().title()
+    async with session_scope() as s:
+        problem = await _wake_name_problem(WakeWordsRepository(s), name, wake_slug(name))
+    return {
+        "name": name,
+        "phrase": phrase,
+        "threshold": wake_import.suggested_threshold(bundle),
+        "card": bundle.card,
+        "notice": bundle.notice,
+        "size": len(bundle.model),
+        "sha256": bundle.sha256,
+        "name_problem": problem,
+    }
+
+
+@app.post(
+    "/v1/admin/wake/import",
+    status_code=201,
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_wake_import(
+    request: Request,
+    name: str = Query(..., max_length=80),
+    phrase: str = Query(..., max_length=120),
+    threshold: float = Query(0.7, ge=0.0, le=1.0),
+) -> dict[str, Any]:
+    """Add a wake word from a Download zip (the body), under ``name``. It is
+    checked again, then stored with the trained words as ``ready``, so rooms
+    take it over the signed wake-model channel like any other. ``409`` for a
+    name that is taken or reserved, ``422`` / ``413`` as for ``…/check``."""
+    from sqlalchemy.exc import IntegrityError
+
+    import re
+
+    from domovoi import wake_model_card
+    from domovoi.canned_sounds import wake_slug
+    from domovoi.db.repositories import WakeWordsRepository
+
+    name, phrase = name.strip(), phrase.strip()
+    if not name or not name.isprintable():
+        raise HTTPException(status_code=422, detail="Give the wake word a name.")
+    if len(phrase) > MAX_WAKE_PHRASE_CHARS or not re.match(WAKE_PHRASE_PATTERN, phrase):
+        raise HTTPException(
+            status_code=422,
+            detail="Write what people say using letters, numbers, spaces and , . ' - only.",
+        )
+    bundle = await _read_wake_zip(request)
+    slug = wake_slug(name)
+    mdir = wake_model_card.models_dir()
+    files = [(mdir / f"{slug}.onnx", bundle.model)]
+    if bundle.config is not None:
+        files.append((mdir / f"{slug}.onnx.json", bundle.config))
+    placed: list[Path] = []
+    taken = HTTPException(
+        status_code=409, detail=f"You already have a wake word called “{name}”; pick another name.",
+    )
+    try:
+        async with session_scope() as s:
+            repo = WakeWordsRepository(s)
+            problem = await _wake_name_problem(repo, name, slug)
+            if problem:
+                raise HTTPException(status_code=409, detail=problem)
+            new_id = await repo.create(name=name, slug=slug, phrase=phrase, threshold=threshold)
+            await repo.mark_ready(new_id, slug)
+            mdir.mkdir(parents=True, exist_ok=True)
+            for path, blob in files:
+                part = path.with_name(path.name + ".part")
+                placed.append(part)
+                part.write_bytes(blob)
+            wake_model_card.write_import(
+                slug, model_sha256=bundle.sha256, card=bundle.card, notice=bundle.notice)
+            placed.append(mdir / f"{slug}.import")
+            # The companion first: the model's presence is what counts.
+            for path, _ in reversed(files):
+                path.with_name(path.name + ".part").replace(path)
+                placed.append(path)
+            await s.execute(text("SELECT pg_notify('wake_words_changed', 'import')"))
+    except IntegrityError as e:
+        _unlink_all(placed)
+        raise taken from e
+    except OSError as e:
+        _unlink_all(placed)
+        log.warning("wake import: could not save %s: %s", slug, e.strerror or type(e).__name__)
+        raise HTTPException(
+            status_code=500, detail="The server couldn't save the model; check its disk space.",
+        ) from e
+    except BaseException:
+        _unlink_all(placed)
+        raise
+    log.info("wake word added from a file: slug=%s sha256=%s", slug, bundle.sha256)
+    return {"id": new_id, "slug": slug, "name": name}
+
+
+def _unlink_all(paths: list[Path]) -> None:
+    for p in paths:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 # ─── Wake-word training: Settings → Wake words → "Turn on" ────────────────

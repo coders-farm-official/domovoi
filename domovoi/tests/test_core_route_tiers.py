@@ -142,6 +142,9 @@ LIVE_MIC_TIER = [
 # wear the security tier: an admin Bearer, and 501 before setup.
 SECURITY_TIER = [
     ("POST", "/v1/admin/version/pull"),
+    # A wake word from a file: a stranger's model every room loads.
+    ("POST", "/v1/admin/wake/import/check"),
+    ("POST", "/v1/admin/wake/import"),
     # Putting the program files back to the installed commit after a
     # refused update (R7F-UPDATE-1): it moves the code on disk, like the pull.
     ("POST", "/v1/admin/version/put-back"),

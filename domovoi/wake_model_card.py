@@ -162,6 +162,44 @@ def record_score(slug: str, summary: dict[str, Any]) -> None:
     _write_record(slug, data)
 
 
+# ── a word added from a file ─────────────────────────────────────────────
+# ``<slug>.import`` beside the model keeps the card and licence notice the
+# file came with: a backup carries wake_models, the licence asks for the
+# notice to travel with the model, and the wake-model channel serves only
+# .onnx and .json, so rooms never see it.
+
+def import_path(slug: str) -> Path | None:
+    if not _SLUG_RE.match(slug or ""):
+        return None
+    return models_dir() / f"{slug}.import"
+
+
+def write_import(slug: str, *, model_sha256: str, card: str, notice: str) -> None:
+    """Blocking. Raises OSError."""
+    path = import_path(slug)
+    if path is not None:
+        path.write_text(json.dumps(
+            {"model_sha256": model_sha256, "card": card, "notice": notice}), "utf-8")
+
+
+def imported(slug: str) -> dict[str, Any] | None:
+    """Blocking. The kept card and notice when the model file of ``slug`` is
+    still the one that was added from a file, else None."""
+    path = import_path(slug)
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text("utf-8"))
+        digest = sha256_file(models_dir() / f"{slug}.onnx")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("model_sha256") != digest:
+        return None
+    if not isinstance(data.get("card"), str) or not isinstance(data.get("notice"), str):
+        return None
+    return data
+
+
 def forget(slug: str) -> None:
     path = record_path(slug)
     if path is not None:
@@ -623,11 +661,17 @@ def build_bundle(row: dict[str, Any]) -> bytes:
 
     from domovoi import wake_clip_quality as wq
 
-    marker = wq.read_trained(Path(settings.wake_clips_dir) / slug)
-    cfg = trainer_config()
-    card = build_card(row, model=model, companion=companion, cfg=cfg,
-                      record=read_record(slug), trained_marker=marker)
-    notice = build_notice(row, cfg)
+    added = imported(slug)
+    if added is not None:
+        # A word added from a file goes on with the card and notice it came
+        # with: this server didn't train it and knows nothing else about it.
+        card, notice = added["card"], added["notice"]
+    else:
+        marker = wq.read_trained(Path(settings.wake_clips_dir) / slug)
+        cfg = trainer_config()
+        card = build_card(row, model=model, companion=companion, cfg=cfg,
+                          record=read_record(slug), trained_marker=marker)
+        notice = build_notice(row, cfg)
 
     files: list[tuple[str, bytes]] = [(f"{slug}.onnx", model.read_bytes())]
     if companion is not None:
