@@ -16,9 +16,14 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /*
  * Away chat messages that haven't reached the house, kept on the phone so
@@ -37,6 +42,10 @@ import javax.crypto.AEADBadTagException
  *    is shown or sent only while the pin for that address is still it.
  *  - Keystore and disk work is slow on some phones: the app does it on one
  *    ordered background dispatcher ([submit]), never the main thread.
+ *  - The words of a new message are first written ahead ([writeAhead]), on
+ *    the caller's thread, so a kill before the queued save keeps them: one
+ *    small file, sealed with a data key that lives in memory and was wrapped
+ *    by the Keystore beforehand on the queue (no Keystore call on the tap).
  *  - Wiped when the house is gone for away chat (AwayLinks.houseGone: forgot
  *    the server, forgot the token, turned away chat off, revoked) and when
  *    the phone stops being the person's ("not me").
@@ -107,6 +116,115 @@ class AwayKeptStore(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val queue = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
+    /** The write-ahead data key and its Keystore-wrapped copy. Memory only;
+     *  each written-ahead file carries the wrapped copy. */
+    private class DataKey(val key: ByteArray, val wrapped: ByteArray)
+
+    @Volatile private var dataKey: DataKey? = null
+
+    /** Make the data key [writeAhead] uses (a Keystore call: on [submit]). */
+    @Synchronized
+    fun prepareWriteAhead() {
+        if (dataKey != null) return
+        dataKey = try {
+            val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            DataKey(key, sealer.seal(key))
+        } catch (e: Exception) {
+            log("away outbox: no write-ahead key (${e.javaClass.simpleName})")
+            null
+        }
+    }
+
+    /**
+     * Put a NEW message's words on disk now, on the caller's thread, before
+     * [keep] is queued: no lock the queue holds during Keystore work, no
+     * Keystore call. [keep] drops the file once the message is in the index;
+     * if the app is killed first, the next read takes it from here. A picture
+     * is not written ahead. False when nothing was written (no data key yet,
+     * a wipe, too long): the queued [keep] is then the only save.
+     */
+    fun writeAhead(m: KeptMessage, hadPicture: Boolean, wipesSeen: Int): Boolean {
+        val data = dataKey ?: return false
+        if (!ID.matches(m.clientId) || m.text.isBlank() || m.text.length > MAX_TEXT_UNITS) return false
+        val house = ServerCredentials.normalize(m.house)
+        if (house.isBlank()) return false
+        val pin = identity(house) ?: return false
+        val record = m.copy(
+            house = house, pin = pin, chatTitle = m.chatTitle?.take(MAX_TITLE),
+            picture = false, pictureDropped = hadPicture,
+        )
+        synchronized(markerLock) {
+            if (wipes(house) != wipesSeen) return false
+            val target = aheadFile(house, m.clientId)
+            return try {
+                dir.mkdirs()
+                // Says no try has written it to the house ([load]).
+                if (m.writtenAt == null) freshFile(m.clientId).createNewFile()
+                val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
+                val sealed = aheadCipher(Cipher.ENCRYPT_MODE, data.key, iv, target.name)
+                    .doFinal(json.encodeToString(KeptMessage.serializer(), record).toByteArray(Charsets.UTF_8))
+                val bytes = ByteBuffer.allocate(4 + data.wrapped.size + iv.size + sealed.size)
+                    .putInt(data.wrapped.size).put(data.wrapped).put(iv).put(sealed).array()
+                // No sync: this is for a killed app, and the file system keeps
+                // what a dead process wrote. [keep] syncs the index.
+                val tmp = File(dir, target.name + ".tmp")
+                tmp.writeBytes(bytes)
+                AtomicFiles.replace(tmp, target)
+                true
+            } catch (e: Exception) {
+                log("away outbox: could not write ahead (${e.javaClass.simpleName})")
+                false
+            }
+        }
+    }
+
+    private fun aheadCipher(mode: Int, key: ByteArray, iv: ByteArray, name: String): Cipher =
+        Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            updateAAD(KEY_AAD + name.toByteArray(Charsets.UTF_8))
+        }
+
+    /** What was written ahead and never reached the index. A file that can't
+     *  be opened just now stays for a later read; one that never can, goes. */
+    private fun readAhead(have: List<KeptMessage>, markers: Set<String>): List<KeptMessage> {
+        var out = have
+        val keys = HashMap<String, ByteArray>()
+        for (file in dir.listFiles().orEmpty().filter { it.name.startsWith(AHEAD) }) {
+            if (file.name.endsWith(".tmp")) continue
+            try {
+                val buf = ByteBuffer.wrap(file.readBytes())
+                val size = buf.int
+                require(size in 1..buf.remaining())
+                val wrapped = ByteArray(size).also { buf.get(it) }
+                val key = keys.getOrPut(String(wrapped, Charsets.ISO_8859_1)) { sealer.open(wrapped) }
+                val iv = ByteArray(IV_BYTES).also { buf.get(it) }
+                val sealed = ByteArray(buf.remaining()).also { buf.get(it) }
+                val plain = aheadCipher(Cipher.DECRYPT_MODE, key, iv, file.name).doFinal(sealed)
+                val m = json.decodeFromString(KeptMessage.serializer(), String(plain, Charsets.UTF_8))
+                val wanted = ID.matches(m.clientId) && file.name == aheadFile(m.house, m.clientId).name &&
+                    markerFile(m.house).name !in markers && !goneFile(m.clientId).exists() &&
+                    out.none { it.clientId == m.clientId } && out.size < MAX_MESSAGES &&
+                    m.text.length <= MAX_TEXT_UNITS &&
+                    out.sumOf { it.text.length.toLong() } + m.text.length <= MAX_TOTAL_TEXT_UNITS
+                if (wanted) out = out + m else file.delete()
+            } catch (e: AEADBadTagException) {
+                file.delete()
+            } catch (e: IllegalArgumentException) {
+                file.delete()
+            } catch (e: java.nio.BufferUnderflowException) {
+                file.delete()
+            } catch (e: Exception) {
+                log("away outbox: could not read one written ahead (${e.javaClass.simpleName})")
+            }
+        }
+        return out
+    }
+
+    /** The written-ahead files that now are in [kept]'s index, or are done with. */
+    private fun dropAhead(clientId: String) {
+        dir.listFiles()?.filter { it.name.startsWith(AHEAD) && it.name.endsWith("-$clientId") }?.forEach { it.delete() }
+    }
+
     /** Run [block] on the store's queue. It runs even if nobody waits for it. */
     fun <T> submit(block: AwayKeptStore.() -> T): Deferred<T> = queue.async { block() }
 
@@ -136,8 +254,13 @@ class AwayKeptStore(
         val now = read() ?: return false
         val old = now.firstOrNull { it.clientId == m.clientId }
         val others = now.filter { it.clientId != m.clientId }
-        if (old == null && others.size >= MAX_MESSAGES) return false
-        if (others.sumOf { it.text.length.toLong() } + m.text.length > MAX_TOTAL_TEXT_UNITS) return false
+        if (old == null && others.size >= MAX_MESSAGES ||
+            others.sumOf { it.text.length.toLong() } + m.text.length > MAX_TOTAL_TEXT_UNITS
+        ) {
+            // Said as not kept, so not brought back later either.
+            dropAhead(m.clientId)
+            return false
+        }
         var hasPicture = old?.picture == true
         var dropped = old?.pictureDropped == true
         if (jpeg != null && !hasPicture) {
@@ -158,7 +281,9 @@ class AwayKeptStore(
             picture = hasPicture,
             pictureDropped = dropped,
         )
-        return save(if (old == null) others + next else now.map { if (it.clientId == m.clientId) next else it })
+        val saved = save(if (old == null) others + next else now.map { if (it.clientId == m.clientId) next else it })
+        if (saved) dropAhead(m.clientId)
+        return saved
     }
 
     /** A try is about to write [clientId] to the house. Cheap (one file
@@ -202,8 +327,10 @@ class AwayKeptStore(
         val now = read()
         if (now == null) {
             removed.add(clientId)
+            dropAhead(clientId)
             return false
         }
+        dropAhead(clientId)
         if (now.none { it.clientId == clientId }) {
             if (!dirty) goneFile(clientId).delete()
             return !dirty
@@ -224,6 +351,7 @@ class AwayKeptStore(
         wiped.merge(clean, 1, Int::plus)
         _wipeTicks.value += 1
         val marked = synchronized(markerLock) {
+            dir.listFiles()?.filter { it.name.startsWith(aheadPrefix(clean)) }?.forEach { it.delete() }
             pending.add(markerFile(clean).name)
             runCatching {
                 dir.mkdirs()
@@ -322,7 +450,11 @@ class AwayKeptStore(
             synchronized(markerLock) {
                 dir.listFiles()?.filter { it.name.startsWith(WIPE) && it.name !in pending }?.forEach { it.delete() }
             }
-            return emptyList<KeptMessage>().also { cache = it; sweep(it) }
+            val ahead = readAhead(emptyList(), emptySet()).map(::unmarkedIsWritten)
+            cache = ahead
+            sweep(ahead)
+            if (ahead.isNotEmpty() && write(ahead)) ahead.forEach { dropAhead(it.clientId) }
+            return ahead
         }
         return try {
             val plain = sealer.open(index.readBytes())
@@ -333,13 +465,11 @@ class AwayKeptStore(
             val (deleted, kept) = stored.filter { markerFile(it.house).name !in markers }
                 .partition { goneFile(it.clientId).exists() }
             applied.addAll(markers)
-            // No marker: a try may have written it, whatever the index says.
-            val read = kept.map {
-                if (it.writtenAt == null && !freshFile(it.clientId).exists()) it.copy(writtenAt = it.queuedAt) else it
-            }
+            val read = readAhead(kept, markers).map(::unmarkedIsWritten)
             cache = read
             sweep(read)
             if (read != stored || markers.isNotEmpty()) save(read)
+            if (!dirty) read.forEach { dropAhead(it.clientId) }
             if (!dirty) deleted.forEach { goneFile(it.clientId).delete() }
             read
         } catch (e: AEADBadTagException) {
@@ -353,6 +483,10 @@ class AwayKeptStore(
         }
     }
 
+    /** No marker: a try may have written it, whatever the record says. */
+    private fun unmarkedIsWritten(m: KeptMessage) =
+        if (m.writtenAt == null && !freshFile(m.clientId).exists()) m.copy(writtenAt = m.queuedAt) else m
+
     private fun unreadableForGood(): List<KeptMessage> {
         log("away outbox: what was kept can't be opened any more; starting empty")
         wipeAll()
@@ -362,12 +496,16 @@ class AwayKeptStore(
     /** Pictures, markers and half-written files no kept message names. */
     private fun sweep(kept: List<KeptMessage>) {
         val wanted = kept.filter { it.picture }.map { pictureFile(it.clientId).name }.toSet() +
-            kept.map { freshFile(it.clientId).name } + INDEX
+            kept.map { freshFile(it.clientId).name } + INDEX +
+            // One written ahead and not read yet keeps its marker.
+            dir.list().orEmpty().filter { it.startsWith(AHEAD) && !it.endsWith(".tmp") }
+                .map { freshFile(it.substring(AHEAD.length + HASH_CHARS + 1)).name }
         dir.listFiles()?.filter {
             // A delete's marker may be for a save still queued: it goes with
             // [remove], or with age if the app was killed before either.
-            it.name !in wanted && !it.name.startsWith(WIPE) &&
-                (!it.name.startsWith(GONE) || it.lastModified() < clock() - KEEP_MS)
+            val old = it.lastModified() < clock() - KEEP_MS
+            it.name !in wanted && !it.name.startsWith(WIPE) && (!it.name.startsWith(GONE) || old) &&
+                (!it.name.startsWith(AHEAD) || old)
         }?.forEach { it.delete() }
     }
 
@@ -433,11 +571,14 @@ class AwayKeptStore(
     private fun goneFile(clientId: String) = File(dir, GONE + clientId)
 
     /** Named by a hash: a file name says no address. */
-    private fun markerFile(house: String) = File(
-        dir,
-        WIPE + MessageDigest.getInstance("SHA-256").digest(house.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) },
-    )
+    private fun markerFile(house: String) = File(dir, WIPE + hashOf(house))
+
+    private fun aheadPrefix(house: String) = AHEAD + hashOf(house) + "-"
+
+    private fun aheadFile(house: String, clientId: String) = File(dir, aheadPrefix(house) + clientId)
+
+    private fun hashOf(house: String) = MessageDigest.getInstance("SHA-256")
+        .digest(house.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     companion object {
         /** A week: covers a trip or a house that is down for days, without
@@ -469,6 +610,9 @@ class AwayKeptStore(
         private const val INDEX = "index"
         private const val WIPE = "wipe-"
         private const val GONE = "gone-"
+        private const val AHEAD = "ahead-"
+        private const val IV_BYTES = 12
+        private const val HASH_CHARS = 64
         private val ID = Regex("^[A-Za-z0-9-]{1,64}$")
 
         const val DIR = "away-outbox"

@@ -320,13 +320,16 @@ internal fun awayRetryable(code: String): Boolean = code !in setOf("too_long", "
  *  read). A failure that belongs to a message is said under that message
  *  instead ([failedUnderMessage]: the newest message carries it). With the
  *  newest reply already on screen ([answered]) nothing is waiting to
- *  connect, so "Connecting…" is not said over it. */
+ *  connect, so "Connecting…" is not said over it. With nothing of the
+ *  link's to say (a session reset while the screen was off), the saved
+ *  [note] ("turned off", ...) is said, as the chat list does. */
 internal fun awayTopLine(
     link: AwayLink,
     line: String?,
     failedUnderMessage: Boolean,
     reconnecting: Boolean = false,
     answered: Boolean = false,
+    note: String? = null,
 ): String? =
     if (reconnecting) {
         // A message is waiting for the house: the one plain line, not each try's.
@@ -334,7 +337,7 @@ internal fun awayTopLine(
     } else when (link) {
         is AwayLink.Connecting -> if (answered) null else link.line
         is AwayLink.Failed -> if (failedUnderMessage) null else link.line
-        else -> null
+        else -> if (failedUnderMessage) null else awayListLine(link, note)
     } ?: line
 
 /** Whether the newest message is a reply with text in it. An empty one is a
@@ -360,6 +363,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     val wipesAtOpen = remember { app.awayKept.wipes(house) }
     val shelfWipesAtOpen = remember { awayUnsentShelf.wipes(house) }
     val identityAtOpen = remember { app.awayKept.identityOf(house) }
+    LaunchedEffect(Unit) { app.awayKept.submit { prepareWriteAhead() } }
     // Messages left unsent when this chat was closed before come back as "Not sent"
     // (what the phone keeps is read below, off the main thread).
     val entries = remember {
@@ -841,6 +845,9 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 chatId = chatId, chatTitle = title, writtenAt = entry.writtenAt,
             )
             val jpeg = entry.picture
+            // A new message's words are on disk before this tap returns: a
+            // kill before the queued save keeps them (AwayKeptStore.writeAhead).
+            if (again == null) app.awayKept.writeAhead(message, jpeg != null, wipesAtOpen)
             app.awayKept.submit {
                 val saved = keep(message, jpeg, wipesAtOpen)
                 when {
@@ -978,8 +985,10 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         })
         com.domovoi.app.away.awayAiOffNotice(aiOff, aiOffNotice)?.let { AiOffNotice(it) }
         val failedLast = entries.lastOrNull()?.let { it.failed != null || it.note != null } == true
+        val notes by app.prefs.awayNotes.collectAsState()
         val top = awayTopLine(
             link, line, failedLast,
+            note = notes[com.domovoi.app.data.ServerCredentials.normalize(house)],
             reconnecting = awayReconnectingLine(reconnecting) != null,
             answered = awayAnswered(entries.lastOrNull()?.m),
         )
