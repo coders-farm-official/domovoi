@@ -14,23 +14,31 @@ service are stood in for, so these pin what is sent and the drop rule.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
+import random
 from array import array
 from types import SimpleNamespace
 
 import httpx
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 
 from domovoi import executors, stt_hints
 from domovoi.clients import whisper as whisper_mod
 from domovoi.clients import whisper_remote as wr
 from domovoi.config import settings
 from domovoi.handlers.shared import house_names
+from domovoi.main import app
+from domovoi.models import Response
+from domovoi.streaming import StreamSession
+from domovoi.tests.test_streaming import _FakeTTS, _hello, _patch_pipeline
 from domovoi.tests.test_whisper_remote import _fields, _verbose
 
-HINT = "Amber B, Amber C, Joe, Joe Jr, Kitchen, Office"
+COMMANDS = "Play, Pause, Skip, Stop"
+HINT = COMMANDS + ", Amber B, Amber C, Joe, Joe Jr, Kitchen, Office"
 
 
 @pytest.fixture(autouse=True)
@@ -61,12 +69,14 @@ def test_the_hint_is_the_households_names_capped_and_off_by_setting(monkeypatch)
     many = [(i, f"Person Number {i}") for i in range(100)]
     house_names.remember([], many)
     hint = stt_hints.hotwords()
-    assert len(hint) <= stt_hints.MAX_CHARS and hint.count(",") + 1 <= stt_hints.MAX_NAMES
+    assert hint.startswith(COMMANDS + ", Person Number 0")
+    assert len(hint) <= stt_hints.MAX_CHARS
+    assert hint.count(",") + 1 <= len(stt_hints.COMMAND_WORDS) + stt_hints.MAX_NAMES
     monkeypatch.setattr(settings, "stt_name_hints_enabled", False, raising=False)
     assert stt_hints.hotwords() is None
     house_names.remember([], [])
     monkeypatch.setattr(settings, "stt_name_hints_enabled", True, raising=False)
-    assert stt_hints.hotwords() is None           # nothing known yet: no hint
+    assert stt_hints.hotwords() == COMMANDS       # no names yet: the command words
 
 
 # ─── The drop rule ───────────────────────────────────────────────────────
@@ -74,7 +84,7 @@ def test_the_hint_is_the_households_names_capped_and_off_by_setting(monkeypatch)
 
 def test_the_hint_coming_back_from_silence_is_dropped_and_speech_never_is():
     # The whole list: dropped whatever the audio.
-    assert stt_hints.is_prompt_echo("Amber B, Amber C, Joe, Joe Jr, Kitchen, Office.", HINT, _speech())
+    assert stt_hints.is_prompt_echo(HINT + ".", HINT, _speech())
     # A run across two names: nobody says that.
     assert stt_hints.is_prompt_echo("Joe, Joe Jr.", HINT, _speech())
     assert stt_hints.is_prompt_echo("Amber C, Joe", HINT, None)
@@ -87,6 +97,102 @@ def test_the_hint_coming_back_from_silence_is_dropped_and_speech_never_is():
         assert not stt_hints.is_prompt_echo(said, HINT, _silence()), said
     assert not stt_hints.is_prompt_echo("Amber C", None, _silence())
     assert stt_hints.pcm_dbfs(_silence()) < stt_hints.QUIET_DBFS < stt_hints.pcm_dbfs(_speech())
+
+
+def _noise(seconds: float, amp: int, seed: int = 1) -> array:
+    """Steady noise (a fan, hiss) of about ``amp`` / sqrt(3) RMS."""
+    rng = random.Random(seed)
+    return array("h", (rng.randint(-amp, amp) for _ in range(int(16000 * seconds))))
+
+
+def _said(amp: int, noise: int = 0, word_sec: float = 0.3) -> bytes:
+    """A capture with one word in it: a lead-in, the word, the pause the
+    satellite ends on."""
+    word = _noise(word_sec, noise) if noise else array("h", [0] * int(16000 * word_sec))
+    for i in range(len(word)):
+        word[i] += int(amp * math.sin(2 * math.pi * 220 * i / 16000))
+    return (_noise(0.2, noise, 2) + word + _noise(1.2, noise, 3)).tobytes()
+
+
+WORDS = ("Play.", "Pause.", "Skip.", "Stop.")
+#: Nothing said: digital silence, faint hiss, a loud fan, faint ticks.
+NOTHING_SAID = {
+    "silence": _silence(),
+    "hiss": _noise(1.5, 60).tobytes(),
+    "fan": _noise(1.5, 3000).tobytes(),
+    "ticks": (array("h", [0] * 8000) + array("h", [12] * 4000) + array("h", [0] * 8000)).tobytes(),
+    "nothing": b"",
+}
+#: Said: close, far-field and very quiet (about -59 dBFS), and over noise.
+SAID = {
+    "close": _said(8000),
+    "far": _said(400, noise=60),
+    "very quiet": _said(50, noise=8),
+    "over a fan": _said(6000, noise=1500),
+}
+
+
+@pytest.mark.parametrize("capture", sorted(NOTHING_SAID))
+def test_a_lone_command_word_with_nothing_said_is_the_hint_coming_back(capture):
+    pcm = NOTHING_SAID[capture]
+    for hint in (HINT, COMMANDS):
+        for word in (*WORDS, "stop", "Stop. Stop."):
+            assert stt_hints.is_prompt_echo(word, hint, pcm), (word, capture)
+
+
+@pytest.mark.parametrize("capture", sorted(SAID))
+def test_a_command_word_said_alone_is_heard(capture):
+    pcm = SAID[capture]
+    for hint in (HINT, COMMANDS):
+        for word in WORDS:
+            assert not stt_hints.is_prompt_echo(word, hint, pcm), (word, capture)
+
+
+def test_the_very_quiet_word_is_below_the_near_silence_level():
+    assert stt_hints.pcm_dbfs(SAID["very quiet"]) < stt_hints.QUIET_DBFS
+
+
+def test_the_other_command_word_rules():
+    for hint in (HINT, COMMANDS):
+        for word in WORDS:
+            assert not stt_hints.is_prompt_echo(word, hint, None)
+    assert stt_hints.is_prompt_echo(COMMANDS + ".", COMMANDS, _speech())
+    assert not stt_hints.is_prompt_echo("Play through heaven's eyes.", HINT, _silence())
+
+
+@pytest.mark.parametrize("heard", ["Stop.", "Pause."])
+@pytest.mark.parametrize("real", [False, True])
+def test_an_echoed_stop_never_reaches_the_router(monkeypatch, heard, real):
+    """What silences a ringing timer (and stops the music) is routing: a
+    capture with nothing said never gets there, a spoken word does."""
+    routed: list[str] = []
+
+    async def route(intent, ctx, session):
+        routed.append(intent.transcript)
+        return Response(text="Okay.", matched_handler="music", matched_path="fast")
+
+    class Whisper:
+        async def transcribe(self, pcm):
+            return heard
+
+    async def paired(self, ctrl):
+        self.token_authenticated = True
+        return True
+
+    monkeypatch.setattr(StreamSession, "_validate_pairing", paired)
+    _patch_pipeline(monkeypatch, whisper=Whisper(), tts=_FakeTTS())
+    monkeypatch.setattr("domovoi.streaming.route", route)
+    pcm = SAID["far"] if real else NOTHING_SAID["fan"]
+    with TestClient(app) as client, client.websocket_connect("/v1/stream/kitchen") as ws:
+        _hello(ws)
+        ws.send_text(json.dumps({"type": "utterance_start"}))
+        ws.send_bytes(pcm)
+        ws.send_text(json.dumps({"type": "utterance_end"}))
+        while True:
+            message = ws.receive()
+            if message.get("text") and json.loads(message["text"]).get("type") == "response_end":
+                break
+    assert routed == ([heard] if real else [])
 
 
 class _Echoing:

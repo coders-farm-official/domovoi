@@ -3,6 +3,8 @@ package com.domovoi.app.ui.screens.chat
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -157,6 +159,20 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
     val awayTick by app.prefs.awayChanged.collectAsState()
     val awayHeld = remember(serverUrl, awayTick) { app.prefs.holdsAway(serverUrl) }
     var askAwayOff by remember { mutableStateOf(false) }
+    // Messages written away that are still on this phone: found from the list,
+    // away and at home. Never on a shared screen.
+    val keptTick by app.awayKept.changes.collectAsState()
+    // What is kept is wiped with the house, so it shows even while away chat
+    // still has to be set up again.
+    // Read on the store's queue: opening it can take the Keystore a while.
+    var unsent by remember(serverUrl, shared) { mutableStateOf(emptyList<UnsentChat>()) }
+    LaunchedEffect(serverUrl, keptTick, shared) {
+        unsent = if (shared) emptyList() else unsentChats(app.awayKept.submit { forHouse(serverUrl) }.await())
+    }
+    // At home the list's server chats are the home ones: an unsent one opens
+    // over the away link, where it was written.
+    var unsentOpen by remember { mutableStateOf(false) }
+    val unsentPlace = if (!away && (unsent.isNotEmpty() || unsentOpen)) rememberAwayUnsentPlace() else null
     val request by app.pendingChat.collectAsState()
     Column(Modifier.fillMaxSize()) {
         // Calls from away: a Call button per room, only where away calling can work.
@@ -192,6 +208,10 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
                 openNewPhone = pendingPhone,
                 onNewPhoneOpened = { app.pendingPhoneChat.value = false },
                 onAwayOff = if (away && server != null && awayHeld) ({ askAwayOff = true }) else null,
+                unsent = unsent,
+                unsentHint = if (awayHeld) UNSENT_HINT else UNSENT_NOT_SET_UP_HINT,
+                unsentPlace = unsentPlace,
+                onUnsentOpen = { unsentOpen = it },
             )
         }
     }
@@ -243,7 +263,40 @@ internal fun emptyHint(startable: List<ChatPlaceKind>, unsupported: String?): St
 /** The chat open in Chat's conversation view: [row] null is a new chat in
  *  [place]; [visit] tells two openings of the same chat apart; [first]: a
  *  message from the list's "Message Domovoi…" box, sent as it opens. */
-private data class OpenChat(val place: ChatPlaceKind, val row: ChatRow?, val visit: Int, val first: String? = null)
+private data class OpenChat(
+    val place: ChatPlaceKind,
+    val row: ChatRow?,
+    val visit: Int,
+    val first: String? = null,
+    /** Opened from the "not sent" lines. */
+    val unsent: Boolean = false,
+)
+
+/** A chat with messages written away that haven't reached the house
+ *  ([chatId] null: a chat not made yet). */
+internal data class UnsentChat(val chatId: Long?, val title: String, val count: Int, val preview: String)
+
+/** The list's "not sent" lines, the chat with the oldest first. */
+internal fun unsentChats(kept: List<com.domovoi.app.away.KeptMessage>): List<UnsentChat> =
+    kept.sortedBy { it.queuedAt }.groupBy { it.chatId }.map { (chatId, ms) ->
+        UnsentChat(
+            chatId,
+            ms.firstNotNullOfOrNull { it.chatTitle?.takeIf { t -> t.isNotBlank() } } ?: NEW_CHAT,
+            ms.size,
+            ms.first().text.trim().ifEmpty { "a picture" }.replace('\n', ' ').take(80),
+        )
+    }
+
+internal fun unsentLine(c: UnsentChat): String =
+    "${c.count} ${if (c.count == 1) "message" else "messages"} not sent · ${c.title}"
+
+/** Said with the lines: where they are and for how long. */
+internal val UNSENT_HINT = "Saved on this phone for ${com.domovoi.app.away.AwayKeptStore.KEEP_DAYS} days. " +
+    "Nothing is sent until you open it and tap Send now."
+
+internal val UNSENT_NOT_SET_UP_HINT = "Saved on this phone for ${com.domovoi.app.away.AwayKeptStore.KEEP_DAYS} days. " +
+    "To send, set up chat from away again in Settings, at home."
+
 
 /** Chat's text fields (search, "Message Domovoi…"): (value, onChange,
  *  placeholder, modifier). A local so the JVM tests, which have no Android
@@ -300,6 +353,12 @@ internal fun ChatHome(
     /** Away with chat from away set up: "turn off chat from away" under
      *  [awayLine] (away.leave, §4.7); null: not offered. */
     onAwayOff: (() -> Unit)? = null,
+    /** Chats with messages that haven't reached the house. */
+    unsent: List<UnsentChat> = emptyList(),
+    /** Where those open when not in the server's own place (at home). */
+    unsentPlace: ChatPlace? = null,
+    onUnsentOpen: (Boolean) -> Unit = {},
+    unsentHint: String = UNSENT_HINT,
 ) {
     var open by remember { mutableStateOf<OpenChat?>(null) }
     var visits by remember { mutableIntStateOf(0) }
@@ -381,7 +440,10 @@ internal fun ChatHome(
     }
 
     val current = open
-    val place = current?.let { o -> places.firstOrNull { it.kind == o.place } }
+    val place = current?.let { o ->
+        unsentPlace?.takeIf { o.unsent } ?: places.firstOrNull { it.kind == o.place }
+    }
+    LaunchedEffect(current?.unsent == true) { onUnsentOpen(current?.unsent == true) }
     // The place went (the server's AI switched off, say): back to the list.
     LaunchedEffect(current, place) { if (current != null && place == null) open = null }
     if (current != null && place != null) {
@@ -398,7 +460,7 @@ internal fun ChatHome(
                 ChatFrame(
                     chip = chip(current.place),
                     onBack = close,
-                    picker = if (current.row == null && startable.isNotEmpty()) {
+                    picker = if (current.row == null && !current.unsent && startable.isNotEmpty()) {
                         { PlacePicker(startable, current.place, chip) { k -> open = current.copy(place = k, first = null) } }
                     } else {
                         null
@@ -489,6 +551,15 @@ internal fun ChatHome(
                 color = Domovoi.colors.fgMuted)
             Spacer(Modifier.height(6.dp))
         }
+        if (!showArchived && !searching && unsent.isNotEmpty() &&
+            (unsentPlace != null || places.any { it.kind == ChatPlaceKind.Server })
+        ) {
+            UnsentLines(unsent, unsentHint) { c ->
+                val row = c.chatId?.let { ChatRow(ChatPlaceKind.Server, it.toString(), c.title, null, 0L, 0) }
+                open = OpenChat(ChatPlaceKind.Server, row, ++visits, unsent = true)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 searching && hits == null -> Unit
@@ -557,6 +628,23 @@ internal fun ChatHome(
             places.firstOrNull { it.kind == row.place }?.rename(row, name)
             renameTarget = null
         }
+    }
+}
+
+/** Messages still on this phone: a line per chat, tapped to open it. */
+@Composable
+private fun UnsentLines(chats: List<UnsentChat>, hint: String, onOpen: (UnsentChat) -> Unit) {
+    Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+        chats.forEach { c ->
+            Column(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = "open") { onOpen(c) }.padding(vertical = 6.dp),
+            ) {
+                Text(unsentLine(c), style = MaterialTheme.typography.titleSmall, color = Domovoi.colors.err)
+                Text(c.preview, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text(hint, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgFaint)
     }
 }
 

@@ -6,7 +6,10 @@ itself keeps:
 
 * **server** — the database answers (``SELECT 1``) and the loop watchdog's
   last freeze (``core-watchdog-last.json``, :func:`loop_watchdog.last_stall`):
-  a freeze in the last :data:`RECENT_FREEZE_SEC` needs attention.
+  a freeze in the last :data:`RECENT_FREEZE_SEC` needs attention, and so do
+  :data:`REPEATED_FREEZES` in a week (:mod:`domovoi.freeze_report`). After
+  that the line is fine again and says when the last one was; the details
+  are on Health (an admin's).
 * **speech** — speech recognition's state (``clients.whisper.stt_status``)
   and the turn watchdog (:func:`turn_watchdog.speech_health`).
 * **disk** — the home disk's free space, with Health's thresholds: 90 %
@@ -66,8 +69,12 @@ PROBLEM_TONES = (WARN, ERR)
 #: Health's thresholds (web/static/health.jsx HEALTH_DISK_WARN / _ERR).
 DISK_WARN_PCT = 90.0
 DISK_ERR_PCT = 95.0
-#: A loop-watchdog restart this recent still needs attention.
-RECENT_FREEZE_SEC = 7 * 24 * 3600
+#: A loop-watchdog restart this recent still needs attention. Older than
+#: that it clears by itself (the "last freeze" line stays).
+RECENT_FREEZE_SEC = 24 * 3600
+#: This many in a week need attention however long ago the last one was.
+REPEATED_FREEZES = 3
+FREEZES_FIX = "#settings/health/freezes"
 #: One check never holds the answer longer than this.
 CHECK_TIMEOUT_SEC = 5.0
 
@@ -110,16 +117,19 @@ class Check:
     problem: str | None = None
     at: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    #: (route, label) in place of :data:`FIX` for this answer; ``("", "")``
+    #: is no link at all.
+    fix: tuple[str, str] | None = None
 
     def public(self) -> dict[str, Any]:
         out: dict[str, Any] = {"key": self.key, "label": self.label, "tone": self.tone,
                                "text": self.text}
         if self.at:
             out["at"] = self.at
-        fix = FIX.get(self.key)
+        fix, fix_label = self.fix or (FIX.get(self.key), FIX_LABEL.get(self.key))
         if fix:
             out["fix"] = fix
-            out["fix_label"] = FIX_LABEL.get(self.key)
+            out["fix_label"] = fix_label
         return out
 
 
@@ -203,21 +213,32 @@ async def check_server(*, admin: bool, now: float | None = None) -> Check:
         return Check("server", label, ERR, "the database isn't answering · nothing new can be saved",
                      say="The database isn't answering, so nothing new can be saved.",
                      problem="the database isn't answering")
-    from domovoi import loop_watchdog
+    from domovoi import freeze_report, loop_watchdog
 
     stall = await asyncio.to_thread(loop_watchdog.last_stall)
     t = time.time() if now is None else now
     at = _parse_iso(stall.get("at")) if stall else None
-    if at is not None and 0 <= t - at <= RECENT_FREEZE_SEC:
-        when = _when(t - at)
-        text = f"froze and restarted itself {when}"
-        if admin and stall.get("reason"):
-            text += f" · {str(stall['reason'])[:200]}"
-        return Check("server", "freezes", WARN, text, at=stall.get("at"),
-                     say=f"Domovoi froze and restarted itself {when}. If it keeps happening, "
-                         "the Health page has the details.",
-                     problem=f"Domovoi froze and restarted itself {when}")
-    return Check("server", "freezes", OK, "none in the last week", say="The server is running normally.")
+    if at is None or at > t:
+        return Check("server", "freezes", OK, "none on record", say="The server is running normally.")
+    when = _when(t - at)
+    week = 0
+    if t - at <= freeze_report.WEEK_SEC:
+        week = await asyncio.to_thread(lambda: freeze_report.week_count(freeze_report.events(), t))
+    repeated = week >= REPEATED_FREEZES
+    if t - at > RECENT_FREEZE_SEC and not repeated:
+        return Check("server", "freezes", OK, f"running normally \u00b7 last freeze: {when}",
+                     say="The server is running normally.")
+    what = f"froze and restarted itself {when}"
+    if repeated:
+        what = f"froze and restarted itself {number_word(week)} times this week"
+    text = what
+    if admin and stall.get("reason"):
+        text += f" \u00b7 {str(stall['reason'])[:200]}"
+    return Check("server", "freezes", WARN, text, at=stall.get("at"),
+                 say=f"Domovoi {what}. An admin can see the details on the Health page.",
+                 problem=f"Domovoi {what}",
+                 # The details are an admin's: nobody else gets a link to them.
+                 fix=(FREEZES_FIX, "details") if admin else ("", ""))
 
 
 async def check_speech(*, admin: bool) -> Check:

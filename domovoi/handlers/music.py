@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import random
+import time
 from typing import Any
 
 from sqlalchemy import text
@@ -24,6 +25,15 @@ from domovoi.clients.mpd import (
 from domovoi.db.repositories import SessionRepository
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.handlers.music_choice import MUSIC_CHOICE_KIND, MusicChoiceMixin
+from domovoi.handlers.music_misheard import (
+    MISHEARD_KIND,
+    UNHEARD_KIND,
+    WHAT_TO_PLAY_KIND,
+    MusicMisheardMixin,
+    asked_for_anything,
+    asks_to_shuffle_in_chat,
+    grounded,
+)
 from domovoi.handlers.music_queue_voice import ROOM_SUFFIXABLE as _QUEUE_ROOM_PATTERNS
 from domovoi.handlers.music_queue_voice import MusicQueueMixin
 from domovoi.handlers.music_rooms import (
@@ -44,6 +54,7 @@ from domovoi import music_listens
 from domovoi.handlers.shared.play_history import record_media_play
 from domovoi.models import Context, Intent, Response
 from domovoi.log_privacy import said
+from domovoi import stream_watchdog
 from domovoi.music_pause import note_paused_by_person
 
 # Session-context keys for the external-streaming seam. A registered
@@ -462,15 +473,22 @@ def _format_song(song: dict) -> str:
     return title
 
 
-class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
+class MusicHandler(
+    MusicRoomsMixin, MusicQueueMixin, MusicMisheardMixin, MusicChoiceMixin, Handler,
+):
     name = "music"
     # band rationale: greedy "^play (.+)$" catch-all — after every anchored media band
     #   (spoken_audio 270, radio plugin 280, playlist 290).
     priority_band = 300
     # "Did you mean …?" (music_choice.py), and "the song, or that in the
     # garage?" (music_rooms.py). Only the first takes a free-text reply.
-    confirmation_kinds = (MUSIC_CHOICE_KIND, ROOM_OR_TITLE_KIND, GENERIC_OR_TITLE_KIND)
-    choice_kinds = (MUSIC_CHOICE_KIND,)
+    confirmation_kinds = (
+        MUSIC_CHOICE_KIND, ROOM_OR_TITLE_KIND, GENERIC_OR_TITLE_KIND,
+        MISHEARD_KIND, UNHEARD_KIND, WHAT_TO_PLAY_KIND,
+        # "Should I try another version?" (domovoi/stream_watchdog.py).
+        stream_watchdog.RETRY_KIND,
+    )
+    choice_kinds = (MUSIC_CHOICE_KIND, WHAT_TO_PLAY_KIND)
     display = HandlerDisplay(label="Music", tone="media")
     example_phrases = (
         "play some jazz",
@@ -616,9 +634,33 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             # library instead of playing any T.I.
             title_clean = (title or "").strip().lower()
             artist_clean = (artist or "").strip()
+            if artist_clean.lower() in _RANDOM_TITLE_ALIASES:
+                artist_clean = ""
+            # The turn's own words: what the model filled in is held to them.
+            heard = (ctx.said or "").strip()
+            # A shuffle only when nothing in particular was asked for
+            # ("surprise me", "put on some music"); else ask what was meant.
+            if not artist_clean and (not title_clean or title_clean in _RANDOM_TITLE_ALIASES):
+                if (
+                    heard
+                    and not asked_for_anything(heard, await self._room_names(session, ctx))
+                    and not (ctx.trigger == "chat" and asks_to_shuffle_in_chat(heard))
+                ):
+                    return await self.ask_what_to_play(heard, ctx, session)
+            elif heard and ctx.trigger != "chat":
+                # (Chat mode's names may come from earlier in the chat.)
+                named = [v for v in (title_clean, artist_clean)
+                         if v and v not in _RANDOM_TITLE_ALIASES]
+                if not any(grounded(v, heard) for v in named):
+                    query = {"title": str(title).strip(), "artist": artist_clean} if (
+                        title and artist_clean
+                    ) else ({"any": str(title).strip()} if title else {"artist": artist_clean})
+                    return await self.ask_unheard(query, ctx, session)
             # Explicit "play something / anything / a random song" → shuffle
             # the local library rather than search for that literal string.
             if title_clean in _RANDOM_TITLE_ALIASES:
+                if artist_clean:
+                    return await self._play({"artist": artist_clean}, ctx, session)
                 return await self._vague_play(title_clean, ctx, session)
             if title and artist_clean:
                 return await self._play({"title": title, "artist": artist_clean}, ctx, session)
@@ -660,6 +702,13 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
         # Q&A model answers the turn. Never "I don't know how to <action>
         # ..." — with an empty action that was a garbled sentence (LLM-01).
         return None
+
+    async def _room_names(self, session: AsyncSession, ctx: Context) -> list[str]:
+        """The rooms' names, so "put on some music in the den" names no song."""
+        from domovoi.handlers.shared import house_names
+
+        names = list(house_names._NAMES.get("room_names") or [])
+        return [*names, *(house_names._NAMES.get("rooms") or {}), ctx.room_id or ""]
 
     # ─── Fast-path adapters ─────────────────────────────────────────────
     async def _lyrics_play_from_match(self, m, ctx, session):
@@ -780,6 +829,8 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
         return await self.play_candidate(cand, ctx, session)
 
     async def handle_confirmation(self, kind, data, affirmative, ctx, session):
+        if kind == stream_watchdog.RETRY_KIND:
+            return await self._answer_stream_retry(data, affirmative, ctx, session)
         if kind == GENERIC_OR_TITLE_KIND:
             return await self._answer_generic_or_title(data, affirmative, ctx, session)
         return await super().handle_confirmation(kind, data, affirmative, ctx, session)
@@ -1913,6 +1964,12 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
         """Record an external-provider play in session context so a later
         "skip this" can run the provider-search skip. Best-effort — a
         session-context hiccup never fails the play."""
+        if ctx.app is not None and ctx.room_id:
+            from domovoi import music_groups
+
+            stream_watchdog.set_query(
+                ctx.app, music_groups.host_of(ctx.room_id) or ctx.room_id, query,
+            )
         if not ctx.session_id:
             return
         try:
@@ -1927,6 +1984,66 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             await repo.set_context_key(ctx.session_id, _LAST_STREAM_TITLE_KEY, title)
         except Exception as e:
             log.warning("couldn't stamp stream play state: %s", e)
+
+    async def _answer_stream_retry(
+        self, data: dict, affirmative: bool, ctx: Context, session: AsyncSession,
+    ) -> Response:
+        """The answer to "Should I try another version?" about a stream
+        that never played (domovoi/stream_watchdog.py): another upload of
+        the same song, never one already tried."""
+        def reply(text: str) -> Response:
+            return Response(text=text, session_id=ctx.session_id, matched_handler=self.name)
+
+        if not affirmative:
+            return reply("Okay.")
+        player = str(data.get("player") or ctx.room_id or "")
+        if float(data.get("expires_at") or 0) < time.time():
+            return reply("That was a while ago. Just ask for the song again.")
+        provider = CAPABILITIES.resolve(STREAMING_SEARCH_PROVIDER)
+        title = str(data.get("title") or "")
+        query = str(data.get("query") or title)
+        if provider is None or not query or not player or not ctx.online:
+            return reply("I can't search for another version right now.")
+        tried = [str(t) for t in data.get("tried") or []]
+        retry = stream_watchdog.Retry(
+            attempt=int(data.get("attempt") or 0) + 1, tried=tried,
+            query=query, title=title,
+        )
+        try:
+            candidates = await provider.search(query, limit=10)
+        except Exception as e:  # noqa: BLE001
+            log.warning("stream retry: provider search failed (%s)", type(e).__name__)
+            return reply("I can't search for another version right now.")
+        fresh = [
+            c for c in candidates or []
+            if not {str(c.id), str(c.source_url)} & set(tried)
+            and provider.likely_same(c.title, title)
+        ]
+        for candidate in fresh[:3]:
+            try:
+                with _stream_listener(ctx), stream_watchdog.retrying(retry):
+                    response = await provider.stream(player, candidate)
+            except Exception as e:  # noqa: BLE001
+                log.warning("stream retry: provider stream failed (%s)", type(e).__name__)
+                response = None
+            if response is None or response.music_action != "start":
+                # This one is spent too.
+                retry.tried.extend([str(candidate.id), str(candidate.source_url)])
+                continue
+            response.matched_handler = self.name
+            response.session_id = ctx.session_id
+            await self._stamp_stream_play(ctx, session, provider, query, response)
+            if player != ctx.room_id and ctx.app is not None:
+                # Asked here, plays there: that room's satellite gets the start.
+                from domovoi.room_music import deliver_later
+
+                deliver_later(
+                    ctx.app, player, music_action="start",
+                    stream_url=response.music_stream_url,
+                )
+                response.music_action = None
+            return response
+        return reply("I couldn't find another version of that one.")
 
     async def _clear_stream_state(
         self, repo: SessionRepository, session_id

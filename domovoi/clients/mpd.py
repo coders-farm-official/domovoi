@@ -132,6 +132,8 @@ class MPDClient(Protocol):
     async def previous(self) -> None: ...
     async def current_song(self) -> dict[str, Any] | None: ...
     async def state(self) -> str: ...
+    async def playback_status(self, url: str) -> dict[str, Any]: ...
+    async def clear_error(self) -> None: ...
     async def set_volume(self, level: int) -> None: ...
     async def get_volume(self) -> int | None: ...
     async def update_library(self) -> None: ...
@@ -186,6 +188,13 @@ class MPDStubClient:
         # Bumped by every call that REPLACES the queue (Up next ends a room's
         # session whose queue something else replaced; up_next/rooms.py).
         self.queue_generation = 0
+        # Bumped by next / previous / stop / play_id: a person moving on
+        # (domovoi/stream_watchdog.py).
+        self.person_moves = 0
+        # A test's failing stream (``fail_stream``).
+        self._failure: tuple[str, int] | None = None
+        self._polls = 0
+        self.error: str | None = None
         # How long "the daemon" has run, as MPD's ``stats`` says; None: not
         # reported. A test that lowers it plays a restart
         # (domovoi/player_restarts.py).
@@ -234,7 +243,40 @@ class MPDStubClient:
         self._song = self._assign_ids([{"file": url, "title": title or "stream", "artist": artist or ""}])[0]
         self._queue = [self._song]
         self._state = "play"
+        self._polls = 0
+        self.error = None
         return True
+
+    def fail_stream(self, kind: str, *, after: int = 0) -> None:
+        """Test knob: the next streams fail the way a real one does.
+        ``"relay"``: the fetch is refused, so MPD stops with an error.
+        ``"decoder"``: MPD says "play" at 0 s for ``after`` looks, then
+        stops with an error. ``"stall"``: "play", never moving.
+        ``"slow"``: at 0 s for ``after`` looks, then it plays."""
+        self._failure = (kind, after)
+
+    async def playback_status(self, url: str) -> dict[str, Any]:
+        elapsed: float | None = None
+        if self._state == "play" and self._song is not None:
+            kind, after = self._failure or ("", 0)
+            if kind == "relay" or (kind == "decoder" and self._polls >= after):
+                self._state = "stop"
+                self.error = "Failed to open the stream"
+            else:
+                self._polls += 1
+                stuck = kind in ("stall", "decoder") or (kind == "slow" and self._polls <= after)
+                elapsed = 0.0 if stuck else float(self._polls)
+        song = self._song or {}
+        return {
+            "state": self._state,
+            "elapsed": elapsed,
+            "error": self.error,
+            "file": song.get("file"),
+            "queued": any(e.get("file") == url for e in self._queue),
+        }
+
+    async def clear_error(self) -> None:
+        self.error = None
 
     async def prepare_search(self, query: dict[str, str]) -> dict[str, Any] | None:
         song = await self.play_search(query)
@@ -369,6 +411,7 @@ class MPDStubClient:
     async def play_id(self, song_id: int, *, paused: bool = False) -> bool:
         for entry in self._queue:
             if int(entry["id"]) == int(song_id):
+                self.person_moves += 1
                 self._song = entry
                 self._song.pop("_elapsed", None)
                 self._state = "pause" if paused else "play"
@@ -418,6 +461,7 @@ class MPDStubClient:
         _tell_playout(self.room_id, "resume")
 
     async def stop(self) -> None:
+        self.person_moves += 1
         self._state = "stop"
         _tell_playout(self.room_id, "stop")
 
@@ -441,6 +485,7 @@ class MPDStubClient:
     async def next(self) -> None:
         if self._state == "stop":
             raise MPDNotPlaying("next: nothing is playing")
+        self.person_moves += 1
         i = self._queue_index()
         if i is None:
             return
@@ -456,6 +501,7 @@ class MPDStubClient:
     async def previous(self) -> None:
         if self._state == "stop":
             raise MPDNotPlaying("previous: nothing is playing")
+        self.person_moves += 1
         i = self._queue_index()
         if i is None:
             return
@@ -658,6 +704,8 @@ class RealMPDClient:
         # Bumped by every call that REPLACES the queue (Up next ends a room's
         # session whose queue something else replaced; up_next/rooms.py).
         self.queue_generation = 0
+        # As on the stub: next / previous / stop / play_id.
+        self.person_moves = 0
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[Any]:
@@ -853,7 +901,9 @@ class RealMPDClient:
                 await c.pause(1)
             return True
         except Exception as e:
-            log.warning("MPD queue_url failed (%s): %s", url[:80], e)
+            from domovoi.player_relay import url_hash
+
+            log.warning("MPD queue_url failed for %s (%s)", url_hash(url), type(e).__name__)
             return False
 
     async def prepare_search(self, query: dict[str, str]) -> dict[str, Any] | None:
@@ -1192,6 +1242,7 @@ class RealMPDClient:
         paused on an undecoded song). ``paused`` pauses it there at once,
         for a stopped room whose stream handshake then resumes it. False
         when MPD no longer has that songid."""
+        self.person_moves += 1
         async with self._connect() as c:
             try:
                 await self._unpause_before_moving(c)
@@ -1262,6 +1313,7 @@ class RealMPDClient:
         _tell_playout(self.room_id, "resume")
 
     async def stop(self) -> None:
+        self.person_moves += 1
         async with self._connect() as c:
             await c.stop()
         _tell_playout(self.room_id, "stop")
@@ -1287,6 +1339,7 @@ class RealMPDClient:
             await c.pause(0)
 
     async def next(self) -> None:
+        self.person_moves += 1
         async with self._connect() as c:
             try:
                 await self._unpause_before_moving(c)
@@ -1298,6 +1351,7 @@ class RealMPDClient:
         _tell_playout(self.room_id, "skip")
 
     async def previous(self) -> None:
+        self.person_moves += 1
         async with self._connect() as c:
             try:
                 await self._unpause_before_moving(c)
@@ -1323,6 +1377,30 @@ class RealMPDClient:
             status = await c.status()
         raw = status.get("state", "stop")
         return raw if raw in ("play", "pause", "stop") else "stop"
+
+    async def playback_status(self, url: str) -> dict[str, Any]:
+        """What the start watch needs in one connection: the state, the
+        position, MPD's error, the current entry's file and whether
+        ``url`` is still in the queue."""
+        async with self._connect() as c:
+            status = await c.status()
+            song = await c.currentsong()
+            entries = await c.playlistinfo()
+        try:
+            elapsed = float(status["elapsed"])
+        except (KeyError, TypeError, ValueError):
+            elapsed = None
+        return {
+            "state": status.get("state", "stop"),
+            "elapsed": elapsed,
+            "error": status.get("error"),
+            "file": (song or {}).get("file"),
+            "queued": any(e.get("file") == url for e in entries or []),
+        }
+
+    async def clear_error(self) -> None:
+        async with self._connect() as c:
+            await c.clearerror()
 
     async def set_volume(self, level: int) -> None:
         clamped = max(0, min(100, level))

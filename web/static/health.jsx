@@ -1174,7 +1174,7 @@ const HealthRecentProblems = () => {
  * recent freezes, an update waiting, Friend Houses and the last backup.
  * The server follows "Who sees problems" itself; this card only shows on
  * the page's full view (an admin, or "everyone"). */
-const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup'];
+const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup', 'docker_names'];
 const healthHouseRows = (doc) => {
   const checks = doc && Array.isArray(doc.checks) ? doc.checks : [];
   return checks.filter((c) => c && HEALTH_HOUSE_ONLY.includes(c.key)).map((c) => ({
@@ -1182,9 +1182,17 @@ const healthHouseRows = (doc) => {
     tone: c.tone === 'info' ? 'brand' : c.tone, fix: c.fix || null, fixLabel: c.fix_label || null,
   }));
 };
-const HealthHouseCheck = () => {
-  const r = useApiObject('/api/house-check', { quiet: true, refetchOnAuth: true });
-  const doc = r.data;
+/* What the Health header counts: the page's own problems, plus the house
+ * check's that no row below shows (a freeze, a backup, Friend Houses), so
+ * the header never says "fine" above an orange line. */
+const healthAttentionCount = (problems, doc) => {
+  const dbSaid = problems.some((c) => c.key === 'db' || c.key === 'core');
+  const extra = healthHouseRows(doc).filter((c) => (c.tone === 'err' || c.tone === 'warn')
+    && !(c.key === 'house-server' && dbSaid)).length;
+  const total = problems.length + extra;
+  return total || (doc && Number(doc.attention)) || 0;
+};
+const HealthHouseCheck = ({ doc }) => {
   if (!doc || typeof doc.summary !== 'string' || doc.ok == null) return null;
   const rows = healthHouseRows(doc);
   const tone = doc.ok ? 'ok' : ((doc.checks || []).some((c) => c && c.tone === 'err') ? 'err' : 'warn');
@@ -1200,6 +1208,74 @@ const HealthHouseCheck = () => {
             {rows.map((c) => <HealthRow key={c.key} c={c}/>)}
           </div>
         )}
+      </Card>
+    </div>
+  );
+};
+
+/* Freezes and restarts (#settings/health/freezes): when, how long, what was
+ * running, how many this week and what to do. An admin's sign-in reads it
+ * (the stack names the code that was running). */
+const HEALTH_FREEZE_ADVICE = 'One freeze is usually a busy or slow disk, often during a big copy or backup. '
+  + 'If it happens again, check that the server’s disk isn’t almost full or failing, then use Report a problem in Help.';
+const healthFreezeError = (error) => {
+  const status = error && error.status;
+  if (status === 401 || status === 403) return { text: 'Sign in again as the admin to see the details.', signIn: true };
+  return { text: 'The details couldn’t be read right now.', detail: error && error.message };
+};
+const HealthFreeze = ({ f }) => (
+  <div className="health-freeze" data-freeze-kind={f.kind}>
+    <div>
+      {f.title}
+      <span className="health-when mono"> · {new Date(f.at).toLocaleString()}</span>
+    </div>
+    <details className="health-freeze-details">
+      <summary className="ctr-hint">details</summary>
+      <div className="ctr-hint">{f.reason}</div>
+      {f.stack && f.stack.length > 0 ? (
+        <React.Fragment>
+          <div className="ctr-hint">What was running ({f.stack_of}), the newest step first:</div>
+          <pre className="health-freeze-stack mono">
+            {f.stack.map((s) => (s.code ? `${s.where}\n    ${s.code}` : s.where)).join('\n')}
+          </pre>
+        </React.Fragment>
+      ) : <div className="ctr-hint">Nothing about what was running was recorded.</div>}
+      {(f.machine || []).map((line, i) => <div key={i} className="ctr-hint mono">{line}</div>)}
+    </details>
+  </div>
+);
+const HealthFreezesList = ({ doc }) => {
+  const list = (doc && doc.freezes) || [];
+  if (!list.length) return <div className="ctr-hint">Domovoi hasn’t frozen or had to restart itself.</div>;
+  const week = doc.week_count || 0;
+  return (
+    <React.Fragment>
+      <div data-freeze-week={week}>
+        {week ? `${healthPlural(week, 'time', 'times')} in the last week.` : 'None in the last week.'}
+      </div>
+      {list.map((f, i) => <HealthFreeze key={`${f.at}-${i}`} f={f}/>)}
+      <div className="ctr-hint">{HEALTH_FREEZE_ADVICE}</div>
+    </React.Fragment>
+  );
+};
+const HealthFreezes = ({ unclaimed }) => {
+  const r = useApiObject(unclaimed ? null : '/api/health/freezes', { quiet: true, refetchOnAuth: true });
+  const failed = !unclaimed && r.data == null && r.error != null ? healthFreezeError(r.error) : null;
+  return (
+    <div data-health-part="freezes" data-settings-mark="freezes">
+      <Card title="freezes and restarts" padded>
+        {unclaimed && <div className="ctr-hint">Set an admin password to see the details here.</div>}
+        {failed && (
+          <div className="ctr-hint">
+            {failed.text}{' '}
+            {failed.signIn && (
+              <button type="button" className="home-link"
+                      onClick={() => { try { Auth.requestLogin(); } catch { /* no auth module */ } }}>sign in</button>
+            )}
+            {failed.detail && <details><summary>details</summary>{failed.detail}</details>}
+          </div>
+        )}
+        {r.data && <HealthFreezesList doc={r.data}/>}
       </Card>
     </div>
   );
@@ -1272,6 +1348,8 @@ const HealthPanel = ({ marks = [] }) => {
   const version = useApiObject(admin ? '/api/config/version' : null, HEALTH_QUIET);
   const hardware = useApiObject(admin ? '/api/models/hardware' : null, HEALTH_QUIET);
   const internet = useApiObject(admin ? '/api/config/internet' : null, HEALTH_QUIET);
+  // "Is my house OK?": read here so the header can count it.
+  const houseCheck = useApiObject(guest ? null : '/api/house-check', { quiet: true, refetchOnAuth: true });
   // Read once per visit, not polled: the core looks at Docker and every
   // process for it (bounded, cached 15 s there).
   const memory = useApiObject(admin ? '/api/models/memory' : null, HEALTH_QUIET);
@@ -1289,6 +1367,7 @@ const HealthPanel = ({ marks = [] }) => {
     const t = setInterval(() => {
       if (hidden()) return;
       cfg.refresh();
+      houseCheck.refresh();
       if (admin) { approvals.refresh(); version.refresh(); }
     }, HEALTH_POLL_MS);
     const fast = setInterval(() => { if (!hidden()) health.refresh(); }, HEALTH_SERVER_POLL_MS);
@@ -1313,6 +1392,9 @@ const HealthPanel = ({ marks = [] }) => {
   const audience = (!admin && !cfg.data && !cfg.error) ? 'none' : healthAudience({ viewer, visibility, shared });
   const own = checks.filter((c) => audience === 'all' || c.scope !== 'admin');
   const problems = own.filter((c) => c.tone === 'err' || c.tone === 'warn');
+  const house = (viewer.paired || admin) ? houseCheck.data : null;
+  const attention = healthAttentionCount(problems, house);
+  const houseErr = !!(house && (house.checks || []).some((c) => c && c.tone === 'err'));
 
   // #settings/health/<part>: that part on screen, once per arrival.
   const mark = marks[0] || null;
@@ -1344,8 +1426,8 @@ const HealthPanel = ({ marks = [] }) => {
     return (
       <Card title="health" padded>
         <div className="health-summary" data-audience={audience}>
-          {audience === 'summary' && problems.length
-            ? `${healthPlural(problems.length, 'thing needs', 'things need')} the admin's attention`
+          {audience === 'summary' && attention
+            ? `${healthPlural(attention, 'thing needs', 'things need')} the admin's attention`
             : audience === 'summary' ? 'nothing needs attention' : 'the admin sees the house’s health'}
         </div>
         <div className="ctr-hint">
@@ -1359,10 +1441,10 @@ const HealthPanel = ({ marks = [] }) => {
   return (
     <div className="health-page">
       <CtrOpenPart m={m}/>
-      <div className="health-summary-line" data-problems={problems.length}>
-        <StatusDot tone={problems.some((c) => c.tone === 'err') ? 'err' : problems.length ? 'warn' : 'ok'}/>
+      <div className="health-summary-line" data-problems={attention}>
+        <StatusDot tone={houseErr || problems.some((c) => c.tone === 'err') ? 'err' : attention ? 'warn' : 'ok'}/>
         <span>
-          {problems.length ? `${healthPlural(problems.length, 'thing needs', 'things need')} attention`
+          {attention ? `${healthPlural(attention, 'thing needs', 'things need')} attention`
             : 'everything checked looks fine'}
         </span>
         {failed.length > 0 && <span className="health-failed"> · couldn’t check {failed.join(', ')}</span>}
@@ -1374,7 +1456,7 @@ const HealthPanel = ({ marks = [] }) => {
                   onClick={() => { try { Auth.requestLogin(); } catch { /* no auth module */ } }}>sign in</button>
         </div>
       )}
-      {(viewer.paired || admin) && <HealthHouseCheck/>}
+      {(viewer.paired || admin) && <HealthHouseCheck doc={house}/>}
       {HEALTH_PARTS.map((part) => {
         const rows = own.filter((c) => c.part === part.id);
         if (!rows.length && part.id !== 'containers') return null;
@@ -1390,6 +1472,7 @@ const HealthPanel = ({ marks = [] }) => {
           </div>
         );
       })}
+      {admin && <HealthFreezes unclaimed={!!viewer.unclaimed}/>}
       {admin && <HealthMemoryUseCard/>}
       {admin && <HealthLimitsCard/>}
       {/* Security tier (an admin's sign-in, 501 before setup): never before setup. */}
@@ -1405,5 +1488,5 @@ const HealthPanel = ({ marks = [] }) => {
 window.DomovoiSettingsSections = window.DomovoiSettingsSections || {};
 window.DomovoiSettingsSections.health = { Panel: HealthPanel };
 
-Object.assign(window, { healthHouseRows, HealthHouseCheck, healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
+Object.assign(window, { healthHouseRows, healthAttentionCount, HealthFreezes, HealthHouseCheck, healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
   healthLimitsWords, healthProblemsText, HealthRecentProblems, HealthPanel });

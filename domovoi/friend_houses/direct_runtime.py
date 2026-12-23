@@ -361,6 +361,19 @@ async def remove() -> None:
         raise DockerFailed("removing the old fast-transfer helper failed: " + err.strip()[:200])
 
 
+async def prepare_existing() -> str:
+    """As :func:`prepare`, but only this house's own build of this very
+    code: nothing is built, refreshed or downloaded (the cleanup of an old
+    router mapping while fast transfer is off)."""
+    await _names_ready()
+    recorded = await _recorded()
+    info = await image_info(recorded) if recorded else None
+    if info is None or info.build_sha != build_sha():
+        raise NotInstalled("the helper's image isn't built")
+    await remove()
+    return info.image_id
+
+
 async def prepare() -> str:
     await _names_ready()
     image_id = await ensure_image()

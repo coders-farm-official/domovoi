@@ -1020,11 +1020,15 @@ class MemoriesRepository:
         return [(int(r[0]), r[1], r[2]) for r in rows.all()]
 
     async def mark_offered(self, memory_id: int) -> None:
+        """Stamp an offer. An offer nobody answers comes back once, after
+        the cooldown: the second one sets the row aside (kept, and a "yes"
+        still makes it active)."""
         await self.s.execute(
             text(
                 """
                 UPDATE memories
-                SET last_offered_at = NOW()
+                SET status = CASE WHEN last_offered_at IS NULL THEN status ELSE 'rejected' END,
+                    last_offered_at = NOW()
                 WHERE id = :id
                 """
             ),

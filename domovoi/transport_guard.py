@@ -289,6 +289,9 @@ UPLOAD_LIMITS: tuple[tuple[str, int], ...] = (
     # Phone backup chunks: at most 16 MiB each
     # (web/backend/api/phone_backup.py CHUNK_MAX).
     ("/api/phone-backup/uploads", 16 * 1024 * 1024 + 64 * 1024),
+    # A wake word zip (domovoi/wake_import.py MAX_ZIP_BYTES), both hops.
+    ("/v1/admin/wake/import", 6 * 1024 * 1024),
+    ("/api/wake-words/import", 6 * 1024 * 1024),
 )
 
 

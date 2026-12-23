@@ -19,9 +19,12 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from domovoi.admin_auth import require_device_after_setup
+from domovoi.admin_auth import require_admin_read, require_device_after_setup
 
 router = APIRouter(prefix="/v1/away", tags=["away-chat"])
+#: What an admin reads about calls from away (the admin tier, not the web's
+#: household token).
+admin_router = APIRouter(prefix="/v1/admin/away", tags=["away-chat"])
 
 
 log = logging.getLogger(__name__)
@@ -160,3 +163,12 @@ async def away_state(device: str | None = Query(None, max_length=64)) -> dict[st
             "pq": service.away_pq_ready(), "pq_pending": service.away_pq_pending(),
             "pq_idle": service.away_pq_idle(),
             "calls": calls}
+
+
+@admin_router.get("/calls", dependencies=[Depends(require_admin_read)])
+async def away_calls_status() -> dict[str, Any]:
+    """Whether calls from away are on, and when they aren't, why
+    (:func:`domovoi.calls_away.admin_status`). Needs no enrolled phone."""
+    from domovoi import calls_away
+
+    return await calls_away.admin_status()

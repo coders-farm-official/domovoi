@@ -15,7 +15,7 @@
 #            unsigned release APKs, built from main's tip in the pinned
 #            Linux image (android/build-env), the same bytes CI's
 #            reproducibility check and F-Droid build (android/README.md,
-#            "Reproducible builds"). An artifact for the release job.
+#            "Reproducible builds"). An artifact for the sign-app job.
 #   build-mac  no secrets, read-only, beside the wait for approval: the Mac
 #            server's installer, DomovoiSetup-mac.pkg, built on a macOS
 #            runner by mac/build.sh --tag from the dispatched commit, with
@@ -24,18 +24,25 @@
 #            Apple Developer ID). An artifact for the release job, whose
 #            finish-release checks the record and signs and attaches it
 #            (--mac-pkg).
-#   release  the `release` environment: GitHub waits for the owner's
-#            approval before this job starts or sees a secret. On Windows:
-#            when the app changed, android/scripts/release.ps1 -SkipBuild
+#   sign-app  only when the app changed. The `release` environment: GitHub
+#            waits for the owner's approval before this job starts or sees a
+#            secret. On Windows: android/scripts/release.ps1 -SkipBuild
 #            signs build-app's APKs (the keystore from the environment's
 #            secrets), commits android/release.json on the branch
 #            release/<tag> (made at the dispatched commit; never main, see
-#            below), tags it and publishes the APKs;
-#            then, always, scripts/release/finish_release.py builds the
+#            below), tags it and publishes the APKs (not Latest yet).
+#   release-pr  only when the app changed (described below; it runs right
+#            after sign-app).
+#   release  "finish the release", the `release` environment again (its own
+#            approval). On the app path it waits for the release/<tag> pull
+#            request to be merged, since windows/build.ps1 -Pin takes only a
+#            tag on origin/main's history. Then, always,
+#            scripts/release/finish_release.py builds the
 #            Windows Setup from the tag, signs it with the release key held
 #            only by an ssh-agent for that one step, and the Mac package
-#            beside it, publishes the release files, then (when the app
-#            changed) the GitHub release of the app tag app-<versionName>
+#            beside it, publishes the release files and marks the release
+#            Latest, then (when the app changed) the GitHub release of the
+#            app tag app-<versionName>
 #            that release.ps1 pushed (the same APKs, for F-Droid; never
 #            Latest), and fast-forwards stable. No extra permission: the
 #            same contents: write token.
@@ -95,14 +102,23 @@
 #            workflow_dispatch (a push or pull request made with this run's
 #            token starts no workflow; a dispatch does), and turns on
 #            auto-merge with a merge commit. The owner's approving review
-#            merges it; nothing here waits for that.
+#            merges it, and the finish job waits for that. A tag already on
+#            main is fine (nothing to open).
+#
+# Two approvals for an app release (sign-app, then release), one for any
+# other. If the finish job is approved before the pull request merges, it
+# waits up to an hour, then stops with a message: merge it, then "Re-run
+# failed jobs" (its own approval) on this same run. The build artifacts are
+# kept 30 days; once they are gone, "Re-run all jobs" on the same run builds
+# them again and finishes at the tag (nothing is signed with the app key).
 #
 # Why release/<tag> and not main: main takes changes only through pull
 # requests with an approving review and `ci passed` (the rule "Main through
-# pull requests", no bypass). The tag and stable point at the
+# pull requests", no bypass). The tag points at the
 # android/release.json commit, which neither the rule nor stable's own rule
-# (fast-forward only) stops; main gets it when the pull request merges. So
-# the rule stays on during a release. Until then main's android/release.json
+# (fast-forward only) stops; main gets it when the pull request merges. The
+# finish job, which builds the Setup from the tag and moves stable to it,
+# runs only after that. So the rule stays on during a release. Until then main's android/release.json
 # still names the release before; the plan of the NEXT release refuses to
 # start while any release tag is off main's history. A merge commit (never
 # squash or rebase) keeps the tag's commit, and so stable, on main.
@@ -262,7 +278,7 @@ jobs:
           name: release-unsigned-apks
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
 
   # The phone's native libraries rebuilt from the release commit by both
   # canonical builders and held to android/native/*/SHA256SUMS before any APK
@@ -275,25 +291,29 @@ jobs:
       contents: read
     uses: ./.github/workflows/native-libs.yml
 
-  release:
-    name: sign and publish (approval)
+  # The app path only (approval 1 of 2): sign the APKs, commit
+  # android/release.json on release/<tag>, tag it and publish the APKs (not
+  # marked Latest: the finish job does that once everything is there). The
+  # release key's secrets are only checked here, before anything is pushed.
+  # Skipped for a release that doesn't change the app, and on a run that
+  # finishes one already signed.
+  sign-app:
+    name: sign and publish the app (approval)
     needs: [plan, build-app, sbom, build-mac, fh-direct, native-libs]
-    # build-app is skipped for a release that doesn't change the app; with
-    # !cancelled(), not always(), a cancelled run stops this job too. The
+    # !cancelled(), not always(), so a cancelled run stops this job too. The
     # sbom, build-mac and fh-direct checks matter: !cancelled() would
     # otherwise sign after a failed SBOM, Mac build or helper vendoring.
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success'
+      && needs.plan.outputs.sign_app == 'true'
       && needs.sbom.result == 'success' && needs.build-mac.result == 'success'
       && needs.fh-direct.result == 'success'
-      && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped')
-      && (needs.native-libs.result == 'success'
-          || (needs.native-libs.result == 'skipped' && needs.plan.outputs.sign_app != 'true'))
+      && needs.build-app.result == 'success' && needs.native-libs.result == 'success'
     runs-on: windows-2025
     environment: release
-    timeout-minutes: 150
+    timeout-minutes: 90
     permissions:
-      contents: write   # the tag, release/<tag> and its android/release.json commit (app path), the release, stable
+      contents: write   # release/<tag> and its android/release.json commit, the tags, the app's release
     defaults:
       run:
         shell: bash
@@ -344,7 +364,6 @@ jobs:
           import json, sys
           doc = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"sign_app={'true' if doc['sign_app'] else 'false'}")
-          print(f"finish_at={doc['finish_at']}")
           PY
 
       # Before anything is pushed: the release key's secrets load into an
@@ -376,22 +395,6 @@ jobs:
           ssh-add -L | cut -d' ' -f2 | grep -qxF "$pinned" \
             || { echo "::error::RELEASE_SIGNING_KEY is not the key windows/installer/release-signing.pub pins"; exit 1; }
           echo "the release key loads and is the pinned one"
-
-      - name: Inno Setup 6.7.4 (pinned, SHA-256 checked)
-        shell: pwsh
-        run: |
-          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
-          $sha = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
-          $exe = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
-          Invoke-WebRequest -Uri $url -OutFile $exe -UseBasicParsing
-          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
-          if ($got -ne $sha) { throw "innosetup-6.7.4.exe is $got, not the pinned $sha" }
-          # Per user: %LOCALAPPDATA%\Programs\Inno Setup 6, the first place windows\build.ps1 looks.
-          $p = Start-Process -FilePath $exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "the Inno Setup installer exited $($p.ExitCode)" }
-          $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path -LiteralPath $iscc)) { throw "no $iscc after installing" }
-          Remove-Item -LiteralPath $exe
 
       # ── the app changed: build-app's APKs, signed and published ─────────
       - name: Android SDK and JDK 17 (the runner's; for signing and checking)
@@ -538,17 +541,250 @@ jobs:
           [ "$(git diff --name-only "$DISPATCHED" HEAD)" = "android/release.json" ] \
             || { echo "::error::the release commit changes more than android/release.json"; exit 1; }
 
+      - name: Clean up (whatever happened)
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -LiteralPath (Join-Path $env:RUNNER_TEMP 'domovoi-keystore') -ErrorAction SilentlyContinue
+          Remove-Item -Force -Path (Join-Path $env:RUNNER_TEMP 'release-askpass.sh*') -ErrorAction SilentlyContinue
+          Get-Process ssh-agent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          exit 0
+
+  # The app path's android/release.json commit reaches main through a pull
+  # request (the top of this file says why), opened here right after signing
+  # and before the finish job, which waits for its merge. Opened with this run's token,
+  # it starts no workflow, so this job starts ci.yml on the branch by
+  # workflow_dispatch (the one event that token may start), whose `ci
+  # passed` lands on the branch's commit, the pull request's head. Auto-merge
+  # with a merge commit: once the owner approves and CI is green, GitHub
+  # merges it. Nothing here waits for that; a step that GitHub refuses (the
+  # repository doesn't let Actions open pull requests, say) leaves a
+  # warning and the summary says what to do by hand. A tag already on main
+  # (merged earlier; the branch may be deleted) is a success with a note.
+  # No checkout, no secrets.
+  release-pr:
+    name: open the release's pull request (no secrets)
+    needs: [plan, sign-app]
+    # A skipped sign-app is a run to finish (the app already signed).
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main'
+      && needs.plan.result == 'success' && needs.plan.outputs.path == 'app'
+      && (needs.sign-app.result == 'success'
+          || (needs.sign-app.result == 'skipped' && needs.plan.outputs.sign_app != 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write        # auto-merge (GitHub merges as this token, a merge commit)
+      pull-requests: write   # open the pull request
+      actions: write         # start ci.yml on the branch (workflow_dispatch)
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: The pull request from release/<tag> into main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          branch="release/$TAG"
+          repo="$GITHUB_REPOSITORY"
+          # The tag, peeled to its commit (release.ps1's is lightweight).
+          read -r kind tagged < <(gh api "repos/$repo/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"') \
+            || { echo "::error::no tag $TAG on GitHub"; exit 1; }
+          [ "$kind" != tag ] || tagged="$(gh api "repos/$repo/git/tags/$tagged" --jq .object.sha)"
+          # Already on main (merged earlier, and GitHub deletes a merged branch):
+          # nothing to open. "ahead" or "identical": main contains the tag's commit.
+          on_main="$(gh api "repos/$repo/compare/$tagged...main" --jq .status)" \
+            || { echo "::error::couldn't compare the tag $TAG with main"; exit 1; }
+          case "$on_main" in
+            ahead | identical)
+              echo "the tag $TAG is on main already: the pull request is merged"
+              echo "### The release's pull request: merged already (the tag $TAG is on main)" >>"$GITHUB_STEP_SUMMARY"
+              exit 0 ;;
+          esac
+          head="$(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha)" \
+            || { echo "::error::no branch $branch on GitHub, and the tag $TAG is not on main: push the tag's commit $tagged to a new branch and open a pull request into main (merge commit)"; exit 1; }
+          [ "$head" = "$tagged" ] \
+            || { echo "::error::$branch is $head, the tag $TAG $tagged: the pull request would not carry the tag's commit"; exit 1; }
+          manual=()
+          pr="$(gh pr list --repo "$repo" --head "$branch" --base main --state all --json number,state \
+            --jq '[.[] | select(.state != "CLOSED")][0] | "\(.number) \(.state)"' 2>/dev/null || true)"
+          case "$pr" in
+            *MERGED) echo "::error::the pull request ${pr% *} is merged but the tag $TAG is not on main (squash or rebase?): open a new pull request into main from $tagged and merge it with a merge commit"; exit 1 ;;
+            *OPEN) num="${pr% *}"; echo "the pull request $num is open already" ;;
+            *)
+              body="$RUNNER_TEMP/pr.md"
+              {
+                echo "The Android app release record of Domovoi $TAG: \`android/release.json\` on top of the release commit, which the tag $TAG points at. \`stable\` moves only when the release is finished. Made by the release workflow run $GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID."
+                echo
+                echo "Merge it with a **merge commit** (auto-merge is set to that), never squash or rebase: the tag's commit must stay on main's history, or the next release's plan refuses to start and \`stable\` can't fast-forward. Until it merges, houses on \`main\` hand phones the previous app release, and the release isn't finished: merge it, then approve the **finish the release** job (it waits for the merge)."
+                echo
+                echo "CI was started on \`$branch\` by workflow_dispatch (a pull request opened by the workflow's own token starts none). If \`ci passed\` doesn't show up here, run **Actions, ci, Run workflow** on \`$branch\`."
+              } >"$body"
+              if gh pr create --repo "$repo" --base main --head "$branch" --title "android: release $TAG" --body-file "$body"; then
+                num="$(gh pr list --repo "$repo" --head "$branch" --base main --state open --json number --jq '.[0].number')"
+              else
+                echo "::warning::GitHub refused to open the pull request with the workflow's token"
+                manual+=("Open the pull request yourself: $GITHUB_SERVER_URL/$repo/compare/main...$branch?expand=1 (another maintainer approves it), merge commit only")
+                num=""
+              fi
+              ;;
+          esac
+          if ! gh workflow run ci.yml --repo "$repo" --ref "$branch"; then
+            echo "::warning::couldn't start ci.yml on $branch"
+            manual+=("Start CI on the branch: Actions, ci, Run workflow, branch $branch")
+          fi
+          if [ -n "${num:-}" ] && ! gh pr merge "$num" --repo "$repo" --auto --merge; then
+            echo "::warning::couldn't turn on auto-merge for #$num"
+            manual+=("Merge #$num with a merge commit once it is approved and CI is green")
+          fi
+          {
+            echo "### The release's pull request"
+            [ -z "${num:-}" ] || echo "- $GITHUB_SERVER_URL/$repo/pull/$num: $branch into main (approve it; merge commit)"
+            for m in "${manual[@]}"; do echo "- By hand: $m"; done
+            echo
+            echo "Next: merge it (merge commit), then approve **finish the release**."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  # Every release (approval 2 of 2 on the app path, the only one otherwise):
+  # the Windows Setup built from the tag, signed with the release key, the
+  # Mac package beside it, everything published and marked Latest, and last
+  # stable. On the app path the tag is on release/<tag>, so this job starts
+  # only after release-pr has opened its pull request, and it waits for that
+  # pull request to be merged (windows/build.ps1 -Pin refuses a tag that is
+  # not on origin/main's history). Approve it once you have merged.
+  release:
+    name: finish the release (approval)
+    needs: [plan, sbom, build-mac, fh-direct, sign-app, release-pr]
+    # A skipped sign-app (server-only release, or a run to finish) is fine
+    # only when nothing needed signing; release-pr is skipped only on a
+    # release without the app. A failed or cancelled one stops this job.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success'
+      && needs.sbom.result == 'success' && needs.build-mac.result == 'success'
+      && needs.fh-direct.result == 'success'
+      && (needs.sign-app.result == 'success'
+          || (needs.sign-app.result == 'skipped' && needs.plan.outputs.sign_app != 'true'))
+      && (needs.release-pr.result == 'success'
+          || (needs.release-pr.result == 'skipped' && needs.plan.outputs.path != 'app'))
+    runs-on: windows-2025
+    environment: release
+    timeout-minutes: 150
+    permissions:
+      contents: write   # the tag (server-only releases), the release's files and notes, stable
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      DISPATCHED: ${{ github.sha }}
+    steps:
+      - name: Check out without line-ending conversion
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The signing job's Python (finish-release needs 3.11 or later).
+      - name: Python 3.12 from the runner's tool cache
+        shell: pwsh
+        run: |
+          $dir = Get-ChildItem (Join-Path $env:RUNNER_TOOL_CACHE 'Python') -Directory |
+            Where-Object { $_.Name -match '^3\.12\.\d+$' } |
+            Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          if (-not $dir) { throw 'no Python 3.12 in the tool cache (finish-release runs on it)' }
+          $py = Join-Path $dir.FullName 'x64'
+          & (Join-Path $py 'python.exe') --version
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $py -Encoding utf8
+
+      - name: On main at the dispatched commit (finish-release runs from here)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --quiet -B main "$DISPATCHED"
+          git branch --quiet --set-upstream-to=origin/main main
+
+      # The plan again, from what GitHub has now (a re-run of this job alone
+      # doesn't re-run the plan job): where to finish.
+      - name: Plan again
+        id: plan
+        run: |
+          python scripts/release/finish_release.py --plan "$RUNNER_TEMP/plan.json" --tag "$TAG"
+          python - "$RUNNER_TEMP/plan.json" <<'PY' >>"$GITHUB_OUTPUT"
+          import json, sys
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(f"finish_at={doc['finish_at']}")
+          PY
+
+      # The release key's secrets load into an ssh-agent and are the key the
+      # commit pins: a wrong secret stops the run before anything more is
+      # published (the agent is thrown away).
+      - name: Check the release key secrets (before anything more is published)
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_KEY_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo "::error::the release environment has no secret RELEASE_SIGNING_KEY"; exit 1; }
+          export PATH="/usr/bin:$PATH"
+          eval "$(ssh-agent -s)" >/dev/null
+          trap 'ssh-agent -k >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP/release-askpass.sh" "$RUNNER_TEMP/release-askpass.sh.used"' EXIT
+          askpass="$RUNNER_TEMP/release-askpass.sh"
+          cat >"$askpass" <<'ASKPASS'
+          #!/bin/sh
+          # One answer only: ssh-add asks again after a wrong one, forever.
+          [ ! -e "$0.used" ] || exit 1
+          : >"$0.used"
+          printf '%s\n' "$RELEASE_SIGNING_KEY_PASSPHRASE"
+          ASKPASS
+          chmod 700 "$askpass"
+          printf '%s\n' "$RELEASE_SIGNING_KEY" \
+            | SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force DISPLAY='' timeout 60 ssh-add -q - \
+            || { echo "::error::RELEASE_SIGNING_KEY doesn't load with RELEASE_SIGNING_KEY_PASSPHRASE"; exit 1; }
+          pinned="$(cut -d' ' -f2 windows/installer/release-signing.pub)"
+          ssh-add -L | cut -d' ' -f2 | grep -qxF "$pinned" \
+            || { echo "::error::RELEASE_SIGNING_KEY is not the key windows/installer/release-signing.pub pins"; exit 1; }
+          echo "the release key loads and is the pinned one"
+
+      - name: Inno Setup 6.7.4 (pinned, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+          $sha = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+          $exe = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest -Uri $url -OutFile $exe -UseBasicParsing
+          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+          if ($got -ne $sha) { throw "innosetup-6.7.4.exe is $got, not the pinned $sha" }
+          # Per user: %LOCALAPPDATA%\Programs\Inno Setup 6, the first place windows\build.ps1 looks.
+          $p = Start-Process -FilePath $exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the Inno Setup installer exited $($p.ExitCode)" }
+          $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { throw "no $iscc after installing" }
+          Remove-Item -LiteralPath $exe
+
       # A run to finish whose app release an earlier attempt published: the
       # tag is the dispatched commit plus android/release.json (the plan
       # checked that); finish-release runs there.
       - name: Check out the tag to finish at
-        if: steps.plan.outputs.sign_app != 'true' && steps.plan.outputs.finish_at != github.sha
+        if: steps.plan.outputs.finish_at != github.sha
         env:
           FINISH_AT: ${{ steps.plan.outputs.finish_at }}
         run: |
           [ "$(git diff --name-only "$DISPATCHED" "$FINISH_AT")" = "android/release.json" ] \
             || { echo "::error::$FINISH_AT is more than android/release.json on the dispatched commit"; exit 1; }
           git checkout --quiet --detach "$FINISH_AT"
+
+      # The app path: the tag is the android/release.json commit on
+      # release/<tag>, which reaches main through its pull request. Waits for
+      # that merge (up to an hour), with a read-only fetch and no secret; it
+      # says so plainly if the pull request was squashed or rebased, or is
+      # still open. The check in windows/build.ps1 stays exactly as it is.
+      - name: The release's pull request is merged (the tag is on main)
+        if: steps.plan.outputs.finish_at != github.sha
+        timeout-minutes: 75
+        run: python scripts/release/finish_release.py --tag "$TAG" --wait-for-main 60
 
       # The sbom job's SBOMs, outside the checkout (finish-release wants it
       # clean); finish-release checks each names this release.
@@ -637,7 +873,6 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Remove-Item -Recurse -Force -LiteralPath (Join-Path $env:RUNNER_TEMP 'domovoi-keystore') -ErrorAction SilentlyContinue
           Remove-Item -Force -Path (Join-Path $env:RUNNER_TEMP 'release-askpass.sh*') -ErrorAction SilentlyContinue
           Get-Process ssh-agent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           exit 0
@@ -707,7 +942,7 @@ jobs:
             ${{ runner.temp }}/mac/DomovoiSetup-mac.pkg
             ${{ runner.temp }}/mac/DomovoiSetup-mac.build.json
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
 
   # The fast-transfer helper's modules (TRANSPORT.md 1.3 and 11), made from
   # the dispatched commit while the release waits for approval: no secrets,
@@ -751,7 +986,7 @@ jobs:
           name: release-fh-direct
           path: ${{ runner.temp }}/fh-direct/domovoi-fh-direct-modules.tar
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
 
   # The software bills of materials, made from the dispatched commit while
   # the release waits for approval: no secrets, a read-only token, no
@@ -830,7 +1065,7 @@ jobs:
           name: release-sboms
           path: ${{ runner.temp }}/sboms/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
   # Build provenance for every file of the release: one attestation, signed
   # through Sigstore with this run's identity (release.yml on main, this
@@ -1009,83 +1244,4 @@ jobs:
           {
             echo "### Provenance attached"
             for rel in "${targets[@]}"; do echo "- https://github.com/$GITHUB_REPOSITORY/releases/tag/$rel: \`$name\`"; done
-          } >>"$GITHUB_STEP_SUMMARY"
-
-  # The app path's android/release.json commit reaches main through a pull
-  # request (the top of this file says why). Opened with this run's token,
-  # it starts no workflow, so this job starts ci.yml on the branch by
-  # workflow_dispatch (the one event that token may start), whose `ci
-  # passed` lands on the branch's commit, the pull request's head. Auto-merge
-  # with a merge commit: once the owner approves and CI is green, GitHub
-  # merges it. Nothing here waits for that; a step that GitHub refuses (the
-  # repository doesn't let Actions open pull requests, say) leaves a
-  # warning and the summary says what to do by hand. No checkout, no
-  # secrets.
-  release-pr:
-    name: open the release's pull request (no secrets)
-    needs: [plan, release]
-    if: >-
-      ${{ !cancelled() && github.ref == 'refs/heads/main'
-      && needs.plan.result == 'success' && needs.release.result == 'success'
-      && needs.plan.outputs.path == 'app' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write        # auto-merge (GitHub merges as this token, a merge commit)
-      pull-requests: write   # open the pull request
-      actions: write         # start ci.yml on the branch (workflow_dispatch)
-    env:
-      TAG: ${{ needs.plan.outputs.tag }}
-    steps:
-      - name: The pull request from release/<tag> into main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -uo pipefail
-          branch="release/$TAG"
-          repo="$GITHUB_REPOSITORY"
-          head="$(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha)" \
-            || { echo "::error::no branch $branch on GitHub"; exit 1; }
-          # The tag, peeled to its commit (release.ps1's is lightweight).
-          read -r kind tagged < <(gh api "repos/$repo/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"') \
-            || { echo "::error::no tag $TAG on GitHub"; exit 1; }
-          [ "$kind" != tag ] || tagged="$(gh api "repos/$repo/git/tags/$tagged" --jq .object.sha)"
-          [ "$head" = "$tagged" ] \
-            || { echo "::error::$branch is $head, the tag $TAG $tagged: the pull request would not carry the tag's commit"; exit 1; }
-          manual=()
-          pr="$(gh pr list --repo "$repo" --head "$branch" --base main --state all --json number,state \
-            --jq '[.[] | select(.state != "CLOSED")][0] | "\(.number) \(.state)"' 2>/dev/null || true)"
-          case "$pr" in
-            *MERGED) echo "the pull request ${pr% *} is merged already"; exit 0 ;;
-            *OPEN) num="${pr% *}"; echo "the pull request $num is open already" ;;
-            *)
-              body="$RUNNER_TEMP/pr.md"
-              {
-                echo "The Android app release record of Domovoi $TAG: \`android/release.json\` on top of the release commit, which the tag $TAG and \`stable\` already point at. Made by the release workflow run $GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID."
-                echo
-                echo "Merge it with a **merge commit** (auto-merge is set to that), never squash or rebase: the tag's commit must stay on main's history, or the next release's plan refuses to start and \`stable\` can't fast-forward. Until it merges, houses on \`main\` hand phones the previous app release."
-                echo
-                echo "CI was started on \`$branch\` by workflow_dispatch (a pull request opened by the workflow's own token starts none). If \`ci passed\` doesn't show up here, run **Actions, ci, Run workflow** on \`$branch\`."
-              } >"$body"
-              if gh pr create --repo "$repo" --base main --head "$branch" --title "android: release $TAG" --body-file "$body"; then
-                num="$(gh pr list --repo "$repo" --head "$branch" --base main --state open --json number --jq '.[0].number')"
-              else
-                echo "::warning::GitHub refused to open the pull request with the workflow's token"
-                manual+=("Open the pull request yourself: $GITHUB_SERVER_URL/$repo/compare/main...$branch?expand=1 (another maintainer approves it), merge commit only")
-                num=""
-              fi
-              ;;
-          esac
-          if ! gh workflow run ci.yml --repo "$repo" --ref "$branch"; then
-            echo "::warning::couldn't start ci.yml on $branch"
-            manual+=("Start CI on the branch: Actions, ci, Run workflow, branch $branch")
-          fi
-          if [ -n "${num:-}" ] && ! gh pr merge "$num" --repo "$repo" --auto --merge; then
-            echo "::warning::couldn't turn on auto-merge for #$num"
-            manual+=("Merge #$num with a merge commit once it is approved and CI is green")
-          fi
-          {
-            echo "### The release's pull request"
-            [ -z "${num:-}" ] || echo "- $GITHUB_SERVER_URL/$repo/pull/$num: $branch into main (approve it; merge commit)"
-            for m in "${manual[@]}"; do echo "- By hand: $m"; done
           } >>"$GITHUB_STEP_SUMMARY"

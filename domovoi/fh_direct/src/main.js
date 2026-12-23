@@ -128,6 +128,9 @@ class Helper {
     report.mapping_ok = null
     report.external = null
     report.external_port = null
+    // A removal asked for while this probe still looks for the router (the
+    // caller hung up) means: add nothing.
+    const unmaps = this.router.unmaps
     // The router and STUN at the same time: neither needs the other.
     const routerPart = (async () => {
       if (!o.router) return
@@ -141,11 +144,18 @@ class Helper {
       }
       report.router = r.router
       report.external = r.external
-      if (o.map && r.router !== 'none') {
+      // Never a port this helper doesn't hold: another program's would be
+      // opened to the internet.
+      if (o.map && this.bound && r.router !== 'none' && this.router.unmaps === unmaps) {
         const m = await this.router.map(this.port, local.lan[0])
         report.mapping_ok = m.ok
         report.external_port = m.externalPort
-        this.log(m.ok ? 'router mapping added' : 'the router refused a mapping')
+        report.mapping_kept = !!m.kept // already forwarded by hand: nothing added
+        this.log(m.kept ? 'the router already forwards the port here: left as it is'
+          : m.ok ? 'router mapping added'
+            : m.taken ? 'the router already forwards the port elsewhere: left as it is'
+              : m.unread ? 'the router\'s list of forwards couldn\'t be read: nothing added'
+                : 'the router refused a mapping')
       }
     })()
     report.stun = []
@@ -186,8 +196,14 @@ class Helper {
   async _upnp_unmap (o = {}) {
     // A mapping an earlier helper left (R8M-DIRECT-7): removed by its port.
     if (o.stalePort !== undefined) {
-      const s = await this.router.unmapStale(o.stalePort)
-      this.log(s.ok ? 'an old router mapping was removed' : 'an old router mapping could not be removed')
+      // Only for a port this helper holds: otherwise another program or a
+      // second house on this computer has it, and the mapping is theirs.
+      if (!this.bound || o.stalePort !== this.port) {
+        this.log('an old router mapping is left alone: this helper does not hold its port')
+        return { ev: 'unmapped', ok: false }
+      }
+      const s = await this.router.unmapStale(o.stalePort, this.localAddresses().lan)
+      this.log(s.ok ? 'no old router mapping is left to remove' : 'an old router mapping could not be removed')
       return { ev: 'unmapped', ok: s.ok }
     }
     const r = await this.router.unmap()
@@ -217,13 +233,21 @@ class Helper {
     const p = this.prepared.get(k)
     if (!p) throw Object.assign(new Error('unknown attempt'), { code: 'cancelled' })
     if (!this.bound) throw Object.assign(new Error('port'), { code: 'helper_down' })
+    let allowSource = null
     if (o.purpose === 'call') {
       // A phone's candidates (CALLS.md 8.2): never this house, on any port
       // (its LAN and IPv6 addresses, its public and mapped ones). Core
-      // checked this; here again. Nothing left: no step at all.
-      const own = new Set([...this._own(), ...this.publicAddresses])
-      o.remote = o.remote.filter(c => !own.has(c.address))
-      if (!o.remote.length) return { ev: 'step', ok: false, step: o.step, reason: 'no_packets' }
+      // checked this; here again.
+      const own = new Set([...this._own(), ...this.publicAddresses].map(nat.canonical))
+      o.remote = o.remote.filter(c => !own.has(nat.canonical(c.address)))
+      // Nothing left to send to: only a dial this house answers can still
+      // work (the phone dials the house's open port; core asks for this
+      // only when there is one). It sends nothing until a probe proves it.
+      const passive = o.step === 'dial' && !o.initiator
+      if (!o.remote.length && !passive) return { ev: 'step', ok: false, step: o.step, reason: 'no_packets' }
+      // And the address a verified probe came from obeys the same rule
+      // before it is answered or becomes the call's pair (#522).
+      allowSource = host => nat.usablePhone(host, { loopbackOk: this.loopbackOk }) && !own.has(nat.canonical(host))
     }
     let live = this.live.get(k)
     if (!live) {
@@ -235,12 +259,17 @@ class Helper {
         remoteToken: o.remoteToken,
         remoteKey: o.remoteKey,
         remote: o.remote,
-        psk: o.psk
+        psk: o.psk,
+        allowSource
       })
       live = { attempt }
       this.live.set(k, live)
     }
     const res = await live.attempt.run(o.step, o.delayMs)
+    const refused = live.attempt.refusedSources
+    if (refused.rule || refused.limit) {
+      this.log(`verified probes not answered: ${refused.rule} by the address rule, ${refused.limit} past the address limit`)
+    }
     if (!res.ok) return { ev: 'step', ok: false, step: o.step, reason: res.reason }
     try {
       live.stream = await live.attempt.connect(res.pair)
@@ -427,6 +456,31 @@ class Helper {
   }
 }
 
+// Longer than this and the process goes anyway: the router's one-hour lease
+// is the backstop. (docker stop waits 10 s before it kills.)
+const STOP_DEADLINE_MS = 9000
+
+// The one way out, for a closed stdin, SIGTERM (docker stop: the helper is
+// PID 1, which gets no default handler) and SIGINT: remove the router
+// mapping, then exit.
+function installStop (helper, proc = process) {
+  let stopping = null
+  const stop = () => {
+    if (!stopping) {
+      stopping = (async () => {
+        const deadline = setTimeout(() => proc.exit(1), STOP_DEADLINE_MS)
+        await helper.shutdown()
+        clearTimeout(deadline)
+        proc.exit(0)
+      })()
+    }
+    return stopping
+  }
+  proc.on('SIGTERM', stop)
+  proc.on('SIGINT', stop)
+  return stop
+}
+
 function main (argv = process.argv.slice(2)) {
   let port = DEFAULT_PORT
   const i = argv.indexOf('--port')
@@ -439,14 +493,12 @@ function main (argv = process.argv.slice(2)) {
   helper.start()
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
   rl.on('line', line => { helper.handle(line.slice(0, control.LINE_MAX + 1)) })
-  rl.on('close', async () => {
-    // Core went away: nothing of this helper outlives it.
-    await helper.shutdown()
-    process.exit(0)
-  })
+  const stop = installStop(helper)
+  // Core went away: nothing of this helper outlives it.
+  rl.on('close', stop)
   helper.write({ ev: 'ready', version: VERSION, port: helper.port, bound: helper.bound, calls: helper.callsAvailable })
 }
 
 if (require.main === module) main()
 
-module.exports = { Helper, VERSION, DEFAULT_PORT }
+module.exports = { Helper, installStop, VERSION, DEFAULT_PORT }

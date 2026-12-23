@@ -12,6 +12,7 @@
  *                                               log: [{ at, device_id, name, kind: 'enrolled' | 'set_up_again' }] (newest first) }
  *   PUT    /api/away/setting                 · { on }            (admin)
  *   DELETE /api/away/phones/{device_id}      ·                   (admin)
+ *   GET    /api/away/calls                   · { on, reason, detail, helper } (admin)
  */
 
 const AWAY_HOUSE_WORDS = {
@@ -39,6 +40,43 @@ const awayWhen = (iso) => {
 const awayLogLine = (l) => (l.kind === 'set_up_again'
   ? `Away chat was set up again for ${l.name}, ${awayWhen(l.at)}`
   : `Away chat was turned on for ${l.name}, ${awayWhen(l.at)}`);
+
+// Whether calls from away work, and if not, the one thing in the way (the
+// core's sentence). Shown whether or not any phone has set up away chat.
+const AWAY_CALLS_PASSING = ['not_installed', 'helper_down', 'unknown'];
+
+const AwayCallsCard = ({ chatOn }) => {
+  const { data, error, refresh } = useApiObject('/api/away/calls', { quiet: true, refetchOnAuth: true });
+  // Chat from away was just switched: the answer changes with it.
+  React.useEffect(() => { refresh && refresh(); }, [chatOn]);
+  // The fast-transfer part takes a while to start: look again until it has.
+  const starting = !!data && AWAY_CALLS_PASSING.includes(data.reason);
+  React.useEffect(() => {
+    if (!starting) return undefined;
+    const t = setInterval(() => { refresh && refresh(); }, 5000);
+    return () => clearInterval(t);
+  }, [starting]);
+  const helper = (data && data.helper) || {};
+  return (
+    <Card title="Calls from away" sub="Calling a room, and being rung by one, while away from home.">
+      <div data-away-calls={data ? (data.on ? 'on' : data.reason) : ''}
+           style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {!data ? (
+          <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>
+            {error ? 'Domovoi couldn’t check whether calls from away are on.' : 'loading…'}
+          </div>
+        ) : (
+          <>
+            <div style={{ fontSize: 13 }}>{data.detail}</div>
+            <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+              The part that carries call sound: {helper.running ? (helper.call_audio ? 'ready' : 'running, but it can’t carry sound') : 'not running'}.
+            </div>
+          </>
+        )}
+      </div>
+    </Card>
+  );
+};
 
 const AwayChatPanel = () => {
   const admin = useAdminSignedIn();
@@ -104,6 +142,7 @@ const AwayChatPanel = () => {
           </div>
         </div>
       </Card>
+      <AwayCallsCard chatOn={!!data.on}/>
       <Card title="Phones" sub="The phones that set up chat from away.">
         {phones.length === 0 ? (
           <div style={{ padding: '12px 16px', fontSize: 13, color: 'var(--fg-muted)' }}>No phones yet.</div>

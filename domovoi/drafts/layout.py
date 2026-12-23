@@ -29,7 +29,9 @@ The rules, kept simple enough to hold identically in Kotlin:
 from __future__ import annotations
 
 import unicodedata
+from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
+from itertools import accumulate
 
 from domovoi.drafts import blocks as blocks_mod
 from domovoi.drafts import metrics
@@ -100,6 +102,23 @@ def fits(text: str, font: metrics.Font, size: int, room: int) -> bool:
     return font.width_units(text) * size <= room * font.units_per_em
 
 
+def _cut_word(word: str, font: metrics.Font, size: int, room: int) -> list[str]:
+    """A word wider than the line, cut between letters (no space): each
+    piece as long as fits, at least one letter. The widths are summed once
+    (measuring every shorter prefix again was cubic: a 2,000-letter word
+    took over a second, a 200,000-letter one would never have finished)."""
+    upto = list(accumulate((font.advance(c) for c in word), initial=0))
+    widest = room * font.units_per_em // size
+    pieces: list[str] = []
+    start, end = 0, len(word)
+    while end - start > 1 and upto[end] - upto[start] > widest:
+        cut = max(start + 1, bisect_right(upto, upto[start] + widest, start, end) - 1)
+        pieces.append(word[start:cut])
+        start = cut
+    pieces.append(word[start:])
+    return pieces
+
+
 def wrap(text: str, font: metrics.Font, size: int, room: int) -> list[str]:
     """``text`` (prepared) broken into lines that fit ``room``; every line
     but the last that was broken at a space ends with that space."""
@@ -116,13 +135,9 @@ def wrap(text: str, font: metrics.Font, size: int, room: int) -> list[str]:
         if cur:
             lines.append(cur + " ")
         cur = w
-        # A word wider than the line: cut it between letters (no space).
-        while not fits(cur, font, size, room) and len(cur) > 1:
-            n = len(cur) - 1
-            while n > 1 and not fits(cur[:n], font, size, room):
-                n -= 1
-            lines.append(cur[:n])
-            cur = cur[n:]
+        if not fits(cur, font, size, room):
+            *cut, cur = _cut_word(cur, font, size, room)
+            lines += cut
     lines.append(cur)
     return lines
 

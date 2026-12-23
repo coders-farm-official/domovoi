@@ -2117,9 +2117,9 @@ const VersionSection = () => {
         {core && core.last_watchdog_restart && core.last_watchdog_restart.at && (
           <React.Fragment>
             <div className="label">last freeze</div>
-            <div className="version-last-freeze" style={{ fontSize: 12, color: 'var(--fg-muted)' }}
-                 title={core.last_watchdog_restart.log ? `every thread's stack: ${core.last_watchdog_restart.log}` : undefined}>
+            <div className="version-last-freeze" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
               {new Date(core.last_watchdog_restart.at).toLocaleString()} · restarted · {core.last_watchdog_restart.reason}
+              {' '}<a className="home-link" href="#settings/health/freezes">details</a>
             </div>
           </React.Fragment>
         )}
@@ -3211,6 +3211,8 @@ const InternetPanel = () => {
  *   PATCH  /api/wake-words/{id}                    · rename / threshold / set_default
  *   POST   /api/wake-words/{id}/push               · push the ready model to a room {room_id}
  *   GET    /api/wake-words/{id}/export             · Download: zip of the model, SHA256SUMS, MODEL_CARD.md, LICENSE-NOTICE.md (ready only)
+ *   POST   /api/wake-words/import/check            · look inside such a zip (the body): card, licence notice, suggested name
+ *   POST   /api/wake-words/import?name=&phrase=    · add it (the same zip as the body)
  *   DELETE /api/wake-words/{id}                    · remove (refuses the default)
  *   PATCH  /api/wake-words/{id} {phrase}           · respell how the training voices say it
  *   POST   /api/wake-words/{id}/synthetic-copy     · a synthetic-voices-only twin, queued to train
@@ -3582,13 +3584,13 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
           <div style={{ fontSize: 14, fontWeight: 500 }}>{w.name}</div>
         )}
         <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>“{w.phrase}”</span>
-        {!sayEditing && (
+        {!sayEditing && !w.imported && (
           <IconButton name="audio-lines" title="how the voices say it: respell, listen"
                       disabled={w.status === 'training'}
                       onClick={() => setSayEditing(true)}/>
         )}
         <Pill tone={tone} live={capturing}>{w.status}</Pill>
-        {synthetic ? (
+        {w.imported ? null : synthetic ? (
           <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>synthetic voices only</span>
         ) : (
           <span style={{ fontSize: 13, fontWeight: bumped ? 700 : 600,
@@ -3678,7 +3680,7 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <RoomSelect value={roomFor} onChange={setRoom} rooms={rooms}/>
         {/* A synthetic-voices-only word takes no recordings. */}
-        {!synthetic && (
+        {!synthetic && !w.imported && (
           <React.Fragment>
             <Button variant="secondary" icon="mic"
                     disabled={!haveRooms || w.status === 'training' || capturing || !canRecordHere}
@@ -3696,7 +3698,7 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
         {/* A server that can't train at all (an ARM one: the trainer card
             above says why) gets no Train button, not one that waits for a
             training that can never be turned on. */}
-        {trainable && (
+        {trainable && !w.imported && (
         <Button variant="primary" icon="cpu" disabled={!canTrain || internetOff || !trainerOn || capturing}
                 title={internetOff ? NEEDS_INTERNET_TEXT
                   : !trainerOn ? 'turn on wake-word training first (above)'
@@ -3708,7 +3710,7 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
         {/* A model without anybody's voice, beside this one: its own word
             and model file, so neither replaces the other. Not on a server
             that can't train at all. */}
-        {trainable && !synthetic && !syntheticCopy && onSyntheticCopy && (
+        {trainable && !w.imported && !synthetic && !syntheticCopy && onSyntheticCopy && (
           <Button variant="ghost" icon="audio-lines"
                   disabled={internetOff || !trainerOn || capturing}
                   title={!trainerOn ? 'turn on wake-word training first (above)'
@@ -3726,7 +3728,7 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
                   title="stop this training; the word keeps its clips and isn't queued again">
             Stop training</Button>
         )}
-        {trainable && !internetOff && !trainerOn && canTrain && (
+        {trainable && !w.imported && !internetOff && !trainerOn && canTrain && (
           <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>turn on training above first</span>
         )}
         {/* The push sets the room's Wake sensitivity to this word's value
@@ -3754,7 +3756,7 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
               the model and a model card, ready to share</span>
           </React.Fragment>
         )}
-        {!synthetic && (
+        {!synthetic && !w.imported && (
           <Button variant="ghost" icon={showClips ? 'chevron-down' : 'chevron-right'}
                   onClick={() => setShowClips((s) => !s)}>
             {showClips ? 'hide clips' : `clips (${w.clip_count})`}
@@ -3901,9 +3903,123 @@ const AddWakeWord = ({ onAdd, preview, fire, trainable = true }) => {
   );
 };
 
+/* ---- "Add a wake word from a file" ----------------------------------
+ * The other end of Download: a zip from this house or someone else's. The
+ * server reads it first (nothing is added), this shows the model card and
+ * licence notice it carries as plain text, and only "Add" stores it. */
+const WAKE_ZIP_MAX_BYTES = 6 * 1024 * 1024;   // domovoi/wake_import.py
+const WAKE_ZIP_TOO_BIG = 'That file is too big to be a wake word.';
+
+const wakeImportError = (e) => (e && e.status === 413 ? WAKE_ZIP_TOO_BIG : apiErrorText(e, 0));
+
+const _wakeDocStyle = {
+  whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 180, overflow: 'auto', margin: 0,
+  padding: '8px 10px', fontSize: 12, border: '1px solid var(--border-soft)',
+  borderRadius: 'var(--r-sm)',
+};
+
+const AddWakeWordFromFile = ({ onAdded }) => {
+  // The looked-at file and what was found in it travel together, so "Add"
+  // can never send a different file from the one whose card is shown.
+  const [found, setFound] = React.useState(null);   // {file, info}
+  const [name, setName] = React.useState('');
+  const [phrase, setPhrase] = React.useState('');
+  const [thr, setThr] = React.useState(0.7);
+  const [problem, setProblem] = React.useState('');
+  const [busy, setBusy] = React.useState('');
+  const latest = React.useRef(0);
+  const picker = React.useRef(null);
+
+  const reset = () => {
+    latest.current += 1;
+    setFound(null); setProblem(''); setBusy('');
+    if (picker.current) picker.current.value = '';
+  };
+  const pick = async (file) => {
+    const mine = latest.current += 1;
+    setFound(null); setProblem('');
+    if (!file) { setBusy(''); return; }
+    if (file.size > WAKE_ZIP_MAX_BYTES) { setBusy(''); setProblem(WAKE_ZIP_TOO_BIG); return; }
+    setBusy('checking');
+    try {
+      const r = await apiFetchRaw('/api/wake-words/import/check', { method: 'POST', body: file });
+      const info = await r.json();
+      if (mine !== latest.current) return;   // another file was picked meanwhile
+      setFound({ file, info });
+      setName(info.name); setPhrase(info.phrase); setThr(info.threshold);
+      setProblem(info.name_problem || '');
+    } catch (e) {
+      if (mine !== latest.current) return;
+      if (!isAuthFailure(e)) setProblem(wakeImportError(e));
+      if (picker.current) picker.current.value = '';   // the same file can be picked again
+    }
+    setBusy('');
+  };
+  const add = async (e) => {
+    e?.preventDefault?.();
+    const n = name.trim(); const p = phrase.trim();
+    const t = Number(thr);
+    if (!found || !n || !p || !(t >= 0.3 && t <= 0.95)) return;
+    setBusy('adding'); setProblem('');
+    try {
+      const q = `name=${encodeURIComponent(n)}&phrase=${encodeURIComponent(p)}&threshold=${encodeURIComponent(t)}`;
+      await apiFetchRaw(`/api/wake-words/import?${q}`, { method: 'POST', body: found.file });
+      reset();
+      onAdded(n);
+      return;
+    } catch (err) {
+      if (!isAuthFailure(err)) setProblem(wakeImportError(err));
+    }
+    setBusy('');
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}>
+      <input ref={picker} type="file" accept=".zip,application/zip,application/x-zip-compressed,application/x-zip,application/octet-stream"
+             aria-label="wake word file" disabled={busy === 'adding'}
+             onChange={(e) => pick(e.target.files && e.target.files[0])}/>
+      {busy === 'checking' && <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Checking the file…</div>}
+      {problem && <div role="alert" style={{ fontSize: 13, color: 'var(--err-ink)' }}>{problem}</div>}
+      {found && (
+        <form onSubmit={add} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+            Only add files from people you trust. Domovoi checked that this is a plain wake word
+            model; it can’t check what really wakes it, how often it wakes by mistake, or that
+            what’s written below is true.
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>About this model</div>
+          <pre data-wake-card="" style={_wakeDocStyle}>{found.info.card}</pre>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>Licence notice</div>
+          <pre data-wake-notice="" style={_wakeDocStyle}>{found.info.notice}</pre>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <label style={{ fontSize: 12 }}>Name{' '}
+              <input value={name} onChange={(e) => { setName(e.target.value); setProblem(''); }}
+                     maxLength={80} style={{ ..._wakeFieldStyle, width: 200 }}/></label>
+            <label style={{ fontSize: 12 }}>What people say{' '}
+              <input value={phrase} onChange={(e) => setPhrase(e.target.value)} maxLength={120}
+                     style={{ ..._wakeFieldStyle, width: 200 }}/></label>
+            <label style={{ fontSize: 12 }}
+                   title="0.3 to 0.95: lower wakes more easily, and more often by mistake">
+              Wake sensitivity{' '}
+              <input type="number" step="0.05" min="0.3" max="0.95" value={thr}
+                     onChange={(e) => setThr(e.target.value)}
+                     style={{ ..._wakeFieldStyle, width: 72 }}/></label>
+            <Button variant="primary" icon="plus" type="submit"
+                    disabled={!!busy || !name.trim() || !phrase.trim()
+                              || !(Number(thr) >= 0.3 && Number(thr) <= 0.95)}>
+              {busy === 'adding' ? 'Adding…' : 'Add wake word'}</Button>
+            <Button variant="ghost" type="button" onClick={reset} disabled={busy === 'adding'}>Cancel</Button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+};
+
 // What the word's current model was trained on (shown next to the model).
 const wakeModelMadeFrom = (w) => {
   if (!w.model_ref) return null;
+  if (w.imported) return 'added from a file';
   if (w.trained_clips === 0) return 'model: synthetic voices only';
   if (w.trained_clips > 0) {
     return `model: synthetic voices + ${w.trained_clips} of your recording${w.trained_clips === 1 ? '' : 's'}`;
@@ -4603,6 +4719,11 @@ const WakeWordsPanel = () => {
         Download packs a ready model with a model card and the licence notice it needs if you share it.
         </React.Fragment> : null}
       </div>
+
+      <Card title="Add a wake word from a file"
+            sub="A wake word someone downloaded from Domovoi, here or at another house (a .zip file, not unzipped).">
+        <AddWakeWordFromFile onAdded={(n) => { fire(`added “${n}”: push it to a room to use it`); refresh(); }}/>
+      </Card>
 
       {loading ? null : items.length === 0 ? (
         <Empty title="No wake words yet" sub="Create one above to start recording clips."/>
@@ -6894,7 +7015,7 @@ const SETTINGS_SECTIONS = [
   // the house from away, over its own private connection (admin).
   { id: 'away-chat', label: 'Chat from away', optional: true, aliases: ['away'],
     sub: 'Household phones chatting with Domovoi when they are away from home: on or off, and which phones have it.',
-    words: 'away chat remote phone phones outside travel tor onion private connection mobile data from away' },
+    words: 'away chat remote phone phones outside travel tor onion private connection mobile data from away call calls calling ring' },
   { id: 'advanced', label: 'Advanced', aliases: ['configuration', 'config'],
     sub: 'The admin account, and every setting of the Domovoi server — for when you know what you are changing.',
     words: 'advanced configuration config settings admin password sign in setup claim database port ports path acoustid' },

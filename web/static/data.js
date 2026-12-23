@@ -543,11 +543,12 @@ const _isMutation = (method) => {
   return m !== 'GET' && m !== 'HEAD';
 };
 
-// Bodies that survive being sent twice: fetch re-reads a string or a
-// FormData on each call, where a stream is consumed by the first.
+// Bodies that survive being sent twice: fetch re-reads a string, a
+// FormData or a file on each call, where a stream is consumed by the first.
 const _replayableBody = (body) => (
   body === undefined || body === null || typeof body === 'string'
   || (typeof FormData !== 'undefined' && body instanceof FormData)
+  || (typeof Blob !== 'undefined' && body instanceof Blob)
 );
 
 const _authToken = () => {
