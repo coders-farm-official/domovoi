@@ -1,4 +1,5 @@
-# Continuous integration: every pull request into main, every push to main,
+# Continuous integration: every pull request into main or a wf/ batch
+# branch, every push to main,
 # and by hand from the Actions tab (workflow_dispatch, which runs every job
 # whatever changed). main takes changes only through pull requests, and a
 # pull request merges only once the `ci passed` job below is green (owner
@@ -92,7 +93,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # Also pull requests into a batch branch (wf/...): workers open their
+    # PRs there and the core folds them in (retro 2026-12-22).
+    branches: [main, 'wf/**']
   workflow_dispatch:
 
 # A newer push to the same ref makes the older run moot.
