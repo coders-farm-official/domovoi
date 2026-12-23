@@ -41,7 +41,7 @@ from domovoi.workers.base import Worker
 log = logging.getLogger(__name__)
 
 #: A room told to play that has not played for this long has failed.
-NEVER_PLAYED_SEC = 30.0
+NEVER_PLAYED_SEC = 60.0
 
 
 class PlaybackStateSweeper(Worker):
@@ -157,7 +157,9 @@ class PlaybackStateSweeper(Worker):
         stopped = 0
         for room_id in list(resumable.keys()):
             if stream_watchdog.watching(self.app, room_id):
-                continue  # its watch decides, and asks
+                # Its watch decides, and asks; no time counted here meanwhile.
+                self._never_played_since.pop(room_id, None)
+                continue
             try:
                 state = await get_mpd_client_for(room_id).state()
             except Exception as e:
