@@ -11,9 +11,8 @@
 # README.md beside this file.
 #
 #   bash native/domovoi-calls/build-android.sh            # build, compare with SHA256SUMS
-#   bash native/domovoi-calls/build-android.sh --install  # ...and record these as the new
-#                                                         # SHA256SUMS and BUILD-INFO.txt
-#                                                         # (a new release; README.md)
+#   (the Android hashes are recorded from native/canonical/build.sh's two
+#   builders, never from one machine: native/canonical/README.md)
 #
 # Environment:
 #   ANDROID_NDK_HOME  the NDK below (default: $ANDROID_HOME/ndk/<revision>,
@@ -23,6 +22,8 @@
 #                     (default: native/domovoi-calls/target/android, what
 #                     -Pdomovoi.calls.fromSource reads by default)
 #   DC_NO_FETCH=1     never clone a missing source (sources.sh)
+#   DOMOVOI_NO_COMPARE=1  write the libraries and BUILD-INFO.txt, don't compare
+#                     (the canonical build compares, compare.py)
 set -euo pipefail
 
 # ── Pins ─────────────────────────────────────────────────────────────────
@@ -43,6 +44,10 @@ install=no
 # Before the long build: --install records the source commit, so it needs a clean one.
 [ "$install" = yes ] && dc_source_line "$here" strict >/dev/null
 die() { echo "build-android.sh: $*" >&2; exit 1; }
+# The Android hashes in android/native/ are the canonical ones: built on Linux
+# by two unlike builders and recorded by native/canonical/build.sh record
+# (native/canonical/README.md). A build here still compares with them.
+[ "$install" = yes ] && die "--install doesn't record Android libraries any more: native/canonical/build.sh builds them on Linux, and the hashes both of its builders agree on are recorded (native/canonical/README.md, \"Recording new hashes\")"
 
 ndk=${ANDROID_NDK_HOME:-}
 if [ -z "$ndk" ]; then
@@ -114,23 +119,24 @@ for abi in "${abis[@]}"; do
 done
 cp "$built/SHA256SUMS" "$out/SHA256SUMS"
 echo "built into $out"
-if [ "$install" = yes ]; then
-  [ "${#abis[@]}" -eq "${#ALL_ABIS[@]}" ] || die "--install records all four ABIs: leave ABIS unset"
-  mkdir -p "$record"
-  cp "$built/SHA256SUMS" "$record/SHA256SUMS"
-  {
-    echo "libdomovoi_calls.so $DC_VERSION, built by native/domovoi-calls/build-android.sh"
-    dc_source_line "$here" strict
-    echo "NDK: $NDK_REVISION ($("$bin/clang" --version | head -1))"
-    echo "API: $ANDROID_API"
-    for spec in "${DC_PINS[@]}"; do
-      IFS='|' read -r name _url commit desc <<<"$spec"
-      echo "$name: $commit ($desc)"
-    done
-  } > "$record/BUILD-INFO.txt"
-  echo "recorded in $record/SHA256SUMS and BUILD-INFO.txt: publish them as a new release (README.md, \"Releases\")"
+# What built these, beside them in the output folder: the canonical build
+# (native/canonical/build.sh) records it with the hashes. sbom.py reads the
+# C libraries' lines from the recorded copy.
+{
+  echo "libdomovoi_calls.so $DC_VERSION, built by native/domovoi-calls/build-android.sh"
+  dc_source_line "$here"
+  echo "NDK: $NDK_REVISION ($("$bin/clang" --version | head -1))"
+  echo "API: $ANDROID_API"
+  for spec in "${DC_PINS[@]}"; do
+    IFS='|' read -r name _url commit desc <<<"$spec"
+    echo "$name: $commit ($desc)"
+  done
+} > "$out/BUILD-INFO.txt"
+# DOMOVOI_NO_COMPARE=1: as native/domovoi-tor/build-android.sh.
+if [ "${DOMOVOI_NO_COMPARE:-0}" = 1 ]; then
+  echo "not compared with $record/SHA256SUMS (DOMOVOI_NO_COMPARE=1)"
 elif [ ! -f "$record/SHA256SUMS" ]; then
-  echo "no $record/SHA256SUMS yet: nothing to compare with (--install records one)"
+  die "no $record/SHA256SUMS to compare with"
 elif diff <(grep -E "$(printf '%s/|' "${abis[@]}" | sed 's/|$//')" "$record/SHA256SUMS") "$built/SHA256SUMS"; then
   echo "same as the published libraries ($record/SHA256SUMS)"
 else

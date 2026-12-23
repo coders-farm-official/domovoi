@@ -133,6 +133,9 @@ jobs:
       # For the fh-natlab job: the helper, the lab, core's fast-transfer rules
       # and wire, or this workflow changed.
       natlab: ${{ steps.filter.outputs.natlab }}
+      # For the native-libs job: what the phone's native libraries are built
+      # from or held to (native/canonical/README.md).
+      native_libs: ${{ steps.filter.outputs.native_libs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,7 +148,7 @@ jobs:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          all() { for k in code harness android android_apk windows ios mac native natlab; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
+          all() { for k in code harness android android_apk windows ios mac native natlab native_libs; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
           if [ "$EVENT" != push ] && [ "$EVENT" != pull_request ]; then all "started by $EVENT"; exit 0; fi
           case "$BEFORE" in ''|0000000000000000000000000000000000000000) all "no previous commit to compare with"; exit 0 ;; esac
           if ! git fetch -q --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
@@ -178,6 +181,11 @@ jobs:
             echo "ios=$(has '^(ios/|native/|\.github/workflows/)')"
             echo "mac=$(has '^(mac/|\.github/workflows/)')"
             echo "native=$(has '^(native/|domovoi/tests/vectors/|\.github/workflows/)')"
+            # The sources (native/, Cargo.lock and the calls submodules'
+            # pointers with them), .gitmodules, the recorded hashes and build
+            # records (android/native/), the build image, and the workflows
+            # that build and gate them.
+            echo "native_libs=$(has '^(native/|\.gitmodules$|android/native/|android/build-env/|\.github/workflows/(ci|native-libs|native-libs-publish|release)\.yml$)')"
             echo "natlab=$(has '^(domovoi/fh_direct/|scripts/dev/fh_direct_natlab/|domovoi/friend_houses/direct(_service|_wire)?\.py$|\.github/ci-natlab-requirements\.txt$|\.github/workflows/ci\.yml$)')"
           } >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
@@ -812,6 +820,17 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+      # The compiled classes android/scripts/hybrid-kem-emulator.sh dexes and
+      # runs beside that APK (the app's, and the unit tests' with
+      # HybridKemEmulatorMain), so an on-device run needs no local Gradle.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: domovoi-debug-test-classes
+          path: |
+            android/app/build/tmp/kotlin-classes/debug/
+            android/app/build/tmp/kotlin-classes/debugUnitTest/
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload the unit-test reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -901,9 +920,48 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Security 1.6.1 condition 6: when the native libraries were rebuilt, one
+  # more APK build takes them from that build (from source, as F-Droid does)
+  # instead of the published files; android-repro-compare holds it to leg a.
+  android-repro-source:
+    name: android repro build from source
+    needs: [changes, native-libs]
+    if: needs.changes.outputs.android_apk == 'true' && needs.changes.outputs.native_libs == 'true' && needs.native-libs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-libs-runner
+          path: native
+      - name: Build the unsigned release APKs with the native libraries from source
+        env:
+          DOMOVOI_MAVEN_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
+        run: |
+          docker build --progress=plain -t domovoi-android-build-env src/android/build-env
+          mkdir -p out
+          docker run --rm -e DOMOVOI_MAVEN_MIRROR -e DOMOVOI_NATIVE_FROM=/native \
+            -v "$PWD/src:/build/domovoi" -v "$PWD/native:/native:ro" -v "$PWD/out:/out" \
+            domovoi-android-build-env \
+            bash -c 'umask 022; exec bash /build/domovoi/android/build-env/build-apks.sh /build/domovoi /out'
+          sudo chown -R "$(id -u):$(id -g)" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-repro-source
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
   android-repro-compare:
     name: android repro compare
-    needs: android-repro-build
+    needs: [android-repro-build, android-repro-source]
+    if: >-
+      !cancelled() && needs.android-repro-build.result == 'success'
+      && (needs.android-repro-source.result == 'success' || needs.android-repro-source.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -913,6 +971,8 @@ jobs:
           path: repro
       - name: The two legs' APKs are byte for byte the same
         id: compare
+        env:
+          SOURCE_RESULT: ${{ needs.android-repro-source.result }}
         run: |
           set -u
           cd repro
@@ -923,17 +983,27 @@ jobs:
             echo '| APK | SHA-256 | same |'
             echo '|---|---|---|'
           } >>"$GITHUB_STEP_SUMMARY"
+          # Leg b always; the from-source build too when it ran (by the job's
+          # result: a success with no APKs is a failure, not a skip).
+          others=(b)
+          if [ "$SOURCE_RESULT" = success ]; then
+            [ -d android-repro-source ] || { echo "::error::android-repro-source passed but left no APKs"; exit 1; }
+            others+=(source)
+          fi
           for abi in arm64-v8a armeabi-v7a; do
             f="app-$abi-release-unsigned.apk"
-            left="android-repro-a/$f"; right="android-repro-b/$f"
-            if [ -f "$left" ] && [ -f "$right" ] && cmp -s "$left" "$right"; then
-              echo "| $f | \`$(sha256sum "$left" | cut -c1-64)\` | yes |" >>"$GITHUB_STEP_SUMMARY"
-            else
-              echo "| $f | | **NO** |" >>"$GITHUB_STEP_SUMMARY"
-              echo "::error::$f differs between leg a and leg b"
-              echo "$left $right" >>"$RUNNER_TEMP/pairs.txt"
-              bad=1
-            fi
+            left="android-repro-a/$f"
+            for other in "${others[@]}"; do
+              right="android-repro-$other/$f"
+              if [ -f "$left" ] && [ -f "$right" ] && cmp -s "$left" "$right"; then
+                echo "| $f (a = $other) | \`$(sha256sum "$left" | cut -c1-64)\` | yes |" >>"$GITHUB_STEP_SUMMARY"
+              else
+                echo "| $f (a = $other) | | **NO** |" >>"$GITHUB_STEP_SUMMARY"
+                echo "::error::$f differs between leg a and $other"
+                echo "$left $right" >>"$RUNNER_TEMP/pairs.txt"
+                bad=1
+              fi
+            done
             if ! cmp -s "android-repro-a/mapping-$abi.txt" "android-repro-b/mapping-$abi.txt"; then
               echo "::warning::R8's mapping-$abi.txt differs between the legs (it is not in the APK)"
             fi
@@ -1233,10 +1303,17 @@ jobs:
   # The one check the branch rule on main requires. Every other job is listed
   # in `needs`; skipped is fine (nothing it checks changed), anything else
   # fails this job and so the pull request.
+  # The phone's native libraries rebuilt by two unlike builders and held to
+  # android/native/*/SHA256SUMS (native-libs.yml; native/canonical/README.md).
+  native-libs:
+    needs: changes
+    if: needs.changes.outputs.native_libs == 'true'
+    uses: ./.github/workflows/native-libs.yml
+
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, native-libs, harness, android, android-repro-build, android-repro-source, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -234,7 +234,9 @@ those voices shaped it; **Synthetic voices only** avoids that.
   (`arti-client` 0.49.0), the Tor Project's Tor in Rust, under MIT or
   Apache-2.0, built from this repository's `native/domovoi-tor` crate into
   `libdomovoi_tor.so` (Android) and `DomovoiTor.xcframework` (iPhone). The
-  built libraries are the domovoi-models release `domovoi-tor-arti-0.49.0-pq1`;
+  built libraries are the domovoi-models releases `domovoi-tor-arti-0.49.0-pq1-linux1`
+  (Android, built on Linux: native/canonical/README.md) and
+  `domovoi-tor-arti-0.49.0-pq1` (iPhone);
   each app's build downloads them and stops on any SHA-256 other than the
   one the repository records. About 440 crates are built in, nearly all MIT
   or Apache-2.0; since 1.6.0 that includes Cryspen's **libcrux-ml-kem**
@@ -262,7 +264,8 @@ those voices shaped it; **Synthetic voices only** avoids that.
 - **Calls from away, in both phone apps** (1.6.0): Domovoi's own small
   connection library `native/domovoi-calls` (MIT), built into
   `libdomovoi_calls.so` (Android) and `DomovoiCalls.xcframework` (iPhone)
-  as the domovoi-models release `domovoi-calls-1.0.2`; each app's build
+  as the domovoi-models releases `domovoi-calls-1.0.2-linux1` (Android, built
+  on Linux) and `domovoi-calls-1.0.2` (iPhone); each app's build
   downloads it and stops on any SHA-256 other than the one the repository
   records. Built in, each from a pinned git submodule:
   [libsodium](https://github.com/jedisct1/libsodium) at commit 79a59b7a0, 37 commits after the

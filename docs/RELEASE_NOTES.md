@@ -4,6 +4,38 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 2026-12-19 — 1.6.1
+
+Version 1.6.1: the Android app 1.6.1, released with the server's version
+moved to 1.6.1 (nothing else in the server, the Windows Setup or the Mac
+installer changes). The app's two native libraries, `libdomovoi_tor.so`
+and `libdomovoi_calls.so`, are now the canonical Linux builds
+(`native/canonical/README.md`): built from source by two unlike builders
+that must make the same bytes, published as the domovoi-models releases
+`domovoi-tor-arti-0.49.0-pq1-linux1` and `domovoi-calls-1.0.2-linux1`,
+and held by Gradle to `android/native/*/SHA256SUMS`. The plain-language
+summary is `docs/release/v1.6.1.md`.
+
+### Highlights
+
+- The Android app's native code is now built so anyone can rebuild it
+- The way is open for F-Droid to build the Android app itself
+- Nothing changes in how the app or the house works
+
+### In short
+
+* **Rebuildable native libraries:** CI rebuilds both libraries whenever
+  their sources, records or build gates change, weekly, and before a
+  release is signed, on the bare Ubuntu runner and in a Debian container
+  with the network off, and refuses any difference from the recorded
+  hashes or between the two. CI also builds the APKs with the libraries
+  from source and requires them to equal the normal build, whenever the
+  libraries' sources, records or build gates change.
+* **Recording hashes:** the per-library `build-android.sh --install` no
+  longer records Android hashes; they come only from the two builders'
+  agreement (`native/canonical/README.md`, "Recording new hashes").
+* **The iPhone** keeps the Mac-built xcframeworks of the same sources.
+
 ## 2026-12-17 — 1.6.0
 
 Version 1.6.0: the server, the Windows Setup (1.6.0, with the Windows

@@ -110,7 +110,9 @@ def test_both_apps_fetch_the_same_published_release() -> None:
     version = re.search(r'^DC_VERSION="?([0-9.]+)"?', (REPO / FOLDER / "sources.sh").read_text(encoding="utf-8"), re.M)
     assert version, "sources.sh has no DC_VERSION"
     gradle = (REPO / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    pinned = re.search(r'^val domovoiCallsRelease: String\? = "domovoi-calls-([0-9.]+)"', gradle, re.M)
+    # Android may pin the canonical Linux build of the same release,
+    # domovoi-calls-<version>-linux<N> (native/canonical/README.md).
+    pinned = re.search(r'^val domovoiCallsRelease: String\? = "domovoi-calls-([0-9.]+)(?:-linux[0-9]+)?"', gradle, re.M)
     assert pinned, "build.gradle.kts pins no calls release"
 
     def key(v: str) -> tuple[int, ...]:

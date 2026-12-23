@@ -1307,7 +1307,7 @@ async def download_github_zip(github_url: str) -> tuple[bytes, str]:
             "expected https://github.com/<owner>/<repo>[@ref]",
         )
     headers = {
-        "User-Agent": "domovoi/1.6.0 (+github.com/coders-farm-official/domovoi)"
+        "User-Agent": "domovoi/1.6.1 (+github.com/coders-farm-official/domovoi)"
     }
     try:
         return await _download_github_archive(owner, repo, ref, github_url, headers)

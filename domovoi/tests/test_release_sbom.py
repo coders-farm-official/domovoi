@@ -292,10 +292,12 @@ def test_the_tor_release_the_sbom_names_is_the_one_both_apps_fetch():
     arti = re.search(r"^arti-client: (\S+)", info, re.M).group(1)
     gradle = (REPO / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     release = re.search(r'^\s*val domovoiTorRelease = "([^"]+)"', gradle, re.M).group(1)
-    # arti-client's version, plus a "-pqN"-style suffix for a same-Arti rebuild.
-    assert re.fullmatch(rf"domovoi-tor-arti-{re.escape(arti)}(-[a-z0-9]+)?", release), release
+    # arti-client's version, plus a "-pqN"-style suffix for a same-Arti
+    # rebuild, and on Android "-linuxN" for its canonical Linux build
+    # (native/canonical/README.md): the same release otherwise.
+    assert re.fullmatch(rf"domovoi-tor-arti-{re.escape(arti)}(-[a-z0-9]+)?(-linux[0-9]+)?", release), release
     swift = (REPO / "ios" / "Vendor" / "domovoi-tor" / "Package.swift").read_text(encoding="utf-8")
-    assert f"/releases/download/{release}\"" in swift
+    assert f"/releases/download/{re.sub(r'-linux[0-9]+$', '', release)}\"" in swift
     assert sbom.tor_component(REPO)["externalReferences"][0]["url"].endswith(f"/{release}")
 
 
@@ -477,11 +479,13 @@ def test_calls_from_away_with_a_missing_line_or_release_is_refused(tmp_path):
         sbom.calls_component(tmp_path)
     info.write_text(good, encoding="utf-8")
     text = gradle.read_text(encoding="utf-8")
-    gradle.write_text(text.replace('val domovoiCallsRelease: String? = "domovoi-calls-1.0.2"',
-                                   "val domovoiCallsRelease: String? = null"), encoding="utf-8")
+    # The pin as the real file has it (a canonical -linuxN name or not).
+    pin = re.search(r'val domovoiCallsRelease: String\? = ("[^"]+")', text)
+    assert pin, "the real build.gradle.kts pins a calls release"
+    gradle.write_text(text.replace(pin.group(0), "val domovoiCallsRelease: String? = null"), encoding="utf-8")
     with pytest.raises(sbom.Refused, match="domovoiCallsRelease"):
         sbom.calls_component(tmp_path)
-    gradle.write_text(text.replace('"domovoi-calls-1.0.2"', '"something-else"'), encoding="utf-8")
+    gradle.write_text(text.replace(pin.group(1), '"something-else"'), encoding="utf-8")
     with pytest.raises(sbom.Refused, match="something-else"):
         sbom.calls_component(tmp_path)
     gradle.write_text(text, encoding="utf-8")
@@ -541,3 +545,20 @@ def test_the_iphone_sbom_from_the_command_line(tmp_path):
     doc = json.loads(out.read_text(encoding="utf-8"))
     assert doc["metadata"]["component"]["version"] == sbom.ios_version(REPO)[0]
     assert "v9.9.9" in doc["metadata"]["component"]["description"]
+
+
+@pytest.mark.parametrize("name,ok", [
+    ("domovoi-tor-arti-0.49.0-pq1", True),
+    ("domovoi-tor-arti-0.49.0-pq1-linux1", True),
+    ("domovoi-tor-arti-0.49.0-linux2", True),
+    ("domovoi-tor-arti-0.49.0-pq1-linux1-x", False),
+    ("domovoi-tor-arti-0.50.0-pq1-linux1", False),
+])
+def test_the_tor_release_may_be_the_canonical_linux_build(name, ok):
+    """native/canonical/README.md: the Linux files of a Tor release are
+    published under its name plus -linuxN."""
+    import re as _re
+    rx = _re.compile(r"domovoi-tor-arti-" + _re.escape("0.49.0") + r"(-[a-z0-9]+)?(-linux[0-9]+)?")
+    src = (REPO / "scripts" / "release" / "sbom.py").read_text(encoding="utf-8")
+    assert '(-[a-z0-9]+)?(-linux[0-9]+)?"' in src
+    assert bool(rx.fullmatch(name)) is ok
