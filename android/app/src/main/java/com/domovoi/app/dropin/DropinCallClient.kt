@@ -7,10 +7,12 @@ import com.domovoi.app.audio.MicOwnership
 import com.domovoi.app.data.Prefs
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.DomovoiJson
+import com.domovoi.app.net.isTechnicalDetail
 import com.domovoi.app.ui.screens.music.encComponent
 import com.domovoi.app.ui.screens.music.pathSegment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -170,10 +172,12 @@ class DropinCallClient(
                         }
                         "error" -> {
                             val code = obj["code"]?.jsonPrimitive?.contentOrNull ?: "refused"
+                            val detail = (obj["detail"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                             teardown()
                             _state.value = CallState.Failed(
-                                if (proof != null) com.domovoi.app.calls.CallsText.answerLost(code)
-                                else dropinRefusalWords(code, refusalName),
+                                houseRefusalSentence(detail)
+                                    ?: if (proof != null) com.domovoi.app.calls.CallsText.answerLost(code)
+                                    else dropinRefusalWords(code, refusalName),
                             )
                         }
                     }
@@ -260,7 +264,20 @@ internal const val DROPIN_CUT_OFF = "The call was cut off because this phone los
 private const val TAG = "DropinCall"
 
 /**
- * A drop-in's refusal [code] in words. [roomName]: the room called, as the
+ * The house's own sentence for a refused call (an `error` frame's `detail`),
+ * or null when it sent none this phone can show: blank, longer than a
+ * sentence or two, or a program's error rather than words for a person.
+ */
+internal fun houseRefusalSentence(detail: String?): String? =
+    detail?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_REFUSAL_SENTENCE && !isTechnicalDetail(it) }
+
+private const val MAX_REFUSAL_SENTENCE = 200
+
+/** What a refusal this phone has no words for says: never the code. */
+internal const val DROPIN_REFUSED = "the house couldn't start the call"
+
+/**
+ * A drop-in's refusal [code] in words, for a house that sent no sentence. [roomName]: the room called, as the
  * person knows it. `kids_room` (1.6.0): only its parents or an admin reach
  * a kids' room, by listening in (dropin/KidsListen.kt).
  */
@@ -271,7 +288,9 @@ internal fun dropinRefusalWords(code: String, roomName: String): String = when (
     "initiator_busy" -> "this phone is already in a call"
     "disabled" -> "drop-in is turned off in settings"
     "kids_room" -> KidsListenWords.kidsRoomCall(roomName)
-    else -> "refused: $code"
+    "log_unavailable", "unavailable" -> "the call couldn't start. try again in a moment"
+    "unauthorized" -> "the house didn't accept this phone. pair it with the house again"
+    else -> DROPIN_REFUSED
 }
 
 /** Why a call can't start when there is no address for it: no saved

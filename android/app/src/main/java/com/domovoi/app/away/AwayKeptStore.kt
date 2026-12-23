@@ -99,6 +99,10 @@ class AwayKeptStore(
     /** Markers of wipes not yet applied: nothing else deletes them. */
     private val pending = ConcurrentHashMap.newKeySet<String>()
 
+    /** Held to make or delete a wipe marker, so that a marker just made is
+     *  never deleted by a check made before it was. Only file calls under it. */
+    private val markerLock = Any()
+
     /** One thread's worth of work at a time, in the order it was asked for. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val queue = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
@@ -182,6 +186,14 @@ class AwayKeptStore(
         if (next != now) save(next)
     }
 
+    /** The person deleted [clientId]; [remove] follows on the queue. An empty
+     *  file, made at once on the caller's thread (no lock, no Keystore), so a
+     *  kill in between doesn't bring the message back. */
+    fun markDeleted(clientId: String) {
+        if (!ID.matches(clientId)) return
+        runCatching { dir.mkdirs(); goneFile(clientId).createNewFile() }
+    }
+
     /** The house has it, or the person deleted it. False when that couldn't
      *  be written: it is gone for this run and written again on the next
      *  read, but if the app closes first it can come back. */
@@ -192,9 +204,14 @@ class AwayKeptStore(
             removed.add(clientId)
             return false
         }
-        if (now.none { it.clientId == clientId }) return !dirty
+        if (now.none { it.clientId == clientId }) {
+            if (!dirty) goneFile(clientId).delete()
+            return !dirty
+        }
         val ok = save(now.filter { it.clientId != clientId })
         deleteFiles(clientId)
+        // Kept while the index still lists it.
+        if (ok) goneFile(clientId).delete()
         return ok
     }
 
@@ -206,11 +223,13 @@ class AwayKeptStore(
         val clean = ServerCredentials.normalize(house)
         wiped.merge(clean, 1, Int::plus)
         _wipeTicks.value += 1
-        pending.add(markerFile(clean).name)
-        val marked = runCatching {
-            dir.mkdirs()
-            markerFile(clean).let { it.createNewFile() || it.exists() }
-        }.getOrDefault(false)
+        val marked = synchronized(markerLock) {
+            pending.add(markerFile(clean).name)
+            runCatching {
+                dir.mkdirs()
+                markerFile(clean).let { it.createNewFile() || it.exists() }
+            }.getOrDefault(false)
+        }
         if (background && marked) submit { applyWipe(clean) } else applyWipe(clean)
     }
 
@@ -226,7 +245,11 @@ class AwayKeptStore(
         applied.add(marker.name)
         val gone = now.filter { it.house == clean }
         if (gone.isEmpty()) {
-            if (!dirty) marker.delete()
+            if (!dirty) {
+                synchronized(markerLock) { if (marker.name !in pending) marker.delete() }
+                // Done with: a later write must not delete a newer wipe's.
+                applied.remove(marker.name)
+            }
             return
         }
         gone.forEach { deleteFiles(it.clientId) }
@@ -296,7 +319,9 @@ class AwayKeptStore(
     private fun load(): List<KeptMessage>? {
         if (!index.exists()) {
             // Nothing is kept, so there is nothing left for a marker to drop.
-            dir.listFiles()?.filter { it.name.startsWith(WIPE) && it.name !in pending }?.forEach { it.delete() }
+            synchronized(markerLock) {
+                dir.listFiles()?.filter { it.name.startsWith(WIPE) && it.name !in pending }?.forEach { it.delete() }
+            }
             return emptyList<KeptMessage>().also { cache = it; sweep(it) }
         }
         return try {
@@ -304,7 +329,9 @@ class AwayKeptStore(
             val stored = json.decodeFromString(list, String(plain, Charsets.UTF_8))
             // A wipe the last process didn't finish writing.
             val markers = dir.list().orEmpty().filter { it.startsWith(WIPE) }.toSet()
-            val kept = stored.filter { markerFile(it.house).name !in markers }
+            // Nor a delete it didn't finish writing.
+            val (deleted, kept) = stored.filter { markerFile(it.house).name !in markers }
+                .partition { goneFile(it.clientId).exists() }
             applied.addAll(markers)
             // No marker: a try may have written it, whatever the index says.
             val read = kept.map {
@@ -313,6 +340,7 @@ class AwayKeptStore(
             cache = read
             sweep(read)
             if (read != stored || markers.isNotEmpty()) save(read)
+            if (!dirty) deleted.forEach { goneFile(it.clientId).delete() }
             read
         } catch (e: AEADBadTagException) {
             unreadableForGood()
@@ -335,7 +363,12 @@ class AwayKeptStore(
     private fun sweep(kept: List<KeptMessage>) {
         val wanted = kept.filter { it.picture }.map { pictureFile(it.clientId).name }.toSet() +
             kept.map { freshFile(it.clientId).name } + INDEX
-        dir.listFiles()?.filter { it.name !in wanted && !it.name.startsWith(WIPE) }?.forEach { it.delete() }
+        dir.listFiles()?.filter {
+            // A delete's marker may be for a save still queued: it goes with
+            // [remove], or with age if the app was killed before either.
+            it.name !in wanted && !it.name.startsWith(WIPE) &&
+                (!it.name.startsWith(GONE) || it.lastModified() < clock() - KEEP_MS)
+        }?.forEach { it.delete() }
     }
 
     private fun save(next: List<KeptMessage>): Boolean {
@@ -353,7 +386,7 @@ class AwayKeptStore(
         }
         dirty = !ok
         if (ok) {
-            applied.filter { it !in pending }.forEach { File(dir, it).delete() }
+            synchronized(markerLock) { applied.filter { it !in pending }.forEach { File(dir, it).delete() } }
             applied.clear()
         }
         return ok
@@ -397,6 +430,8 @@ class AwayKeptStore(
 
     private fun freshFile(clientId: String) = File(dir, "fresh-$clientId")
 
+    private fun goneFile(clientId: String) = File(dir, GONE + clientId)
+
     /** Named by a hash: a file name says no address. */
     private fun markerFile(house: String) = File(
         dir,
@@ -433,6 +468,7 @@ class AwayKeptStore(
         private const val CLOCK_SLACK_MS = 60L * 60 * 1000
         private const val INDEX = "index"
         private const val WIPE = "wipe-"
+        private const val GONE = "gone-"
         private val ID = Regex("^[A-Za-z0-9-]{1,64}$")
 
         const val DIR = "away-outbox"
