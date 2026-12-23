@@ -999,10 +999,11 @@ room it is pushed to will load, so the core (`domovoi/wake_import.py`):
   functions or training graphs. It works out how big every step's result is
   and how much each step reads, and refuses a model that would ask a room
   device for more than a wake word does;
-* loads and runs it once in a separate process with a time limit and 256 MB
+* loads and runs it in a separate process with a time limit and 128 MB
   of memory above what the process already uses (a Linux resource limit, a
   Windows job object; if the limit can't be set the file is refused), and
-  refuses one that doesn't have a wake word model's shape. macOS offers no
+  refuses one that doesn't have a wake word model's shape or takes over
+  50 ms a run. macOS offers no
   such limit: there the server watches the process and ends it at 512 MB,
   which is a weaker bound.
 

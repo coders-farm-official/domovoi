@@ -330,13 +330,47 @@ def test_only_each_operator_s_own_attributes_are_read(op, attrs):
 
 
 def test_reading_counts_as_work():
-    """250 nodes that each read 921,600 values and write one."""
+    """250 nodes that each read 92,160 values and write one."""
     nodes = [_node("Flatten", ["x"], "flat"), _node("Mul", ["flat", "w"], "big")]
-    nodes += [_node("ReduceMean", ["big"], f"r{i}") for i in range(250)]
+    nodes += [_node("ReduceMean", ["big"], f"r{i}") for i in range(250)]     # 92,160 each
     nodes += [_node("Sigmoid", ["r0"], "y")]
     with pytest.raises(wi.Refused) as e:
-        wi.check_model(_model(nodes=nodes, initializers=[_tensor("w", [600, 1])]))
+        wi.check_model(_model(nodes=nodes, initializers=[_tensor("w", [60, 1])]))
     assert str(e.value) == wi.TOO_HEAVY
+
+
+@pytest.mark.parametrize("flag", [2, -1, 256, 1 << 32, (1 << 32) + 1])
+def test_a_yes_or_no_setting_is_only_yes_or_no(flag):
+    """onnxruntime keeps a dimension only for exactly 1: with 2 the checker
+    saw [7000, 1] where the runtime made [7000], and then 7000 x 7000."""
+    value = _f(3, flag & (1 << 64) - 1)
+    reduce = _node("ReduceMean", ["a"], "r", extra=_attr("axes", 7, _f(8, 1)) + _attr("keepdims", 2, value))
+    blow = _model(nodes=[reduce, _node("Add", ["r", "a"], "big")], initializers=[_tensor("a", [300, 1])])
+    gemms = [_model(nodes=[_node("Gemm", ["x2", "x2"], "y", extra=_attr(name, 2, value))],
+                    initializers=[_tensor("x2", [2, 2])]) for name in ("transA", "transB")]
+    for model in (blow, *gemms):
+        with pytest.raises(wi.Refused) as e:
+            wi.check_model(model)
+        assert str(e.value) == wi.NOT_PLAIN
+
+
+@pytest.mark.parametrize("model", [
+    _model(initializers=[_tensor("w1", [4, 1536]), _tensor("b1", [4]), _tensor("w2", [1, 4]),
+                         _tensor("b2", [1]), _tensor("empty", [0, 5])]),
+    _model(nodes=[_node("LayerNormalization", ["x", "x"], "y", extra=_f(2, "mean"))]),
+    _model(nodes=[_node("ReduceMean", ["x"], "y", extra=_attr("axes", 7, _f(8, 1), _f(8, 1)))]),
+], ids=["empty-tensor", "two-outputs", "axis-twice"])
+def test_shapes_the_checker_would_get_wrong_are_refused(model):
+    with pytest.raises(wi.Refused) as e:
+        wi.check_model(model)
+    assert str(e.value) == wi.NOT_PLAIN
+
+
+def test_a_model_too_slow_to_keep_up_is_refused(monkeypatch):
+    monkeypatch.setattr(wi, "PROBE_RUN_SEC", 0.0)
+    with pytest.raises(wi.Refused) as e:
+        wi.probe_model(MODEL)
+    assert str(e.value) == wi.WONT_RUN
 
 
 def _trainer_model(frames: int, layer: int = 32) -> bytes:

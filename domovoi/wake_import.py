@@ -58,8 +58,9 @@ _MAX_NODES = 256
 _MAX_TENSOR_ELEMENTS = 2_000_000
 # What a room device is asked for, per 80 ms of audio. openWakeWord's trainer
 # makes 1,536 to 24,576 input values and layers of 32: well under these.
-_MAX_OUTPUT_ELEMENTS = 1_000_000     # any one node's output
-_MAX_COST = 8_000_000                # all elements read and written, plus multiply-adds
+# The largest of those costs about 1.7 million.
+_MAX_OUTPUT_ELEMENTS = 100_000       # any one node's output
+_MAX_COST = 3_000_000                # all elements read and written, plus multiply-adds
 _MAX_LIST = 1024                     # values in one packed list
 
 # The attributes each operator may carry, with AttributeProto's type number.
@@ -74,6 +75,9 @@ _OP_ATTRS: dict[str, dict[str, int]] = {
     "LayerNormalization": {"axis": _INT, "epsilon": _FLOAT, "stash_type": _INT},
     "ReduceMean": {"axes": _INTS, "keepdims": _INT},
 }
+# These are yes-or-no: onnxruntime reads them as yes only when they are
+# exactly 1, so anything but 0 or 1 is refused.
+_FLAG_ATTRS = frozenset({"keepdims", "transA", "transB"})
 # (fewest, most) inputs.
 _OP_INPUTS = {
     "Add": (2, 2), "Constant": (0, 0), "Div": (2, 2), "Flatten": (1, 1), "Gemm": (2, 3),
@@ -331,7 +335,8 @@ def _size(shape: list[int]) -> int:
     """Elements of a tensor; refused when a dimension or the whole is too big."""
     total = 1
     for dim in shape:
-        if not 0 <= dim <= _MAX_TENSOR_ELEMENTS:
+        # No empty tensors: the runtime doesn't shape them as numpy would.
+        if not 1 <= dim <= _MAX_TENSOR_ELEMENTS:
             raise Refused(NOT_PLAIN)
         total *= dim
         if total > _MAX_TENSOR_ELEMENTS:
@@ -447,7 +452,7 @@ def _read_node(walk: _Walk, buf: memoryview) -> _Node:
             raise Refused(CUSTOM)
         elif field == 5:
             attrs.append(_read_attr(walk, value))
-    if op is None or not node.outputs or not node.outputs[0]:
+    if op is None or len(node.outputs) != 1 or not node.outputs[0]:
         raise Refused(NOT_PLAIN)
     # An empty name is an optional input left out; only the last may be.
     if node.inputs and not node.inputs[-1]:
@@ -461,6 +466,10 @@ def _read_node(walk: _Walk, buf: memoryview) -> _Node:
         if allowed.get(name) != kind or name in seen:
             raise Refused(NOT_PLAIN)
         seen.add(name)
+        if name in _FLAG_ATTRS and got[0] not in (0, 1):
+            raise Refused(NOT_PLAIN)
+        if name == "axes" and len(set(got)) != len(got):
+            raise Refused(NOT_PLAIN)
         if kind in (_INT, _INTS):
             node.ints[name] = got
         elif kind == _TENSOR:
@@ -544,14 +553,12 @@ def _check_cost(nodes: list[_Node], shapes: dict[str, list[int]]) -> None:
         # What a node reads takes time too, however little it writes.
         work += sum(_size(s) for s in known)
         size = _size(out)
-        cost += work + size * len(node.outputs)
+        cost += work + size
         if size > _MAX_OUTPUT_ELEMENTS or cost > _MAX_COST:
             raise Refused(TOO_HEAVY)
-        for name in node.outputs:
-            if name:
-                if name in shapes:       # one name, one value
-                    raise Refused(NOT_PLAIN)
-                shapes[name] = out
+        if node.outputs[0] in shapes:    # one name, one value
+            raise Refused(NOT_PLAIN)
+        shapes[node.outputs[0]] = out
 
 
 def check_model(data: bytes) -> None:
@@ -606,10 +613,14 @@ def check_model(data: bytes) -> None:
 PROBE_TIMEOUT_SEC = 30.0
 # What loading and running a model may take on top of Python, numpy and
 # onnxruntime; a real wake word needs a few MB.
-PROBE_MEMORY_BYTES = 256 * 1024 * 1024
+PROBE_MEMORY_BYTES = 128 * 1024 * 1024
+# A run of a real wake word takes about a millisecond here, and a small room
+# device is many times slower than a server with 80 ms per frame. The best of
+# a few runs, so a busy server doesn't refuse a good model.
+PROBE_RUN_SEC = 0.05
 # macOS enforces no such limit on a process, so the parent watches the
 # child's size instead and kills it past this (baseline included).
-_MAC_CHILD_BYTES = 2 * PROBE_MEMORY_BYTES
+_MAC_CHILD_BYTES = 512 * 1024 * 1024
 _MAC_POLL_SEC = 0.05
 # Exit codes: 0 runs as a wake word model, 3 it doesn't; anything else (no
 # onnxruntime, no memory limit, out of memory, a crash) is "couldn't check".
@@ -619,7 +630,8 @@ _PROBE = r"""
 import sys
 import numpy as np
 import onnxruntime as ort
-ROOM = int(sys.argv[1])
+ROOM, RUN_SEC = int(sys.argv[1]), float(sys.argv[2])
+import time
 
 def limit_linux():
     import resource
@@ -681,7 +693,13 @@ try:
     shape = i[0].shape
     assert len(i) == 1 and len(o) == 1 and i[0].type == "tensor(float)"
     assert len(shape) == 3 and shape[2] == 96 and isinstance(shape[1], int) and 1 <= shape[1] <= 256
-    y = s.run(None, {i[0].name: np.zeros((1, shape[1], 96), np.float32)})[0]
+    feed = {i[0].name: np.zeros((1, shape[1], 96), np.float32)}
+    best = float("inf")
+    for _ in range(5):
+        start = time.perf_counter()
+        y = s.run(None, feed)[0]
+        best = min(best, time.perf_counter() - start)
+    assert best <= RUN_SEC
     assert y.shape == (1, 1) and np.isfinite(y).all() and 0.0 <= float(y[0, 0]) <= 1.0
 except MemoryError:
     sys.exit(4)
@@ -732,7 +750,7 @@ def probe_model(model: bytes) -> None:
     """Blocking. Load and run the model once, in its own process with a time
     and memory limit, so a file that crashes, hangs or eats memory does so
     there."""
-    args = [sys.executable, "-I", "-c", _PROBE, str(PROBE_MEMORY_BYTES)]
+    args = [sys.executable, "-I", "-c", _PROBE, str(PROBE_MEMORY_BYTES), str(PROBE_RUN_SEC)]
     with _PROBE_LOCK:
         try:
             if sys.platform == "darwin":
