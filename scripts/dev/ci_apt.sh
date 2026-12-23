@@ -60,7 +60,10 @@ $sudo_cmd rm -f "$root/var/lib/man-db/auto-update"
 
 if compgen -G "$debs/*.deb" >/dev/null; then
   echo "installing $* from the cached .deb files"
-  if limited "$cached_limit" apt-get "${opts[@]}" install -y --no-install-recommends --no-download "$debs"/*.deb; then
+  # dpkg, not apt-get: apt-get --no-download refused these very files on a
+  # runner with no package lists. The folder holds every .deb apt fetched, so
+  # there is nothing left to resolve.
+  if limited "$cached_limit" dpkg -i "$debs"/*.deb; then
     exit 0
   fi
   echo "::warning::the cached .deb files did not install; downloading again"
@@ -89,7 +92,7 @@ for attempt in 1 2 3; do
   mkdir -p "$debs/partial"
   if limited "$update_limit" apt-get "${opts[@]}" "${update_opts[@]}" update \
     && limited "$install_limit" apt-get "${opts[@]}" -o "Dir::Cache::Archives=$debs/" \
-      -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends "$@"; then
+      -o APT::Keep-Downloaded-Packages=true install -y --fix-broken --no-install-recommends "$@"; then
     hand_back
     exit 0
   fi

@@ -23,7 +23,6 @@ case " $* " in
   *" update "*)
     n=$(($(cat "$COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" >"$COUNT"
     if [ "$n" -le "${HANG_UPDATES:-0}" ]; then sleep 60; fi ;;
-  *" --no-download "*) exit "${CACHED_EXIT:-0}" ;;
   *" install "*)
     for a in "$@"; do
       case "$a" in Dir::Cache::Archives=*) : >"${a#*=}fake_1.0_amd64.deb" ;; esac
@@ -33,10 +32,16 @@ exit 0
 """
 
 
+FAKE_DPKG = r"""#!/usr/bin/env bash
+echo "dpkg $*" >>"$CALLS"
+if [ "$1" = -i ]; then exit "${CACHED_EXIT:-0}"; fi
+"""
+
+
 def _run(tmp_path: Path, *, debs: bool = False, **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
     fake, root, cache = tmp_path / "bin", tmp_path / "root", tmp_path / "debs"
     fake.mkdir()
-    for name, body in (("apt-get", FAKE_APT), ("dpkg", '#!/usr/bin/env bash\necho "dpkg $*" >>"$CALLS"\n')):
+    for name, body in (("apt-get", FAKE_APT), ("dpkg", FAKE_DPKG)):
         (fake / name).write_bytes(body.encode("utf-8"))
         (fake / name).chmod(0o755)
     (root / "etc" / "apt").mkdir(parents=True)
@@ -69,7 +74,7 @@ def test_the_script_is_lf_only() -> None:
 def test_cached_debs_install_with_no_update(tmp_path: Path) -> None:
     proc, calls = _run(tmp_path, debs=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert len(calls) == 1 and "--no-download" in calls[0] and "kept_1.0_amd64.deb" in calls[0], calls
+    assert len(calls) == 1 and calls[0].startswith("dpkg -i ") and calls[0].endswith("kept_1.0_amd64.deb"), calls
 
 
 @requires_bash
@@ -77,7 +82,7 @@ def test_without_debs_it_downloads_into_the_cache_folder(tmp_path: Path) -> None
     proc, calls = _run(tmp_path)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert [" update" in c for c in calls] == [True, False], calls
-    assert calls[1].endswith("install -y --no-install-recommends ffmpeg tesseract-ocr")
+    assert calls[1].endswith("install -y --fix-broken --no-install-recommends ffmpeg tesseract-ocr")
     assert (tmp_path / "debs" / "fake_1.0_amd64.deb").is_file()
     assert not (tmp_path / "debs" / "partial").exists(), "apt's own folder can't be cached"
     assert "azure.archive.ubuntu.com" in _mirrors(tmp_path), "the mirror stays when the first try works"
