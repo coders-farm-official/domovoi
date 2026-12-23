@@ -16,6 +16,13 @@
 #            plugin, satellite), split into shards, each on its own Postgres,
 #            with line coverage measured (the property tests of the parsers
 #            of outside input, domovoi/tests/test_fuzz_parsers.py, run here).
+#            The shards run what a house's server runs: CPython 3.14 and
+#            requirements-linux-py314.lock (the Windows, Linux and Mac
+#            installers alike, all on Ubuntu 26.04 or a pinned 3.14). One
+#            more job runs the satellite and Friend Houses tests on CPython
+#            3.13 (Raspberry Pi satellites and Debian trixie, which the
+#            Friend Houses containers are built from). The other jobs' tools
+#            run on PYTHON_VERSION below.
 #   coverage after the shards: their coverage combined, the total and a
 #            per-package table in the job summary. Report only (no
 #            threshold yet), so not in ci-ok's needs.
@@ -118,7 +125,7 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSION: "3.12" # requirements.lock is the suite's set, for Python 3.12
+  PYTHON_VERSION: "3.12" # requirements.lock is for Python 3.12; the pytest shards name their own
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
@@ -299,7 +306,7 @@ jobs:
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
   python:
-    name: pytest ${{ matrix.shard }}/6
+    name: pytest ${{ matrix.shard }} (Python ${{ matrix.python }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -307,7 +314,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Six shards of the whole suite on the shipped Python, and one job
+        # (not a seventh shard: a chosen part) on 3.13.
         shard: [1, 2, 3, 4, 5, 6]
+        python: ["3.14"]
+        include:
+          - shard: satellites-friends
+            python: "3.13"
     services:
       # The dev compose file's Postgres (domovoi/docker-compose.yml), by
       # digest. Each shard's job has its own; the workers' copies
@@ -340,9 +353,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: requirements.lock
+          cache-dependency-path: |
+            requirements-linux-py314.lock
+            requirements.lock
       # The suite and the web checks run JavaScript under Node (the
       # dashboard's render harnesses, scripts/dev/jsxcheck.js); some of it
       # needs a newer Node than the runner image's default.
@@ -389,19 +404,19 @@ jobs:
         with:
           path: ~/apt-debs
           key: ${{ steps.apt-key.outputs.key }}
-      - name: Install (requirements.lock, hash-checked)
-        run: |
-          python -m pip install --require-hashes -r requirements.lock
-          python -m pip install --no-deps -e .
-      # Two imports the suite makes that requirements.lock (core + dev)
-      # doesn't carry: scipy (BSD) for the satellite's resampler
-      # (satellite/requirements.txt), feedparser (BSD, with its sgmllib3k)
-      # for the podcast and news feed readers (the real-clients extra).
-      # Exact versions and hashes in .github/ci-extra-requirements.txt.
-      # The rest of real-clients (Whisper, ONNX voices) stays out: the
+      # The server's own set, as provision.sh installs it: the build tools
+      # first, then every pin of requirements-linux-py314.lock, hash-checked.
+      # The test runner comes from requirements.lock (lock_stanzas.py).
+      # faster-whisper (requirements-linux-py314-no-deps.lock) stays out: the
       # suite runs on stubs.
-      - name: Install what the tests import beyond the lock (scipy, feedparser)
-        run: python -m pip install --require-hashes -r .github/ci-extra-requirements.txt
+      - name: Install (the shipped Linux lock and the test runner, hash-checked)
+        run: |
+          python scripts/dev/lock_stanzas.py requirements-linux-py314.lock setuptools wheel >"$RUNNER_TEMP/build-tools.txt"
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/build-tools.txt"
+          python scripts/dev/lock_stanzas.py requirements.lock pytest pytest-asyncio pytest-xdist execnet iniconfig pluggy pygments >"$RUNNER_TEMP/test-runner.txt"
+          python -m pip install --require-hashes --no-build-isolation \
+            -r requirements-linux-py314.lock -r "$RUNNER_TEMP/test-runner.txt"
+          python -m pip install --no-deps --no-build-isolation -e .
       # hypothesis (the property tests) and coverage + pytest-cov, exact
       # versions and hashes in .github/ci-test-tools-requirements.txt.
       - name: Install the test tools (hypothesis, coverage, pytest-cov)
@@ -451,10 +466,18 @@ jobs:
           asyncio.run(main())
           EOF
       - name: Pick this shard's test files
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          python scripts/dev/ci_shard.py --summary 6
-          python scripts/dev/ci_shard.py ${{ matrix.shard }} 6 >"$RUNNER_TEMP/shard.txt"
-          echo "$(wc -l <"$RUNNER_TEMP/shard.txt") files in shard ${{ matrix.shard }}"
+          if [ "$SHARD" = satellites-friends ]; then
+            # What runs on Python 3.13 in a house: the satellite client and
+            # the Friend Houses code (the listener and photo containers).
+            ls satellite/tests/test_*.py domovoi/tests/test_friend_*.py domovoi/tests/test_fh_*.py >"$RUNNER_TEMP/shard.txt"
+          else
+            python scripts/dev/ci_shard.py --summary 6
+            python scripts/dev/ci_shard.py "$SHARD" 6 >"$RUNNER_TEMP/shard.txt"
+          fi
+          echo "$(wc -l <"$RUNNER_TEMP/shard.txt") files in shard $SHARD"
       # Line coverage of the shipped code ([tool.coverage.run] in
       # pyproject.toml; sys.monitoring, a few per cent slower), written per
       # shard and combined by the coverage job.
@@ -477,12 +500,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pytest-junit-${{ matrix.shard }}
+          name: ${{ matrix.python == '3.14' && 'pytest-junit' || 'py313-junit' }}-${{ matrix.shard }}
           path: .test-results/junit-${{ matrix.shard }}.xml
           if-no-files-found: ignore
           retention-days: 14
       - name: Upload the coverage data
-        if: always()
+        if: always() && matrix.python == '3.14'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.shard }}
@@ -502,7 +525,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: "3.14" # the shards' Python: it wrote the data
       - name: Install coverage (pinned, hash-checked)
         # Only coverage: combining needs nothing else, and the whole file's
         # pytest-cov wants pluggy, which comes from requirements.lock in the
