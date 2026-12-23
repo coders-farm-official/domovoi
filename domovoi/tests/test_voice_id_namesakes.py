@@ -51,7 +51,7 @@ from domovoi.handlers.voice_profile import VoiceProfileHandler, _b64_embedding
 from domovoi.models import Context
 from domovoi.tests.conftest import requires_db
 from domovoi.tests.music_choice_testkit import clear_choice_parked
-from domovoi.tests.test_music_under_capture import ROOM, Room, _wav
+from domovoi.tests.test_music_under_capture import FRAME, ROOM, Room, _wav
 from domovoi.tests.test_phone_voice import _client, _thread
 from domovoi.tests.test_phone_voice_profile import (  # noqa: F401 — fixtures
     _say,
@@ -128,6 +128,12 @@ class SatelliteRoom(Room):
         self.said = ""
         self.voice = STRANGER
         self.utt = 0
+
+    async def frames(self, n: int) -> None:
+        # Something said, then silence: a lone "stop" over silence alone is
+        # dropped as the speech hint coming back.
+        for i in range(n):
+            await self.sess._on_audio(b"\x00\x10" * 480 if i < n // 2 else FRAME)
 
     async def say(self, said: str, voice: bytes | None = None, *, trigger: str = "wake_word") -> dict:
         """One whole capture; returns its response_end frame, with the

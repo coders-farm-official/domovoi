@@ -387,7 +387,9 @@ def test_stream_clears_resumable_url_on_music_stop(
         with client.websocket_connect("/v1/stream/garage") as ws:
             _hello(ws)
             ws.send_text(json.dumps({"type": "utterance_start", "trigger": "wake_word"}))
-            ws.send_bytes(b"\x00" * 1024)
+            # Something said, then silence (a lone "stop" over silence alone
+            # is dropped as the speech hint coming back).
+            ws.send_bytes(b"\x00\x10" * 3200 + b"\x00" * 3200)
             ws.send_text(json.dumps({"type": "utterance_end"}))
 
             ws.receive_json()  # transcript

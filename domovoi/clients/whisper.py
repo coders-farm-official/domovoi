@@ -132,7 +132,7 @@ async def transcribe_with_window(client: Any, pcm_bytes: bytes) -> tuple[str, in
     A VOICE COMMAND's decode (only the satellite turn and the phone's voice
     turn call this): the household's names go with it as a hint
     (domovoi/stt_hints.py), and a transcript that is only that hint coming
-    back from near-silence is dropped as blank."""
+    back with nothing said is dropped as blank."""
     from domovoi import stt_hints
 
     with stt_hints.for_command() as words:
@@ -148,7 +148,7 @@ def _drop_hint_echo(text: str, words: str | None, pcm_bytes: bytes) -> str:
     from domovoi import stt_hints
 
     if stt_hints.is_prompt_echo(text, words, pcm_bytes):
-        log.info("Whisper: the transcript was the name hint coming back from near-silence; heard as blank")
+        log.info("Whisper: the transcript was the hint coming back with nothing said; heard as blank")
         return ""
     return text
 
