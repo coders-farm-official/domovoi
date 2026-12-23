@@ -4823,7 +4823,7 @@ class StreamSession:
             # never route it.
             if trigger == "wake_clip":
                 rec = self.wake_recording
-                if rec is not None and not self._alarm_spoiled_clip(rec.clip_seconds):
+                if rec is not None and not self._alarm_spoiled_clip(rec):
                     await self._save_wake_clip(pcm)
                 return
             # Exactly which frame was the last word, when that can be known,
@@ -8812,15 +8812,15 @@ class StreamSession:
         await asyncio.wait({task}, timeout=ALARM_CANCEL_WAIT_SEC)
         return task.done()
 
-    def _alarm_spoiled_clip(self, clip_seconds: float) -> bool:
+    def _alarm_spoiled_clip(self, rec: WakeRecordingState) -> bool:
         """Whether the wake-word clip arriving now was being recorded while
         an interrupting timer played: a clip is sent when it is over, so it
-        covers the ``clip_seconds`` before now."""
+        covers ``rec.clip_seconds`` before now."""
         at = self._alarm_over_recording_at
         if not at:
             return False
         ended = max(at, self._playout_until, self._call_alarm_until)
-        return time.monotonic() - clip_seconds < ended
+        return time.monotonic() - rec.clip_seconds < ended
 
     def _refuse_during_capture(self, *, over_call: bool = False) -> None:
         """announce(defer_to_capture=True): nothing has been sent yet, and

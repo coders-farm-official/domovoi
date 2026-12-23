@@ -1295,7 +1295,7 @@ def _quick_stuck(monkeypatch) -> None:
     monkeypatch.setattr(td, "STUCK_CANCEL_SEC", 0.05)
 
 
-async def _until(check) -> None:
+async def _becomes(check) -> None:
     async with asyncio.timeout(5):
         while not check():
             await asyncio.sleep(0.01)
@@ -1306,7 +1306,7 @@ async def test_a_stuck_satellite_is_reconnected_and_then_told(_quick_stuck) -> N
     h = House()
     stuck = h.sessions["garage"] = _Stuck("garage", h.clock)
     await h.fire(due(1))
-    await _until(lambda: "garage" not in h.sessions)
+    await _becomes(lambda: "garage" not in h.sessions)
     assert stuck.closed == 1
     assert h.outcome(-1, "garage")[0] == "pending"
 
@@ -1322,10 +1322,10 @@ async def test_a_satellite_stuck_again_after_reconnecting_is_failed(_quick_stuck
     h = House()
     h.sessions["garage"] = _Stuck("garage", h.clock)
     await h.fire(due(1))
-    await _until(lambda: "garage" not in h.sessions)
+    await _becomes(lambda: "garage" not in h.sessions)
     again = h.sessions["garage"] = _Stuck("garage", h.clock)
     await h.advance(1.0)
-    await _until(lambda: not h.d._tasks)
+    await _becomes(lambda: not h.d._tasks)
     assert again.calls == 1 and again.closed == 0
     assert h.outcome(-1, "garage") == ("failed", "stuck")
 
@@ -1335,9 +1335,9 @@ async def test_a_stuck_satellite_that_never_returns_ends_offline(_quick_stuck) -
     h = House()
     h.sessions["garage"] = _Stuck("garage", h.clock)
     await h.fire(due(1))
-    await _until(lambda: "garage" not in h.sessions)
+    await _becomes(lambda: "garage" not in h.sessions)
     await h.advance(settings.timer_offline_grace_sec + 5, step=5.0)
-    await _until(lambda: not h.d._tasks)
+    await _becomes(lambda: not h.d._tasks)
     await h.sweep()
     assert h.outcome(-1, "garage") == ("offline", "offline")
 
@@ -1354,7 +1354,7 @@ async def test_another_speaker_of_a_stuck_room_says_it_if_paired(
     other.token_authenticated = paired
     h.app.state.active_satellites = {"shelf_pi": other}
     await h.fire(due(1, message="take your pills"))
-    await _until(lambda: other.heard or "garage" not in h.sessions)
+    await _becomes(lambda: other.heard or "garage" not in h.sessions)
     assert bool(other.heard) is paired
     if paired:
         await h.idle()
