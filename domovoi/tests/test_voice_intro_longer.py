@@ -80,6 +80,12 @@ def _pcm(seconds: float, level: int) -> bytes:
     return np.full(int(16_000 * seconds), level, dtype=np.int16).tobytes()
 
 
+def _word(level: int) -> bytes:
+    """A voice saying one word: then the pause the capture ends on (a lone
+    "stop" with nothing said is the speech hint coming back)."""
+    return _pcm(1.0, level) + _pcm(0.5, 0)
+
+
 @pytest.fixture(autouse=True)
 def voices(monkeypatch):
     """A stub embedder that hears voices: the plain stub gives every PCM an
@@ -231,7 +237,7 @@ async def test_stop_keeps_what_was_heard(room) -> None:
     intro, spelled = _pcm(1.0, 621), _pcm(1.0, 622)
     await room.say("My name is Sarah.", intro)
     await room.say("S A R A H", spelled, trigger="followup")
-    stopped = await room.say("Stop.", _pcm(1.0, 623), trigger="followup")
+    stopped = await room.say("Stop.", _word(623), trigger="followup")
     assert _reply(stopped) == "Okay, I'll stop there. I'll still know your voice, Sarah."
     assert await room.pending() is None
     people = await _people()
@@ -1266,7 +1272,7 @@ async def test_unrecognised_reintroduction_that_stops_keeps_the_old_sample(room)
     await room.say("My name is Sarah.", _pcm(1.0, 911))
     yes = await room.say("Yes.", _pcm(1.0, 912), trigger="followup")
     assert _reply(yes) == COUNT
-    stopped = await room.say("Stop.", _pcm(1.0, 913), trigger="followup")
+    stopped = await room.say("Stop.", _word(913), trigger="followup")
     assert _reply(stopped) == "Okay, I'll stop there. I'll still know your voice, Sarah."
     assert await room.pending() is None
     after = await _ids(sarah)
