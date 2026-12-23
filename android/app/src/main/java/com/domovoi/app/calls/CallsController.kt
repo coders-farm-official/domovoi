@@ -3,6 +3,7 @@ package com.domovoi.app.calls
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.AudioManager
+import android.os.SystemClock
 import android.util.Log
 import com.domovoi.app.data.Prefs
 import com.domovoi.app.dropin.DropinCallClient
@@ -947,6 +948,14 @@ class CallsController(
 
     fun screenGone() = screens.update { (it - 1).coerceAtLeast(0) }
 
+    private val picker = PickerGrace(SystemClock::elapsedRealtime)
+
+    /** One of the app's screens started something with [action]. */
+    fun appStarted(action: String?) = picker.opened(action, screens.value > 0)
+
+    /** A screen of the app is in front again. */
+    fun appResumed() = picker.back()
+
     /** [CallLiveService] is in the foreground with its notification. */
     @Volatile var shadeHeld = false
 
@@ -983,7 +992,7 @@ class CallsController(
                     while (live) {
                         // Grace for a rotation, and for the service to start.
                         delay(UNSEEN_GRACE_MS)
-                        if (callUnseen(screens.value, shadeHeld && CallNotifier.canShowLive(context))) {
+                        if (callUnseen(screens.value, shadeHeld && CallNotifier.canShowLive(context), picker.holds())) {
                             Log.i(TAG, "ending a call nothing could show")
                             endLiveCall()
                         }

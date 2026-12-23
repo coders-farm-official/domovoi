@@ -5776,8 +5776,12 @@ listen open while it is on screen away from home, so its Call button knows
 whether the house can be reached and a room can ring it. A call goes on when
 the person leaves the app or locks the phone only while its notification,
 with Hang up, can show; with notifications or "Calls in progress" switched
-off, the call ends when the app leaves the screen. While a call is on, every
-screen of the app also has Hang up. The phone does not open that listen for a
+off, the call ends when the app leaves the screen. One exception: a file or
+photo picker, camera or share menu that the app itself opened keeps it, until
+the app is back in front and for at most two minutes; that window has no
+Hang up of its own. While a call is on, every screen, full-screen page and
+sheet of the app also has Hang up (a small pop-up closes with a tap outside
+it or Back). The phone does not open that listen for a
 house that said, when last at home, that it takes no calls, unless the person
 taps Call. An admin can
 turn calls from away off (Settings → Drop-in → "Calls

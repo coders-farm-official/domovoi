@@ -34,7 +34,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -59,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.player.CoverArt
 import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.PlayTarget
@@ -167,7 +167,7 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
     // The rooms "Play on…" offers (none while the house is out of reach).
     val castRooms = rememberCastRooms()
 
-    ModalBottomSheet(
+    CallSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Domovoi.colors.card,

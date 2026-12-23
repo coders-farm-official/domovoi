@@ -52,7 +52,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -105,6 +104,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.SubcomposeAsyncImage
 import com.domovoi.app.LocalApp
+import com.domovoi.app.calls.CallDialog
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.ui.components.fmtBytes
 import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.theme.Domovoi
@@ -317,7 +318,7 @@ fun VideoFeedPlayer(
 
     fun close() = onClose(queue.getOrNull(current)?.key)
 
-    Dialog(
+    CallDialog(
         onDismissRequest = ::close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
@@ -681,7 +682,7 @@ private fun FeedScrubber(
 
 @Composable
 private fun FeedSheetFrame(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Domovoi.colors.raised) {
+    CallSheet(onDismissRequest = onDismiss, containerColor = Domovoi.colors.raised) {
         Column(Modifier.navigationBarsPadding()) {
             Text(
                 title, style = MaterialTheme.typography.titleMedium, color = Domovoi.colors.fg,

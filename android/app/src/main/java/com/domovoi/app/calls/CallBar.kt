@@ -22,7 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.domovoi.app.LocalApp
 import com.domovoi.app.ui.theme.Domovoi
 
 /**
@@ -30,8 +29,7 @@ import com.domovoi.app.ui.theme.Domovoi
  * notification may be off or swiped away. A tap elsewhere opens the call.
  */
 @Composable
-internal fun CallBar() {
-    val calls = LocalApp.current.calls
+internal fun CallBar(calls: CallsController, topInset: Boolean = true) {
     val context = LocalContext.current
     Row(
         Modifier
@@ -39,7 +37,7 @@ internal fun CallBar() {
             .background(Domovoi.colors.canvas)
             .background(Domovoi.colors.brandSoft)
             .clickable(onClickLabel = "open the call") { CallActivity.show(context) }
-            .statusBarsPadding()
+            .then(if (topInset) Modifier.statusBarsPadding() else Modifier)
             // Landscape: clear of a side navigation bar or cutout.
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = 16.dp, vertical = 6.dp),
