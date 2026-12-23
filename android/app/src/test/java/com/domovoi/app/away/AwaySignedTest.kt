@@ -306,6 +306,7 @@ class AwaySignedTest {
         r as HomeCheck.SetUpAgain
         assertTrue("${r.result}", r.result is EnrollResult.Ok)
         assertEquals(listOf("DELETE /api/away/enroll", "POST /api/away/enroll"), http.calls.drop(1))
+        assertEquals("unsent messages are kept across it", 1, (book as AwayEnrollTest.Book).setUpAgainDrops)
         val now = book.map[server]!!
         assertFalse("new keys", now.noisePrivate == java.util.Base64.getEncoder().encodeToString(keys.noisePrivate))
         assertEquals("Away chat was set up again for this phone.", AwayText.SET_UP_AGAIN_DONE)
