@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -231,7 +232,8 @@ class CallsController(
         homeSeenAt = server to now
         scope.launch {
             if (prefs.holdsAway(norm(server))) {
-                runCatching { readHouseCalls(norm(server)) }.getOrNull()?.let { noteHouseCalls(norm(server), it.calls) }
+                // 0: the house says it takes none (not "never read").
+                runCatching { readHouseCalls(norm(server)) }.getOrNull()?.let { noteHouseCalls(norm(server), it.calls ?: 0) }
             }
             refreshRooms(server)
         }
@@ -341,6 +343,11 @@ class CallsController(
                 _incoming.value = ev.ring
                 _notice.value = null
                 notifier.ring(ev.ring)
+                // However its cancel gets lost, a ring doesn't outlast itself.
+                scope.launch {
+                    delay(CallNotifier.RING_TIMEOUT_MS)
+                    if (awayRing?.first == ev.ring.callId) dropAwayRing()
+                }
             }
             is AwayCallEvent.Cancelled -> {
                 notifier.cancelRing(ev.callId)
@@ -356,12 +363,28 @@ class CallsController(
         }
     }
 
-    /** The chat's own connection as a [CallLink]: requests go on whatever
-     *  connection away chat has (never closed here: the chat owns it). */
-    private fun chatLink(session: com.domovoi.app.away.AwaySession): CallLink = object : CallLink {
-        override suspend fun call(request: kotlinx.serialization.json.JsonObject) = session.connection().call(request)
-        override val isOpen: Boolean get() = true
-        override fun close() = Unit
+    /** An away ring whose listen is over: nothing can answer it now. */
+    private fun dropAwayRing(link: CallLink? = null) {
+        val (callId, on) = awayRing ?: return
+        if (link != null && on !== link) return
+        awayRing = null
+        notifier.cancelRing(callId)
+        val ring = _incoming.value?.takeIf { it.callId == callId } ?: return
+        _incoming.value = null
+        notifier.missed(callId, ring.from.label)
+    }
+
+    /** The chat's own connection as a [CallLink] to [house] only: requests
+     *  go on whatever connection away chat has (never closed here: the chat
+     *  owns it), and none once the app is on another house. */
+    private fun chatLink(session: com.domovoi.app.away.AwaySession, house: String): CallLink {
+        val bound = norm(house)
+        return HouseBoundLink(bound, { norm(serverKey()) }) { request ->
+            val connection = session.connection()
+            // The dial can take a minute: looked at again before anything goes.
+            if (norm(serverKey()) != bound) throw java.io.IOException("the app is on another house")
+            connection.call(request)
+        }
     }
 
     /**
@@ -374,7 +397,7 @@ class CallsController(
         if (busy()) return AwayCallText.REASONS.getValue("busy")
         val session = awaySession()
         session.acquire()
-        val started = away.call(chatLink(session), roomId, room) {
+        val started = away.call(chatLink(session, serverKey()), roomId, room) {
             session.release()
             ensureRunning()
         }
@@ -438,20 +461,34 @@ class CallsController(
         val session = awaySession()
         session.acquire()
         var attempt = 0
+        var refusals = 0
+        var asked = false
+        var link: CallLink? = null
         try {
             while (kotlinx.coroutines.currentCoroutineContext().isActive && serverKey() == server) {
                 if (_ringWhenAway.value && awayJob?.isActive == true) {
                     delay(5_000)
                     continue
                 }
+                // The house said at home that it takes no calls: no Tor for
+                // that, until a person taps Call.
+                if (houseCalls(server) == 0 && !asked) {
+                    _awayHouse.value = AwayHouse(refused = CallWhy.OFF_AT_HOME)
+                    while (awayWake.tryReceive().isSuccess) Unit
+                    awayWake.receive()
+                    asked = true
+                    _awayHouse.value = AwayHouse()
+                    continue
+                }
                 if (_awayHouse.value.reach == AwayReach.Unknown) _awayHouse.value = AwayHouse(AwayReach.Checking)
-                val link = chatLink(session)
+                val mine = chatLink(session, server)
+                link = mine
                 var kept = true
                 val end = try {
-                    AwayCallClient { link }.listen(
+                    AwayCallClient { mine }.listen(
                         ringOnly = false,
                         onAnswer = { keepListen(server, it).also { ok -> kept = ok } },
-                        onEvent = { onAwayEvent(it, link) },
+                        onEvent = { onAwayEvent(it, mine) },
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -459,16 +496,18 @@ class CallsController(
                     StreamEnd.Dropped(null)
                 }
                 _awayCallsReady.value = false
+                dropAwayRing(mine)
                 val wait = if (!kept) {
-                    IN_APP_RETRY_MS
+                    refusedRetryMs(refusals++)
                 } else {
                     noteListenEnd(server, end)
                     when (val next = AwayRingLink.after(end, attempt)) {
                         is AwayRingLink.Next.Stop -> {
                             attempt = 0
-                            IN_APP_RETRY_MS
+                            refusedRetryMs(refusals++)
                         }
                         is AwayRingLink.Next.Reconnect -> {
+                            refusals = 0
                             attempt = if (next.afterMs == 0L) 0 else attempt + 1
                             next.afterMs.coerceIn(1_000, IN_APP_RETRY_MS)
                         }
@@ -478,6 +517,7 @@ class CallsController(
                 withTimeoutOrNull(wait) { awayWake.receive() }
             }
         } finally {
+            link?.let { dropAwayRing(it) }
             if (!_ringWhenAway.value) _awayCallsReady.value = false
             session.release()
         }
@@ -559,11 +599,15 @@ class CallsController(
             onEvent = { ev -> onAwayEvent(ev, awayLink?.link) },
             inCall = ::inCall,
             say = { _status.value = it },
-            onEnd = { noteListenEnd(server, it) },
+            onEnd = {
+                dropAwayRing()
+                noteListenEnd(server, it)
+            },
         )
         awayLink = link
         awayJob = scope.launch {
             val line = link.run()
+            dropAwayRing()
             _awayCallsReady.value = false
             if (line.isNotEmpty()) _status.value = line
             // A stop that waited for a call to end: the service goes now.
@@ -896,6 +940,16 @@ class CallsController(
     suspend fun saveMe(roomsCanRing: Boolean? = null, doNotRing: String? = null): CallsMe =
         calls.saveMe(serverKey(), roomsCanRing, doNotRing)
 
+    /** Screens of the app now showing; each has Hang up while a call is on. */
+    private val screens = MutableStateFlow(0)
+
+    fun screenShown() = screens.update { it + 1 }
+
+    fun screenGone() = screens.update { (it - 1).coerceAtLeast(0) }
+
+    /** [CallLiveService] is in the foreground with its notification. */
+    @Volatile var shadeHeld = false
+
     // Last, so every state it reads exists.
     init {
         // A call that is on holds the foreground (and its notification),
@@ -904,9 +958,37 @@ class CallsController(
             callLive.distinctUntilChanged().collect { live -> if (live) CallLiveService.start(context) }
         }
         scope.launch { watchLoop() }
-        // Unpaired: a call left running ends with the pairing.
+        // Unpaired ("forget the token"): the call, the ringing line, the away
+        // link and the ring service go with the pairing.
         scope.launch {
-            prefs.deviceToken.collect { if (it.isNullOrBlank()) endLiveCall() }
+            var paired = false
+            prefs.deviceToken.collect { token ->
+                if (!token.isNullOrBlank()) {
+                    paired = true
+                } else if (paired) {
+                    paired = false
+                    endLiveCall()
+                    stopLine()
+                    stopAwayLink()
+                    CallRingService.stop(context)
+                }
+            }
+        }
+        // A call that is on is seen, or it ends: looked at for as long as it
+        // lasts, as the notification can be switched off mid-call.
+        scope.launch {
+            kotlinx.coroutines.flow.combine(callLive, screens) { live, n -> live to n }
+                .distinctUntilChanged()
+                .collectLatest { (live, _) ->
+                    while (live) {
+                        // Grace for a rotation, and for the service to start.
+                        delay(UNSEEN_GRACE_MS)
+                        if (callUnseen(screens.value, shadeHeld && CallNotifier.canShowLive(context))) {
+                            Log.i(TAG, "ending a call nothing could show")
+                            endLiveCall()
+                        }
+                    }
+                }
         }
     }
 
@@ -923,6 +1005,7 @@ class CallsController(
         private const val KEY_PORT = CallsSettings.PORT
         private const val HOME_AGAIN_MS = 30_000L
         private const val IN_APP_RETRY_MS = 60_000L
+        private const val UNSEEN_GRACE_MS = 1_500L
 
         /** The core's port when the house names none. */
         const val CORE_PORT = 6370

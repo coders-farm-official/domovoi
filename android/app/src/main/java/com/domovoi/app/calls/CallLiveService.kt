@@ -50,6 +50,15 @@ class CallLiveService : Service() {
         }
         done = false
         val title = c?.liveTitle()
+        if (intent?.action == ACTION_REPOST) {
+            if (watch == null || title == null) {
+                if (watch == null) stopSelf(startId)
+            } else {
+                val nm = getSystemService(NotificationManager::class.java)
+                runCatching { nm?.notify(NOTIFICATION_ID, notification(title)) }
+            }
+            return START_NOT_STICKY
+        }
         // Android wants the foreground within seconds of the start, even
         // for a call that ended meanwhile.
         val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -75,6 +84,7 @@ class CallLiveService : Service() {
             finish()
             return START_NOT_STICKY
         }
+        c.shadeHeld = true
         if (watch == null) {
             watch = scope.launch {
                 combine(c.audio.state, c.away.state) { _, _ -> c.liveTitle() }
@@ -94,6 +104,7 @@ class CallLiveService : Service() {
 
     private fun finish() {
         done = true
+        calls?.shadeHeld = false
         watch?.cancel()
         watch = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -103,11 +114,12 @@ class CallLiveService : Service() {
     }
 
     private fun notification(title: String) = CallNotifier.inCall(
-        this, title,
-        PendingIntent.getService(
-            this, 0, Intent(this, CallLiveService::class.java).setAction(ACTION_HANG_UP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        ),
+        this, title, own(ACTION_HANG_UP), own(ACTION_REPOST),
+    )
+
+    private fun own(action: String): PendingIntent = PendingIntent.getService(
+        this, 0, Intent(this, CallLiveService::class.java).setAction(action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -121,7 +133,10 @@ class CallLiveService : Service() {
         scope.cancel()
         // Stopped by something other than the call ending: no call goes on
         // unseen.
-        if (!done && calls?.liveTitle() != null) calls?.hangUp()
+        if (!done) {
+            calls?.shadeHeld = false
+            if (calls?.liveTitle() != null) calls?.hangUp()
+        }
         super.onDestroy()
     }
 
@@ -129,6 +144,7 @@ class CallLiveService : Service() {
         private const val TAG = "CallLiveService"
         const val NOTIFICATION_ID = 6_372
         const val ACTION_HANG_UP = "com.domovoi.app.calls.HANG_UP"
+        private const val ACTION_REPOST = "com.domovoi.app.calls.REPOST"
 
         fun start(context: Context) {
             runCatching {

@@ -39,6 +39,7 @@ object CallWhy {
     const val LEARN_ROOMS = "Open Domovoi at home once so it can learn your rooms."
     const val NO_ROOMS = "No room at your house can take a call. A room needs a microphone that cancels echo."
     const val BUSY = "This phone is already in a call."
+    const val OFF_AT_HOME = "Calls were off at your house when this phone was last home."
 }
 
 /**
@@ -123,4 +124,34 @@ fun liveCallTitle(dropin: com.domovoi.app.dropin.DropinCallClient.CallState, awa
     dropin is com.domovoi.app.dropin.DropinCallClient.CallState.Live -> "In a call with ${dropin.peerRoom}"
     dropin is com.domovoi.app.dropin.DropinCallClient.CallState.Connecting -> "Connecting your call"
     else -> null
+}
+
+/**
+ * A call that is on must be seen: a screen of the app (which always has Hang
+ * up) or a Hang up in the shade. With neither, it ends.
+ */
+fun callUnseen(screens: Int, hangUpInShade: Boolean): Boolean = screens <= 0 && !hangUpInShade
+
+/** Said wherever a call is on and its notification can't show. */
+const val LEAVING_ENDS_CALL = "Notifications are off, so leaving the app ends the call."
+
+/** How long a refused away listen waits before it is asked again: longer
+ *  each time, up to ten minutes (a tap on Call asks at once). */
+fun refusedRetryMs(refusals: Int): Long = (60_000L shl refusals.coerceIn(0, 4)).coerceAtMost(600_000L)
+
+/** A [CallLink] for one house only: once the app is on another, nothing is
+ *  sent (an old call's words never reach, or dial, the new house). */
+class HouseBoundLink(
+    private val house: String,
+    private val active: () -> String,
+    private val send: suspend (kotlinx.serialization.json.JsonObject) -> kotlinx.coroutines.channels.ReceiveChannel<com.domovoi.app.away.HouseReply>,
+) : CallLink {
+    override suspend fun call(request: kotlinx.serialization.json.JsonObject):
+        kotlinx.coroutines.channels.ReceiveChannel<com.domovoi.app.away.HouseReply> {
+        if (active() != house) throw java.io.IOException("the app is on another house")
+        return send(request)
+    }
+
+    override val isOpen: Boolean get() = true
+    override fun close() = Unit
 }

@@ -89,7 +89,7 @@ class CallNotifier(private val context: Context) {
         private const val TAG_RING = "call_ring"
         private const val TAG_MISSED = "call_missed"
         const val LISTENING_ID = 6371
-        private const val RING_TIMEOUT_MS = 45_000L
+        const val RING_TIMEOUT_MS = 45_000L
 
         fun createChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -173,7 +173,7 @@ class CallNotifier(private val context: Context) {
         }
 
         /** The notification of a call that is on: tap to open it, or Hang up. */
-        fun inCall(context: Context, title: String, hangUp: PendingIntent): Notification {
+        fun inCall(context: Context, title: String, hangUp: PendingIntent, swiped: PendingIntent): Notification {
             createChannels(context)
             return NotificationCompat.Builder(context, CHANNEL_LIVE)
                 .setSmallIcon(R.drawable.ic_stat_domovoi)
@@ -194,6 +194,8 @@ class CallNotifier(private val context: Context) {
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(openCall(context))
                 .addAction(0, "Hang up", hangUp)
+                // Android 14 lets a person swipe it away: it is put back.
+                .setDeleteIntent(swiped)
                 .build()
         }
 

@@ -72,9 +72,9 @@ class DropinCallClient(
             return
         }
         micLease = lease
+        val mine = generation
         _state.value = CallState.Connecting
         audio.setMuted(false)
-        val mine = generation
 
         val url = runCatching { resolveWsUrl(roomId) }.getOrElse {
             if (mine != generation) return
@@ -84,9 +84,7 @@ class DropinCallClient(
             _state.value = CallState.Failed(if (it.message == DROPIN_NO_ADDRESS) DROPIN_NO_ADDRESS else DROPIN_NO_CONNECT)
             return
         }
-        // Hung up while the address was being read: no socket, no microphone.
-        if (mine != generation) return
-        open(url, roomId, roomName ?: roomId.replace('_', ' '), proof = null)
+        open(url, roomId, roomName ?: roomId.replace('_', ' '), proof = null, mine = mine)
     }
 
     /**
@@ -105,9 +103,10 @@ class DropinCallClient(
             return
         }
         micLease = lease
+        val mine = generation
         _state.value = CallState.Connecting
         audio.setMuted(false)
-        open(url, peerLabel, peerLabel, proof)
+        open(url, peerLabel, peerLabel, proof, mine)
     }
 
     /** The microphone, once per call: a drop-in opens it with the socket,
@@ -123,9 +122,12 @@ class DropinCallClient(
 
     /** [fallbackPeer]: who the call is with when the house doesn't say;
      *  [refusalName]: the room's name for the words of a drop-in refusal. */
-    private fun open(url: String, fallbackPeer: String, refusalName: String, proof: ((String) -> String)?) {
+    @Synchronized
+    private fun open(url: String, fallbackPeer: String, refusalName: String, proof: ((String) -> String)?, mine: Int) {
+        // Hung up meanwhile: no socket, no microphone. Under [teardown]'s
+        // lock to the end, so a hang-up from any thread finds the socket.
+        if (mine != generation) return
         var proved = proof == null
-        val mine = generation
         audio.startPlayback()
         // Carries this phone's household device token, like every other call.
         ws = api.http.newWebSocket(
@@ -227,6 +229,7 @@ class DropinCallClient(
         audio.setMuted(v)
     }
 
+    @Synchronized
     fun hangUp() {
         runCatching { ws?.send("""{"type":"dropin_end"}""") }
         teardown()

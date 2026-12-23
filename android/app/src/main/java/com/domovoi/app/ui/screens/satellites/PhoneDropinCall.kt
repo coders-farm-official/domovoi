@@ -26,14 +26,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,13 +39,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.calls.CallNotifier
 import com.domovoi.app.calls.CallWhy
+import com.domovoi.app.calls.LEAVING_ENDS_CALL
 import com.domovoi.app.dropin.DropinCallClient
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.components.Pill
@@ -89,22 +85,6 @@ fun PhoneDropinRow(s: Satellite, roomName: String? = null) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             )
         if (mic) begin() else toast("microphone permission is required to drop in")
-    }
-
-    // With no notification to show it, a call must not go on unseen: it ends
-    // when this screen is left.
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(onThisRoom, lifecycle) {
-        val endsOnLeaving = { onThisRoom && !CallNotifier.canShowLive(context) }
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && endsOnLeaving()) client.hangUp()
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    val leaving = rememberUpdatedState(onThisRoom)
-    DisposableEffect(Unit) {
-        onDispose { if (leaving.value && !CallNotifier.canShowLive(context)) client.hangUp() }
     }
 
     val enabled = s.online && s.full_duplex && s.in_call_with == null
@@ -221,7 +201,7 @@ private fun PhoneCallDialog(client: DropinCallClient, roomTitle: String, onClose
                 val context = LocalContext.current
                 if (!CallNotifier.canShowLive(context)) {
                     Text(
-                        "Notifications are off, so leaving this screen ends the call.",
+                        LEAVING_ENDS_CALL,
                         style = MaterialTheme.typography.labelSmall,
                         color = Domovoi.colors.warn,
                     )

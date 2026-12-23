@@ -5773,9 +5773,13 @@ during a call), and nothing records when it was up. While it is on, the
 networks the phone uses can see that it is using Tor all the time, though
 not what for. With chat from away set up, the Android app also keeps a
 listen open while it is on screen away from home, so its Call button knows
-whether the house can be reached and a room can ring it. During any call the
-app holds a foreground service with a notification carrying Hang up, so the
-call goes on when the person leaves the app or locks the phone. An admin can
+whether the house can be reached and a room can ring it. A call goes on when
+the person leaves the app or locks the phone only while its notification,
+with Hang up, can show; with notifications or "Calls in progress" switched
+off, the call ends when the app leaves the screen. While a call is on, every
+screen of the app also has Hang up. The phone does not open that listen for a
+house that said, when last at home, that it takes no calls, unless the person
+taps Call. An admin can
 turn calls from away off (Settings → Drop-in → "Calls
 from away", `CALLS_AWAY_ENABLED=false`): away phones then can't call or be
 rung, and calls going on end within a second.

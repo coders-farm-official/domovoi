@@ -83,6 +83,28 @@ class CallsLogicTest {
         assertEquals("In a call with Office", liveCallTitle(CallState.Live("Office"), AwayCallState.Idle))
     }
 
+    @Test fun aCallNothingCanShowEnds() {
+        assertTrue("off screen with no Hang up in the shade", callUnseen(screens = 0, hangUpInShade = false))
+        assertFalse(callUnseen(screens = 0, hangUpInShade = true))
+        assertFalse("the app on screen has its own Hang up", callUnseen(screens = 1, hangUpInShade = false))
+    }
+
+    @Test fun aRefusedListenBacksOff() {
+        assertEquals(listOf(60_000L, 120_000L, 240_000L, 480_000L, 600_000L, 600_000L), (0..5).map(::refusedRetryMs))
+    }
+
+    @Test fun nothingIsSentToAHouseTheCallWasNotWith() {
+        var active = "a"
+        var sent = 0
+        val link = HouseBoundLink("a", { active }) { sent++; kotlinx.coroutines.channels.Channel() }
+        kotlinx.coroutines.runBlocking {
+            link.call(obj("{}"))
+            active = "b"
+            assertTrue(runCatching { link.call(obj("{}")) }.isFailure)
+        }
+        assertEquals(1, sent)
+    }
+
     @Test fun theHouseMaySendItsRoomsOverTheAwayLink() {
         assertNull("not sent: what the phone learned at home stands", listenRooms(obj("""{"calls":1}""")))
         assertEquals(

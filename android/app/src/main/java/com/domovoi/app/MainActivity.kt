@@ -10,11 +10,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.domovoi.app.alerts.CHAT_ROUTE
+import com.domovoi.app.calls.CallBar
 import com.domovoi.app.alerts.CONTAINERS_ROUTE
 import com.domovoi.app.alerts.EXTRA_CHAT_THREAD
 import com.domovoi.app.alerts.EXTRA_CHAT_TITLE
@@ -64,7 +72,17 @@ class MainActivity : ComponentActivity() {
             val developerOptions by container.developerOptions.on.collectAsState()
             CompositionLocalProvider(LocalApp provides container, LocalDeveloperOptionsOn provides developerOptions) {
                 DomovoiTheme(mode = themeMode) {
-                    AppShell()
+                    // While a call is on, its Hang up sits above every screen.
+                    val inCall by container.calls.callLive.collectAsState(initial = false)
+                    Column(Modifier.fillMaxSize()) {
+                        if (inCall) CallBar()
+                        Box(
+                            Modifier.weight(1f).then(
+                                // The bar already took the status bar's room.
+                                if (inCall) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier,
+                            ),
+                        ) { AppShell() }
+                    }
                 }
             }
         }
@@ -96,6 +114,7 @@ class MainActivity : ComponentActivity() {
     // a spell in the background.
     override fun onStart() {
         super.onStart()
+        (application as DomovoiApplication).container.calls.screenShown()
         (application as DomovoiApplication).container.onScreen = true
         Diagnostics.watchdog.start()
         (application as DomovoiApplication).container.identity.appForegrounded()
@@ -104,6 +123,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        (application as DomovoiApplication).container.calls.screenGone()
         if (!isChangingConfigurations) (application as DomovoiApplication).container.onScreen = false
         Diagnostics.watchdog.stop()
         if (!isChangingConfigurations) (application as DomovoiApplication).container.identity.appBackgrounded()
