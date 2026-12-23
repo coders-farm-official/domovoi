@@ -8906,8 +8906,7 @@ class StreamSession:
                     reason="responding",
                 )
 
-            if getattr(settings, "announce_chime_enabled", True):
-                first_pcm = announce_chime.chime_pcm(sr) + first_pcm
+            first_pcm = self._with_chime(first_pcm, sr)
 
             # Another satellite of this room holds the call: its microphone
             # would carry this announcement to the far end.
@@ -8976,6 +8975,14 @@ class StreamSession:
             if url:
                 self._restart_music_after_announce(url)
 
+    @staticmethod
+    def _with_chime(pcm: bytes, rate: int) -> bytes:
+        """An announcement's audio with the chime ahead of it, when that is
+        on. Announcements only: a reply never has it."""
+        if getattr(settings, "announce_chime_enabled", True):
+            return announce_chime.chime_pcm(rate) + pcm
+        return pcm
+
     async def _announce_into_call(
         self, sentences: list[str], a_engine: Any, a_voice: Any,
     ) -> None:
@@ -9014,8 +9021,7 @@ class StreamSession:
                     raise _stepped_aside("tts_failed")
                 break
             pcm += _resample_pcm(part, sr, rate)
-        if getattr(settings, "announce_chime_enabled", True):
-            pcm[:0] = announce_chime.chime_pcm(rate)
+        pcm = self._with_chime(bytes(pcm), rate)
 
         self._refuse_during_capture(over_call=True)
         if _gone() or self._dropin_awaiting_ready:
