@@ -35,12 +35,19 @@ NOTICES=(
   echo "=================================================================================="
   echo
   echo "Domovoi's own code in it (src/, include/) is MIT, the Domovoi repository's"
-  echo "LICENSE. Built into it, unmodified, from these exact commits:"
+  echo "LICENSE. Built into it, unmodified except as said below, from these exact"
+  echo "commits:"
   echo
   for spec in "${DC_PINS[@]}"; do
     IFS='|' read -r name url commit desc <<<"$spec"
     printf '  %-10s %s\n             %s at %s\n' "$name" "$desc" "$url" "$commit"
   done
+  echo
+  echo "The one change: the iPhone's build compiles libuv's src/unix/udp.c with a"
+  echo "small patch (native/domovoi-calls/patches/libuv-darwin-no-sendmsg_x.patch)"
+  echo "that takes out its use of Apple's undeclared sendmsg_x and recvmsg_x system"
+  echo "calls, so it sends with sendmsg one datagram at a time. Android's build"
+  echo "compiles every library as pinned."
   echo
   echo "Every one is permissive (ISC, BSD-3-Clause, MIT, Apache-2.0). Their own"
   echo "licence files follow, each as the project ships it."
