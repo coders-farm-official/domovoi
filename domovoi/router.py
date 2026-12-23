@@ -37,7 +37,7 @@ from domovoi.models import DEFERRED_PATH, Context, Intent, Response
 from domovoi.profile_context import build_profile_prefix, wants_profile
 from domovoi.spoken_answer import SpokenAnswer, StreamedQA
 from domovoi.turn_timings import timings_for_row
-from domovoi import egress, weather
+from domovoi import egress, stream_watchdog, weather
 from domovoi.uncertainty import (
     CATEGORY_WEATHER,
     VOLATILE_CATEGORIES,
@@ -1106,7 +1106,8 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
         # R7-CHAT-2/3): never a model, never the chat's own handlers.
         ctx.fast_paths_only = True
     try:
-        return await _route_turn(intent, ctx, session)
+        with stream_watchdog.turn(ctx):
+            return await _route_turn(intent, ctx, session)
     except Exception:
         log.exception("turn %r failed while routing; saying so", said(intent.transcript))
         return await _record_failed_turn(

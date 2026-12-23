@@ -4891,14 +4891,34 @@ backstop, and removes it after (owner decision, 2026-12-02). Never TCP,
 never a range. A port forward made by hand is never required.
 
 If Domovoi or the helper stops suddenly, the lease closes that port within
-an hour (on a router that honours leases), and the next start removes it:
-the port is noted before the router is asked, and forgotten only once the
-removal is confirmed, even if fast transfer has been turned off since: the
-core then runs the helper for a few seconds, only to remove it, with an
-image it has already built (nothing is built or downloaded, and nothing
-runs under the internet answer "No"). Only a mapping that leads to this
-computer is removed, never another device's. A
-port forward you made yourself stays until you remove it in your router.
+an hour (on a router that honours leases), and the next start tries to remove
+it sooner: the port is noted before the router is asked, and forgotten only
+once the removal is confirmed, even if fast transfer has been turned off
+since: the core then runs the helper for a few seconds, only to remove it,
+with an image it has already built (nothing is built or downloaded, and
+nothing runs under the internet answer "No").
+
+What Domovoi removes is narrow: a UPnP mapping only when it leads to this
+computer's same port **and** carries the name "Domovoi fast transfer", and
+only while Domovoi's own helper holds that port. So another device's mapping
+is never removed, nor is a port forward you made yourself, which stays until
+you remove it in your router. Before opening the port Domovoi reads the
+router's list: a port that leads to another device is not taken over, and one
+you already forward to this computer is used as it is. (NAT-PMP has no list
+and no names; its removal only ever touches this computer's own mapping.)
+
+Some openings are therefore left to the lease:
+
+- this computer's address on the home network changed before the removal
+  (the old entry no longer looks like ours, and a new one can't take its
+  place until it ends);
+- another program, or a second house on this computer, holds the port;
+- the router doesn't keep the mapping's name, or its list can't be read;
+- fast transfer's port was changed before an old opening was removed.
+
+A router that ignores leases keeps such an opening until you remove it in its
+settings. Nothing of Domovoi's listens behind it once the helper stops or
+moves.
 
 **The socket.** Only the router mapping is limited to a Test or a transfer.
 The helper's own UDP socket is bound on all interfaces from the moment fast

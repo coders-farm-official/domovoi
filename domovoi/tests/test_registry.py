@@ -266,7 +266,7 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
         "memory": {"core.pending_memory_offer", "core.forget_what"},
         "music": {"core.music_choice", "core.music_room_or_title",
                   "core.music_generic_or_title", "core.music_misheard", "core.music_unheard",
-                  "core.music_what_to_play"},
+                  "core.music_what_to_play", "core.stream_retry"},
         "playlist": {"core.playlist_choice", "core.playlist_add_choice"},
         "news": {"core.news_fetch", "core.news_fetch_topics", "core.news_read_article"},
         "dropin": {"core.dropin_invite", "core.call_which"},

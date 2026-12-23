@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import random
+import time
 from typing import Any
 
 from sqlalchemy import text
@@ -52,6 +53,7 @@ from domovoi import music_listens
 from domovoi.handlers.shared.play_history import record_media_play
 from domovoi.models import Context, Intent, Response
 from domovoi.log_privacy import said
+from domovoi import stream_watchdog
 from domovoi.music_pause import note_paused_by_person
 
 # Session-context keys for the external-streaming seam. A registered
@@ -482,6 +484,8 @@ class MusicHandler(
     confirmation_kinds = (
         MUSIC_CHOICE_KIND, ROOM_OR_TITLE_KIND, GENERIC_OR_TITLE_KIND,
         MISHEARD_KIND, UNHEARD_KIND, WHAT_TO_PLAY_KIND,
+        # "Should I try another version?" (domovoi/stream_watchdog.py).
+        stream_watchdog.RETRY_KIND,
     )
     choice_kinds = (MUSIC_CHOICE_KIND, WHAT_TO_PLAY_KIND)
     display = HandlerDisplay(label="Music", tone="media")
@@ -820,6 +824,8 @@ class MusicHandler(
         return await self.play_candidate(cand, ctx, session)
 
     async def handle_confirmation(self, kind, data, affirmative, ctx, session):
+        if kind == stream_watchdog.RETRY_KIND:
+            return await self._answer_stream_retry(data, affirmative, ctx, session)
         if kind == GENERIC_OR_TITLE_KIND:
             return await self._answer_generic_or_title(data, affirmative, ctx, session)
         return await super().handle_confirmation(kind, data, affirmative, ctx, session)
@@ -1953,6 +1959,12 @@ class MusicHandler(
         """Record an external-provider play in session context so a later
         "skip this" can run the provider-search skip. Best-effort — a
         session-context hiccup never fails the play."""
+        if ctx.app is not None and ctx.room_id:
+            from domovoi import music_groups
+
+            stream_watchdog.set_query(
+                ctx.app, music_groups.host_of(ctx.room_id) or ctx.room_id, query,
+            )
         if not ctx.session_id:
             return
         try:
@@ -1967,6 +1979,66 @@ class MusicHandler(
             await repo.set_context_key(ctx.session_id, _LAST_STREAM_TITLE_KEY, title)
         except Exception as e:
             log.warning("couldn't stamp stream play state: %s", e)
+
+    async def _answer_stream_retry(
+        self, data: dict, affirmative: bool, ctx: Context, session: AsyncSession,
+    ) -> Response:
+        """The answer to "Should I try another version?" about a stream
+        that never played (domovoi/stream_watchdog.py): another upload of
+        the same song, never one already tried."""
+        def reply(text: str) -> Response:
+            return Response(text=text, session_id=ctx.session_id, matched_handler=self.name)
+
+        if not affirmative:
+            return reply("Okay.")
+        player = str(data.get("player") or ctx.room_id or "")
+        if float(data.get("expires_at") or 0) < time.time():
+            return reply("That was a while ago. Just ask for the song again.")
+        provider = CAPABILITIES.resolve(STREAMING_SEARCH_PROVIDER)
+        title = str(data.get("title") or "")
+        query = str(data.get("query") or title)
+        if provider is None or not query or not player or not ctx.online:
+            return reply("I can't search for another version right now.")
+        tried = [str(t) for t in data.get("tried") or []]
+        retry = stream_watchdog.Retry(
+            attempt=int(data.get("attempt") or 0) + 1, tried=tried,
+            query=query, title=title,
+        )
+        try:
+            candidates = await provider.search(query, limit=10)
+        except Exception as e:  # noqa: BLE001
+            log.warning("stream retry: provider search failed (%s)", type(e).__name__)
+            return reply("I can't search for another version right now.")
+        fresh = [
+            c for c in candidates or []
+            if not {str(c.id), str(c.source_url)} & set(tried)
+            and provider.likely_same(c.title, title)
+        ]
+        for candidate in fresh[:3]:
+            try:
+                with _stream_listener(ctx), stream_watchdog.retrying(retry):
+                    response = await provider.stream(player, candidate)
+            except Exception as e:  # noqa: BLE001
+                log.warning("stream retry: provider stream failed (%s)", type(e).__name__)
+                response = None
+            if response is None or response.music_action != "start":
+                # This one is spent too.
+                retry.tried.extend([str(candidate.id), str(candidate.source_url)])
+                continue
+            response.matched_handler = self.name
+            response.session_id = ctx.session_id
+            await self._stamp_stream_play(ctx, session, provider, query, response)
+            if player != ctx.room_id and ctx.app is not None:
+                # Asked here, plays there: that room's satellite gets the start.
+                from domovoi.room_music import deliver_later
+
+                deliver_later(
+                    ctx.app, player, music_action="start",
+                    stream_url=response.music_stream_url,
+                )
+                response.music_action = None
+            return response
+        return reply("I couldn't find another version of that one.")
 
     async def _clear_stream_state(
         self, repo: SessionRepository, session_id
