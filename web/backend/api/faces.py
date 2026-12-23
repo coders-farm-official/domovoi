@@ -34,6 +34,10 @@ Routes:
 * ``GET  /api/faces/people``: named people with faces, and unnamed groups
   (``?more=true`` adds the small ones).
 * ``GET  /api/faces/hidden`` (admin): hidden groups.
+* ``GET  /api/faces/suggestions``: pairs of groups to ask "same person?"
+  about (with a named person in one: admins only, who can merge those).
+* ``POST /api/faces/not-same``: ``{"faces": [a, b]}``, "no, two people"
+  (a named person's face: admin).
 * ``GET  /api/faces/groups/{group_id}``: a group's faces (a hidden one: admin).
 * ``GET  /api/faces/face/{face_id}/thumb``: the small square picture of one
   face, for an ``<img>`` (``require_device_media``), made by the paced
@@ -182,6 +186,14 @@ async def hidden_groups(request: Request) -> dict[str, Any]:
     async with session_scope() as s:
         await _require_on(s)
         return {"groups": await faces.unnamed_groups(s, hidden=True)}
+
+
+@router.get("/suggestions", dependencies=READ)
+async def suggestions(request: Request) -> dict[str, Any]:
+    admin = await devices_api.caller_is_admin(request)
+    async with session_scope() as s:
+        await _require_on(s)
+        return {"suggestions": await faces.suggestions(s, named=admin)}
 
 
 @router.get("/groups/{group_id}", dependencies=READ)
@@ -451,6 +463,23 @@ async def split(request: Request, body: dict[str, Any] = Body(...)) -> dict[str,
             return await faces.split_faces(s, ids)
         except faces.Refused as e:
             raise _http(e) from None
+
+
+@router.post("/not-same", dependencies=WRITE)
+async def not_same(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    ids = _ids(body.get("faces"), "faces", most=2)
+    if len(set(ids)) != 2:
+        raise HTTPException(status_code=422, detail="faces must be two different faces")
+    async with session_scope() as s:
+        await _require_on(s)
+        rows = (await s.execute(text(
+            "SELECT COALESCE(f.person_id, g.person_id) FROM media_faces f "
+            "LEFT JOIN face_groups g ON g.id = f.group_id WHERE f.id = ANY(:ids)"), {"ids": ids})).all()
+        if len(rows) != 2:
+            raise HTTPException(status_code=404, detail="no such face")
+        if any(r[0] is not None for r in rows):
+            await _require_admin(request, "answer about a named person's faces")
+        return await faces.not_same(s, ids[0], ids[1])
 
 
 # ─── forget my face ──────────────────────────────────────────────────────

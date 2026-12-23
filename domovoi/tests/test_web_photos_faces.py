@@ -179,6 +179,17 @@ return { before, after: items({}), shared: items({ shared: true }),
 """
 
 
+SAME_API = {
+    **FACES_API,
+    "GET /api/faces/suggestions": {"suggestions": [{
+        "into": {"group_id": 12, "person_id": None, "name": None, "faces": 4, "cover": UNNAMED},
+        "other": {"group_id": 13, "person_id": None, "name": None, "faces": 3,
+                  "cover": {**UNNAMED, "face_id": 41, "group_id": 13}}}]},
+    "POST /api/faces/merge": {"group_id": 12, "person_id": None, "merged": 1},
+    "POST /api/faces/not-same": {"faces": [31, 41]},
+}
+
+
 @pytest.fixture(scope="module")
 def driven(tmp_path_factory) -> dict:
     return _run({
@@ -231,6 +242,10 @@ def driven(tmp_path_factory) -> dict:
         "faces_home_more": _sc("PhotosPage", FACES_API, _snap("await h.click({ type: 'button', text: 'show more' });"),
                                admin=False, hash_="photos/people"),
         "faces_home_admin": _sc("PhotosPage", FACES_API, _snap(), hash_="photos/people"),
+        "same_person": _sc("PhotosPage", SAME_API, _snap(
+            "await h.click({ type: 'button', text: 'Yes, same person' });"), admin=False, hash_="photos/people"),
+        "not_same": _sc("PhotosPage", SAME_API, _snap(
+            "await h.click({ type: 'button', text: 'No' });"), admin=False, hash_="photos/people"),
         "person_household": _sc("PhotosPage", FACES_API, _snap(
             "await h.click({ type: 'button', text: 'not this person' });"), admin=False, hash_="photos/people/person/7"),
         "person_confirm": _sc("PhotosPage", FACES_API, _snap(
@@ -539,3 +554,13 @@ def test_turning_faces_off_asks_and_says_the_forget_list_is_kept(driven) -> None
     assert "This deletes every face and group: 9 saved faces" in o["blob"]
     assert "People who asked to be forgotten stay forgotten: their forget list is kept" in o["blob"]
     assert "aren’t learned again if faces are turned back on" in o["blob"]
+
+
+def test_same_person_is_answered_in_one_tap(driven) -> None:
+    for name, path, body in (("same_person", "/api/faces/merge", {"into": 12, "groups": [13]}),
+                             ("not_same", "/api/faces/not-same", {"faces": [31, 41]})):
+        o = driven[name]
+        assert "same person?" in o["blob"]
+        assert [c["body"] for c in o["calls"] if c["path"] == path] == [body], name
+    # Nothing to ask, no card.
+    assert "same person?" not in driven["faces_home"]["blob"]

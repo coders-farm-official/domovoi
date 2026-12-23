@@ -361,3 +361,66 @@ async def test_people_come_with_their_best_face_and_its_small_picture(fh, monkey
     async with session_scope() as s:
         await s.execute(text("DELETE FROM media_faces"))
         assert await F.sweep_crops(s) == 1
+
+
+def _lean(a, cos: float):
+    """A unit vector exactly ``cos`` alike to ``a``."""
+    import numpy as np
+
+    b = np.random.default_rng(int(cos * 1000)).standard_normal(a.shape).astype(np.float32)
+    a = a / np.linalg.norm(a)
+    b -= a * float(a @ b)
+    b /= np.linalg.norm(b)
+    return (a * cos + b * float(np.sqrt(1 - cos * cos))).astype(np.float32)
+
+
+@requires_db
+async def test_alike_groups_are_asked_about_and_no_is_remembered(fh, monkeypatch) -> None:  # noqa: F811
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+    from domovoi.tests.auth_testkit import HEADER, bearer, install_fake_db, web_client
+
+    install_fake_db(monkeypatch, admin=True, sessions={"adm"}, device_token="household")
+    a = _face_base()
+    b = _lean(a, 0.35)               # alike enough to ask, not to group
+    await _photos(fh, {f"a{i}.png": [a] for i in range(4)} | {f"b{i}.png": [b] for i in range(3)})
+    h = {HEADER: "household", "X-Requested-With": "t"}
+    admin = {**bearer("adm"), "X-Requested-With": "t"}
+    async with web_client(headers={}) as c:
+        async def asked(who):
+            r = await c.get("/api/faces/suggestions", headers=who)
+            assert r.status_code == 200, r.text
+            return r.json()["suggestions"]
+
+        assert (await c.get("/api/faces/suggestions")).status_code == 401
+        [q] = await asked(h)
+        assert (q["into"]["faces"], q["other"]["faces"]) == (4, 3)
+        assert "centroid" not in str(q) and "embedding" not in str(q)
+        pair = [q["into"]["cover"]["face_id"], q["other"]["cover"]["face_id"]]
+        assert (await c.post("/api/faces/not-same", headers=h, json={"faces": pair[:1] * 2})).status_code == 422
+        # A named person's pair is an admin's to see and answer.
+        named = await c.post(f"/api/faces/groups/{q['into']['group_id']}/name", headers=h,
+                             json={"name": "FT Sam"})
+        assert named.status_code == 200, named.text
+        assert await asked(h) == []
+        assert (await asked(admin))[0]["into"]["name"] == "FT Sam"
+        assert (await c.post("/api/faces/not-same", headers=h, json={"faces": pair})).status_code == 403
+        assert (await c.post("/api/faces/not-same", headers=admin, json={"faces": pair})).status_code == 200
+        assert await asked(admin) == []
+    async with session_scope() as s:
+        await F.delete_all(s)
+        assert (await s.execute(text("SELECT 1 FROM household_settings WHERE key = :k"),
+                                {"k": F.NOT_SAME_KEY})).first() is None
+
+
+@requires_db
+async def test_two_faces_in_one_picture_are_never_asked_about(fh) -> None:  # noqa: F811
+    from domovoi.db.session import session_scope
+
+    a = _face_base()
+    b = _lean(a, 0.35)
+    await _photos(fh, {f"{i}.png": [a, b] for i in range(3)})
+    async with session_scope() as s:
+        assert len(await F.unnamed_groups(s)) == 2
+        assert await F.suggestions(s, named=True) == []

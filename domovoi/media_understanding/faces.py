@@ -1059,7 +1059,8 @@ async def delete_all(s: Any) -> dict[str, int]:
     n = int((await s.execute(text("DELETE FROM media_faces"))).rowcount or 0)
     g = int((await s.execute(text("DELETE FROM face_groups"))).rowcount or 0)
     await s.execute(text(f"DELETE FROM media_item_stages WHERE analyser = '{ANALYSER}'"))
-    await s.execute(text("DELETE FROM household_settings WHERE key = :k"), {"k": STATE_KEY})
+    await s.execute(text("DELETE FROM household_settings WHERE key = ANY(:k)"),
+                    {"k": [STATE_KEY, NOT_SAME_KEY]})
     await strip_chat_results(s)
     drop_crops()
     return {"faces": n, "groups": g}
@@ -1112,6 +1113,105 @@ async def unnamed_groups(s: Any, *, more: bool = False, hidden: bool = False) ->
         "ORDER BY (g.from_house IS NOT NULL), count(f.id) DESC, g.id"),
         {"m": MODEL, "h": hidden, "min": 1 if (more or hidden) else SHOWN_MIN_FACES})).mappings().all()
     return await _with_covers(s, [dict(r) for r in rows])
+
+
+# ─── "same person?" ──────────────────────────────────────────────────────
+
+#: Two groups whose centres are at least this alike may be one person:
+#: below :data:`GROUP_MATCH`, so it is asked, never done.
+SUGGEST_MATCH = 0.30
+#: Questions at once, unnamed groups compared, and "no" answers kept.
+SUGGEST_MOST = 6
+SUGGEST_GROUPS_MAX = 500
+NOT_SAME_KEY = "media_faces_not_same"
+NOT_SAME_MAX = 2000
+
+
+async def _not_same(s: Any) -> list[list[int]]:
+    v = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"),
+                         {"k": NOT_SAME_KEY})).scalar()
+    if isinstance(v, str):
+        v = json.loads(v)
+    return v if isinstance(v, list) else []
+
+
+async def not_same(s: Any, face_a: int, face_b: int) -> dict[str, Any]:
+    """Remember "no, two different people" by a face of each: faces keep
+    their ids when the nightly pass regroups them, groups may not."""
+    old = [p for p in await _not_same(s) if sorted(p) != sorted((face_a, face_b))]
+    kept = (old + [[face_a, face_b]])[-NOT_SAME_MAX:]
+    await s.execute(text(
+        "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"), {"k": NOT_SAME_KEY, "v": json.dumps(kept)})
+    return {"faces": [face_a, face_b]}
+
+
+async def suggestions(s: Any, *, named: bool) -> list[dict[str, Any]]:
+    """Pairs of groups to ask "same person?" about, likest first: two
+    unnamed groups People shows, or one and a named person (``named``:
+    only an admin may merge those). Never two named people, a hidden
+    group, received faces, two groups that are together in one picture
+    (two people), a person a face was said not to be, or a pair answered
+    "no" before. Each unnamed group is in one question at most."""
+    rows = (await s.execute(text(
+        "SELECT g.id, g.person_id, g.centroid, count(f.id) AS faces, p.name FROM face_groups g "
+        "JOIN media_faces f ON f.group_id = g.id LEFT JOIN people p ON p.id = g.person_id "
+        "WHERE g.model = :m AND g.centroid IS NOT NULL AND NOT g.hidden AND g.from_house IS NULL "
+        "GROUP BY g.id, p.name HAVING g.person_id IS NOT NULL OR count(f.id) >= :min "
+        "ORDER BY (g.person_id IS NULL), count(f.id) DESC, g.id LIMIT :l"),
+        {"m": MODEL, "min": SHOWN_MIN_FACES, "l": SUGGEST_GROUPS_MAX})).all()
+    groups = [(int(r[0]), r[1], v, int(r[3]), r[4]) for r in rows
+              if (v := from_bytes(r[2])) is not None and (named or r[1] is None)]
+    if len(groups) < 2:
+        return []
+    E = np.stack([unit(g[2]) for g in groups])
+    sims = E @ E.T
+    pairs = [(float(sims[i, j]), i, j) for i, j in zip(*np.nonzero(np.triu(sims >= SUGGEST_MATCH, 1)))
+             if groups[i][1] is None or groups[j][1] is None]
+    if not pairs:
+        return []
+    ids = [g[0] for g in groups]
+    together = {(int(a), int(b)) for a, b in (await s.execute(text(
+        "SELECT DISTINCT a.group_id, b.group_id FROM media_faces a JOIN media_faces b "
+        "ON b.item_id = a.item_id AND b.group_id <> a.group_id AND b.at_s IS NOT DISTINCT FROM a.at_s "
+        "WHERE a.group_id = ANY(:g) AND b.group_id = ANY(:g)"), {"g": ids})).all()}
+    rejected = {(int(g), int(p)) for g, p in (await s.execute(text(
+        "SELECT DISTINCT group_id, unnest(rejected_person_ids) FROM media_faces WHERE group_id = ANY(:g)"),
+        {"g": ids})).all()}
+    said = await _not_same(s)
+    if said:
+        where = {int(f): int(g) for f, g in (await s.execute(text(
+            "SELECT id, group_id FROM media_faces WHERE id = ANY(:f) AND group_id IS NOT NULL"),
+            {"f": [int(x) for p in said for x in p]})).all()}
+        for a, b in said:
+            if a in where and b in where:
+                together.add((where[a], where[b]))
+    used: set[int] = set()
+    chosen: list[tuple[int, int]] = []
+    for _sim, i, j in sorted(pairs, key=lambda p: -p[0]):
+        a, b = groups[i], groups[j]
+        # The named one, else the bigger, is what the other joins.
+        if b[1] is not None or (a[1] is None and b[3] > a[3]):
+            a, b = b, a
+        if (a[0], b[0]) in together or (b[0], a[0]) in together or b[0] in used:
+            continue
+        if a[1] is None and a[0] in used:
+            continue
+        if a[1] is not None and (b[0], int(a[1])) in rejected:
+            continue
+        used.add(b[0])
+        if a[1] is None:
+            used.add(a[0])
+        chosen.append((i, j) if groups[i][0] == a[0] else (j, i))
+        if len(chosen) >= SUGGEST_MOST:
+            break
+    covers = await best_faces(s, [groups[k][0] for pair in chosen for k in pair])
+
+    def side(k: int) -> dict[str, Any]:
+        gid, pid, _c, n, name = groups[k]
+        return {"group_id": gid, "person_id": pid, "name": name, "faces": n, "cover": covers.get(gid)}
+
+    return [{"into": side(i), "other": side(j)} for i, j in chosen]
 
 
 async def _with_covers(s: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -189,6 +189,13 @@ and video already looked at.
   pauses whenever someone speaks.
 - Domovoi never exports face data; it is only in a database backup.
 
+**Same person?** Before anyone is named, one person can end up as several
+groups. People shows pairs that look alike, but not alike enough for
+Domovoi to join them itself: **Yes, same person** puts them together,
+**No** stops it asking about that pair. A pair with a named person in it
+is shown to an admin only. Two faces in the same picture are never asked
+about.
+
 ## Places
 
 Where a photo was taken says where you live and travel, so places are **off

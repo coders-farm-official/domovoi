@@ -55,7 +55,8 @@
  *   GET  /api/faces/groups/{id}               · a group's faces
  *   GET  /api/faces/people/{id}/items         · a person's photos and videos
  *   POST /api/faces/groups/{id}/name|hide, /face/{id}/confirm|not-this-person,
- *        /merge, /split, /people/{id}/forget
+ *        /merge, /split, /not-same, /people/{id}/forget
+ *   GET  /api/faces/suggestions               · "same person?" pairs
  * Thumbnails: /api/images/thumb (photos), /api/videos/poster (videos).
  */
 
@@ -783,9 +784,52 @@ const FacesMergeForm = ({ into, overview, busy, onMerge }) => {
   );
 };
 
-const FacesOverview = ({ admin, go }) => {
+/* "Same person?": pairs the house isn't sure enough to group itself, each
+ * answered in one tap. Nothing at all when there is nothing to ask. */
+const FacesSameCard = ({ fire, onDone }) => {
+  const { data, refresh } = useApiObject('/api/faces/suggestions', { quiet: true });
+  const [busy, setBusy] = React.useState(false);
+  const list = (data && data.suggestions) || [];
+  if (!list.length) return null;
+  const answer = async (fn, said) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fn();
+      if (said) fire(said, { tone: 'ok' });
+    } catch (e) { fire(`not done: ${facesErr(e)}`, { tone: 'warn' }); }
+    finally { setBusy(false); refresh(); onDone(); }
+  };
+  return (
+    <Card title="same person?" sub="these look alike, but Domovoi isn’t sure">
+      <div className="faces-same">
+        {list.map(({ into, other }) => (
+          <div key={`${into.group_id}:${other.group_id}`} className="faces-same-pair">
+            <div className="faces-row">
+              <FacesCrop face={into.cover} size={96}/>
+              <FacesCrop face={other.cover} size={96}/>
+            </div>
+            {into.name && <span className="photos-wrap">Is this {into.name}?</span>}
+            <div className="faces-face-acts">
+              <Button variant="primary" icon="check" disabled={busy}
+                      onClick={() => answer(() => apiPost('/api/faces/merge', { into: into.group_id, groups: [other.group_id] }), 'put together')}>
+                Yes, same person
+              </Button>
+              <Button icon="x" disabled={busy || !into.cover || !other.cover}
+                      onClick={() => answer(() => apiPost('/api/faces/not-same', { faces: [into.cover.face_id, other.cover.face_id] }))}>
+                No
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+};
+
+const FacesOverview = ({ admin, go, fire }) => {
   const [more, setMore] = React.useState(false);
-  const { data, error } = useApiObject(`/api/faces/people${more ? '?more=true' : ''}`, { quiet: true });
+  const { data, error, refresh } = useApiObject(`/api/faces/people${more ? '?more=true' : ''}`, { quiet: true });
   if (error && !data) return <div className="photos-muted">couldn’t load faces: {facesErr(error)}</div>;
   if (!data) return <div className="photos-muted">loading…</div>;
   const people = data.people || [];
@@ -793,6 +837,7 @@ const FacesOverview = ({ admin, go }) => {
   const min = data.shown_min_faces || 3;
   return (
     <>
+      <FacesSameCard fire={fire} onDone={() => { if (refresh) refresh(); }}/>
       <Card title="people" sub="named in your photos and videos">
         {people.length === 0
           ? <div className="photos-muted">nobody named yet</div>
@@ -1126,7 +1171,7 @@ const PhotosPeople = ({ rest }) => {
           </div>
         )}
         {back && <div className="faces-row">{back}</div>}
-        {view.at === 'home' && <FacesOverview admin={admin} go={go}/>}
+        {view.at === 'home' && <FacesOverview admin={admin} go={go} fire={fire}/>}
         {view.at === 'hidden' && (admin ? <FacesHidden go={go} fire={fire}/> : <div className="photos-muted">only an admin sees hidden groups</div>)}
         {view.at === 'group' && <FacesGroup key={`g${view.id}`} id={view.id} admin={admin} go={go} fire={fire}/>}
         {view.at === 'person' && <FacesPerson key={`p${view.id}`} id={view.id} admin={admin} go={go} fire={fire}/>}

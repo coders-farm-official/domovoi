@@ -3065,6 +3065,8 @@ span.photos-moment { cursor: default; }
 .faces-face { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .faces-face-acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .faces-face-label { display: block; }
+.faces-same { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 16px; }
+.faces-same-pair { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .faces-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 .faces-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .faces-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }

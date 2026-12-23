@@ -620,6 +620,7 @@ HOUSEHOLD_STATE_READS: dict[tuple[str, str], str] = {
     ("web", "/api/faces/status"): "whether faces are on, and how many faces and people",
     ("web", "/api/faces/people"): "the people with faces, and the unnamed groups",
     ("web", "/api/faces/hidden"): "the hidden (strangers') groups; admin inside",
+    ("web", "/api/faces/suggestions"): "which face groups look alike, with their faces",
     ("web", "/api/faces/groups/{group_id}"): "one group's faces: which photos, where in them",
     ("web", "/api/faces/people/{person_id}/items"): "every photo and video a person is in",
     ("web", "/api/faces/denylist"): "the forgotten faces' ids and dates; admin inside",
@@ -640,6 +641,7 @@ FACES_DEVICE_WRITES = [
     ("POST", "/api/faces/face/{face_id}/not-this-person"),
     ("POST", "/api/faces/merge"),
     ("POST", "/api/faces/split"),
+    ("POST", "/api/faces/not-same"),
     ("POST", "/api/faces/people/{person_id}/forget"),
     ("DELETE", "/api/faces/denylist/{entry_id}"),           # admin inside
 ]

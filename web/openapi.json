@@ -5622,6 +5622,29 @@
         }
       }
     },
+    "/api/faces/suggestions": {
+      "get": {
+        "tags": [
+          "faces"
+        ],
+        "summary": "Suggestions",
+        "operationId": "suggestions_api_faces_suggestions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Suggestions Api Faces Suggestions Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/faces/groups/{group_id}": {
       "get": {
         "tags": [
@@ -6137,6 +6160,51 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Split Api Faces Split Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/faces/not-same": {
+      "post": {
+        "tags": [
+          "faces"
+        ],
+        "summary": "Not Same",
+        "operationId": "not_same_api_faces_not_same_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Not Same Api Faces Not Same Post"
                 }
               }
             }
