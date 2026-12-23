@@ -1100,8 +1100,8 @@ it replaced (1001) instead of leaving it open and unread.
 
 The reads that tell a client what this Domovoi is and let a satellite sync
 itself — health, time, handlers, capabilities, the sounds / satellite-code
-/ wake-model channels, the dashboard's state snapshot — answer anything on
-the LAN. So does everything on a fresh install, until first-run setup
+/ wake-model channels — answer anything on the LAN (the core's state
+snapshot, `GET /v1/admin/snapshot`, is a device read). So does everything on a fresh install, until first-run setup
 completes: the pre-setup grace is what lets you set the thing up.
 
 Acting in a room is one step up, on the device tier above, and so is every
@@ -2654,11 +2654,15 @@ What the install flow *does* do (verified in
   `@open_endpoint` socket, a Starlette `WebSocketRoute` (which skips the
   gate) and any socket on the dashboard process are refused at load. The
   bundled
-  radio plugin opens no route without a credential (its stations reach a
-  room through the core's player relay, `GET /v1/player-relay/<token>`,
-  below). Its everyday mutations (play, favorite, edit, forget, simulcast
-  lookup) are `@device_endpoint` and its FCC bulk import keeps the admin
-  default.
+  radio plugin's everyday mutations (play, favorite, edit, forget,
+  simulcast lookup) and its reads of what the house listens to and searches
+  for (station search, the station list and each station, recents, detected
+  songs) are `@device_endpoint`, and its FCC bulk import keeps the admin
+  default. Four of its reads answer the LAN with no credential: the audio
+  stream the browser and phone players load by URL (like the other audio
+  streams), the sidebar's count of favorites, the tuner's state and the
+  import's progress. Its stations reach a room through the core's player
+  relay (`GET /v1/player-relay/<token>`, below).
 
 And the crucial caveat: **the manifest's permission flags and warnings are
 honesty devices, not enforcement.** A flag like `network = true` is the
@@ -2764,17 +2768,11 @@ the other:
   relative, `http(s)`, `mailto` and inline raster-image URLs in `href` /
   `src` (entity-decoded first, so `java&#115;cript:` is refused too). A
   link's `rel` is the sanitiser's own (`noopener noreferrer nofollow`,
-  written first), never the author's. One thing it still lets through, and
-  it is a privacy leak rather than a script (FE-5, not yet fixed): an image
-  with an absolute `http(s)` address — `![](https://…)` or a raw `<img>` —
-  loads when a note is previewed, so whoever wrote the note learns when,
-  and from which address, a household member opened it, and can make the
-  viewer's browser send a blind GET to another host on your network.
-  Previewing a note somebody else wrote is visiting a page they chose the
-  images for; limiting preview images to the server's own URLs is the fix
-  (a known limit). Chat replies render no images at all
-  (`web/static/chat_markdown.js`), so an answer from the language model
-  can't do this.
+  written first), never the author's. A note never loads a picture from a
+  website (FE-5): chat replies render no images at all
+  (`web/static/chat_markdown.js`), and the document editor keeps only
+  pictures embedded in the file (`data:image/…`). One pasted from a web page
+  is fetched once, by the browser that pasted it, and embedded.
   Without the sanitiser loaded there is no preview at all.
   `domovoi/tests/test_markdown_preview_sanitised.py` renders the real
   pipeline and asserts on what the preview would put in the page.

@@ -241,6 +241,7 @@ def build_router(ctx: Any) -> APIRouter:
     # ── Search (proxy to the station directory) ──────────────────────
 
     @router.get("/search", response_model=list[RadioStation])
+    @device_endpoint
     async def search_stations(
         q: str | None = Query(default=None, description="Name substring"),
         country_code: str | None = Query(default=None, description="ISO 2-letter"),
@@ -278,6 +279,7 @@ def build_router(ctx: Any) -> APIRouter:
     # ── Stations list + CRUD ──────────────────────────────────────────
 
     @router.get("/stations", response_model=list[RadioStation])
+    @device_endpoint
     async def list_stations(
         favorited_only: bool = Query(default=False),
         source: str | None = Query(default=None, description="online or fm"),
@@ -335,6 +337,7 @@ def build_router(ctx: Any) -> APIRouter:
     # ── Recent (the last few stations actually played) ────────────────
 
     @router.get("/recent", response_model=list[RadioStation])
+    @device_endpoint
     async def list_recent(
         limit: int = Query(default=_RECENT_LIMIT, ge=1, le=_RECENT_LIMIT),
     ) -> list[RadioStation]:
@@ -532,6 +535,7 @@ def build_router(ctx: Any) -> APIRouter:
         return result if isinstance(result, dict) else {"ok": True}
 
     @router.get("/stations/{station_id}", response_model=RadioStation)
+    @device_endpoint
     async def get_station(station_id: int) -> RadioStation:
         async with session_scope() as s:
             row = await s.execute(
@@ -750,6 +754,7 @@ def build_router(ctx: Any) -> APIRouter:
     # ── Detections feed ───────────────────────────────────────────────
 
     @router.get("/detections", response_model=list[RadioDetection])
+    @device_endpoint
     async def list_detections(
         station_id: int | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
