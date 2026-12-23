@@ -2647,6 +2647,8 @@ a.sat-hicon:hover, .sat-hmore:hover { background: var(--brand-soft); }
 .health-text { color: var(--fg); overflow-wrap: anywhere; }
 .health-items { display: block; margin-top: 2px; font-size: 12px; color: var(--fg-muted); }
 .health-when { color: var(--fg-muted); font-size: 11px; }
+.health-freeze { padding: 8px 0; border-top: 1px solid var(--border); }
+.health-freeze-stack { overflow-x: auto; white-space: pre; font-size: 11px; max-height: 260px; }
 .health-fix { justify-self: end; white-space: nowrap; font-size: 12px; }
 .health-sub { padding: 10px 16px 4px; border-top: 1px solid var(--border); font-size: 11px; color: var(--fg-muted); }
 .health-behind { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }

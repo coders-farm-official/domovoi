@@ -1491,6 +1491,11 @@ from domovoi.recent_problems_routes import router as recent_problems_router  # n
 
 app.include_router(recent_problems_router)
 
+# The times Domovoi froze or was restarted, an admin read (domovoi/freeze_report.py).
+from domovoi.freeze_routes import router as freeze_router  # noqa: E402
+
+app.include_router(freeze_router)
+
 # "This is the house now": an admin undoes a wrong copy mark once the old
 # data folder is gone (domovoi/house_copy_routes.py).
 from domovoi.house_copy_routes import router as house_copy_router  # noqa: E402

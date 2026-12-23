@@ -164,6 +164,7 @@ SECURITY_READ_TIER = [
     # last warnings and errors. Redacted, but they name rooms and what
     # failed, so nobody on the network reads them before an admin exists.
     ("GET", "/v1/admin/health/recent-problems"),
+    ("GET", "/v1/admin/health/freezes"),
     # Names the other house's folder.
     ("GET", "/v1/admin/docker-names/copy"),
 ]
