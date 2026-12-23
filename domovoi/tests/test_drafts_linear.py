@@ -20,6 +20,7 @@ import pytest
 
 from domovoi.doc_extract import plain
 from domovoi.drafts import blocks, layout, metrics, prompts
+from domovoi.tests.linear_time import assert_linear
 from web.backend.api import chat_drafts
 
 OLD_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -28,7 +29,6 @@ OLD_ITALIC = re.compile(r"(?<![A-Za-z0-9_*])([*_])(?![ \t])(.+?)(?<![ \t])\1(?![
 
 # The whole cap, or past it; the old code was off this by orders of magnitude.
 CAP = 200_000
-BUDGET_SEC = 1.0
 
 WORDS = ["rent", "May", "I", "can", "a_b", "2*3", "café", "naïve", "Acme,", "(see)", "Re:", "-", "•", "#"]
 MARKS = ["*", "_", "**", "__", "`", "***"]
@@ -173,42 +173,36 @@ def test_a_reply_is_trimmed_as_before() -> None:
 
 # ─── Quickly on the worst input ─────────────────────────────────────────────
 
-def _timed(fn, *args) -> None:
-    t0 = time.perf_counter()
-    fn(*args)
-    took = time.perf_counter() - t0
-    assert took < BUDGET_SEC, f"{fn.__name__} took {took:.2f}s"
-
-
 HOSTILE = {
-    "unclosed openers": " *a" * (CAP // 3),
-    "unclosed openers of both kinds": " *a _b" * (CAP // 6),
-    "nested openers": "(*_" * (CAP // 3),
-    "openers and line marks": " **a __b `c [d *e" * (CAP // 16),
-    "heading with a run of spaces": "# a" + " " * CAP + "b",
-    "heading with a run of hashes": "# a" + " #" * (CAP // 2) + "b",
-    "bullet with spaces": "-" + " " * CAP + "x",
+    "unclosed openers": lambda n: " *a" * (n // 3),
+    "unclosed openers of both kinds": lambda n: " *a _b" * (n // 6),
+    "nested openers": lambda n: "(*_" * (n // 3),
+    "openers and line marks": lambda n: " **a __b `c [d *e" * (n // 16),
+    "heading with a run of spaces": lambda n: "# a" + " " * n + "b",
+    "heading with a run of hashes": lambda n: "# a" + " #" * (n // 2) + "b",
+    "bullet with spaces": lambda n: "-" + " " * n + "x",
 }
 
 
 @pytest.mark.parametrize("name", sorted(HOSTILE))
 def test_a_hostile_draft_at_the_cap_parses_quickly(name: str) -> None:
-    _timed(blocks.parse, HOSTILE[name])
+    assert_linear(blocks.parse, lambda n: (HOSTILE[name](n),), CAP)
 
 
 def test_a_hostile_markdown_document_reads_quickly() -> None:
-    _timed(plain.blocks_of, "# a" + " " * CAP + "b", True)
+    assert_linear(plain.blocks_of, lambda n: ("# a" + " " * n + "b", True), CAP)
 
 
 def test_one_word_at_the_cap_lays_out_quickly() -> None:
     from domovoi.drafts import templates
 
-    _timed(layout.layout, "a" * CAP, templates.get("letter-block"))
+    template = templates.get("letter-block")
+    assert_linear(layout.layout, lambda n: ("a" * n, template), CAP)
 
 
 def test_blank_lines_at_the_cap_split_and_trim_quickly() -> None:
-    _timed(chat_drafts.split_sections, "x" + "\n" * CAP + "y")
-    _timed(prompts.clean, "\n" * CAP + "x")
+    assert_linear(chat_drafts.split_sections, lambda n: ("x" + "\n" * n + "y",), CAP)
+    assert_linear(prompts.clean, lambda n: ("\n" * n + "x",), CAP)
 
 
 # ─── Off the event loop ─────────────────────────────────────────────────────
