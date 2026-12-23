@@ -90,21 +90,55 @@ class _ZipCrypto:
         return bytes(out)
 
 
-def _zipcrypto(path: Path, name: str, data: bytes, password: str = PW) -> Path:
-    crc = zlib.crc32(data)
-    comp = zlib.compressobj(6, zlib.DEFLATED, -15)
-    body = comp.compress(data) + comp.flush()
-    header12 = os.urandom(11) + bytes([(crc >> 24) & 0xFF])
-    enc = _ZipCrypto(password.encode()).enc(header12 + body)
-    n = name.encode()
-    local = struct.pack("<4sHHHHHIIIHH", b"PK\x03\x04", 20, 1, 8, 0, 0x21, crc, len(enc), len(data), len(n), 0)
-    cd = struct.pack("<4sHHHHHHIIIHHHHHII", b"PK\x01\x02", 20, 20, 1, 8, 0, 0x21, crc, len(enc), len(data),
-                     len(n), 0, 0, 0, 0, 0, 0)
-    blob = local + n + enc
-    cd_full = cd + n
-    eocd = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(cd_full), len(blob), 0)
-    path.write_bytes(blob + cd_full + eocd)
+def _compressed(data: bytes, method: int) -> bytes:
+    if method == zipfile.ZIP_STORED:
+        return data
+    comp = zipfile._get_compressor(method)
+    return comp.compress(data) + comp.flush()
+
+
+def _zipcrypto(path: Path, name: str, data: bytes, password: str = PW, *,
+               method: int = zipfile.ZIP_DEFLATED, more: dict[str, bytes] | None = None,
+               damage: str = "", encrypt: bool = True) -> Path:
+    """A ZipCrypto zip of ``name`` and then ``more``. The 11 "random" header
+    bytes are fixed, so which wrong passwords pass the check is too. Member
+    ``damage`` has its compressed bytes overwritten before encryption."""
+    blob = cd = b""
+    members = {name: data, **(more or {})}
+    for member, plain in members.items():
+        crc = zlib.crc32(plain)
+        body = _compressed(plain, method)
+        if member == damage:
+            body = b"\xff" * len(body)
+        if encrypt:
+            header12 = bytes(range(1, 12)) + bytes([(crc >> 24) & 0xFF])
+            body = _ZipCrypto(password.encode()).enc(header12 + body)
+        n = member.encode()
+        flag = 1 if encrypt else 0
+        cd += struct.pack("<4sHHHHHHIIIHHHHHII", b"PK\x01\x02", 20, 20, flag, method, 0, 0x21, crc, len(body),
+                          len(plain), len(n), 0, 0, 0, 0, 0, len(blob)) + n
+        blob += struct.pack("<4sHHHHHIIIHH", b"PK\x03\x04", 20, flag, method, 0, 0x21, crc, len(body),
+                            len(plain), len(n), 0) + n + body
+    eocd = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, len(members), len(members), len(cd), len(blob), 0)
+    path.write_bytes(blob + cd + eocd)
     return path
+
+
+def _wrong_passwords_that_pass_the_check(path: Path, count: int) -> list[str]:
+    """Wrong passwords that get past ZipCrypto's one-byte check (about 1 in
+    256 does): zipfile opens the first member with them."""
+    found: list[str] = []
+    with zipfile.ZipFile(path) as z:
+        zi = z.infolist()[0]
+        for i in range(100_000):
+            try:
+                z.open(zi, pwd=f"wrong {i}".encode()).close()
+            except RuntimeError:
+                continue
+            found.append(f"wrong {i}")
+            if len(found) == count:
+                return found
+    raise AssertionError("no wrong password passed the check byte")
 
 
 def _lie_about_size(path: Path, name: str, declared: int) -> None:
@@ -285,6 +319,62 @@ def test_strong_encryption_is_refused(tmp_path):
     z.write_bytes(bytes(raw))
     with pytest.raises(safe.Refused, match="kind of encryption"):
         safe.SafeZip(z, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True)
+
+
+_METHODS = [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA]
+_TEXT = b"zipcrypto " * 300
+
+
+@pytest.mark.parametrize("method", _METHODS)
+def test_zipcrypto_wrong_password_past_the_check_byte_is_a_wrong_password(tmp_path, method):
+    z = _zipcrypto(tmp_path / "x.zip", "a.txt", _TEXT, method=method)
+    with safe.SafeZip(z, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True) as sz:
+        zi = sz.zf.infolist()[0]
+        for pw in _wrong_passwords_that_pass_the_check(z, 8):
+            with pytest.raises(safe.WrongPassword):
+                b"".join(sz.stream(zi, pw))
+        assert b"".join(sz.stream(zi, PW)) == _TEXT
+
+
+@pytest.mark.parametrize("method", _METHODS[1:])
+def test_zipcrypto_damage_is_damage_once_the_password_has_opened_a_part(tmp_path, method):
+    z = _zipcrypto(tmp_path / "x.zip", "a.txt", _TEXT, method=method, more={"b.txt": _TEXT[::-1]},
+                   damage="b.txt")
+    with safe.SafeZip(z, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True) as sz:
+        good, bad = sz.zf.infolist()
+        # Nothing proven yet: damage and a wrong password look the same.
+        with pytest.raises(safe.WrongPassword):
+            b"".join(sz.stream(bad, PW))
+        assert b"".join(sz.stream(good, PW)) == _TEXT
+        with pytest.raises(safe.Refused, match="is damaged"):
+            b"".join(sz.stream(bad, PW))
+
+
+def test_zipcrypto_an_empty_part_does_not_prove_a_password(tmp_path):
+    z = _zipcrypto(tmp_path / "x.zip", "empty.txt", b"", method=zipfile.ZIP_STORED, more={"b.txt": _TEXT})
+    pw = _wrong_passwords_that_pass_the_check(z, 1)[0]
+    with safe.SafeZip(z, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True) as sz:
+        empty, other = sz.zf.infolist()
+        assert b"".join(sz.stream(empty, pw)) == b""
+        with pytest.raises(safe.WrongPassword):
+            b"".join(sz.stream(other, pw))
+
+
+@pytest.mark.parametrize("method", _METHODS[1:])
+def test_damage_in_an_unlocked_zip_is_damage_even_with_a_password(tmp_path, method):
+    z = _zipcrypto(tmp_path / "x.zip", "a.txt", _TEXT, method=method, damage="a.txt", encrypt=False)
+    with safe.SafeZip(z, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True) as sz:
+        for pw in (None, PW):
+            with pytest.raises(safe.Refused, match="is damaged"):
+                b"".join(sz.stream(sz.zf.infolist()[0], pw))
+
+
+def test_extract_with_a_wrong_password_past_the_check_byte_leaves_nothing(tmp_path):
+    z = _zipcrypto(tmp_path / "x.zip", "a.txt", _TEXT)
+    with pytest.raises(safe.WrongPassword):
+        files_archive._extract(z, tmp_path, _wrong_passwords_that_pass_the_check(z, 1)[0])
+    assert _leftovers(tmp_path) == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.zip"]
 
 
 # ─── _extract end to end (no HTTP) ───────────────────────────────────────
