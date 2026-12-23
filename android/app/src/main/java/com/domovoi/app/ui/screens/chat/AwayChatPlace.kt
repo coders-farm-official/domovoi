@@ -276,16 +276,29 @@ internal fun awayRetryable(code: String): Boolean = code !in setOf("too_long", "
 /** The top line of an away conversation: the link while it connects or
  *  can't ([link]), else a chat-wide [line] (a history that couldn't be
  *  read). A failure that belongs to a message is said under that message
- *  instead ([failedUnderMessage]: the newest message carries it). */
-internal fun awayTopLine(link: AwayLink, line: String?, failedUnderMessage: Boolean, reconnecting: Boolean = false): String? =
+ *  instead ([failedUnderMessage]: the newest message carries it). With the
+ *  newest reply already on screen ([answered]) nothing is waiting to
+ *  connect, so "Connecting…" is not said over it. */
+internal fun awayTopLine(
+    link: AwayLink,
+    line: String?,
+    failedUnderMessage: Boolean,
+    reconnecting: Boolean = false,
+    answered: Boolean = false,
+): String? =
     if (reconnecting) {
         // A message is waiting for the house: the one plain line, not each try's.
         AwayText.RECONNECTING
     } else when (link) {
-        is AwayLink.Connecting -> link.line
+        is AwayLink.Connecting -> if (answered) null else link.line
         is AwayLink.Failed -> if (failedUnderMessage) null else link.line
         else -> null
     } ?: line
+
+/** Whether the newest message is a reply with text in it. An empty one is a
+ *  reply still waited for. */
+internal fun awayAnswered(newest: LiveMessage?): Boolean =
+    newest != null && newest.role != "user" && newest.content.isNotEmpty()
 
 @Composable
 private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: ChatFrame, hooks: AwayRecheckHooks, onCreated: () -> Unit) {
@@ -779,7 +792,12 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         })
         com.domovoi.app.away.awayAiOffNotice(aiOff, aiOffNotice)?.let { AiOffNotice(it) }
         val failedLast = entries.lastOrNull()?.let { it.failed != null || it.note != null } == true
-        AwayText.withCountdown(awayTopLine(link, line, failedLast, reconnecting = awayReconnectingLine(reconnecting) != null), secondsLeft)?.let {
+        val top = awayTopLine(
+            link, line, failedLast,
+            reconnecting = awayReconnectingLine(reconnecting) != null,
+            answered = awayAnswered(entries.lastOrNull()?.m),
+        )
+        AwayText.withCountdown(top, secondsLeft)?.let {
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,
