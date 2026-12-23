@@ -61,6 +61,17 @@ final class RoomsModelsTests: XCTestCase {
 
     /// The **stub house's own seed** shape: nine keys, which is also every
     /// older server. Every absent field has to be a default.
+    func testRingingPersonDecodesAndIsFalseWhenAbsent() throws {
+        let on = try decode(RoomsSatellite.self, #"{"room_id":"kitchen","status":"online","ringing_person":true}"#)
+        XCTAssertTrue(on.ringingPerson)
+        let off = try decode(RoomsSatellite.self, #"{"room_id":"kitchen","status":"online","ringing_person":false}"#)
+        XCTAssertFalse(off.ringingPerson)
+        let nul = try decode(RoomsSatellite.self, #"{"room_id":"kitchen","status":"online","ringing_person":null}"#)
+        XCTAssertFalse(nul.ringingPerson)
+        let absent = try decode(RoomsSatellite.self, #"{"room_id":"kitchen","status":"online"}"#)
+        XCTAssertFalse(absent.ringingPerson)
+    }
+
     func testTheNineFieldRowDecodesAndEveryAbsentFieldIsADefault() throws {
         let rows = try decode([RoomsSatellite].self, """
         [{"room_id":"kitchen","status":"online","last_connected_at":"2026-11-02T18:00:00Z",
