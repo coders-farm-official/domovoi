@@ -100,6 +100,9 @@ class Prefs(
 
     /** Who hears that a server was forgotten ([onServerForgotten]). */
     private val serverForgotten = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+
+    /** Who hears that the person left a server ([onOwnerLeft]). */
+    private val ownerLeft = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
     private val houseForgotten = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
 
     /** Who this phone's requests are made as on the active server, and the
@@ -872,6 +875,13 @@ class Prefs(
         houseForgotten += hook
     }
 
+    /** Run [hook] with a server's address when the person this phone was
+     *  there stops being it ("not me", someone else claims it, released),
+     *  whether or not that server is the active one. */
+    fun onOwnerLeft(hook: (String) -> Unit) {
+        ownerLeft += hook
+    }
+
     /** Run [hook] with the (normalised) address of every server this phone
      *  forgets, after Prefs has forgotten it (AppContainer: the listening
      *  outbox), as the iPhone does. */
@@ -1025,6 +1035,8 @@ class Prefs(
     override fun rememberDeviceOwner(server: String, owner: DeviceOwner?, claimKey: String?) {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return
+        val was = _deviceOwners.value[clean]
+        if (was != null && was.id != owner?.id) ownerLeft.forEach { hook -> runCatching { hook(clean) } }
         val owners = if (owner == null) _deviceOwners.value - clean else _deviceOwners.value + (clean to owner)
         if (owners != _deviceOwners.value) {
             _deviceOwners.value = owners
@@ -1415,10 +1427,18 @@ class Prefs(
 
     /** Written at once (commit): the house answered for these keys only. */
     @Synchronized
-    override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean {
+    override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean =
+        writeAwayEnrolment(server, e, houseGone = e == null)
+
+    /** The at-home check setting away chat up again: the keys go, the house
+     *  does not (unsent messages stay). */
+    @Synchronized
+    override fun dropAwayKeysForSetUpAgain(server: String): Boolean = writeAwayEnrolment(server, null, houseGone = false)
+
+    private fun writeAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?, houseGone: Boolean): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (e == null) awayWipes++
-        if (e == null) com.domovoi.app.away.AwayLinks.houseGone(clean)
+        if (houseGone) com.domovoi.app.away.AwayLinks.houseGone(clean)
         // Any wipe of the enrolment (chat off, unpair, ...) resets the DAC2 pin.
         if (e == null) clearAwayPin(clean)
         if (clean.isBlank()) return false

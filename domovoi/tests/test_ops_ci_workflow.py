@@ -70,10 +70,11 @@ def test_permissions_are_declared_and_read_only(path: Path) -> None:
         perms_job = job.get("permissions", perms)
         assert isinstance(perms_job, dict), f"{path.name}:{job_name} permissions must be a mapping"
         for scope, level in {**perms, **perms_job}.items():
-            # The one write with secrets: release.yml's `release` job, which
-            # runs in the approval-gated `release` environment, may write
-            # contents (tag, release/<tag>, release, stable).
-            if (path.name, job_name, scope, level) == ("release.yml", "release", "contents", "write"):
+            # The writes with secrets: release.yml's `sign-app` and `release`
+            # jobs, each in the approval-gated `release` environment, may
+            # write contents (tags, release/<tag>, release, stable).
+            if (path.name, job_name, scope, level) in (("release.yml", "sign-app", "contents", "write"),
+                                                       ("release.yml", "release", "contents", "write")):
                 assert job.get("environment") in ("release", {"name": "release"}), \
                     "release.yml's writing job must run in the release environment"
                 continue

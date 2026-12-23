@@ -7,12 +7,17 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('node:fs')
+const dgram = require('node:dgram')
+const readline = require('node:readline')
+const { EventEmitter } = require('node:events')
+const { execFile, execFileSync, spawn } = require('node:child_process')
 
 const probe = require('../src/probe')
 const stun = require('../src/stun')
 const nat = require('../src/nat')
 const upnp = require('../src/upnp')
 const control = require('../src/control')
+const { Helper, installStop } = require('../src/main')
 
 const V = JSON.parse(fs.readFileSync(path.join(__dirname, 'vectors.json'), 'utf8'))
 const H = s => Buffer.from(s, 'hex')
@@ -113,8 +118,9 @@ test('the router: upnpc and natpmpc output, map and read back, unmap', async () 
   assert.deepEqual(await r.detect(), { router: 'upnp', external: '203.0.113.7' })
   assert.deepEqual(await r.map(6372), { ok: true, externalPort: 6372 })
   assert.ok(calls.includes('upnpc -e Domovoi fast transfer -a 192.168.1.20 6372 6372 UDP 3600'))
+  outputs['upnpc -d 6372 UDP'] = ''
   await r.unmap()
-  assert.equal(calls.at(-1), 'upnpc -d 6372 UDP')
+  assert.deepEqual(calls.slice(-3), ['upnpc -l', 'upnpc -d 6372 UDP', 'upnpc -l'])
   await assert.rejects(r.map(80), /port/)
 
   const pmp = new upnp.Router({
@@ -249,8 +255,205 @@ test('the router removes a stale mapping by port, with either tool', async () =>
   const calls = []
   const r = new upnp.Router({ run: async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { ok: cmd === 'natpmpc', out: '' } } })
   assert.deepEqual(await r.unmapStale(6372), { ok: true })
-  assert.deepEqual(calls, ['upnpc -d 6372 UDP', 'natpmpc -a 6372 0 udp 0'])
+  // The NAT-PMP removal names OUR private port and public port 0 (RFC 6886):
+  // private port 0 would remove every UDP mapping of this computer.
+  assert.deepEqual(calls, ['upnpc -l', 'natpmpc -a 0 6372 udp 0'])
   await assert.rejects(r.unmapStale(80), /port/)
   const none = new upnp.Router({ run: async () => ({ ok: false, out: '' }) })
   assert.deepEqual(await none.unmapStale(6372), { ok: false })
+})
+
+// ─── Removing the router mapping: only ours, only confirmed, also when the
+// helper is stopped by a signal or in the middle of asking for it. The last
+// test runs the real natpmpc (libnatpmp) against a tiny gateway that
+// follows RFC 6886's removal rules. ──────────────────────────────────────
+
+const UPNP_STATUS = 'Found valid IGD : http://192.168.1.1:5000/ctl/IPConn\nLocal LAN ip address : 192.168.1.20\nExternalIPAddress = 203.0.113.7\n'
+
+test('a removal that fails stays noted and is tried again; one already gone is confirmed', async () => {
+  let listedNow = true
+  let deletes = 0
+  const r = new upnp.Router({
+    run: async (cmd, args) => {
+      if (args[0] === '-s') return { ok: true, out: UPNP_STATUS }
+      if (args[0] === '-l') return { ok: true, out: listedNow ? ' 0 UDP  6372->192.168.1.20:6372  x\n' : ' i protocol exPort->inAddr:inPort\n' }
+      if (args[0] === '-d') { deletes++; return { ok: false, out: '' } }
+      return { ok: true, out: '' }
+    }
+  })
+  await r.detect()
+  assert.equal((await r.map(6372)).ok, true)
+  assert.deepEqual(await r.unmap(), { ok: false })
+  assert.deepEqual(await r.unmap(), { ok: false })
+  assert.equal(deletes, 2)
+  listedNow = false
+  assert.deepEqual(await r.unmap(), { ok: true })
+  assert.deepEqual(await r.unmap(), { ok: true })
+  assert.equal(deletes, 2) // gone: not deleted again, nothing noted any more
+})
+
+test('a port another computer holds is never deleted: not after a refused add, not by the sweep', async () => {
+  const calls = []
+  const theirs = ' 0 UDP  6372->192.168.1.50:6372  \'Domovoi fast transfer\' \'\' 3600\n'
+  const r = new upnp.Router({
+    run: async (cmd, args) => {
+      calls.push(args[0])
+      if (args[0] === '-s') return { ok: true, out: UPNP_STATUS }
+      if (args[0] === '-e') return { ok: false, out: 'AddPortMapping failed with code 718' }
+      if (args[0] === '-l') return { ok: true, out: theirs }
+      return { ok: cmd === 'upnpc', out: '' }
+    }
+  })
+  await r.detect()
+  assert.equal((await r.map(6372)).ok, false)
+  assert.deepEqual(await r.unmap(), { ok: true })
+  assert.deepEqual(await r.unmapStale(6372, ['192.168.1.20']), { ok: true })
+  assert.ok(!calls.includes('-d'), calls.join(' '))
+})
+
+test('a removal asked before the add starts (the caller hung up) means no add', async () => {
+  let mapped = 0
+  let found
+  const router = new upnp.Router({ run: async () => ({ ok: true, out: '' }) })
+  router.detect = () => new Promise(resolve => { found = resolve })
+  router.map = async () => { mapped++; return { ok: true } }
+  const out = []
+  const h = new Helper({ port: 6372, write: o => out.push(o), log: () => {}, router, localAddresses: () => ({ lan: ['192.168.1.20'], ipv6: [] }) })
+  h.bound = true
+  const probing = h.handle(JSON.stringify({ id: 1, op: 'probe-nat', stun: [], router: true, map: true }))
+  await new Promise(resolve => setImmediate(resolve))
+  await h.handle(JSON.stringify({ id: 2, op: 'upnp-unmap' }))
+  found({ router: 'upnp', external: null })
+  await probing
+  assert.equal(mapped, 0)
+})
+
+test('a removal asked while the add is still going removes it once it is made', async () => {
+  const calls = []
+  let answer
+  const r = new upnp.Router({
+    run: (cmd, args) => {
+      calls.push(args[0])
+      if (args[0] === '-s') return Promise.resolve({ ok: true, out: UPNP_STATUS })
+      if (args[0] === '-e') return new Promise(resolve => { answer = resolve })
+      if (args[0] === '-l') return Promise.resolve({ ok: true, out: calls.includes('-d') ? '' : ' 0 UDP  6372->192.168.1.20:6372  x\n' })
+      return Promise.resolve({ ok: true, out: '' })
+    }
+  })
+  await r.detect()
+  const adding = r.map(6372)
+  const removing = r.unmap()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(!calls.includes('-d'), 'not before the router answered the add')
+  answer({ ok: true, out: '' })
+  assert.equal((await adding).ok, true)
+  assert.deepEqual(await removing, { ok: true })
+  assert.ok(calls.includes('-d'))
+})
+
+test('a helper that does not hold its port never maps it', async () => {
+  let mapped = 0
+  const out = []
+  const h = new Helper({
+    port: 6372, write: o => out.push(o), log: () => {}, localAddresses: () => ({ lan: ['192.168.1.20'], ipv6: [] }),
+    router: { detect: async () => ({ router: 'upnp', external: null }), map: async () => { mapped++; return { ok: true } }, unmap: async () => ({ ok: true }) }
+  })
+  h.bound = false
+  await h.handle(JSON.stringify({ id: 1, op: 'probe-nat', stun: [], router: true, map: true }))
+  assert.equal(out[0].ev, 'nat-report')
+  assert.equal(out[0].mapping_ok, null)
+  assert.equal(mapped, 0)
+})
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`${signal} removes the mapping once, then exits`, async () => {
+    const proc = new EventEmitter()
+    const seen = []
+    proc.exit = code => seen.push(`exit ${code}`)
+    let stops = 0
+    const stop = installStop({ shutdown: async () => { stops++; seen.push('shutdown') } }, proc)
+    proc.emit(signal)
+    proc.emit(signal)
+    await stop()
+    assert.equal(stops, 1)
+    assert.deepEqual(seen, ['shutdown', 'exit 0'])
+  })
+}
+
+test('the real helper exits cleanly on SIGTERM', { skip: process.platform === 'win32' && 'no signals on Windows', timeout: 30000 }, async () => {
+  const port = 20000 + Math.floor(Math.random() * 20000)
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'main.js'), '--port', String(port)], { stdio: ['pipe', 'pipe', 'ignore'] })
+  const lines = readline.createInterface({ input: child.stdout })
+  await new Promise(resolve => lines.once('line', resolve)) // ready
+  const gone = new Promise(resolve => child.on('exit', (code, sig) => resolve({ code, sig })))
+  child.kill('SIGTERM')
+  assert.deepEqual(await gone, { code: 0, sig: null })
+})
+
+// ─── The real natpmpc against an RFC 6886 gateway ────────────────────────
+
+function hasNatpmpc () {
+  try {
+    execFileSync('natpmpc', ['-h'], { stdio: 'ignore', timeout: 5000 })
+    return true
+  } catch (err) {
+    return err.code !== 'ENOENT'
+  }
+}
+
+// RFC 6886 3.3 and 3.4: a request with lifetime 0 removes the mapping of
+// that INTERNAL port, and with internal port 0 every mapping of that
+// protocol the asking computer has.
+function gateway (mappings) {
+  const sock = dgram.createSocket('udp4')
+  const requests = []
+  sock.on('message', (m, from) => {
+    const reply = Buffer.alloc(m[1] === 0 ? 12 : 16)
+    reply[1] = 128 + m[1]
+    reply.writeUInt32BE(1, 4) // seconds since the gateway started
+    if (m[1] === 0) {
+      // A public one: Debian's natpmpc stops at a reserved address.
+      Buffer.from([9, 9, 9, 9]).copy(reply, 8)
+    } else {
+      const req = { op: m[1], internal: m.readUInt16BE(4), external: m.readUInt16BE(6), lifetime: m.readUInt32BE(8) }
+      requests.push(req)
+      if (req.lifetime === 0) {
+        if (req.internal === 0) mappings.clear()
+        else mappings.delete(req.internal)
+      } else mappings.add(req.internal)
+      reply.writeUInt16BE(req.internal, 8)
+      reply.writeUInt16BE(req.lifetime ? req.external : 0, 10)
+      reply.writeUInt32BE(req.lifetime, 12)
+    }
+    sock.send(reply, from.port, from.address)
+  })
+  return new Promise(resolve => sock.bind(5351, '127.0.0.1', () => resolve({ sock, requests })))
+}
+
+test('with the real natpmpc, removal takes away only our own mapping', { skip: !hasNatpmpc() && 'natpmpc is not installed here', timeout: 60000 }, async () => {
+  const mappings = new Set([5000]) // another program's, on this computer
+  const { sock, requests } = await gateway(mappings)
+  const said = [] // what natpmpc printed, for a failure's message
+  const run = (cmd, args) => new Promise(resolve => {
+    if (cmd !== 'natpmpc') return resolve({ ok: false, out: '' })
+    execFile(cmd, ['-g', '127.0.0.1', ...args], { timeout: 10000 }, (err, stdout, stderr) => {
+      said.push(`${args.join(' ')} -> ${err ? err.code || err.signal : 0}: ${stdout}${stderr}`)
+      resolve({ ok: !err, out: String(stdout) })
+    })
+  })
+  try {
+    const r = new upnp.Router({ run })
+    r.kind = 'natpmp'
+    const made = await r.map(6372)
+    assert.equal(made.ok, true, said.join('\n'))
+    assert.deepEqual([...mappings].sort(), [5000, 6372])
+    assert.deepEqual(await r.unmap(), { ok: true })
+    assert.deepEqual([...mappings], [5000])
+    assert.deepEqual(requests.at(-1), { op: 1, internal: 6372, external: 0, lifetime: 0 })
+    mappings.add(6372)
+    assert.deepEqual(await r.unmapStale(6372), { ok: true })
+    assert.deepEqual([...mappings], [5000])
+  } finally {
+    sock.close()
+  }
 })
