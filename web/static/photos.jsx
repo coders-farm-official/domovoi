@@ -654,8 +654,7 @@ const PhotosPage = () => {
 /* ── People (the faces) ──────────────────────────────────────────────── */
 
 /* The server's small square picture of one face in a photo. */
-const facesCropUrl = (face) => withDeviceToken(
-  `${API_BASE}/api/faces/face/${face.face_id}/thumb${face.v ? `?v=${encodeURIComponent(face.v)}` : ''}`);
+const facesCropUrl = (face) => withDeviceToken(`${API_BASE}/api/faces/face/${face.face_id}/thumb`);
 
 /* Loads when it scrolls near; a picture not made yet (204) loads when the
  * worker says it is saved. */

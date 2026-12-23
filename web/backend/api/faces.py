@@ -63,7 +63,6 @@ someone else.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import threading
@@ -71,7 +70,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Path as PathParam, Query, Request
 from sqlalchemy import text
 
 from domovoi import executors, image_safety
@@ -266,10 +265,11 @@ def _crop(src: Path, dest: Path, box: list[float]) -> media_thumbs.Outcome:
 
 
 @router.get("/face/{face_id}/thumb", dependencies=MEDIA)
-async def face_thumb(face_id: int, request: Request, v: str | None = Query(None, max_length=64)):
+async def face_thumb(request: Request, face_id: int = PathParam(..., ge=1, le=2**62)):
     """``204`` with ``no-store`` until the picture is made
-    (``media_thumbs.ready`` then names ``{"kind": "face", "path": "<id>"}``);
-    ``immutable`` when ``v`` is the one the face was listed with."""
+    (``media_thumbs.ready`` then names ``{"kind": "face", "path": "<id>"}``).
+    Never kept for good: the browser asks each time (``304`` while it is
+    the same), so a forgotten face or faces off stops being shown."""
     async with session_scope() as s:
         await _require_on(s)
         row = (await s.execute(text(
@@ -282,16 +282,23 @@ async def face_thumb(face_id: int, request: Request, v: str | None = Query(None,
     box = [float(x) for x in box]
     lib = await images_api._resolve_library(library_id)
     target = images_api._resolve_image(lib, rel)
-    version = faces.face_version(size_bytes, mtime, box)
-    key = hashlib.sha1(f"face|{library_id}|{rel}|{version}".encode()).hexdigest()
+    key = faces.crop_key(library_id, rel, size_bytes, mtime, box)
     out = faces.crops_dir() / f"{key}.webp"
+
+    async def make() -> media_thumbs.Outcome:
+        # The queue may run this after the face was forgotten.
+        async with session_scope() as s:
+            still = (await switches.read(s))["faces"] and (await s.execute(
+                text("SELECT 1 FROM media_faces WHERE id = :f"), {"f": face_id})).first() is not None
+        if not still:
+            return "retry"
+        # A picture received from a friend house is never opened here (F2).
+        return await received_files.unless_received(
+            lib.id, lib.root_path, target, lambda: executors.run("pictures", _crop, target, out, box))
+
     return media_thumbs.answer(
         key=key, kind="face", out=out, sentinel=out.with_suffix(".none"), media_type="image/webp",
-        request_v=key if v == version else v, if_none_match=request.headers.get("if-none-match"),
-        # A picture received from a friend house is never opened here (F2).
-        make=lambda: received_files.unless_received(
-            lib.id, lib.root_path, target,
-            lambda: executors.run("pictures", _crop, target, out, box)),
+        request_v=None, if_none_match=request.headers.get("if-none-match"), make=make,
         ident={"kind": "face", "library_id": "", "path": str(face_id)},
         est_bytes=min(int(size_bytes), media_thumbs.THUMB_READ_CAP),
     )

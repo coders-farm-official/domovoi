@@ -3910,6 +3910,14 @@ and videos → Recognize faces). The code is
   a person (the admin's delete, or voice "forget me") deletes their
   groups, and their faces become unnamed: no confirmation is kept on a
   face of nobody.
+* **The face tiles' small pictures** (`image_thumbs/faces/`, beside the
+  photo thumbnails, on the server only; a house backup leaves thumbnails
+  out). A square of the photo around one face, made when the People page
+  shows it, served to the household tier only and never to a shared
+  screen, and re-checked by the browser every time. All of them are deleted
+  when a face is forgotten or faces are turned off; one whose face is gone
+  for any other reason (a photo deleted, excluded or looked at again) goes
+  within a quarter of an hour.
 
 ## Photo locations
 

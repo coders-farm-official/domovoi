@@ -275,12 +275,12 @@ def test_forgetting_drops_the_cached_face_pictures(tmp_path, monkeypatch) -> Non
     assert not (tmp_path / "faces").exists() and (tmp_path / "m").is_dir()
 
 
-def test_a_face_url_changes_with_the_photo_and_the_box() -> None:
-    v = F.face_version(10, 1.5, [0.1, 0.2, 0.3, 0.4])
-    assert v == F.face_version(10, 1.5, [0.1, 0.2, 0.3, 0.4])
-    assert v != F.face_version(11, 1.5, [0.1, 0.2, 0.3, 0.4])
-    assert v != F.face_version(10, 2.5, [0.1, 0.2, 0.3, 0.4])
-    assert v != F.face_version(10, 1.5, [0.2, 0.2, 0.3, 0.4])
+def test_a_face_picture_is_named_for_the_photo_and_the_box() -> None:
+    args = ("core:pictures", "a.jpg", 10, 1.5, [0.1, 0.2, 0.3, 0.4])
+    key = F.crop_key(*args)
+    assert key == F.crop_key(*args)
+    for n, other in ((0, "core:videos"), (1, "b.jpg"), (2, 11), (3, 2.5), (4, [0.2, 0.2, 0.3, 0.4])):
+        assert F.crop_key(*args[:n], other, *args[n + 1:]) != key
 
 
 # ─── with the database ───────────────────────────────────────────────────
@@ -320,6 +320,8 @@ async def test_the_timeline_and_the_search_run_oldest_first(ph) -> None:  # noqa
 
 @requires_db
 async def test_people_come_with_their_best_face_and_its_small_picture(fh, monkeypatch, tmp_path, worker) -> None:  # noqa: F811
+    from sqlalchemy import text
+
     from domovoi.db.session import session_scope
     from domovoi.tests.auth_testkit import HEADER, install_fake_db, web_client
 
@@ -333,7 +335,7 @@ async def test_people_come_with_their_best_face_and_its_small_picture(fh, monkey
     monkeypatch.setattr(images_api, "_resolve_library", resolve)
     async with session_scope() as s:
         cover = (await F.unnamed_groups(s))[0]["cover"]
-    url = f"/api/faces/face/{cover['face_id']}/thumb?v={cover['v']}"
+    url = f"/api/faces/face/{cover['face_id']}/thumb"
     async with web_client(headers={}) as c:
         assert (await c.get(url)).status_code == 401
         h = {HEADER: "household"}
@@ -342,5 +344,20 @@ async def test_people_come_with_their_best_face_and_its_small_picture(fh, monkey
         assert await worker.drain() == 1
         done = await c.get(url, headers=h)
         assert done.status_code == 200 and done.headers["content-type"] == "image/webp"
-        assert done.headers["cache-control"] == media_thumbs.IMMUTABLE
+        assert done.headers["cache-control"] == media_thumbs.REVALIDATE
+        again = await c.get(url, headers={**h, "If-None-Match": done.headers["etag"]})
+        assert again.status_code == 304
         assert (await c.get("/api/faces/face/999999/thumb", headers=h)).status_code == 404
+        assert (await c.get(f"/api/faces/face/{2**70}/thumb", headers=h)).status_code == 422
+    # The sweep keeps a living face's picture and drops the rest.
+    folder = F.crops_dir()
+    stray = folder / "0000.webp"
+    stray.write_bytes(b"x")
+    for p in folder.iterdir():
+        os.utime(p, (1, 1))
+    async with session_scope() as s:
+        assert await F.sweep_crops(s) == 1
+    assert not stray.exists() and len(list(folder.iterdir())) == 1
+    async with session_scope() as s:
+        await s.execute(text("DELETE FROM media_faces"))
+        assert await F.sweep_crops(s) == 1

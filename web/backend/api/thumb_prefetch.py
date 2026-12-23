@@ -11,7 +11,8 @@ reads (media_thumbs, "Why"), so: one picture at a time, only while the worker
 has nothing to do and no page has asked for a picture for
 :data:`QUIET_SEC`, at most :data:`BYTES_PER_MIN` of reading, and never past
 the worker's own voice-turn wait and budget. Older photos are still made
-when scrolled to, as before.
+when scrolled to, as before. The same loop deletes the face tiles' cached
+pictures that no face has any more (``faces.sweep_crops``).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from sqlalchemy import text
 from domovoi import executors
 from domovoi.config import settings as core_settings
 from domovoi.friend_houses import received_files
+from domovoi.media_understanding import faces
 from web.backend.api import images as images_api
 from web.backend.api import media_thumbs
 from web.backend.db import session_scope
@@ -139,6 +141,11 @@ class Prefetcher:
     async def run(self) -> None:
         await self.sleep(FIRST_WAIT_SEC)
         while True:
+            try:
+                async with session_scope() as s:
+                    await faces.sweep_crops(s)
+            except Exception as e:  # noqa: BLE001 — the next look tries again
+                log.warning("thumb prefetch: face picture sweep failed: %s", type(e).__name__)
             try:
                 n = await self.pass_once()
                 if n:

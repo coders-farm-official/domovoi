@@ -288,7 +288,9 @@ async def timeline(s: Any, v: Viewer, *, cursor: str | None = None,
     """``month`` jumps there: newest first from that month's end back, or
     ``oldest`` first from its start on."""
     if oldest:
-        start = local_day_start(date(month[0], month[1], 1)) if month else None
+        # Before 1900 there are no photos, and the first year's January has
+        # no UTC instant east of Greenwich.
+        start = local_day_start(date(month[0], month[1], 1)) if month and month[0] >= 1900 else None
         return await _page(s, v, cursor=cursor, after=start, oldest=True, limit=limit)
     edge = month_end(*month) if month else None
     return await _page(s, v, cursor=cursor, before=None if cursor else edge, total_before=edge,

@@ -67,6 +67,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
@@ -1121,21 +1122,22 @@ async def _with_covers(s: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any
 
 
 FACE_COLUMNS = ("f.id AS face_id, f.item_id, i.library_id, i.rel_path, i.kind, f.at_s, f.end_s, f.box, f.quality, "
-                "f.group_id, f.person_id, f.confirmed, i.size_bytes, i.mtime")
+                "f.group_id, f.person_id, f.confirmed")
 
 
 def _face_row(r: Any) -> dict[str, Any]:
     d = dict(r)
     d["box"] = [float(x) for x in (d.get("box") or [])]
     d["suggested"] = d.get("person_id") is not None and not d.get("confirmed")
-    d["v"] = face_version(d.pop("size_bytes"), d.pop("mtime"), d["box"])
     return d
 
 
-def face_version(size_bytes: Any, mtime: Any, box: Iterable[float]) -> str:
-    """A face crop URL's ``v=``: the photo's file and where the face is."""
-    raw = f"{int(size_bytes)}|{float(mtime)!r}|{','.join(f'{float(x):.5f}' for x in box)}"
-    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+def crop_key(library_id: str, rel: str, size_bytes: Any, mtime: Any, box: Iterable[float]) -> str:
+    """The cache name of one face's picture: the photo's file and where the
+    face is in it."""
+    at = ",".join(f"{float(x):.5f}" for x in box)
+    raw = f"{library_id}|{rel}|{int(size_bytes)}|{float(mtime)!r}|{at}"
+    return hashlib.sha1(raw.encode()).hexdigest()
 
 
 async def best_faces(s: Any, group_ids: list[int]) -> dict[int, dict[str, Any]]:
@@ -1160,7 +1162,43 @@ def crops_dir() -> Path:
 def drop_crops() -> None:
     """Delete every cached face picture: faces were forgotten or turned
     off. They are a cache, made again as People is looked at."""
-    shutil.rmtree(crops_dir(), ignore_errors=True)
+    folder = crops_dir()
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        log.warning("faces: some cached face pictures could not be deleted yet")
+
+
+#: A file this new may still be being written.
+_CROP_SWEEP_MIN_AGE_SEC = 60.0
+
+
+async def sweep_crops(s: Any) -> int:
+    """Delete the cached face pictures no face has any more: a photo
+    deleted, excluded, changed or looked at again, a face forgotten while
+    its picture was being made, or faces off. How many files went."""
+    folder = crops_dir()
+    if not folder.is_dir():
+        return 0
+    live: set[str] = set()
+    if (await switches.read(s))["faces"]:
+        rows = (await s.execute(text(
+            "SELECT i.library_id, i.rel_path, i.size_bytes, i.mtime, f.box FROM media_faces f "
+            "JOIN media_items i ON i.id = f.item_id WHERE i.kind = 'image'"))).all()
+        live = {crop_key(*r) for r in rows}
+
+    def sweep() -> int:
+        gone = 0
+        old = time.time() - _CROP_SWEEP_MIN_AGE_SEC
+        for p in folder.iterdir():
+            try:
+                if p.name.split(".", 1)[0] not in live and p.stat().st_mtime <= old:
+                    p.unlink()
+                    gone += 1
+            except OSError:
+                continue
+        return gone
+
+    return await asyncio.to_thread(sweep)
 
 
 async def group_faces(s: Any, gid: int, *, limit: int = 200, offset: int = 0) -> dict[str, Any]:
