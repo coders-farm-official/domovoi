@@ -355,7 +355,7 @@ class MusicMisheardMixin:
         if (
             len(t.split()) > MAX_WORDS or _QUESTION_RE.match(t) or _NOT_A_NAME_RE.match(t)
             or _COMMAND_LEAD_RE.match(t) or answers_without_tools(t)
-            or asking.parse_yes_no(t) is not None
+            or asking.COMPLETE_ANSWER_RE.match(t)
         ):
             return None
         name = _POLITE_TAIL_RE.sub("", t)
