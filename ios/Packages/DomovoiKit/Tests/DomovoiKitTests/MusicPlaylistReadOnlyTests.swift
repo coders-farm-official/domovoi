@@ -264,18 +264,7 @@ final class MusicPlaylistReadOnlyTests: XCTestCase {
     // MARK: - a 409, in words
 
     /// The server's sentence, word for word, and the web's words.
-    func testTheWordsAreTheServersAndTheWebs() throws {
-        XCTAssertEqual(try Self.serverReadOnly, MusicPlaylistReadOnly.readOnlyText)
-
-        let jsx = try String(
-            contentsOf: Self.repositoryRoot.appendingPathComponent("web/static/music.jsx"),
-            encoding: .utf8
-        )
-        let squashed = jsx.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        XCTAssertTrue(jsx.contains("'\(MusicPlaylistReadOnly.eyebrowWord)'"))
-        XCTAssertTrue(jsx.contains(">\(MusicPlaylistReadOnly.copyButton)<"))
-        XCTAssertTrue(squashed.contains(MusicPlaylistReadOnly.note))
-        XCTAssertTrue(jsx.contains("fire(`copied to \u{201C}${p.name}\u{201D}`)"))
+    func testTheCopyToastNamesTheCopy() throws {
         XCTAssertEqual(
             "copied to \u{201C}Dinner party (copy)\u{201D}",
             MusicPlaylistReadOnly.copiedText(Playlist(id: 15, name: "Dinner party (copy)"))

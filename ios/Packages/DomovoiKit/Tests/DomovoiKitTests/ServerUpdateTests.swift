@@ -87,22 +87,6 @@ final class ServerUpdateTests: XCTestCase {
         XCTAssertNil(serverRestartRunsFullUpdate(v(#"{"restart_mode":"update","checkout_sha":"aaaa111","last_update":{"status":"ok","to_sha":"aaaa1112"}}"#)))
     }
 
-    /// The words are the Kotlin's: read from `ServerUpdate.kt` itself.
-    func testTheWordsAreTheKotlins() throws {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { root = root.deletingLastPathComponent() }
-        let kotlin = root.appendingPathComponent("android/app/src/main/java/com/domovoi/app/ui/screens/settings/ServerUpdate.kt")
-        guard let source = try? String(contentsOf: kotlin, encoding: .utf8) else {
-            throw XCTSkip("the Android source isn't next to this package")
-        }
-        for words in [
-            ServerUpdateWords.title, ServerUpdateWords.sub, ServerUpdateWords.buildLineOrPhone, ServerUpdateWords.check,
-            ServerUpdateWords.update, ServerUpdateWords.restartApply, ServerUpdateWords.restart,
-        ] {
-            XCTAssertTrue(source.contains("\"\(words)\""), words)
-        }
-    }
-
     func testTheWordsAreTheDashboards() {
         func check(_ upstream: Bool, _ channel: String?, behind: Int? = nil, ahead: Int? = nil, version: String? = nil) -> UpdateCheck {
             var c = UpdateCheck()

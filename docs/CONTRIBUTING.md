@@ -541,6 +541,12 @@ Markdown (and pictures under `docs/`) alone runs the docs gates only.
 | sbom | ubuntu | the server's, the web's and the app's SBOMs, made as the release makes them |
 | fast-transfer helper | ubuntu | `scripts/dev/fh_direct_vendor.sh` (the lockfile check, `npm ci --ignore-scripts`, nothing banned, a reproducible `node_modules.tar` held to `domovoi/fh_direct/vendor.json`; the release runs the same script), the helper's tests, then its image built and tried |
 
+A check that only compares text across files (the apps' words against each
+other, a name against the server's, a rule read off a source file) is a Python
+test in `domovoi/tests` (`test_ios_*.py`, `test_apple_files_agree.py`), not a
+Swift one: it then runs on Ubuntu whichever side changed, and needs no macOS
+runner.
+
 Reading a red run: open it from the README's CI badge or the Actions tab
 and pick the red job. For a pytest shard, the end of its log has the
 `known failures: N new, M known` block: only `NEW` lines fail the job,

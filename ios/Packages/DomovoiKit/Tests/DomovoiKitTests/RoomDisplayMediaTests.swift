@@ -178,19 +178,4 @@ final class RoomDisplayMediaTests: XCTestCase {
         XCTAssertEqual("and more on the Photos and Videos pages", more(["video", "image"]))
         XCTAssertEqual("and more on the Videos page", RoomDisplayModel.mediaMore([.video]))
     }
-
-    /// The card draws the answer as plain text, never Markdown or a link,
-    /// and draws no caption at all (core-0221).
-    func testTheViewsDrawTheAnswerAsPlainTextAndNoCaption() throws {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { root = root.deletingLastPathComponent() }
-        let views = try String(
-            contentsOf: root.appendingPathComponent("ios/Domovoi/RoomMode/RoomDisplayViews.swift"), encoding: .utf8
-        )
-        let card = try XCTUnwrap(views.components(separatedBy: "struct RoomMediaCard").dropFirst().first?
-            .components(separatedBy: "struct RoomTimersCard").first)
-        XCTAssertFalse(card.contains("tile.caption") || card.contains("Might show"), "no caption on a room's screen")
-        XCTAssertTrue(card.contains("Text(verbatim: media.said)"))
-        XCTAssertFalse(card.contains("AttributedString") || card.contains("markdown") || card.contains("Link("))
-    }
 }
