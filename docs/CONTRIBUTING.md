@@ -527,7 +527,7 @@ Markdown (and pictures under `docs/`) alone runs the docs gates only.
 | docs gates | ubuntu | `build_manual.py --check` and the file-only gate tests (privacy, licences, version copies, mermaid, the manual, the workflow pins); every push |
 | ruff (lint) | ubuntu | `ruff check` ([Linting](#linting)) |
 | gradle wrapper | ubuntu | `gradle/actions/wrapper-validation`: `android/gradle/wrapper/gradle-wrapper.jar` against Gradle's published checksums; every push |
-| pytest 1/6 … 6/6 | ubuntu | the whole suite (all three test trees), split by `scripts/dev/ci_shard.py` into six shards of whole files, each `pytest -n 4 --cov` on its own migrated Postgres |
+| pytest 1/6 … 6/6 | ubuntu | the whole suite (all three test trees), split by `scripts/dev/ci_shard.py` into six shards of whole files (balanced by each file's test seconds in `scripts/dev/ci_shard_times.json`), each `pytest -n 4 --cov` on its own migrated Postgres; a test still running after 300 s ends its worker and fails by name |
 | coverage (report) | ubuntu | the shards' coverage combined: the total and a per-package table in the job summary ([Coverage](#coverage)); not required by `ci passed` |
 | fuzz (atheris) | ubuntu | every fuzz target under Atheris for 20 s from its seed files; a failing input is the `fuzz-findings` artifact ([Fuzz and property tests](#fuzz-and-property-tests)). Not required by `ci passed`: a random search can reach an old bug on any pull request, and the same targets' deterministic property tests already run in the shards |
 | web | ubuntu | `node scripts/dev/jsxcheck.js` (every `.jsx` compiles with the vendored Babel; no two dashboard scripts share a top-level name), then `web/openapi.json` and `web/static/manual-content.json` regenerated and diffed against the commit |
