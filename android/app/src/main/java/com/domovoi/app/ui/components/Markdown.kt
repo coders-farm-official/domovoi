@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.domovoi.app.assistant.drafts.DraftBlocks
 import com.domovoi.app.ui.theme.Domovoi
 import com.domovoi.app.ui.theme.MonoFamily
 
@@ -65,7 +66,6 @@ internal sealed interface MdBlock {
 
 internal enum class MdAlign { Start, Center, End }
 
-private val HEADING = Regex("""^(#{1,6})\s+(.*?)\s*#*\s*$""")
 private val BULLET = Regex("""^(\s*)[-*+]\s+(.*)$""")
 private val NUMBERED = Regex("""^(\s*)(\d{1,3})[.)]\s+(.*)$""")
 private val RULE = Regex("""^\s*([-*_])(\s*\1){2,}\s*$""")
@@ -97,6 +97,8 @@ internal fun parseMarkdown(src: String): List<MdBlock> {
     while (i < lines.size) {
         val line = lines[i]
         val fence = FENCE.find(line)
+        // Not a pattern: that one was cubic in a long run of spaces.
+        val heading = DraftBlocks.splitHeading(line)
         when {
             fence != null -> {
                 flush()
@@ -128,10 +130,9 @@ internal fun parseMarkdown(src: String): List<MdBlock> {
                 continue
             }
             RULE.matches(line) -> { flush(); out += MdBlock.Rule }
-            HEADING.matches(line) -> {
+            heading != null -> {
                 flush()
-                val m = HEADING.find(line)!!
-                out += MdBlock.Heading(m.groupValues[1].length, m.groupValues[2])
+                out += MdBlock.Heading(heading.first, heading.second)
             }
             BULLET.matches(line) -> {
                 flush()
