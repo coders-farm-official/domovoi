@@ -252,7 +252,7 @@ or remove: Domovoi = `DOH-moe-voy`, Domo = `DOH-moe`, Nguyen = `win`.
 
 ## What are plugins, and are they safe?
 
-Plugins add features to the server — new voice commands, dashboard pages, background workers, media providers. They never add code to the Android or iPhone app: the apps' Stations and Images screens are the apps' own, shown only when Coders Farm's Radio or image plugin is installed, and any other plugin is used from the dashboard in the phone's browser, or by voice. The bundled radio plugin (`plugins/radio`, published by Coders Farm) is the reference example; it's how Domovoi does internet radio and FM.
+Plugins add features to the server — new voice commands, dashboard pages, background workers, media providers. They never add code to the Android or iPhone app: the apps' Stations and Image Gen screens are the apps' own, shown only when Coders Farm's Radio or image plugin is installed, and any other plugin is used from the dashboard in the phone's browser, or by voice. The bundled radio plugin (`plugins/radio`, published by Coders Farm) is the reference example; it's how Domovoi does internet radio and FM.
 
 The trust model, in plain words:
 

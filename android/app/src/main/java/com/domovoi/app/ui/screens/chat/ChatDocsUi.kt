@@ -35,7 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,11 +58,10 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
+import com.domovoi.app.ui.components.FullScreenPage
 import com.domovoi.app.assistant.docs.DocPdf
 import com.domovoi.app.assistant.docs.PdfBlock
 import com.domovoi.app.assistant.docs.PhonePdfText
-import com.domovoi.app.calls.CallDialog
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -204,31 +202,29 @@ internal fun SourceSheet(source: SourceView, onClose: () -> Unit) {
             boxes = PhonePdfText.page(file, index)?.let { DocPdf.boxesFor(it, source.match) }.orEmpty()
         }
     }
-    CallDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Domovoi.colors.canvas) {
-            Column(Modifier.fillMaxSize().padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(source.label, style = MaterialTheme.typography.titleMedium, color = Domovoi.colors.fg, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "close", tint = Domovoi.colors.fgMuted) }
-                }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    page?.let { (bmp, widthPts) -> PageImage(bmp, widthPts, boxes) }
-                    val range = matchRange(source.text, source.match)
-                    val shown = buildAnnotatedString {
-                        if (range == null) {
-                            append(source.text)
-                        } else {
-                            append(source.text.substring(0, range.first))
-                            withStyle(SpanStyle(background = Domovoi.colors.brandSoft)) { append(source.text.substring(range)) }
-                            append(source.text.substring(range.last + 1))
-                        }
+    FullScreenPage(onClose) {
+        Column(Modifier.fillMaxSize().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(source.label, style = MaterialTheme.typography.titleMedium, color = Domovoi.colors.fg, modifier = Modifier.weight(1f))
+                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "close", tint = Domovoi.colors.fgMuted) }
+            }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                page?.let { (bmp, widthPts) -> PageImage(bmp, widthPts, boxes) }
+                val range = matchRange(source.text, source.match)
+                val shown = buildAnnotatedString {
+                    if (range == null) {
+                        append(source.text)
+                    } else {
+                        append(source.text.substring(0, range.first))
+                        withStyle(SpanStyle(background = Domovoi.colors.brandSoft)) { append(source.text.substring(range)) }
+                        append(source.text.substring(range.last + 1))
                     }
-                    Text(shown, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg)
-                    Text(
-                        if (source.cited) "the reply cited this passage" else "Domovoi read this passage; the reply didn't cite it",
-                        style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgFaint,
-                    )
                 }
+                Text(shown, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg)
+                Text(
+                    if (source.cited) "the reply cited this passage" else "Domovoi read this passage; the reply didn't cite it",
+                    style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgFaint,
+                )
             }
         }
     }
