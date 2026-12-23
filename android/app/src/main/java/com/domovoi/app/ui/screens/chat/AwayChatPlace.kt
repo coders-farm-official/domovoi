@@ -353,6 +353,10 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         mutableStateListOf<AwayEntry>().also { awayRestoreShelved(awayUnsentShelf, house, thread?.id, it, identityAtOpen) }
     }
     var askDelete by remember { mutableStateOf<AwayEntry?>(null) }
+    // Deleted on this screen: a read still on its way must not bring them back.
+    val deletedHere = remember { mutableSetOf<String>() }
+    // The last send waiting for its save: the next is queued after it.
+    val lastQueued = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
 
     /** Wiped, or the house's pinned identity replaced, since this opened. */
     fun stale(): Boolean = app.awayKept.wipes(house) != wipesAtOpen ||
@@ -418,6 +422,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
 
     /** The person deleted it: said if that couldn't be saved. Heard even if the chat closes. */
     fun deleteKept(id: String) {
+        deletedHere.add(id)
         val removing = app.awayKept.submit { remove(id) }
         app.scope.launch { if (!removing.await()) toast(AWAY_DELETE_NOT_SAVED) }
     }
@@ -840,8 +845,10 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         }
         frame.onSent()
         // Queued once the save is done, in the order of the taps.
-        scope.launch {
-            val note = if (saving == null) AWAY_NOT_KEPT else saving.await()
+        val before = lastQueued[0]
+        lastQueued[0] = scope.launch {
+            before?.join()
+            val note = saving?.await()
             // Taken back meanwhile.
             if (entry.turn != turn || !entry.sending) return@launch
             if (stale()) {
@@ -849,7 +856,8 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 toast(AWAY_NOT_SAVED_NOT_SENT)
                 return@launch
             }
-            entry.note = note
+            // Not saved anew (no keys just now): what was said under it stays.
+            if (saving != null) entry.note = note
             outbox.enqueue(entry)
         }
     }
@@ -922,12 +930,16 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         e.clientId?.let { deleteKept(it) }
     }
 
-    // What the phone keeps for this chat, then (after it, so that older ones
-    // stay older) the message from the list's "Message Domovoi…" box.
+    // What the phone keeps for this chat, and the message from the list's
+    // "Message Domovoi…" box. That one is sent (and saved) at once, so leaving
+    // before the read is done loses nothing; the older ones go above it.
     LaunchedEffect(Unit) {
-        val records = app.awayKept.submit { awayReadKept(this, house, thread?.id) }.await()
-        if (!stale() && (thread != null || chatId == null)) awayRestoreKept(entries, thread?.id, records)
+        val reading = app.awayKept.submit { awayReadKept(this, house, thread?.id) }
+        val had = entries.size
         frame.firstMessage?.let { send(it, null) }
+        val first = entries.getOrNull(had)
+        val records = reading.await().filter { it.first.clientId !in deletedHere }
+        if (!stale() && (thread != null || chatId == null)) awayRestoreKept(entries, thread?.id, records, above = first)
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->

@@ -190,10 +190,18 @@ internal fun awayRestoreShelved(
 internal fun awayReadKept(kept: AwayKeptStore, house: String, chat: Long?): List<Pair<KeptMessage, ByteArray?>> =
     kept.forChat(house, chat).map { it to if (it.picture) kept.picture(it.clientId) else null }
 
-/** Adds [records] to [entries] as "Not sent", once each. */
-internal fun awayRestoreKept(entries: MutableList<AwayEntry>, chat: Long?, records: List<Pair<KeptMessage, ByteArray?>>) {
+/** Adds [records] to [entries] as "Not sent", once each: above [above]
+ *  (a newer message already there), else at the end. */
+internal fun awayRestoreKept(
+    entries: MutableList<AwayEntry>,
+    chat: Long?,
+    records: List<Pair<KeptMessage, ByteArray?>>,
+    above: AwayEntry? = null,
+) {
     val shown = entries.mapNotNull { it.clientId }.toSet()
-    records.filter { it.first.clientId !in shown }.forEach { (m, picture) ->
-        entries.add(awayKeptEntry(m, picture).also { if (chat == null) it.forNewChat = true })
+    val older = records.filter { it.first.clientId !in shown }.map { (m, picture) ->
+        awayKeptEntry(m, picture).also { if (chat == null) it.forNewChat = true }
     }
+    val at = entries.indexOfFirst { it === above }
+    if (at < 0) entries.addAll(older) else entries.addAll(at, older)
 }

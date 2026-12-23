@@ -96,6 +96,9 @@ class AwayKeptStore(
     /** Wipe markers already applied to [cache]: they go with the next good write. */
     private val applied = HashSet<String>()
 
+    /** Markers of wipes not yet applied: nothing else deletes them. */
+    private val pending = ConcurrentHashMap.newKeySet<String>()
+
     /** One thread's worth of work at a time, in the order it was asked for. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val queue = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
@@ -203,6 +206,7 @@ class AwayKeptStore(
         val clean = ServerCredentials.normalize(house)
         wiped.merge(clean, 1, Int::plus)
         _wipeTicks.value += 1
+        pending.add(markerFile(clean).name)
         val marked = runCatching {
             dir.mkdirs()
             markerFile(clean).let { it.createNewFile() || it.exists() }
@@ -213,6 +217,7 @@ class AwayKeptStore(
     @Synchronized
     private fun applyWipe(clean: String) {
         val marker = markerFile(clean)
+        pending.remove(marker.name)
         val now = read()
         if (now == null) {
             wipeAll()
@@ -291,7 +296,7 @@ class AwayKeptStore(
     private fun load(): List<KeptMessage>? {
         if (!index.exists()) {
             // Nothing is kept, so there is nothing left for a marker to drop.
-            dir.listFiles()?.filter { it.name.startsWith(WIPE) }?.forEach { it.delete() }
+            dir.listFiles()?.filter { it.name.startsWith(WIPE) && it.name !in pending }?.forEach { it.delete() }
             return emptyList<KeptMessage>().also { cache = it; sweep(it) }
         }
         return try {
@@ -348,7 +353,7 @@ class AwayKeptStore(
         }
         dirty = !ok
         if (ok) {
-            applied.forEach { File(dir, it).delete() }
+            applied.filter { it !in pending }.forEach { File(dir, it).delete() }
             applied.clear()
         }
         return ok

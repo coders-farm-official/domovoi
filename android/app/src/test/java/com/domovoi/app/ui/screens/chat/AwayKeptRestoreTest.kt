@@ -145,6 +145,14 @@ class AwayKeptRestoreTest {
         assertFalse(awayParkForNewChat(shelf, "http://a", entries))
     }
 
+    @Test fun olderOnesGoAboveTheMessageAlreadySent() {
+        store().keep(message("old").copy(chatId = null))
+        val first = AwayEntry(LiveMessage("user", "now"), clientId = "new", text = "now")
+        val entries = mutableListOf(first)
+        awayRestoreKept(entries, null, awayReadKept(store(), "http://a", null), above = first)
+        assertEquals(listOf("old", "new"), entries.map { it.clientId })
+    }
+
     @Test fun aWipedConversationGoesBackToTheListAndSaysWhatItCouldNotSave() {
         val place = main("java/com/domovoi/app/ui/screens/chat/AwayChatPlace.kt").readText().replace("\r\n", "\n")
         // The counts are read before anything is restored.
