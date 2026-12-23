@@ -432,9 +432,47 @@ final class DropInCallModelTests: XCTestCase {
             ("target_busy", "that room is already in a call"),
             ("initiator_busy", "this phone is already in a call"),
             ("disabled", "drop-in is turned off in settings"),
-            ("something_new", "refused: something_new"),
+            ("something_new", DropInStrings.couldNotConnect),
+            ("log_unavailable", DropInStrings.couldNotConnect),
         ] {
             XCTAssertEqual(DropInStrings.refusal(code), words, "`\(code)`")
+        }
+    }
+
+    /// The house's own `detail` wins; without it (an older house) known codes
+    /// keep their words and unknown ones, `log_unavailable` too, get the
+    /// generic sentence. A raw code is never shown.
+    func testTheHousesDetailSentenceWinsAndTheFallbacksNeverShowACode() {
+        let said = "The call didn't connect, because it couldn't be saved in the call log."
+        XCTAssertEqual(said, DropInStrings.refusal("log_unavailable", detail: said, room: "kitchen"))
+        XCTAssertEqual(said, DropInStrings.refusal("something_new", detail: "  \(said) \n", room: nil))
+        XCTAssertEqual(DropInStrings.couldNotConnect, DropInStrings.refusal("log_unavailable", detail: nil, room: "kitchen"))
+        XCTAssertEqual(DropInStrings.couldNotConnect, DropInStrings.refusal("log_unavailable", detail: "  ", room: nil))
+        XCTAssertEqual("that room is already in a call", DropInStrings.refusal("target_busy", detail: nil, room: nil))
+        for code in ["log_unavailable", "something_new"] {
+            XCTAssertFalse(DropInStrings.refusal(code, detail: nil, room: nil).contains(code))
+        }
+    }
+
+    func testAnErrorFrameDecodesWithAndWithoutDetail() {
+        let with = DropInFrame.parse(#"{"type":"error","code":"log_unavailable","detail":"Nope."}"#)
+        XCTAssertEqual("Nope.", with?.detail)
+        XCTAssertEqual("log_unavailable", with?.code)
+        let without = DropInFrame.parse(#"{"type":"error","code":"target_busy"}"#)
+        XCTAssertNil(without?.detail)
+    }
+
+    func testALogUnavailableFrameShowsTheHousesSentenceOrTheGenericOne() async {
+        let said = "The call didn't connect, because it couldn't be saved in the call log."
+        for (frame, expected) in [
+            (#"{"type":"error","code":"log_unavailable","detail":"\#(said)"}"#, said),
+            (#"{"type":"error","code":"log_unavailable"}"#, DropInStrings.couldNotConnect),
+        ] {
+            let rig = rig()
+            await rig.model.start(room: "kitchen")
+            await settleUntil({ rig.transport.events.current != nil }, "the socket opened")
+            rig.transport.events.current?.text(frame)
+            await settleUntil({ rig.model.state == .failed(note: expected) }, "the refusal was read")
         }
     }
 

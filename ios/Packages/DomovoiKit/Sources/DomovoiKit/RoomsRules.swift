@@ -341,6 +341,10 @@ public enum RoomsDropInState: Equatable, Sendable {
     /// In a call with this peer. **The only state with a control**: `hang up`,
     /// which is device tier (`domovoi/main.py:2718-2721`).
     case inCall(String)
+    /// The room is ringing a person's phone and nobody has answered. The
+    /// control is `hang up`, which stops the ringing (`POST
+    /// /api/satellites/{room}/dropin/end`).
+    case ringingPerson
     /// No echo-cancelling array, so this room cannot do drop-in at all.
     case noAec
     /// It could take a call; starting one needs the dashboard.
@@ -349,6 +353,7 @@ public enum RoomsDropInState: Equatable, Sendable {
 
 public func roomsDropInState(_ room: RoomsSatellite) -> RoomsDropInState {
     if let peer = room.inCallWith { return .inCall(peer) }
+    if room.ringingPerson { return .ringingPerson }
     return room.fullDuplex ? .idle : .noAec
 }
 
@@ -385,8 +390,17 @@ public func roomsDropInState(_ room: RoomsSatellite) -> RoomsDropInState {
 /// `SatOverviewTab.kt:564`), and a room that cannot do two-way audio gets
 /// `target_no_aec` (`phone_dropin.py:84-85`). The `.inCall` state is reached
 /// for such a room too, since a peer is checked first.
+/// Whether the `hang up` control is drawn: while the room is in a call, or
+/// is ringing a person. Hidden when `ringing_person` is false or absent.
+public func roomsShowsHangUp(_ room: RoomsSatellite) -> Bool {
+    switch roomsDropInState(room) {
+    case .inCall, .ringingPerson: return true
+    case .noAec, .idle: return false
+    }
+}
+
 public func roomsPhoneDropInEnabled(_ room: RoomsSatellite, callIsBusy: Bool) -> Bool {
-    room.online && room.fullDuplex && room.inCallWith == nil && !callIsBusy
+    room.online && room.fullDuplex && room.inCallWith == nil && !room.ringingPerson && !callIsBusy
 }
 
 // MARK: - sessions and turns

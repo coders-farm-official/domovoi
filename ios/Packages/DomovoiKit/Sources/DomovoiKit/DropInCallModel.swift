@@ -307,7 +307,7 @@ public final class DropInCallModel {
             state = .ended(reason: frame.reason ?? "ended")
         case "error":
             tearDown()
-            state = .failed(note: DropInStrings.refusal(frame.code ?? "refused", room: roomName ?? DropInStrings.spoken(room)))
+            state = .failed(note: DropInStrings.refusal(frame.code ?? "refused", detail: frame.detail, room: roomName ?? DropInStrings.spoken(room)))
         default:
             // A frame this app does not know is not a failure. The server may
             // grow one, and a call that ended on an unread word would be the
@@ -543,12 +543,16 @@ public struct DropInFrame: Equatable, Sendable {
     public let peerRoom: String?
     public let reason: String?
     public let code: String?
+    /// The house's plain-language sentence on an `error` frame; nil from an
+    /// older house.
+    public let detail: String?
 
-    public init(type: String, peerRoom: String? = nil, reason: String? = nil, code: String? = nil) {
+    public init(type: String, peerRoom: String? = nil, reason: String? = nil, code: String? = nil, detail: String? = nil) {
         self.type = type
         self.peerRoom = peerRoom
         self.reason = reason
         self.code = code
+        self.detail = detail
     }
 
     /// `{"type":"dropin_end"}` — the hang-up Android sends
@@ -566,7 +570,8 @@ public struct DropInFrame: Equatable, Sendable {
             type: type,
             peerRoom: object["peer_room"] as? String,
             reason: object["reason"] as? String,
-            code: object["code"] as? String
+            code: object["code"] as? String,
+            detail: object["detail"] as? String
         )
     }
 }

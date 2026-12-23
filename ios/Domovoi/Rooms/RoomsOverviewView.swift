@@ -343,6 +343,19 @@ struct RoomsOverviewView: View {
                     .font(.footnote)
                     .foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
+            case .ringingPerson:
+                // The room is ringing someone's phone: the dashboard's
+                // `calling someone…` with `hang up` (`satellites.jsx`), the
+                // same route as a call's.
+                Text(RoomsStrings.callingSomeone)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.warnInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(RoomsStrings.hangUp) {
+                    model.hangUp(room)
+                }
+                .buttonStyle(InkOutlineButtonStyle(ink: .errInk))
+                .font(.subheadline)
             case .noAec:
                 // A fact about the hardware: the core would answer
                 // `target_no_aec` (`phone_dropin.py:84-85`), so this is the

@@ -232,6 +232,10 @@ public enum RoomsStrings {
 
     public static let hangUp = "hang up"
 
+    /// The dashboard's `calling someone…` (`satellites.jsx`, the
+    /// `ringing_person` branch).
+    public static let callingSomeone = "calling someone…"
+
     /// `"hung up ${s.room_id}"` (`SatOverviewTab.kt:505`).
     public static func hungUp(_ room: String) -> String { "hung up \(room)" }
 
