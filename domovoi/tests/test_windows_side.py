@@ -315,13 +315,39 @@ def test_the_tray_counts_as_running_for_two_minutes(monkeypatch) -> None:
     assert windows_side.tray_seen()["version"] is None
 
 
+TRAY_LOG = "C:\\ProgramData\\Domovoi\\updates\\20261022-213000-0a1b2c3d\\setup.log"
+
+
+@pytest.mark.parametrize(("sent", "shown"), [
+    (TRAY_LOG, TRAY_LOG),
+    (TRAY_LOG.lower(), TRAY_LOG.lower()),
+    ("C:\\Users\\alex\\AppData\\Local\\Temp\\Setup Log.txt", "Setup Log.txt"),
+    ("D:\\Profiles\\alex\\setup.log", "setup.log"),
+    ("C:\\ProgramData\\Domovoi\\..\\..\\Users\\alex\\setup.log", "setup.log"),
+    ("C:\\Users/alex/setup.log", "setup.log"),
+])
+def test_the_version_answers_log_path_never_names_a_home_folder(sent, shown) -> None:
+    doc = windows_side.record_result({"outcome": "failed", "log": sent}, None)
+    assert doc["log"] == shown
+    assert windows_side.read_result()["log"] == shown
+
+
+def test_a_result_kept_by_an_older_core_is_cut_when_read() -> None:
+    windows_side.record_result({"outcome": "failed", "log": TRAY_LOG}, None)
+    path = windows_side.state_dir() / "result.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["log"] = "C:\\Users\\alex\\setup.log"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert windows_side.read_result()["log"] == "setup.log"
+
+
 def test_a_result_keeps_known_outcomes_and_plain_text_only() -> None:
     req, _ = windows_side.make_request(False)
     token = windows_side.claim_request(req["id"])
     doc = windows_side.record_result({"outcome": "repair_failed", "request_id": req["id"], "claim": token,
                                       "detail": "Setup failed\x1b[31m at venv", "log": "C:\\Users\\k\\setup.log",
                                       "version": "1.0.1"}, "v1.0.1")
-    assert doc["detail"] == "Setup failed[31m at venv" and doc["log"] == "C:\\Users\\k\\setup.log"
+    assert doc["detail"] == "Setup failed[31m at venv" and doc["log"] == "setup.log"
     assert windows_side.read_request() is None, "the request it answers is done"
     assert windows_side.read_result()["outcome"] == "repair_failed"
     doc = windows_side.record_result({"outcome": "declined", "log": "\\\\evil\\share\\x", "version": "x"}, None)

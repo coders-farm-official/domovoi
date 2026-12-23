@@ -115,7 +115,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -523,12 +523,25 @@ def _result_kind(kind: object, outcome: object, request_id: object, version: obj
     return "windows"
 
 
+def _shown_log(path: object) -> object:
+    """A Windows log path as the version answer may carry it. Whole only in
+    Domovoi's own ProgramData folder, where the tray's Setup logs are; any
+    other path is cut to its file name, so a home folder (and the account
+    name in it) never leaves the PC. Anything else (a Mac path, None) as is."""
+    if not isinstance(path, str) or not _LOG_RE.match(path):
+        return path
+    p = PureWindowsPath(path)
+    ours = tuple(x.lower() for x in p.parts[1:3]) == ("programdata", "domovoi") and ".." not in p.parts
+    return path if ours else p.name
+
+
 def read_result() -> dict | None:
     doc = _read_json("result.json")
     if not isinstance(doc, dict) or doc.get("outcome") not in OUTCOMES:
         return None
     out = {k: doc.get(k) for k in ("outcome", "detail", "log", "version", "at", "request_id", "tag", "after_linux")}
     out["kind"] = _result_kind(doc.get("kind"), out["outcome"], out["request_id"], out["version"])
+    out["log"] = _shown_log(out["log"])  # kept whole by a core before this one
     if out["kind"] == "linux":
         # Kept by a core before this one: the release the Linux side
         # included when it answered, which nothing on Windows ran.
@@ -578,7 +591,8 @@ def record_result(body: dict, target_tag: str | None, host: str = "windows") -> 
     doc = {
         "outcome": outcome,
         "detail": _clean_text(body.get("detail"), 400),
-        "log": log_path if isinstance(log_path, str) and (_MAC_LOG_RE if host == "mac" else _LOG_RE).match(log_path) else None,
+        "log": _shown_log(log_path) if isinstance(log_path, str)
+        and (_MAC_LOG_RE if host == "mac" else _LOG_RE).match(log_path) else None,
         "version": version,
         "at": _iso(_now()),
         "request_id": rid,
