@@ -20,7 +20,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
-from domovoi import admin_auth, calls, calls_away, calls_store, kids_room
+from domovoi import admin_auth, calls_away, calls_store, kids_room
 from domovoi.config import settings
 from domovoi.friend_houses import direct_service as ds
 from domovoi.tests.conftest import requires_db
