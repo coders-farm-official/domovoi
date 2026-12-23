@@ -309,7 +309,7 @@ async def leave(device_id: str, noise_hex: str) -> bool:
         log.info("away chat: device %r turned it off from away", device_id)
         _kick_later()
     try:
-        await svc.write_listener_files()
+        await svc.write_phones_now()
     except Exception as e:  # noqa: BLE001 — the reconcile writes it again
         log.warning("away chat: the phone list wasn't rewritten after a leave (%s)", type(e).__name__)
     return dropped

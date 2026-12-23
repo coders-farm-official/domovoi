@@ -2660,8 +2660,9 @@ What the install flow *does* do (verified in
   songs) are `@device_endpoint`, and its FCC bulk import keeps the admin
   default. Four of its reads answer the LAN with no credential: the audio
   stream the browser and phone players load by URL (like the other audio
-  streams), the sidebar's count of favorites, the tuner's state and the
-  import's progress. Its stations reach a room through the core's player
+  streams; it takes a station's id, so a caller on the LAN who tries ids
+  can hear which stations are saved, though its refusals name nothing), the
+  sidebar's count of favorites, the tuner's state and the import's progress. Its stations reach a room through the core's player
   relay (`GET /v1/player-relay/<token>`, below).
 
 And the crucial caveat: **the manifest's permission flags and warnings are

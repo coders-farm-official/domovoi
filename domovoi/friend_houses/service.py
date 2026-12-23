@@ -1532,7 +1532,16 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
     from domovoi.friend_houses import hybrid
 
     async with _FILES_LOCK:
-        await write_phones_now()   # first: a phone turned away never waits for the rest
+        # First: a phone turned away never waits for the rest. A failure here
+        # never stops the friend list (a removed friend must still go); the
+        # phone list is tried again after it.
+        phones_written = True
+        try:
+            await write_phones_now()
+        except Exception as e:  # noqa: BLE001 — tried again below, where it raises
+            phones_written = False
+            log.warning("away chat: the phone list couldn't be written (%s); trying again after the "
+                        "friend list", type(e).__name__)
         peers, invites = await _inputs()
         try:
             await hybrid.expire_allowances()  # 7 days at most, logged
@@ -1585,6 +1594,8 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                                        pins_unknown=pins_unknown)
         await asyncio.to_thread(_write_invites, invites, versions, tries)
         await _write_full_flag(folder)
+        if not phones_written:
+            await _write_phones(folder)
         if onion is _KEEP:
             return
         # ``onion``: None (no onion runs), one onion key (shard 0, as before
@@ -1730,7 +1741,13 @@ async def _write_phones_locked(folder: Path) -> None:
             doc.update(pq_wait=True)
     from domovoi.away import listener as al
 
-    await asyncio.to_thread(tc._write_private, folder / al.PHONES_FILE, json.dumps(doc))
+    write = asyncio.ensure_future(
+        asyncio.to_thread(tc._write_private, folder / al.PHONES_FILE, json.dumps(doc)))
+    try:
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await write  # keep the lock until the thread is done: a newer list must land after it
+        raise
     _AWAY["pq_written"] = (ready, pending)  # what the file says; the away watch compares (R8M-HANDSHAKES-1)
 
 

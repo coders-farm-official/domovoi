@@ -822,17 +822,16 @@ def build_router(ctx: Any) -> APIRouter:
                 status_code=404, detail=f"station {station_id} not found"
             )
 
-        name, source, stream_url = station[0], station[1], station[2]
+        # This route is open (a player loads it by URL), so its refusals
+        # say nothing about the station: no name, no source.
+        stream_url = station[2]
         if not stream_url or not str(stream_url).lower().startswith(
             ("http://", "https://")
         ):
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    f"station {name!r} has no browser-playable stream URL "
-                    f"(source={source!r}); FM/SDR stations play only through "
-                    "a satellite room, not the browser"
-                ),
+                detail=("This station has no stream a browser can play; FM "
+                        "stations play only through a satellite room."),
             )
         # Under INTERNET_ACCESS=never an internet stream is refused with the
         # turned-off 409 before any lookup.
@@ -844,11 +843,8 @@ def build_router(ctx: Any) -> APIRouter:
         if reason is not None:
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    f"station {name!r} streams from a URL the server won't "
-                    f"fetch ({reason}); FM/SDR and house-local stations play "
-                    "through a satellite room instead"
-                ),
+                detail=("The server won't fetch this station's stream address; "
+                        "try playing it through a satellite room instead."),
             )
         return await _proxy_stream(str(stream_url))
 
