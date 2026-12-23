@@ -654,7 +654,11 @@ def test_an_added_word_takes_no_recordings_and_delete_removes_its_files(dirs, cl
 
     monkeypatch.setattr(main, "_live_device", lambda room_id: _Room(), raising=True)
     monkeypatch.setattr(main, "_require_declared", lambda *a: None)
-    monkeypatch.setattr(main.app.state, "active_sessions", {"kitchen": _Room()}, raising=False)
+    # The route's state, set here: the app has it only once another test has
+    # started it, so this one failed alone or in another order.
+    for name, value in (("active_sessions", {"kitchen": _Room()}), ("satellite_mic_enabled", {}),
+                        ("active_dropins", {})):
+        monkeypatch.setattr(main.app.state, name, value, raising=False)
     with pytest.raises(HTTPException) as e:
         asyncio.run(main.admin_wake_record_start(
             main._AdminWakeRecordStartBody(room_id="kitchen", wake_word_id=added["id"])))

@@ -739,6 +739,9 @@ class Satellite(BaseModel):
     # in a live drop-in, else None (drives the Hang-up affordance).
     full_duplex: bool = False
     in_call_with: str | None = None
+    # ``ringing_person``: the room is ringing someone's phone and no call
+    # is open yet (drives Hang up during the ring).
+    ringing_person: bool = False
     # Active TTS voice the satellite reports speaking in (voice_status); None =
     # registry default. The room's config.toml/sidecar drives this, so it
     # surfaces here (the Settings tab can't show a sidecar-overridden voice).

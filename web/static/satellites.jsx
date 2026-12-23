@@ -1457,7 +1457,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   // A kids' room is never offered: only its parents or an admin reach it,
   // by listening in from the phone app.
   const peers = (sats || []).filter(
-    p => p.room_id !== s.room_id && p.status === 'online' && p.full_duplex && !p.in_call_with
+    p => p.room_id !== s.room_id && p.status === 'online' && p.full_duplex && !p.in_call_with && !p.ringing_person
       && !kidsNames[p.room_id]
   );
   const startDropIn = async () => {
@@ -1470,6 +1470,10 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
     } catch (e) {
       if (e && e.detail && e.detail.detail === 'kids_room') {
         fire(kidsRoomRefusal(kidsNames, [peer, s.room_id]), { tone: 'warn' });
+        return;
+      }
+      if (e && e.detail && e.detail.detail === 'log_unavailable') {
+        fire('The call didn’t connect, because it couldn’t be saved in the call log.', { tone: 'warn' });
         return;
       }
       reportMutationFailure(fire, 'drop-in', e);
@@ -1577,6 +1581,11 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         {s.in_call_with ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Pill tone="live" live>in call with {s.in_call_with}</Pill>
+            <Button icon="x" onClick={hangUp}>Hang up</Button>
+          </div>
+        ) : s.ringing_person ? (
+          <div className="sat-ringing" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Pill tone="live" live>calling someone…</Pill>
             <Button icon="x" onClick={hangUp}>Hang up</Button>
           </div>
         ) : !s.mic_enabled ? (
@@ -2347,6 +2356,7 @@ const KIDS_END = {
 const KIDS_REFUSED = {
   not_allowed: 'not a parent here', parent_device_unconfirmed: 'phone not allowed yet',
   shared_screen: 'a shared screen', device_key_missing: 'unregistered phone',
+  not_kids_room: 'no longer a kids’ room', kids_room: 'the room couldn’t be checked',
 };
 const kidsWhen = (iso) => (iso ? new Date(iso).toLocaleString() : '');
 // What the room sees while someone listens, from the core's live word on

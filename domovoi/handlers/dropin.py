@@ -38,12 +38,30 @@ from domovoi.dropin_common import (
     dropin_feasibility,
     pretty_room,
     room_may_reach_other_rooms,
+    satellite_cancels_echo,
 )
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.handlers.intercom import _resolve_target_rooms
 from domovoi.models import Context, Intent, Response, is_phone_room
 
 log = logging.getLogger(__name__)
+
+
+def _ask_window() -> float:
+    """How long after it was made a drop-in ask can still open a call."""
+    from domovoi import dropin_common
+
+    return (float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+            + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC)
+
+
+def _asker_cancels_echo(state, ctx: Context) -> bool:
+    """Whether the satellite this turn came from cancels echo (the room's
+    speaker when the turn doesn't say which)."""
+    if ctx.satellite_id:
+        return bool(state.satellite_full_duplex.get(ctx.satellite_id, False))
+    room_id = ctx.room_id or ""
+    return satellite_cancels_echo(state, state.active_sessions.get(room_id), room_id)
 
 
 # ─── Fast-path regexes ────────────────────────────────────────────────────
@@ -391,6 +409,11 @@ class DropInHandler(Handler):
                     session_id=ctx.session_id,
                     matched_handler=self.name,
                 )
+            if ctx.satellite_id and not _asker_cancels_echo(ctx.app.state, ctx):
+                # Another satellite of the asked room said yes, and it is its
+                # microphone the call would open.
+                dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_DECLINED)
+                return self._say("This speaker can't take calls. It needs a microphone that cancels echo.", ctx)
             initiator_room = data.get("initiator_room")
             who = data.get("caller_label")
             if data.get("phone") or is_phone_room(initiator_room or ""):
@@ -417,12 +440,19 @@ class DropInHandler(Handler):
                     matched_handler=self.name,
                 )
             dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_ACCEPTED)
+            ask = dropin_common.ask_for(ctx.app, ctx.room_id or "")
+            # A child's ask: the child may have left while this room was
+            # asked, so they are asked once more before anything opens.
+            checking = ask is not None and bool(initiator_room) and ask.get("voice_from") == initiator_room
             return Response(
-                text=f"Okay, connecting you with {said}.",
+                text=(f"Okay. I'll check {said} still wants to talk." if checking
+                      else f"Okay, connecting you with {said}."),
                 session_id=ctx.session_id,
                 matched_handler=self.name,
                 dropin_action="accept",
+                dropin_hang_ups=dropin_common.hang_up_counts(ctx.app, ctx.room_id, initiator_room),
                 dropin_room=initiator_room,
+                dropin_ask_id=ask_id,
                 dropin_peer_label=label,
             )
         return Response(
@@ -562,7 +592,7 @@ class DropInHandler(Handler):
             log.warning("calls: refused for room=%s, connected without a pairing token", room_id)
             return self._say("This speaker isn't paired with the house, so it can't call people.", ctx)
         state = ctx.app.state
-        if not state.satellite_full_duplex.get(room_id, False):
+        if not _asker_cancels_echo(state, ctx):
             return self._say("This room can't take calls. It needs a microphone that cancels echo.", ctx)
         reg = calls.registry(ctx.app)
         if room_id in state.active_dropins or reg.room_ringing(room_id) is not None:
@@ -659,7 +689,9 @@ class DropInHandler(Handler):
         target_room = targets[0]
         initiator_room = ctx.room_id or ""
         label = pretty_room(target_room)
-        code = dropin_feasibility(ctx.app, initiator_room, target_room)
+        code = dropin_feasibility(
+            ctx.app, initiator_room, target_room, initiator_satellite=ctx.satellite_id,
+        )
         if code != OK:
             return self._say(self._refusal_text(code, label), ctx)
 
@@ -670,10 +702,14 @@ class DropInHandler(Handler):
             else f"Calling the {label}." if said_call
             else f"Dropping in on the {label}."
         )
+        from domovoi import dropin_common
+
         return Response(
             text=text,
             session_id=ctx.session_id,
             matched_handler=self.name,
+            # Taken now, before anything is awaited or spoken.
+            dropin_hang_ups=dropin_common.hang_up_counts(ctx.app, initiator_room, target_room),
             dropin_action="request",
             dropin_room=target_room,
             dropin_peer_label=label,
@@ -695,6 +731,7 @@ class DropInHandler(Handler):
             name = await kids_room.kids_room_name(target)
             if name is not None:
                 return self._say(self._refusal_text("kids_room", name), ctx)
+            response.dropin_from_kids_room = await kids_room.known_kids_room(ctx.room_id)
             if ctx.app is not None:
                 reg = calls.registry(ctx.app)
                 if not reg.room_may_call(ctx.room_id or ""):
@@ -708,6 +745,16 @@ class DropInHandler(Handler):
     def _end(self, ctx: Context) -> Response:
         initiator_room = ctx.room_id or ""
         active = ctx.app.state.active_dropins if ctx.app is not None else {}
+        # A room still being asked is hung up on too: a later "yes" there
+        # opens nothing.
+        asked: list[str] = []
+        if ctx.app is not None:
+            from domovoi import dropin_common
+
+            asked = dropin_common.cancel_asks(ctx.app, initiator_room, _ask_window())
+            # And a call still being opened (nothing to cancel yet) is
+            # stopped by the count.
+            dropin_common.note_hang_up(ctx.app, initiator_room)
         if ctx.app is not None and initiator_room not in active:
             # A room still ringing a person (1.6.0): stop ringing everywhere.
             from domovoi import calls
@@ -722,6 +769,11 @@ class DropInHandler(Handler):
                 matched_handler=self.name,
                 dropin_action="end",
             )
+        if initiator_room in asked:
+            # A child's room, hanging up on the question put back to it.
+            return self._say("Okay, I won't connect the call.", ctx)
+        if asked:
+            return self._say(f"Okay, I stopped calling the {pretty_room(asked[0])}.", ctx)
         return self._say("You're not in a call right now.", ctx)
 
     @staticmethod

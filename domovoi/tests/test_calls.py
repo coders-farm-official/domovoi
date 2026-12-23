@@ -887,7 +887,7 @@ async def test_ask_first_is_off_by_default_and_rings_first_in_quiet_hours(db_ses
     assert r.dropin_action == "request" and r.text == "Asking the office if you can come in."
     prompted = []
 
-    async def prompt(target):
+    async def prompt(target, **_kw):
         prompted.append(target.room_id)
     kitchen._prompt_target_for_dropin = prompt
     await kitchen._handle_dropin_action(r)
@@ -1072,9 +1072,9 @@ async def test_hang_up_after_the_answer_never_bridges_the_microphone(db_session,
     bridged = []
     real_begin = room._begin_dropin
 
-    async def begin(peer):
+    async def begin(peer, **kw):
         bridged.append(peer)
-        await real_begin(peer)
+        await real_begin(peer, **kw)
     room._begin_dropin = begin
     call = await _ring(app, room, ids)
     assert await _wait(lambda: phone.ws.frames("ring"))

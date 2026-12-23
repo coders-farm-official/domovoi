@@ -14,6 +14,8 @@ import secrets
 import time
 from typing import Any
 
+from domovoi.models import is_phone_room
+
 # Feasibility result codes. "ok" means a drop-in can be opened right now;
 # every other value is a refusal reason the caller maps to spoken text
 # (DropInHandler) or an HTTP status (the admin endpoint).
@@ -106,6 +108,8 @@ def starts_live_audio(response: Any) -> bool:
 # Memory only; one ask per asked room (a newer one replaces it).
 
 ASK_ACCEPTED, ASK_DECLINED, ASK_EXPIRED = "accepted", "declined", "expired"
+ASK_CANCELLED = "cancelled"   # the asking room hung up
+ASK_UNLOGGED = "unlogged"     # said yes, but the call log couldn't be written
 
 
 def _asks(app: Any) -> dict[str, dict[str, Any]]:
@@ -117,14 +121,23 @@ def _asks(app: Any) -> dict[str, dict[str, Any]]:
     return asks
 
 
-def note_ask(app: Any, target_room: str, initiator_room: str, caller: Any = None) -> str:
+def note_ask(
+    app: Any, target_room: str, initiator_room: str, caller: Any = None,
+    voice_from: str | None = None,
+) -> str:
     """Record that ``target_room`` is being asked about a call from
     ``initiator_room``; returns the ask's id (parked with the question).
     ``caller`` is the calling phone's own session, when the caller is a
-    phone: a "yes" connects only that object (R8-CALLS-1)."""
+    phone: a "yes" connects only that object (R8-CALLS-1).
+
+    ``voice_from``: the kids' room someone asked from by voice
+    (``kids_room.pairing_refusal``). It is the initiator when the child's
+    ask is first put to another room, and the asked room when that room's
+    "yes" is checked back with the child. Stored with the ask itself, so it
+    can't land on a different one."""
     ask_id = secrets.token_hex(8)
     _asks(app)[target_room] = {"id": ask_id, "initiator": initiator_room, "at": time.monotonic(),
-                               "outcome": None, "caller": caller}
+                               "outcome": None, "caller": caller, "voice_from": voice_from}
     return ask_id
 
 
@@ -161,6 +174,66 @@ def settle_ask(app: Any, target_room: str, ask_id: Any, outcome: str) -> bool:
     return True
 
 
+def cancel_asks(app: Any, initiator_room: str, timeout: float) -> list[str]:
+    """``initiator_room`` hung up: every ask it has ringing (or said yes to
+    and not yet opened, ``done``) is cancelled. So is the second question
+    put to a child's own room (``voice_from``): there the child's hang-up
+    reads as a "no", so the room that said yes hears it didn't answer.
+    Returns the asked rooms."""
+    now = time.monotonic()
+    stopped: list[str] = []
+    for target, ask in _asks(app).items():
+        childs_own = target == initiator_room and ask.get("voice_from") == initiator_room
+        if (ask.get("initiator") != initiator_room and not childs_own) or now - float(ask.get("at", 0.0)) > timeout:
+            continue
+        if ask.get("outcome") is None or (ask.get("outcome") == ASK_ACCEPTED and not ask.get("done")):
+            ask["outcome"] = ASK_DECLINED if childs_own else ASK_CANCELLED
+            stopped.append(target)
+    return stopped
+
+
+# ─── Hang-ups while a call is still opening ──────────────────────────────
+#
+# Between "drop in on X" and the pairing there is no call and no ask to
+# cancel, so a "hang up" has nothing to find. It is counted per room
+# instead, and whoever is opening a call asks whether the count moved.
+
+
+def _hang_ups(app: Any) -> dict[str, int]:
+    state = app.state
+    counts = getattr(state, "dropin_hang_ups", None)
+    if not isinstance(counts, dict):
+        counts = state.dropin_hang_ups = {}
+    return counts
+
+
+def note_hang_up(app: Any, room_id: str | None) -> None:
+    """Someone hung up in (or for) ``room_id``, whether or not it was in a
+    call yet."""
+    if app is None or not room_id:
+        return
+    counts = _hang_ups(app)
+    counts[room_id] = counts.get(room_id, 0) + 1
+
+
+def hang_up_counts(app: Any, *rooms: str | None) -> dict[str, int]:
+    """A mark to hand to :func:`hung_up_since`, taken before any await."""
+    counts = _hang_ups(app)
+    return {r: counts.get(r, 0) for r in rooms if r}
+
+
+def hung_up_since(app: Any, mark: dict[str, int]) -> bool:
+    """Whether any of ``mark``'s rooms was hung up on since it was taken."""
+    counts = _hang_ups(app)
+    return any(counts.get(r, 0) != n for r, n in mark.items())
+
+
+#: A call whose log row can't be written doesn't open: the code, and the
+#: sentence a person hears or reads.
+LOG_UNAVAILABLE = "log_unavailable"
+LOG_UNAVAILABLE_WORDS = "The call didn't connect, because it couldn't be saved in the call log."
+
+
 def pretty_room(room_id: str) -> str:
     """Spoken form of a room_id — ``living_room`` → ``living room``,
     ``dining-room`` → ``dining room``."""
@@ -185,13 +258,76 @@ def room_may_reach_other_rooms(app: Any, room_id: str | None) -> bool:
     return getattr(sess, "token_authenticated", True) is not False
 
 
-def dropin_feasibility(app: Any, initiator_room: str, target_room: str) -> str:
+# ─── Echo cancelling ─────────────────────────────────────────────────────
+#
+# ``satellite_full_duplex`` is kept per SATELLITE (a room may hold several,
+# and a satellite's id need not be its room's). What counts is always the
+# satellite whose microphone the call would open. Phone legs have no
+# satellite; they are entered under their own "phone-…" id.
+
+
+def satellite_cancels_echo(state: Any, session: Any, room_id: str) -> bool:
+    """Whether the satellite behind ``session`` cancels echo. ``room_id``
+    stands in only for a session that names no satellite (every device from
+    before 1.5.0 has its room's id)."""
+    sid = getattr(session, "satellite_id", None) or room_id
+    return bool(state.satellite_full_duplex.get(sid, False))
+
+
+def room_cancels_echo(state: Any, room_id: str) -> bool:
+    """The same for the room's speaker, the satellite a call INTO the room
+    opens. False for a room with no live speaker."""
+    speaker = state.active_sessions.get(room_id)
+    return speaker is not None and satellite_cancels_echo(state, speaker, room_id)
+
+
+def side_cancels_echo(state: Any, side: Any) -> bool:
+    """One end of a call about to open. A phone's leg cancels echo by
+    construction (its voice-call audio path); anything else by its
+    satellite's own flag."""
+    if getattr(side, "satellite_id", None) is None and is_phone_room(side.room_id):
+        return True
+    return satellite_cancels_echo(state, side, side.room_id)
+
+
+def call_holders(app: Any) -> dict[str, Any]:
+    """room id -> the session holding that room's one live call, kept by the
+    bridge beside ``active_dropins``: it still finds a session that has left
+    the live registries while paired."""
+    holders = getattr(app.state, "dropin_sessions", None)
+    if not isinstance(holders, dict):
+        holders = app.state.dropin_sessions = {}
+    return holders
+
+
+def call_holder(app: Any, room_id: str) -> Any | None:
+    """The room's session that is in a call, or None. In a room of several
+    the call is held by the satellite that asked or answered, which needn't
+    be the room's speaker."""
+    held = call_holders(app).get(room_id)
+    if getattr(held, "dropin_peer", None) is not None:
+        return held
+    speaker = app.state.active_sessions.get(room_id)
+    live = (getattr(app.state, "active_satellites", None) or {}).values()
+    for sess in (speaker, *(s for s in list(live) if getattr(s, "room_id", None) == room_id)):
+        if getattr(sess, "dropin_peer", None) is not None:
+            return sess
+    return None
+
+
+def dropin_feasibility(
+    app: Any, initiator_room: str, target_room: str, *, initiator_satellite: str | None = None,
+) -> str:
     """Can ``initiator_room`` open a live drop-in on ``target_room`` *now*?
 
     Reads the live registries the streaming layer maintains on ``app.state``:
       * ``active_sessions``       — which rooms have a connected Pi.
-      * ``satellite_full_duplex`` — which rooms have on-chip AEC (XVF3800).
+      * ``satellite_full_duplex`` — which satellites have on-chip AEC
+        (XVF3800).
       * ``active_dropins``        — which rooms are already mid-call.
+
+    ``initiator_satellite``: the satellite that asked, when a room's voice
+    did; its microphone is the one that opens. Without it, the room's speaker.
 
     Returns ``OK`` or one of: ``same_room``, ``initiator_offline``,
     ``target_offline``, ``initiator_no_aec``, ``target_no_aec``,
@@ -204,7 +340,6 @@ def dropin_feasibility(app: Any, initiator_room: str, target_room: str) -> str:
 
     state = app.state
     sessions = state.active_sessions
-    full_duplex = state.satellite_full_duplex
     active = state.active_dropins
 
     if initiator_room not in sessions:
@@ -213,9 +348,13 @@ def dropin_feasibility(app: Any, initiator_room: str, target_room: str) -> str:
         return "target_offline"
     # Both ends must capture-while-playing without howling. No AEC → refuse
     # (no half-duplex fallback — drop-in is XVF3800-only by decision).
-    if not full_duplex.get(initiator_room, False):
+    if initiator_satellite:
+        initiator_ok = bool(state.satellite_full_duplex.get(initiator_satellite, False))
+    else:
+        initiator_ok = room_cancels_echo(state, initiator_room)
+    if not initiator_ok:
         return "initiator_no_aec"
-    if not full_duplex.get(target_room, False):
+    if not room_cancels_echo(state, target_room):
         return "target_no_aec"
     # A room ringing a person (1.6.0 calls, domovoi/calls.py) is busy too.
     ringing = getattr(state, "calls_ringing", None) or {}

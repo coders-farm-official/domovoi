@@ -80,7 +80,7 @@ from domovoi.db.repositories import (  # noqa: E402
     SatelliteOutageRepository,
 )
 from domovoi.db.repositories import VoicesRepository  # noqa: E402
-from domovoi import satellite_abilities, satellite_health  # noqa: E402
+from domovoi import dropin_common, satellite_abilities, satellite_health  # noqa: E402
 from domovoi import satellite_diagnostics  # noqa: E402
 from domovoi import satellite_upgrades  # noqa: E402
 from domovoi.guest_queue import (  # noqa: E402
@@ -3606,6 +3606,7 @@ async def admin_snapshot() -> dict[str, Any]:
         for room, v in app.state.active_dropins.items()
         if isinstance(v, dict) and v.get("initiator")
     ]
+    from domovoi import calls
     from domovoi.workers.library_alias_fetch import alias_fetch_status
     from domovoi.lyrics.status import lyrics_status
 
@@ -3633,11 +3634,20 @@ async def admin_snapshot() -> dict[str, Any]:
         # Deliberately never carries elapsed_sec (dossier §7 inv. 8).
         "now_playing": NOW_PLAYING.snapshot(),
         "active_dropins": active_dropins,
+        # Rooms ringing a person now (1.6.0 calls): not a call yet, but the
+        # room can hang up. Room ids only, never who is being rung.
+        "ringing_rooms": calls.registry(app).rooms_ringing(),
         # Lyric search's line index (status only, never a lyric).
         "lyrics_index": lyrics_index_status(),
         # Per-room AEC capability (from the hello frame) so the web UI can
         # offer drop-in only between full-duplex (XVF3800) satellites.
-        "satellite_full_duplex": dict(app.state.satellite_full_duplex),
+        # Kept per satellite; a ROOM's entry here is its speaker's, the one a
+        # call into the room opens (a room's readers ask by room id).
+        "satellite_full_duplex": {
+            **app.state.satellite_full_duplex,
+            **{room: dropin_common.room_cancels_echo(app.state, room)
+               for room in app.state.active_sessions},
+        },
         # Per-room satellite type ("voice" | "video") from the hello frame, so
         # the web UI can gate type-specific controls for ONLINE satellites
         # (offline ones resolve from the `satellites` table instead).
@@ -3896,7 +3906,16 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     ``{"status": "ringing"}`` with NO bridge, so the call only becomes
     live when someone in that room says yes to their own satellite.
     """
+    from domovoi import dropin_common
     from domovoi.dropin_common import OK, dropin_feasibility
+
+    # Taken before anything is awaited: a hang-up in either room from here
+    # until the pairing (which reads the database more than once) opens
+    # nothing.
+    mark = dropin_common.hang_up_counts(app, body.initiator_room, body.target_room)
+
+    def still_wanted() -> bool:
+        return not dropin_common.hung_up_since(app, mark)
 
     if not getattr(settings, "dropin_enabled", True):
         raise HTTPException(status_code=409, detail="drop-in is disabled")
@@ -3929,18 +3948,31 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
 
     from domovoi import calls_store
 
+    # The rooms checked above are the ones that are opened: a satellite
+    # moved while the database was read is refused.
+    checked = ((initiator, body.initiator_room), (target, body.target_room))
     # Ring mode rings; so does a target room whose "Ask first for calls
     # from away and in quiet hours" is on, in its quiet hours (1.6.0).
-    if (getattr(settings, "dropin_accept_mode", "auto") == "ring"
-            or await calls_store.asks_first_now(body.target_room)):
+    ring = (getattr(settings, "dropin_accept_mode", "auto") == "ring"
+            or await calls_store.asks_first_now(body.target_room))
+    if any(sess.room_id != room for sess, room in checked):
+        raise HTTPException(status_code=404, detail="room not connected")
+    if ring:
+        if not still_wanted():
+            raise HTTPException(status_code=409, detail="couldn't open drop-in")
         await initiator._prompt_target_for_dropin(target)
+        ask = dropin_common.ask_for(app, body.target_room)
+        if ask is not None and ask.get("initiator") == body.initiator_room:
+            ask["from_dashboard"] = True
         return {
             "status": "ringing",
             "initiator": body.initiator_room,
             "target": body.target_room,
         }
 
-    await initiator._begin_dropin(target)
+    refusal = await initiator._begin_dropin(target, rooms=checked, still_wanted=still_wanted)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     # _begin_dropin refuses under the lock (already paired) or tears down if
     # an open-mic frame fails to send — confirm the pairing actually stuck.
     if initiator.dropin_peer is not target:
@@ -3958,16 +3990,42 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     dependencies=[Depends(require_device)],
 )
 async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[str, Any]:
-    """Hang up whatever drop-in ``room_id`` is in (Feature 4). 404 when the
-    room isn't in a call. A kids' room listen-in (1.6.0) ends only for
+    """Hang up whatever drop-in ``room_id`` is in (Feature 4), and stop what
+    it is still ringing (another room, or a person's phones). 404 when the
+    room is in no call and rings nothing. A kids' room listen-in (1.6.0) ends only for
     someone who may listen to that room, or an admin (403 with the kids'
     room code), and the listen log names who ended it (R8-KIDS-2)."""
-    sessions: dict[str, Any] = app.state.active_sessions
-    sess = sessions.get(body.room_id)
-    if sess is None or sess.dropin_peer is None:
+    # A ring this room started stops too.
+    from domovoi.models import is_phone_room
+
+    asked: list[str] = []
+    if not is_phone_room(body.room_id):
+        # A call still being opened has nothing to cancel yet.
+        dropin_common.note_hang_up(app, body.room_id)
+        asked = dropin_common.cancel_asks(
+            app, body.room_id, float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+            + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC)
+    sess = dropin_common.call_holder(app, body.room_id)
+    if sess is None and not is_phone_room(body.room_id):
+        # A room ringing a person: stop ringing everywhere. No turn follows
+        # a dashboard click, so the music set aside for the ring comes back
+        # here.
+        from domovoi import calls
+
+        stopped = calls.registry(app).cancel_room(body.room_id)
+        if stopped is not None:
+            speaker = app.state.active_sessions.get(body.room_id)
+            restore = getattr(speaker, "_restore_music_for", None)
+            if restore is not None:
+                await restore(speaker)
+            return {"ended": True, "peer": f"person-{stopped.person_id}"}
+    if sess is None and asked:
+        return {"ended": True, "peer": asked[0]}
+    if sess is None:
         raise HTTPException(status_code=404, detail="room not in a call")
-    peer = sess.dropin_peer
-    if getattr(peer, "kids_listen", False):
+    # Whichever leg is the listener: the room asked for may be the phone's.
+    listen = next((leg for leg in (sess, sess.dropin_peer) if getattr(leg, "kids_listen", False) is True), None)
+    if listen is not None:
         from domovoi import kids_room
         from domovoi.db.session import session_scope
 
@@ -3975,10 +4033,10 @@ async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[
             who = await kids_room.listener_from(request, s)
             code = None
             if not who.admin:
-                _, code = await kids_room.authorize(s, peer.room.room_id, who)
+                _, code = await kids_room.authorize(s, listen.room.room_id, who)
         if code is not None:
             raise HTTPException(status_code=403, detail=code)
-        peer.end_reason = kids_room.ended_by_reason(who)
+        listen.end_reason = kids_room.ended_by_reason(who)
     peer_room = sess.dropin_peer.room_id
     await sess._end_dropin(ended_by=body.room_id, status="ended")
     return {"ended": True, "peer": peer_room}
@@ -8122,6 +8180,9 @@ async def _after_moves(moves: list[tuple[str, str]]) -> list[str]:
     live: list[str] = []
     for sid, room in moves:
         before = reg.satellites.get(sid)
+        if before is not None and before.room_id != room:
+            # No call opens on it while it moves (the end below awaits).
+            before._moving = True
         if (before is not None and before.room_id != room
                 and getattr(before, "dropin_peer", None) is not None):
             # A call the device is in ends before it moves, under its old
@@ -8133,6 +8194,8 @@ async def _after_moves(moves: list[tuple[str, str]]) -> list[str]:
             except Exception as e:  # noqa: BLE001 — the move goes on
                 log.warning("rooms: ending %s's call before its move failed: %s", sid, e)
         sess = reg.moved(sid, room)
+        if before is not None:
+            before._moving = False
         if sess is not None:
             live.append(sid)
             try:

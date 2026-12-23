@@ -63,12 +63,18 @@
 #            job and checks them (apksigcopier included); nothing published.
 #   windows  windows/ (or a file its tests read) changed: build.ps1, the C#
 #            unit tests, and the installer when Inno Setup is on the runner.
-#   ios      ios/ or native/ (or a workflow) changed: the iPhone app's package tests on
-#            macOS and the app + UI-test target compiled for the Simulator,
-#            unsigned (the Simulator UI trains stay on the owner's Mac).
-#   mac      mac/ (or a workflow) changed: the Mac server's package
+#   ios      ios/, native/, a file the package tests read from elsewhere
+#            (the Android app's Kotlin, a few server and dashboard files) or
+#            this job's own section of ci.yml changed: the iPhone app's
+#            package tests on macOS and the app + UI-test target compiled for
+#            the Simulator, unsigned (the Simulator UI trains stay on the
+#            owner's Mac).
+#   mac      mac/, a file its tests read from elsewhere or this job's own
+#            section of ci.yml changed: the Mac server's package
 #            (swift build && swift test in mac/) on macOS with a pinned
-#            Xcode. Started by hand (Run workflow), it also builds the whole
+#            Xcode. Another workflow (release.yml, say) starts neither Apple
+#            job: macOS runners are scarce. Started by hand (Run workflow),
+#            it also builds the whole
 #            installer the way release.yml's build-mac job does (mac/build.sh,
 #            a development build, nothing published), so the release's
 #            build is proven before release day.
@@ -127,9 +133,10 @@ jobs:
       # For the reproducibility jobs: what goes into the release APK changed.
       android_apk: ${{ steps.filter.outputs.android_apk }}
       windows: ${{ steps.filter.outputs.windows }}
-      # For the ios job: ios/ or this workflow changed.
+      # For the ios job: what its build and tests read, or its own section of
+      # this workflow, changed.
       ios: ${{ steps.filter.outputs.ios }}
-      # For the mac job: mac/ or a workflow changed.
+      # For the mac job: the same, for the Mac server's.
       mac: ${{ steps.filter.outputs.mac }}
       # For the native-tor job: native/, the shared vectors or a workflow changed.
       native: ${{ steps.filter.outputs.native }}
@@ -157,9 +164,27 @@ jobs:
           if ! git fetch -q --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
             all "the previous commit $BEFORE is not fetchable (force push?)"; exit 0
           fi
-          git diff --name-only "$BEFORE" "$AFTER" >"$RUNNER_TEMP/changed.txt"
+          # --no-renames: a file moved away is listed under its old name too.
+          git diff --no-renames --name-only "$BEFORE" "$AFTER" >"$RUNNER_TEMP/changed.txt"
           echo "changed files:"; sed 's/^/  /' "$RUNNER_TEMP/changed.txt"
           has() { grep -qE "$1" "$RUNNER_TEMP/changed.txt" && echo true || echo false; }
+          # What of this workflow runs job $2 at commit $1: the job's own
+          # block and the top-level env and defaults, comments left out.
+          block() {
+            git show "$1:.github/workflows/ci.yml" 2>/dev/null | awk -v want="$2:" '
+              /^[^ #]/ { top = $1 }
+              /^[ \t]*(#|$)/ { next }
+              top == "jobs:" && /^  [^ #]/ { job = $1 }
+              top == "env:" || top == "defaults:" || (top == "jobs:" && job == want)'
+          }
+          # For an Apple job (scarce runners): true when a path it reads ($2)
+          # or its part of this workflow changed, or that can't be told.
+          apple() {
+            local old new
+            if [ "$(has "$2")" = true ]; then echo true; return; fi
+            old=$(block "$BEFORE" "$1"); new=$(block "$AFTER" "$1")
+            if [ -n "$old" ] && [ "$old" = "$new" ]; then echo false; else echo true; fi
+          }
           # Docs-only: Markdown anywhere, pictures under docs/. Everything
           # else (docs/uml's JSON fixtures, say) is code to some test.
           code=$(grep -qvE '(\.md$|^LICENSE$|^docs/.*\.(png|jpe?g|gif|svg|webp)$)' "$RUNNER_TEMP/changed.txt" && echo true || echo false)
@@ -181,8 +206,15 @@ jobs:
             echo "android_apk=$(has '^(android/|native/|domovoi/(phonemizer|voice_clips|drafts|doc_qa)/|web/static/manual-content\.json$|\.gitattributes$|\.github/workflows/ci\.yml$)')"
             # build.ps1's tests read domovoi/lan_name/vectors.json.
             echo "windows=$(has '^(windows/|domovoi/lan_name/|\.github/workflows/)')"
-            echo "ios=$(has '^(ios/|native/|\.github/workflows/)')"
-            echo "mac=$(has '^(mac/|\.github/workflows/)')"
+            # The Apple jobs: their own folders, and every file outside them
+            # that `swift test` opens (test_ops_ci_workflow.py holds the two
+            # lists to the Swift tests' sources). The iPhone's tests compare
+            # its words and rules with the Android app's Kotlin and a few
+            # server and dashboard files; native/ holds its libraries.
+            echo "ios=$(apple ios '^(ios/|native/|android/app/src/main/java/com/domovoi/app/|android/app/src/test/resources/roommode/identity-fixture\.json$|docs/uml/(satellite-fixtures|spare-device-enrol-fixture)\.json$|domovoi/(library_playlists_import\.py|satellite_media/fetchers\.py|tests/vectors/pq_hybrid\.json)$|web/static/(manual-content\.json|components\.jsx|music\.jsx|settings\.jsx)$|\.gitattributes$)')"
+            # The Mac's tests hold it to the Windows installer's files, the
+            # Linux installer, and the server's own names and addresses.
+            echo "mac=$(apple mac '^(mac/|windows/(common/OfflineKit\.cs|installer/release-signing\.pub|tests/card-goldens\.json|tests/release-sig/)|scripts/linux/provision(\.sh|-manifest\.conf)$|scripts/release/finish_release\.py$|domovoi/(windows_side|host_kind|lan_address|lan_name/service)\.py$|web/static/assets/domovoi\.svg$|docs/LINUX_HOST\.md$|\.gitattributes$)')"
             echo "native=$(has '^(native/|domovoi/tests/vectors/|\.github/workflows/)')"
             # The sources (native/, Cargo.lock and the calls submodules'
             # pointers with them), .gitmodules, the recorded hashes and build
@@ -327,10 +359,14 @@ jobs:
           "$chrome" --version
           echo "DOMOVOI_TEST_CHROME=$chrome" >>"$GITHUB_ENV"
           echo "DOMOVOI_REQUIRE_CHROME=1" >>"$GITHUB_ENV"
+      # A stuck mirror once held shards for half an hour: apt gives up on a
+      # silent connection and retries, and the step has a limit of its own.
       - name: System tools some tests use (ffmpeg; tesseract for the scan reader's real OCR test)
+        timeout-minutes: 10
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng >/dev/null
+          opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          sudo apt-get $opts update -qq
+          sudo apt-get $opts install -y -qq --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng >/dev/null
       - name: Install (requirements.lock, hash-checked)
         run: |
           python -m pip install --require-hashes -r requirements.lock

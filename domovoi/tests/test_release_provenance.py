@@ -630,7 +630,8 @@ def test_ci_builds_the_mac_package_with_the_same_xcode():
     assert "mac" in ci["jobs"]["ci-ok"]["needs"]
     assert ci["jobs"]["changes"]["outputs"]["mac"] == "${{ steps.filter.outputs.mac }}"
     (flt,) = [s for s in ci["jobs"]["changes"]["steps"] if s.get("id") == "filter"]
-    assert "mac=$(has '^(mac/|" in flt["run"] and "/workflows/)')" in flt["run"]
+    # Which paths start it: test_ops_ci_workflow.py.
+    assert "mac=$(apple mac '^(mac/|" in flt["run"]
     assert re.search(r"for k in [^;]*\bmac\b[^;]*; do", flt["run"]), "a run started by hand runs it too"
 
 
