@@ -1389,6 +1389,11 @@ async def _wait_for_onion(folder: tc.TorFolder, service: str = "hs-main") -> byt
 
 #: The listener files' own lock (M2). current_epoch() runs under it too.
 _FILES_LOCK = asyncio.Lock()
+#: ``phones.json``'s own lock: every writer reads the database inside it, so
+#: the newest answer is always written last. It never waits for the friend
+#: files (their fsyncs can take seconds on a busy disk), so away chat turned
+#: off closes connections at once.
+_PHONES_LOCK = asyncio.Lock()
 _KEEP = object()
 
 
@@ -1527,6 +1532,7 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
     from domovoi.friend_houses import hybrid
 
     async with _FILES_LOCK:
+        await write_phones_now()   # first: a phone turned away never waits for the rest
         peers, invites = await _inputs()
         try:
             await hybrid.expire_allowances()  # 7 days at most, logged
@@ -1579,7 +1585,6 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                                        pins_unknown=pins_unknown)
         await asyncio.to_thread(_write_invites, invites, versions, tries)
         await _write_full_flag(folder)
-        await _write_phones(folder)
         if onion is _KEEP:
             return
         # ``onion``: None (no onion runs), one onion key (shard 0, as before
@@ -1679,11 +1684,26 @@ async def _write_full_flag(folder: Path) -> None:
     await asyncio.to_thread(write)
 
 
+async def write_phones_now() -> None:
+    """Rewrite only the listener's ``phones.json`` (away chat on or off, a
+    phone added or removed), without waiting for the friend files."""
+    folder = _listener_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    tc._chmod(folder, 0o700)
+    await _write_phones(folder)
+
+
 async def _write_phones(folder: Path) -> None:
+    """The listener's ``phones.json``, under :data:`_PHONES_LOCK`."""
+    async with _PHONES_LOCK:
+        await _write_phones_locked(folder)
+
+
+async def _write_phones_locked(folder: Path) -> None:
     """The listener's ``phones.json``: whether away chat is on and each
-    current phone's Noise key (hex) with its device id. Called only by
-    :func:`write_listener_files`, under its lock, read fresh each time. A
-    database that can't be read writes nobody, never an older list."""
+    current phone's Noise key (hex) with its device id. Called only through
+    :func:`_write_phones`, read fresh each time. A database that can't be
+    read writes nobody, never an older list."""
     from domovoi import egress
 
     doc: dict[str, Any] = {"on": False, "phones": {}}
@@ -2172,9 +2192,9 @@ async def _away_off_first(before: Any, w: Any) -> bool:
         return False
     began = time.monotonic()
     try:
-        await write_listener_files()
+        await write_phones_now()
         if time.monotonic() - began > 1.0:   # where a slow away-off spends its time (Security)
-            log.info("away chat: writing the listener's files took %.1f s", time.monotonic() - began)
+            log.info("away chat: writing the phone list took %.1f s", time.monotonic() - began)
     except Exception as e:  # noqa: BLE001 - the listener's own 2 s check still runs
         log.warning("away chat: the phone list couldn't be written before taking it down (%s)",
                     type(e).__name__)

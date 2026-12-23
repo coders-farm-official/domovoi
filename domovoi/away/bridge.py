@@ -206,6 +206,20 @@ async def _household_token() -> str | None:
     return token
 
 
+_CODE = re.compile(r"[a-z_]{1,40}")
+
+
+def _log_not_served(payload: dict[str, Any], kind: str, body: dict[str, Any]) -> None:
+    """One line for a request answered with a refusal or a failure, e.g.
+    ``chat.send not served: bye away_off``. The web answers it with HTTP 200
+    like any other answer, so without this it reads as served in the log.
+    The op and code only: never which phone, never content."""
+    op = (payload.get("request") or {}).get("op")
+    code = body.get("code")
+    log.info("away chat: %s not served: %s %s", op if op in wire.OPS else "a request",
+             kind, code if isinstance(code, str) and _CODE.fullmatch(code) else "?")
+
+
 async def _relay(conn: int, req: int, payload: dict[str, Any]) -> None:
     """One request through the web's chat, its answers back to the phone.
     Whatever fails, the request ends with an ``ERR`` (``unavailable``: the
@@ -236,6 +250,8 @@ async def _relay(conn: int, req: int, payload: dict[str, Any]) -> None:
                         continue
                     if kind not in ("resp", "event", "err", "bye") or not isinstance(body, dict):
                         continue
+                    if kind in ("err", "bye"):
+                        _log_not_served(payload, kind, body)
                     end = end or kind in ("err", "bye")
                     if not await _send(conn, req, kind, body, end=end):
                         return  # no listener to tell: nothing more to do
