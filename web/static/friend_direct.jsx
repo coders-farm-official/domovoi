@@ -53,7 +53,7 @@ const fhDirectRouterText = (who, r) => {
   if (r.router === 'off') return `${who}: asking the router is off.`;
   if (!r.router || r.router === 'none' || r.router === 'unknown') return `${who}: no UPnP.`;
   const name = r.router === 'natpmp' ? 'NAT-PMP' : 'UPnP';
-  return r.mapping_ok === false ? `${who}: ${name} found, but it refused to open the port.` : `${who}: ${name} works.`;
+  return r.mapping_ok === false ? `${who}: ${name} found, but it didn’t open the port.` : `${who}: ${name} works.`;
 };
 
 const fhDirectPeerText = (f) => {
@@ -290,8 +290,9 @@ const FhDirectSettings = ({ data, fire, onChanged }) => {
             <div style={fhDirectMuted}>
               Not required, only more reliable. You can go without one, and come back to it only if direct connections
               stop working, which may be temporary.
-              A port Domovoi opens itself (step 1) is closed by the router within an hour, even if Domovoi stops
-              suddenly. A forward you add yourself stays until you remove it in your router.
+              A port Domovoi opens itself (step 1) is set to close within an hour, even if Domovoi stops
+              suddenly. It can stay that long if this computer’s address on your home network changes first.
+              A forward you add yourself stays until you remove it in your router.
             </div>
           </span>
         </label>

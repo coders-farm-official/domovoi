@@ -253,7 +253,7 @@ test('upnp-unmap: an optional stale port, no other fields (R8M-DIRECT-7)', () =>
 
 test('the router removes a stale mapping by port, with either tool', async () => {
   const calls = []
-  const r = new upnp.Router({ run: async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { ok: cmd === 'natpmpc', out: '' } } })
+  const r = new upnp.Router({ run: async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return cmd === 'natpmpc' ? { ok: true, out: '' } : NO_IGD } })
   assert.deepEqual(await r.unmapStale(6372), { ok: true })
   // The NAT-PMP removal names OUR private port and public port 0 (RFC 6886):
   // private port 0 would remove every UDP mapping of this computer.
@@ -268,6 +268,13 @@ test('the router removes a stale mapping by port, with either tool', async () =>
 // test runs the real natpmpc (libnatpmp) against a tiny gateway that
 // follows RFC 6886's removal rules. ──────────────────────────────────────
 
+// `upnpc -l` as miniupnpc prints it: the entries, then the router's "no
+// such index" that ends a whole list.
+const listing = (entries, end = 'GetGenericPortMappingEntry() returned 713 (SpecifiedArrayIndexInvalid)\n') =>
+  ' i protocol exPort->inAddr:inPort description remoteHost leaseTime\n' +
+  entries.map((e, i) => ` ${i} UDP  ${e.port || 6372}->${e.to}:${String(e.inner || e.port || 6372).padEnd(5)} '${e.name}' '' 3600\n`).join('') + end
+const OURS = { to: '192.168.1.20', name: 'Domovoi fast transfer' }
+const NO_IGD = { ok: false, out: '', err: 'No IGD UPnP Device found on the network !\n' }
 const UPNP_STATUS = 'Found valid IGD : http://192.168.1.1:5000/ctl/IPConn\nLocal LAN ip address : 192.168.1.20\nExternalIPAddress = 203.0.113.7\n'
 
 test('a removal that fails stays noted and is tried again; one already gone is confirmed', async () => {
@@ -276,7 +283,7 @@ test('a removal that fails stays noted and is tried again; one already gone is c
   const r = new upnp.Router({
     run: async (cmd, args) => {
       if (args[0] === '-s') return { ok: true, out: UPNP_STATUS }
-      if (args[0] === '-l') return { ok: true, out: listedNow ? ' 0 UDP  6372->192.168.1.20:6372  x\n' : ' i protocol exPort->inAddr:inPort\n' }
+      if (args[0] === '-l') return { ok: true, out: listing(listedNow ? [OURS] : []) }
       if (args[0] === '-d') { deletes++; return { ok: false, out: '' } }
       return { ok: true, out: '' }
     }
@@ -336,12 +343,13 @@ test('a removal asked while the add is still going removes it once it is made', 
       calls.push(args[0])
       if (args[0] === '-s') return Promise.resolve({ ok: true, out: UPNP_STATUS })
       if (args[0] === '-e') return new Promise(resolve => { answer = resolve })
-      if (args[0] === '-l') return Promise.resolve({ ok: true, out: calls.includes('-d') ? '' : ' 0 UDP  6372->192.168.1.20:6372  x\n' })
+      if (args[0] === '-l') return Promise.resolve({ ok: true, out: listing(calls.includes('-d') || !calls.includes('-e') ? [] : [OURS]) })
       return Promise.resolve({ ok: true, out: '' })
     }
   })
   await r.detect()
   const adding = r.map(6372)
+  await new Promise(resolve => setImmediate(resolve)) // listed; now adding
   const removing = r.unmap()
   await new Promise(resolve => setImmediate(resolve))
   assert.ok(!calls.includes('-d'), 'not before the router answered the add')
@@ -456,4 +464,154 @@ test('with the real natpmpc, removal takes away only our own mapping', { skip: !
   } finally {
     sock.close()
   }
+})
+
+// ─── Removing only what is ours, and only saying so when it is true ───────
+
+// A router with a mapping table. `fail` breaks one of its answers.
+function router (table = [], fail = {}) {
+  const calls = []
+  const run = async (cmd, args) => {
+    calls.push(cmd === 'upnpc' ? args[0] : 'natpmpc')
+    if (cmd === 'natpmpc') return { ok: !fail.natpmp, out: '' }
+    if (args[0] === '-s') return { ok: true, out: UPNP_STATUS }
+    if (args[0] === '-l') return fail.list ? fail.list() : { ok: true, out: listing(table, fail.end) }
+    if (args[0] === '-e') { // -e name -a address port port UDP lease
+      const row = { to: args[3], port: Number(args[5]), name: fail.renames ? 'libminiupnpc' : args[1] }
+      const at = table.findIndex(e => (e.port || 6372) === row.port)
+      if (at >= 0) table.splice(at, 1) // a router that replaces instead of refusing
+      table.push(row)
+      return { ok: true, out: '' }
+    }
+    if (args[0] === '-d') {
+      const at = table.findIndex(e => String(e.port || 6372) === args[1])
+      if (at >= 0 && !fail.delete) table.splice(at, 1)
+      return { ok: !fail.delete, out: '' }
+    }
+    return { ok: false, out: '' }
+  }
+  return { table, calls, run }
+}
+
+async function upnpRouter (table, fail) {
+  const f = router(table, fail)
+  const r = new upnp.Router({ run: f.run })
+  await r.detect()
+  return { ...f, r }
+}
+
+const BY_HAND = { to: '192.168.1.20', name: 'my manual forward' }
+
+test('a forward made by hand to this computer is used as it is, and never removed', async () => {
+  const f = await upnpRouter([{ ...BY_HAND }])
+  assert.deepEqual(await f.r.map(6372), { ok: true, externalPort: 6372, kept: true })
+  assert.deepEqual(await f.r.unmap(), { ok: true })
+  assert.deepEqual(await f.r.unmapStale(6372, ['192.168.1.20']), { ok: true })
+  assert.deepEqual(f.table, [BY_HAND])
+  assert.ok(!f.calls.includes('-e') && !f.calls.includes('-d'), f.calls.join(' '))
+})
+
+test('our mapping replaced by a hand-made one while up is left alone', async () => {
+  const f = await upnpRouter([])
+  assert.equal((await f.r.map(6372)).ok, true)
+  f.table.splice(0, 1, { ...BY_HAND })
+  assert.deepEqual(await f.r.unmap(), { ok: true })
+  assert.deepEqual(f.table, [BY_HAND])
+})
+
+test('a port another device holds is not taken over, even by a router that would replace it', async () => {
+  for (const holder of [
+    { to: '192.168.1.50', name: 'game console' },
+    { to: '192.168.1.50', name: 'Domovoi fast transfer' }, // another house
+    { to: '192.168.1.20', inner: 9999, name: 'my manual forward' } // here, but for another program
+  ]) {
+    const f = await upnpRouter([{ ...holder }])
+    assert.deepEqual(await f.r.map(6372), { ok: false, externalPort: null, taken: true })
+    assert.deepEqual(await f.r.unmap(), { ok: true })
+    assert.deepEqual(f.table, [holder])
+    assert.ok(!f.calls.includes('-e') && !f.calls.includes('-d'), f.calls.join(' '))
+  }
+  const blind = await upnpRouter([], { list: () => ({ ok: false, out: '' }) })
+  assert.equal((await blind.r.map(6372)).ok, false)
+  assert.ok(!blind.calls.includes('-e'), 'no add without a list')
+})
+
+test('a UPnP removal that did not happen is not confirmed by NAT-PMP', async () => {
+  const fail = { delete: true }
+  const f = await upnpRouter([{ ...OURS }], fail)
+  assert.deepEqual(await f.r.unmapStale(6372, ['192.168.1.20']), { ok: false })
+  assert.ok(f.calls.includes('natpmpc'))
+  // The helper's next unmap still knows its own addresses.
+  f.r.lan = null
+  assert.deepEqual(await f.r.unmap(), { ok: false })
+  fail.delete = false
+  assert.deepEqual(await f.r.unmap(), { ok: true })
+  assert.deepEqual(f.table, [])
+})
+
+test('an empty, cut-short or unreadable list is unknown, not removed', async () => {
+  for (const list of [
+    () => ({ ok: true, out: '' }),
+    () => ({ ok: true, out: listing([], '') }),
+    () => ({ ok: true, out: listing([], 'GetGenericPortMappingEntry() returned -3 (UnknownError)\n') }),
+    () => ({ ok: false, out: '' }),
+    () => ({ ok: false, out: 'Found a (not connected?) IGD : x\n', err: 'No valid UPNP Internet Gateway Device found.\n' })
+  ]) {
+    const f = await upnpRouter([], { list })
+    assert.deepEqual(await f.r.unmapStale(6372, ['192.168.1.20']), { ok: false }, JSON.stringify(list()))
+  }
+  // No UPnP router at all: NAT-PMP's word is the only one there is.
+  const none = await upnpRouter([], { list: () => NO_IGD })
+  assert.deepEqual(await none.r.unmapStale(6372), { ok: true })
+})
+
+test('a list cut short after the delete does not confirm it', async () => {
+  const f = await upnpRouter([])
+  assert.equal((await f.r.map(6372)).ok, true)
+  let lists = 0
+  const run = f.r.run
+  f.r.run = async (cmd, args) => {
+    if (args[0] === '-l' && ++lists === 2) return { ok: true, out: '' }
+    return run(cmd, args)
+  }
+  assert.deepEqual(await f.r.unmap(), { ok: false })
+  assert.deepEqual(await f.r.unmap(), { ok: true })
+})
+
+test('a router that drops our name: the mapping is left to its lease, not called removed', async () => {
+  const f = await upnpRouter([], { renames: true })
+  assert.equal((await f.r.map(6372)).ok, true)
+  assert.deepEqual(await f.r.unmap(), { ok: false })
+  assert.ok(!f.calls.includes('-d'))
+})
+
+test('after this computer\'s address changed, the old entry is left to its lease', async () => {
+  const old = { to: '192.168.1.99', name: 'Domovoi fast transfer' }
+  const f = await upnpRouter([{ ...old }])
+  assert.deepEqual(await f.r.unmapStale(6372, ['192.168.1.20']), { ok: true })
+  assert.deepEqual(f.table, [old])
+})
+
+test('a helper that does not hold the port removes no old mapping', async () => {
+  for (const [bound, stale] of [[false, 6372], [true, 6400]]) {
+    const asked = []
+    const out = []
+    const h = new Helper({
+      port: 6372, write: o => out.push(o), log: () => {}, localAddresses: () => ({ lan: ['192.168.1.20'], ipv6: [] }),
+      router: { unmapStale: async () => { asked.push(1); return { ok: true } } }
+    })
+    h.bound = bound
+    await h.handle(JSON.stringify({ id: 1, op: 'upnp-unmap', stale_port: stale }))
+    assert.deepEqual(out, [{ id: 1, ev: 'unmapped', ok: false }])
+    assert.deepEqual(asked, [])
+  }
+})
+
+test('a removal asked while the list is still being read means no add', async () => {
+  const f = await upnpRouter([])
+  const adding = f.r.map(6372)
+  const removing = f.r.unmap()
+  assert.equal((await adding).ok, false)
+  assert.deepEqual(await removing, { ok: true })
+  assert.ok(!f.calls.includes('-e'))
 })

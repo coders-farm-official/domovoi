@@ -685,10 +685,20 @@ async def reconcile() -> None:
         h = await _start_helper(house.port)
         if h is None:
             return
+        # Before anyone can use it: an old mapping's removal never runs
+        # beside a probe, so it can't take a new mapping or its record.
+        try:
+            await _remove_stale_mapping(h)
+        except BaseException:
+            await h.stop()
+            raise
+        if not h.running:
+            _STATE["problem"] = "helper_down"
+            _retry_later("the helper stopped by itself")
+            return
         _STATE["helper"] = h
         _STATE["problem"] = None if h.bound else "port_busy"
         log.info("fast transfer: the helper is running")
-        await _remove_stale_mapping(h)
         # Every friend hears this house's fresh STATUS (its helper is up):
         # at boot and after a restart, so nobody keeps an old "down".
         _spawn(announce_on(None), "fh-direct-on")
@@ -769,14 +779,16 @@ async def probe(house: dr.Settings, *, map_router: bool, quick: bool = False) ->
     h = helper()
     if h is None:
         raise HelperDown()
-    mapping = map_router and house.upnp
+    # A helper that doesn't hold its port maps nothing: nothing to record,
+    # and an older record is kept.
+    mapping = map_router and house.upnp and bool(h.bound)
     if mapping:
         _STATE["map_users"] += 1
     try:
         if mapping:
             # Recorded BEFORE the router is asked: a crash in between still
             # leaves the next start something to remove.
-            await _mapping_record(house.port)
+            await _mapping_record(h.port)
         report = await h.call("probe-nat", timeout=60.0, stun=_pick_stun(house), router=house.upnp, map=mapping,
                               quick=quick)
     except BaseException:
@@ -833,17 +845,37 @@ async def _mapping_row() -> Any:
                                 {"k": MAPPING_KEY})).first()
 
 
+def _record_port(row: Any) -> int | None:
+    """The port in a mapping record, or None when it isn't a usable one."""
+    port = row[0].get("port") if row is not None and isinstance(row[0], dict) else None
+    if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
+        return None
+    return port
+
+
+def _holds(h: Any, port: int) -> bool:
+    """The helper has this UDP port open. A mapping for a port it doesn't
+    hold may be another program's or a second house's: nothing is removed
+    and the record stays."""
+    return bool(h.bound) and h.port == port
+
+
 async def _remove_stale_mapping(h: Any) -> None:
-    """A fresh helper: remove the router mapping an earlier one left."""
+    """A fresh helper, not yet in use: remove the router mapping an earlier
+    one left."""
     try:
         row = await _mapping_row()
         if row is None:
             return
-        port = row[0].get("port") if isinstance(row[0], dict) else None
-        if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
+        port = _record_port(row)
+        if port is None:
             await _mapping_record(None)
             return
-        out = await h.call("upnp-unmap", timeout=30.0, stale_port=port)
+        if not _holds(h, port):
+            return
+        # Longer than the helper's router tools can take together, so no
+        # removal is still running when the helper is put to use.
+        out = await h.call("upnp-unmap", timeout=60.0, stale_port=port)
         if out.get("ev") == "unmapped" and out.get("ok") is not False:
             await _mapping_record(None)
     except HelperDown:
@@ -879,7 +911,8 @@ async def _unmap_before_stop(h: Any) -> None:
     and say so. It tries again itself as it stops; only a confirmed removal
     forgets the record."""
     try:
-        if await _mapping_row() is not None and await _unmap(h, 15.0):
+        port = _record_port(await _mapping_row())
+        if port is not None and _holds(h, port) and await _unmap(h, 15.0):
             await _mapping_record(None)
     except Exception as e:  # noqa: BLE001 - never stops the stop
         log.info("fast transfer: the router mapping couldn't be removed (%s)", type(e).__name__)
@@ -901,8 +934,8 @@ async def _sweep_mapping() -> None:
         log.debug("fast transfer: the mapping record couldn't be read (%s)", type(e).__name__)
         return
     _STATE["swept"] = True
-    port = row[0].get("port") if row is not None and isinstance(row[0], dict) else None
-    if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
+    port = _record_port(row)
+    if port is None:
         return
     if not drt.installed():
         log.info("fast transfer: an old router mapping is left to the router's lease (no helper here)")
@@ -1657,8 +1690,13 @@ async def self_test() -> dict[str, Any]:
         else:
             name = {"natpmp": "NAT-PMP", "igd2": "UPnP (IGDv2)"}.get(router, "UPnP")
             ok = bool(report.get("mapping_ok"))
-            checks.append(_check("router", ok, f"The router speaks {name}" + (
-                ", and it opened the port while this test ran." if ok else ", but it refused to open the port.")))
+            if not ok:
+                how = ", but it didn't open the port: it refused, or another device already uses it."
+            elif report.get("mapping_kept"):
+                how = ", and it already forwards the port to this computer."
+            else:
+                how = ", and it opened the port while this test ran."
+            checks.append(_check("router", ok, f"The router speaks {name}{how}"))
         stun = report.get("stun") or []
         if house.no_outside_lookups:
             checks.append(_check("lookups", None, "Asking outside servers is off."))

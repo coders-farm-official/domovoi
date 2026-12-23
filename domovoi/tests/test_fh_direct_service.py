@@ -38,6 +38,8 @@ FULL = dw.F_ON_FOR_FRIEND | dw.F_CONSENT | dw.F_HELPER_UP | dw.F_LOOKUPS
 
 class FakeHelper:
     running = True
+    bound = True
+    port = 6372
 
     def __init__(self, **script):
         self.calls: list[tuple[str, dict]] = []
@@ -1019,6 +1021,74 @@ async def test_the_mapping_is_recorded_before_the_router_is_asked(house, _no_map
     with pytest.raises(ds.HelperDown):
         await ds.probe(h, map_router=True)
     assert (await _mapping_row())[0][0] == {"port": h.port}
+
+
+async def test_a_helper_that_does_not_hold_the_port_removes_nothing_and_keeps_the_record(
+        house, _no_mapping_row, monkeypatch) -> None:
+    monkeypatch.setattr(ds, "_calls_helper_gone", lambda: None)
+    await _turn_on()
+    h = await ds.load_settings()
+
+    async def stop():
+        pass
+
+    for bound, port in ((False, 6372), (True, 6400)):   # in use elsewhere; another port
+        await ds._mapping_record(6372)
+        helper = FakeHelper()
+        helper.bound, helper.port, helper.stop = bound, port, stop
+        ds._STATE["helper"] = helper
+        await ds._remove_stale_mapping(helper)
+        assert helper.calls == []
+        await ds.shutdown()
+        assert (await _mapping_row())[0][0] == {"port": 6372}
+    # A probe on an unbound helper asks for no mapping and leaves the record.
+    helper = FakeHelper()
+    helper.bound = False
+    ds._STATE["helper"] = helper
+    report = await ds.probe(h, map_router=True)
+    assert not report["_mapped"] and helper.calls[0][1]["map"] is False
+    assert (await _mapping_row())[0][0] == {"port": 6372}
+
+
+async def test_an_old_mapping_is_removed_before_anyone_can_use_the_helper(house, _no_mapping_row,
+                                                                         monkeypatch) -> None:
+    """A probe (a call, a Test) that arrives while the removal is still
+    going finds no helper, so it can't lose its new mapping or record."""
+    await _turn_on()
+    h = await ds.load_settings()
+    await ds._mapping_record(6372)
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    class Slow(FakeHelper):
+        async def call(self, op, timeout=30.0, **kw):
+            if op == "upnp-unmap" and "stale_port" in kw:
+                asked.set()
+                await answer.wait()
+            return await super().call(op, timeout, **kw)
+
+    helper = Slow()
+
+    async def start(port):
+        return helper
+
+    async def vendor():
+        return True
+
+    monkeypatch.setattr(ds, "_start_helper", start)
+    monkeypatch.setattr(ds, "_ensure_vendor", vendor)
+    monkeypatch.setattr(ds, "_note_firewall", lambda *a: None)
+    ds._STATE["helper"] = None
+    starting = asyncio.create_task(ds.reconcile())
+    await asyncio.wait_for(asked.wait(), 10)
+    with pytest.raises(ds.HelperDown):
+        await ds.probe(h, map_router=True)
+    assert ds.helper() is None
+    answer.set()
+    await starting
+    assert ds.helper() is helper and await _mapping_row() == []
+    await ds.probe(h, map_router=True)
+    assert (await _mapping_row())[0][0] == {"port": h.port}
+    await ds.release_mapping()
 
 
 class _SweepHelper(FakeHelper):
