@@ -827,3 +827,19 @@ def test_unmarking_the_room_logs_its_own_end_reason():
 def test_the_log_keeps_not_kids_room():
     from domovoi import kids_room
     assert "not_kids_room" in kids_room.END_REASONS
+
+
+async def test_a_line_turned_refused_is_finished_and_stays_so(db_session):
+    """A listen-in refused at the pairing: the database takes the change of
+    kind, and the finished line can't be changed again."""
+    await _house(db_session)
+    room = await kids_room.get_kids_room(db_session, "nursery")
+    who = await kids_room._listener_for_device(db_session, "sam-phone", admin=False)
+    log_id = await kids_room.log_start(db_session, room, who, expires_at=kids_room.expiry_from_now())
+    await kids_room.log_turned_refused(db_session, log_id, "not_allowed")
+    await kids_room.log_end(db_session, log_id, "ended")
+    await db_session.commit()
+    row = (await kids_room.read_log(db_session))[0]
+    assert (row["kind"], row["end_reason"]) == ("refused", "not_allowed")
+    assert row["ended_at"] and not row.get("live")
+
