@@ -13,6 +13,9 @@
 # Never ignore something that has a fixed version we can take: bump the lock.
 # docs/CONTRIBUTING.md ("CI", "Dependencies") says how.
 
+# This entry also covers scripts/wake_word/docker/requirements.lock. That
+# folder gets no file of its own, so its git tree id stays stable (houses
+# rebuild the trainer image when it changes).
 [[IgnoredVulns]]
 id = "GHSA-rr9w-vmjp-9cg9"
 ignoreUntil = 2027-01-15
