@@ -12,7 +12,9 @@ and is released only when it changes. So there are two paths:
     GitHub release with the APKs. Then this script finishes it. The
     release workflow makes that commit on the branch ``release/<tag>``
     (never main, which takes pull requests only) and opens its pull request
-    into main; ``stable`` and the tag are there before main has it.
+    into main; this script runs once that merged (``--wait-for-main``), so
+    ``stable`` only ever names a commit main has, and the release becomes
+    Latest only here (release.ps1 publishes it not Latest).
 (b) **Server and Windows only.** This script alone: the release commit is
     pushed to main with ``android/release.json`` unchanged, still naming
     the earlier release that holds the app's APKs. This script tags the
@@ -214,6 +216,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import unicodedata
 import urllib.request
@@ -1121,6 +1124,43 @@ def _stable_plan(t: Tools, tag_commit: str) -> tuple[str, str | None]:
     return "refused", current
 
 
+def wait_for_main(t: Tools, tag: str, minutes: float, *, every: float = 30,
+                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
+    """Wait until ``tag``'s commit (as GitHub has it) is on origin/main's
+    history: the app path's android/release.json commit reaches main when
+    the pull request from release/<tag> merges, and windows/build.ps1 -Pin
+    takes nothing else. Refuses after ``minutes``, and at once when main
+    holds that commit's android/release.json without the commit itself
+    (the pull request was squashed or rebased). Changes nothing (it
+    fetches)."""
+    commit = _remote_ref(t, f"refs/tags/{tag}")
+    if commit is None:
+        die(f"GitHub has no tag {tag}: the app isn't signed and published yet")
+    branch = release_branch(tag)
+    deadline = clock() + minutes * 60
+    waiting = False
+    while True:
+        fetched = t.git_ok("fetch", "--quiet", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        if fetched:
+            if t.git_ok("merge-base", "--is-ancestor", commit, "refs/remotes/origin/main"):
+                t.say(f"{tag} ({commit[:12]}) is on main: finishing the release")
+                return
+            record = t.git_bytes("show", f"{commit}:android/release.json")
+            if record is not None and t.git_bytes("show", "refs/remotes/origin/main:android/release.json") == record:
+                die(f"the pull request from {branch} was squashed or rebased: main has its change, but not the "
+                    f"commit {commit} that {tag} names (a published tag never moves). Push that commit to a new "
+                    "branch, merge it into main with a merge commit, then \"Re-run failed jobs\"")
+        if clock() >= deadline:
+            die(f"{tag} ({commit[:12]}) is still not on main after {minutes:g} minutes: merge the pull request from "
+                f"{branch} into main with a merge commit (not squash or rebase), then \"Re-run failed jobs\" on "
+                "this run" + ("" if fetched else " (the last git fetch of origin failed)"))
+        if not waiting:
+            t.say(f"waiting up to {minutes:g} minutes for the pull request from {branch} to be merged into main "
+                  "(merge commit)...")
+            waiting = True
+        sleep(every)
+
+
 def _release_json(t: Tools, tag: str) -> dict[str, Any] | None:
     p = t.gh("release", "view", tag, "--repo", REPO_SLUG, "--json",
              "tagName,name,isPrerelease,isDraft,assets,url", check=False)
@@ -1847,6 +1887,9 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
     ap.add_argument("--plan", metavar="FILE",
                     help="the release workflow's gate: check that HEAD is a release to make (or one to finish), "
                     "write what to run as JSON to FILE, and change nothing")
+    ap.add_argument("--wait-for-main", type=float, metavar="MINUTES",
+                    help="the release workflow's step between signing and finishing: wait until --tag's commit is on "
+                    "origin/main (the release's pull request merged), then stop; change nothing")
     args = ap.parse_args(argv)
 
     repo = Path(repo or REPO)
@@ -1860,6 +1903,14 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
                                       "finish (" + ("the app's release is published" if doc["path"] == "app"
                                                     else "server and Windows only") + ")")
             + f", at {doc['finish_at'][:12]}")
+        return 0
+    if args.wait_for_main is not None:
+        if not args.tag or not TAG_RE.fullmatch(args.tag):
+            die("--wait-for-main needs --tag v<version>")
+        if not 0 <= args.wait_for_main <= 600:
+            die("--wait-for-main takes 0 to 600 minutes")
+        _check_origin(t)
+        wait_for_main(t, args.tag, args.wait_for_main)
         return 0
     if args.signing_agent and args.signing_key:
         die("--signing-agent or --signing-key, not both")

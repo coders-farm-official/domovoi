@@ -4181,6 +4181,21 @@ that still holds its away keys can't chat from away either. Every other
 phone sets away chat up again at home, with the new token, as it already
 has to for everything else.
 
+**Messages that haven't reached the house (Android).** So that a note
+isn't lost when the phone's system closes the app, a message sent from
+away is kept on the phone until the house says it has it: its words, a
+picture if it had one, and which house and chat it was for. It is sealed
+under an Android Keystore key of its own, in the app's private files,
+which no backup or device-to-device transfer includes (the same
+protection as the away keys). At most 50 messages and 5 pictures are
+kept, each for 7 days; Delete removes one sooner. Forgetting the house,
+"forget the token", turning chat from away off on the phone, the house
+revoking the phone and "not me" wipe them. A kept message is **never
+sent by itself**: after the app was closed it shows as not sent until the
+person taps **Send now**, and it goes with the id it first had, so the
+house stores it once (the house remembers ids for 24 hours; after that the
+phone warns that it may already be in the chat). Nothing from it is logged.
+
 **Logs.** Nothing from a message's text or a picture is logged, by the
 listener, the core or the dashboard process: device ids, request kinds and
 error codes only.

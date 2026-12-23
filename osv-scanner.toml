@@ -12,3 +12,11 @@
 #                meet it
 # Never ignore something that has a fixed version we can take: bump the lock.
 # docs/CONTRIBUTING.md ("CI", "Dependencies") says how.
+
+# This entry also covers scripts/wake_word/docker/requirements.lock. That
+# folder gets no file of its own, so its git tree id stays stable (houses
+# rebuild the trainer image when it changes).
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-15
+reason = "Crash (SIGFPE) only in ImageMath integer divide/modulo by -1. Domovoi never calls ImageMath, and the picture allowlist (domovoi/image_safety.py) has no TIFF. No fixed Pillow yet (13.0.0 is latest); bump when released. Owner-approved 2026-12-23."

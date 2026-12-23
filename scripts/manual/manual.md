@@ -974,6 +974,10 @@ see [Chat on the phone](#node:phone-chat).
   from away](#settings/away-chat) turns it off for the house and removes a
   phone. See
   [Chat from away](docs/FAQ.md#can-i-chat-with-domovoi-when-im-away-from-home).
+- **App, from away: a message that didn't get home**: the Android app keeps it
+  on the phone for 7 days, even if the app is closed or the phone restarts.
+  Chat's list says "not sent"; open it and tap **Send now**, or **Delete**. It
+  is never sent by itself after the app was closed.
 
 **If something's wrong**
 

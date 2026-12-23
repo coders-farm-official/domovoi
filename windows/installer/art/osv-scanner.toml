@@ -1,0 +1,9 @@
+# Accepted advisories for requirements.txt beside this file. OpenSSF
+# Scorecard's Vulnerabilities check reads the osv-scanner.toml in each lock
+# file's own folder; .github/workflows/osv.yml reads the root one, so an
+# entry here is in the root osv-scanner.toml too. Same rules as there.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-15
+reason = "Crash (SIGFPE) only in ImageMath integer divide/modulo by -1. Domovoi never calls ImageMath, and the picture allowlist (domovoi/image_safety.py) has no TIFF. No fixed Pillow yet (13.0.0 is latest); bump when released. Owner-approved 2026-12-23."

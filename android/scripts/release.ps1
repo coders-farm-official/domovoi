@@ -72,8 +72,9 @@ can't make the check (no Docker, no apksigcopier on PATH) stops.
 
 .PARAMETER Prerelease
 Mark the GitHub release a pre-release. Off by default: every release is a
-full one, marked Latest, release candidates (1.0.0-rc2) included (owner
-decision 2026-10-15: the suffix says what it is).
+full one, release candidates (1.0.0-rc2) included (owner decision
+2026-10-15: the suffix says what it is). This script does not mark it
+Latest; finish-release does, once every file is on it.
 
 .PARAMETER Keystore
 The keystore file (asked for when not given).
@@ -409,12 +410,14 @@ function Publish-Release([string]$ReleaseCommit, [string]$BuiltFrom, [bool]$Exis
         [IO.File]::WriteAllText((Join-Path $repo $notesFile), ($notes -join "`n") + "`n", $utf8)
         [IO.File]::WriteAllText((Join-Path $repo $sumsFile), (($manifest.apks | ForEach-Object { "$($_.sha256)  $($_.file)" }) -join "`n") + "`n", $utf8)
 
-        $kind = if ($isPrerelease) { 'a pre-release' } else { 'the Latest release' }
+        $kind = if ($isPrerelease) { 'a pre-release' } else { 'a full release (Latest once finish-release has added the rest)' }
         Say "publishing $tag on $RepoSlug at $($ReleaseCommit.Substring(0, 12)), $kind..."
         $assets = @($manifest.apks | ForEach-Object { Join-Path $signed $_.file }) + @($sumsFile)
         $ghArgs = @('release', 'create', $tag) + $assets + @('--repo', $RepoSlug, '--target', $ReleaseCommit, '--verify-tag',
             '--title', "Domovoi $tag", '--notes-file', $notesFile)
-        $ghArgs += if ($isPrerelease) { '--prerelease' } else { '--latest' }
+        # Never Latest here: finish-release marks it Latest once the Setup and
+        # the rest are on it, so releases/latest/download never 404s.
+        $ghArgs += if ($isPrerelease) { '--prerelease' } else { '--latest=false' }
         $created = Invoke-Tool $Gh $ghArgs
         if ($null -eq $created) {
             $script:LastToolOutput | ForEach-Object { Write-Host "  $_" }
@@ -552,7 +555,7 @@ $versionCode = $baseCode * 10
 $tagOut = Invoke-Tool $python @('-m', 'domovoi.android_app', 'tag', 'pyproject.toml')
 if ($null -eq $tagOut) { Die 'pyproject.toml names no X.Y.Z or X.Y.Z(a|b|rc)N version' }
 $tag = ([string]$tagOut[0]).Trim()
-# A full release, marked Latest, unless -Prerelease (a release candidate too:
+# A full release (finish-release marks it Latest), unless -Prerelease (a release candidate too:
 # the suffix says what it is, owner decision 2026-10-15).
 $isPrerelease = [bool]$Prerelease
 Say "the Android app $versionName (versionCode $baseCode, so $($apkCodes['arm64-v8a']) arm64-v8a and $($apkCodes['armeabi-v7a']) armeabi-v7a), commit $($commit.Substring(0, 12)), published as Domovoi's release $tag"
@@ -739,7 +742,7 @@ if ($notReproducible) {
     Write-Host 'release: WARNING: built with gradlew.bat on this PC, not in the pinned Linux image: F-Droid''s build of this commit will not match these APKs.' -ForegroundColor Yellow
 }
 if ($NoPublish) {
-    $kind = if ($isPrerelease) { 'a pre-release' } else { 'the Latest release' }
+    $kind = if ($isPrerelease) { 'a pre-release' } else { 'a full release (Latest once finish-release has added the rest)' }
     Say "not published (-NoPublish). Signed APKs, SHA256SUMS and the manifest it would commit: $signed\"
     Say "A real run commits that manifest (android: release $versionName), pushes it, and publishes $tag at that commit as $kind."
     exit 0
