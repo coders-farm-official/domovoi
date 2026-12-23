@@ -25,12 +25,24 @@ from types import SimpleNamespace
 import pytest
 from starlette.websockets import WebSocket
 
-from domovoi import admin_auth
+from domovoi import admin_auth, kids_room
 from domovoi.main import phone_dropin, stream
 from domovoi.tests.auth_testkit import HEADER, install_fake_db
 
 ADMIN_TOKEN = "admin-token"
 DEVICE_TOKEN = "household-token"
+
+
+@pytest.fixture(autouse=True)
+def not_a_kids_room(monkeypatch):
+    """The drop-in's kids'-room check reads the database, and counts a
+    database that can't answer as yes. Unfaked it made this "DB-free" file
+    wait on a real connection (and fail without one); test_kids_room.py is
+    where the check itself is tested."""
+    async def no(_room_id):
+        return False
+
+    monkeypatch.setattr(kids_room, "is_kids_room", no)
 
 
 # ─── A scripted WS upgrade ────────────────────────────────────────────────
@@ -402,7 +414,15 @@ def open_call(monkeypatch):
     from domovoi import phone_dropin as pd
 
     monkeypatch.setattr(admin_auth, "LIVE_MIC_RECHECK_SEC", 0.02)
-    calls = {"ended": False, "frames": 0}
+    calls = {"ended": False, "frames": 0, "rechecks": 0}
+    real_still = admin_auth.device_websocket_still_admitted
+
+    async def still(ws, admitted):
+        ok = await real_still(ws, admitted)
+        calls["rechecks"] += 1
+        return ok
+
+    monkeypatch.setattr(admin_auth, "device_websocket_still_admitted", still)
 
     async def run(self) -> None:
         await self.ws.accept()
@@ -417,6 +437,15 @@ def open_call(monkeypatch):
 
     monkeypatch.setattr(pd.PhoneDropinSession, "run", run)
     return calls
+
+
+async def _until(condition, task: asyncio.Future) -> None:
+    """Wait for ``condition`` (never a fixed sleep: a loaded runner can take
+    longer than any). Fails at once if the call ends first."""
+    async with asyncio.timeout(10):
+        while not condition():
+            assert not task.done(), "the call ended early"
+            await asyncio.sleep(0.005)
 
 
 @pytest.mark.parametrize(
@@ -436,13 +465,12 @@ async def test_an_open_dropin_ends_when_its_credential_goes(monkeypatch, open_ca
                             device_token=DEVICE_TOKEN)
     up = Upgrade(headers=headers)
     task = asyncio.ensure_future(phone_dropin(up.ws, "kitchen"))
-    await asyncio.sleep(0.1)                  # several rechecks: still open
-    assert up.accepted and not task.done() and not open_call["ended"], label
+    await _until(lambda: up.accepted and open_call["rechecks"] >= 3, task)
+    assert not open_call["ended"], label      # several rechecks: still open
     up._inbox.put_nowait({"type": "websocket.receive", "bytes": b"\0" * 320})
-    await asyncio.sleep(0.03)
-    assert open_call["frames"] == 1
+    await _until(lambda: open_call["frames"] == 1, task)
     revoke(state)
-    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(task, timeout=10)
     assert up.close_code == 1008, label
     assert open_call["ended"], label
 
@@ -451,13 +479,13 @@ async def test_an_open_dropin_ends_when_the_credential_can_not_be_checked(monkey
     install_fake_db(monkeypatch, admin=True, sessions={ADMIN_TOKEN}, device_token=DEVICE_TOKEN)
     up = Upgrade(headers=device())
     task = asyncio.ensure_future(phone_dropin(up.ws, "kitchen"))
-    await asyncio.sleep(0.05)
+    await _until(lambda: up.accepted and open_call["rechecks"] >= 1, task)
 
     async def down(*_a, **_k):
         raise OSError("database down")
 
     monkeypatch.setattr(admin_auth, "validate_device_token", down)
-    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(task, timeout=10)
     assert up.close_code == 1011 and open_call["ended"]
 
 
@@ -465,9 +493,9 @@ async def test_a_dropin_that_hangs_up_stops_its_recheck(monkeypatch, open_call):
     install_fake_db(monkeypatch, admin=True, sessions={ADMIN_TOKEN}, device_token=DEVICE_TOKEN)
     up = Upgrade(headers=device())
     task = asyncio.ensure_future(phone_dropin(up.ws, "kitchen"))
-    await asyncio.sleep(0.05)
+    await _until(lambda: up.accepted and open_call["rechecks"] >= 1, task)
     up.disconnect()
-    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(task, timeout=10)
     assert open_call["ended"] and up.close_code is None
 
 
