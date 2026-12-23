@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -386,28 +388,48 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier, trailing: String =
 /** A text longer than this is read off the main thread. */
 private const val READ_ON_MAIN_CHARS = 20_000
 
-/** [MarkdownText] for a whole document (a draft): a long one is read off the
- *  main thread, with [reading] shown meanwhile. */
+/** A whole document's (a draft's) blocks: a long one is read off the main
+ *  thread, and is null until then. */
 @Composable
-internal fun LongMarkdownText(text: String, reading: @Composable () -> Unit) {
-    if (text.length <= READ_ON_MAIN_CHARS) {
-        MarkdownText(text)
-        return
-    }
+internal fun documentBlocks(text: String): List<MdBlock>? {
+    if (text.length <= READ_ON_MAIN_CHARS) return remember(text) { parseMarkdown(text) }
     val read by produceState<Pair<String, List<MdBlock>>?>(null, text) {
         value = text to withContext(Dispatchers.Default) { parseMarkdown(text) }
     }
     // Never the version before's text under this one's name.
-    val done = read?.takeIf { it.first == text }
-    if (done == null) reading() else MarkdownBlocks(done.second, Modifier, "")
+    return read?.takeIf { it.first == text }?.second
 }
+
+/** [MarkdownText]'s blocks as items of a lazy list, so only those on screen
+ *  are laid out: a long document has tens of thousands. */
+internal fun LazyListScope.markdownItems(blocks: List<MdBlock>) {
+    itemsIndexed(blocks) { idx, b ->
+        MarkdownBlock(b, idx, "", rememberInline(), Modifier.padding(top = if (idx > 0) BLOCK_GAP else 0.dp))
+    }
+}
+
+private val BLOCK_GAP = 6.dp
 
 @Composable
 private fun MarkdownBlocks(blocks: List<MdBlock>, modifier: Modifier, trailing: String) {
+    val inline = rememberInline()
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(BLOCK_GAP)) {
+        blocks.forEachIndexed { idx, b ->
+            MarkdownBlock(b, idx, if (idx == blocks.lastIndex) trailing else "", inline)
+        }
+        if (blocks.isEmpty() && trailing.isNotEmpty()) {
+            Text(trailing, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg)
+        }
+    }
+}
+
+/** A run of inline Markdown, styled, its links ready to open. */
+@Composable
+private fun rememberInline(): (String) -> AnnotatedString {
     val context = LocalContext.current
     val colors = Domovoi.colors
     val codeBg = colors.sunken
-    val inline: (String) -> AnnotatedString = { src ->
+    return { src ->
         buildAnnotatedString {
             parseInline(src).forEach { span ->
                 val style = SpanStyle(
@@ -430,55 +452,64 @@ private fun MarkdownBlocks(blocks: List<MdBlock>, modifier: Modifier, trailing: 
             }
         }
     }
+}
+
+/** One block, the [idx]th; [tail] follows its text. */
+@Composable
+private fun MarkdownBlock(
+    b: MdBlock,
+    idx: Int,
+    tail: String,
+    inline: (String) -> AnnotatedString,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Domovoi.colors
+    val codeBg = colors.sunken
     val body = MaterialTheme.typography.bodyMedium
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        blocks.forEachIndexed { idx, b ->
-            val tail = if (idx == blocks.lastIndex) trailing else ""
-            when (b) {
-                is MdBlock.Heading -> Text(
-                    inline(b.text + tail),
-                    style = when (b.level) {
-                        1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.fg,
-                    modifier = Modifier.padding(top = if (idx > 0) 4.dp else 0.dp),
+    Box(modifier) {
+        when (b) {
+            is MdBlock.Heading -> Text(
+                inline(b.text + tail),
+                style = when (b.level) {
+                    1 -> MaterialTheme.typography.titleLarge
+                    2 -> MaterialTheme.typography.titleMedium
+                    else -> MaterialTheme.typography.titleSmall
+                },
+                fontWeight = FontWeight.SemiBold,
+                color = colors.fg,
+                modifier = Modifier.padding(top = if (idx > 0) 4.dp else 0.dp),
+            )
+            is MdBlock.Paragraph -> Text(inline(b.text + tail), style = body, color = colors.fg)
+            is MdBlock.ListItem -> Row(Modifier.padding(start = (b.depth * 16).dp)) {
+                Text(
+                    b.marker, style = body, color = colors.fgMuted,
+                    modifier = Modifier.widthIn(min = 20.dp).padding(end = 6.dp),
                 )
-                is MdBlock.Paragraph -> Text(inline(b.text + tail), style = body, color = colors.fg)
-                is MdBlock.ListItem -> Row(Modifier.padding(start = (b.depth * 16).dp)) {
-                    Text(
-                        b.marker, style = body, color = colors.fgMuted,
-                        modifier = Modifier.widthIn(min = 20.dp).padding(end = 6.dp),
-                    )
-                    Text(inline(b.text + tail), style = body, color = colors.fg)
-                }
-                is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-                    Box(Modifier.width(3.dp).fillMaxHeight().background(colors.border, RoundedCornerShape(2.dp)))
-                    Text(
-                        inline(b.text + tail), style = body, color = colors.fgMuted,
-                        modifier = Modifier.padding(start = 10.dp),
-                    )
-                }
-                is MdBlock.Code -> Box(
-                    Modifier.fillMaxWidth()
-                        .background(codeBg, RoundedCornerShape(8.dp))
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        b.text + tail,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFamily),
-                        color = colors.fg,
-                        softWrap = false,
-                    )
-                }
-                MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
-                is MdBlock.Table -> MarkdownTable(b, inline, tail)
+                Text(inline(b.text + tail), style = body, color = colors.fg)
             }
+            is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+                Box(Modifier.width(3.dp).fillMaxHeight().background(colors.border, RoundedCornerShape(2.dp)))
+                Text(
+                    inline(b.text + tail), style = body, color = colors.fgMuted,
+                    modifier = Modifier.padding(start = 10.dp),
+                )
+            }
+            is MdBlock.Code -> Box(
+                Modifier.fillMaxWidth()
+                    .background(codeBg, RoundedCornerShape(8.dp))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    b.text + tail,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFamily),
+                    color = colors.fg,
+                    softWrap = false,
+                )
+            }
+            MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
+            is MdBlock.Table -> MarkdownTable(b, inline, tail)
         }
-        if (blocks.isEmpty() && trailing.isNotEmpty()) Text(trailing, style = body, color = colors.fg)
     }
 }
 
