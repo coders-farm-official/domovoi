@@ -1470,9 +1470,11 @@ house_backup.register()
 
 # Away chat (1.5.0, domovoi/away/routes.py): the web says the phones
 # changed, and asks whether the away onion is up.
+from domovoi.away.routes import admin_router as away_admin_router  # noqa: E402
 from domovoi.away.routes import router as away_router  # noqa: E402
 
 app.include_router(away_router)
+app.include_router(away_admin_router)
 
 # Faster direct connections between friend houses (1.6.0,
 # domovoi/friend_houses/direct_routes.py): settings, per friend, Test.

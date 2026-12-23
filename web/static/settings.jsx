@@ -7015,7 +7015,7 @@ const SETTINGS_SECTIONS = [
   // the house from away, over its own private connection (admin).
   { id: 'away-chat', label: 'Chat from away', optional: true, aliases: ['away'],
     sub: 'Household phones chatting with Domovoi when they are away from home: on or off, and which phones have it.',
-    words: 'away chat remote phone phones outside travel tor onion private connection mobile data from away' },
+    words: 'away chat remote phone phones outside travel tor onion private connection mobile data from away call calls calling ring' },
   { id: 'advanced', label: 'Advanced', aliases: ['configuration', 'config'],
     sub: 'The admin account, and every setting of the Domovoi server — for when you know what you are changing.',
     words: 'advanced configuration config settings admin password sign in setup claim database port ports path acoustid' },

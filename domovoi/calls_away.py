@@ -64,6 +64,10 @@ AWAY_CALLS_PER_PHONE = 1
 AWAY_CALLS_PER_HOUSE = 2
 #: How often the ring-only links' ages are looked at.
 SWEEP_EVERY_SEC = 60.0
+#: The most rooms ``call.listen``'s answer names, and the longest id or name
+#: (in UTF-16 units, as the phone counts them).
+MAX_LISTEN_ROOMS = 32
+ROOM_TEXT_MAX = 64
 
 #: Why a call found no way through, one sentence per cause (the ``ERR`` code
 #: stays ``no_direct_path``; the app shows ``detail`` as it is). The phone
@@ -121,7 +125,78 @@ def audio_ready() -> bool:
         h = ds.helper()
     except Exception:  # noqa: BLE001
         return False
-    return h is not None and getattr(h, "calls", False) is True
+    # A helper that couldn't get its port refuses every attempt.
+    return h is not None and getattr(h, "calls", False) is True and getattr(h, "bound", True) is not False
+
+
+# ─── Why calls from away are on or off (for an admin) ───────────────────
+
+
+async def admin_status() -> dict[str, Any]:
+    """``{"on", "reason", "detail", "helper": {"running", "call_audio"}}``:
+    whether this house takes calls from away, and when it doesn't, the first
+    thing to fix, as a code and one sentence. Needs no enrolled phone. Never
+    an address, a port number or anything about a phone."""
+    reason, helper = await _why_off()
+    return {"on": reason is None, "reason": reason,
+            "detail": "Calls from away are on." if reason is None else OFF_BECAUSE[reason],
+            "helper": helper}
+
+
+_OFF = "Calls from away are off because "
+
+#: One sentence per reason, in the order they are looked at.
+OFF_BECAUSE = {
+    "calls_off": _OFF + "calls are turned off (Settings → System → Advanced → Drop-in).",
+    "calls_away_off": _OFF + "“Calls from away” is turned off (Settings → System → Advanced → Drop-in).",
+    "chat_away_off": _OFF + "Chat from away is turned off, and calls use it.",
+    "internet_off": _OFF + "the internet setting (Settings → Privacy → Internet) is “never”.",
+    "mac": _OFF + "a Mac house can't carry their sound yet.",
+    "not_linux": _OFF + "their sound needs the server to run on Linux.",
+    "friend_houses_off": _OFF + "Friend Houses is turned off, and their sound needs its fast transfer "
+                                "(Settings → Household → Friend Houses).",
+    "fast_transfer_off": _OFF + "fast transfer is turned off (Settings → Household → Friend Houses).",
+    "not_installed": _OFF + "fast transfer isn't downloaded yet (Domovoi keeps trying).",
+    "helper_down": _OFF + "the fast-transfer part of Domovoi isn't running (Domovoi keeps trying).",
+    "port_busy": _OFF + "something else is using fast transfer's port (Settings → Household → Friend Houses).",
+    "no_call_audio": _OFF + "the fast-transfer part of Domovoi can't carry call sound.",
+    "unknown": _OFF + "Domovoi couldn't read its own settings (try again shortly).",
+}
+
+
+async def _why_off() -> tuple[str | None, dict[str, bool]]:
+    helper = {"running": False, "call_audio": False}
+    try:
+        from domovoi.away import store as away_store
+        from domovoi.db.session import session_scope
+        from domovoi.friend_houses import direct_service as ds
+
+        h = ds.helper()
+        helper = {"running": h is not None, "call_audio": getattr(h, "calls", False) is True}
+        if not getattr(settings, "dropin_enabled", True):
+            return "calls_off", helper
+        if not getattr(settings, "calls_away_enabled", True):
+            return "calls_away_off", helper
+        async with session_scope() as s:
+            house = await away_store.house_state(s)
+        if house != "on":
+            return "internet_off" if house == "internet_off" else "chat_away_off", helper
+        if audio_ready():
+            return None, helper
+        if h is not None:
+            return "port_busy" if getattr(h, "bound", True) is False else "no_call_audio", helper
+        if ds.is_mac():
+            return "mac", helper
+        if ds._native_windows():
+            return "not_linux", helper
+        if not ds._fh_enabled():
+            return "friend_houses_off", helper
+        if not (await ds.load_settings()).enabled:
+            return "fast_transfer_off", helper
+        return "not_installed" if ds._STATE.get("problem") == "not_installed" else "helper_down", helper
+    except Exception as e:  # noqa: BLE001 - an admin still gets a sentence
+        log.warning("calls from away: the reason couldn't be worked out (%s)", type(e).__name__)
+        return "unknown", helper
 
 
 # ─── The phone's addresses (Security's C3) ──────────────────────────────
@@ -370,10 +445,67 @@ async def _listen(app: Any, conn: int, req: int, device_id: str, member: tuple[i
     # STUN list comes here too, so a phone can find its own internet
     # address BEFORE it sends call.media's candidates.
     stun, outside = await listen_stun()
-    await _reply(conn, req, "resp", {"calls": 1, "audio": audio_ready(),
-                                     "ring_timeout_sec": int(getattr(settings, "dropin_ring_timeout_sec", 30) or 30),
-                                     "stun": stun, "outside_lookups": outside},
-                 end=False)
+    body: dict[str, Any] = {"calls": 1, "audio": audio_ready(),
+                            "ring_timeout_sec": int(getattr(settings, "dropin_ring_timeout_sec", 30) or 30),
+                            "stun": stun, "outside_lookups": outside}
+    # The rooms this phone can call, so one that never saw home can pick one.
+    # Left out (the phone keeps what it knew) when no call could carry sound
+    # or the rooms can't be checked; an empty list means there is none.
+    rooms = await call_rooms(app) if body["audio"] else None
+    if rooms is not None:
+        body["rooms"] = rooms
+    await _reply(conn, req, "resp", body, end=False)
+
+
+def _room_cannot(state: Any, room_id: str) -> str | None:
+    """Why no call can go into ``room_id`` right now (an ``ERR`` code), for
+    a room that isn't a kids' room. ``call.start`` and the room list share
+    it, so the list never offers a room a call would be refused from. A busy
+    room stays listed: that passes."""
+    speaker = state.active_sessions.get(room_id)
+    if speaker is None:
+        return "room_offline"
+    # The flags are kept per satellite. The call opens the SPEAKER's
+    # microphone, which in a room of several needn't be the satellite with
+    # the room's id, so it must cancel echo too. (The room-id look-up is the
+    # one the drop-in bridge itself makes.)
+    full = state.satellite_full_duplex
+    if not full.get(room_id, False) or not full.get(getattr(speaker, "satellite_id", None) or room_id, False):
+        return "room_no_aec"
+    return None
+
+
+def _clip_utf16(value: str, units: int) -> str:
+    return value.encode("utf-16-le", "replace")[: units * 2].decode("utf-16-le", "ignore").strip()
+
+
+async def call_rooms(app: Any) -> list[dict[str, str]] | None:
+    """``[{"id", "name"}]``: the rooms a household member may call from away
+    now (online, echo cancelling, never a kids' room), by name, at most
+    :data:`MAX_LISTEN_ROOMS`. A room that asks first is listed: the call
+    itself asks it (``AwayDropin.away``). None when the kids' rooms or the
+    names can't be read: nothing is offered unchecked."""
+    from domovoi import calls_store, kids_room
+    from domovoi.away import wire
+    from domovoi.db.session import session_scope
+
+    try:
+        state = app.state
+        ids = [r for r in list(state.active_sessions)
+               if wire._ROOM_ID.match(r) and len(r) <= ROOM_TEXT_MAX and _room_cannot(state, r) is None]
+        out: list[dict[str, str]] = []
+        if ids:
+            async with session_scope() as s:
+                for room_id in ids:
+                    if await kids_room.get_kids_room(s, room_id) is not None:
+                        continue
+                    name = _clip_utf16(await calls_store.room_label(s, room_id), ROOM_TEXT_MAX)
+                    out.append({"id": room_id, "name": name or room_id})
+    except Exception as e:  # noqa: BLE001 - a listen never fails on this
+        log.warning("calls from away: the rooms couldn't be listed (%s)", type(e).__name__)
+        return None
+    out.sort(key=lambda r: (r["name"].casefold(), r["id"]))
+    return out[:MAX_LISTEN_ROOMS]
 
 
 async def listen_stun() -> tuple[list[dict[str, Any]], bool]:
@@ -429,11 +561,9 @@ async def _start(app: Any, conn: int, req: int, device_id: str, member: tuple[in
     if await kids_room.is_kids_room(room_id):
         await _err(conn, req, "kids_room")
         return
-    if room_id not in state.active_sessions:
-        await _err(conn, req, "room_offline")
-        return
-    if not state.satellite_full_duplex.get(room_id, False):
-        await _err(conn, req, "room_no_aec")
+    cannot = _room_cannot(state, room_id)
+    if cannot is not None:
+        await _err(conn, req, cannot)
         return
     if room_id in state.active_dropins or reg.room_ringing(room_id) is not None:
         await _err(conn, req, "room_busy")
