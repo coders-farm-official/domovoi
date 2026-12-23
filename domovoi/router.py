@@ -32,6 +32,7 @@ from domovoi.db.repositories import (
 from domovoi.dropin_common import END_STOP, END_WEAK, end_call_kind, room_in_call
 from domovoi.handlers import HANDLER_BY_NAME, HANDLERS
 from domovoi.handlers.base import FastPath, Handler, as_fast_path, satellite_setting_refusal
+from domovoi.handlers.music_misheard import misheard_play_rest
 from domovoi.handlers.shared.tool_gate import about_the_house, answers_without_tools
 from domovoi.models import DEFERRED_PATH, Context, Intent, Response
 from domovoi.profile_context import build_profile_prefix, wants_profile
@@ -44,8 +45,10 @@ from domovoi.uncertainty import (
     answer_admits_staleness,
     answer_asks_user,
     answer_offers_lookup,
+    answer_says_unfulfilled,
     categorize_question,
     is_local_lookup,
+    is_remark,
     looks_like_question,
 )
 from domovoi.log_privacy import said
@@ -866,16 +869,14 @@ def tool_action_offered(handler: Any, args: Any) -> bool:
     return str(action).strip().lower() in allowed
 
 
-_INFORMATION_REQUEST_RE = re.compile(
-    r"^\s*(?:tell me about|explain|define|describe)\b", re.IGNORECASE
-)
-
-
-def _asks_for_information(transcript: str) -> bool:
-    """A question, or a request for facts ("tell me about Mars"): its
-    answer is no place for a memory offer."""
-    return looks_like_question(transcript) or bool(
-        _INFORMATION_REQUEST_RE.match(transcript or "")
+def _place_for_memory_offer(transcript: str, answer: str) -> bool:
+    """Only after a remark or a bit of chat: never after a question, a
+    request or a command, one the house misheard included, nor after a
+    reply saying it couldn't do what was asked."""
+    return (
+        is_remark(transcript)
+        and misheard_play_rest(strip_leading_filler(normalize_transcript(transcript))) is None
+        and not answer_says_unfulfilled(answer)
     )
 
 
@@ -1822,6 +1823,9 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # tool model would only answer them itself (thrown away) or reach for
     # a bait tool, and asking it costs a router call either way.
     tool_call = None
+    # A tool model that reached for a tool took the turn for a request, even
+    # if the Q&A model ends up answering it: no memory offer on that answer.
+    took_for_request = False
     # A capped capture (domovoi/overheard.py) never reaches the tool model:
     # an action must come from a fast path said at its start, not from
     # whatever the TV said after it. (A long one that ended on a pause does.)
@@ -1836,6 +1840,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 ctx, warmth, ollama_client.route(intent.transcript, tool_schemas),
             )
     if tool_call is not None:
+        took_for_request = True
         handler = HANDLER_BY_NAME.get(tool_call.get("handler", ""))
         if handler is not None and not any(
             s["name"] == handler.name for s in tool_schemas
@@ -2157,6 +2162,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     ollama_client = qa_client
     finish_qa = functools.partial(
         _finish_qa, session_id=session_id, intent=intent, ctx=ctx, category=category,
+        took_for_request=took_for_request,
     )
 
     # A voice turn asks for the answer as a stream (Context.stream_qa): the
@@ -2213,6 +2219,7 @@ async def _finish_qa(
     qa: Any,
     latency_ms: Any,
     spoken: str,
+    took_for_request: bool = False,
 ) -> tuple[Response, str]:
     """The end of a Q&A turn, once the answer is known: the fixed line for
     no answer, the online-check or memory offer (parked, and appended as a
@@ -2307,14 +2314,14 @@ async def _finish_qa(
     elif (
         ctx.person_id is not None
         and not ctx.long_capture
-        and not _asks_for_information(intent.transcript)
+        and not took_for_request
+        and _place_for_memory_offer(intent.transcript, answer)
     ):
         # No higher-priority offer is firing — see if the implicit
         # memory extractor has parked anything to surface. Mutually
         # exclusive with the self-doubt offer above so we never park
-        # two pending_confirmations at once. Never after an answer to a
-        # question ("how far is the moon? … By the way, your pets are
-        # …"): only after a remark or a chat, where it reads naturally.
+        # two pending_confirmations at once. Only after a remark or a chat
+        # (_place_for_memory_offer), where it reads naturally.
         memory_offer = await _maybe_offer_pending_memory(ctx, session)
         if memory_offer is not None:
             offer_text, memory_id = memory_offer

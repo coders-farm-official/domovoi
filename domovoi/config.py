@@ -2029,7 +2029,7 @@ class Settings(BaseSettings):
     memory_extractor_min_confidence: float = 0.6
     # At most one memory offer ("Should I remember X?") per person per
     # this many seconds, whichever pending fact it is; also the wait
-    # before an unanswered offer gets one fresh shot. 24h: several
+    # before an unanswered offer gets one fresh shot, its last. 24h: several
     # pending facts don't take turns riding on every answer.
     memory_extractor_offer_cooldown_sec: int = 86400
     # Per-extraction transcript budget. Pull at most N turns of

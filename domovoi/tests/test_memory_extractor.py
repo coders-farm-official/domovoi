@@ -29,6 +29,7 @@ from sqlalchemy import text
 
 from domovoi.clients.ollama import (
     ExtractedMemory,
+    QAWithUncertainty,
     _parse_extracted_memories,
 )
 from domovoi.db.repositories import (
@@ -418,6 +419,9 @@ async def test_handle_confirmation_no_marks_rejected(db_session) -> None:
 
 # ─── Router surfacing ───────────────────────────────────────────────────
 
+# A remark: the only kind of turn an offer rides on.
+_REMARK = "we had a lovely day at the beach"
+
 
 @requires_db
 @pytest.mark.asyncio
@@ -434,7 +438,7 @@ async def test_router_surfaces_pending_memory_on_qa(db_session) -> None:
     )
     await db_session.commit()
 
-    intent = Intent(transcript="tell me a joke", room_id="kitchen")
+    intent = Intent(transcript=_REMARK, room_id="kitchen")
     ctx = Context(room_id="kitchen", person_id=person_id, online=True)
     response = await route(intent, ctx, db_session)
     await db_session.commit()
@@ -494,7 +498,7 @@ async def test_pending_memory_cooldown_suppresses_resurfacing(db_session) -> Non
     )
     await db_session.commit()
 
-    intent = Intent(transcript="tell me a joke", room_id="kitchen")
+    intent = Intent(transcript=_REMARK, room_id="kitchen")
     ctx = Context(room_id="kitchen", person_id=person_id, online=True)
 
     # First turn surfaces it.
@@ -574,7 +578,7 @@ async def test_one_memory_offer_per_person_per_cooldown(db_session) -> None:
     instead of riding on the very next turn."""
     person_id, _ = await _person_with_pending(db_session, "I work nights", "I like jazz")
     first = await route(
-        Intent(transcript="tell me a joke", room_id="kitchen"),
+        Intent(transcript=_REMARK, room_id="kitchen"),
         Context(room_id="kitchen", person_id=person_id, online=True),
         db_session,
     )
@@ -585,7 +589,7 @@ async def test_one_memory_offer_per_person_per_cooldown(db_session) -> None:
     )
     await db_session.commit()
     second = await route(
-        Intent(transcript="tell me a joke", room_id="kitchen"),
+        Intent(transcript=_REMARK, room_id="kitchen"),
         Context(room_id="kitchen", person_id=person_id, online=True,
                 session_id=first.session_id),
         db_session,
@@ -606,7 +610,7 @@ async def test_known_facts_are_never_offered(db_session) -> None:
     await db_session.commit()
 
     response = await route(
-        Intent(transcript="tell me a joke", room_id="kitchen"),
+        Intent(transcript=_REMARK, room_id="kitchen"),
         Context(room_id="kitchen", person_id=person_id, online=True),
         db_session,
     )
@@ -636,7 +640,7 @@ async def test_yes_to_a_memory_offer_counts_without_voice_id(db_session) -> None
     speaker, and the offer used to end in "Got it." with nothing saved."""
     person_id, (memory_id,) = await _person_with_pending(db_session, "I work nights")
     offered = await route(
-        Intent(transcript="tell me a joke", room_id="kitchen"),
+        Intent(transcript=_REMARK, room_id="kitchen"),
         Context(room_id="kitchen", person_id=person_id, online=True),
         db_session,
     )
@@ -712,3 +716,95 @@ async def test_extraction_leaves_out_words_read_from_outside_and_their_repeats(d
     await db_session.commit()
     turns = await MemoriesRepository(db_session).recent_turns_for_extraction(person_id, 10)
     assert sorted(a for _u, a in turns if a) == ["Mars is red."]
+
+
+# ─── Offers: never on a request or a command ────────────────────────────
+
+
+async def _turn(db_session, person_id: int, said_text: str):
+    response = await route(
+        Intent(transcript=said_text, room_id="kitchen"),
+        Context(room_id="kitchen", person_id=person_id, online=True),
+        db_session,
+    )
+    await db_session.commit()
+    return response
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_no_memory_offer_on_a_request_or_a_misheard_one(db_session) -> None:
+    person_id, _ = await _person_with_pending(db_session, "has a hot tub")
+    for said_text in (
+        "Stay through Heaven's eyes",  # misheard "play"
+        "Through heaven's eyes",
+        "Play the flurble gronk",
+        "turn the flurble off",
+        "set the mood to flurble",
+        "tell me a joke",
+        "I want some more of that",
+        "we'd like the lights a bit lower please",
+    ):
+        response = await _turn(db_session, person_id, said_text)
+        assert "should i remember" not in response.text.lower(), said_text
+    # Nothing was used up: the next remark still gets the offer.
+    response = await _turn(db_session, person_id, "We had a lovely day at the beach.")
+    assert response.matched_path == "qa"
+    assert "you have a hot tub" in response.text.lower()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_no_memory_offer_when_the_reply_cannot_do_it(db_session) -> None:
+    person_id, _ = await _person_with_pending(db_session, "has a hot tub")
+
+    class _Cannot:
+        async def route(self, transcript, tool_schemas):
+            return None
+
+        async def qa_with_uncertainty(self, transcript, history=None, profile_prefix=None):
+            return QAWithUncertainty(answer="Not a song I have.", needs_verification=False)
+
+    with patch("domovoi.router.get_ollama_client", lambda: _Cannot()):
+        response = await _turn(db_session, person_id, "that one through heaven's eyes")
+    assert response.matched_path == "qa"
+    assert response.text == "Not a song I have."
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_no_memory_offer_after_a_tool_call_that_was_declined(db_session) -> None:
+    person_id, _ = await _person_with_pending(db_session, "has a hot tub")
+
+    class _BadCall:
+        async def route(self, transcript, tool_schemas):
+            return {"handler": "no_such_tool", "args": {}}
+
+        async def qa_with_uncertainty(self, transcript, history=None, profile_prefix=None):
+            return QAWithUncertainty(answer="Nice.", needs_verification=False)
+
+    with patch("domovoi.router.get_ollama_client", lambda: _BadCall()):
+        response = await _turn(db_session, person_id, "my hot tub is bubbling")
+    assert response.matched_path == "qa"
+    assert response.text == "Nice."
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_an_ignored_offer_comes_back_only_once(db_session) -> None:
+    person_id, (memory_id,) = await _person_with_pending(db_session, "has a hot tub")
+    repo = MemoriesRepository(db_session)
+
+    async def a_day_later() -> list:
+        await db_session.execute(
+            text("UPDATE memories SET last_offered_at = NOW() - interval '2 days' WHERE id = :i"),
+            {"i": memory_id},
+        )
+        return await repo.pending_for_offer(person_id, 86400)
+
+    await repo.mark_offered(memory_id)
+    assert [r[0] for r in await a_day_later()] == [memory_id]
+    await repo.mark_offered(memory_id)
+    assert await a_day_later() == []
+    # Kept, and a "yes" to that second offer still saves it.
+    assert await repo.set_status(memory_id, person_id, "active") == 1

@@ -219,6 +219,51 @@ def answer_asks_user(answer: str) -> bool:
     return not answer_offers_lookup(text)
 
 
+# A memory offer ("By the way, … Should I remember that?") rides only on a
+# remark or a bit of chat. Listed by how one opens, not by how a command
+# does: a command the house misheard ("Stay through heaven's eyes") starts
+# with any word at all. Missing a remark costs nothing, the fact waits.
+_REMARK_LEAD_RE = re.compile(r"^(?:(?:domovoi|hey|oh|well|so|um|uh|yeah|and|you know)[,.!]? )+")
+_REMARK_RE = re.compile(
+    r"^(?:i|i'm|im|i've|ive|i'd|i'll|we|we're|we've|we'll|my|our|he|he's|she|she's|they|they're"
+    r"|it|it's|that|that's|this|these|those|there|there's|the|today|tonight|yesterday|tomorrow"
+    r"|last|what an?|how (?:nice|cool|funny|lovely|weird)|you're|you are|guess what|hello|hi"
+    r"|good (?:morning|afternoon|evening)|thanks|thank you|nice|cool|wow|great|awesome)"
+    r"(?![\w'])[,.!]? +\S"
+)
+# A request worded as a statement, a complaint that the last one went wrong,
+# or a command with its verb lost ("the kitchen lights off").
+_NOT_A_REMARK_RE = re.compile(
+    r"\b(?:please|(?:can|could|would|will) you|let me|let's"
+    r"|(?:i|we) (?:want|wanna|need|would like|would love)|(?:i|we)'d (?:like|love)"
+    r"|i (?:said|meant|asked)|not what i|wrong (?:song|one|room|thing))\b"
+    r"|\b(?:on|off|up|down)$"
+)
+# A reply that says the turn asked for something that didn't happen.
+_UNFULFILLED_RE = re.compile(
+    r"\b(?:i (?:can't|cannot|couldn't|could not|don't have|didn't (?:catch|understand|get)"
+    r"|don't know how|am not able|'m not able|am unable)|i'm (?:not able|unable|not sure what)"
+    r"|not a song|not in (?:your|the|my) (?:library|music)|isn't in (?:your|the|my)"
+    r"|did you mean|what would you like me to)\b"
+)
+
+
+def is_remark(transcript: str) -> bool:
+    """True for something said about oneself or the world, or a greeting:
+    not a question, a request or a command. Fails closed."""
+    t = " ".join((transcript or "").lower().replace("\u2019", "'").split())
+    if looks_like_question(t):
+        return False
+    t = _REMARK_LEAD_RE.sub("", t.rstrip(".,! "))
+    return bool(_REMARK_RE.match(t)) and not _NOT_A_REMARK_RE.search(t)
+
+
+def answer_says_unfulfilled(answer: str) -> bool:
+    """True when the reply says something asked for can't be done, wasn't
+    found or wasn't understood ("Not a song I have")."""
+    return bool(_UNFULFILLED_RE.search((answer or "").lower().replace("\u2019", "'")))
+
+
 def looks_like_question(transcript: str) -> bool:
     """True for something the user asked — Whisper's closing "?" or an
     interrogative first word — as opposed to a remark or background speech
