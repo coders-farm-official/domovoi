@@ -296,6 +296,9 @@ internal class AwayEntry(
 
     /** When a try first started writing it (null: none has). */
     @Volatile var writtenAt: Long? = null
+
+    /** Brought back for a chat not made yet: it stays that until sent. */
+    var forNewChat = false
 }
 
 /** What a refused send says under its message, by the house's code
@@ -538,7 +541,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 if (chatId == null && s.chatId != null) {
                     chatId = s.chatId
                     // What else waits in this new chat now belongs to it.
-                    app.awayKept.move(entries.mapNotNull { it.clientId }, s.chatId)
+                    app.awayKept.move(entries.filter { !it.forNewChat }.mapNotNull { it.clientId }, s.chatId)
                     onCreated()
                 }
                 s.messageId?.let { id ->
@@ -660,7 +663,9 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             if (app.awayKept.wipes(house) == wipesAtOpen) {
                 val unsent = awayUnsentOf(entries)
                 unsent.forEach(::awayPark)
-                awayUnsentShelf.park(house, chatId, unsent)
+                val (unmade, here) = unsent.partition { it.forNewChat }
+                awayUnsentShelf.park(house, null, unmade)
+                awayUnsentShelf.park(house, chatId, here)
             }
             outbox.close()
         }
@@ -754,14 +759,22 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         entry.sending = true
         // Sealed on the phone before the first try, so a killed app keeps it.
         // It is never sent from there without a tap.
-        val saved = app.awayKept.keep(
-            KeptMessage(
-                house = house, clientId = entry.clientId!!, text = entry.text, queuedAt = System.currentTimeMillis(),
-                chatId = chatId, chatTitle = title, writtenAt = entry.writtenAt,
-            ),
-            entry.picture,
-        )
-        entry.note = if (saved) null else AWAY_NOT_KEPT
+        // Never after a wipe: a screen left up must not put a copy back.
+        entry.forNewChat = false
+        if (app.prefs.holdsAway(house) && app.awayKept.wipes(house) == wipesAtOpen) {
+            val saved = app.awayKept.keep(
+                KeptMessage(
+                    house = house, clientId = entry.clientId!!, text = entry.text, queuedAt = System.currentTimeMillis(),
+                    chatId = chatId, chatTitle = title, writtenAt = entry.writtenAt,
+                ),
+                entry.picture,
+            )
+            entry.note = when {
+                !saved -> AWAY_NOT_KEPT
+                entry.picture != null && app.awayKept.pictureDropped(entry.clientId) -> AWAY_PICTURE_NOT_SAVED
+                else -> null
+            }
+        }
         // A retry goes back to the end, where its reply will be.
         if (again != null && entries.lastOrNull() !== again) {
             entries.remove(again)

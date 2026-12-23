@@ -432,6 +432,11 @@ class AppContainer(context: Context) {
         // wipe.
         com.domovoi.app.away.AwayLinks.onHouseGone(awayKept::forget)
         scope.launch(Dispatchers.IO) { awayKept.purge() }
+        // What the last person wrote and didn't send is not the next one's.
+        prefs.onOwnerLeft { server ->
+            awayKept.forget(server)
+            com.domovoi.app.ui.screens.chat.awayUnsentShelf.forget(server)
+        }
         // Away chat's Tor client-auth key in plain text, left behind when
         // the process was killed while Tor ran (R7-TOR-3): gone before any
         // away session can exist. With no enrolment left, Tor's state and
@@ -538,9 +543,6 @@ class AppContainer(context: Context) {
             // claim on a phone that was nobody's) ends the admin sign-in,
             // the hour's session and the kept day grant alike.
             if (com.domovoi.app.net.PersonScope.personLeft(old, new)) {
-                // What the last person wrote and didn't send is not the next one's.
-                awayKept.forget(old.server)
-                com.domovoi.app.ui.screens.chat.awayUnsentShelf.forget(old.server)
                 com.domovoi.app.net.AdminSessions.ownerChanged()
                 // "Who's using this phone?" asks the next person, whatever
                 // the last one said to it.

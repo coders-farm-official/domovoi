@@ -95,6 +95,7 @@ internal const val AWAY_PICTURE_NOT_KEPT = "The picture wasn't kept. Sending it 
 internal const val AWAY_PICTURE_LOST = "The picture wasn't kept, so there is nothing to send."
 internal const val AWAY_CANT_SEND_AS_IS = "Your house can't take this message as it is."
 internal const val AWAY_NOT_KEPT = "This phone couldn't save a copy. If the app closes before it's sent, it's lost."
+internal const val AWAY_PICTURE_NOT_SAVED = "This phone couldn't save a copy of the picture. If the app closes before it's sent, only the words are kept."
 internal const val AWAY_CHAT_MOVED = "That chat is gone. Your message is saved for a new chat."
 internal const val AWAY_SEND_NOW = "Send now"
 internal const val AWAY_DELETE_UNSENT = "Delete"
@@ -102,8 +103,8 @@ internal const val AWAY_DELETE_UNSENT = "Delete"
 internal fun awaySendAllLabel(count: Int): String = "Send all ($count)"
 
 /** The unsent messages a tap may send, oldest first. */
-internal fun awaySendable(entries: List<AwayEntry>): List<AwayEntry> =
-    awayUnsentOf(entries).filter { !it.sending && it.retryable }
+internal fun awaySendable(entries: List<AwayEntry>, now: Long = System.currentTimeMillis()): List<AwayEntry> =
+    awayUnsentOf(entries).filter { !it.sending && it.retryable && awayNotSentHeadline(it, now) != AWAY_MAY_BE_THERE }
 
 /** A kept message as the line of a conversation: shown "Not sent", never
  *  queued. [picture]: the kept one, if it could be read. */
@@ -138,8 +139,10 @@ internal fun awayRestore(
     kept: AwayKeptStore? = null,
 ) {
     entries.addAll(shelf.take(house, chat))
-    if (kept == null) return
-    val shown = entries.mapNotNull { it.clientId }.toSet()
-    kept.forChat(house, chat).filter { it.clientId !in shown }
-        .forEach { m -> entries.add(awayKeptEntry(m, if (m.picture) kept.picture(m.clientId) else null)) }
+    if (kept != null) {
+        val shown = entries.mapNotNull { it.clientId }.toSet()
+        kept.forChat(house, chat).filter { it.clientId !in shown }
+            .forEach { m -> entries.add(awayKeptEntry(m, if (m.picture) kept.picture(m.clientId) else null)) }
+    }
+    if (chat == null) entries.forEach { it.forNewChat = true }
 }

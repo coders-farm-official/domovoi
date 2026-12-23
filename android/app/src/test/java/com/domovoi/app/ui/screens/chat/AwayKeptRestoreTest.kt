@@ -95,6 +95,20 @@ class AwayKeptRestoreTest {
         assertEquals(AWAY_MAY_BE_THERE, awayNotSentHeadline(e, clock + AwayKeptStore.DEDUP_SAFE_MS + 1))
     }
 
+    @Test fun sendAllLeavesOutWhatMayAlreadyBeThere() {
+        val fresh = awayKeptEntry(message("id-1"), null)
+        val old = awayKeptEntry(message("id-2", written = clock), null)
+        assertEquals(listOf(fresh, old), awaySendable(listOf(fresh, old), clock))
+        assertEquals(listOf(fresh), awaySendable(listOf(fresh, old), clock + AwayKeptStore.DEDUP_SAFE_MS + 1))
+    }
+
+    @Test fun whatWaitsForANewChatIsMarkedSoItDoesNotFollowAnotherMessageIntoOne() {
+        store().keep(message("id-1").copy(chatId = null))
+        val entries = mutableListOf<AwayEntry>()
+        awayRestore(AwayUnsentShelf(), "http://a", null, entries, store())
+        assertTrue(entries.single().forNewChat)
+    }
+
     @Test fun aLostPictureIsSaidAndAPictureAloneHasNothingToSend() {
         val words = awayKeptEntry(message("id-1").copy(pictureDropped = true), null)
         assertEquals(AWAY_PICTURE_NOT_KEPT, words.failed)
@@ -140,7 +154,12 @@ class AwayKeptRestoreTest {
     @Test fun theStoreIsWiredToTheHouseGoingAndToNotMeAndOnlySealedUnderAKeystoreKey() {
         val app = main("java/com/domovoi/app/AppContainer.kt").readText()
         assertTrue(app.contains("AwayLinks.onHouseGone(awayKept::forget)"))
-        assertTrue(app.contains("awayKept.forget(old.server)"))
+        assertTrue(app.contains("prefs.onOwnerLeft"))
+        val prefs = main("java/com/domovoi/app/data/Prefs.kt").readText()
+        assertTrue(prefs.contains("if (was != null && was.id != owner?.id) ownerLeft.forEach"))
+        // No copy is kept after a wipe.
+        val place = main("java/com/domovoi/app/ui/screens/chat/AwayChatPlace.kt").readText()
+        assertTrue(place.contains("app.prefs.holdsAway(house) && app.awayKept.wipes(house) == wipesAtOpen"))
         assertTrue(app.contains("filesDir, com.domovoi.app.away.AwayKeptStore.DIR"))
         assertTrue(app.contains("KeystoreSealer(\n            com.domovoi.app.away.AwayKeptStore.KEY_ALIAS"))
         // The store never sends: it knows no client and no outbox.

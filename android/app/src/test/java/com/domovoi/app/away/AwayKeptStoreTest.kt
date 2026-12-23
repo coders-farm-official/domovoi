@@ -171,6 +171,8 @@ class AwayKeptStoreTest {
         val over = s.forHouse("http://a:6369").first { it.clientId == "p-over" }
         assertFalse(over.picture)
         assertTrue(over.pictureDropped)
+        assertTrue(s.pictureDropped("p-over"))
+        assertFalse(s.pictureDropped("p0"))
         assertTrue(s.keep(msg("big-pic"), ByteArray(AwayWire.MAX_PICTURE + 1)))
         var n = s.forHouse("http://a:6369").size
         while (n < AwayKeptStore.MAX_MESSAGES) { assertTrue(s.keep(msg("n$n"))); n++ }

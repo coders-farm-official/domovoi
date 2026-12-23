@@ -95,6 +95,7 @@ class AwayKeptStore(
         }
         val next = m.copy(
             house = house,
+            chatTitle = m.chatTitle?.take(MAX_TITLE),
             queuedAt = old?.queuedAt ?: m.queuedAt,
             writtenAt = old?.writtenAt ?: m.writtenAt,
             picture = hasPicture,
@@ -156,6 +157,10 @@ class AwayKeptStore(
     fun purge() {
         read()
     }
+
+    /** Whether [clientId]'s picture didn't fit and only its words are kept. */
+    @Synchronized
+    fun pictureDropped(clientId: String): Boolean = read().orEmpty().any { it.clientId == clientId && it.pictureDropped }
 
     @Synchronized
     fun forHouse(house: String): List<KeptMessage> {
@@ -275,6 +280,9 @@ class AwayKeptStore(
 
         /** All the words kept, so the index stays quick to rewrite. */
         const val MAX_TOTAL_TEXT_UNITS = 256_000
+
+        /** The chat's name is the house's: only a list line's worth is kept. */
+        const val MAX_TITLE = 120
 
         /** Pictures are 1 MB at most each (AwayPicture). */
         const val MAX_PICTURES = 5
