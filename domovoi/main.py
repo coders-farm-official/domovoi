@@ -3910,7 +3910,8 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     from domovoi.dropin_common import OK, dropin_feasibility
 
     # Taken before anything is awaited: a hang-up in either room from here
-    # until the pairing opens nothing.
+    # until the pairing (which reads the database more than once) opens
+    # nothing.
     mark = dropin_common.hang_up_counts(app, body.initiator_room, body.target_room)
 
     def still_wanted() -> bool:
