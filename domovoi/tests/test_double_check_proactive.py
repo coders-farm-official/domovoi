@@ -274,15 +274,16 @@ async def test_qa_no_category_no_doubt_no_offer(db_session) -> None:
 
 @requires_db
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer, offered", [
-    ("The library has 17 tracks. Which one did you mean?", False),
-    ('You could ask your library, "How many are there?"', False),
-    ("I count 17. Anything else?", False),
+@pytest.mark.parametrize("answer, offered, listens", [
+    ("The library has 17 tracks. Which one did you mean?", False, True),
+    ('You could ask your library, "How many are there?"', False, True),
+    # A filler closer is still a question, though the mic stays closed.
+    ("I count 17. Anything else?", False, False),
     # The model's own offer to look it up is the offer: parked, said once.
-    ("I'm not sure. Want me to look that up?", True),
+    ("I'm not sure. Want me to look that up?", True, True),
 ])
 async def test_no_online_check_offer_after_the_models_own_question(
-    db_session, answer: str, offered: bool
+    db_session, answer: str, offered: bool, listens: bool
 ) -> None:
     """One question at a time: the model's is heard, ours is not added."""
 
@@ -304,7 +305,7 @@ async def test_no_online_check_offer_after_the_models_own_question(
 
     assert "check that online" not in response.text.lower()
     assert response.text.startswith(answer)
-    assert response.expect_followup is True
+    assert response.expect_followup is listens
     pending = (
         await SessionRepository(db_session).get_context(response.session_id)
     ).get("pending_confirmation")
