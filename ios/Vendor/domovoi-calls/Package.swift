@@ -15,7 +15,7 @@ import class Foundation.ProcessInfo
 // BUILD-INFO.txt say which bytes and what built them.
 //
 // Published: domovoi-calls-1.0.3 (native/domovoi-calls/README.md,
-// "Releases"; staged, and not to be merged before the owner publishes it), so
+// "Releases"), so
 // `published` is true and every build fetches it. DOMOVOI_CALLS_XCFRAMEWORK names a local build
 // instead (Debug only; offline, or testing a new build):
 //
