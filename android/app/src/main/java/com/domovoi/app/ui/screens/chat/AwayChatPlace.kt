@@ -530,11 +530,11 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             var last = follow(session.client.send(chatId, text, pic, entry.clientId!!, onWriting = {
                 entry.mayHaveSent = true
                 if (entry.writtenAt == null) entry.writtenAt = System.currentTimeMillis()
-                app.awayKept.markWritten(entry.clientId!!)
+                app.awayKept.markWritten(entry.clientId)
             }, via = via), { reply }, via) { s ->
                 stored = true
                 // The house has it: the kept copy goes.
-                app.awayKept.remove(entry.clientId!!)
+                app.awayKept.remove(entry.clientId)
                 entry.note = null
                 entry.sending = false
                 sending = true
@@ -559,7 +559,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             // A reply still lost after the one try to pick it up: the re-check asks again.
             catchUpChat = if (stored && last is SendUpdate.Dropped && last.byeCode == null) chatId else null
             catchUpHistory = false
-            if (last is SendUpdate.Done || last is SendUpdate.Failed) app.awayKept.remove(entry.clientId!!)
+            if (last is SendUpdate.Done || last is SendUpdate.Failed) app.awayKept.remove(entry.clientId)
             when (val l = last) {
                 is SendUpdate.Refused -> {
                     entries.remove(replyEntry)
@@ -576,7 +576,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         // message stays as said (nothing is stored there).
                         "ai_off" -> {
                             // The house answered: nothing is waiting.
-                            app.awayKept.remove(entry.clientId!!)
+                            app.awayKept.remove(entry.clientId)
                             session.noteAiOff(true)
                             reply.pending = false
                             reply.content = l.detail.ifBlank { AwayText.AI_OFF }
@@ -585,7 +585,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         else -> {
                             entry.failed = awaySendRefusalLine(l.code, l.detail)
                             entry.retryable = awayRetryable(l.code)
-                            if (!entry.retryable) app.awayKept.setRetryable(entry.clientId!!, false)
+                            if (!entry.retryable) app.awayKept.setRetryable(entry.clientId, false)
                             // A message too long can't go as it is: back in the box to shorten.
                             if (l.code == "too_long" && draft.isEmpty()) draft = text
                             l.retryAfter?.takeIf { it > 0 }?.let {
