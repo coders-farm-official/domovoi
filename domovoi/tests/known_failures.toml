@@ -20,57 +20,6 @@ test = "domovoi/tests/test_library_alias_fetch.py::test_searches_and_lookups_sha
 reason = "flaky on Windows (about 1 run in 12): asks for >= 0.14 s between paced calls, but asyncio may fire a timer up to one 15.6 ms clock tick early"
 since = "eb4a497"
 
-# Seen once in two full -n 4 runs at integration/1012d (the run with the
-# Linux-harness containers beside it); all 15 tests of the module pass alone,
-# 5 runs out of 5, on fb62fa4 and on the batch's head.
-[[failure]]
-test = "domovoi/tests/test_phone_dropin.py::test_phone_call_full_lifecycle"
-reason = "flaky under load: _run_phone gives the handshake 400 x 10 ms, and the best-effort audit-row write before dropin_start can take longer on a busy box"
-since = "fb62fa4"
-
-[[failure]]
-test = "domovoi/tests/test_phone_dropin.py::test_second_phone_refused_while_room_busy"
-reason = "flaky under load: same handshake budget as test_phone_call_full_lifecycle, then a 2 s wait_for on the session task"
-since = "fb62fa4"
-
-[[failure]]
-test = "domovoi/tests/test_phone_dropin.py::test_phone_disconnect_tears_down_call"
-reason = "flaky under load: same handshake budget as test_phone_call_full_lifecycle, then a 2 s wait_for on the session task"
-since = "fb62fa4"
-
-# Three more of the same module, seen in a full -n 4 run on 19e9e43
-# (wf/voice-page-fixes' builder, 2026-10-12) beside the three above.
-[[failure]]
-test = "domovoi/tests/test_phone_dropin.py::test_phone_call_in_auto_mode_still_opens_immediately"
-reason = "flaky under load: same handshake budget as test_phone_call_full_lifecycle, then a 2 s wait_for on the session task"
-since = "19e9e43"
-
-[[failure]]
-test = "domovoi/tests/test_phone_dropin.py::test_phone_call_pi_side_hangup_ends_loop"
-reason = "flaky under load: same handshake budget as test_phone_call_full_lifecycle, then a 2 s wait_for on the session task"
-since = "19e9e43"
-
-[[failure]]
-test = "domovoi/tests/test_phone_dropin.py::test_phone_relay_failure_tears_down"
-reason = "flaky under load: the test polls 50 x 10 ms for the relay failure to tear both sides down, which a busy box can outlast"
-since = "19e9e43"
-
-# Seen once in the full -n 4 run at integration/1014a (774f0aa, 2026-10-15,
-# right after a reboot); passes alone 3 of 3 at that head and on d79578e, and
-# nothing in batch 9 touches web/backend/realtime.py or the test.
-[[failure]]
-test = "domovoi/tests/test_realtime_listen.py::test_listen_task_routes_acquisitions_notify_to_poll_loop"
-reason = "flaky under load: gives the LISTEN connection a fixed 0.3 s to come up before the NOTIFY, which Postgres drops for a late subscriber"
-since = "d79578e"
-
-# Seen once in the full -n 4 run at integration/1017a (4d5e9e7, 2026-10-17,
-# the systemd containers and the emulator beside it); passes alone 6 of 6 at
-# that head, and nothing in batch 14 touches domovoi/usb_stick.
-[[failure]]
-test = "domovoi/tests/test_usb_stick_image.py::test_an_image_matches_only_at_the_pinned_size_and_digest"
-reason = "flaky under load: the rewrite lands in the same mtime tick with the same size and inode, so iso_matches' (path, size, mtime, inode, ctime) cache answers for the old bytes"
-since = "7409a1a"
-
 # Seen once (both parameters) in the full -n 4 run at integration/1017c
 # (5ef5047, 2026-10-17, the emulator booting and the contrast audit's Edge
 # beside it); passes alone 3 of 3 at that head, and nothing in batch 16

@@ -46,6 +46,15 @@ const fhDirectField = { padding: '6px 8px', borderRadius: 'var(--r-sm)', border:
 const fhDirectItem = { padding: '12px 0', borderTop: '1px solid var(--border-soft)', display: 'flex',
   flexDirection: 'column', gap: 8 };
 
+// The helper starts after turning on, and a first start downloads it and
+// builds its image: ask again every 3 s for a minute, then every 15 s for
+// as long as the card is up. "Starting…" lasts about 10 minutes at most,
+// unless the house says sooner that it failed.
+const FH_DIRECT_POLL_MS = 3000;
+const FH_DIRECT_POLL_FAST = 20;
+const FH_DIRECT_POLL_SLOW_MS = 15000;
+const FH_DIRECT_STARTING_POLLS = FH_DIRECT_POLL_FAST + 36;
+
 const fhDirectErr = (e) => (typeof apiErrorText === 'function' ? apiErrorText(e, 0) : String((e && e.message) || e));
 
 const fhDirectRouterText = (who, r) => {
@@ -372,14 +381,21 @@ const FhDirectSettings = ({ data, fire, onChanged }) => {
 
 /* ---- this house: Test and the helper text --------------------------- */
 
-const FhDirectHouse = ({ data, fire }) => {
+const FhDirectHouse = ({ data, fire, onTest }) => {
   const [testing, setTesting] = React.useState(false);
   const [test, setTest] = React.useState(null);
   const [withAddresses, setWithAddresses] = React.useState(false);
   const run = async () => {
     setTesting(true);
-    try { setTest(await apiPost(`${FH_DIRECT_API}/test`, {})); } catch (e) {
+    // The port this test is about: read before the wait.
+    const port = data.settings.port;
+    try {
+      const got = await apiPost(`${FH_DIRECT_API}/test`, {});
+      setTest(got);
+      onTest(got && got.ok ? port : null);
+    } catch (e) {
       setTest({ ok: false, checks: [{ id: 'error', ok: false, text: fhDirectErr(e) }] });
+      onTest(null);
     } finally { setTesting(false); }
   };
   const helperText = fhDirectHelperText(data, test, withAddresses);
@@ -436,10 +452,38 @@ const FhDirectCard = ({ fire }) => {
   const [data, setData] = React.useState(null);
   const [error, setError] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
+  // The port of a passing "Test this house" still on the screen, until the
+  // card itself has seen the helper running.
+  const [passedPort, setPassedPort] = React.useState(null);
+  const [polls, setPolls] = React.useState(0);
+  // Only the newest answer counts: a slow older one must not bring back
+  // "not running".
+  const asked = React.useRef(0);
   const load = React.useCallback(async () => {
-    try { setData(await apiGet(FH_DIRECT_API, { quiet: true })); setError(null); } catch (e) { setError(e); }
+    asked.current += 1;
+    const mine = asked.current;
+    try {
+      const got = await apiGet(FH_DIRECT_API, { quiet: true });
+      if (mine !== asked.current) return;
+      setData(got);
+      setError(null);
+      if (got && got.helper && got.helper.running) setPassedPort(null);
+    } catch (e) { if (mine === asked.current) setError(e); }
   }, []);
   React.useEffect(() => { load(); }, [load]);
+  const waiting = !!(data && data.available && !data.internet_off && data.settings.enabled
+    && data.helper && !data.helper.running);
+  const slow = polls >= FH_DIRECT_POLL_FAST;
+  React.useEffect(() => { if (!waiting) setPolls(0); }, [waiting]);
+  React.useEffect(() => {
+    if (!waiting) return undefined;
+    const timer = setInterval(() => {
+      setPolls((n) => n + 1);
+      load();
+    }, slow ? FH_DIRECT_POLL_SLOW_MS : FH_DIRECT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [waiting, slow, load]);
+  const tested = (port) => { setPassedPort(port); load(); };
   if (error && !data) {
     return <Card title={FH_DIRECT_TITLE} sub={FH_DIRECT_SUB}><div style={{ padding: '12px 16px', ...fhDirectMuted }}>couldn’t load: {fhDirectErr(error)}</div></Card>;
   }
@@ -457,9 +501,29 @@ const FhDirectCard = ({ fire }) => {
     try {
       await apiPut(`${FH_DIRECT_API}/settings`, { enabled: false });
       fire('Fast transfer is off', { tone: 'ok' });
+      setPassedPort(null);
       load();
     } catch (e) { fire(fhDirectErr(e), { tone: 'warn' }); } finally { setBusy(false); }
   };
+  // What to say about the helper, if anything. Nothing while a passing test
+  // is on the screen, or when the internet setting (said above) stops it.
+  let helperNote = null;
+  const h = data.helper;
+  if (h && (!h.running || h.problem === 'port_busy') && passedPort !== s.port && !data.internet_off) {
+    // No problem named yet: the house is still starting or building it.
+    const starting = !h.running && !h.problem && polls < FH_DIRECT_STARTING_POLLS;
+    helperNote = (
+      <div className={`chat-note ${starting ? 'info' : 'warn'}`} role="note">
+        {starting
+          ? 'Starting…'
+          : h.problem === 'port_busy'
+            ? `UDP port ${s.port} is in use by another program. Pick another port in the connection settings.`
+            : h.problem === 'not_installed'
+              ? 'Fast transfer isn’t available yet: this house doesn’t have the helper. Domovoi downloads it from its release, and tries again later if that fails.'
+              : 'The fast-transfer part of Domovoi isn’t running. Domovoi keeps trying.'}
+      </div>
+    );
+  }
   return (
     <Card title={FH_DIRECT_TITLE} sub={FH_DIRECT_SUB}
           action={s.enabled ? <Button icon="power" disabled={busy} onClick={turnOff}>{busy ? 'Turning off…' : 'Turn off'}</Button> : null}>
@@ -471,16 +535,8 @@ const FhDirectCard = ({ fire }) => {
           <FhDirectTurnOn data={data} fire={fire} onChanged={load}/>
         ) : (
           <React.Fragment>
-            {data.helper && (!data.helper.running || data.helper.problem === 'port_busy') && (
-              <div className="chat-note warn" role="note">
-                {data.helper.problem === 'port_busy'
-                  ? `UDP port ${s.port} is in use by another program. Pick another port in the connection settings.`
-                  : data.helper.problem === 'not_installed'
-                    ? 'Fast transfer isn’t available yet: this house doesn’t have the helper. Domovoi downloads it from its release, and tries again later if that fails.'
-                    : 'The fast-transfer part of Domovoi isn’t running. Domovoi keeps trying.'}
-              </div>
-            )}
-            <FhDirectHouse data={data} fire={fire}/>
+            {helperNote}
+            <FhDirectHouse data={data} fire={fire} onTest={tested}/>
             <div>
               <strong style={{ fontSize: 13 }}>Friends</strong>
               {(data.friends || []).length === 0 && <div style={fhDirectMuted}>No friend houses yet.</div>}
