@@ -224,7 +224,7 @@ def test_choice_kinds_are_confirmation_kinds_with_a_reply_handler() -> None:
         if h.choice_kinds and getattr(h, "plugin_slug", None) is None
     }
     assert core_choices == {
-        "music": {"core.music_choice"},
+        "music": {"core.music_choice", "core.music_what_to_play"},
         "dropin": {"core.call_which"},
         "music_alias": {"core.alias_target"},
         "voice_profile": {
@@ -265,7 +265,8 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
         "double_check": {"core.self_doubt_offer", "core.prefs_offer"},
         "memory": {"core.pending_memory_offer", "core.forget_what"},
         "music": {"core.music_choice", "core.music_room_or_title",
-                  "core.music_generic_or_title"},
+                  "core.music_generic_or_title", "core.music_misheard", "core.music_unheard",
+                  "core.music_what_to_play"},
         "playlist": {"core.playlist_choice", "core.playlist_add_choice"},
         "news": {"core.news_fetch", "core.news_fetch_topics", "core.news_read_article"},
         "dropin": {"core.dropin_invite", "core.call_which"},

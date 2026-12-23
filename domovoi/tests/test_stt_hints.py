@@ -30,7 +30,8 @@ from domovoi.config import settings
 from domovoi.handlers.shared import house_names
 from domovoi.tests.test_whisper_remote import _fields, _verbose
 
-HINT = "Amber B, Amber C, Joe, Joe Jr, Kitchen, Office"
+COMMANDS = "Play, Pause, Skip, Stop"
+HINT = COMMANDS + ", Amber B, Amber C, Joe, Joe Jr, Kitchen, Office"
 
 
 @pytest.fixture(autouse=True)
@@ -61,12 +62,14 @@ def test_the_hint_is_the_households_names_capped_and_off_by_setting(monkeypatch)
     many = [(i, f"Person Number {i}") for i in range(100)]
     house_names.remember([], many)
     hint = stt_hints.hotwords()
-    assert len(hint) <= stt_hints.MAX_CHARS and hint.count(",") + 1 <= stt_hints.MAX_NAMES
+    assert hint.startswith(COMMANDS + ", Person Number 0")
+    assert len(hint) <= stt_hints.MAX_CHARS
+    assert hint.count(",") + 1 <= len(stt_hints.COMMAND_WORDS) + stt_hints.MAX_NAMES
     monkeypatch.setattr(settings, "stt_name_hints_enabled", False, raising=False)
     assert stt_hints.hotwords() is None
     house_names.remember([], [])
     monkeypatch.setattr(settings, "stt_name_hints_enabled", True, raising=False)
-    assert stt_hints.hotwords() is None           # nothing known yet: no hint
+    assert stt_hints.hotwords() == COMMANDS       # no names yet: the command words
 
 
 # ─── The drop rule ───────────────────────────────────────────────────────
@@ -74,7 +77,7 @@ def test_the_hint_is_the_households_names_capped_and_off_by_setting(monkeypatch)
 
 def test_the_hint_coming_back_from_silence_is_dropped_and_speech_never_is():
     # The whole list: dropped whatever the audio.
-    assert stt_hints.is_prompt_echo("Amber B, Amber C, Joe, Joe Jr, Kitchen, Office.", HINT, _speech())
+    assert stt_hints.is_prompt_echo(HINT + ".", HINT, _speech())
     # A run across two names: nobody says that.
     assert stt_hints.is_prompt_echo("Joe, Joe Jr.", HINT, _speech())
     assert stt_hints.is_prompt_echo("Amber C, Joe", HINT, None)
@@ -87,6 +90,19 @@ def test_the_hint_coming_back_from_silence_is_dropped_and_speech_never_is():
         assert not stt_hints.is_prompt_echo(said, HINT, _silence()), said
     assert not stt_hints.is_prompt_echo("Amber C", None, _silence())
     assert stt_hints.pcm_dbfs(_silence()) < stt_hints.QUIET_DBFS < stt_hints.pcm_dbfs(_speech())
+
+
+def test_a_command_word_said_alone_is_heard():
+    for hint in (HINT, COMMANDS):
+        # Said out loud: kept. From near-silence "play"/"skip" are the echo.
+        for said in ("Play.", "Skip.", "Stop.", "Pause."):
+            assert not stt_hints.is_prompt_echo(said, hint, _speech()), said
+            assert not stt_hints.is_prompt_echo(said, hint, None), said
+        assert stt_hints.is_prompt_echo("Play.", hint, _silence())
+        assert not stt_hints.is_prompt_echo("Stop.", hint, _silence())
+        assert not stt_hints.is_prompt_echo("Pause.", hint, _silence())
+    assert stt_hints.is_prompt_echo(COMMANDS + ".", COMMANDS, _speech())
+    assert not stt_hints.is_prompt_echo("Play through heaven's eyes.", HINT, _silence())
 
 
 class _Echoing:

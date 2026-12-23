@@ -1726,6 +1726,29 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
         return Response(text="", session_id=session_id, matched_handler=None,
                         matched_path=DEFERRED_PATH, online=ctx.online)
 
+    # "Clay through heaven's eyes": "play" misheard at the start. A question,
+    # never a play (handlers/music_misheard.py), before a model guesses.
+    music = HANDLER_BY_NAME.get("music")
+    if (
+        hit is None and music is not None and "music" not in ctx.skip_handlers
+        and call_refusal(music, ctx) is None
+    ):
+        response = await music.ask_misheard_play(transcript, ctx, session)
+        if response is not None:
+            response.matched_path = "fast"
+            response.online = ctx.online
+            await _persist_turn(
+                session=session,
+                session_id=session_id,
+                intent=intent,
+                ctx=ctx,
+                response=response,
+                matched_handler="music",
+                matched_path="fast",
+                latency_ms=_elapsed_ms(),
+            )
+            return response
+
     # Answers the house's settings decide, before any model is asked: what
     # Domovoi can't do here, and why, never depends on the small model.
     fixed = await _settings_answer(transcript, ctx)
