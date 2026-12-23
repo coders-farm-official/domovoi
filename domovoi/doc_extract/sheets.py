@@ -26,7 +26,7 @@ from typing import Any
 
 from typing import Iterable
 
-from domovoi.doc_extract.safe import Refused, SafeZip, check_member
+from domovoi.doc_extract.safe import Refused, SafeZip, check_for_library, check_member
 from domovoi.doc_extract.structure import md_table
 from domovoi.doc_qa.text import clean as normalize
 
@@ -178,6 +178,7 @@ def extract_xlsx(path: Path) -> dict[str, Any]:
             check_member(name, z.read(name), "spreadsheet")
             if name.lower() == "xl/sharedstrings.xml" and z.zf.getinfo(name).file_size > MAX_SHARED_STRINGS_BYTES:
                 raise Refused("That spreadsheet's text table is too large to read safely.")
+    check_for_library(path, "spreadsheet")   # openpyxl reads parts whole
     from openpyxl import load_workbook
 
     try:

@@ -26,11 +26,23 @@
   through :mod:`domovoi.zip_aes`) is read only when the caller allows it
   and has the password. The strong-encryption scheme (PKWARE SES) is
   refused.
+
+**Memory** (2026-12): the sizes above bound what a zip may CLAIM, not what
+Python's zipfile holds while reading it.
+
+* BZip2 and LZMA parts (and any method but Stored and Deflate) are refused
+  (:data:`BOUNDED_METHODS`): zipfile inflates a whole compressed block
+  before it trims to the declared size, so a 277-byte zip took about 437
+  MiB. No Office or OpenDocument file and no ordinary "compress to zip"
+  uses them.
+* A Deflate part read in pieces is bounded; read whole (``ZipFile.read``,
+  as openpyxl does) it inflates everything before trimming. So before a
+  library is handed a zip, :func:`check_for_library` inflates each part a
+  piece at a time and refuses one that holds more than it declares.
 """
 
 from __future__ import annotations
 
-import lzma
 import stat
 import struct
 import zipfile
@@ -85,6 +97,105 @@ class Refused(Exception):
 class TooManyParts(Refused):
     """The zip's own end record claims more parts (or a bigger directory)
     than is read safely."""
+
+
+class UnsupportedCompression(Refused):
+    """A part is packed by a method that can't be read in bounded memory."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(f"That {what} is compressed in a way Domovoi doesn't open. "
+                         "Save or zip it again with the normal compression setting.")
+
+
+#: The methods zipfile inflates a bounded piece at a time.
+BOUNDED_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+#: A piece of a part, as :func:`check_for_library` reads and inflates it.
+_PIECE = 64 * 1024
+
+
+def bounded_method(zi: zipfile.ZipInfo) -> bool:
+    """Whether member ``zi`` can be read in bounded memory. A WinZip AES
+    member (:mod:`domovoi.zip_aes`) is judged by the method inside it."""
+    method = zi.compress_type
+    if zi.flag_bits & 0x1:
+        from domovoi import zip_aes
+
+        if method == zip_aes.AES_METHOD:
+            try:
+                info = zip_aes.aes_info(zi)
+            except zip_aes.Damaged:
+                return True          # unreadable: refused when it is read
+            method = info[2] if info else method
+    return method in BOUNDED_METHODS
+
+
+def read_member(zf: zipfile.ZipFile, member: str | zipfile.ZipInfo, cap: int,
+                what: str = "zip") -> bytes:
+    """``member``'s bytes, read a piece at a time: never more than about
+    ``cap`` in memory, whatever the zip claims. Raises :class:`Refused`
+    for an unbounded method or a part over ``cap``; zipfile's own errors
+    (a damaged or locked part) pass through."""
+    zi = member if isinstance(member, zipfile.ZipInfo) else zf.getinfo(member)
+    if not bounded_method(zi):
+        raise UnsupportedCompression(what)
+    out = bytearray()
+    with zf.open(zi) as f:
+        while True:
+            piece = f.read(_PIECE)
+            if not piece:
+                return bytes(out)
+            out += piece
+            if len(out) > cap:
+                raise Refused(f"Part of that {what} is too large to read.")
+
+
+def check_for_library(path: Path | str, what: str = "document") -> None:
+    """For a zip about to be read by code that calls ``ZipFile.read``
+    (openpyxl): refuse a part packed by an unbounded method, parts whose
+    compressed bytes overlap or aren't all in the file, and a Deflate part
+    that inflates past its declared size. The caller bounds the declared
+    sizes. Inflates a piece at a time and keeps nothing; each byte of the
+    file at most once."""
+    damaged = Refused(f"That {what} is damaged and couldn't be read.")
+    precheck_zip(path, what)
+    try:
+        with zipfile.ZipFile(path) as z, open(path, "rb") as f:
+            size = f.seek(0, 2)
+            end = 0             # where the part before this one stopped
+            for zi in sorted(z.infolist(), key=lambda i: i.header_offset):
+                if not bounded_method(zi):
+                    raise UnsupportedCompression(what)
+                f.seek(zi.header_offset)
+                head = f.read(30)
+                if len(head) != 30 or head[:4] != b"PK\x03\x04":
+                    raise damaged
+                name_len, extra_len = struct.unpack_from("<HH", head, 26)
+                start = zi.header_offset + 30 + name_len + extra_len
+                # Overlap: thousands of entries over one stream would be
+                # inflated thousands of times.
+                if zi.header_offset < end or start + zi.compress_size > size:
+                    raise damaged
+                end = start + zi.compress_size
+                if zi.compress_type != zipfile.ZIP_DEFLATED or zi.flag_bits & 0x1:
+                    continue         # stored: no bigger than the file; locked: not read
+                f.seek(start)
+                inflate = zlib.decompressobj(-15)
+                left, out = zi.compress_size, 0
+                while left > 0 and not inflate.eof:
+                    data = f.read(min(_PIECE, left))
+                    if not data:
+                        raise damaged
+                    left -= len(data)
+                    while True:
+                        piece = inflate.decompress(data, _PIECE)
+                        out += len(piece)
+                        if out > zi.file_size:
+                            raise Refused(f"A part of that {what} unpacks to more than it says.")
+                        data = inflate.unconsumed_tail
+                        if inflate.eof or (not data and len(piece) < _PIECE):
+                            break
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, zlib.error) as e:
+        raise damaged from e
 
 
 class WrongPassword(Refused):
@@ -232,7 +343,10 @@ class SafeZip:
     """A zip checked before anything in it is read (see the module doc)."""
 
     def __init__(self, path: Path | str, what: str = "document", *, limits: Limits | None = None,
-                 allow_encrypted: bool = False) -> None:
+                 allow_encrypted: bool = False, any_method: bool = False) -> None:
+        #: Open a zip that holds a BZip2 or LZMA part, to look at its
+        #: directory. Such a part still can't be read.
+        self.any_method = any_method
         self.what = what
         self.path = Path(path)
         self.limits = limits
@@ -269,6 +383,8 @@ class SafeZip:
                 if zi.flag_bits & 0x40:
                     raise Refused(f"That {self.what} uses a kind of encryption Domovoi doesn't read.")
                 self.encrypted = True
+            if not self.any_method and not bounded_method(zi):
+                raise UnsupportedCompression(self.what)
             total += zi.file_size
             if total > lim.max_unzipped:
                 size = (f"{lim.max_unzipped // 2 ** 30} GB" if lim.max_unzipped >= 2 ** 30
@@ -317,6 +433,8 @@ class SafeZip:
         password has already read a whole member of this zip."""
         from domovoi import zip_aes
 
+        if not bounded_method(zi):
+            raise UnsupportedCompression(self.what)
         cap = zi.file_size
         if zi.flag_bits & 0x1:
             if not self.allow_encrypted:
@@ -358,15 +476,9 @@ class SafeZip:
             if "password" in str(e).lower():
                 raise WrongPassword() from e
             raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
-        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError) as e:
+        except (zipfile.BadZipFile, zlib.error) as e:
             raise garbled() from e
-        except OSError as e:
-            # bz2 reports garbage as an OSError with no errno; a failed read
-            # of the disk has one, and is no password's fault.
-            if e.errno is None:
-                raise garbled() from e
-            raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
-        except (EOFError, ValueError, NotImplementedError) as e:
+        except (OSError, EOFError, ValueError, NotImplementedError) as e:
             # EOFError: the file is cut short, whatever the password.
             raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
 
@@ -381,19 +493,14 @@ class SafeZip:
             return False
 
     def read(self, name: str, cap: int | None = None) -> bytes:
-        """Member ``name``, inflated through a bounded stream."""
+        """Member ``name``, inflated a piece at a time (:func:`read_member`)."""
         cap = MAX_MEMBER_BYTES if cap is None else cap
         try:
-            with self.zf.open(name) as f:
-                data = f.read(cap + 1)
+            return read_member(self.zf, name, cap, self.what)
         except KeyError as e:
             raise Refused(f"That {self.what} is missing a part it needs.") from e
-        except (zipfile.BadZipFile, OSError, EOFError, ValueError, NotImplementedError, zlib.error,
-                lzma.LZMAError) as e:
+        except (zipfile.BadZipFile, OSError, EOFError, ValueError, NotImplementedError, zlib.error) as e:
             raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
-        if len(data) > cap:
-            raise Refused(f"Part of that {self.what} is too large to read.")
-        return data
 
     def xml(self, name: str) -> ET.Element:
         return parse_xml(self.read(name), self.what)

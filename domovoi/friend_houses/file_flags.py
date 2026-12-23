@@ -21,12 +21,13 @@ from being accepted without asking (owner question 4).
 =============  =====================================================
 
 Zips are read through SafeZip (``domovoi.doc_extract.safe``): only their
-directory and the first bytes of each part, never unpacked.
+directory and the first bytes of each part, never unpacked. A BZip2 or LZMA
+part's bytes are not read at all (it can't be done in bounded memory), so
+such a zip is at least ``nested`` ("can't be fully checked").
 """
 
 from __future__ import annotations
 
-import lzma
 import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
@@ -100,7 +101,10 @@ def _zip_flag(path: Path) -> str:
     from domovoi.doc_extract import safe
 
     try:
-        with safe.SafeZip(path, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True) as z:
+        # any_method: every part's NAME is still judged when one part is
+        # BZip2 or LZMA, so it can't hide a program's name.
+        with safe.SafeZip(path, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True,
+                          any_method=True) as z:
             flag = "locked" if z.encrypted else "none"
             for zi in z.zf.infolist():
                 if zi.is_dir():
@@ -118,12 +122,15 @@ def _zip_flag(path: Path) -> str:
                     flag = worst(flag, "nested")
                 if zi.flag_bits & 0x1 or zi.file_size < 2:
                     continue                    # locked: its bytes can't be read
+                if not safe.bounded_method(zi):
+                    flag = worst(flag, "nested")    # can't be read in bounded memory
+                    continue
                 try:
                     # Only the first bytes are inflated (never the whole part).
                     with z.zf.open(zi) as part:
                         head = part.read(_HEAD)
                 except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, NotImplementedError,
-                        EOFError, zlib.error, lzma.LZMAError):
+                        EOFError, zlib.error):
                     flag = worst(flag, "nested")
                     continue
                 if by_head(head) == "program":

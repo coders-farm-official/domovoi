@@ -1170,22 +1170,34 @@ _XLSX_MAX_INFLATED_BYTES = 256 * 1024 * 1024
 
 def _assert_xlsx_fits(target: Path) -> None:
     """413 when ``target``'s zip directory says its entries unpack to more
-    than ``_XLSX_MAX_INFLATED_BYTES`` in all. A file that is not a zip is
-    left for the caller, which refuses it in its own words."""
+    than ``_XLSX_MAX_INFLATED_BYTES`` in all; 422 when a part can't be read
+    in bounded memory or holds more than the directory says
+    (``safe.check_for_library``: openpyxl reads parts whole). A file that
+    is not a zip is left for the caller, which refuses it in its own words."""
     try:
         safe.precheck_zip(target, "workbook")
         with zipfile.ZipFile(target) as z:
             total = sum(info.file_size for info in z.infolist())
     except safe.TooManyParts as e:
         raise HTTPException(status_code=413, detail=f"{target.name} can't be opened here. {e}") from e
-    except (zipfile.BadZipFile, OSError, safe.Refused):
+    except (zipfile.BadZipFile, OSError):
         return
+    except safe.Refused as e:
+        # A forged end record fails the precheck, yet zipfile (so openpyxl)
+        # still opens the file: only a file that is no zip at all goes on.
+        if not zipfile.is_zipfile(target):
+            return
+        raise HTTPException(status_code=422, detail=f"{target.name} can't be opened here. {e}") from e
     if total > _XLSX_MAX_INFLATED_BYTES:
         raise HTTPException(
             status_code=413,
             detail=f"{target.name} is too large to open in the sheet editor: it unpacks "
             f"to more than {_XLSX_MAX_INFLATED_BYTES // (1024 * 1024)} MiB.",
         )
+    try:
+        safe.check_for_library(target, "workbook")
+    except safe.Refused as e:
+        raise HTTPException(status_code=422, detail=f"{target.name} can't be opened here. {e}") from e
 
 
 # What an existing sheet may be for the editor to save into it. A save
