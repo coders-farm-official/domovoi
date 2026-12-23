@@ -255,6 +255,47 @@ class AwayKeptStoreTest {
         assertTrue(store().forHouse("http://a:6369").isEmpty())
     }
 
+    @Test fun aDeleteStillQueuedWhenTheAppIsKilledIsNotUndone() {
+        val s = store()
+        s.keep(msg("a1"), byteArrayOf(1, 2, 3))
+        s.keep(msg("a2"))
+        s.markDeleted("a1")
+        // Killed before remove() ran.
+        assertEquals(listOf("a2"), store().forHouse("http://a:6369").map { it.clientId })
+        assertEquals(listOf("a2"), store().forHouse("http://a:6369").map { it.clientId })
+        assertFalse(dir.listFiles().orEmpty().any { it.name.startsWith("gone-") || it.name == "pic-a1" })
+    }
+
+    @Test fun aDeleteTappedBeforeTheSaveRanStillHoldsAcrossAKill() {
+        val s = store()
+        s.keep(msg("a2"))
+        s.markDeleted("a1")
+        s.keep(msg("a1")) // the queued save, then killed before the queued remove
+        assertEquals(listOf("a2"), store().forHouse("http://a:6369").map { it.clientId })
+    }
+
+    @Test fun aDoneDeleteLeavesNoMarker() {
+        val s = store()
+        s.keep(msg("a1"))
+        s.markDeleted("a1")
+        assertTrue(s.remove("a1"))
+        s.markDeleted("never-kept")
+        assertTrue(s.remove("never-kept"))
+        assertFalse(dir.listFiles().orEmpty().any { it.name.startsWith("gone-") })
+    }
+
+    @Test fun aWipeWithNothingToDropDoesNotLaterDeleteANewerMarker() {
+        val s = store()
+        s.keep(msg("b1", house = "http://b:6369"))
+        s.forget("http://a:6369")
+        // The next wipe of that house has made its marker and not yet run.
+        val name = "wipe-" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest("http://a:6369".toByteArray()).joinToString("") { "%02x".format(it) }
+        val marker = File(dir, name).apply { createNewFile() }
+        s.keep(msg("b2", house = "http://b:6369"))
+        assertTrue(marker.exists())
+    }
+
     @Test fun aMessageWhoseWrittenMarkCouldNotBeSavedStillSaysItMayHaveBeenSent() {
         val s = store()
         s.keep(msg("a1"))

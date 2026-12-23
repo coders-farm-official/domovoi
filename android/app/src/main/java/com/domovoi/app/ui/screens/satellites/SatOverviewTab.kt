@@ -476,6 +476,9 @@ private fun TimerScopeSection(s: Satellite, onChanged: () -> Unit) {
 
 /* ---- Drop-in --------------------------------------------------------------- */
 
+/** The dashboard's words while a room rings a person (web satellites.jsx). */
+internal const val RINGING_PERSON = "calling someone…"
+
 @Composable
 private fun DropInSection(s: Satellite, roomName: String? = null) {
     val app = LocalApp.current
@@ -494,12 +497,12 @@ private fun DropInSection(s: Satellite, roomName: String? = null) {
         SectionLabel("drop in")
         val inCallWith = s.in_call_with
         when {
-            inCallWith != null -> Row(
+            inCallWith != null || s.ringing_person -> Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Pill("in call with $inCallWith", Tone.Brand, live = true)
+                Pill(if (inCallWith != null) "in call with $inCallWith" else RINGING_PERSON, Tone.Brand, live = true)
                 OutlinedButton(onClick = { hangUp() }) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))

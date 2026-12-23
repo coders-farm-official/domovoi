@@ -136,6 +136,15 @@ class KidsListenTest {
         )
         // Not "refused: kids_room" any more; other codes unchanged.
         assertEquals("that room is already in a call", dropinRefusalWords("target_busy", "Nursery"))
+        assertEquals(DROPIN_REFUSED, dropinRefusalWords("some_new_code", "Nursery"))
+        assertEquals(
+            "The call didn't connect, because it couldn't be saved in the call log.",
+            houseRefusalSentence(" The call didn't connect, because it couldn't be saved in the call log. "),
+        )
+        assertNull(houseRefusalSentence(null))
+        assertNull(houseRefusalSentence("  "))
+        assertNull(houseRefusalSentence("KeyError: 'room'"))
+        assertNull(houseRefusalSentence("a".repeat(201)))
     }
 
     // ── the time left and the renew ───────────────────────────────────────

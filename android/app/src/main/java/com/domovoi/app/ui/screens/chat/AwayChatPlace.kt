@@ -436,6 +436,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     /** The person deleted it: said if that couldn't be saved. Heard even if the chat closes. */
     fun deleteKept(id: String) {
         deletedHere.add(id)
+        app.awayKept.markDeleted(id)
         val removing = app.awayKept.submit { remove(id) }
         app.scope.launch { if (!removing.await()) toast(AWAY_DELETE_NOT_SAVED) }
     }

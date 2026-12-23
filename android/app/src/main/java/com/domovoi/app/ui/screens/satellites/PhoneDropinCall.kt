@@ -87,7 +87,8 @@ fun PhoneDropinRow(s: Satellite, roomName: String? = null) {
         if (mic) begin() else toast("microphone permission is required to drop in")
     }
 
-    val enabled = s.online && s.full_duplex && s.in_call_with == null
+    // A room ringing a person would refuse a call as busy.
+    val enabled = s.online && s.full_duplex && s.in_call_with == null && !s.ringing_person
     OutlinedButton(
         onClick = {
             val wanted = buildList {
