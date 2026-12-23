@@ -2117,9 +2117,9 @@ const VersionSection = () => {
         {core && core.last_watchdog_restart && core.last_watchdog_restart.at && (
           <React.Fragment>
             <div className="label">last freeze</div>
-            <div className="version-last-freeze" style={{ fontSize: 12, color: 'var(--fg-muted)' }}
-                 title={core.last_watchdog_restart.log ? `every thread's stack: ${core.last_watchdog_restart.log}` : undefined}>
+            <div className="version-last-freeze" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
               {new Date(core.last_watchdog_restart.at).toLocaleString()} · restarted · {core.last_watchdog_restart.reason}
+              {' '}<a className="home-link" href="#settings/health/freezes">details</a>
             </div>
           </React.Fragment>
         )}

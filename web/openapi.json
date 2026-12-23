@@ -32511,6 +32511,26 @@
         }
       }
     },
+    "/api/health/freezes": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Freezes",
+        "description": "When Domovoi froze or restarted itself, how long, what was running,\nand how many times this week (the core's ``GET\n/v1/admin/health/freezes``).",
+        "operationId": "freezes_api_health_freezes_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/docker-names/copy": {
       "get": {
         "tags": [

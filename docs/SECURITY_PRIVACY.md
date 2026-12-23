@@ -501,6 +501,16 @@ stopped) are in an admin's answer only. A room is never an admin, so the
 voice says the household's words. Whether a friend's house was heard
 from lately is a count, never a name.
 
+**The freeze details are an admin's sign-in.** Settings → System → Health →
+freezes and restarts (`GET /api/health/freezes`, core `GET
+/v1/admin/health/freezes`, `domovoi/freeze_report.py`) reads the loop
+watchdog's own files and stores nothing. It is a security-tier read at both
+hops: an admin Bearer only, `501` before setup. What it passes on is
+rebuilt, not copied: the event loop's stack as file (without the folders
+above the install, the library or the plugin), line, function and source
+line, and the thread-pool and load figures. Any other line of the log is
+dropped, and credentials and home folders are blanked.
+
 **Where the server's memory goes is an admin read (2026-11-10).**
 Settings → System → Health's memory row (`GET /api/models/memory`, and the
 core's `GET /v1/admin/memory` behind it) names the services, the Docker

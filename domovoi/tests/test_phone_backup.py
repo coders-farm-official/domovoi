@@ -16,6 +16,8 @@ from __future__ import annotations
 import collections
 import hashlib
 import os
+import threading
+import types
 import uuid
 
 import pytest
@@ -921,3 +923,53 @@ def test_the_file_moved_into_place_is_the_one_checked(tmp_path) -> None:
     good = pb.stamp_of(part)
     pb._move_checked(part, dest, good)
     assert dest.read_bytes() == b"checked"
+
+
+# ═══ The disk is never read on the server's loop (the 2026-12-20 freeze) ══
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_backup_never_touches_the_disk_on_the_loop(_db, db_session, house, monkeypatch) -> None:
+    """disk_usage, lstat, the folder lookup, the listing-cache delete and a
+    big chunk's hashing all run in worker threads: one slow call on the
+    loop stops the whole server, and the watchdog restarts it."""
+    loop_thread = threading.get_ident()
+    seen: set[str] = set()
+    on_loop: set[str] = set()
+
+    def spy(name, real):
+        def wrapper(*args, **kwargs):
+            seen.add(name)
+            if threading.get_ident() == loop_thread:
+                on_loop.add(name)
+            return real(*args, **kwargs)
+        return wrapper
+
+    class Hasher:
+        def __init__(self) -> None:
+            self._h = hashlib.sha256()
+            self.update = spy("hash", self._h.update)
+
+        def hexdigest(self) -> str:
+            return self._h.hexdigest()
+
+    async with web_client() as c:
+        base, _admin = await _claimed(c)
+        phone = await _phone(c, base)
+        monkeypatch.setattr(pb, "HASH_ON_LOOP_MAX", 4)
+        monkeypatch.setattr(pb, "hashlib", types.SimpleNamespace(sha256=Hasher))
+        monkeypatch.setattr(pb, "_disk_usage", spy("disk_usage", pb._disk_usage))
+        monkeypatch.setattr(pb, "stamp_of", spy("lstat", pb.stamp_of))
+        monkeypatch.setattr(pb, "core_library", spy("library", pb.core_library))
+        monkeypatch.setattr(pb.listing_cache, "invalidate", spy("invalidate", pb.listing_cache.invalidate))
+        assert (await c.get("/api/phone-backup/status", headers=phone["h"])).status_code == 200
+        folder = await _folder(c, phone)
+        data = b"a photo, really" * 3
+        await _upload(c, phone, folder, "IMG_1.jpg", data, chunk=16)
+        r = await c.post("/api/phone-backup/check", json={"folder_id": folder, "files": [
+            {"path": "copy.jpg", "size": len(data), "sha256": sha(data)}]}, headers=phone["h"])
+        assert r.json()["files"][0]["status"] == "linked", r.text
+        assert (await c.get("/api/phone-backup/people", headers=base)).status_code == 200
+    assert seen == {"disk_usage", "lstat", "library", "invalidate", "hash"}
+    assert on_loop == set()
