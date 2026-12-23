@@ -1,4 +1,5 @@
-"""The household's names as a hint to speech-to-text (1.6.0, calls testing).
+"""The household's names, and a few command words, as a hint to speech-to-text
+(1.6.0, calls testing).
 
 Real Whisper dropped or mangled household names in commands: "Call Amber
 C." came back "Call and proceed.", a slow "Call Joe J R." came back "Call
@@ -34,6 +35,9 @@ from typing import Any
 
 from domovoi.config import settings
 
+#: The command words said most, ahead of the names: "play" was heard as
+#: "clay" and "stay" in a real house. Kept short on purpose.
+COMMAND_WORDS = ("Play", "Pause", "Skip", "Stop")
 #: At most this many names in the hint.
 MAX_NAMES = 30
 #: And at most this many characters (well under Whisper's 223-token cap).
@@ -49,15 +53,15 @@ def enabled() -> bool:
 
 
 def hotwords() -> str | None:
-    """The hint for a command decode: "Amber B, Amber C, Joe Jr, Kitchen,
-    Office", or None (turned off, or no names known yet)."""
+    """The hint for a command decode: "Play, Pause, Skip, Stop, Amber B,
+    Joe Jr, Kitchen", or None (turned off)."""
     if not enabled():
         return None
     from domovoi.handlers.shared import house_names
 
     house_names.refresh_soon()
-    names: list[str] = []
-    seen: set[str] = set()
+    names: list[str] = list(COMMAND_WORDS)
+    seen: set[str] = {w.casefold() for w in names}
     people = [n for _, n in (house_names._NAMES.get("people_all") or [])]
     rooms = list(house_names._NAMES.get("room_names") or [])
     for name in [*people, *rooms]:
@@ -66,7 +70,7 @@ def hotwords() -> str | None:
         if not n or key in seen:
             continue
         candidate = ", ".join([*names, n])
-        if len(names) >= MAX_NAMES or len(candidate) > MAX_CHARS:
+        if len(names) - len(COMMAND_WORDS) >= MAX_NAMES or len(candidate) > MAX_CHARS:
             break
         names.append(n)
         seen.add(key)
@@ -132,7 +136,13 @@ def is_prompt_echo(transcript: str, words: str | None, pcm: bytes | None = None)
     starts = [i for i in range(len(flat) - n + 1) if flat[i:i + n] == said]
     if not starts:
         return False
-    if said == flat:
+    # A command word alone is how people say it: "stop" and "pause" are
+    # never dropped (losing one is worse than hearing one too many), "play"
+    # and "skip" only from near-silence.
+    if n == 1 and said[0] in {w.casefold() for w in COMMAND_WORDS}:
+        if said[0] in ("stop", "pause"):
+            return False
+    elif said == flat:
         return True
     # Which names the run touches.
     bounds, at = [], 0

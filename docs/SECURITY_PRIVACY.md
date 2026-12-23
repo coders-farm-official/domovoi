@@ -2827,7 +2827,7 @@ recordings, below; it was called "Voice history" before 1.5.0, and its old addre
 home-server chat is kept until it is deleted (see [Data at rest](#data-at-rest)).
 
 Names as a hint to speech-to-text: with each voice command's audio the house
-also sends the household's people's names and the rooms' names to the speech
+also sends a few command words, the household's people's names and the rooms' names to the speech
 service (the home one it already sends the audio to), so it spells them right.
 Nothing else goes with them, nothing logs them, and the `stt_name_hints_enabled` setting (on by
 default) turns it off.

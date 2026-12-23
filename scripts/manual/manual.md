@@ -576,6 +576,10 @@ Your music library, on the server, played in any room or in the browser.
 - **Dashboard:** the room cards are folded away on [Music](#music); press
   **Show rooms** to see them (it remembers your choice in that browser).
 - Each room has one shared queue, and anyone in the house can add to it.
+- When Domovoi only half hears a request to play something, it asks
+  first: "Did you mean ...?" or "What should I play?". Say yes, no or the
+  name. It shuffles only when you ask for anything ("surprise me", "play
+  some music").
 - **Dashboard:** [Music → Room queue](#music/queue): drag to reorder, tap
   a song to play it now. The search box at the top adds songs from the
   library (Enter adds, Shift+Enter plays next). A room card's **queue** button
@@ -3097,9 +3101,9 @@ off](#node:ai-off).
   [When AI is off](#node:ai-off).
 - **The dashboard looks old after an update**: reload the page once.
 - **A word is said wrong**: [Say it like](#node:voice).
-- **It hears a person's or room's name when nobody spoke**: the names
-  Domovoi gives speech recognition as a hint came back on their own. That
-  is dropped when the room was quiet; if it still happens, an admin can set
+- **It hears a person's or room's name when nobody spoke**: the names and
+  command words Domovoi gives speech recognition as a hint came back on
+  their own. That is dropped when the room was quiet; if it still happens, an admin can set
   `STT_NAME_HINTS_ENABLED=false` (see `.env.example`) and restart.
 - **Chat says pictures need the vision model**: [Models](#node:models).
 - **App, from away: "getting ready", "isn't answering" or "May have been
