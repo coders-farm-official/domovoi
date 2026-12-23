@@ -2559,6 +2559,7 @@ listens.
 - A trained word can record more: its row counts the new clips, and
   **Train again** uses them. The rooms keep the current model until then.
 - **Download** (on a ready word) gives a zip with the model, `SHA256SUMS`, `MODEL_CARD.md` and `LICENSE-NOTICE.md`. You may share it non-commercially, under CC BY-NC-SA 4.0 with that notice ([why](docs/LICENSES.md#the-wake-word-trainer)). A word trained on your household's voices is your call to share: the model card says whether they went in.
+- **Add a wake word from a file** takes that zip (leave it zipped), from this house or another. It shows the model card and licence notice first, then you name it and push it to a room. Only add files from people you trust: Domovoi can't check what really wakes a model.
 
 **Greetings** *(admin)*
 

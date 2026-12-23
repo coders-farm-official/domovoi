@@ -7,6 +7,7 @@ logged that names an internet address."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 
@@ -987,15 +988,95 @@ async def test_r8m_a_stale_removal_that_fails_is_tried_again_next_start(house, _
     assert (await _mapping_row())[0][0] == {"port": 6372}
 
 
-async def test_r8m_a_helper_that_died_leaves_the_record_and_a_clean_stop_clears_it(house, monkeypatch,
-                                                                                    _no_mapping_row) -> None:
-    await ds._mapping_record(6372)
+async def test_r8m_a_stop_forgets_the_mapping_only_when_its_removal_is_confirmed(house, monkeypatch,
+                                                                                 _no_mapping_row) -> None:
+    monkeypatch.setattr(ds, "_calls_helper_gone", lambda: None)
 
-    class Stoppable:
+    class Stoppable(FakeHelper):
         async def stop(self):
             pass
 
-    monkeypatch.setattr(ds, "_calls_helper_gone", lambda: None)
+    await ds._mapping_record(6372)
+    for answer in ({"ev": "unmapped", "ok": False}, {"ev": "failed", "reason": "helper_down"}):
+        ds._STATE["helper"] = Stoppable(**{"upnp-unmap": answer})
+        await ds.shutdown()
+        assert (await _mapping_row())[0][0] == {"port": 6372}, answer
     ds._STATE["helper"] = Stoppable()
     await ds.shutdown()
     assert await _mapping_row() == []
+
+
+async def test_the_mapping_is_recorded_before_the_router_is_asked(house, _no_mapping_row) -> None:
+    await _turn_on()
+    h = await ds.load_settings()
+
+    async def dies(op, timeout=30.0, **kw):
+        if op == "probe-nat":
+            assert (await _mapping_row())[0][0] == {"port": h.port}
+        raise ds.HelperDown()                           # killed mid-probe
+
+    house.helper.call = dies
+    with pytest.raises(ds.HelperDown):
+        await ds.probe(h, map_router=True)
+    assert (await _mapping_row())[0][0] == {"port": h.port}
+
+
+class _SweepHelper(FakeHelper):
+    """Stands in for the helper a sweep starts."""
+
+    made: list = []
+
+    def __init__(self, port, *, build=True):
+        assert build is False                           # a cleanup never builds
+        super().__init__()
+        self.port = port
+        self.stopped = False
+        _SweepHelper.made.append(self)
+
+    async def start(self):
+        self.ready = asyncio.get_running_loop().create_future()
+        self.ready.set_result(True)
+
+    async def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def sweeper(monkeypatch):
+    _SweepHelper.made = []
+    monkeypatch.setattr(ds, "HelperProc", _SweepHelper)
+    monkeypatch.setattr(drt, "installed", lambda: True)
+    ds._STATE["helper"] = None
+    ds._STATE["swept"] = False
+    return _SweepHelper.made
+
+
+@pytest.mark.parametrize("friend_houses", [True, False])
+async def test_a_start_with_fast_transfer_off_removes_a_recorded_mapping_once(house, sweeper, monkeypatch,
+                                                                               friend_houses,
+                                                                               _no_mapping_row) -> None:
+    from domovoi.config import settings
+
+    monkeypatch.setattr(settings, "friend_houses_enabled", friend_houses, raising=False)
+    monkeypatch.setattr(ds, "_note_firewall", lambda *a: None)
+    await ds._mapping_record(6372)
+    await ds.reconcile()                                # fast transfer is off (never turned on)
+    assert [(h.port, h.calls, h.stopped) for h in sweeper] == \
+        [(6372, [("upnp-unmap", {"stale_port": 6372})], True)]
+    assert await _mapping_row() == [] and ds._STATE["helper"] is None
+    await ds.reconcile()
+    assert len(sweeper) == 1
+
+
+async def test_the_sweep_starts_nothing_without_a_record_or_under_never(house, sweeper, monkeypatch,
+                                                                        _no_mapping_row) -> None:
+    from domovoi import egress
+
+    monkeypatch.setattr(ds, "_note_firewall", lambda *a: None)
+    await ds.reconcile()
+    assert sweeper == []
+    await ds._mapping_record(6372)
+    ds._STATE["swept"] = False
+    monkeypatch.setattr(egress, "policy", lambda: "never")
+    await ds.reconcile()
+    assert sweeper == [] and (await _mapping_row())[0][0] == {"port": 6372}
