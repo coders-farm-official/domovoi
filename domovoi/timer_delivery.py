@@ -23,16 +23,22 @@ The pieces:
   stops a timer from firing.
 
 * **The coordinator** (:class:`TimerDelivery`). One task per (fire, room).
-  A busy room is waited for, never talked over (``StreamSession.
-  announce_block``): a reply, a capture, a call, a wake-word recording, an
-  announcement already playing. The softer holds (just connected, a
-  follow-up question pending, the reply just finished) are honoured for
-  ``timer_announce_busy_wait_sec``; after ``timer_announce_max_wait_sec`` of
-  continuous hard-busy the room is skipped (``busy_timeout``). A call never
-  gets a room skipped: the fire waits ``CALL_WAIT_SEC`` for it to end, then
-  is said over it (``announce(over_call=True)``), and time spent in a call
-  does not count towards the hard cap. A room that
-  is offline, or reconnects, gets the fire if it (re)connects within
+  A busy room is waited for (``StreamSession.announce_block``): a reply, a
+  capture, a call, a wake-word recording, an announcement already playing.
+  The softer holds (just connected, a follow-up question pending, the reply
+  just finished) are honoured for ``timer_announce_busy_wait_sec``. A busy
+  room is never skipped: after ``timer_announce_max_wait_sec`` it is
+  interrupted (``StreamSession.make_way_for_alarm``: the reply or other
+  announcement is stopped, an open command capture is thrown away unheard,
+  a wake-word recording carries on without the clip the line lands in) and
+  told. A satellite that is stuck (it cannot be interrupted, or the line
+  does not go out within ``ANNOUNCE_STUCK_SEC``) is passed over for another
+  speaker of the same room; with none, its connection is closed once and
+  the line is said when it comes back. A call is its own case: the fire
+  waits ``CALL_WAIT_SEC`` for it to end, then is said over it
+  (``announce(over_call=True)``), and time spent in a call does not count
+  towards the wait above. (``busy_timeout`` is only in older history.) A room
+  that is offline, or reconnects, gets the fire if it (re)connects within
   ``timer_offline_grace_sec`` — counted from when the server accepts
   satellites again after a restart, so a timer due while the core was down
   is announced once the rooms are back.
@@ -96,7 +102,7 @@ from typing import Any, Callable
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domovoi import lifecycle
+from domovoi import lifecycle, room_devices
 from domovoi.config import settings
 from domovoi.db.repositories import (
     TIMER_FIRES_CHANGED_CHANNEL,
@@ -137,6 +143,15 @@ LEDGER_FINISH_BUDGET_SEC = 30.0
 # A timer or reminder in a room on a call waits this long for the call to
 # end, then is said over it.
 CALL_WAIT_SEC = 45.0
+# Past the longest wait, a delivery that has only just had its turn still
+# gives the room this long to fall quiet on its own (the alarm before it is
+# still playing) before it interrupts.
+INTERRUPT_GRACE_SEC = 10.0
+# An announcement that has not finished going out after this long means the
+# satellite is stuck (frames normally go out far faster than they play).
+ANNOUNCE_STUCK_SEC = 120.0
+# How long a stuck announcement, or a stuck socket, gets to let go.
+STUCK_CANCEL_SEC = 2.0
 # While V018 is missing the core looks for it again this often.
 PROBE_RETRY_SEC = 600.0
 # The retention prune runs at most this often.
@@ -178,6 +193,15 @@ class AnnounceNotStarted(RuntimeError):
 class AnnounceInterrupted(RuntimeError):
     """The announcement had started playing when the room's own capture
     (a wake word, a barge-in) cut it off. Counts as heard; never retried."""
+
+
+class _Stuck(Exception):
+    """The satellite can be neither interrupted nor spoken to."""
+
+
+def _retrieve(task: asyncio.Task[Any]) -> None:
+    if not task.cancelled():
+        task.exception()
 
 
 # ─── Wording ─────────────────────────────────────────────────────────────
@@ -1371,6 +1395,73 @@ class TimerDelivery:
             max(0.0, self._clock() - fire.fired_mono),
         )
 
+    # ── saying it ───────────────────────────────────────────────────────
+
+    async def _say(
+        self, sess: Any, line: str, *, over_call: bool, interrupt: bool,
+    ) -> None:
+        """Say ``line`` on ``sess``, after clearing its way when
+        ``interrupt``. :class:`_Stuck` when it can't be: announce()'s own
+        errors pass through."""
+        if interrupt:
+            make_way = getattr(sess, "make_way_for_alarm", None)
+            if make_way is not None and not await make_way():
+                raise _Stuck
+        extra = {"over_call": True} if over_call else {}
+        # defer_to_capture: a capture, a call or a wake-word recording that
+        # began after the caller's check (the claim is a database round
+        # trip) makes announce() step aside instead of talking over it.
+        task = asyncio.ensure_future(
+            sess.announce(line, defer_to_capture=True, kind="alarm", **extra)
+        )
+        task.add_done_callback(_retrieve)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=ANNOUNCE_STUCK_SEC)
+            if not done:
+                raise _Stuck
+            task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task}, timeout=STUCK_CANCEL_SEC)
+
+    async def _say_elsewhere(
+        self, fire: _Fire, room_id: str, stuck: Any, line: str,
+    ) -> bool:
+        """Another speaker of the same room says ``line``. Only a paired one:
+        the words can be a reminder's."""
+        if self.app is None:
+            return False
+        for other in room_devices.registry(self.app).live_in(room_id):
+            if other is stuck or not self._house_wide(room_id, other):
+                continue
+            try:
+                await self._say(other, line, over_call=False, interrupt=True)
+            except AnnounceInterrupted:
+                return True  # it started playing there: heard
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 — try the next one
+                log.debug("timer fire %d room=%s: another speaker failed: %r",
+                          fire.rec.fire_id, room_id, e)
+                continue
+            return True
+        return False
+
+    async def _reset_satellite(self, room_id: str, sess: Any) -> None:
+        """Close a stuck satellite's connection, so it comes back fresh."""
+        log.warning("timer delivery: room=%s is stuck; closing its connection", room_id)
+        if self.app is not None and getattr(sess, "satellite_id", None) is not None:
+            room_devices.registry(self.app).evict(sess)
+        elif self._sessions().get(room_id) is sess:
+            self._sessions().pop(room_id, None)
+        close = getattr(getattr(sess, "ws", None), "close", None)
+        if close is None:
+            return
+        task = asyncio.ensure_future(close())
+        task.add_done_callback(_retrieve)
+        await asyncio.wait({task}, timeout=STUCK_CANCEL_SEC)
+
     async def _deliver(self, fire: _Fire, room_id: str, queued_at: float) -> None:
         """Wait until the room can take it, claim the room's row, speak.
         See contract §3.4 and R3/R6/R7. The per-room lock keeps due order;
@@ -1385,6 +1476,11 @@ class TimerDelivery:
         soft_until = queued_at + float(settings.timer_announce_busy_wait_sec)
         max_wait = float(settings.timer_announce_max_wait_sec)
         hard_until = queued_at + max_wait
+
+        locked_at = self._clock()
+        # Set once a stuck satellite's connection was closed: how long to
+        # wait for it to come back.
+        back_by: float | None = None
 
         def _end_budget() -> float:
             return max(hard_until, self._clock() + LEDGER_FINISH_BUDGET_SEC)
@@ -1406,6 +1502,9 @@ class TimerDelivery:
                 forced: str | None = None
                 sess = self._sessions().get(room_id)
                 if sess is None:
+                    if back_by is not None and self._clock() < back_by:
+                        await self._sleep(self.poll_sec)
+                        continue
                     # The row stays pending: a reconnect before the grace
                     # deadline starts this again (on_room_connected).
                     await self._note(fire, room_id, "offline")
@@ -1424,13 +1523,18 @@ class TimerDelivery:
                         block = block_fn(now, over_call=True)
                     waiting_on_call = bool(block) and block[0] == "in_call"
                 hard_until = max(queued_at, self._call_seen.get(room_id, queued_at)) + max_wait
+                interrupt = False
                 if block:
                     reason, hard = block
-                    if now >= hard_until and not waiting_on_call:
-                        await self._finish(fire, room_id, "busy_timeout", reason,
-                                           retry_until=_end_budget())
-                        return
-                    if hard or now < soft_until or waiting_on_call:
+                    # Waited long enough: interrupt. A call is left to the
+                    # over-call path above.
+                    # (Over a call `hard_until` moves with the call, so what
+                    # else is in the way there is timed from the queue.)
+                    interrupt_at = (queued_at + CALL_WAIT_SEC + max_wait
+                                    if over_call else hard_until)
+                    interrupt = (hard and not waiting_on_call and now >= max(
+                        interrupt_at, locked_at + INTERRUPT_GRACE_SEC))
+                    if not interrupt and (hard or now < soft_until or waiting_on_call):
                         await self._note(fire, room_id, reason)
                         await self._sleep(self.poll_sec)
                         continue
@@ -1438,7 +1542,7 @@ class TimerDelivery:
                 if not await self._retrying(
                     fire, room_id, "claiming the room",
                     lambda: ledger.claim(fid, room_id),
-                    until=hard_until, needs_room=True,
+                    until=_end_budget(), needs_room=True,
                 ):
                     return  # spoken, cancelled or acknowledged elsewhere
                 self._noted.pop((fid, room_id), None)
@@ -1449,14 +1553,9 @@ class TimerDelivery:
                     late_sec=(self._wall() - rec.due_at).total_seconds(),
                 )
                 try:
-                    # defer_to_capture: a capture, a call or a wake-word
-                    # recording that began after the check above (the claim
-                    # is a database round trip) makes announce() step aside
-                    # instead of talking over it.
                     self._speaking[room_id] = fid
                     try:
-                        extra = {"over_call": True} if over_call else {}
-                        await sess.announce(line, defer_to_capture=True, kind="alarm", **extra)
+                        await self._say(sess, line, over_call=over_call, interrupt=interrupt)
                     finally:
                         if self._speaking.get(room_id) == fid:
                             del self._speaking[room_id]
@@ -1496,6 +1595,22 @@ class TimerDelivery:
                     self._noted[(fid, room_id)] = reason
                     await self._sleep(self.poll_sec)
                     continue
+                except _Stuck:
+                    if await self._say_elsewhere(fire, room_id, sess, line):
+                        self._coming.discard((fid, room_id))
+                        await self._finish(fire, room_id, "spoken", "other_speaker",
+                                           line, retry_until=_end_budget())
+                        return
+                    if back_by is None:
+                        await _release("stuck", False)
+                        self._noted[(fid, room_id)] = "stuck"
+                        back_by = self._clock() + float(settings.timer_offline_grace_sec)
+                        await self._reset_satellite(room_id, sess)
+                        continue
+                    self._coming.discard((fid, room_id))
+                    await self._finish(fire, room_id, "failed", "stuck", line,
+                                       retry_until=_end_budget())
+                    return
                 except AnnounceInterrupted:
                     self._coming.discard((fid, room_id))
                     await self._finish(fire, room_id, "interrupted", None, line,

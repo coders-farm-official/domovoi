@@ -176,6 +176,12 @@ class FakeRoom:
         self.heard: list[tuple[float, str]] = []
         self.calls = 0
         self.kwargs: list[dict] = []
+        self.interrupted: list[float] = []
+
+    async def make_way_for_alarm(self) -> bool:
+        self.interrupted.append(self.clock())
+        self.blocks = [b for b in self.blocks if b[1] == "in_call"]
+        return True
 
     def busy(self, reason: str, hard: bool, until: float) -> "FakeRoom":
         self.blocks.append((until, reason, hard))
@@ -400,18 +406,24 @@ async def test_a_soft_followup_hold_is_forced_after_the_busy_wait() -> None:
 
 
 @pytest.mark.asyncio
-async def test_capturing_is_never_forced_and_the_cap_is_busy_timeout() -> None:
+@pytest.mark.parametrize(
+    "reason", ["capturing", "recording", "responding", "announcing", "playing"],
+)
+async def test_a_busy_room_is_interrupted_at_the_cap_never_skipped(reason) -> None:
     h = House("garage")
-    h.room("garage").busy("capturing", True, T0 + 10_000)
+    h.room("garage").busy(reason, True, T0 + 10_000)
     await h.fire(due(1))
-    await h.advance(299.0)
+    await h.advance(44.0)
     assert h.room("garage").calls == 0
-    assert h.outcome(-1, "garage") == ("pending", "capturing")
+    assert h.room("garage").interrupted == []
+    assert h.outcome(-1, "garage") == ("pending", reason)
 
     await h.advance(2.0)
     await h.idle()
-    assert h.room("garage").calls == 0
-    assert h.outcome(-1, "garage") == ("busy_timeout", "capturing")
+    [(at, _line_)] = h.room("garage").heard
+    assert T0 + 45.0 <= at <= T0 + 46.0
+    assert len(h.room("garage").interrupted) == 1
+    assert h.outcome(-1, "garage") == ("spoken", f"forced_over:{reason}")
 
 
 @pytest.mark.asyncio
@@ -426,7 +438,7 @@ async def test_the_busy_waits_are_hot_settings(monkeypatch) -> None:
     assert h.outcome(-1, "garage") == ("spoken", "forced_over:settling")
     await h.advance(25.0)
     await h.idle()
-    assert h.outcome(-1, "kitchen") == ("busy_timeout", "recording")
+    assert h.outcome(-1, "kitchen") == ("spoken", "forced_over:recording")
 
 
 # ─── C6 retries ──────────────────────────────────────────────────────────
@@ -1248,15 +1260,107 @@ async def test_tts_attempts_are_counted_across_a_reconnect() -> None:
 
 @pytest.mark.asyncio
 async def test_each_queued_fires_caps_count_from_when_it_was_queued() -> None:
-    """Behind a long recording a room gives up on every queued fire at the cap
-    (R3: "from when this room's task began waiting"), not at N x 300 s."""
+    """Behind a long recording every queued fire is said at the cap
+    ("from when this room's task began waiting"), not at N x the cap; the
+    second only interrupts after giving the first time to play."""
     h = House("garage")
     h.room("garage").busy("recording", True, until=T0 + 10_000_000)
     await h.fire(due(1, "garage"), due(2, "garage"))
-    await h.advance(305, step=1.0)
+    await h.advance(50, step=1.0)
     await h.idle()
-    assert h.outcome(-1, "garage") == ("busy_timeout", "recording")
-    assert h.outcome(-2, "garage") == ("busy_timeout", "recording")
+    assert len(h.room("garage").heard) == 2
+    assert h.outcome(-1, "garage")[0] == "spoken"
+    assert h.outcome(-2, "garage")[0] == "spoken"
+
+
+class _Stuck(FakeRoom):
+    """Its announcement never finishes going out."""
+
+    def __init__(self, room_id: str, clock: FakeClock) -> None:
+        super().__init__(room_id, clock)
+        self.closed = 0
+        self.ws = SimpleNamespace(close=self._close)
+
+    async def _close(self) -> None:
+        self.closed += 1
+
+    async def announce(self, text: str, **kwargs) -> None:
+        self.calls += 1
+        await asyncio.Event().wait()
+
+
+@pytest.fixture
+def _quick_stuck(monkeypatch) -> None:
+    monkeypatch.setattr(td, "ANNOUNCE_STUCK_SEC", 0.05)
+    monkeypatch.setattr(td, "STUCK_CANCEL_SEC", 0.05)
+
+
+async def _until(check) -> None:
+    async with asyncio.timeout(5):
+        while not check():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_satellite_is_reconnected_and_then_told(_quick_stuck) -> None:
+    h = House()
+    stuck = h.sessions["garage"] = _Stuck("garage", h.clock)
+    await h.fire(due(1))
+    await _until(lambda: "garage" not in h.sessions)
+    assert stuck.closed == 1
+    assert h.outcome(-1, "garage")[0] == "pending"
+
+    back = h.connect("garage")
+    await h.advance(1.0)
+    await h.idle()
+    assert back.texts == ["Your 10 minute timer is done."]
+    assert h.outcome(-1, "garage")[0] == "spoken"
+
+
+@pytest.mark.asyncio
+async def test_a_satellite_stuck_again_after_reconnecting_is_failed(_quick_stuck) -> None:
+    h = House()
+    h.sessions["garage"] = _Stuck("garage", h.clock)
+    await h.fire(due(1))
+    await _until(lambda: "garage" not in h.sessions)
+    again = h.sessions["garage"] = _Stuck("garage", h.clock)
+    await h.advance(1.0)
+    await _until(lambda: not h.d._tasks)
+    assert again.calls == 1 and again.closed == 0
+    assert h.outcome(-1, "garage") == ("failed", "stuck")
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_satellite_that_never_returns_ends_offline(_quick_stuck) -> None:
+    h = House()
+    h.sessions["garage"] = _Stuck("garage", h.clock)
+    await h.fire(due(1))
+    await _until(lambda: "garage" not in h.sessions)
+    await h.advance(settings.timer_offline_grace_sec + 5, step=5.0)
+    await _until(lambda: not h.d._tasks)
+    await h.sweep()
+    assert h.outcome(-1, "garage") == ("offline", "offline")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paired", [True, False])
+async def test_another_speaker_of_a_stuck_room_says_it_if_paired(
+    _quick_stuck, paired,
+) -> None:
+    h = House()
+    h.sessions["garage"] = _Stuck("garage", h.clock)
+    other = FakeRoom("garage", h.clock)
+    other.satellite_id = "shelf_pi"
+    other.token_authenticated = paired
+    h.app.state.active_satellites = {"shelf_pi": other}
+    await h.fire(due(1, message="take your pills"))
+    await _until(lambda: other.heard or "garage" not in h.sessions)
+    assert bool(other.heard) is paired
+    if paired:
+        await h.idle()
+        assert h.outcome(-1, "garage") == ("spoken", "other_speaker")
+    else:
+        await h.d.shutdown(grace_sec=0.05)
 
 
 @pytest.mark.asyncio

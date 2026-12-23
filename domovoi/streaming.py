@@ -939,6 +939,11 @@ PCM_INPUT_SAMPLE_RATE = 16_000  # Whisper requirement; clients must send at this
 CALL_ALARM_CHUNK_MS = 40
 CALL_ALARM_LEAD_SEC = 0.12
 CALL_ALARM_TAIL_SEC = 0.5
+
+# `make_way_for_alarm`: how long a reply gets to stop when told to, and how
+# long afterwards a wake-word recording does not hold the line back.
+ALARM_CANCEL_WAIT_SEC = 2.0
+ALARM_OVER_RECORDING_SEC = 15.0
 DEFAULT_AUDIO_CHUNK_BYTES = 16 * 1024
 MAX_UTTERANCE_BYTES = 60 * PCM_INPUT_SAMPLE_RATE * 2  # 60s of int16 PCM
 
@@ -2318,6 +2323,9 @@ class StreamSession:
         # alarm), and no call audio goes to this speaker while it says one.
         self._call_mic_muted_until: float = 0.0
         self._call_alarm_until: float = 0.0
+        # A timer or reminder interrupted a wake-word recording at this time
+        # (`make_way_for_alarm`); 0 when none has.
+        self._alarm_over_recording_at: float = 0.0
         # ── Conversational chat mode (Feature 8) ─────────────────────
         # In-memory mirror of sessions.context["conversational_mode"], refreshed
         # at the top of every turn so the tool bridge + watchdog can read it
@@ -4814,7 +4822,8 @@ class StreamSession:
             # is still armed; if it was just stopped, drop it silently — but
             # never route it.
             if trigger == "wake_clip":
-                if self.wake_recording is not None:
+                rec = self.wake_recording
+                if rec is not None and not self._alarm_spoiled_clip(rec.clip_seconds):
                     await self._save_wake_clip(pcm)
                 return
             # Exactly which frame was the last word, when that can be known,
@@ -8755,11 +8764,63 @@ class StreamSession:
             now = time.monotonic()
         if self._room_has_call() and not over_call:
             return "in_call"
-        if self.wake_recording is not None:
+        if (self.wake_recording is not None
+                and now >= self._alarm_over_recording_at + ALARM_OVER_RECORDING_SEC):
             return "recording"
         if self._capturing(now):
             return "capturing"
         return None
+
+    async def make_way_for_alarm(self) -> bool:
+        """A timer or reminder has waited long enough
+        (domovoi/timer_delivery.py): stop what is in its way, so the
+        `announce` that follows goes out. A call is not ended here
+        (``over_call``). False when the reply being made will not stop.
+
+        A live command capture is thrown away unheard, so the alarm's own
+        words are never taken for a command. A wake-word recording carries
+        on; the clip the line lands in is not kept. Audio already queued on
+        the satellite can't be recalled: the line plays after it."""
+        now = time.monotonic()
+        if self.wake_recording is not None:
+            self._alarm_over_recording_at = now
+        if self.utterance_active and self._utterance_trigger != "wake_clip":
+            if self.dropin_peer is not None:
+                # As a call taking the mic does: its utterance_end is
+                # answered without a turn.
+                self._dropped_followup_utt = self._utt_id or "?"
+            log.info("room %s: command capture dropped for a timer", self.room_id)
+            self.utterance_active = False
+            self.audio_buf.clear()
+            self._utterance_trigger = None
+            self._utterance_in_call = False
+            self._spec_on = False
+            self._pause_detector = None
+            self._discard_speculation()
+            self._clock = None
+            self._fastlane = fast_lane.close(self._fastlane)
+            if self.owner_claim is not None:
+                wake_claims.arbiter(self.ws.app).forget(self)
+        self._followup_hold_until = 0.0
+        self._cut_announcement()
+        task = self._response_task
+        if task is None or task.done():
+            return True
+        log.warning("room %s: stopping the reply in progress for a timer", self.room_id)
+        task.cancel()
+        self._cut_room_speech()
+        await asyncio.wait({task}, timeout=ALARM_CANCEL_WAIT_SEC)
+        return task.done()
+
+    def _alarm_spoiled_clip(self, clip_seconds: float) -> bool:
+        """Whether the wake-word clip arriving now was being recorded while
+        an interrupting timer played: a clip is sent when it is over, so it
+        covers the ``clip_seconds`` before now."""
+        at = self._alarm_over_recording_at
+        if not at:
+            return False
+        ended = max(at, self._playout_until, self._call_alarm_until)
+        return time.monotonic() - clip_seconds < ended
 
     def _refuse_during_capture(self, *, over_call: bool = False) -> None:
         """announce(defer_to_capture=True): nothing has been sent yet, and
@@ -9579,6 +9640,7 @@ class StreamSession:
         socket propagates to the admin caller. :class:`NotDeclared`, with
         nothing armed or sent, for a device that didn't declare "wake_clips"."""
         self._require("wake_clips", "start_wake_recording")
+        self._alarm_over_recording_at = 0.0
         self.wake_recording = WakeRecordingState(
             wake_word_id=wake_word_id,
             slug=slug,
