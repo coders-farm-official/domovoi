@@ -206,6 +206,19 @@ class AppContainer(context: Context) {
         context.applicationContext, api, prefs, identity,
         com.domovoi.app.dropin.DropinCallClient(context.applicationContext, api, prefs),
         awaySession = { away },
+        readHouseCalls = { server ->
+            // Read-only: what the house signed for this phone's own keys.
+            val check = com.domovoi.app.away.AwayEnroll.checkStatus(
+                awayHttp(), prefs.awayEnrolmentFor(server), awayTrust(server), pinned = prefs.awayPinFor(server),
+            )
+            if (check.keys == com.domovoi.app.away.AwayKeyCheck.OURS &&
+                com.domovoi.app.data.ServerCredentials.normalize(prefs.serverUrl.value) == server
+            ) {
+                com.domovoi.app.calls.HouseCallsRead(check.houseCalls)
+            } else {
+                null
+            }
+        },
     )
 
     /** The home-server chat a help notification's tap asked for (thread

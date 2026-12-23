@@ -123,6 +123,8 @@ data class ListenAnswer(
     val ringTimeoutSec: Int,
     val stun: List<Pair<String, Int>> = emptyList(),
     val outsideLookups: Boolean? = null,
+    /** The house's call rooms, when it sends them ([listenRooms]). */
+    val rooms: List<CallRoom>? = null,
 ) {
     /**
      * The STUN servers this house allows now: its list when it said
@@ -143,6 +145,7 @@ data class ListenAnswer(
             ringTimeoutSec = o.int("ring_timeout_sec") ?: 30,
             stun = AwayCallWire.stunList(o),
             outsideLookups = o.bool("outside_lookups"),
+            rooms = listenRooms(o),
         )
     }
 }

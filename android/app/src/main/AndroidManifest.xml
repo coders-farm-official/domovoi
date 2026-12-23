@@ -271,11 +271,17 @@
         <service
             android:name=".calls.CallRingService"
             android:exported="false"
-            android:foregroundServiceType="specialUse|microphone">
+            android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the phone's line to the person's own home server open so that a room in their house can ring them (an incoming call they answer or decline); opt-in, with a permanent notification." />
         </service>
+        <!-- A call that is on: its microphone and audio go on when the
+             person leaves the app (calls/CallLiveService.kt). -->
+        <service
+            android:name=".calls.CallLiveService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
         <service
             android:name=".roommode.RoomService"
             android:exported="false"

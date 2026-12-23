@@ -333,7 +333,7 @@ fun SettingsScreen(navigate: (Route) -> Unit) {
                     SettingsSection.MusicMix -> MusicMixPanel()
                     SettingsSection.Printers -> PrintersPanel()
                     SettingsSection.PhoneCalendars -> PhoneCalendarsPanel()
-                    SettingsSection.Calls -> CallsPanel()
+                    SettingsSection.Calls -> CallsPanel(navigate)
                     SettingsSection.AdminOnPhone -> AdminPanel()
                     SettingsSection.AppLayout -> PhoneBarPanel()
                     SettingsSection.Voices -> VoicePanel()

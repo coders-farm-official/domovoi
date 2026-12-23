@@ -278,7 +278,8 @@ object CallsText {
             "you anywhere. It uses more battery. The house renews it every 24 hours, never during a call."
     const val LISTENING = "Rooms can ring this phone."
     const val CONNECTING = "Connecting to the house…"
-    const val NOT_HOME = "Waiting for the home network."
+    const val LINE_UNREACHABLE = "Can't reach the house's calls line. Domovoi keeps trying."
+    const val NOT_HOME = "You're not at home, so rooms can't ring this phone right now."
     const val ROOM_MODE = "This phone is a room now, so it isn't rung as a person's phone."
     const val NOT_PAIRED = "Pair this phone with your Domovoi first."
     const val PROOF_FAILED =

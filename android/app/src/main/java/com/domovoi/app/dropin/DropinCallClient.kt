@@ -1,6 +1,7 @@
 package com.domovoi.app.dropin
 
 import android.content.Context
+import android.util.Log
 import com.domovoi.app.audio.MicArbiter
 import com.domovoi.app.audio.MicOwnership
 import com.domovoi.app.data.Prefs
@@ -52,6 +53,11 @@ class DropinCallClient(
     @Volatile private var micLease: MicOwnership.Lease? = null
     @Volatile private var micStarted = false
 
+    /** Moves on at every hang-up or end, so nothing still on its way for an
+     *  older call (the address lookup, a socket's callbacks) can open the
+     *  microphone or touch the next one. */
+    @Volatile private var generation = 0
+
     /** Resolve the core drop-in WS URL via the web backend's discovery
      * endpoint, then open the call. Must hold RECORD_AUDIO permission.
      * [roomName]: the room's name for the words of a refusal (never its id
@@ -68,13 +74,18 @@ class DropinCallClient(
         micLease = lease
         _state.value = CallState.Connecting
         audio.setMuted(false)
+        val mine = generation
 
         val url = runCatching { resolveWsUrl(roomId) }.getOrElse {
+            if (mine != generation) return
             micLease?.close()
             micLease = null
-            _state.value = CallState.Failed(it.message ?: "couldn't reach the server")
+            Log.i(TAG, "drop-in not started: ${it.javaClass.simpleName}")
+            _state.value = CallState.Failed(if (it.message == DROPIN_NO_ADDRESS) DROPIN_NO_ADDRESS else DROPIN_NO_CONNECT)
             return
         }
+        // Hung up while the address was being read: no socket, no microphone.
+        if (mine != generation) return
         open(url, roomId, roomName ?: roomId.replace('_', ' '), proof = null)
     }
 
@@ -111,22 +122,25 @@ class DropinCallClient(
      *  [refusalName]: the room's name for the words of a drop-in refusal. */
     private fun open(url: String, fallbackPeer: String, refusalName: String, proof: ((String) -> String)?) {
         var proved = proof == null
+        val mine = generation
         audio.startPlayback()
         // Carries this phone's household device token, like every other call.
         ws = api.http.newWebSocket(
             api.wsRequest(url),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (mine != generation) return
                     // A call's audio waits for the proof and the house's start.
                     if (proof == null) startMic()
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (!proved) return
+                    if (!proved || mine != generation) return
                     audio.play(bytes.toByteArray())
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (mine != generation) return
                     val obj = runCatching { DomovoiJson.parseToJsonElement(text).jsonObject }
                         .getOrNull() ?: return
                     if (!proved && proof != null) {
@@ -162,13 +176,17 @@ class DropinCallClient(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     response?.let { api.notePossiblePairingRefusal(it.code, it.message) }
+                    if (mine != generation) return
                     if (_state.value is CallState.Connecting || _state.value is CallState.Live) {
+                        val live = _state.value is CallState.Live
+                        Log.i(TAG, "call socket failed: ${t.javaClass.simpleName}")
                         teardown()
-                        _state.value = CallState.Failed(t.message ?: "connection lost")
+                        _state.value = CallState.Failed(if (live) DROPIN_CUT_OFF else DROPIN_NO_CONNECT)
                     }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    if (mine != generation) return
                     // A failed ring-key proof is said plainly, never as "ended".
                     if (code == com.domovoi.app.calls.CallProof.CLOSE_PROOF &&
                         (_state.value is CallState.Connecting || _state.value is CallState.Live)
@@ -179,6 +197,7 @@ class DropinCallClient(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (mine != generation) return
                     if (_state.value is CallState.Live) {
                         teardown()
                         _state.value = CallState.Ended("closed")
@@ -217,6 +236,7 @@ class DropinCallClient(
     }
 
     private fun teardown() {
+        generation++
         micLease?.close()
         micLease = null
         micStarted = false
@@ -225,6 +245,12 @@ class DropinCallClient(
         ws = null
     }
 }
+
+/** What a person reads when the call's connection fails: never the raw error. */
+internal const val DROPIN_NO_CONNECT = "Couldn't connect the call. Check that this phone is on your home network."
+internal const val DROPIN_CUT_OFF = "The call was cut off because this phone lost its connection to the house."
+
+private const val TAG = "DropinCall"
 
 /**
  * A drop-in's refusal [code] in words. [roomName]: the room called, as the

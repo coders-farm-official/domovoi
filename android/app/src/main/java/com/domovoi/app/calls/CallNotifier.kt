@@ -9,14 +9,17 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.domovoi.app.R
 
 /**
- * Calls' notifications (1.6.0). Three channels:
+ * Calls' notifications (1.6.0). Four channels:
  *
  * - "Listening for calls": the permanent, quiet notification while the
- *   phone keeps its ringing line ([CallRingService]).
+ *   phone keeps its ringing line ([CallRingService]). Android needs it;
+ *   the person can turn this one channel off and calls still ring.
+ * - "Calls in progress": only while a call is on ([CallLiveService]).
  * - "Incoming calls": a normal heads-up call notification with Answer and
  *   Decline, ringing until it is answered, declined or cancelled. There is
  *   NO full-screen intent (owner's decision): the phone never takes over the
@@ -32,7 +35,7 @@ class CallNotifier(private val context: Context) {
 
     fun ring(ring: Ring) {
         val n = NotificationCompat.Builder(context, CHANNEL_INCOMING)
-            .setSmallIcon(R.drawable.ic_stat_call)
+            .setSmallIcon(R.drawable.ic_stat_domovoi)
             .setContentTitle(ring.title)
             .setContentText("Domovoi call")
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -55,7 +58,7 @@ class CallNotifier(private val context: Context) {
 
     fun missed(callId: String, label: String? = null) {
         val n = NotificationCompat.Builder(context, CHANNEL_MISSED)
-            .setSmallIcon(R.drawable.ic_stat_call)
+            .setSmallIcon(R.drawable.ic_stat_domovoi)
             .setContentTitle(CallsText.MISSED)
             .setContentText(label?.let { "$it called" } ?: "A room called this phone")
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
@@ -82,6 +85,7 @@ class CallNotifier(private val context: Context) {
         const val CHANNEL_LISTENING = "calls_listening"
         const val CHANNEL_INCOMING = "calls_incoming"
         const val CHANNEL_MISSED = "calls_missed"
+        const val CHANNEL_LIVE = "calls_live"
         private const val TAG_RING = "call_ring"
         private const val TAG_MISSED = "call_missed"
         const val LISTENING_ID = 6371
@@ -110,6 +114,12 @@ class CallNotifier(private val context: Context) {
                 },
             )
             nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_LIVE, "Calls in progress", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Shown during a call, with Hang up."
+                    setShowBadge(false)
+                },
+            )
+            nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT).apply {
                     description = "A room called this phone and nobody answered."
                 },
@@ -126,31 +136,55 @@ class CallNotifier(private val context: Context) {
             return ch.importance != NotificationManager.IMPORTANCE_NONE
         }
 
-        fun listening(context: Context, line: String, away: Boolean = false, inCall: Boolean = false): Notification {
+        /** The ringing line's quiet notification ([listenerNotice]). */
+        fun listening(context: Context, notice: ListenerNotice): Notification {
             createChannels(context)
             return NotificationCompat.Builder(context, CHANNEL_LISTENING)
-                .setSmallIcon(R.drawable.ic_stat_call)
-                .setContentTitle(
-                    when {
-                        inCall -> "Domovoi call"
-                        away -> "Domovoi can ring this phone"
-                        else -> "Domovoi can ring this phone at home"
-                    },
-                )
-                .setContentText(if (inCall) "In a call. Tap to open it." else line)
+                .setSmallIcon(R.drawable.ic_stat_domovoi)
+                .setContentTitle(notice.title)
+                .setContentText(notice.text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(notice.text))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                .setContentIntent(
-                    PendingIntent.getActivity(
-                        context, 9,
-                        Intent(context, CallActivity::class.java).setAction(CallActivity.ACTION_SHOW)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    ),
-                )
+                .setContentIntent(openCall(context))
+                // Only this channel: rings and calls keep their own.
+                .addAction(0, "Hide notice", PendingIntent.getActivity(context, 10, hideNotice(context), PendingIntent.FLAG_IMMUTABLE))
                 .build()
         }
+
+        /** Android's own switch for the waiting notice. */
+        fun hideNotice(context: Context): Intent {
+            createChannels(context)
+            return Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_LISTENING)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        /** The notification of a call that is on: tap to open it, or Hang up. */
+        fun inCall(context: Context, title: String, hangUp: PendingIntent): Notification {
+            createChannels(context)
+            return NotificationCompat.Builder(context, CHANNEL_LIVE)
+                .setSmallIcon(R.drawable.ic_stat_domovoi)
+                .setContentTitle(title)
+                .setContentText("Tap to open the call.")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .setContentIntent(openCall(context))
+                .addAction(0, "Hang up", hangUp)
+                .build()
+        }
+
+        private fun openCall(context: Context): PendingIntent = PendingIntent.getActivity(
+            context, 9,
+            Intent(context, CallActivity::class.java).setAction(CallActivity.ACTION_SHOW)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
     }
 }
