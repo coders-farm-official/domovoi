@@ -393,6 +393,9 @@ class Response(BaseModel):
     # The asking room was already a kids' room when it asked by voice: it
     # may still call out (kids_room.pairing_refusal ``voice_from``).
     dropin_from_kids_room: bool = False
+    # The hang-up mark of both rooms when a drop-in was asked for
+    # (dropin_common.hang_up_counts): a hang-up after it opens nothing.
+    dropin_hang_ups: dict[str, int] | None = None
     call_person: dict[str, Any] | None = None
     # A Q&A answer still being written (domovoi.spoken_answer.StreamedQA),
     # handed to a caller that asked for one (Context.stream_qa). ``text`` is

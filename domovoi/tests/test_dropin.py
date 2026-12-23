@@ -728,7 +728,7 @@ class _RoomDouble:
     async def _prompt_target_for_dropin(self, target):
         target.rung_by.append(self.room_id)
 
-    async def _begin_dropin(self, peer, *, rooms=()):
+    async def _begin_dropin(self, peer, *, rooms=(), still_wanted=None):
         self.bridged_with.append(peer.room_id)
         self.dropin_peer = peer
         peer.dropin_peer = self

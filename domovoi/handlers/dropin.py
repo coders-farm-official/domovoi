@@ -440,8 +440,13 @@ class DropInHandler(Handler):
                     matched_handler=self.name,
                 )
             dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_ACCEPTED)
+            ask = dropin_common.ask_for(ctx.app, ctx.room_id or "")
+            # A child's ask: the child may have left while this room was
+            # asked, so they are asked once more before anything opens.
+            checking = ask is not None and bool(initiator_room) and ask.get("voice_from") == initiator_room
             return Response(
-                text=f"Okay, connecting you with {said}.",
+                text=(f"Okay. I'll check {said} still wants to talk." if checking
+                      else f"Okay, connecting you with {said}."),
                 session_id=ctx.session_id,
                 matched_handler=self.name,
                 dropin_action="accept",
@@ -696,10 +701,14 @@ class DropInHandler(Handler):
             else f"Calling the {label}." if said_call
             else f"Dropping in on the {label}."
         )
+        from domovoi import dropin_common
+
         return Response(
             text=text,
             session_id=ctx.session_id,
             matched_handler=self.name,
+            # Taken now, before anything is awaited or spoken.
+            dropin_hang_ups=dropin_common.hang_up_counts(ctx.app, initiator_room, target_room),
             dropin_action="request",
             dropin_room=target_room,
             dropin_peer_label=label,
@@ -742,6 +751,9 @@ class DropInHandler(Handler):
             from domovoi import dropin_common
 
             asked = dropin_common.cancel_asks(ctx.app, initiator_room, _ask_window())
+            # And a call still being opened (nothing to cancel yet) is
+            # stopped by the count.
+            dropin_common.note_hang_up(ctx.app, initiator_room)
         if ctx.app is not None and initiator_room not in active:
             # A room still ringing a person (1.6.0): stop ringing everywhere.
             from domovoi import calls

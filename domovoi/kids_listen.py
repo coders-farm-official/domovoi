@@ -127,6 +127,8 @@ class KidsListenSession(PhoneDropinSession):
         #: The kids' room code the 30-second recheck stopped it with
         #: (``not_allowed`` …), also the socket's close reason.
         self.stopped_code: str | None = None
+        # Refused at the pairing, before any audio: the log line says so.
+        self.refused_code: str | None = None
 
     # ── who, read fresh ────────────────────────────────────────────────
 
@@ -184,10 +186,18 @@ class KidsListenSession(PhoneDropinSession):
             if self.dropin_peer is not target:
                 self.end_reason = "did_not_start"
                 moved = target.room_id != self.target_room
-                code = refusal if refusal in (
+                passed_on = (
                     kids_room.NOT_KIDS_ROOM, kids_room.NOT_ALLOWED, kids_room.DEVICE_KEY_MISSING,
                     kids_room.SHARED_SCREEN, kids_room.PARENT_DEVICE_UNCONFIRMED,
-                ) else ("target_offline" if moved else "target_busy")
+                )
+                if refusal in passed_on or refusal == "kids_room":
+                    self.refused_code = refusal
+                if refusal in passed_on or refusal == "log_unavailable":
+                    code = refusal
+                elif refusal == "kids_room":
+                    code = "unavailable"   # the check couldn't run
+                else:
+                    code = "target_offline" if moved else "target_busy"
                 await self._safe_send_text({"type": "error", "code": code})
                 return
             self._set_expiry(expires)
@@ -228,7 +238,10 @@ class KidsListenSession(PhoneDropinSession):
             from domovoi.db.session import session_scope
 
             async with session_scope() as s:
-                await kids_room.log_end(s, self.log_id, self.end_reason or "room_ended")
+                if self.refused_code is not None:
+                    await kids_room.log_turned_refused(s, self.log_id, self.refused_code)
+                else:
+                    await kids_room.log_end(s, self.log_id, self.end_reason or "room_ended")
         except Exception as e:  # noqa: BLE001 — the line stays open; the reader sees "live"
             log.warning("kids' listen-in: the log's end couldn't be written (%s)", type(e).__name__)
         log.info("kids' listen-in %s -> %s ended (%s)", self.room_id, self.room.room_id,

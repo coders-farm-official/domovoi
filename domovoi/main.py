@@ -3906,7 +3906,15 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     ``{"status": "ringing"}`` with NO bridge, so the call only becomes
     live when someone in that room says yes to their own satellite.
     """
+    from domovoi import dropin_common
     from domovoi.dropin_common import OK, dropin_feasibility
+
+    # Taken before anything is awaited: a hang-up in either room from here
+    # until the pairing opens nothing.
+    mark = dropin_common.hang_up_counts(app, body.initiator_room, body.target_room)
+
+    def still_wanted() -> bool:
+        return not dropin_common.hung_up_since(app, mark)
 
     if not getattr(settings, "dropin_enabled", True):
         raise HTTPException(status_code=409, detail="drop-in is disabled")
@@ -3949,6 +3957,8 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     if any(sess.room_id != room for sess, room in checked):
         raise HTTPException(status_code=404, detail="room not connected")
     if ring:
+        if not still_wanted():
+            raise HTTPException(status_code=409, detail="couldn't open drop-in")
         await initiator._prompt_target_for_dropin(target)
         ask = dropin_common.ask_for(app, body.target_room)
         if ask is not None and ask.get("initiator") == body.initiator_room:
@@ -3959,7 +3969,7 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
             "target": body.target_room,
         }
 
-    refusal = await initiator._begin_dropin(target, rooms=checked)
+    refusal = await initiator._begin_dropin(target, rooms=checked, still_wanted=still_wanted)
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
     # _begin_dropin refuses under the lock (already paired) or tears down if
@@ -3989,6 +3999,8 @@ async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[
 
     asked: list[str] = []
     if not is_phone_room(body.room_id):
+        # A call still being opened has nothing to cancel yet.
+        dropin_common.note_hang_up(app, body.room_id)
         asked = dropin_common.cancel_asks(
             app, body.room_id, float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
             + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC)
