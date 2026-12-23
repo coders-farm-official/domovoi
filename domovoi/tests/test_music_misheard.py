@@ -21,7 +21,7 @@ from domovoi.handlers.shared import house_names
 from domovoi.models import Context, Intent, Response
 from domovoi.router import first_fast_path, route
 from domovoi.tests.conftest import requires_db
-from domovoi.tests.music_choice_testkit import KITES, cand, clear_choice_parked, install
+from domovoi.tests.music_choice_testkit import KITES, clear_choice_parked, install
 
 SONG = "through heaven's eyes"
 
