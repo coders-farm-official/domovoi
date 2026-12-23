@@ -70,6 +70,8 @@ class FakeHelper:
                 await self.gate.wait()
             return {"ev": "step", "ok": self.step_ok, "step": f["step"], "pq": self.pq,
                     **({} if self.step_ok else {"reason": "no_packets"})}
+        if op == "upnp-unmap":
+            return {"ev": "unmapped", "ok": True}
         if op == "call-open":
             return {"ev": "call-opened", "call": f["call"], "pq": self.pq}
         return {"ev": "ok"}
@@ -766,6 +768,7 @@ def _house_settings(monkeypatch, **kw):
 
 
 async def _media_call(app, sent, cands, conn=7, hybrid=True):
+    _room(app, "office")
     call_id = await _start(app, sent, conn=conn)
     await asyncio.wait_for(calls_away.handle(conn, 3, "dad-phone", _req(_media_doc(call_id, cands)),
                                              ring_only=False, hybrid=hybrid), 5)
@@ -869,6 +872,7 @@ async def test_an_attempt_that_runs_and_times_out_says_so(db_session, monkeypatc
 async def test_a_passive_call_keeps_the_media_try_limit(db_session, monkeypatch, sent, helper):
     ids, app = await _away_house(db_session, monkeypatch)
     helper.report = PORT_REPORT
+    _room(app, "office")
     call_id = await _start(app, sent)
     calls_away._state(app).media_tries[call_id] = calls_away.MEDIA_TRIES
     await calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [])), ring_only=False)
