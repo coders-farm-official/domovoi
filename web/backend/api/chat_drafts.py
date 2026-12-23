@@ -137,7 +137,9 @@ async def _versions(s: Any, draft_id: int, me: str | None = None) -> list[dict[s
     rows = (await s.execute(text(
         f"SELECT {_VERSION_COLS} FROM {_VERSION_FROM} WHERE v.draft_id = :id ORDER BY v.version"),
         {"id": draft_id})).mappings().all()
-    return [_version_row(r, me) for r in rows]
+    # A version's word count parses its body: off the event loop, here and in
+    # every read of a version (a stored draft can be 200,000 characters).
+    return await asyncio.to_thread(lambda: [_version_row(r, me) for r in rows])
 
 
 async def _version(s: Any, draft_id: int, version: int | None,
@@ -145,7 +147,7 @@ async def _version(s: Any, draft_id: int, version: int | None,
     q = (f"SELECT {_VERSION_COLS} FROM {_VERSION_FROM} "
          "WHERE v.draft_id = :id " + ("AND v.version = :v" if version else "ORDER BY v.version DESC LIMIT 1"))
     r = (await s.execute(text(q), {"id": draft_id, "v": version})).mappings().first()
-    return _version_row(r, me) if r else None
+    return await asyncio.to_thread(_version_row, r, me) if r else None
 
 
 async def latest_draft(thread_id: int) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -239,7 +241,7 @@ class DraftTurn:
         else:
             body = prompts.clean(content)
         body = blocks.xml_safe(body)[:MAX_BODY_CHARS]
-        if not blocks.parse(body):
+        if not await asyncio.to_thread(blocks.parse, body):
             raise ValueError("empty draft")
         based_on = int((self.base or {}).get("version") or 0) or None if self.action == "revise" else None
         newer: int | None = None
@@ -280,7 +282,7 @@ class DraftTurn:
                 # raised as it is, not retried with a rolled-back id.)
                 if attempt == 2 or self.action == "create":
                     raise
-        words = blocks.word_count(body)
+        words = await asyncio.to_thread(blocks.word_count, body)
         k = kinds.get(self.kind)
         if self.action == "create":
             line = f"First draft of your {k.label.lower()}: {words} words."
@@ -320,13 +322,15 @@ def split_sections(markdown: str, limit: int | None = None) -> list[str]:
     limit = limit or ONE_PASS_CHARS
     lines = (markdown or "").replace("\r\n", "\n").split("\n")
     pieces: list[list[str]] = [[]]
+    size = 0  # characters in the last piece (summed as it grows, not again per line)
     has_heads = any(ln.startswith("## ") for ln in lines)
     for ln in lines:
-        start = ln.startswith("## ") if has_heads else (not ln.strip() and pieces[-1] and
-                                                         sum(len(x) for x in pieces[-1]) > limit // 2)
+        start = ln.startswith("## ") if has_heads else (not ln.strip() and size > limit // 2)
         if start and pieces[-1]:
             pieces.append([])
+            size = 0
         pieces[-1].append(ln)
+        size += len(ln)
     out: list[str] = []
     for p in pieces:
         chunk = "\n".join(p).strip()
@@ -418,7 +422,7 @@ async def plan_turn(thread_id: int, question: str, revise_draft: int | None = No
             return None
         turn = DraftTurn(action="revise", thread_id=thread_id, kind=d["kind"], template=d["template"],
                          title=d["title"], request=q, draft_id=d["id"], base=v, device_id=device_id,
-                         passes=_revise_passes(v["body"], q))
+                         passes=await asyncio.to_thread(_revise_passes, v["body"], q))
         heads_up(turn)
         return turn
     latest = await latest_draft(thread_id)
@@ -432,7 +436,7 @@ async def plan_turn(thread_id: int, question: str, revise_draft: int | None = No
         if phrases.revision_request(q, after_draft=await _after_draft(thread_id)):
             turn = DraftTurn(action="revise", thread_id=thread_id, kind=d["kind"], template=d["template"],
                              title=d["title"], request=q, draft_id=d["id"], base=v, device_id=device_id,
-                             passes=_revise_passes(v["body"], q))
+                             passes=await asyncio.to_thread(_revise_passes, v["body"], q))
             heads_up(turn)
             return turn
     ask = phrases.draft_request(q)
@@ -472,7 +476,7 @@ async def list_all_drafts(limit: int = Query(50, ge=1, le=200),
         out = []
         for r in rows:
             d = _draft_row(r)
-            out.append(_summary(d, await _version(s, d["id"], None)))
+            out.append(await asyncio.to_thread(_summary, d, await _version(s, d["id"], None)))
     return {"drafts": out}
 
 
@@ -486,7 +490,7 @@ async def list_thread_drafts(thread_id: int, viewer: Viewer = VIEWER) -> dict[st
         out = []
         for r in rows:
             d = _draft_row(r)
-            out.append(_summary(d, await _version(s, d["id"], None)))
+            out.append(await asyncio.to_thread(_summary, d, await _version(s, d["id"], None)))
     return {"drafts": out}
 
 
@@ -549,8 +553,8 @@ async def edit_draft(
     from the same version at once: one is saved, the other is a 409
     ``stale_version`` (the draft's row is locked while the version is
     written)."""
-    text_ = blocks.xml_safe(body.text)
-    if not blocks.parse(text_):
+    text_ = await asyncio.to_thread(blocks.xml_safe, body.text)
+    if not await asyncio.to_thread(blocks.parse, text_):
         raise HTTPException(status_code=422, detail="a draft needs some words")
     # The device its key resolved to (chat_access); the body's
     # self-asserted device_id is ignored.
@@ -669,7 +673,7 @@ async def save_draft(draft_id: int, body: SaveBody, request: Request,
     fmt = body.format or kinds.default_format(d["kind"])
     tpl = _template_for(d, body.template)
     data = await render_file(v["body"], tpl, fmt, d["title"])
-    check = ats.check(data, fmt, v["body"])
+    check = await asyncio.to_thread(ats.check, data, fmt, v["body"])
     rel = _write_into_chat_folder(file_name(d["title"], v["version"], fmt), data)
     entry = {"format": fmt, "rel_path": rel, "check": check.as_json(), "template": tpl,
              "at": dt.datetime.now(dt.timezone.utc).isoformat()}
