@@ -164,8 +164,10 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
     val keptTick by app.awayKept.changes.collectAsState()
     // What is kept is wiped with the house, so it shows even while away chat
     // still has to be set up again.
-    val unsent = remember(serverUrl, keptTick, shared) {
-        if (shared) emptyList() else unsentChats(app.awayKept.forHouse(serverUrl))
+    // Read on the store's queue: opening it can take the Keystore a while.
+    var unsent by remember(serverUrl, shared) { mutableStateOf(emptyList<UnsentChat>()) }
+    LaunchedEffect(serverUrl, keptTick, shared) {
+        unsent = if (shared) emptyList() else unsentChats(app.awayKept.submit { forHouse(serverUrl) }.await())
     }
     // At home the list's server chats are the home ones: an unsent one opens
     // over the away link, where it was written.

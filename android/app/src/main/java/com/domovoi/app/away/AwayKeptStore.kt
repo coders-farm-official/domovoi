@@ -3,6 +3,12 @@ package com.domovoi.app.away
 import com.domovoi.app.data.AtomicFiles
 import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.data.TokenVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
@@ -10,6 +16,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.AEADBadTagException
 
 /*
@@ -25,6 +33,10 @@ import javax.crypto.AEADBadTagException
  *  - NOTHING HERE SENDS. A kept message is only shown; the person taps "Send
  *    now", and it goes with the client id it was first given, so the house
  *    still stores it once (its memory of client ids lasts 24 hours).
+ *  - Each message names the house's pinned identity it was written for, and
+ *    is shown or sent only while the pin for that address is still it.
+ *  - Keystore and disk work is slow on some phones: the app does it on one
+ *    ordered background dispatcher ([submit]), never the main thread.
  *  - Wiped when the house is gone for away chat (AwayLinks.houseGone: forgot
  *    the server, forgot the token, turned away chat off, revoked) and when
  *    the phone stops being the person's ("not me").
@@ -50,6 +62,8 @@ data class KeptMessage(
     val writtenAt: Long? = null,
     /** False once the house said it can never take it as it is. */
     val retryable: Boolean = true,
+    /** The fingerprint of the house's pinned identity when it was kept. */
+    val pin: String? = null,
 ) {
     override fun toString(): String = "KeptMessage(…)"
 }
@@ -57,18 +71,46 @@ data class KeptMessage(
 class AwayKeptStore(
     private val dir: File,
     private val sealer: TokenVault.Sealer,
+    /** The fingerprint of the identity pinned for a server address now. */
+    private val identity: (String) -> String?,
     private val clock: () -> Long = System::currentTimeMillis,
     private val log: (String) -> Unit = {},
+    /** A wipe's disk work runs on [submit]'s queue instead of the caller's
+     *  thread (the app; a marker file holds it across a kill). */
+    private val background: Boolean = false,
 ) {
     private val index = File(dir, INDEX)
     private val json = Json { ignoreUnknownKeys = true }
     private val list = ListSerializer(KeptMessage.serializer())
     private var cache: List<KeptMessage>? = null
-    private val wiped = HashMap<String, Int>()
+    private val wiped = ConcurrentHashMap<String, Int>()
     private val _changes = MutableStateFlow(0)
+    private val _wipeTicks = MutableStateFlow(0)
+
+    /** The last write of the index failed: the next read tries again. */
+    private var dirty = false
+
+    /** Deletes asked for while the store couldn't be read. */
+    private val removed = HashSet<String>()
+
+    /** Wipe markers already applied to [cache]: they go with the next good write. */
+    private val applied = HashSet<String>()
+
+    /** One thread's worth of work at a time, in the order it was asked for. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val queue = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    /** Run [block] on the store's queue. It runs even if nobody waits for it. */
+    fun <T> submit(block: AwayKeptStore.() -> T): Deferred<T> = queue.async { block() }
 
     /** Bumped by every change; carries nothing. */
     val changes: StateFlow<Int> get() = _changes
+
+    /** Bumped by every wipe, at once (an open conversation looks again). */
+    val wipeTicks: StateFlow<Int> get() = _wipeTicks
+
+    /** The pinned identity of [house] as it is now. */
+    fun identityOf(house: String): String? = identity(ServerCredentials.normalize(house))
 
     /**
      * Keep [m] (or update the one with its client id, keeping when it was
@@ -77,10 +119,13 @@ class AwayKeptStore(
      * that doesn't fit is left out and the words are kept.
      */
     @Synchronized
-    fun keep(m: KeptMessage, jpeg: ByteArray? = null): Boolean {
+    fun keep(m: KeptMessage, jpeg: ByteArray? = null, wipesSeen: Int? = null): Boolean {
         if (!ID.matches(m.clientId) || m.text.length > MAX_TEXT_UNITS) return false
         val house = ServerCredentials.normalize(m.house)
         if (house.isBlank()) return false
+        // Checked inside the lock: never a copy put back after a wipe.
+        if (wipesSeen != null && wipes(house) != wipesSeen) return false
+        val pin = identity(house) ?: return false
         val now = read() ?: return false
         val old = now.firstOrNull { it.clientId == m.clientId }
         val others = now.filter { it.clientId != m.clientId }
@@ -93,8 +138,13 @@ class AwayKeptStore(
                 writeSealed(pictureFile(m.clientId), jpeg)
             dropped = !hasPicture
         }
+        // No try has written it yet: the marker says so, and is deleted (which
+        // works even on a full disk) before the first one does.
+        if (old == null && m.writtenAt == null) runCatching { dir.mkdirs(); freshFile(m.clientId).createNewFile() }
+        removed.remove(m.clientId)
         val next = m.copy(
             house = house,
+            pin = pin,
             chatTitle = m.chatTitle?.take(MAX_TITLE),
             queuedAt = old?.queuedAt ?: m.queuedAt,
             writtenAt = old?.writtenAt ?: m.writtenAt,
@@ -104,11 +154,20 @@ class AwayKeptStore(
         return save(if (old == null) others + next else now.map { if (it.clientId == m.clientId) next else it })
     }
 
-    /** A try is about to write [clientId] to the house: it may have it. */
-    @Synchronized
-    fun markWritten(clientId: String) = change(clientId) { if (it.writtenAt == null) it.copy(writtenAt = clock()) else it }
+    /** A try is about to write [clientId] to the house. Cheap (one file
+     *  delete, no lock, no Keystore), so it is done before the request goes
+     *  even when [markWritten]'s write fails or is still queued: a kept
+     *  message without its marker reads "may have been sent". */
+    fun noteWriting(clientId: String) {
+        if (ID.matches(clientId)) freshFile(clientId).delete()
+    }
 
-    @Synchronized
+    /** A try is about to write [clientId] to the house: it may have it. */
+    fun markWritten(clientId: String) {
+        noteWriting(clientId)
+        change(clientId) { if (it.writtenAt == null) it.copy(writtenAt = clock()) else it }
+    }
+
     fun setRetryable(clientId: String, on: Boolean) = change(clientId) { it.copy(retryable = on) }
 
     /** These messages now belong to [chatId] (a new chat was made, or their
@@ -120,35 +179,57 @@ class AwayKeptStore(
         if (next != now) save(next)
     }
 
-    /** The house has it, or the person deleted it. */
+    /** The house has it, or the person deleted it. False when that couldn't
+     *  be written: it is gone for this run and written again on the next
+     *  read, but if the app closes first it can come back. */
     @Synchronized
-    fun remove(clientId: String) {
-        val now = read() ?: return
-        if (now.none { it.clientId == clientId }) return
-        save(now.filter { it.clientId != clientId })
-        pictureFile(clientId).delete()
+    fun remove(clientId: String): Boolean {
+        val now = read()
+        if (now == null) {
+            removed.add(clientId)
+            return false
+        }
+        if (now.none { it.clientId == clientId }) return !dirty
+        val ok = save(now.filter { it.clientId != clientId })
+        deleteFiles(clientId)
+        return ok
     }
 
     /** Everything kept for [house] goes. If that can't be written (or what is
-     *  there can't be read), the whole store goes: a wipe never fails quiet. */
-    @Synchronized
+     *  there can't be read), the whole store goes: a wipe never fails quiet.
+     *  The wipe counts at once; the disk work may follow on the queue, with a
+     *  marker file so that a kill in between doesn't bring anything back. */
     fun forget(house: String) {
         val clean = ServerCredentials.normalize(house)
-        wiped[clean] = (wiped[clean] ?: 0) + 1
+        wiped.merge(clean, 1, Int::plus)
+        _wipeTicks.value += 1
+        val marked = runCatching {
+            dir.mkdirs()
+            markerFile(clean).let { it.createNewFile() || it.exists() }
+        }.getOrDefault(false)
+        if (background && marked) submit { applyWipe(clean) } else applyWipe(clean)
+    }
+
+    @Synchronized
+    private fun applyWipe(clean: String) {
+        val marker = markerFile(clean)
         val now = read()
         if (now == null) {
             wipeAll()
             return
         }
+        applied.add(marker.name)
         val gone = now.filter { it.house == clean }
-        if (gone.isEmpty()) return
-        gone.forEach { pictureFile(it.clientId).delete() }
+        if (gone.isEmpty()) {
+            if (!dirty) marker.delete()
+            return
+        }
+        gone.forEach { deleteFiles(it.clientId) }
         if (!save(now.filter { it.house != clean })) wipeAll()
     }
 
     /** How often [house] was wiped in this process: a conversation that was
-     *  open across a wipe keeps nothing of what it shows. */
-    @Synchronized
+     *  open across a wipe keeps nothing of what it shows. Never blocks. */
     fun wipes(house: String): Int = wiped[ServerCredentials.normalize(house)] ?: 0
 
     /** Drop what has expired (at app start, so it goes even if Chat is never
@@ -177,34 +258,57 @@ class AwayKeptStore(
         return runCatching { sealer.open(pictureFile(clientId).readBytes()) }.getOrNull()
     }
 
+    @Synchronized
     private fun change(clientId: String, f: (KeptMessage) -> KeptMessage) {
         val now = read() ?: return
         val next = now.map { if (it.clientId == clientId) f(it) else it }
         if (next != now) save(next)
     }
 
-    /** What is kept, expired messages dropped; null when it is there and can't
-     *  be read just now (the Keystore didn't answer): nothing is written over
-     *  it then. A blob this key did not seal is gone for good: starts empty. */
+    /** What is kept, expired messages (and those of another identity than
+     *  the one pinned now) dropped; null when it is there and can't be read
+     *  just now (the Keystore didn't answer): nothing is written over it
+     *  then. A blob this key did not seal is gone for good: starts empty. */
     private fun read(): List<KeptMessage>? {
         val held = cache ?: load() ?: return null
         val now = clock()
         // A clock set back must not keep a message for ever.
         val dated = held.map { if (it.queuedAt > now + CLOCK_SLACK_MS) it.copy(queuedAt = now) else it }
-        val live = dated.filter { now - it.queuedAt < KEEP_MS }
+        val live = dated.filter {
+            now - it.queuedAt < KEEP_MS && it.clientId !in removed && it.pin != null && it.pin == identity(it.house)
+        }
         cache = live
         if (live != held) {
-            held.filter { old -> live.none { it.clientId == old.clientId } }.forEach { pictureFile(it.clientId).delete() }
+            held.filter { old -> live.none { it.clientId == old.clientId } }.forEach { deleteFiles(it.clientId) }
             save(live)
+        } else if (dirty) {
+            // An earlier write failed: again, without announcing a change.
+            write(live)
         }
         return live
     }
 
     private fun load(): List<KeptMessage>? {
-        if (!index.exists()) return emptyList<KeptMessage>().also { cache = it; sweepPictures(it) }
+        if (!index.exists()) {
+            // Nothing is kept, so there is nothing left for a marker to drop.
+            dir.listFiles()?.filter { it.name.startsWith(WIPE) }?.forEach { it.delete() }
+            return emptyList<KeptMessage>().also { cache = it; sweep(it) }
+        }
         return try {
             val plain = sealer.open(index.readBytes())
-            json.decodeFromString(list, String(plain, Charsets.UTF_8)).also { cache = it; sweepPictures(it) }
+            val stored = json.decodeFromString(list, String(plain, Charsets.UTF_8))
+            // A wipe the last process didn't finish writing.
+            val markers = dir.list().orEmpty().filter { it.startsWith(WIPE) }.toSet()
+            val kept = stored.filter { markerFile(it.house).name !in markers }
+            applied.addAll(markers)
+            // No marker: a try may have written it, whatever the index says.
+            val read = kept.map {
+                if (it.writtenAt == null && !freshFile(it.clientId).exists()) it.copy(writtenAt = it.queuedAt) else it
+            }
+            cache = read
+            sweep(read)
+            if (read != stored || markers.isNotEmpty()) save(read)
+            read
         } catch (e: AEADBadTagException) {
             unreadableForGood()
         } catch (e: IllegalArgumentException) {
@@ -222,20 +326,31 @@ class AwayKeptStore(
         return emptyList<KeptMessage>().also { cache = it }
     }
 
-    /** Pictures (and half-written files) no kept message names. */
-    private fun sweepPictures(kept: List<KeptMessage>) {
-        val wanted = kept.filter { it.picture }.map { pictureFile(it.clientId).name }.toSet() + INDEX
-        dir.listFiles()?.filter { it.name !in wanted }?.forEach { it.delete() }
+    /** Pictures, markers and half-written files no kept message names. */
+    private fun sweep(kept: List<KeptMessage>) {
+        val wanted = kept.filter { it.picture }.map { pictureFile(it.clientId).name }.toSet() +
+            kept.map { freshFile(it.clientId).name } + INDEX
+        dir.listFiles()?.filter { it.name !in wanted && !it.name.startsWith(WIPE) }?.forEach { it.delete() }
     }
 
     private fun save(next: List<KeptMessage>): Boolean {
         cache = next
+        val ok = write(next)
+        _changes.value += 1
+        return ok
+    }
+
+    private fun write(next: List<KeptMessage>): Boolean {
         val ok = if (next.isEmpty()) {
             !index.exists() || index.delete()
         } else {
             writeSealed(index, json.encodeToString(list, next).toByteArray(Charsets.UTF_8))
         }
-        _changes.value += 1
+        dirty = !ok
+        if (ok) {
+            applied.forEach { File(dir, it).delete() }
+            applied.clear()
+        }
         return ok
     }
 
@@ -254,12 +369,35 @@ class AwayKeptStore(
     }
 
     private fun wipeAll() {
-        dir.listFiles()?.forEach { it.delete() }
+        val (markers, rest) = dir.listFiles().orEmpty().partition { it.name.startsWith(WIPE) }
+        // The markers stay while anything else does: the next read wipes again.
+        val gone = rest.map { it.delete() || !it.exists() }.all { it }
+        if (gone) {
+            markers.forEach { it.delete() }
+            applied.clear()
+            dirty = false
+        } else {
+            log("away outbox: a wipe could not delete every file")
+        }
         cache = null
         _changes.value += 1
     }
 
+    private fun deleteFiles(clientId: String) {
+        pictureFile(clientId).delete()
+        freshFile(clientId).delete()
+    }
+
     private fun pictureFile(clientId: String) = File(dir, "pic-$clientId")
+
+    private fun freshFile(clientId: String) = File(dir, "fresh-$clientId")
+
+    /** Named by a hash: a file name says no address. */
+    private fun markerFile(house: String) = File(
+        dir,
+        WIPE + MessageDigest.getInstance("SHA-256").digest(house.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) },
+    )
 
     companion object {
         /** A week: covers a trip or a house that is down for days, without
@@ -289,6 +427,7 @@ class AwayKeptStore(
 
         private const val CLOCK_SLACK_MS = 60L * 60 * 1000
         private const val INDEX = "index"
+        private const val WIPE = "wipe-"
         private val ID = Regex("^[A-Za-z0-9-]{1,64}$")
 
         const val DIR = "away-outbox"

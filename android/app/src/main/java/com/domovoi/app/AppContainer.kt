@@ -113,7 +113,9 @@ class AppContainer(context: Context) {
         com.domovoi.app.data.KeystoreSealer(
             com.domovoi.app.away.AwayKeptStore.KEY_ALIAS, com.domovoi.app.away.AwayKeptStore.KEY_AAD,
         ),
+        identity = { prefs.pinForServer(it)?.fingerprint },
         log = { Log.w("AwayKept", it) },
+        background = true,
     )
 
     /** Admin on this phone (net/AdminSession.kt): the password signs in, the
@@ -431,7 +433,7 @@ class AppContainer(context: Context) {
         // unpaired, away chat turned off here, revoked). Before anything can
         // wipe.
         com.domovoi.app.away.AwayLinks.onHouseGone(awayKept::forget)
-        scope.launch(Dispatchers.IO) { awayKept.purge() }
+        awayKept.submit { purge() }
         // What the last person wrote and didn't send is not the next one's.
         prefs.onOwnerLeft { server ->
             awayKept.forget(server)
