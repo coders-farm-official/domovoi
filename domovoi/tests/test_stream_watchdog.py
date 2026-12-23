@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -313,6 +315,50 @@ async def test_at_most_two_retries(player, provider, parked) -> None:
     assert len(parked) == 2
     assert len(provider.streamed) == len(set(provider.streamed)) == 2
     assert len(tried) == 1
+
+
+def test_slow_upstreams_get_long_enough_and_the_backstop_waits_longer() -> None:
+    from domovoi.workers import playback_state_sweeper as sweeper_mod
+
+    # The module's own values: the autouse fixture shortens them.
+    values = dict(re.findall(r"^(\w+_SEC) = ([\d.]+)$",
+                             Path(wd.__file__).read_text(encoding="utf-8"), re.M))
+    assert float(values["START_WINDOW_SEC"]) == 45.0
+    assert float(values["MAX_PAUSED_SEC"]) == 120.0
+    assert sweeper_mod.NEVER_PLAYED_SEC > float(values["START_WINDOW_SEC"])
+
+
+async def test_unpaused_late_it_still_gets_its_whole_start_window(
+    player, provider, parked, monkeypatch,
+) -> None:
+    monkeypatch.setattr(wd, "START_WINDOW_SEC", 0.5)
+    monkeypatch.setattr(wd, "MAX_PAUSED_SEC", 0.3)
+    app = _app()
+    player.fail_stream("stall")
+    await _play(app, player)
+    await player.pause()  # the handshake still holding it
+    await asyncio.sleep(0.15)
+    await player.resume()
+    await asyncio.sleep(0.3)  # past MAX_PAUSED_SEC, inside the start window
+    assert wd.watching(app, ROOM) and not _stopped(app)
+    await _settle(app)
+    assert _stopped(app)
+
+
+async def test_the_backstop_counts_no_time_while_a_watch_decides(player, monkeypatch) -> None:
+    from domovoi.workers import playback_state_sweeper as sweeper_mod
+
+    monkeypatch.setattr(sweeper_mod, "NEVER_PLAYED_SEC", 0.05)
+    app = _app()
+    app.state.resumable_music[ROOM] = "http://house:8000"
+    sweeper = sweeper_mod.PlaybackStateSweeper(app)
+    assert await sweeper._sweep_pi_music() == 0
+    app.state.stream_watches = {ROOM: object()}
+    await asyncio.sleep(0.08)
+    assert await sweeper._sweep_pi_music() == 0
+    app.state.stream_watches = {}
+    assert await sweeper._sweep_pi_music() == 0  # its time starts over
+    assert not _stopped(app)
 
 
 async def test_the_backstop_stops_a_room_that_never_played(player, monkeypatch) -> None:

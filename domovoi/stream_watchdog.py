@@ -41,9 +41,9 @@ log = logging.getLogger(__name__)
 
 #: How long the song has to be moving, counted from when MPD stops holding it
 #: paused (the music_ready handshake), ...
-START_WINDOW_SEC = 20.0
+START_WINDOW_SEC = 45.0
 #: ... and, counted from the play, how long it may stay paused at all.
-MAX_PAUSED_SEC = 60.0
+MAX_PAUSED_SEC = 120.0
 #: Nothing is judged failed younger than this: the turn that asked is still
 #: sending the room its music_start.
 MIN_AGE_SEC = 6.0
@@ -267,7 +267,11 @@ async def _failed(watch: _Watch) -> bool:
             if armed and state == "play" and ours and unpaused_at is not None \
                     and now - unpaused_at >= START_WINDOW_SEC:
                 return True  # "playing", position stuck
-        if now - started >= MAX_PAUSED_SEC:
+        # Still held paused: judged at MAX_PAUSED_SEC. Unpaused late, it
+        # still gets its whole start window (this is the last resort: a
+        # player that answers without ever saying it is stuck).
+        limit = MAX_PAUSED_SEC if unpaused_at is None else MAX_PAUSED_SEC + START_WINDOW_SEC
+        if now - started >= limit:
             return armed and status is not None
 
 
