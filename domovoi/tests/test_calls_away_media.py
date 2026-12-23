@@ -880,7 +880,7 @@ async def test_a_passive_call_keeps_the_media_try_limit(db_session, monkeypatch,
     ([{"kind": "forward", "address": "9.9.9.9"}], True),
     ([{"kind": "stun", "address": "9.9.9.9"}, {"kind": "guess", "address": "9.9.9.9"},
       {"kind": "ipv6", "address": "2a00:1450:4001::7"}], False),
-    ([{"kind": "upnp", "address": "192.168.0.1"}, {"kind": "forward", "address": "100.64.0.1"}], False),
+    ([{"kind": "upnp", "address": "192.168.1.1"}, {"kind": "forward", "address": "100.64.0.1"}], False),
     ([], False),
 ])
 def test_what_counts_as_a_port_the_phone_can_dial(cands, dialable):
