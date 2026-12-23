@@ -462,9 +462,15 @@ def _room_cannot(state: Any, room_id: str) -> str | None:
     a room that isn't a kids' room. ``call.start`` and the room list share
     it, so the list never offers a room a call would be refused from. A busy
     room stays listed: that passes."""
-    if room_id not in state.active_sessions:
+    speaker = state.active_sessions.get(room_id)
+    if speaker is None:
         return "room_offline"
-    if not state.satellite_full_duplex.get(room_id, False):
+    # The flags are kept per satellite. The call opens the SPEAKER's
+    # microphone, which in a room of several needn't be the satellite with
+    # the room's id, so it must cancel echo too. (The room-id look-up is the
+    # one the drop-in bridge itself makes.)
+    full = state.satellite_full_duplex
+    if not full.get(room_id, False) or not full.get(getattr(speaker, "satellite_id", None) or room_id, False):
         return "room_no_aec"
     return None
 

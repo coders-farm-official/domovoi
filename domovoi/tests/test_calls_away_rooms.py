@@ -75,6 +75,24 @@ async def test_the_listen_names_only_rooms_this_phone_may_call(db_session, monke
 
 
 @requires_db
+async def test_a_room_whose_speaker_cant_cancel_echo_is_neither_listed_nor_called(db_session, monkeypatch, sent):
+    """Several satellites: the call opens the speaker's microphone, so its
+    own echo cancelling counts, not only that of the room's namesake."""
+    _ids, app = await _away_house(db_session, monkeypatch)
+    _helper(monkeypatch)
+    office = _room(app, "office")
+    office.satellite_id = "spare_pi"                         # the speaker
+    app.state.satellite_full_duplex["spare_pi"] = False
+    assert (await _listen(sent))["rooms"] == []
+    await calls_away.handle(7, 2, "dad-phone", _req(
+        {"op": "call.start", "room_id": "office", "client_id": "6f1c2b9e-0d4a-4f7e-9c3b-2a1d5e8f7a01"}),
+        ring_only=False)
+    assert sent[-1][3]["code"] == "room_no_aec"
+    app.state.satellite_full_duplex["spare_pi"] = True
+    assert [r["id"] for r in (await _listen(sent))["rooms"]] == ["office"]
+
+
+@requires_db
 async def test_no_room_list_for_anyone_who_isnt_a_member(db_session, monkeypatch, sent):
     _ids, app = await _away_house(db_session, monkeypatch)
     _helper(monkeypatch)

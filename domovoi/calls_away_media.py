@@ -644,6 +644,11 @@ async def _run_leg(app: Any, m: Media, h: Any, aid: str, *, started: Any, rung: 
         # The room became a kids' room while the call connected (R8M-ROOMS-2):
         # only a listen-in reaches it.
         why = "kids_room"
+    if why is None and started is not None:
+        # The room's speaker may be another satellite by now.
+        from domovoi.calls_away import _room_cannot
+
+        why = _room_cannot(app.state, started.room_id)
     if why is None and leg_id in getattr(app.state, "active_dropins", {}):
         # This phone is already in a call under its id: a second leg would
         # take its place (R8M-ROOMS-3).
