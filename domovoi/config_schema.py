@@ -945,8 +945,9 @@ EDITABLE_FIELDS: list[FieldSpec] = [
     ),
     FieldSpec(
         "timer_announce_max_wait_sec", "Longest wait for a busy room", "Timers & reminders",
-        "A room still busy (in a call, answering, listening) after this long "
-        "skips the announcement; the phone and dashboard still show it.",
+        "A room still busy (answering, listening, recording) after this long "
+        "skips the announcement; the phone and dashboard still show it. A "
+        "call never skips one: it is said over the call after 45 seconds.",
         "float", section="advanced", tier="hot", min=30, max=1800, unit="sec",
     ),
     FieldSpec(
