@@ -112,7 +112,9 @@ pushes. Fix the secret and run the workflow again.
   pull requests (the rule *Main through pull requests*, no bypass): its
   `release-pr` job opens the pull request `release/v<version>` → `main`,
   starts CI on the branch and turns on auto-merge (merge commit), and the
-  owner approves it. So the rule stays **Active** during a release
+  owner approves it. The **finish the release** job waits for that merge,
+  so an app release asks for the environment's approval twice (signing the
+  app, then finishing). So the rule stays **Active** during a release
   ([CONTRIBUTING.md, "Releasing"](../CONTRIBUTING.md)). For that job,
   **Settings → Actions → General → Workflow permissions → Allow GitHub
   Actions to create and approve pull requests** must be ticked; if it
