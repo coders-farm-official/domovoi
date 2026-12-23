@@ -23,16 +23,8 @@ from domovoi.doc_extract import MAX_TEXT_CHARS
 from domovoi.drafts import blocks
 from domovoi.printing import templates
 from domovoi.printing.render_worker import MAX_TEXT_BYTES
+from domovoi.tests.linear_time import assert_linear
 from domovoi.voice_docs import letters, reading
-
-BUDGET_SEC = 1.0
-
-
-def _took(fn, *args) -> float:
-    t0 = time.perf_counter()
-    fn(*args)
-    return time.perf_counter() - t0
-
 
 def _fill(unit: str, size: int) -> str:
     return (unit * (size // len(unit) + 1))[:size]
@@ -44,31 +36,35 @@ def _random_texts(alphabet, seed: int, n: int = 20000, longest: int = 16):
         yield "".join(rng.choice(alphabet) for _ in range(rng.randint(0, longest)))
 
 
-@pytest.mark.parametrize("text", [
-    "---" + " " * MAX_TEXT_CHARS + "x",
-    "|---|" + " " * MAX_TEXT_CHARS + "x",
-    _fill("[", MAX_TEXT_CHARS),
-    _fill("[", MAX_TEXT_CHARS - 1) + "]",
-    _fill("[a](", MAX_TEXT_CHARS),
-    _fill("[]()", MAX_TEXT_CHARS),
+@pytest.mark.parametrize("make", [
+    lambda n: "---" + " " * n + "x",
+    lambda n: "|---|" + " " * n + "x",
+    lambda n: _fill("[", n),
+    lambda n: _fill("[", n - 1) + "]",
+    lambda n: _fill("[a](", n),
+    lambda n: _fill("[]()", n),
 ], ids=["spaces-after-dashes", "spaces-after-pipe", "brackets", "brackets-closed", "no-paren", "empty"])
-def test_reading_a_document_at_the_cap_is_fast(text: str) -> None:
-    took = _took(reading.sentences_of, [{"text": text}])
-    assert took < BUDGET_SEC, f"sentences_of took {took:.2f}s on {len(text)} characters"
+def test_reading_a_document_at_the_cap_is_fast(make) -> None:
+    assert_linear(reading.sentences_of, lambda n: ([{"text": make(n)}],), MAX_TEXT_CHARS)
 
 
 @pytest.mark.parametrize("unit", ["[", "[a](", " *a", " *a\n*"])
 def test_printing_markdown_at_the_cap_is_fast(unit: str) -> None:
-    for text in (_fill(unit, MAX_TEXT_BYTES), _fill(unit, MAX_TEXT_BYTES - 1) + "]"):
-        took = _took(templates._inline, text)
-        assert took < BUDGET_SEC, f"_inline took {took:.2f}s on {len(text)} characters of {unit!r}"
+    assert_linear(templates._inline, lambda n: (_fill(unit, n),), MAX_TEXT_BYTES)
+    assert_linear(templates._inline, lambda n: (_fill(unit, n - 1) + "]",), MAX_TEXT_BYTES)
 
 
 @pytest.mark.parametrize("unit", [" ", " new", "new line "])
 def test_a_long_dictation_is_fast(unit: str) -> None:
-    text = "a" + _fill(unit, MAX_TEXT_CHARS) + "x"
-    took = _took(letters.clean_dictation, text)
-    assert took < BUDGET_SEC, f"clean_dictation took {took:.2f}s on {len(text)} characters"
+    assert_linear(letters.clean_dictation, lambda n: ("a" + _fill(unit, n) + "x",), MAX_TEXT_CHARS)
+
+
+def test_the_timing_check_fails_a_quadratic_reader() -> None:
+    def quadratic(n: int) -> None:
+        time.sleep(1.6 * (n / 100) ** 2)
+
+    with pytest.raises(AssertionError):
+        assert_linear(quadratic, lambda n: (n,), 100)
 
 
 def test_a_document_is_made_speakable_off_the_event_loop() -> None:
