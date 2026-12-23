@@ -332,6 +332,8 @@ jobs:
       # Red on NEW failures only: a failure listed in
       # domovoi/tests/known_failures.toml is still printed, but exits 0.
       DOMOVOI_FAIL_ON_NEW_ONLY: "1"
+      # What the system-packages step installs (and its cache is keyed on).
+      APT_PACKAGES: "ffmpeg tesseract-ocr tesseract-ocr-eng"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -359,14 +361,34 @@ jobs:
           "$chrome" --version
           echo "DOMOVOI_TEST_CHROME=$chrome" >>"$GITHUB_ENV"
           echo "DOMOVOI_REQUIRE_CHROME=1" >>"$GITHUB_ENV"
-      # A stuck mirror once held shards for half an hour: apt gives up on a
-      # silent connection and retries, and the step has a limit of its own.
-      - name: System tools some tests use (ffmpeg; tesseract for the scan reader's real OCR test)
-        timeout-minutes: 10
+      # A stuck mirror once held shards for half an hour, and later ran a
+      # 10-minute step limit out twice in a day. scripts/dev/ci_apt.sh gives
+      # each apt command its own limit, tries three times (changing mirror),
+      # and installs from the cached .deb files with no network when the
+      # runner image and the package list are the ones they were saved for.
+      - name: Key for the cached system packages
+        id: apt-key
+        env:
+          PACKAGES: ${{ env.APT_PACKAGES }}
         run: |
-          opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
-          sudo apt-get $opts update -qq
-          sudo apt-get $opts install -y -qq --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng >/dev/null
+          echo "key=apt-debs-${ImageOS:-linux}-${ImageVersion:-0}-$(echo "$PACKAGES" | sha256sum | cut -c1-16)" >>"$GITHUB_OUTPUT"
+      - name: Cached system packages (.deb files)
+        id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt-debs
+          key: ${{ steps.apt-key.outputs.key }}
+      - name: System tools some tests use (ffmpeg; tesseract for the scan reader's real OCR test)
+        timeout-minutes: 17
+        run: bash scripts/dev/ci_apt.sh "$HOME/apt-debs" $APT_PACKAGES
+      # Saved here, not at the job's end, so a failing test doesn't lose it;
+      # one shard saves for all six.
+      - name: Save the system packages for later runs
+        if: matrix.shard == 1 && steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt-debs
+          key: ${{ steps.apt-key.outputs.key }}
       - name: Install (requirements.lock, hash-checked)
         run: |
           python -m pip install --require-hashes -r requirements.lock

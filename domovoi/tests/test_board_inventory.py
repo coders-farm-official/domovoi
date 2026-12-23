@@ -316,18 +316,43 @@ def _strings(obj):
             yield from _strings(v)
 
 
+_FILE_LINE = re.compile(r"(?<![\w./-])([\w./-]+):[0-9]+(?![0-9.:])")
+
+
+def _without_line_numbers(text: str) -> str:
+    """``text`` with ``path:123`` cut to ``path`` where ``path`` is a file of
+    the repository: a route on line 6370 of main.py is not a port."""
+    return _FILE_LINE.sub(lambda m: m[1] if (REPO_ROOT / m[1]).is_file() else m[0], text)
+
+
+def _live_target(safety) -> re.Pattern[str]:
+    ports = "|".join(str(p) for p in sorted(safety.LIVE_PORTS))
+    return re.compile(rf"(?:[:@]|\bport[ =]|localhost |127\.0\.0\.1 )(?:{ports})(?![0-9])", re.I)
+
+
 def test_no_output_targets_a_live_port(repo_inventory, sync_mod, safety) -> None:
     inv, _ = repo_inventory
     outputs = [inv]
     for board in ("web", "api", "voice", "plugin", "android", "ios"):
         outputs.append(sync_mod.sync(inv, {"cards": [], "lists": []}, board))
     outputs.append(sync_mod.sync_grouped(inv, {"cards": [], "lists": []}, "api"))
-    ports = "|".join(str(p) for p in sorted(safety.LIVE_PORTS))
-    as_target = re.compile(rf"(?:[:@]|\bport[ =]|localhost |127\.0\.0\.1 )(?:{ports})(?![0-9])", re.I)
+    as_target = _live_target(safety)
     for out in outputs:
-        for s in _strings(out):
+        for s in map(_without_line_numbers, _strings(out)):
             safety.check_text(s, "board tool output")     # a URL or host:port naming one
             assert not as_target.search(s), s
+
+
+def test_a_source_line_is_not_read_as_a_port(safety) -> None:
+    as_target = _live_target(safety)
+    for port in sorted(safety.LIVE_PORTS):
+        source = f"domovoi/main.py:{port}"
+        for text in (source, f"**Source:** {source} (GET)", f"`{source}`, then"):
+            assert not as_target.search(_without_line_numbers(text)), text
+        # Real targets are still caught, beside a source line too.
+        for text in (f"http://127.0.0.1:{port}/api", f"localhost:{port}", f"127.0.0.1 {port}",
+                     f"port={port}", f"see {source} and http://house.lan:{port}"):
+            assert as_target.search(_without_line_numbers(text)), text
 
 
 # ---------------------------------------------------------------------------
