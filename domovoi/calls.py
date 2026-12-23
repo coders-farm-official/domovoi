@@ -755,6 +755,11 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             elif call.outcome == "cancelled":
                 # The room hung up after the answer: never bridge.
                 peer.give_up()
+            elif room.room_id != call.room_id:
+                # The asking satellite was moved while it rang: its
+                # microphone doesn't open in another room.
+                call.outcome = "not_connected"
+                peer.give_up()
             else:
                 peer.call_log_id = call.log_id
                 peer.call_peer_label = who

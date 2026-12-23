@@ -334,6 +334,26 @@ def test_the_version_answers_log_path_never_names_a_home_folder(sent, shown) -> 
     assert windows_side.read_result()["log"] == shown
 
 
+@pytest.mark.parametrize(("sent", "shown"), [
+    ("Access to the path 'C:\\Users\\alex\\AppData\\x' is denied.",
+     "Access to the path '(a file on the PC)' is denied."),
+    ("Couldn't write C:\\Users\\John Smith\\Temp\\setup.log: full", "Couldn't write setup.log: full"),
+    ("Path 'C:\\Users\\O'Brien\\a.txt' is locked", "Path 'a.txt' is locked"),
+    ("no room in C:/Users/alex", "no room in (a file on the PC)"),
+    ("see C:\\ProgramData\\Domovoi\\updates\\setup.log", "see C:\\ProgramData\\Domovoi\\updates\\setup.log"),
+    ("\\\\nas\\alex\\thing failed", "(a file on the PC)"),
+    ("\\\\?\\C:\\Users\\alex\\f", "\\\\?\\(a file on the PC)"),
+    ("cp: /home/alex/x: denied", "cp: (a file on the PC): denied"),
+    ("The download from https://github.com/home/x failed", "The download from https://github.com/home/x failed"),
+    ("Setup ended without saying how it went.", "Setup ended without saying how it went."),
+])
+def test_the_details_paths_never_name_a_home_folder(sent, shown) -> None:
+    doc = windows_side.record_result({"outcome": "failed", "detail": sent}, None)
+    assert doc["detail"] == shown
+    assert windows_side.read_result()["detail"] == shown
+    assert "alex" not in shown.replace("https://", "") and "Smith" not in doc["detail"]
+
+
 def test_a_result_kept_by_an_older_core_is_cut_when_read() -> None:
     windows_side.record_result({"outcome": "failed", "log": TRAY_LOG}, None)
     path = windows_side.state_dir() / "result.json"

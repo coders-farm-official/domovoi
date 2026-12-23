@@ -3968,7 +3968,17 @@ async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[
     room isn't in a call. A kids' room listen-in (1.6.0) ends only for
     someone who may listen to that room, or an admin (403 with the kids'
     room code), and the listen log names who ended it (R8-KIDS-2)."""
+    # A ring this room started stops too.
+    from domovoi.models import is_phone_room
+
+    asked: list[str] = []
+    if not is_phone_room(body.room_id):
+        asked = dropin_common.cancel_asks(
+            app, body.room_id, float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+            + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC)
     sess = dropin_common.call_holder(app, body.room_id)
+    if sess is None and asked:
+        return {"ended": True, "peer": asked[0]}
     if sess is None:
         raise HTTPException(status_code=404, detail="room not in a call")
     peer = sess.dropin_peer

@@ -47,6 +47,14 @@ from domovoi.models import Context, Intent, Response, is_phone_room
 log = logging.getLogger(__name__)
 
 
+def _ask_window() -> float:
+    """How long after it was made a drop-in ask can still open a call."""
+    from domovoi import dropin_common
+
+    return (float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+            + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC)
+
+
 def _asker_cancels_echo(state, ctx: Context) -> bool:
     """Whether the satellite this turn came from cancels echo (the room's
     speaker when the turn doesn't say which)."""
@@ -438,6 +446,7 @@ class DropInHandler(Handler):
                 matched_handler=self.name,
                 dropin_action="accept",
                 dropin_room=initiator_room,
+                dropin_ask_id=ask_id,
                 dropin_peer_label=label,
             )
         return Response(
@@ -725,6 +734,13 @@ class DropInHandler(Handler):
     def _end(self, ctx: Context) -> Response:
         initiator_room = ctx.room_id or ""
         active = ctx.app.state.active_dropins if ctx.app is not None else {}
+        # A room still being asked is hung up on too: a later "yes" there
+        # opens nothing.
+        asked: list[str] = []
+        if ctx.app is not None:
+            from domovoi import dropin_common
+
+            asked = dropin_common.cancel_asks(ctx.app, initiator_room, _ask_window())
         if ctx.app is not None and initiator_room not in active:
             # A room still ringing a person (1.6.0): stop ringing everywhere.
             from domovoi import calls
@@ -739,6 +755,8 @@ class DropInHandler(Handler):
                 matched_handler=self.name,
                 dropin_action="end",
             )
+        if asked:
+            return self._say(f"Okay, I stopped calling the {pretty_room(asked[0])}.", ctx)
         return self._say("You're not in a call right now.", ctx)
 
     @staticmethod

@@ -301,7 +301,9 @@ class PhoneDropinSession:
             if app.state.pending_dropins.get(self.room_id) is self:
                 app.state.pending_dropins.pop(self.room_id, None)
             if self.dropin_peer is not None:
-                await target._end_dropin(ended_by=self.room_id, status="ended")
+                # Whichever satellite answered holds the call, not
+                # necessarily ``target``.
+                await self._end_dropin(ended_by=self.room_id, status="ended")
             app.state.satellite_full_duplex.pop(self.room_id, None)
             await self._close()
 

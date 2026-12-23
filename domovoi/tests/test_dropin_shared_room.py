@@ -4,6 +4,7 @@ whose microphone the call would open: never the room id's own entry."""
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from domovoi.config import settings
 from domovoi.dropin_common import OK, dropin_feasibility, room_cancels_echo
 from domovoi.handlers.dropin import DropInHandler
-from domovoi.phone_dropin import phone_dropin_feasibility
+from domovoi.phone_dropin import PhoneDropinSession, phone_dropin_feasibility
 from domovoi.streaming import StreamSession
 from domovoi.tests.test_dropin import FakeWS, ctx_for, make_app
 
@@ -171,8 +172,10 @@ async def test_a_yes_connects_the_satellite_that_asked(cancels):
         return True
 
     asker.say_call_line = say
-    dropin_common.note_ask(app, "kitchen", "office", caller=asker)
-    await kitchen._handle_dropin_action(Response(text="Okay.", dropin_action="accept", dropin_room="office"))
+    ask = dropin_common.note_ask(app, "kitchen", "office", caller=asker)
+    dropin_common.settle_ask(app, "kitchen", ask, dropin_common.ASK_ACCEPTED)
+    await kitchen._handle_dropin_action(Response(
+        text="Okay.", dropin_action="accept", dropin_room="office", dropin_ask_id=ask))
     try:
         assert speaker.dropin_peer is None
         assert kitchen.dropin_peer is (asker if cancels else None)
@@ -203,3 +206,117 @@ async def test_the_snapshot_answers_a_room_with_its_speakers_flag(monkeypatch):
     got = snap["satellite_full_duplex"]
     assert got["kitchen"] is True and got["office"] is False
     assert got["spare_pi"] is True
+
+
+def _asking(app, caller, target: str = "kitchen", initiator: str = "office"):
+    """``caller`` asked ``target`` and was told yes: the accept turn's Response."""
+    from domovoi import dropin_common
+    from domovoi.models import Response
+
+    ask = dropin_common.note_ask(app, target, initiator, caller=caller)
+    dropin_common.settle_ask(app, target, ask, dropin_common.ASK_ACCEPTED)
+    return Response(text="Okay.", dropin_action="accept", dropin_room=initiator, dropin_ask_id=ask)
+
+
+def _shared_office():
+    app = make_app()
+    app.state.active_satellites = {}
+    speaker = _room(app, "office", "desk_pi", True)
+    second = _second(app, "office", "second_pi")
+    kitchen = _room(app, "kitchen", "kitchen", True)
+    return app, speaker, second, kitchen
+
+
+async def test_a_room_has_one_call_at_most_and_hang_up_finds_it():
+    """The speaker got into a call while the second satellite's ask rang."""
+    app, speaker, second, kitchen = _shared_office()
+    garage = _room(app, "garage", "garage", True)
+    said: list[str] = []
+
+    async def say(text, **_kw):
+        said.append(text)
+
+    second.say_call_line = say
+    yes = _asking(app, second)
+    await garage._begin_dropin(speaker)
+    assert speaker.dropin_peer is garage
+    await kitchen._handle_dropin_action(yes)
+    assert second.dropin_peer is None and kitchen.dropin_peer is None
+    assert said == ["The call didn't connect."]
+    assert app.state.active_dropins["office"]["peer"] == "garage"
+    # The other way round: a second call INTO the room is refused too.
+    await kitchen._begin_dropin(second)
+    assert kitchen.dropin_peer is None
+    # A holder that left the registries while paired is still found.
+    app.state.active_sessions.pop("office")
+    from domovoi.dropin_common import call_holder
+
+    assert call_holder(app, "office") is speaker
+    await call_holder(app, "office")._end_dropin(ended_by="office")
+    assert app.state.active_dropins == {} and app.state.dropin_sessions == {}
+
+
+@pytest.mark.parametrize("newer_by", ["speaker", "second"])
+async def test_a_yes_to_a_replaced_ask_connects_nobody(newer_by):
+    from domovoi import dropin_common
+
+    app, speaker, second, kitchen = _shared_office()
+    yes = _asking(app, second)
+    dropin_common.note_ask(app, "kitchen", "office" if newer_by == "speaker" else "garage",
+                           caller=speaker if newer_by == "speaker" else second)
+    await kitchen._handle_dropin_action(yes)
+    assert kitchen.dropin_peer is None and speaker.dropin_peer is None and second.dropin_peer is None
+
+
+@pytest.mark.parametrize("answered", [False, True])
+async def test_hang_up_while_the_other_room_is_asked_stops_the_ask(answered):
+    from domovoi import dropin_common
+
+    app, speaker, second, kitchen = _shared_office()
+    yes = _asking(app, second)
+    ask = dropin_common.ask_for(app, "kitchen")
+    if not answered:
+        ask["outcome"] = None
+    r = DropInHandler()._end(ctx_for("office", app))
+    assert r.text == "Okay, I stopped calling the kitchen."
+    assert ask["outcome"] == dropin_common.ASK_CANCELLED
+    late = await DropInHandler().handle_confirmation(
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask["id"]}, True,
+        ctx_for("kitchen", app), None)
+    assert late.dropin_action is None
+    await kitchen._handle_dropin_action(yes)
+    assert kitchen.dropin_peer is None and second.dropin_peer is None
+
+
+async def test_a_phone_hanging_up_ends_the_satellite_that_answered(monkeypatch):
+    from domovoi import dropin_common
+    from domovoi.tests.test_phone_dropin import FakeWS as PhoneWS
+
+    monkeypatch.setattr(settings, "dropin_accept_mode", "ring", raising=False)
+    app = make_app()
+    app.state.active_satellites = {}
+    speaker = _room(app, "kitchen", "kitchen", True)
+    second = _second(app, "kitchen", "second_pi")
+
+    async def fake_ring(initiator_room, target, *, caller=None, **_kw):
+        dropin_common.note_ask(app, target.room_id, initiator_room, caller=caller)
+        return True
+
+    monkeypatch.setattr("domovoi.streaming.ring_target_for_dropin", fake_ring)
+    ws = PhoneWS(app)
+    phone = PhoneDropinSession(ws, phone_id="phone-test", target_room="kitchen")
+    task = asyncio.ensure_future(phone.run())
+    for _ in range(600):
+        if dropin_common.ask_for(app, "kitchen"):
+            break
+        await asyncio.sleep(0.05)
+    ask = dropin_common.ask_for(app, "kitchen")
+    dropin_common.settle_ask(app, "kitchen", ask["id"], dropin_common.ASK_ACCEPTED)
+    from domovoi.models import Response
+
+    await second._handle_dropin_action(Response(
+        text="Okay.", dropin_action="accept", dropin_room="phone-test", dropin_ask_id=ask["id"]))
+    assert phone.dropin_peer is second and speaker.dropin_peer is None
+    ws.feed_disconnect()
+    await asyncio.wait_for(task, timeout=30)
+    assert second.dropin_peer is None and app.state.active_dropins == {}

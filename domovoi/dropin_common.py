@@ -108,6 +108,7 @@ def starts_live_audio(response: Any) -> bool:
 # Memory only; one ask per asked room (a newer one replaces it).
 
 ASK_ACCEPTED, ASK_DECLINED, ASK_EXPIRED = "accepted", "declined", "expired"
+ASK_CANCELLED = "cancelled"   # the asking room hung up
 
 
 def _asks(app: Any) -> dict[str, dict[str, Any]]:
@@ -161,6 +162,20 @@ def settle_ask(app: Any, target_room: str, ask_id: Any, outcome: str) -> bool:
         return False
     ask["outcome"] = outcome
     return True
+
+
+def cancel_asks(app: Any, initiator_room: str, timeout: float) -> list[str]:
+    """``initiator_room`` hung up: every ask it has ringing (or said yes to
+    and not yet opened, ``done``) is cancelled. Returns the asked rooms."""
+    now = time.monotonic()
+    stopped: list[str] = []
+    for target, ask in _asks(app).items():
+        if ask.get("initiator") != initiator_room or now - float(ask.get("at", 0.0)) > timeout:
+            continue
+        if ask.get("outcome") is None or (ask.get("outcome") == ASK_ACCEPTED and not ask.get("done")):
+            ask["outcome"] = ASK_CANCELLED
+            stopped.append(target)
+    return stopped
 
 
 def pretty_room(room_id: str) -> str:
@@ -219,10 +234,23 @@ def side_cancels_echo(state: Any, side: Any) -> bool:
     return satellite_cancels_echo(state, side, side.room_id)
 
 
+def call_holders(app: Any) -> dict[str, Any]:
+    """room id -> the session holding that room's one live call, kept by the
+    bridge beside ``active_dropins``: it still finds a session that has left
+    the live registries while paired."""
+    holders = getattr(app.state, "dropin_sessions", None)
+    if not isinstance(holders, dict):
+        holders = app.state.dropin_sessions = {}
+    return holders
+
+
 def call_holder(app: Any, room_id: str) -> Any | None:
     """The room's session that is in a call, or None. In a room of several
     the call is held by the satellite that asked or answered, which needn't
     be the room's speaker."""
+    held = call_holders(app).get(room_id)
+    if getattr(held, "dropin_peer", None) is not None:
+        return held
     speaker = app.state.active_sessions.get(room_id)
     live = (getattr(app.state, "active_satellites", None) or {}).values()
     for sess in (speaker, *(s for s in list(live) if getattr(s, "room_id", None) == room_id)):
