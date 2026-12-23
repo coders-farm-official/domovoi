@@ -325,6 +325,8 @@ TRAY_LOG = "C:\\ProgramData\\Domovoi\\updates\\20261022-213000-0a1b2c3d\\setup.l
     ("D:\\Profiles\\alex\\setup.log", "setup.log"),
     ("C:\\ProgramData\\Domovoi\\..\\..\\Users\\alex\\setup.log", "setup.log"),
     ("C:\\Users/alex/setup.log", "setup.log"),
+    ("C:\\Users\\alex\\", None),
+    ("C:\\Users\\alex", None),
 ])
 def test_the_version_answers_log_path_never_names_a_home_folder(sent, shown) -> None:
     doc = windows_side.record_result({"outcome": "failed", "log": sent}, None)

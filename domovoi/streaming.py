@@ -7528,8 +7528,13 @@ class StreamSession:
         sessions: dict[str, "StreamSession"] = self.ws.app.state.active_sessions
 
         if action == "end":
-            if self.dropin_peer is not None:
-                await self._end_dropin(ended_by=self.room_id, status="ended")
+            # "Hang up" is about the room's call, whichever of its
+            # satellites holds it.
+            from domovoi.dropin_common import call_holder
+
+            holder = self if self.dropin_peer is not None else call_holder(self.ws.app, self.room_id)
+            if holder is not None:
+                await holder._end_dropin(ended_by=self.room_id, status="ended")
             return
 
         if action == "call_person":
@@ -7579,9 +7584,19 @@ class StreamSession:
             return
 
         if action == "accept":
+            from domovoi import dropin_common
+
             initiator_room = response.dropin_room
             initiator = sessions.get(initiator_room) if initiator_room else None
-            if initiator is None and initiator_room:
+            ask = dropin_common.ask_for(self.ws.app, self.room_id)
+            asker = ask.get("caller") if ask is not None and ask.get("initiator") == initiator_room else None
+            asker_id = getattr(asker, "satellite_id", None)
+            if asker_id is not None:
+                # A satellite asked: the call opens on that one, not on its
+                # room's speaker, and only while it is still in that room.
+                live = room_devices.registry(self.ws.app).satellites.get(asker_id) or initiator
+                initiator = asker if live is asker and asker.room_id == initiator_room else None
+            elif initiator is None and initiator_room:
                 # Ring mode parks phone callers here instead: a phone is
                 # never in active_sessions, so without this the room's
                 # "yeah" would find nobody to connect it to.
@@ -7590,9 +7605,6 @@ class StreamSession:
                 # and only into the room that was asked (R8-CALLS-1): the
                 # parked caller must be the very object this room's ask
                 # named, and its target must be this room.
-                from domovoi import dropin_common
-
-                ask = dropin_common.ask_for(self.ws.app, self.room_id)
                 if initiator is not None and (
                     ask is None or ask.get("caller") is not initiator
                     or getattr(initiator, "target_room", None) != self.room_id
@@ -7610,9 +7622,20 @@ class StreamSession:
                     "drop-in: initiator %s gone before %s accepted; aborting",
                     initiator_room, self.room_id,
                 )
+                await self._restore_music_for(self)
                 return
             # `self` is the target; the initiator made the request.
             await initiator._begin_dropin(self)
+            if self.dropin_peer is None:
+                # Refused after the yes: the music stopped for the ring
+                # comes back, and a room that asked is told.
+                await self._restore_music_for(self)
+                say = getattr(initiator, "say_call_line", None)
+                if say is not None:
+                    try:
+                        await say("The call didn't connect.")
+                    except Exception as e:  # noqa: BLE001 - a line the room didn't hear
+                        log.debug("drop-in: 'didn't connect' not said (%s)", type(e).__name__)
             return
 
     # ── Conversational chat mode (Feature 8) ─────────────────────────────
@@ -10070,7 +10093,7 @@ class StreamSession:
         no answer, or at once on a "no", this room hears "The office didn't
         answer." (the same words for both, as a person call), the asked
         room's music comes back, and a "yes" after that is refused there."""
-        if await ring_target_for_dropin(self.room_id, target):
+        if await ring_target_for_dropin(self.room_id, target, caller=self):
             from domovoi import dropin_common
 
             ask = dropin_common.ask_for(self.ws.app, target.room_id)

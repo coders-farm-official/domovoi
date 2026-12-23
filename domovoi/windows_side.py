@@ -527,12 +527,16 @@ def _shown_log(path: object) -> object:
     """A Windows log path as the version answer may carry it. Whole only in
     Domovoi's own ProgramData folder, where the tray's Setup logs are; any
     other path is cut to its file name, so a home folder (and the account
-    name in it) never leaves the PC. Anything else (a Mac path, None) as is."""
+    name in it) never leaves the PC; a path that doesn't end in a log file's
+    name is dropped (a folder's name may be the account's). Anything else (a
+    Mac path, None) as is."""
     if not isinstance(path, str) or not _LOG_RE.match(path):
         return path
     p = PureWindowsPath(path)
     ours = tuple(x.lower() for x in p.parts[1:3]) == ("programdata", "domovoi") and ".." not in p.parts
-    return path if ours else p.name
+    if ours:
+        return path
+    return p.name if p.suffix.lower() in (".log", ".txt") else None
 
 
 def read_result() -> dict | None:

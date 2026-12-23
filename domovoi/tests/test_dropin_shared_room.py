@@ -117,6 +117,71 @@ async def test_a_yes_from_a_speaker_that_cant_cancel_echo_opens_nothing():
     assert dropin_common.ask_for(app, "kitchen")["outcome"] == dropin_common.ASK_DECLINED
 
 
+def _second(app, room_id: str, satellite_id: str) -> StreamSession:
+    """A second live satellite of ``room_id``, not its speaker."""
+    sess = StreamSession(FakeWS(app), room_id)
+    sess.satellite_id = satellite_id
+    sess.token_authenticated = True
+    app.state.active_satellites[satellite_id] = sess
+    app.state.satellite_full_duplex[satellite_id] = True
+    return sess
+
+
+@pytest.mark.parametrize("how", ["speaker says hang up", "dashboard"])
+async def test_a_call_a_second_satellite_holds_can_be_hung_up(how, monkeypatch):
+    from domovoi import main as core_main
+    from domovoi.models import Response
+
+    app = make_app()
+    app.state.active_satellites = {}
+    speaker = _room(app, "office", "desk_pi", False)
+    second = _second(app, "office", "second_pi")
+    kitchen = _room(app, "kitchen", "kitchen", True)
+    await second._begin_dropin(kitchen)
+    assert second.dropin_peer is kitchen
+    if how == "dashboard":
+        monkeypatch.setattr(core_main.app.state, "active_sessions", app.state.active_sessions, raising=False)
+        monkeypatch.setattr(core_main.app.state, "active_satellites", app.state.active_satellites,
+                            raising=False)
+        got = await core_main.admin_dropin_end(core_main._AdminDropInEndBody(room_id="office"), None)
+        assert got == {"ended": True, "peer": "kitchen"}
+    else:
+        await speaker._handle_dropin_action(Response(text="Hanging up.", dropin_action="end"))
+    assert second.dropin_peer is None and kitchen.dropin_peer is None
+    assert app.state.active_dropins == {}
+
+
+@pytest.mark.parametrize("cancels", [True, False])
+async def test_a_yes_connects_the_satellite_that_asked(cancels):
+    """Not its room's speaker; and nobody at all when the asker no longer
+    can."""
+    from domovoi import dropin_common
+    from domovoi.models import Response
+
+    app = make_app()
+    app.state.active_satellites = {}
+    speaker = _room(app, "office", "desk_pi", True)
+    asker = _second(app, "office", "second_pi")
+    kitchen = _room(app, "kitchen", "kitchen", True)
+    app.state.satellite_full_duplex["second_pi"] = cancels
+    said: list[str] = []
+
+    async def say(text, **_kw):
+        said.append(text)
+        return True
+
+    asker.say_call_line = say
+    dropin_common.note_ask(app, "kitchen", "office", caller=asker)
+    await kitchen._handle_dropin_action(Response(text="Okay.", dropin_action="accept", dropin_room="office"))
+    try:
+        assert speaker.dropin_peer is None
+        assert kitchen.dropin_peer is (asker if cancels else None)
+        assert said == ([] if cancels else ["The call didn't connect."])
+    finally:
+        if kitchen.dropin_peer is not None:
+            await kitchen._end_dropin(ended_by="kitchen")
+
+
 async def test_the_snapshot_answers_a_room_with_its_speakers_flag(monkeypatch):
     """The dashboard and the phone apps ask the snapshot by room id."""
     from domovoi import main as core_main

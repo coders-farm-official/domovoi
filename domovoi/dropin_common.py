@@ -219,6 +219,18 @@ def side_cancels_echo(state: Any, side: Any) -> bool:
     return satellite_cancels_echo(state, side, side.room_id)
 
 
+def call_holder(app: Any, room_id: str) -> Any | None:
+    """The room's session that is in a call, or None. In a room of several
+    the call is held by the satellite that asked or answered, which needn't
+    be the room's speaker."""
+    speaker = app.state.active_sessions.get(room_id)
+    live = (getattr(app.state, "active_satellites", None) or {}).values()
+    for sess in (speaker, *(s for s in list(live) if getattr(s, "room_id", None) == room_id)):
+        if getattr(sess, "dropin_peer", None) is not None:
+            return sess
+    return None
+
+
 def dropin_feasibility(
     app: Any, initiator_room: str, target_room: str, *, initiator_satellite: str | None = None,
 ) -> str:
