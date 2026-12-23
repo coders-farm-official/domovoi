@@ -33,10 +33,16 @@ DC_VERSION=$(sed -n 's/^DC_VERSION=//p' "$here/sources.sh")
 suffix=${DC_RELEASE_SUFFIX:-}
 platforms=${DC_RELEASE_PLATFORMS:-all}
 case $platforms in all | ios) ;; *) die "DC_RELEASE_PLATFORMS is all or ios" ;; esac
+# The name says what it holds: an iOS-only release is -apple<N>, and a full
+# (all-platform) release has no suffix. Anything else is refused.
+case $platforms in
+  ios) [[ $suffix =~ ^-apple[0-9]+$ ]] || die "an iOS-only release needs DC_RELEASE_SUFFIX=-apple<N>, not '$suffix'" ;;
+  all) [ -z "$suffix" ] || die "DC_RELEASE_SUFFIX is only for an iOS-only release (DC_RELEASE_PLATFORMS=ios)" ;;
+esac
 tag="domovoi-calls-$DC_VERSION$suffix"
 android=$repo/android/native/domovoi-calls
 ios=$repo/ios/Vendor/domovoi-calls
-grep -q "/$tag\"" "$ios/Package.swift" || die "ios/Vendor/domovoi-calls/Package.swift doesn't name $tag (release)"
+grep -qF "/$tag\"" "$ios/Package.swift" || die "ios/Vendor/domovoi-calls/Package.swift doesn't name $tag (release)"
 [ "$platforms" = ios ] || grep -q "domovoi-calls $DC_VERSION\|libdomovoi_calls.so $DC_VERSION" "$android/BUILD-INFO.txt" \
   || die "android/native/domovoi-calls/BUILD-INFO.txt isn't $DC_VERSION's: build-android.sh --install"
 
