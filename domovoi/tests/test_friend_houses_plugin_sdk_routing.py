@@ -274,8 +274,13 @@ def test_an_image_body_is_checked_at_the_wire() -> None:
 # ─── on_friends_changed ──────────────────────────────────────────────────
 
 
+async def _friends_changed_done() -> None:
+    """Every waiting or running on_friends_changed call, finished."""
+    await asyncio.gather(*[t for t in pm._TASKS if t.get_name() == "friend-houses-friends-changed"])
+
+
 async def test_friends_changed_runs_once_for_a_change(house, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(pm, "FRIENDS_CHANGED_DELAY_SEC", 0.3)
+    monkeypatch.setattr(pm, "FRIENDS_CHANGED_DELAY_SEC", 0.01)
     await add_friend("fa", tmp=tmp_path)
     calls: list[int] = []
 
@@ -284,9 +289,22 @@ async def test_friends_changed_runs_once_for_a_change(house, tmp_path, monkeypat
 
     house.api.on_friends_changed(changed)
     await pm.set_pair("fa", "games", False)
+    await _friends_changed_done()
+    assert calls == [1]
+
+    # Coalescing, with no await between the changes: how long they take can't
+    # matter. (With set_pair as the first change, a slow runner spent longer
+    # than the delay finishing it, and the next change rightly ran again.)
+    calls.clear()
+    pm.friends_changed(["games"])
     pm.friends_changed(["games"])                 # coalesced with the first
+    pm.friends_changed()                          # all of them: coalesced too
     pm.friends_changed(["garden"])                # not this plugin
-    await asyncio.sleep(0.6)
+    await _friends_changed_done()
+    assert calls == [1]
+
+    pm.friends_changed(["garden"])
+    await _friends_changed_done()
     assert calls == [1]
 
 
