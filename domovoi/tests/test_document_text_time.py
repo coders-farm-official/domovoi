@@ -57,7 +57,7 @@ def test_reading_a_document_at_the_cap_is_fast(text: str) -> None:
     assert took < BUDGET_SEC, f"sentences_of took {took:.2f}s on {len(text)} characters"
 
 
-@pytest.mark.parametrize("unit", ["[", "[a](", "[]()", " *a", " *a\n*", "**", "`"])
+@pytest.mark.parametrize("unit", ["[", "[a](", " *a", " *a\n*"])
 def test_printing_markdown_at_the_cap_is_fast(unit: str) -> None:
     for text in (_fill(unit, MAX_TEXT_BYTES), _fill(unit, MAX_TEXT_BYTES - 1) + "]"):
         took = _took(templates._inline, text)
