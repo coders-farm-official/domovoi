@@ -615,8 +615,10 @@ async def test_known_facts_are_never_offered(db_session) -> None:
         db_session,
     )
     await db_session.commit()
-    assert "you work nights" in response.text.lower()
-    assert "name" not in response.text.lower() and "waffle" not in response.text.lower()
+    # The offer alone: the stub's answer before it echoes the profile.
+    offer = response.text.lower().split("by the way")[1]
+    assert "you work nights" in offer
+    assert "name" not in offer and "waffle" not in offer
     statuses = dict(
         (
             await db_session.execute(
