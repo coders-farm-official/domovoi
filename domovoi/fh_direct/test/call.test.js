@@ -638,3 +638,101 @@ test('a call\'s quick probe reuses the router it last found; natpmpc gets 3 s, n
     await h.shutdown()
   }
 })
+
+// ─── A phone with no address the house can send to (the passive dial) and
+// the source rule for verified probes (#522) ─────────────────────────────
+
+const probe = require('../src/probe')
+const { MAX_LEARNED } = require('../src/link')
+
+test('a passive call: no phone address, the phone dials the house port; the house sends nothing first', { timeout: 30000 }, async () => {
+  const house = helper()
+  const phone = helper()
+  try {
+    const attempt = crypto.randomBytes(16).toString('hex')
+    const pp = await phone.call({ id: 1, op: 'prepare', attempt })
+    const ph = await house.call({ id: 1, op: 'prepare', attempt })
+    let sent = 0
+    const send = house.ep.send.bind(house.ep)
+    house.ep.send = (...a) => { sent++; return send(...a) }
+    const answering = house.call({ id: 2, op: 'attempt', attempt, initiator: false, remote_key: pp.public_key, remote_token: pp.token, remote: [], step: 'dial', delay_ms: 0, purpose: 'call' })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(sent, 0)
+    const dialling = phone.call({ id: 2, op: 'attempt', attempt, initiator: true, remote_key: ph.public_key, remote_token: ph.token, remote: [{ family: 4, kind: 'upnp', port: house.port, address: '127.0.0.1' }], step: 'dial', delay_ms: 0 })
+    const [rh, rp] = await Promise.all([answering, dialling])
+    assert.equal(rh.ok, true, JSON.stringify(rh))
+    assert.equal(rp.ok, true, JSON.stringify(rp))
+  } finally {
+    await house.shutdown()
+    await phone.shutdown()
+  }
+})
+
+// A house in a passive call attempt, with fake packets "from" any address:
+// which sources get an answer. loopbackOk is off, as in a real house.
+async function answeringHouse () {
+  const logs = []
+  const h = new Helper({
+    port: 0, write: () => {}, log: m => logs.push(m), router: noRouter, codec: () => fakeCodec(),
+    localAddresses: () => ({ lan: ['192.168.1.5'], ipv6: ['2a00:1450:4001::5'] })
+  })
+  h.start()
+  h.publicAddresses = new Set(['8.8.4.4', '2606:4700:4700::1111'])
+  const out = []
+  h.write = o => out.push(o)
+  const attempt = crypto.randomBytes(16)
+  await h.handle(JSON.stringify({ id: 1, op: 'prepare', attempt: attempt.toString('hex') }))
+  const token = Buffer.from(out[0].token, 'hex')
+  const phoneToken = crypto.randomBytes(32)
+  const running = h.handle(JSON.stringify({ id: 2, op: 'attempt', attempt: attempt.toString('hex'), initiator: false, remote_key: 'cd'.repeat(32), remote_token: phoneToken.toString('hex'), remote: [], step: 'dial', delay_ms: 0, purpose: 'call' }))
+  await settle()
+  const a = [...h.ep.attempts.values()][0]
+  const answered = []
+  h.ep.send = (family, buf, port, host) => { answered.push(host); return true }
+  const key = probe.tokenKey(phoneToken, token)
+  const from = (host, direction = probe.DIR.PROBE, port = 40000) => {
+    const family = host.includes(':') ? 6 : 4
+    h.ep._onMessage(family, probe.encode(key, direction, attempt, 1), { host, port })
+  }
+  const done = async () => { await h.shutdown(); await running }
+  return { h, a, from, answered, done, logs }
+}
+
+test('a verified probe from a private address, one of the house\'s own or a translator gets no answer', async () => {
+  const { a, from, answered, done } = await answeringHouse()
+  try {
+    const bad = ['192.168.1.9', '10.0.0.1', '100.64.3.4', '127.0.0.1', '169.254.1.1', '192.0.0.4',
+      '192.168.1.5', '8.8.4.4', '2a00:1450:4001::5', '2606:4700:4700:0:0:0:0:1111', 'fe80::1%eth0', 'fd00::1',
+      '64:ff9b::808:808', '64:ff9b:1::808:808', '2002:808:808::1', '2001::1']
+    for (const host of bad) from(host)
+    // A SELECT from a refused source never becomes the pair.
+    from('192.168.1.9', probe.DIR.SELECT)
+    assert.deepEqual(answered, [])
+    assert.equal(a.reflexive.size, 0)
+    assert.equal(a.refusedSources.rule, bad.length + 1)
+    assert.ok(a._finish, 'still waiting')
+    from('9.9.9.9')
+    from('2a00:1450:4001::7')
+    assert.deepEqual(answered, ['9.9.9.9', '2a00:1450:4001::7'])
+  } finally {
+    await done()
+  }
+})
+
+test('one attempt learns only so many addresses; past that there is no answer', async () => {
+  const { a, from, answered, done } = await answeringHouse()
+  try {
+    for (let i = 1; i <= MAX_LEARNED; i++) from(`9.9.9.${i}`)
+    assert.equal(answered.length, MAX_LEARNED)
+    from('9.9.9.200')
+    from('9.9.9.200', probe.DIR.SELECT)
+    from('9.9.9.1', probe.DIR.PROBE, 40001) // another port is another address
+    assert.equal(answered.length, MAX_LEARNED)
+    assert.equal(a.refusedSources.limit, 3)
+    assert.ok(a._finish, 'the SELECT of an unlearned source chose nothing')
+    from('9.9.9.1') // a learned one still is
+    assert.equal(answered.length, MAX_LEARNED + 1)
+  } finally {
+    await done()
+  }
+})
