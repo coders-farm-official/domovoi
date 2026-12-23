@@ -308,6 +308,31 @@ async def post_admin_bytes(
     return r.status_code, r.content, dict(r.headers)
 
 
+async def post_admin_raw(
+    path: str,
+    content: bytes,
+    params: dict[str, Any] | None = None,
+    timeout: float = 90.0,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, Any]:
+    """POST a file as the body of a core admin endpoint. Same answer and
+    failure value as :func:`post_admin`."""
+    url = f"{domovoi_url().rstrip('/')}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            r = await client.post(
+                url, content=content, params=params,
+                headers={**(headers or {}), "Content-Type": "application/zip"},
+            )
+    except Exception as e:
+        log.warning("admin POST(raw) %s failed: %s", path, e)
+        return 0, None
+    try:
+        return r.status_code, r.json()
+    except Exception:
+        return r.status_code, r.text
+
+
 async def get_admin_bytes(
     path: str,
     timeout: float = 30.0,

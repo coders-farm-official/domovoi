@@ -879,6 +879,14 @@ async def test_a_core_that_is_down_is_a_plain_502(monkeypatch) -> None:
 
     monkeypatch.setattr(chat_api, "_core_client", lambda: _Down())
     install_fake_db(monkeypatch, admin=False)
+    # The thread check comes first: let it pass, so this test doesn't depend
+    # on an earlier test having made thread 1.
+    from domovoi import chat_access
+
+    async def thread_ok(*_a, **_kw):
+        return SimpleNamespace(id=1)
+
+    monkeypatch.setattr(chat_access, "thread_for", thread_ok)
     async with _web() as web:
         r = await web.post(
             "/api/chat/threads/1/voice",
