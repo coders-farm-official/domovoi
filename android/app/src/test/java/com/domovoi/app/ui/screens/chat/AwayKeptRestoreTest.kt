@@ -151,6 +151,13 @@ class AwayKeptRestoreTest {
         assertTrue(main("AndroidManifest.xml").readText().contains("android:allowBackup=\"false\""))
     }
 
+    @Test fun settingUpAgainAtHomeKeepsWhatWaitsAndOnlyARealWipeTellsTheStore() {
+        val prefs = main("java/com/domovoi/app/data/Prefs.kt").readText()
+        assertTrue(prefs.contains("writeAwayEnrolment(server, e, houseGone = e == null)"))
+        assertTrue(prefs.contains("writeAwayEnrolment(server, null, houseGone = false)"))
+        assertTrue(prefs.contains("if (houseGone) com.domovoi.app.away.AwayLinks.houseGone(clean)"))
+    }
+
     @Test fun theStoreIsWiredToTheHouseGoingAndToNotMeAndOnlySealedUnderAKeystoreKey() {
         val app = main("java/com/domovoi/app/AppContainer.kt").readText()
         assertTrue(app.contains("AwayLinks.onHouseGone(awayKept::forget)"))

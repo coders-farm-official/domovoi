@@ -606,7 +606,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                             // The house said no (away chat off, not set up): at once.
                             entry.sending = false
                             entry.failed = AwayText.forBye(l.byeCode)
-                            entry.retryable = false
+                            entry.retryable = l.byeCode != "revoked"
                             outcome = AwayAttempt.Refused
                         }
                     } else {
@@ -683,7 +683,8 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             entries.filter { it.sending }.forEach {
                 it.sending = false
                 it.failed = AwayText.NOT_SET_UP
-                it.retryable = false
+                // Still kept (being set up again): it can be sent after.
+                it.retryable = app.awayKept.forHouse(house).any { k -> k.clientId == it.clientId }
             }
         }
     }

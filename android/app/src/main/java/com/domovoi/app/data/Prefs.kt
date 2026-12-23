@@ -1427,10 +1427,18 @@ class Prefs(
 
     /** Written at once (commit): the house answered for these keys only. */
     @Synchronized
-    override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean {
+    override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean =
+        writeAwayEnrolment(server, e, houseGone = e == null)
+
+    /** The at-home check setting away chat up again: the keys go, the house
+     *  does not (unsent messages stay). */
+    @Synchronized
+    override fun dropAwayKeysForSetUpAgain(server: String): Boolean = writeAwayEnrolment(server, null, houseGone = false)
+
+    private fun writeAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?, houseGone: Boolean): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (e == null) awayWipes++
-        if (e == null) com.domovoi.app.away.AwayLinks.houseGone(clean)
+        if (houseGone) com.domovoi.app.away.AwayLinks.houseGone(clean)
         // Any wipe of the enrolment (chat off, unpair, ...) resets the DAC2 pin.
         if (e == null) clearAwayPin(clean)
         if (clean.isBlank()) return false
