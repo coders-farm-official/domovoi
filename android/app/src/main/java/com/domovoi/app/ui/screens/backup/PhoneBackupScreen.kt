@@ -32,7 +32,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -50,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.domovoi.app.LocalApp
@@ -78,10 +76,10 @@ import com.domovoi.app.backup.mediaLocationMatters
 import com.domovoi.app.backup.mediaReadPermissions
 import com.domovoi.app.backup.pendingOf
 import com.domovoi.app.backup.pickedFolderKey
-import com.domovoi.app.calls.CallDialog
 import com.domovoi.app.net.HouseholdLock
 import com.domovoi.app.net.LocalSharedScreen
 import com.domovoi.app.ui.components.DomovoiCard
+import com.domovoi.app.ui.components.FullScreenPage
 import com.domovoi.app.ui.components.LoadingState
 import com.domovoi.app.ui.components.SectionLabel
 import com.domovoi.app.ui.theme.Domovoi
@@ -107,9 +105,7 @@ import java.io.IOException
 /** Phone backup as a page over the screen that opened it. */
 @Composable
 fun PhoneBackupOverlay(onClose: () -> Unit) {
-    CallDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Domovoi.colors.canvas) { PhoneBackupScreen(onClose) }
-    }
+    FullScreenPage(onClose) { PhoneBackupScreen(onClose) }
 }
 
 /** What the house said to `/status`. */
@@ -149,7 +145,9 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
     // once and the new house's loads (it was shown for a few seconds).
     var view by remember(base) { mutableStateOf<HouseView>(HouseView.Loading) }
     LaunchedEffect(base, reload, running) {
-        if (running) return@LaunchedEffect
+        // A run doesn't re-read the house. A screen opened during one still
+        // reads it once, or it would show only a spinner until the run ends.
+        if (running && view is HouseView.Ready) return@LaunchedEffect
         view = when {
             base.isBlank() || token.isNullOrBlank() || HouseholdLock.roomModeActive || shared -> view
             else -> try {
@@ -385,6 +383,8 @@ private fun SummaryCard(
     var toBackUp by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(folders, running, house, access) {
         toBackUp = null
+        // Not shown during a run: the progress line counts differently.
+        if (running) return@LaunchedEffect
         if (folders.isEmpty()) {
             toBackUp = "Choose a folder first"
             return@LaunchedEffect
@@ -422,9 +422,9 @@ private fun SummaryCard(
         Spacer(Modifier.height(10.dp))
         Fact("Space on the house", BackupWords.houseSpace(status))
         Fact("Space on this phone", phoneFree?.let { "${BackupWords.size(it)} free" } ?: "unknown")
-        Fact("To back up", toBackUp ?: "counting…")
+        if (!running) Fact("To back up", toBackUp ?: "counting…")
         Spacer(Modifier.height(6.dp))
-        Text(BackupWords.limitLine(status, makesCopies), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+        Text(BackupWords.limitLine(status, makesCopies, running), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
         status.limit_message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.warn) }
         Spacer(Modifier.height(6.dp))
         Text(if (makesCopies) BackupWords.COPIES else BackupWords.ANDROID_8, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
@@ -479,6 +479,10 @@ private fun RunCard(
                     )
                 } else {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Domovoi.colors.brand)
+                }
+                if (progress?.phase == BackupProgress.SENDING) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(BackupWords.SENDING_COUNTS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onStop) { Text("stop") }

@@ -1120,7 +1120,7 @@ The navigation is grouped as the dashboard's sidebar is (`Routes.kt`
 `DefaultNav`, one table; `navTree` is the one resolver, ready for a
 person's own sidebar, `NavOverride`, which nothing edits yet): Chat, then
 **Media** (Music, Podcasts, Audiobooks, Videos, and the radio and image
-plugins' Stations and Images) and **Tools** (News, Calendar, Files). A
+plugins' Stations and Image Gen) and **Tools** (News, Calendar, Files). A
 group with one visible screen shows it on its own; a group with none is
 not there. The grid shows the same groups as small headings.
 List→detail screens stack full-screen. Medium gets a navigation rail
@@ -1534,7 +1534,7 @@ A plugin can't add anything to the app: the app runs no plugin code and
 renders no plugin pages. The app fetches `GET /api/capabilities` from the
 web backend at connect (and again whenever the state WebSocket
 reconnects). Its own screens for Coders Farm's plugins (Stations for the
-radio plugin, Images for the image plugin) are compiled in but *hidden*
+radio plugin, Image Gen for the image plugin) are compiled in but *hidden*
 unless the manifest lists that exact plugin (slug and publisher Coders
 Farm) declaring the capability — e.g. the Stations screen renders only
 while the radio plugin declares `"stations"` (`AppScreenPlugins`,
