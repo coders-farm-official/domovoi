@@ -5294,6 +5294,17 @@
               ],
               "title": "Cursor"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(best|newest|oldest)$",
+              "default": "best",
+              "title": "Sort"
+            }
           }
         ],
         "responses": {
@@ -5790,6 +5801,49 @@
         }
       }
     },
+    "/api/faces/face/{face_id}/thumb": {
+      "get": {
+        "tags": [
+          "faces"
+        ],
+        "summary": "Face Thumb",
+        "description": "``204`` with ``no-store`` until the picture is made\n(``media_thumbs.ready`` then names ``{\"kind\": \"face\", \"path\": \"<id>\"}``).\nNever kept for good: the browser asks each time (``304`` while it is\nthe same), so a forgotten face or faces off stops being shown.",
+        "operationId": "face_thumb_api_faces_face__face_id__thumb_get",
+        "parameters": [
+          {
+            "name": "face_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 4611686018427387904,
+              "minimum": 1,
+              "title": "Face Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/faces/groups/{group_id}/name": {
       "post": {
         "tags": [
@@ -6266,6 +6320,17 @@
               "minimum": 1,
               "default": 40,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(newest|oldest)$",
+              "default": "newest",
+              "title": "Sort"
             }
           }
         ],
@@ -30187,10 +30252,10 @@
                   "type": "null"
                 }
               ],
-              "description": "The thumbnail's cache key: makes the answer immutable",
+              "description": "The thumbnail's cache key, or the `v` a list gave with the file: makes the answer immutable",
               "title": "V"
             },
-            "description": "The thumbnail's cache key: makes the answer immutable"
+            "description": "The thumbnail's cache key, or the `v` a list gave with the file: makes the answer immutable"
           }
         ],
         "responses": {
