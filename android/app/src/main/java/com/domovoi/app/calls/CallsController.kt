@@ -299,7 +299,9 @@ class CallsController(
 
     /** A listen's answer on an away link: whether to keep it ([AwayCallGate]). */
     private fun keepListen(server: String, answer: ListenAnswer): Boolean {
-        _awayHouse.value = AwayHouse(AwayReach.Reachable, audio = answer.audio)
+        // What the screen shows is the house the app is on now, only.
+        val current = norm(server) == norm(serverKey())
+        if (current) _awayHouse.value = AwayHouse(AwayReach.Reachable, audio = answer.audio)
         // The house itself, over the away link, saying it carries calls now:
         // newer than what was read at home.
         if (answer.calls == 1 && answer.audio) {
@@ -307,16 +309,17 @@ class CallsController(
         }
         answer.rooms?.let { settings.edit().putString(KEY_ROOMS + norm(server), CallRoom.encode(it)).apply() }
         return AwayCallGate.shown(answer, houseCalls(server), DirectCallMedia.available).also { shown ->
-            _awayCallsReady.value = shown
+            if (current) _awayCallsReady.value = shown
             // Its STUN list, for the next call's own lookup (the house the
             // app is on now only).
-            if (norm(server) == norm(serverKey())) away.listened(answer)
+            if (current) away.listened(answer)
         }
     }
 
     /** How an away listen ended, for the header: the house refused it (its
      *  own sentence), or the link to it dropped. */
-    private fun noteListenEnd(end: StreamEnd) {
+    private fun noteListenEnd(server: String, end: StreamEnd) {
+        if (norm(server) != norm(serverKey())) return
         when (end) {
             is StreamEnd.Refused -> _awayHouse.value = AwayHouse(AwayReach.Reachable, refused = end.line)
             is StreamEnd.Dropped -> _awayHouse.value = AwayHouse(AwayReach.Unreachable)
@@ -459,7 +462,7 @@ class CallsController(
                 val wait = if (!kept) {
                     IN_APP_RETRY_MS
                 } else {
-                    noteListenEnd(end)
+                    noteListenEnd(server, end)
                     when (val next = AwayRingLink.after(end, attempt)) {
                         is AwayRingLink.Next.Stop -> {
                             attempt = 0
@@ -497,7 +500,7 @@ class CallsController(
         house = _awayHouse.value,
         rooms = learnedRooms(),
         busy = busy(),
-    )
+    ) ?: CallWhy.CHECKING.takeUnless { _awayCallsReady.value && awayCallingShown }
 
     /** Read the house's rooms (at home) and keep the ones a call can reach. */
     private suspend fun refreshRooms(server: String) {
@@ -556,7 +559,7 @@ class CallsController(
             onEvent = { ev -> onAwayEvent(ev, awayLink?.link) },
             inCall = ::inCall,
             say = { _status.value = it },
-            onEnd = { noteListenEnd(it) },
+            onEnd = { noteListenEnd(server, it) },
         )
         awayLink = link
         awayJob = scope.launch {
@@ -626,6 +629,7 @@ class CallsController(
         if (HouseholdLock.roomModeActive) {
             stopLine()
             stopAwayLink()
+            endLiveCall()
             CallRingService.stop(context)
             _status.value = CallsText.ROOM_MODE
         }
@@ -900,6 +904,10 @@ class CallsController(
             callLive.distinctUntilChanged().collect { live -> if (live) CallLiveService.start(context) }
         }
         scope.launch { watchLoop() }
+        // Unpaired: a call left running ends with the pairing.
+        scope.launch {
+            prefs.deviceToken.collect { if (it.isNullOrBlank()) endLiveCall() }
+        }
     }
 
     companion object {

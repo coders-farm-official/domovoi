@@ -112,10 +112,13 @@ class DropinCallClient(
 
     /** The microphone, once per call: a drop-in opens it with the socket,
      *  an answered call only at the house's `dropin_start`. */
-    private fun startMic() {
-        if (micStarted) return
-        micStarted = true
-        audio.startMic("dropin-mic") { buf, n -> ws?.send(buf.toByteString(0, n)) }
+    private fun startMic(mine: Int) = synchronized(this) {
+        // Checked under the same lock as [teardown]: a hang-up on another
+        // thread can't be followed by the microphone opening.
+        if (mine == generation && !micStarted) {
+            micStarted = true
+            audio.startMic("dropin-mic") { buf, n -> ws?.send(buf.toByteString(0, n)) }
+        }
     }
 
     /** [fallbackPeer]: who the call is with when the house doesn't say;
@@ -131,7 +134,7 @@ class DropinCallClient(
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (mine != generation) return
                     // A call's audio waits for the proof and the house's start.
-                    if (proof == null) startMic()
+                    if (proof == null) startMic(mine)
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -156,7 +159,7 @@ class DropinCallClient(
                             val peer = obj["peer_label"]?.jsonPrimitive?.contentOrNull
                                 ?: obj["peer_room"]?.jsonPrimitive?.contentOrNull ?: fallbackPeer
                             _state.value = CallState.Live(peer)
-                            if (proof != null) startMic()
+                            if (proof != null) startMic(mine)
                         }
                         "dropin_end" -> {
                             val reason = obj["reason"]?.jsonPrimitive?.contentOrNull ?: "ended"
@@ -235,6 +238,7 @@ class DropinCallClient(
         _state.value = CallState.Idle
     }
 
+    @Synchronized
     private fun teardown() {
         generation++
         micLease?.close()

@@ -87,6 +87,7 @@ internal fun AwayCallButton() {
     val context = LocalContext.current
     val toast = LocalToast.current
     val house by calls.awayHouse.collectAsState()
+    val ready by calls.awayCallsReady.collectAsState()
     var open by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<CallRoom?>(null) }
 
@@ -132,7 +133,7 @@ internal fun AwayCallButton() {
 
     if (open) {
         // Read again as the link's news arrives.
-        val why = remember(house) { calls.whyNotCall() }
+        val why = remember(house, ready) { calls.whyNotCall() }
         AlertDialog(
             onDismissRequest = { open = false },
             title = { Text(if (why == null) "Call a room" else "Can't call yet") },

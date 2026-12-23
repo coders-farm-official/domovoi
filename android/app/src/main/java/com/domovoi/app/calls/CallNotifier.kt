@@ -126,6 +126,15 @@ class CallNotifier(private val context: Context) {
             )
         }
 
+        /** Whether a call that is on can show its notification. */
+        fun canShowLive(context: Context): Boolean {
+            createChannels(context)
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+            if (!nm.areNotificationsEnabled()) return false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+            return nm.getNotificationChannel(CHANNEL_LIVE)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
+
         /** Whether an incoming call can show (notifications allowed, and its
          *  channel not turned off). */
         fun canRing(context: Context): Boolean {
@@ -173,7 +182,15 @@ class CallNotifier(private val context: Context) {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                // A locked phone doesn't say which room.
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(
+                    NotificationCompat.Builder(context, CHANNEL_LIVE)
+                        .setSmallIcon(R.drawable.ic_stat_domovoi)
+                        .setContentTitle("Domovoi call")
+                        .addAction(0, "Hang up", hangUp)
+                        .build(),
+                )
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(openCall(context))
                 .addAction(0, "Hang up", hangUp)

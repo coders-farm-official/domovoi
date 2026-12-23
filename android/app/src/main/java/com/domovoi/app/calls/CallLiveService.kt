@@ -34,6 +34,7 @@ class CallLiveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var watch: Job? = null
     private var done = false
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -42,6 +43,7 @@ class CallLiveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val c = calls
+        lastStartId = startId
         if (intent?.action == ACTION_HANG_UP) {
             c?.hangUp()
             return START_NOT_STICKY
@@ -57,8 +59,15 @@ class CallLiveService : Service() {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             else -> 0
         }
-        val started = runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(title ?: "Domovoi call"), types)
+        val n = notification(title ?: "Domovoi call")
+        var started = runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, n, types) }
+        if (started.isFailure && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Android refuses the microphone type to an app no longer on
+            // screen. A service started this way must still reach the
+            // foreground or Android ends the app.
+            started = runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            }
         }
         if (c == null || title == null || started.isFailure) {
             // Refused: the call stays on while the app is on screen.
@@ -88,7 +97,9 @@ class CallLiveService : Service() {
         watch?.cancel()
         watch = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Only up to the last start seen: one still on its way (the next
+        // call) is not torn down before it reaches the foreground.
+        stopSelf(lastStartId)
     }
 
     private fun notification(title: String) = CallNotifier.inCall(
