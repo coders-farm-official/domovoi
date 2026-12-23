@@ -315,13 +315,64 @@ def test_the_tray_counts_as_running_for_two_minutes(monkeypatch) -> None:
     assert windows_side.tray_seen()["version"] is None
 
 
+TRAY_LOG = "C:\\ProgramData\\Domovoi\\updates\\20261022-213000-0a1b2c3d\\setup.log"
+
+
+@pytest.mark.parametrize(("sent", "shown"), [
+    (TRAY_LOG, TRAY_LOG),
+    (TRAY_LOG.lower(), TRAY_LOG.lower()),
+    ("C:\\Users\\alex\\AppData\\Local\\Temp\\Setup Log.txt", "Setup Log.txt"),
+    ("D:\\Profiles\\alex\\setup.log", "setup.log"),
+    ("C:\\ProgramData\\Domovoi\\..\\..\\Users\\alex\\setup.log", "setup.log"),
+    ("C:\\Users/alex/setup.log", "setup.log"),
+    ("C:\\Users\\alex\\", None),
+    ("C:\\Users\\alex", None),
+])
+def test_the_version_answers_log_path_never_names_a_home_folder(sent, shown) -> None:
+    doc = windows_side.record_result({"outcome": "failed", "log": sent}, None)
+    assert doc["log"] == shown
+    assert windows_side.read_result()["log"] == shown
+
+
+@pytest.mark.parametrize(("sent", "shown"), [
+    ("Access to the path 'C:\\Users\\alex\\AppData\\x' is denied.",
+     "Access to the path '(a file on the PC)' is denied."),
+    ("Couldn't write C:\\Users\\John Smith\\Temp\\setup.log: full", "Couldn't write setup.log: full"),
+    ("Path 'C:\\Users\\O'Brien\\a.txt' is locked", "Path 'a.txt' is locked"),
+    ("no room in C:/Users/alex", "no room in (a file on the PC)"),
+    ("see C:\\ProgramData\\Domovoi\\updates\\setup.log", "see C:\\ProgramData\\Domovoi\\updates\\setup.log"),
+    ("\\\\nas\\alex\\thing failed", "(a file on the PC)"),
+    ("\\\\?\\C:\\Users\\alex\\f", "\\\\?\\(a file on the PC)"),
+    ("cp: /home/alex/x: denied", "cp: (a file on the PC): denied"),
+    ("cp: /mnt/c/Users/alex/a.log: denied", "cp: a.log: denied"),
+    ("cp: /c/Users/alex/thing: denied", "cp: (a file on the PC): denied"),
+    ("\\\\?\\UNC\\nas\\alex\\thing failed", "(a file on the PC)"),
+    ("The download from https://github.com/home/x failed", "The download from https://github.com/home/x failed"),
+    ("Setup ended without saying how it went.", "Setup ended without saying how it went."),
+])
+def test_the_details_paths_never_name_a_home_folder(sent, shown) -> None:
+    doc = windows_side.record_result({"outcome": "failed", "detail": sent}, None)
+    assert doc["detail"] == shown
+    assert windows_side.read_result()["detail"] == shown
+    assert "alex" not in shown.replace("https://", "") and "Smith" not in doc["detail"]
+
+
+def test_a_result_kept_by_an_older_core_is_cut_when_read() -> None:
+    windows_side.record_result({"outcome": "failed", "log": TRAY_LOG}, None)
+    path = windows_side.state_dir() / "result.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["log"] = "C:\\Users\\alex\\setup.log"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert windows_side.read_result()["log"] == "setup.log"
+
+
 def test_a_result_keeps_known_outcomes_and_plain_text_only() -> None:
     req, _ = windows_side.make_request(False)
     token = windows_side.claim_request(req["id"])
     doc = windows_side.record_result({"outcome": "repair_failed", "request_id": req["id"], "claim": token,
                                       "detail": "Setup failed\x1b[31m at venv", "log": "C:\\Users\\k\\setup.log",
                                       "version": "1.0.1"}, "v1.0.1")
-    assert doc["detail"] == "Setup failed[31m at venv" and doc["log"] == "C:\\Users\\k\\setup.log"
+    assert doc["detail"] == "Setup failed[31m at venv" and doc["log"] == "setup.log"
     assert windows_side.read_request() is None, "the request it answers is done"
     assert windows_side.read_result()["outcome"] == "repair_failed"
     doc = windows_side.record_result({"outcome": "declined", "log": "\\\\evil\\share\\x", "version": "x"}, None)

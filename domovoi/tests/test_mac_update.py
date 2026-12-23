@@ -37,7 +37,7 @@ MAC = {"schema": 1, "kind": "mac", "version": "1.1.0", "build_commit": C, "writt
        "updates": 1}
 WIN = {"schema": 1, "version": "1.0.0", "build_commit": C, "written_at": "2026-10-22T21:30:00Z"}
 MAC_LOG = "/Library/Application Support/Domovoi/updates/20261102-100000-0a1b2c3d/install.log"
-WIN_LOG = "C:\\Users\\alex\\AppData\\Local\\Domovoi\\updates\\20261022-213000-0a1b2c3d\\setup.log"
+WIN_LOG = "C:\\ProgramData\\Domovoi\\updates\\20261022-213000-0a1b2c3d\\setup.log"
 
 
 @pytest.fixture(autouse=True)

@@ -49,6 +49,7 @@ from typing import Any
 
 from domovoi import calls
 from domovoi.config import settings
+from domovoi.dropin_common import satellite_cancels_echo
 
 log = logging.getLogger(__name__)
 
@@ -465,12 +466,9 @@ def _room_cannot(state: Any, room_id: str) -> str | None:
     speaker = state.active_sessions.get(room_id)
     if speaker is None:
         return "room_offline"
-    # The flags are kept per satellite. The call opens the SPEAKER's
-    # microphone, which in a room of several needn't be the satellite with
-    # the room's id, so it must cancel echo too. (The room-id look-up is the
-    # one the drop-in bridge itself makes.)
-    full = state.satellite_full_duplex
-    if not full.get(room_id, False) or not full.get(getattr(speaker, "satellite_id", None) or room_id, False):
+    # The call opens the SPEAKER's microphone, which in a room of several
+    # needn't be the satellite with the room's id.
+    if not satellite_cancels_echo(state, speaker, room_id):
         return "room_no_aec"
     return None
 

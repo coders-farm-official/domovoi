@@ -54,6 +54,9 @@ class Intent(BaseModel):
 
 class Context(BaseModel):
     room_id: str | None = None
+    # The satellite that heard this turn (a room may hold several); None for
+    # a turn no satellite heard.
+    satellite_id: str | None = None
     session_id: UUID | None = None
     online: bool = True
     bot_name: str = "Domovoi"
@@ -385,6 +388,8 @@ class Response(BaseModel):
     dropin_action: Literal["request", "accept", "end", "call_person"] | None = None
     dropin_room: str | None = None
     dropin_peer_label: str | None = None
+    # "accept" only: the ask the yes answered. Nothing else is connected.
+    dropin_ask_id: str | None = None
     call_person: dict[str, Any] | None = None
     # A Q&A answer still being written (domovoi.spoken_answer.StreamedQA),
     # handed to a caller that asked for one (Context.stream_qa). ``text`` is

@@ -836,7 +836,7 @@ async def test_a_call_that_starts_and_ends_mid_capture_is_never_kept(turn, monke
     caller = StreamSession(_FakeWS(), "garage")  # type: ignore[arg-type]
     caller.ws.app.state.dropin_lock = asyncio.Lock()
     caller.ws.app.state.active_dropins = {}
-    caller.ws.app.state.satellite_full_duplex = {}
+    caller.ws.app.state.satellite_full_duplex = {"kitchen": True, "garage": True}
     for s in (sess, caller):
         monkeypatch.setattr(s, "_suppress_music_for", _no_music)
     await sess._on_control({"type": "utterance_start", "trigger": "wake_word"})
