@@ -1570,7 +1570,7 @@ gets no follow-on.
 A `play_url` of an internet stream made during a voice or chat turn is also
 watched: queued is not playing. If it isn't moving within about 20 seconds,
 the core stops the room and says so. A streaming-search provider's song is
-asked about ("Want me to try another version?"), and "yes" calls your
+asked about ("Should I try another version?"), and "yes" calls your
 `search` and then `stream` with another upload of it.
 On MPD failure you get a Response with no `music_action` and a spoken
 fallback. **Under `INTERNET_ACCESS=never`** a `stream_url` whose host is

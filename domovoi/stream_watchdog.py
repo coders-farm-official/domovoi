@@ -9,7 +9,7 @@ in the music colour while nobody is told (deferred #35, 2026-12).
 So a stream started by a voice or chat turn is watched. Within
 :data:`START_WINDOW_SEC` MPD must be playing that entry with its position
 moving. If it isn't, the room's music is stopped (the ring goes off), its
-music state is cleared and the room is asked whether to try another version.
+music state is cleared and the room is asked whether it should try another version.
 "Yes" plays a different upload (:meth:`MusicHandler._answer_stream_retry`),
 at most :data:`MAX_RETRIES` times.
 
@@ -34,6 +34,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 
+from domovoi import asking
 from domovoi.models import Response
 
 log = logging.getLogger(__name__)
@@ -52,12 +53,13 @@ BROKEN_POLLS = 2
 #: How long a failure waits for the room to stop talking or listening.
 ROOM_FREE_WAIT_SEC = 30.0
 MAX_RETRIES = 2
-#: How long "Want me to try another version?" stays answerable.
+#: How long "Should I try another version?" stays answerable.
 ASK_TTL_SEC = 45.0
 
 RETRY_KIND = "core.stream_retry"
 
-ASK_TEXT = "I couldn't play that one. Want me to try another version?"
+#: Asked in a room, so always with the spoken cue (domovoi/asking.py).
+ASK_TEXT = asking.ask(None, "I couldn't play that one. Should I try another version?")
 PLAIN_TEXT = "I couldn't play that one."
 LAST_TEXT = "I couldn't play that one either, so I'll leave it there."
 
@@ -355,6 +357,8 @@ async def _park_question(watch: _Watch, sess: Any) -> None:
                 "expires_at": time.time() + ASK_TTL_SEC,
             },
         )
+        # What "say that again", and asking once more, repeat.
+        await SessionRepository(s).set_context_key(session_id, "last_assistant_response", ASK_TEXT)
     # The answer's turn must read the session the question is parked in.
     sess.session_id = session_id
 

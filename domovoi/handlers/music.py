@@ -473,7 +473,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
     # garage?" (music_rooms.py). Only the first takes a free-text reply.
     confirmation_kinds = (
         MUSIC_CHOICE_KIND, ROOM_OR_TITLE_KIND, GENERIC_OR_TITLE_KIND,
-        # "Want me to try another version?" (domovoi/stream_watchdog.py).
+        # "Should I try another version?" (domovoi/stream_watchdog.py).
         stream_watchdog.RETRY_KIND,
     )
     choice_kinds = (MUSIC_CHOICE_KIND,)
@@ -1945,7 +1945,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
     async def _answer_stream_retry(
         self, data: dict, affirmative: bool, ctx: Context, session: AsyncSession,
     ) -> Response:
-        """The answer to "Want me to try another version?" about a stream
+        """The answer to "Should I try another version?" about a stream
         that never played (domovoi/stream_watchdog.py): another upload of
         the same song, never one already tried."""
         def reply(text: str) -> Response:

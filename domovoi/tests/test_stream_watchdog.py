@@ -356,7 +356,7 @@ async def test_the_question_is_parked_and_a_spoken_yes_reaches_it(
     app = _app()
     session = app.state.active_sessions[ROOM]
     player.fail_stream("relay")
-    await _play(app, player)
+    await _play(app, player, url="https://media.example.com/first")
     await _settle(app)
     assert session.said == [(wd.ASK_TEXT, True)]
     assert session.session_id is not None
@@ -381,16 +381,23 @@ def test_the_question_reaches_the_satellite_with_the_mic_open(monkeypatch) -> No
     from fastapi.testclient import TestClient
 
     from domovoi.main import app
-    from domovoi.tests.test_streaming import _FakeWhisper, _hello, _patch_pipeline
+    from domovoi.streaming import StreamSession
+    from domovoi.tests.test_streaming import _FakeTTS, _FakeWhisper, _hello, _patch_pipeline
 
-    _patch_pipeline(monkeypatch, whisper=_FakeWhisper())
+    async def _accept(self: Any, ctrl: Any) -> bool:
+        self.token_authenticated = True  # as a paired satellite's hello
+        return True
+
+    monkeypatch.setattr(StreamSession, "_validate_pairing", _accept)
+    monkeypatch.setattr(StreamSession, "_apply_wake_default", lambda self, reported: None)
+    _patch_pipeline(monkeypatch, whisper=_FakeWhisper(), tts=_FakeTTS())
     with TestClient(app) as client, client.websocket_connect("/v1/stream/office") as ws:
         _hello(ws, "office")
         sess = app.state.active_sessions["office"]
         sess.session_id = uuid4()
-        client.portal.start_task_soon(
-            partial(sess.announce, wd.ASK_TEXT, kind="user", question=True),
-        )
+        # Returns once the frames are out; a failure raises here instead of
+        # leaving the receive below waiting.
+        client.portal.call(partial(sess.announce, wd.ASK_TEXT, kind="user", question=True))
         frames: list[dict[str, Any]] = []
         while not frames or frames[-1].get("type") != "response_end":
             message = ws.receive()
