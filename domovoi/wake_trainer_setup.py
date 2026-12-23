@@ -437,6 +437,13 @@ async def _host_gpus() -> list[dict[str, Any]]:
             for g in gpus]
 
 
+def _other_gpu_note() -> str:
+    """What to say about an AMD or Intel card (training can't use it)."""
+    from domovoi.handlers import homelab
+
+    return homelab.other_gpu_note(homelab.other_gpu_vendors())
+
+
 def training_cpus(ncpu: int) -> float:
     """CPUs a training may use: the setting, else all but a quarter of the
     Docker host's (at least two left free). The wrapper's own rule
@@ -498,6 +505,7 @@ async def requirements(force: bool = False) -> dict[str, Any]:
         return _REQ_CACHE[1]
     info = await asyncio.to_thread(_docker_info)
     gpus = await _host_gpus()
+    other_gpu = "" if gpus else await asyncio.to_thread(_other_gpu_note)
     image = settings.wake_trainer_image
     present, label = (await asyncio.to_thread(_image_label, image)) if info.get("ok") else (False, None)
     src = await asyncio.to_thread(source_tree_id)
@@ -599,6 +607,8 @@ async def requirements(force: bool = False) -> dict[str, Any]:
     if gpus and probe is False:
         notes.append("The last check found Docker can't reach the GPU, so training runs "
                      "on the CPU.")
+    if other_gpu:
+        notes.append(other_gpu)
     if unsupported:
         # The one reason that matters: the memory, disk and GPU lines are
         # about a trainer that can't be built here.
