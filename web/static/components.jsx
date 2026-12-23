@@ -557,6 +557,25 @@ const readRouteTab = (route, page, tabs, fallback) => {
  * entry; Back, Forward and a link to another tab of this page move the tab
  * here; `rest` holds the markers after the tab (['setup']). An address for
  * another page leaves the tab alone (the page is on its way out). */
+/* A choice this browser remembers (a list's sort): React state kept in
+ * localStorage under `key`. Only a value in `allowed` is ever returned, so
+ * an old or hand-edited one is the default again; a browser that keeps
+ * nothing (private window) just doesn't remember. */
+const usePersistedState = (key, fallback, allowed) => {
+  const [value, setValue] = React.useState(() => {
+    try {
+      const v = localStorage.getItem(key);
+      if (v != null && allowed.includes(v)) return v;
+    } catch { /* not kept */ }
+    return fallback;
+  });
+  const set = React.useCallback((v) => {
+    setValue(v);
+    try { localStorage.setItem(key, v); } catch { /* not kept */ }
+  }, [key]);
+  return [value, set];
+};
+
 const useRouteTab = (page, tabs, fallback) => {
   const tabsRef = React.useRef(tabs);
   tabsRef.current = tabs;
@@ -5787,7 +5806,7 @@ Object.assign(window, {
   SHARED_SCREEN_HIDDEN, useSharedScreen,
   PHONE_BAR_DEFAULT, PHONE_BAR_MAX, PHONE_BAR_MIN, PhoneBarStore, usePhoneBar, phoneBarRoutes, phoneBarEdit,
   SETTINGS_TAB_ROUTES, PAGE_ROUTE_MOVES, settingsTabRoute, resolveRoute, routeParts, routePage, currentRoute,
-  readRouteTab, useRouteTab, tabSlug, settingsTabHref, openSettingsTab, SETUP_ROUTE, ACOUSTID_KEY_ROUTE,
+  readRouteTab, useRouteTab, usePersistedState, tabSlug, settingsTabHref, openSettingsTab, SETUP_ROUTE, ACOUSTID_KEY_ROUTE,
   SetupCodeWhere, useHostKind,
   relTime, fmtDur, webHref, LoginModal, PairModal, AuthModalHost,
   FirstRun, welcomeShows, FirstRunWelcome, FirstRunAllSet, copyToClipboard,

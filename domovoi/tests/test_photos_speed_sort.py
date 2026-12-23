@@ -1,0 +1,346 @@
+"""Photos: the grid and the face tiles load fast, and the order chosen is
+kept.
+
+* a list's ``v=`` lets the browser keep a thumbnail for good, and only the
+  thumbnail of exactly that file;
+* a JPEG is decoded small;
+* the newest photos' thumbnails are made before anyone asks, last of all
+  and only when nothing else is going on;
+* a face tile is a small picture of the face, not the whole photo;
+* the search and the Timeline can run oldest first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from domovoi.media_understanding import faces as F
+from domovoi.media_understanding import search
+from domovoi.tests.conftest import requires_db
+from web.backend.api import faces as faces_api
+from web.backend.api import images as images_api
+from web.backend.api import media_thumbs, thumb_prefetch
+from web.backend.api.files_security import MediaLibrary
+
+UTC = timezone.utc
+
+
+def _lib(root: Path, lib_id: str = "core:pictures") -> MediaLibrary:
+    return MediaLibrary(
+        id=lib_id, label=lib_id, kind="core", icon="image", kind_icon="folder", owner=None,
+        root_path=root, editable=True, importable=True, doc_editing=False, reindex_kind=None, present=True,
+    )
+
+
+@pytest.fixture
+def worker(monkeypatch, tmp_path):
+    w = media_thumbs.WORKER
+    w.reset()
+    media_thumbs.KNOWN.clear()
+    monkeypatch.setattr(w, "autostart", False)
+    monkeypatch.setattr(w, "gap_sec", 0.0)
+    monkeypatch.setattr(w, "on_ready", None)
+
+    async def no_sleep(_s):
+        return None
+
+    async def quiet():
+        return False
+
+    async def plain(_lib_id, _root, _target, make):
+        return await make()
+
+    monkeypatch.setattr(w, "sleep", no_sleep)
+    monkeypatch.setattr(w, "voice_busy", quiet)
+    monkeypatch.setattr(images_api.received_files, "unless_received", plain)
+    monkeypatch.setattr(images_api.core_settings, "image_thumbs_dir", str(tmp_path / "thumbs"))
+    yield w
+    w.reset()
+    media_thumbs.KNOWN.clear()
+
+
+def _jpeg(path: Path, size: tuple[int, int], orientation: int | None = None) -> Path:
+    from PIL import Image
+
+    im = Image.new("RGB", size, (20, 90, 160))
+    exif = Image.Exif()
+    if orientation:
+        exif[274] = orientation
+    path.parent.mkdir(parents=True, exist_ok=True)
+    im.save(path, "JPEG", exif=exif)
+    return path
+
+
+# ─── thumbnails ──────────────────────────────────────────────────────────
+
+
+def test_a_listed_thumbnail_is_kept_for_good_only_for_that_file(tmp_path, monkeypatch, worker) -> None:
+    pic = _jpeg(tmp_path / "Pictures" / "a.jpg", (800, 600))
+
+    async def resolve(_library_id):
+        return _lib(tmp_path / "Pictures")
+
+    monkeypatch.setattr(images_api, "_resolve_library", resolve)
+    st = pic.stat()
+    v = search.thumb_version(st.st_size, st.st_mtime)
+
+    def ask(**kw):
+        req = SimpleNamespace(headers={})
+        return asyncio.run(images_api.thumb(library_id="core:pictures", path="a.jpg",
+                                            size=kw.get("size", "m"), v=kw.get("v"), request=req))
+
+    for size in ("m", "xl"):
+        assert ask(size=size, v=v).status_code == 204
+        asyncio.run(worker.drain())
+        assert ask(size=size, v=v).headers["cache-control"] == media_thumbs.IMMUTABLE
+        assert ask(size=size, v="1-2").headers["cache-control"] == media_thumbs.REVALIDATE
+        assert ask(size=size).headers["cache-control"] == media_thumbs.REVALIDATE
+    # The file changes: the old words no longer mark it kept for good.
+    _jpeg(pic, (400, 300))
+    media_thumbs.KNOWN.clear()
+    ask(v=v)
+    asyncio.run(worker.drain())
+    assert ask(v=v).headers["cache-control"] == media_thumbs.REVALIDATE
+
+
+@pytest.mark.parametrize(("orientation", "want"), [(None, (320, 240)), (6, (240, 320))])
+def test_a_jpeg_thumbnail_is_the_right_size_and_upright(tmp_path, orientation, want) -> None:
+    from PIL import Image
+
+    src = _jpeg(tmp_path / "big.jpg", (4000, 3000), orientation)
+    assert images_api._make_thumb_outcome(src, tmp_path / "t.webp", 320) == "ok"
+    with Image.open(tmp_path / "t.webp") as im:
+        assert im.size == want
+
+
+# ─── ahead of time ───────────────────────────────────────────────────────
+
+
+def _job(key: str, log: list[str]) -> media_thumbs.Job:
+    async def run():
+        log.append(key)
+        return "ok"
+
+    return media_thumbs.Job(key=key, run=run, est_bytes=0)
+
+
+def test_background_jobs_run_after_every_request(worker) -> None:
+    ran: list[str] = []
+    worker.enqueue(_job("ahead-1", ran), background=True)
+    worker.enqueue(_job("ahead-2", ran), background=True)
+    worker.enqueue(_job("ahead-3", ran), background=True)
+    worker.enqueue(_job("asked", ran))
+    worker.enqueue(_job("ahead-3", ran))              # asked for: now a request
+    worker.enqueue(_job("ahead-3", ran), background=True)   # and stays one
+    assert not worker.quiet_for(0)
+    asyncio.run(worker.drain())
+    assert ran == ["ahead-3", "asked", "ahead-1", "ahead-2"]
+
+
+def test_quiet_means_no_request_for_a_while(worker, monkeypatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(worker, "clock", lambda: now[0])
+    assert worker.quiet_for(20)
+    worker.enqueue(_job("x", []), background=True)
+    asyncio.run(worker.drain())
+    assert worker.quiet_for(20), "background work is not a request"
+    worker.enqueue(_job("y", []))
+    asyncio.run(worker.drain())
+    now[0] += 5
+    assert not worker.quiet_for(20)
+    now[0] += 20
+    assert worker.quiet_for(20)
+
+
+def test_the_newest_photos_are_made_ahead_once(tmp_path, monkeypatch, worker) -> None:
+    root = tmp_path / "Pictures"
+    for n in ("a.jpg", "b.jpg"):
+        _jpeg(root / n, (640, 480))
+    (root / "notes.txt").write_text("x")
+
+    async def libs(_build):
+        return {"core:pictures": _lib(root)}
+
+    monkeypatch.setattr(media_thumbs, "libraries", libs)
+    rows = [("core:pictures", "a.jpg", 1, 1.0), ("core:pictures", "b.jpg", 1, 2.0),
+            ("core:pictures", "gone.jpg", 1, 3.0), ("core:pictures", "notes.txt", 1, 4.0),
+            ("core:pictures", "../outside.jpg", 1, 5.0), ("core:nowhere", "a.jpg", 1, 6.0)]
+    waits: list[float] = []
+
+    async def candidates():
+        return rows
+
+    async def sleep(s):
+        waits.append(s)
+        await worker.drain()
+
+    p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates)
+    assert asyncio.run(p.pass_once()) == 2
+    made = sorted((tmp_path / "thumbs" / "m").glob("*.webp"))
+    assert len(made) == 2
+    # Paced by what each one read.
+    assert any(w == pytest.approx((root / "a.jpg").stat().st_size * 60 / thumb_prefetch.BYTES_PER_MIN)
+               for w in waits)
+    # Nothing again, until a file changes.
+    assert asyncio.run(p.pass_once()) == 0
+    assert asyncio.run(thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates).pass_once()) == 0
+    # A library that isn't there is looked at again next time.
+    assert ("core:nowhere", "a.jpg", 1, 6.0) not in p.seen and rows[0] in p.seen
+    # The thumbnail made ahead is the one a tile is given.
+
+    async def resolve(_library_id):
+        return _lib(root)
+
+    monkeypatch.setattr(images_api, "_resolve_library", resolve)
+    resp = asyncio.run(images_api.thumb(library_id="core:pictures", path="a.jpg", size="m", v=None,
+                                        request=SimpleNamespace(headers={})))
+    assert resp.status_code == 200
+
+
+def test_nothing_is_made_ahead_while_a_page_is_asking(worker, monkeypatch) -> None:
+    now = [50.0]
+    monkeypatch.setattr(worker, "clock", lambda: now[0])
+    worker.enqueue(_job("tile", []))
+    asyncio.run(worker.drain())
+    order: list[str] = []
+
+    async def candidates():
+        return [("l", "a.jpg", 1, 1.0)]
+
+    async def sleep(s):
+        order.append("wait")
+        now[0] += s
+
+    p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates)
+
+    async def offer(_l, _r):
+        order.append("offer")
+        return 0
+
+    p.offer = offer  # type: ignore[method-assign]
+    asyncio.run(p.pass_once())
+    assert order.index("offer") >= 4 and now[0] >= 50.0 + thumb_prefetch.QUIET_SEC
+
+
+# ─── face tiles ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("orientation", [None, 6])
+def test_a_face_picture_is_the_face_and_small(tmp_path, orientation) -> None:
+    from PIL import Image, ImageDraw, ImageOps
+
+    # Upright, the picture is 1200 x 1600 with a red "face" near its top right.
+    up = Image.new("RGB", (1200, 1600), (10, 10, 200))
+    ImageDraw.Draw(up).rectangle((840, 160, 1079, 479), fill=(220, 20, 20))
+    exif = Image.Exif()
+    stored = up
+    if orientation == 6:                  # stored lying on its side
+        exif[274] = 6
+        stored = up.transpose(Image.Transpose.ROTATE_90)
+    src = tmp_path / "p.jpg"
+    stored.save(src, "JPEG", exif=exif, quality=95)
+    with Image.open(src) as check:
+        assert ImageOps.exif_transpose(check).size == (1200, 1600)
+    box = [840 / 1200, 160 / 1600, 240 / 1200, 320 / 1600]
+    assert faces_api._crop(src, tmp_path / "faces" / "f.webp", box) == "ok"
+    with Image.open(tmp_path / "faces" / "f.webp") as im:
+        assert im.size[0] == im.size[1] <= faces_api.CROP_EDGE
+        r, g, b = im.convert("RGB").getpixel((im.size[0] // 2, im.size[1] // 2))
+        assert r > 150 and g < 90 and b < 90, "the face is in the middle"
+    assert os.listdir(tmp_path / "faces") == ["f.webp"]
+
+
+def test_a_face_at_the_edge_and_a_broken_photo(tmp_path) -> None:
+    src = _jpeg(tmp_path / "p.jpg", (400, 300))
+    assert faces_api._crop(src, tmp_path / "e.webp", [0.95, 0.95, 0.05, 0.05]) == "ok"
+    (tmp_path / "bad.jpg").write_bytes(b"not a picture")
+    assert faces_api._crop(tmp_path / "bad.jpg", tmp_path / "b.webp", [0, 0, 1, 1]) == "failed"
+    assert not (tmp_path / "b.webp").exists()
+
+
+def test_forgetting_drops_the_cached_face_pictures(tmp_path, monkeypatch) -> None:
+    from domovoi.config import settings
+
+    monkeypatch.setattr(settings, "image_thumbs_dir", str(tmp_path))
+    (tmp_path / "faces").mkdir()
+    (tmp_path / "faces" / "x.webp").write_bytes(b"x")
+    (tmp_path / "m").mkdir()
+    F.drop_crops()
+    assert not (tmp_path / "faces").exists() and (tmp_path / "m").is_dir()
+
+
+def test_a_face_url_changes_with_the_photo_and_the_box() -> None:
+    v = F.face_version(10, 1.5, [0.1, 0.2, 0.3, 0.4])
+    assert v == F.face_version(10, 1.5, [0.1, 0.2, 0.3, 0.4])
+    assert v != F.face_version(11, 1.5, [0.1, 0.2, 0.3, 0.4])
+    assert v != F.face_version(10, 2.5, [0.1, 0.2, 0.3, 0.4])
+    assert v != F.face_version(10, 1.5, [0.2, 0.2, 0.3, 0.4])
+
+
+# ─── with the database ───────────────────────────────────────────────────
+
+
+from domovoi.tests.test_media_faces import _base as _face_base, _near, _photos, fh  # noqa: E402,F401
+from domovoi.tests.test_media_understanding import house  # noqa: E402,F401
+from domovoi.tests.test_photos_organize import _call, _item, ph  # noqa: E402,F401
+
+
+@requires_db
+async def test_the_timeline_and_the_search_run_oldest_first(ph) -> None:  # noqa: F811
+    base = datetime(2024, 3, 20, 12, tzinfo=UTC)
+    ids = [await _item(f"{i}.jpg", taken=base + timedelta(days=i * 20)) for i in range(5)]
+
+    async def walk(path: str, **params):
+        seen: list[int] = []
+        r = (await _call("GET", path, "ben", params={"limit": 2, **params})).json()
+        seen += [i["id"] for i in r["items"]]
+        assert all(i["v"] for i in r["items"])
+        while r["has_more"]:
+            r = (await _call("GET", path, "ben",
+                             params={"limit": 2, "cursor": r["next_cursor"], **params})).json()
+            seen += [i["id"] for i in r["items"]]
+        return seen
+
+    assert await walk("/api/photos/timeline") == ids[::-1]
+    assert await walk("/api/photos/timeline", sort="oldest") == ids
+    assert await walk("/api/media/search", sort="oldest") == ids
+    assert await walk("/api/media/search", sort="newest") == ids[::-1]
+    # A month jump: oldest first from the start of that month on.
+    r = (await _call("GET", "/api/photos/timeline", "ben", params={"sort": "oldest", "month": "2024-05"})).json()
+    assert [i["id"] for i in r["items"]] == ids[3:] and r["total"] == 2
+    for bad in ("/api/photos/timeline", "/api/media/search"):
+        assert (await _call("GET", bad, "ben", params={"sort": "name; drop"})).status_code == 422
+
+
+@requires_db
+async def test_people_come_with_their_best_face_and_its_small_picture(fh, monkeypatch, tmp_path, worker) -> None:  # noqa: F811
+    from domovoi.db.session import session_scope
+    from domovoi.tests.auth_testkit import HEADER, install_fake_db, web_client
+
+    install_fake_db(monkeypatch, admin=True, device_token="household")
+    a = _face_base()
+    await _photos(fh, {"1.png": [_near(a)], "2.png": [_near(a)], "3.png": [_near(a)]})
+
+    async def resolve(_library_id):
+        return _lib(Path(fh["lib"].root))
+
+    monkeypatch.setattr(images_api, "_resolve_library", resolve)
+    async with session_scope() as s:
+        cover = (await F.unnamed_groups(s))[0]["cover"]
+    url = f"/api/faces/face/{cover['face_id']}/thumb?v={cover['v']}"
+    async with web_client(headers={}) as c:
+        assert (await c.get(url)).status_code == 401
+        h = {HEADER: "household"}
+        first = await c.get(url, headers=h)
+        assert first.status_code == 204 and first.headers["cache-control"] == "no-store"
+        assert await worker.drain() == 1
+        done = await c.get(url, headers=h)
+        assert done.status_code == 200 and done.headers["content-type"] == "image/webp"
+        assert done.headers["cache-control"] == media_thumbs.IMMUTABLE
+        assert (await c.get("/api/faces/face/999999/thumb", headers=h)).status_code == 404

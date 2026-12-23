@@ -46,7 +46,10 @@ newest first, before any has been looked at (videos, a phone's clips in
 Pictures among them, are on the Videos page); a tile shows the picture
 and its date only, and a line on top says how many are done.
 Descriptions, places and people (in a photo's details) and search by what
-is in them fill in as it goes. While a
+is in them fill in as it goes. The small pictures of the newest 2,000 photos
+are made ahead of time, one at a time and only while nobody is waiting for
+a picture, so the page opens quickly; older ones are made as you scroll to
+them. While a
 backlog is left, Home shows a small chip, "Understanding your photos: 3,210
 of 20,000", that opens the same card.
 
@@ -205,7 +208,10 @@ by default** and an admin turns on **Use photo locations**.
 
 Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places**.
 
-- **Timeline:** every photo by the date it was taken, newest first.
+- **Timeline:** every photo by the date it was taken. **Order** picks
+  newest or oldest first, and the browser remembers it (as it does the
+  order chosen on the Videos and Music pages); a search shows best matches
+  first.
   Photos only: videos, phone camera clips included, are on the Videos
   page, and can't be hearted or put in an album. **Jump to** picks a month. The search box still finds them by
   words and times.

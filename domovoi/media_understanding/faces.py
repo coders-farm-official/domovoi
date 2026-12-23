@@ -62,9 +62,11 @@ rest rather than left behind.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import shutil
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
@@ -74,7 +76,7 @@ from typing import Any, Iterable
 import numpy as np
 from sqlalchemy import text
 
-from domovoi.media_understanding import face_models, switches
+from domovoi.media_understanding import face_models, search, switches
 from domovoi.media_understanding.face_engine import EMBED_DIM, FaceEngine, Found, load_picture, unit
 
 log = logging.getLogger(__name__)
@@ -547,6 +549,7 @@ async def forget_received(s: Any, house: bytes) -> int:
         "DELETE FROM media_faces WHERE item_id IN (SELECT item_id FROM friend_shared_photos "
         "WHERE direction = 'in' AND house_key = :h AND item_id IS NOT NULL)"), {"h": house})).rowcount or 0)
     await s.execute(text("DELETE FROM face_groups WHERE from_house = :h"), {"h": house})
+    drop_crops()
     return n
 
 
@@ -1031,6 +1034,7 @@ async def forget_person(s: Any, person_id: int) -> dict[str, int]:
             await s.execute(text("DELETE FROM media_faces WHERE id = ANY(:ids)"), {"ids": [h[0] for h in hit]})
             await refresh(s, [h[1] for h in hit])
             look_alikes = len(hit)
+    drop_crops()
     return {"faces": deleted + look_alikes, "groups": groups, "denylisted": int(sig is not None)}
 
 
@@ -1056,6 +1060,7 @@ async def delete_all(s: Any) -> dict[str, int]:
     await s.execute(text(f"DELETE FROM media_item_stages WHERE analyser = '{ANALYSER}'"))
     await s.execute(text("DELETE FROM household_settings WHERE key = :k"), {"k": STATE_KEY})
     await strip_chat_results(s)
+    drop_crops()
     return {"faces": n, "groups": g}
 
 
@@ -1088,7 +1093,7 @@ async def people_with_faces(s: Any) -> list[dict[str, Any]]:
         "min(g.id) AS group_id FROM face_groups g JOIN people p ON p.id = g.person_id "
         "LEFT JOIN media_faces f ON f.group_id = g.id WHERE g.model = :m "
         "GROUP BY p.id, p.name ORDER BY p.name"), {"m": MODEL})).mappings().all()
-    return [dict(r) for r in rows]
+    return await _with_covers(s, [dict(r) for r in rows])
 
 
 async def unnamed_groups(s: Any, *, more: bool = False, hidden: bool = False) -> list[dict[str, Any]]:
@@ -1105,18 +1110,57 @@ async def unnamed_groups(s: Any, *, more: bool = False, hidden: bool = False) ->
         "GROUP BY g.id, g.hidden HAVING count(f.id) >= :min "
         "ORDER BY (g.from_house IS NOT NULL), count(f.id) DESC, g.id"),
         {"m": MODEL, "h": hidden, "min": 1 if (more or hidden) else SHOWN_MIN_FACES})).mappings().all()
-    return [dict(r) for r in rows]
+    return await _with_covers(s, [dict(r) for r in rows])
+
+
+async def _with_covers(s: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    best = await best_faces(s, [r["group_id"] for r in rows])
+    for r in rows:
+        r["cover"] = best.get(r["group_id"])
+    return rows
 
 
 FACE_COLUMNS = ("f.id AS face_id, f.item_id, i.library_id, i.rel_path, i.kind, f.at_s, f.end_s, f.box, f.quality, "
-                "f.group_id, f.person_id, f.confirmed")
+                "f.group_id, f.person_id, f.confirmed, i.size_bytes, i.mtime")
 
 
 def _face_row(r: Any) -> dict[str, Any]:
     d = dict(r)
     d["box"] = [float(x) for x in (d.get("box") or [])]
     d["suggested"] = d.get("person_id") is not None and not d.get("confirmed")
+    d["v"] = face_version(d.pop("size_bytes"), d.pop("mtime"), d["box"])
     return d
+
+
+def face_version(size_bytes: Any, mtime: Any, box: Iterable[float]) -> str:
+    """A face crop URL's ``v=``: the photo's file and where the face is."""
+    raw = f"{int(size_bytes)}|{float(mtime)!r}|{','.join(f'{float(x):.5f}' for x in box)}"
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+async def best_faces(s: Any, group_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Each group's best face (confirmed first, then quality): the People
+    page's tiles, in one query instead of one request a tile."""
+    if not group_ids:
+        return {}
+    rows = (await s.execute(text(
+        f"SELECT DISTINCT ON (f.group_id) {FACE_COLUMNS} FROM media_faces f JOIN media_items i ON i.id = f.item_id "
+        "WHERE f.group_id = ANY(:g) ORDER BY f.group_id, f.confirmed DESC, f.quality DESC NULLS LAST, f.id"),
+        {"g": [int(g) for g in group_ids]})).mappings().all()
+    return {int(r["group_id"]): _face_row(r) for r in rows}
+
+
+def crops_dir() -> Path:
+    """Where the face tiles' small pictures are cached."""
+    from domovoi.config import settings
+
+    return Path(settings.image_thumbs_dir).expanduser() / "faces"
+
+
+def drop_crops() -> None:
+    """Delete every cached face picture: faces were forgotten or turned
+    off. They are a cache, made again as People is looked at."""
+    shutil.rmtree(crops_dir(), ignore_errors=True)
 
 
 async def group_faces(s: Any, gid: int, *, limit: int = 200, offset: int = 0) -> dict[str, Any]:
@@ -1143,7 +1187,7 @@ async def items_for_person(s: Any, person_id: int, *, confirmed_only: bool = Fal
         "SELECT i.id AS item_id, i.library_id, i.rel_path, i.kind, i.taken_at, "
         "array_agg(f.at_s ORDER BY f.at_s) FILTER (WHERE f.at_s IS NOT NULL) AS moments, "
         "array_agg(COALESCE(f.end_s, f.at_s) ORDER BY f.at_s) FILTER (WHERE f.at_s IS NOT NULL) AS ends, "
-        "bool_and(f.confirmed) AS confirmed, count(f.id) AS faces "
+        "bool_and(f.confirmed) AS confirmed, count(f.id) AS faces, i.size_bytes, i.mtime "
         "FROM media_faces f JOIN media_items i ON i.id = f.item_id "
         "WHERE f.person_id = :p AND (NOT :c OR f.confirmed) AND (CAST(:k AS TEXT) IS NULL OR i.kind = :k) "
         # One photo, one hit: only the member Photos shows (V116).
@@ -1157,6 +1201,7 @@ async def items_for_person(s: Any, person_id: int, *, confirmed_only: bool = Fal
         ends = [float(x) for x in (d.pop("ends") or [])]
         d["appearances"] = [{"at_s": a, "end_s": max(a, e)} for a, e in zip(d["moments"], ends)]
         d["taken_at"] = d["taken_at"].isoformat() if d["taken_at"] else None
+        d["v"] = search.thumb_version(d.pop("size_bytes"), d.pop("mtime"))
         out.append(d)
     return out
 

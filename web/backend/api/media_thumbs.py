@@ -16,6 +16,10 @@ here, in the app.
   neutral placeholder. When the picture is saved the state socket says so
   (``media_thumbs.ready``, naming the library, the path as asked and the
   size bucket), and a tile still waiting for it asks again.
+* **Ahead of time, last of all.** The newest photos' grid thumbnails are
+  offered before anyone asks (``thumb_prefetch``): a background job runs
+  only when no request is waiting, and a request for it makes it an
+  ordinary one.
 * **One job at a time, the newest request first.** The page on screen asked
   last, so its tiles go before a page scrolled past. Asking again for a
   queued picture moves it to the front. At most :data:`MAX_PENDING` wait;
@@ -158,6 +162,10 @@ class ThumbWorker:
         self._lock = threading.Lock()
         self._pending: dict[str, Job] = {}
         self._seq = 0
+        #: Background jobs count down, below every request.
+        self._back = 0
+        #: When a page last asked for a picture (:meth:`quiet_for`).
+        self._asked = float("-inf")
         self._retry: dict[str, tuple[int, float]] = {}
         self._task: Optional[asyncio.Task[None]] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -182,6 +190,7 @@ class ThumbWorker:
             self._retry.clear()
             self._task = None
             self._loop = None
+            self._asked = float("-inf")
         self.budget = ReadBudget()
         self.reset_stats()
 
@@ -190,22 +199,37 @@ class ThumbWorker:
         with self._lock:
             return [j.key for j in sorted(self._pending.values(), key=lambda j: -j.seq)]
 
-    def enqueue(self, job: Job) -> bool:
-        """Queue ``job`` (or move a queued one with its key to the front).
-        False when its key is backing off after a retry."""
+    def quiet_for(self, seconds: float) -> bool:
+        """Nothing waiting or running, and no request in ``seconds``."""
         with self._lock:
+            return (not self._pending and not self.stats["running"]
+                    and self.clock() - self._asked >= seconds)
+
+    def enqueue(self, job: Job, *, background: bool = False) -> bool:
+        """Queue ``job`` (or move a queued one with its key to the front).
+        False when its key is backing off after a retry. ``background``:
+        nobody is waiting; it runs after every request."""
+        with self._lock:
+            if not background:
+                self._asked = self.clock()
             back = self._retry.get(job.key)
             if back is not None and self.clock() < back[1]:
                 return False
-            self._seq += 1
+            if background:
+                self._back -= 1
+                seq = self._back
+            else:
+                self._seq += 1
+                seq = self._seq
             cur = self._pending.get(job.key)
             if cur is not None:
-                cur.seq = self._seq
+                if not background:
+                    cur.seq = seq
                 for ident in job.idents:
                     if ident not in cur.idents and len(cur.idents) < 4:
                         cur.idents.append(ident)
             else:
-                job.seq = self._seq
+                job.seq = seq
                 self._pending[job.key] = job
                 self.stats["queued"] += 1
                 while len(self._pending) > MAX_PENDING:

@@ -217,7 +217,7 @@ const VID_SORTS = [
 const VideosPage = () => {
   const [filter, setFilter] = React.useState('');
   const debFilter = useDebouncedValue(filter, 200);
-  const [sort, setSort] = React.useState('library');
+  const [sort, setSort] = usePersistedState('domovoi.sort.videos', 'library', VID_SORTS.map((o) => o.v));
   const [playing, setPlaying] = React.useState(null); // { video, resumeSec, startSec? }
   // The Info sheet (photos.jsx PhotosDetails, the one Media ▸ Photos opens),
   // found by the file's library and path: this list names files, not

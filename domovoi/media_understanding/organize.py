@@ -219,7 +219,7 @@ def _select(v: Viewer) -> str:
     place = "m.place_name" if v.places else "NULL AS place_name"
     words = ("f.caption, f.tags, f.has_text, f.ocr_text " if v.understanding else
              "NULL::text AS caption, NULL::text[] AS tags, NULL::boolean AS has_text, NULL::text AS ocr_text ")
-    return (f"SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, {place}, "
+    return (f"SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, m.size_bytes, {place}, "
             f"{WHEN_SQL} AS taken, 0 AS score, NULL::boolean AS near_home, "
             + words +
             "FROM media_items m "
@@ -236,12 +236,15 @@ def _hit(r: Any) -> dict[str, Any]:
 async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None = None,
                 params: dict[str, Any] | None = None, cursor: str | None = None,
                 before: datetime | None = None, total_before: datetime | None = None,
+                after: datetime | None = None, oldest: bool = False,
                 limit: int = PAGE_DEFAULT) -> dict[str, Any]:
-    """One page in Timeline order (date taken newest first, then id),
+    """One page in Timeline order (date taken newest first, then id; or
+    ``oldest`` first),
     keyed on the last row shown, so new arrivals never shift a page.
     Photos only, always: no caller can ask for a video.
     ``total``: how many the whole list holds (from ``total_before`` on: a
-    month jump's list), so "showing 69 of 1,204" is true on every page."""
+    month jump's list; ``after`` likewise for an oldest-first one), so
+    "showing 69 of 1,204" is true on every page."""
     limit = max(1, min(int(limit), PAGE_MAX))
     p: dict[str, Any] = dict(params or {})
     # A HEIC with its JPEG copy shows once: as the JPEG (V112).
@@ -252,19 +255,26 @@ async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None =
     if edge is not None:
         tw.append(f"{WHEN_SQL} < :t_before")
         tp["t_before"] = edge
+    if after is not None:
+        tw.append(f"{WHEN_SQL} >= :t_after")
+        tp["t_after"] = after
     total = int((await s.execute(text(
         "SELECT count(*) FROM media_items m " + joins + "WHERE " + " AND ".join(f"({x})" for x in tw)),
         tp)).scalar() or 0)
     if cursor:
         c_when, c_id = decode_when_cursor(cursor)
-        w.append(f"({WHEN_SQL}, m.id) < (:c_when, :c_id)")
+        w.append(f"({WHEN_SQL}, m.id) {'>' if oldest else '<'} (:c_when, :c_id)")
         p.update(c_when=c_when, c_id=c_id)
     if before is not None:
         w.append(f"{WHEN_SQL} < :before")
         p["before"] = before
+    if after is not None and not cursor:
+        w.append(f"{WHEN_SQL} >= :after")
+        p["after"] = after
     p["limit"] = limit + 1
+    way = "ASC" if oldest else "DESC"
     sql = (_select(v) + joins + "WHERE " + " AND ".join(f"({x})" for x in w)
-           + f" ORDER BY {WHEN_SQL} DESC, m.id DESC LIMIT :limit")
+           + f" ORDER BY {WHEN_SQL} {way}, m.id {way} LIMIT :limit")
     rows = (await s.execute(text(sql), p)).mappings().all()
     more = len(rows) > limit
     rows = rows[:limit]
@@ -273,7 +283,13 @@ async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None =
 
 
 async def timeline(s: Any, v: Viewer, *, cursor: str | None = None,
-                   month: tuple[int, int] | None = None, limit: int = PAGE_DEFAULT) -> dict[str, Any]:
+                   month: tuple[int, int] | None = None, limit: int = PAGE_DEFAULT,
+                   oldest: bool = False) -> dict[str, Any]:
+    """``month`` jumps there: newest first from that month's end back, or
+    ``oldest`` first from its start on."""
+    if oldest:
+        start = local_day_start(date(month[0], month[1], 1)) if month else None
+        return await _page(s, v, cursor=cursor, after=start, oldest=True, limit=limit)
     edge = month_end(*month) if month else None
     return await _page(s, v, cursor=cursor, before=None if cursor else edge, total_before=edge,
                        limit=limit)

@@ -657,10 +657,16 @@ def test_faces_writes_are_the_device_tier_and_refuse_shared_screens(method, path
     assert faces_api.refuse_shared_screen in calls
 
 
+#: The face pictures an <img> loads: the media gate (test_media_cookie.py),
+#: which is the household read plus the dashboard's cookie.
+FACES_MEDIA_READS = {"/api/faces/face/{face_id}/thumb"}
+
+
 def test_every_faces_route_is_on_a_faces_list() -> None:
     from web.backend.api import faces as faces_api
 
     reads = {p for (a, p) in HOUSEHOLD_STATE_READS if p.startswith("/api/faces")}
+    reads |= FACES_MEDIA_READS
     writes = {p for _m, p in FACES_DEVICE_WRITES}
     for app_label, method, path, dep in ROUTES:
         if app_label != "web" or not path.startswith("/api/faces"):

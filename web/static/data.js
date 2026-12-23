@@ -1750,7 +1750,10 @@ const useStateEvents = (eventTypes, onEvent) => {
 // { src, waiting, onError }: draw the placeholder while `waiting`.
 const mediaThumbIdent = (url) => {
   try {
-    const q = new URL(url, window.location.href).searchParams;
+    const at = new URL(url, window.location.href);
+    const q = at.searchParams;
+    const face = /\/api\/faces\/face\/(\d+)\/thumb$/.exec(at.pathname);
+    if (face) return ['face', '', face[1], ''].join('\n');
     const kind = /\/api\/videos\/poster\?/.test(url) ? 'poster' : 'thumb';
     return [kind, q.get('library_id') || '', q.get('path') || '',
             kind === 'thumb' ? (q.get('size') || 'm') : ''].join('\n');

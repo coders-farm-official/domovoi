@@ -35,6 +35,10 @@ Routes:
   (``?more=true`` adds the small ones).
 * ``GET  /api/faces/hidden`` (admin): hidden groups.
 * ``GET  /api/faces/groups/{group_id}``: a group's faces (a hidden one: admin).
+* ``GET  /api/faces/face/{face_id}/thumb``: the small square picture of one
+  face, for an ``<img>`` (``require_device_media``), made by the paced
+  thumbnail worker (204 until it is, like ``/api/images/thumb``). Not
+  gated by "hidden": it is a piece of a photo the caller may open anyway.
 * ``GET  /api/faces/people/{person_id}/items``: photos and videos a person
   is in, with video moments (the search hook); paged by ``offset`` or
   ``cursor``, ``has_more`` / ``next_cursor`` say where it sits.
@@ -59,16 +63,24 @@ someone else.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
+import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from sqlalchemy import text
 
-from domovoi.admin_auth import require_device, require_device_read
+from domovoi import executors, image_safety
+from domovoi.admin_auth import require_device, require_device_media, require_device_read
+from domovoi.friend_houses import received_files
 from domovoi.media_understanding import face_models, faces, switches
 from web.backend.api import devices as devices_api
+from web.backend.api import images as images_api
+from web.backend.api import media_thumbs
 from web.backend.db import session_scope
 
 log = logging.getLogger(__name__)
@@ -97,6 +109,12 @@ async def refuse_shared_screen(request: Request) -> None:
 
 READ = [Depends(require_device_read), Depends(refuse_shared_screen)]
 WRITE = [Depends(require_device), Depends(refuse_shared_screen)]
+MEDIA = [Depends(require_device_media), Depends(refuse_shared_screen)]
+
+#: The face picture: square, this many pixels at most, the face box widened
+#: by this share of its longer side on each side.
+CROP_EDGE = 192
+CROP_PAD = 0.35
 
 
 async def _require_on(s: Any) -> None:
@@ -200,6 +218,83 @@ async def person_items(person_id: int, confirmed: bool = Query(False),
     items = items[:limit]
     return {"person_id": person_id, "items": items, "has_more": more,
             "next_cursor": str(offset + len(items)) if more else None}
+
+
+# ─── one face's small picture ────────────────────────────────────────────
+
+
+def _crop(src: Path, dest: Path, box: list[float]) -> media_thumbs.Outcome:
+    """The square around one face (``box``: fractions of the upright
+    picture) as a WebP at ``dest``. A JPEG is decoded only as large as the
+    face needs."""
+    try:
+        from PIL import ImageOps
+    except ImportError:
+        return "retry"
+    tmp = dest.with_name(f"{dest.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        x, y, w, h = box
+        with image_safety.open_image(src, image_safety.LIBRARY_FORMATS) as im:
+            if im.format == "JPEG":
+                # The long edge the whole picture needs for the face's
+                # square to come out CROP_EDGE across; square, so it holds
+                # however the picture is turned.
+                need = int(CROP_EDGE / max(min(1.0, max(w, h) * (1 + 2 * CROP_PAD)), 0.01))
+                im.draft(None, (need, need))
+            up = ImageOps.exif_transpose(im)
+            W, H = up.size
+            side = min(max(w * W, h * H) * (1 + 2 * CROP_PAD), W, H)
+            left = min(max((x + w / 2) * W - side / 2, 0), W - side)
+            top = min(max((y + h / 2) * H - side / 2, 0), H - side)
+            face = up.resize((CROP_EDGE, CROP_EDGE) if side > CROP_EDGE else (max(int(side), 1),) * 2,
+                             box=(left, top, left + side, top + side))
+            if face.mode not in ("RGB", "RGBA"):
+                face = face.convert("RGB")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            face.save(tmp, "WEBP", quality=82)
+        os.replace(tmp, dest)
+        return "ok"
+    except image_safety.PictureRefused:
+        return "failed"
+    except OSError as e:
+        return "retry" if e.errno is not None else "failed"
+    except Exception as e:  # noqa: BLE001 — any other decode failure ⇒ sentinel
+        log.debug("faces: crop failed: %s", type(e).__name__)
+        return "failed"
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@router.get("/face/{face_id}/thumb", dependencies=MEDIA)
+async def face_thumb(face_id: int, request: Request, v: str | None = Query(None, max_length=64)):
+    """``204`` with ``no-store`` until the picture is made
+    (``media_thumbs.ready`` then names ``{"kind": "face", "path": "<id>"}``);
+    ``immutable`` when ``v`` is the one the face was listed with."""
+    async with session_scope() as s:
+        await _require_on(s)
+        row = (await s.execute(text(
+            "SELECT i.library_id, i.rel_path, i.size_bytes, i.mtime, f.box FROM media_faces f "
+            "JOIN media_items i ON i.id = f.item_id WHERE f.id = :f AND i.kind = 'image' "
+            "AND i.missing_since IS NULL"), {"f": face_id})).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such face")
+    library_id, rel, size_bytes, mtime, box = row
+    box = [float(x) for x in box]
+    lib = await images_api._resolve_library(library_id)
+    target = images_api._resolve_image(lib, rel)
+    version = faces.face_version(size_bytes, mtime, box)
+    key = hashlib.sha1(f"face|{library_id}|{rel}|{version}".encode()).hexdigest()
+    out = faces.crops_dir() / f"{key}.webp"
+    return media_thumbs.answer(
+        key=key, kind="face", out=out, sentinel=out.with_suffix(".none"), media_type="image/webp",
+        request_v=key if v == version else v, if_none_match=request.headers.get("if-none-match"),
+        # A picture received from a friend house is never opened here (F2).
+        make=lambda: received_files.unless_received(
+            lib.id, lib.root_path, target,
+            lambda: executors.run("pictures", _crop, target, out, box)),
+        ident={"kind": "face", "library_id": "", "path": str(face_id)},
+        est_bytes=min(int(size_bytes), media_thumbs.THUMB_READ_CAP),
+    )
 
 
 # ─── training ────────────────────────────────────────────────────────────

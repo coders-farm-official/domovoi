@@ -45,6 +45,7 @@ from domovoi.friend_houses import received_files
 from domovoi import executors, image_safety
 from domovoi.admin_auth import require_device_media
 from domovoi.config import settings as core_settings
+from domovoi.media_understanding import search as media_search
 from web.backend.api import media_thumbs
 from web.backend.api.documents import _IMAGE_EXTS
 from web.backend.api.files_security import MediaLibrary, build_libraries, safe_join
@@ -141,7 +142,10 @@ def _make_thumb_outcome(src: Any, dest: Path, max_edge: int) -> media_thumbs.Out
     try:
         with image_safety.open_image(src, image_safety.LIBRARY_FORMATS) as im:
             # Shrunk before it is turned (the box is square, so the result
-            # is the same): a JPEG then decodes at a fraction of its size.
+            # is the same): a JPEG then decodes at a fraction of its size,
+            # down to an eighth (thumbnail() alone stops at twice the box).
+            if im.format == "JPEG":
+                im.draft(None, (max_edge, max_edge))
             im.thumbnail((max_edge, max_edge))
             im = ImageOps.exif_transpose(im)
             if im.mode not in ("RGB", "RGBA"):
@@ -184,6 +188,15 @@ def _write_thumb(src: Path, dest: Path, max_edge: int) -> media_thumbs.Outcome:
         tmp.unlink(missing_ok=True)
 
 
+def thumb_source(library_id: str, root: Path, target: Path) -> tuple[str, str, int]:
+    """``(cache key, v= words, file bytes)`` of a picture already resolved
+    inside its library."""
+    st = target.stat()
+    rel = media_thumbs.canonical_rel(root, target)
+    base = hashlib.sha1(f"{library_id}|{rel}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()
+    return base, media_search.thumb_version(st.st_size, st.st_mtime), st.st_size
+
+
 # An in-process caller (the core's room screens) has no socket to hear
 # "ready" on: it waits this long for the worker.
 _IN_PROCESS_WAIT_SEC = 20.0
@@ -195,7 +208,8 @@ async def thumb(
     path: str = Query(...),
     size: str = Query("m"),
     v: Optional[str] = Query(None, max_length=64,
-                             description="The thumbnail's cache key: makes the answer immutable"),
+                             description="The thumbnail's cache key, or the `v` a list gave with "
+                                         "the file: makes the answer immutable"),
     request: Request = None,  # type: ignore[assignment]
 ):
     """Thumbnail in one of the size buckets, made by the paced background
@@ -219,26 +233,24 @@ async def thumb(
     known_key = ("thumb", library_id, str(lib.root_path), spelled)
     known = media_thumbs.KNOWN.get(known_key) if spelled is not None else None
     if known is not None:
-        target, base, nbytes = known
+        target, both, nbytes = known
+        base, _, version = both.partition("|")
     else:
         target = _resolve_image(lib, path)
-        st = target.stat()
-        rel = media_thumbs.canonical_rel(lib.root_path, target)
-        base = hashlib.sha1(
-            f"{library_id}|{rel}|{st.st_size}|{st.st_mtime_ns}".encode()
-        ).hexdigest()
-        nbytes = st.st_size
+        base, version, nbytes = thumb_source(library_id, lib.root_path, target)
         if spelled is not None:
-            media_thumbs.KNOWN.put(known_key, target, base, nbytes)
+            media_thumbs.KNOWN.put(known_key, target, f"{base}|{version}", nbytes)
 
     cache_dir = Path(core_settings.image_thumbs_dir).expanduser() / size
     webp = cache_dir / f"{base}.webp"
     sentinel = cache_dir / f"{base}.none"
+    # The ETag and the queue tell the size buckets apart; the file name
+    # stays the bare key, as before.
+    tag = base if size == "m" else f"{base}-{size}"
     resp = media_thumbs.answer(
-        # The ETag and the queue tell the size buckets apart; the file name
-        # stays the bare key, as before.
-        key=base if size == "m" else f"{base}-{size}", kind="thumb", out=webp, sentinel=sentinel,
-        media_type="image/webp", request_v=v if isinstance(v, str) else None, if_none_match=inm,
+        key=tag, kind="thumb", out=webp, sentinel=sentinel, media_type="image/webp",
+        # A list's `v=` (search.thumb_version) stands for the key.
+        request_v=tag if v == version else (v if isinstance(v, str) else None), if_none_match=inm,
         # A picture received from a friend house is never opened here (F2).
         make=lambda: received_files.unless_received(
             lib.id, lib.root_path, target,
