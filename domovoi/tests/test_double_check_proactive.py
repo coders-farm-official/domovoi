@@ -272,6 +272,48 @@ async def test_qa_no_category_no_doubt_no_offer(db_session) -> None:
     assert response.expect_followup is False
 
 
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, offered", [
+    ("The library has 17 tracks. Which one did you mean?", False),
+    ('You could ask your library, "How many are there?"', False),
+    ("I count 17. Anything else?", False),
+    # The model's own offer to look it up is the offer: parked, said once.
+    ("I'm not sure. Want me to look that up?", True),
+])
+async def test_no_online_check_offer_after_the_models_own_question(
+    db_session, answer: str, offered: bool
+) -> None:
+    """One question at a time: the model's is heard, ours is not added."""
+
+    class _Asks:
+        async def route(self, transcript, tool_schemas):
+            return None
+
+        async def qa_with_uncertainty(self, transcript, history=None, profile_prefix=None):
+            return QAWithUncertainty(
+                answer=answer, needs_verification=True, candidate_claim="17 tracks",
+            )
+
+    with patch("domovoi.router.get_ollama_client", lambda: _Asks()):
+        response = await route(
+            Intent(transcript="how many tracks are in my library", room_id="kitchen"),
+            Context(room_id="kitchen", online=True), db_session,
+        )
+        await db_session.commit()
+
+    assert "check that online" not in response.text.lower()
+    assert response.text.startswith(answer)
+    assert response.expect_followup is True
+    pending = (
+        await SessionRepository(db_session).get_context(response.session_id)
+    ).get("pending_confirmation")
+    if offered:
+        assert pending and pending["kind"] == "core.self_doubt_offer"
+    else:
+        assert not pending
+
+
 # ─── Confirmation handlers ───────────────────────────────────────────────
 
 
