@@ -3606,6 +3606,7 @@ async def admin_snapshot() -> dict[str, Any]:
         for room, v in app.state.active_dropins.items()
         if isinstance(v, dict) and v.get("initiator")
     ]
+    from domovoi import calls
     from domovoi.workers.library_alias_fetch import alias_fetch_status
     from domovoi.lyrics.status import lyrics_status
 
@@ -3633,6 +3634,9 @@ async def admin_snapshot() -> dict[str, Any]:
         # Deliberately never carries elapsed_sec (dossier §7 inv. 8).
         "now_playing": NOW_PLAYING.snapshot(),
         "active_dropins": active_dropins,
+        # Rooms ringing a person now (1.6.0 calls): not a call yet, but the
+        # room can hang up. Room ids only, never who is being rung.
+        "ringing_rooms": calls.registry(app).rooms_ringing(),
         # Lyric search's line index (status only, never a lyric).
         "lyrics_index": lyrics_index_status(),
         # Per-room AEC capability (from the hello frame) so the web UI can
@@ -3955,7 +3959,9 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
             "target": body.target_room,
         }
 
-    await initiator._begin_dropin(target, rooms=checked)
+    refusal = await initiator._begin_dropin(target, rooms=checked)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     # _begin_dropin refuses under the lock (already paired) or tears down if
     # an open-mic frame fails to send — confirm the pairing actually stuck.
     if initiator.dropin_peer is not target:

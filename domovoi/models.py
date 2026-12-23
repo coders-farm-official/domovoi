@@ -390,6 +390,9 @@ class Response(BaseModel):
     dropin_peer_label: str | None = None
     # "accept" only: the ask the yes answered. Nothing else is connected.
     dropin_ask_id: str | None = None
+    # The asking room was already a kids' room when it asked by voice: it
+    # may still call out (kids_room.pairing_refusal ``voice_from``).
+    dropin_from_kids_room: bool = False
     call_person: dict[str, Any] | None = None
     # A Q&A answer still being written (domovoi.spoken_answer.StreamedQA),
     # handed to a caller that asked for one (Context.stream_qa). ``text`` is

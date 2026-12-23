@@ -721,6 +721,7 @@ class DropInHandler(Handler):
             name = await kids_room.kids_room_name(target)
             if name is not None:
                 return self._say(self._refusal_text("kids_room", name), ctx)
+            response.dropin_from_kids_room = await kids_room.known_kids_room(ctx.room_id)
             if ctx.app is not None:
                 reg = calls.registry(ctx.app)
                 if not reg.room_may_call(ctx.room_id or ""):

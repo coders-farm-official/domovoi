@@ -1882,8 +1882,8 @@ async def dropin_start(room_id: str, body: DropInStartRequest, request: Request)
 
 @router.post("/{room_id}/dropin/end")
 async def dropin_end(room_id: str, request: Request):
-    """Hang up whatever drop-in ``room_id`` is in (Feature 4). 404 when the
-    room isn't in a call."""
+    """Hang up whatever drop-in ``room_id`` is in (Feature 4), or stop it
+    ringing a person. 404 when the room is in no call and rings nothing."""
     status, payload = await post_admin(
         "/v1/admin/dropin/end",
         {"room_id": room_id},
@@ -2589,6 +2589,8 @@ async def _satellite_for(
             in_call_with = call.get("initiator")
             break
 
+    ringing_person = in_call_with is None and room_id in (snapshot.get("ringing_rooms") or [])
+
     pair_row = (pairings or {}).get(room_id)
     pairing = SatellitePairing(
         paired=pair_row is not None,
@@ -2669,6 +2671,7 @@ async def _satellite_for(
         version=version,
         full_duplex=full_duplex,
         in_call_with=in_call_with,
+        ringing_person=ringing_person,
         voice=voice,
         voice_on_server=voice_on_server,
         volume=volume,
