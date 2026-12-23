@@ -46,10 +46,10 @@ _INSTALL_ROOT = str(Path(__file__).resolve().parents[1]).replace("\\", "/").rstr
 _HEADER = re.compile(r"^===== (\d{4}-\d\d-\d\dT[0-9:.+\-Z]{1,30})(?: \(faulthandler: (.*)\))? =====\r?$",
                      re.MULTILINE)
 _REASON = re.compile(r"ERROR \S+: (.*?); exiting with status \d+")
-_FRAME = re.compile(r'^\s*File "(.+)", line (\d{1,7}),? in (.{1,200}?)\s*$')
+_FRAME = re.compile(r'^\s*File "(.+)", line (\d{1,7}),? in (.{1,200}?)\s*\Z')
 _FAULT_THREAD = re.compile(r"^(?:Current thread|Thread) 0x[0-9a-fA-F]+")
 _SECONDS = re.compile(r"(?:for|within|after) (\d{1,6}) s\b")
-_HOMES = re.compile(r"(?i)(?:[A-Z]:)?[\\/]+(?:home|users)[\\/]+[^\\/\s\"']+|/root(?=[/\s\"']|$)")
+_HOMES = re.compile(r"(?i)(?:[A-Z]:)?[\\/]+(?:home|users)[\\/]+[^\\/\s\"']+|/root(?=[/\s\"']|\Z)")
 
 
 def _clean(text: str, limit: int = MAX_TEXT) -> str:
@@ -68,7 +68,7 @@ def short_path(path: str) -> str:
             return _clean(("plugins/" if "plugins" in anchor else "") + rest)
     if p.startswith(_INSTALL_ROOT):
         return _clean(p[len(_INSTALL_ROOT):])
-    found = re.search(r"/(?:python3\.\d+|Python3\d+/Lib)/(.+)$", p)
+    found = re.search(r"/(?:python3\.\d+|Python3\d+/Lib)/(.+)\Z", p)
     if found:
         return _clean(found.group(1))
     return _clean(p.rsplit("/", 1)[-1])
