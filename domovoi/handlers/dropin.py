@@ -450,6 +450,7 @@ class DropInHandler(Handler):
                 session_id=ctx.session_id,
                 matched_handler=self.name,
                 dropin_action="accept",
+                dropin_hang_ups=dropin_common.hang_up_counts(ctx.app, ctx.room_id, initiator_room),
                 dropin_room=initiator_room,
                 dropin_ask_id=ask_id,
                 dropin_peer_label=label,
@@ -768,6 +769,9 @@ class DropInHandler(Handler):
                 matched_handler=self.name,
                 dropin_action="end",
             )
+        if initiator_room in asked:
+            # A child's room, hanging up on the question put back to it.
+            return self._say("Okay, I won't connect the call.", ctx)
         if asked:
             return self._say(f"Okay, I stopped calling the {pretty_room(asked[0])}.", ctx)
         return self._say("You're not in a call right now.", ctx)

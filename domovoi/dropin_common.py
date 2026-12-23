@@ -176,14 +176,18 @@ def settle_ask(app: Any, target_room: str, ask_id: Any, outcome: str) -> bool:
 
 def cancel_asks(app: Any, initiator_room: str, timeout: float) -> list[str]:
     """``initiator_room`` hung up: every ask it has ringing (or said yes to
-    and not yet opened, ``done``) is cancelled. Returns the asked rooms."""
+    and not yet opened, ``done``) is cancelled. So is the second question
+    put to a child's own room (``voice_from``): there the child's hang-up
+    reads as a "no", so the room that said yes hears it didn't answer.
+    Returns the asked rooms."""
     now = time.monotonic()
     stopped: list[str] = []
     for target, ask in _asks(app).items():
-        if ask.get("initiator") != initiator_room or now - float(ask.get("at", 0.0)) > timeout:
+        childs_own = target == initiator_room and ask.get("voice_from") == initiator_room
+        if (ask.get("initiator") != initiator_room and not childs_own) or now - float(ask.get("at", 0.0)) > timeout:
             continue
         if ask.get("outcome") is None or (ask.get("outcome") == ASK_ACCEPTED and not ask.get("done")):
-            ask["outcome"] = ASK_CANCELLED
+            ask["outcome"] = ASK_DECLINED if childs_own else ASK_CANCELLED
             stopped.append(target)
     return stopped
 

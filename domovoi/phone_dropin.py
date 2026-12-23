@@ -218,6 +218,36 @@ class PhoneDropinSession:
             dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
         return self.dropin_peer is not None
 
+    def _gave_up(self) -> bool:
+        """Whether this phone hung up or left, as far as is known without
+        waiting: its call closed, or the read left open brought a
+        disconnect or ``dropin_end``."""
+        if getattr(self.ws, "closed", False) is True:
+            return True
+        read = self._reading
+        if read is None or not read.done():
+            return False
+        if read.cancelled() or read.exception() is not None:
+            return True
+        msg = read.result()
+        if msg.get("type") == "websocket.disconnect":
+            return True
+        try:
+            return bool(msg.get("text")) and json.loads(msg["text"]).get("type") == "dropin_end"
+        except ValueError:
+            return False
+
+    def _still_wanted_from_now(self, mark: dict[str, int]) -> Callable[[], bool]:
+        """A ``still_wanted`` for pairing this phone: a read is left open
+        for its own hang-up (the pump takes it over), and ``mark`` is the
+        room's hang-up count from before."""
+        from domovoi import dropin_common
+
+        if self._reading is None:
+            self._reading = asyncio.ensure_future(self.ws.receive())
+        app = self.ws.app
+        return lambda: not (dropin_common.hung_up_since(app, mark) or self._gave_up())
+
     async def _ring_tick(self) -> None:
         """A tenth of a second of ringing. A LAN phone says it gave up only
         on its socket, so a read is kept waiting there (an away call says so
@@ -266,6 +296,11 @@ class PhoneDropinSession:
             log.warning("phone dropin: the call log couldn't be written (%s)", type(e).__name__)
 
     async def run(self) -> None:
+        # Before anything is awaited: a "hang up" in the room from here on
+        # opens nothing.
+        from domovoi import dropin_common
+
+        mark = dropin_common.hang_up_counts(self.ws.app, self.target_room)
         await self.ws.accept()
         app = self.ws.app
 
@@ -347,13 +382,13 @@ class PhoneDropinSession:
                                              "declined" if declined else "no_answer")
                     return
             else:
-                # The room saying "hang up" before the pairing opens nothing.
-                from domovoi import dropin_common
-
-                mark = dropin_common.hang_up_counts(app, self.target_room)
+                # The room saying "hang up", or this phone giving up, before
+                # the pairing opens nothing.
                 refusal = await self._begin_dropin(
                     target, rooms=((target, self.target_room),),
-                    still_wanted=lambda: not dropin_common.hung_up_since(app, mark))
+                    still_wanted=self._still_wanted_from_now(mark))
+                if self.dropin_peer is not target and self._gave_up():
+                    return
                 if refusal == dropin_common.LOG_UNAVAILABLE:
                     await self._safe_send_text(_log_unavailable_frame())
                     return

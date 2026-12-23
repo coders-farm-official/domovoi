@@ -479,6 +479,9 @@ async def test_a_listen_in_refused_at_pairing_is_logged_as_refused(monkeypatch, 
         async def close(self, *_a, **_kw):
             pass
 
+        async def receive(self):
+            await asyncio.sleep(30)
+
     listen = kids_listen.KidsListenSession(
         PhoneWS(app), phone_id="phone-sam", listener=SimpleNamespace(person_name="Sam"),
         room=SimpleNamespace(room_id="nursery", name="Nursery", chime=True),
@@ -491,3 +494,78 @@ async def test_a_listen_in_refused_at_pairing_is_logged_as_refused(monkeypatch, 
     await asyncio.wait_for(listen.run(), 5)
     assert [json.loads(t) for t in listen.ws.sent_text] == [{"type": "error", "code": told}]
     assert ended == ([("refused", 5, logged)] if logged else [("ended", 5, "did_not_start")])
+
+
+# ─── Found by the security review ────────────────────────────────────────
+
+
+async def test_a_room_marked_while_the_row_is_written_is_not_called(monkeypatch):
+    app = make_app()
+    a, b = _room(app, "office"), _room(app, "kitchen")
+    marked = _kids(monkeypatch)
+    gate = _Gate()
+    rows = _fake_log(monkeypatch, gate)
+    task = asyncio.create_task(a._begin_dropin(b))
+    await asyncio.wait_for(gate.reached.wait(), 5)
+    marked.add("kitchen")
+    gate.go.set()
+    assert await asyncio.wait_for(task, 5) == "kids_room"
+    _nothing_opened(app, a, b)
+    assert list(rows.values()) == ["failed"]
+
+
+async def test_the_childs_hang_up_stops_the_second_question(monkeypatch):
+    app, a, b, _prompts, _rows = await _child_asks_and_kitchen_says_yes(monkeypatch)
+    assert _hang_up(app, "nursery") == "Okay, I won't connect the call."
+    assert dropin_common.ask_for(app, "nursery")["outcome"] == dropin_common.ASK_DECLINED
+    assert (await _yes(app, a)).dropin_action is None
+    _nothing_opened(app, a, b)
+
+
+async def test_a_hang_up_while_the_yes_is_answered_asks_the_child_nothing(monkeypatch):
+    app = make_app()
+    a, b = _room(app, "nursery"), _room(app, "kitchen")
+    ask = dropin_common.note_ask(app, "kitchen", "nursery", caller=a, voice_from="nursery")
+    reply = await _yes(app, b)
+    _hang_up(app, "kitchen")
+    await b._handle_dropin_action(reply)
+    assert dropin_common.ask_for(app, "nursery") is None and a.ws.sent_text == []
+    assert dropin_common.ask_for(app, "kitchen")["id"] == ask
+    _nothing_opened(app, a, b)
+
+
+@pytest.mark.parametrize("who", ["phone_end", "phone_gone", "room"])
+async def test_a_hang_up_while_a_phones_call_opens_opens_nothing(monkeypatch, who):
+    from domovoi.phone_dropin import PhoneDropinSession
+
+    app = make_app()
+    pi = _room(app, "kitchen")
+    _fake_log(monkeypatch)
+    _kids(monkeypatch)
+    gate = _gated_pairing_read(monkeypatch)
+    inbox: asyncio.Queue = asyncio.Queue()
+
+    class PhoneWS(FakeWS):
+        async def accept(self):
+            pass
+
+        async def close(self, *_a, **_kw):
+            pass
+
+        async def receive(self):
+            return await inbox.get()
+
+    phone = PhoneDropinSession(PhoneWS(app), phone_id="phone-x", target_room="kitchen")
+    task = asyncio.create_task(phone.run())
+    await asyncio.wait_for(gate.reached.wait(), 5)
+    if who == "phone_end":
+        inbox.put_nowait({"type": "websocket.receive", "text": '{"type":"dropin_end"}'})
+    elif who == "phone_gone":
+        inbox.put_nowait({"type": "websocket.disconnect"})
+    else:
+        _hang_up(app, "kitchen")
+    await asyncio.sleep(0.05)
+    gate.go.set()
+    await asyncio.wait_for(task, 5)
+    assert pi.dropin_peer is None and "dropin_start" not in _types(pi)
+    assert app.state.active_dropins == {}

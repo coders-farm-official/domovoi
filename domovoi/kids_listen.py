@@ -158,6 +158,9 @@ class KidsListenSession(PhoneDropinSession):
     async def run(self) -> None:
         await self.ws.accept()
         app = self.ws.app
+        from domovoi import dropin_common
+
+        mark = dropin_common.hang_up_counts(app, self.target_room)
         code = listen_feasibility(app, self.room_id, self.target_room)
         if code != OK:
             await self._safe_send_text({"type": "error", "code": code})
@@ -182,7 +185,9 @@ class KidsListenSession(PhoneDropinSession):
         pump: asyncio.Task[None] | None = None
         try:
             # Never rings: the room's own signs are the chime and the light.
-            refusal = await self._begin_dropin(target, rooms=((target, self.target_room),))
+            refusal = await self._begin_dropin(
+                target, rooms=((target, self.target_room),),
+                still_wanted=self._still_wanted_from_now(mark))
             if self.dropin_peer is not target:
                 self.end_reason = "did_not_start"
                 moved = target.room_id != self.target_room
@@ -215,7 +220,7 @@ class KidsListenSession(PhoneDropinSession):
             clock = asyncio.ensure_future(self._clock())
             await asyncio.wait({pump, clock}, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            for task in (pump, clock):
+            for task in (pump, clock, self._reading):
                 if task is not None and not task.done():
                     task.cancel()
             if self.dropin_peer is not None:
@@ -305,7 +310,8 @@ class KidsListenSession(PhoneDropinSession):
         ``dropin_end`` / ``listen_end`` hangs up, ``listen_renew`` renews."""
         while True:
             try:
-                msg = await self.ws.receive()
+                read, self._reading = self._reading, None
+                msg = await (read if read is not None else self.ws.receive())
             except Exception:
                 self.end_reason = self.end_reason or "ended"   # the phone's socket is gone
                 return
