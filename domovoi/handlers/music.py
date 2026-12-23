@@ -31,6 +31,7 @@ from domovoi.handlers.music_misheard import (
     WHAT_TO_PLAY_KIND,
     MusicMisheardMixin,
     asked_for_anything,
+    asks_to_shuffle_in_chat,
     grounded,
 )
 from domovoi.handlers.music_queue_voice import ROOM_SUFFIXABLE as _QUEUE_ROOM_PATTERNS
@@ -635,15 +636,19 @@ class MusicHandler(
             artist_clean = (artist or "").strip()
             if artist_clean.lower() in _RANDOM_TITLE_ALIASES:
                 artist_clean = ""
-            # The turn's own words, when the caller has them (not chat mode's
-            # tool calls): what the model filled in is held to them.
+            # The turn's own words: what the model filled in is held to them.
             heard = (ctx.said or "").strip()
             # A shuffle only when nothing in particular was asked for
             # ("surprise me", "put on some music"); else ask what was meant.
             if not artist_clean and (not title_clean or title_clean in _RANDOM_TITLE_ALIASES):
-                if heard and not asked_for_anything(heard, await self._room_names(session, ctx)):
+                if (
+                    heard
+                    and not asked_for_anything(heard, await self._room_names(session, ctx))
+                    and not (ctx.trigger == "chat" and asks_to_shuffle_in_chat(heard))
+                ):
                     return await self.ask_what_to_play(heard, ctx, session)
-            elif heard:
+            elif heard and ctx.trigger != "chat":
+                # (Chat mode's names may come from earlier in the chat.)
                 named = [v for v in (title_clean, artist_clean)
                          if v and v not in _RANDOM_TITLE_ALIASES]
                 if not any(grounded(v, heard) for v in named):

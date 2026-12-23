@@ -151,6 +151,19 @@ def asked_for_anything(said_text: str, room_names: Any = ()) -> bool:
     return all(w in _ANYTHING_WORDS or w in rooms for w in _said_words(said_text))
 
 
+_CHAT_SHUFFLE_RE = re.compile(
+    r"\b(?:surprise me|(?:play|put on|throw on)(?: me)?(?: some| any)?(?: music| something| anything| a song)"
+    r"|put (?:some music|something) on)(?:,? (?:please|for me|then))*[.!?]*$"
+)
+
+
+def asks_to_shuffle_in_chat(said_text: str) -> bool:
+    """Chat mode's talk is looser than a command: a turn ending in "…, just
+    play some music", or a bare "yes please" to the chat's own offer."""
+    t = " ".join((said_text or "").lower().split())
+    return bool(_CHAT_SHUFFLE_RE.search(t) or asking.COMPLETE_ANSWER_RE.match(t.rstrip(".!?")))
+
+
 def named_words(said_text: str) -> str:
     """``said_text`` without the words that ask for a play: what to look up
     in the library."""

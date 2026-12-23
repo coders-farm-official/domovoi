@@ -2299,6 +2299,9 @@ class StreamSession:
         # at the top of every turn so the tool bridge + watchdog can read it
         # without a DB hit. The DB context stays authoritative across reconnects.
         self.conversational_mode: bool = False
+        # What was said in the chat turn now being answered, else "": the
+        # chat model's tool calls are held to it (letta_tools).
+        self.chat_turn_words: str = ""
         self._chat_silence_task: asyncio.Task[None] | None = None
         self._chat_last_activity: float = 0.0
         # ── Wake-word clip recording (Feature 5) ─────────────────────
@@ -7853,6 +7856,7 @@ class StreamSession:
         # always lands — matching the command path's "log even on interrupt".
         full_text = ""
         no_reply_reason: str | None = None
+        self.chat_turn_words = transcript
         try:
             full_text = await self._stream_chat_reply(
                 client, agent_id=agent_id, user_text=transcript,
@@ -7864,6 +7868,10 @@ class StreamSession:
         except Exception:
             log.exception("chat: Letta stream failed for room=%s", self.room_id)
             no_reply_reason = turn_history.ERROR
+        finally:
+            # A newer turn may have taken over (barge-in): leave its words.
+            if self.chat_turn_words is transcript:
+                self.chat_turn_words = ""
 
         # Audit: exactly one intents_log + conversation_log row, matched_path
         # "chat", regardless of interruption (we still consumed a turn).

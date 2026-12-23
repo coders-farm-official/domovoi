@@ -337,6 +337,10 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
                 online=online,
                 bot_name=settings.bot_name,
                 app=app,
+                trigger="chat",
+                # So a "play" with no song, from a turn that named one,
+                # asks instead of shuffling (handlers/music_misheard.py).
+                said=_chat_turn_words(app),
             )
             # Honor the requires_network contract the router enforces: a
             # network-dependent handler called while offline runs its
@@ -397,6 +401,18 @@ async def _chat_tool_room(named: Any, session: Any, app: Any) -> tuple[str | Non
     if len(players) == 1:
         return players[0], None
     return None, None
+
+
+def _chat_turn_words(app: Any) -> str | None:
+    """What was said in the chat turn this tool call answers, else None.
+    The callback names no room: with two chats being answered at once the
+    words are joined, so anything named by either means "ask"."""
+    try:
+        sessions = list((getattr(app.state, "active_sessions", {}) or {}).values())
+    except Exception:
+        return None
+    words = [getattr(s, "chat_turn_words", "") for s in sessions]
+    return " ".join(w for w in words if isinstance(w, str) and w) or None
 
 
 def _current_chat_room(app: Any) -> str | None:
