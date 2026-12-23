@@ -150,7 +150,12 @@ class Helper {
         const m = await this.router.map(this.port, local.lan[0])
         report.mapping_ok = m.ok
         report.external_port = m.externalPort
-        this.log(m.ok ? 'router mapping added' : 'the router refused a mapping')
+        report.mapping_kept = !!m.kept // already forwarded by hand: nothing added
+        this.log(m.kept ? 'the router already forwards the port here: left as it is'
+          : m.ok ? 'router mapping added'
+            : m.taken ? 'the router already forwards the port elsewhere: left as it is'
+              : m.unread ? 'the router\'s list of forwards couldn\'t be read: nothing added'
+                : 'the router refused a mapping')
       }
     })()
     report.stun = []
@@ -191,8 +196,14 @@ class Helper {
   async _upnp_unmap (o = {}) {
     // A mapping an earlier helper left (R8M-DIRECT-7): removed by its port.
     if (o.stalePort !== undefined) {
+      // Only for a port this helper holds: otherwise another program or a
+      // second house on this computer has it, and the mapping is theirs.
+      if (!this.bound || o.stalePort !== this.port) {
+        this.log('an old router mapping is left alone: this helper does not hold its port')
+        return { ev: 'unmapped', ok: false }
+      }
       const s = await this.router.unmapStale(o.stalePort, this.localAddresses().lan)
-      this.log(s.ok ? 'an old router mapping was removed' : 'an old router mapping could not be removed')
+      this.log(s.ok ? 'no old router mapping is left to remove' : 'an old router mapping could not be removed')
       return { ev: 'unmapped', ok: s.ok }
     }
     const r = await this.router.unmap()
