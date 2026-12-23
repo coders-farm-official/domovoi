@@ -9,6 +9,7 @@ from sqlalchemy import text
 from domovoi.clients.voice_embedder import EMBEDDING_DIM, StubVoiceEmbedder
 from domovoi.db.repositories import (
     PeopleRepository,
+    RoomsRepository,
     SatellitesRepository,
     SessionRepository,
     VoiceProfilesRepository,
@@ -235,7 +236,7 @@ async def test_where_am_i_with_no_room() -> None:
 @requires_db
 @pytest.mark.asyncio
 async def test_where_am_i_reads_the_label_from_settings_rooms(db_session) -> None:
-    await SatellitesRepository(db_session).set_room_label("whereami_test_room", "Basement")
+    await RoomsRepository(db_session).create("whereami_test_room", "Basement")
     ctx = Context(session_id=None, room_id="whereami_test_room", online=True)
     r = await VoiceProfileHandler()._whereami_from_match(None, ctx, db_session)
     assert r.text == "You're in the basement."

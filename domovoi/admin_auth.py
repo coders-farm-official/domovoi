@@ -105,6 +105,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi.config import ADMIN_IDLE_TIMEOUT_MIN, ADMIN_RELOAD_WINDOW_MAX_MIN
 from domovoi.db.session import session_scope
+from domovoi.transport_guard import origin_allowed
 
 log = logging.getLogger(__name__)
 
@@ -2187,8 +2188,30 @@ DeviceCheckResult = Literal[
 ]
 
 
+# The wrong-token ledger of ``?device_token=`` is kept apart from the
+# header's and the sockets' (CORE-27): over plain http a browser says
+# nothing about where an ``<img>`` came from, so another site's page can
+# send wrong query tokens from a household member's own address.
+_QUERY_LEDGER = "query:"
+
+
+def _from_another_sites_page(conn: Any) -> bool:
+    """Whether a browser says a page that is not on the home network made
+    this request. Such a page cannot know the household token, so what it
+    presents is neither looked at nor charged to the address it came from
+    (CORE-27). ``Origin`` (on every socket and CORS request) decides when
+    present; otherwise ``Sec-Fetch-Site``, which browsers send only to
+    https and localhost. Clients that are not browsers send neither."""
+    headers = getattr(conn, "headers", None) or {}
+    origin = (headers.get("origin") or "").strip()
+    if origin:
+        return not origin_allowed(origin)
+    return (headers.get("sec-fetch-site") or "").strip().lower() == "cross-site"
+
+
 async def _classify_device(
-    conn: Any, presented: str | None, session: AsyncSession | None
+    conn: Any, presented: str | None, session: AsyncSession | None, *,
+    ledger: str = "",
 ) -> DeviceCheckResult:
     """Shared body of :func:`check_device_request` and
     :func:`check_device_websocket`. ``conn`` only has to provide the
@@ -2201,6 +2224,9 @@ async def _classify_device(
 
     * only a token that was actually PRESENTED and turned out to be wrong
       is charged — a request with no token at all is not a guess;
+    * a token sent by another site's page is not looked at and not charged
+      (:func:`_from_another_sites_page`), and ``ledger`` keeps one way of
+      presenting from using up another's allowance (:data:`_QUERY_LEDGER`);
     * the attempt is reserved BEFORE the DB read, the same trick
       :func:`enforce_login_backoff` uses, so a burst of parallel guesses
       cannot all slip past the check before any of them is recorded;
@@ -2218,10 +2244,10 @@ async def _classify_device(
     pending: list[str] = []
 
     async def _check(s: AsyncSession) -> DeviceCheckResult:
-        source = request_source(conn)
+        source = ledger + request_source(conn)
         throttled = False
         reserved = False
-        if presented is not None:
+        if presented is not None and not _from_another_sites_page(conn):
             if DEVICE_TOKEN_BACKOFF.retry_after(source) > 0:
                 throttled = True
             else:
@@ -2286,15 +2312,17 @@ async def check_device_request(
 
 
 async def check_device_credential(
-    conn: Any, presented: str | None, session: AsyncSession | None = None
+    conn: Any, presented: str | None, session: AsyncSession | None = None, *,
+    ledger: str = "",
 ) -> DeviceCheckResult:
     """:func:`check_device_request` for a household token the caller
     extracted itself — today the dashboard's ``domovoi.device-token.``
     WebSocket subprotocol, which only the web process knows how to read.
     Going through here rather than calling
     :func:`validate_device_token` directly is what keeps that transport
-    behind the same throttle as the header and the query."""
-    return await _classify_device(conn, presented, session)
+    behind a throttle. ``ledger`` names a separate one
+    (:data:`_QUERY_LEDGER`)."""
+    return await _classify_device(conn, presented, session, ledger=ledger)
 
 
 # A browser WebSocket cannot set request headers, so the household token
@@ -2906,9 +2934,11 @@ async def _device_read_gate(request: Request, *, media_cookie: bool) -> None:
         # Through the classifier, not straight to validate_device_token:
         # the query is a full-strength presentation of the household token
         # and has to sit behind the same backoff as the header.
-        result = await check_device_credential(request, candidate)
+        result = await check_device_credential(request, candidate, ledger=_QUERY_LEDGER)
         if result in ("ok", "admin", "pre-setup", "cookie-only"):
             return
+        if result == "throttled":
+            raise device_token_throttled_error(request, ledger=_QUERY_LEDGER)
     if result == "throttled":
         raise device_token_throttled_error(request)
     raise HTTPException(
@@ -3283,13 +3313,13 @@ DEVICE_TOKEN_BACKOFF = LoginBackoff(
 )
 
 
-def device_token_retry_after(conn: Any) -> float:
+def device_token_retry_after(conn: Any, *, ledger: str = "") -> float:
     """Seconds this source must wait before another household token of
     its will even be looked at."""
-    return DEVICE_TOKEN_BACKOFF.retry_after(request_source(conn))
+    return DEVICE_TOKEN_BACKOFF.retry_after(ledger + request_source(conn))
 
 
-def device_token_throttled_error(conn: Any) -> HTTPException:
+def device_token_throttled_error(conn: Any, *, ledger: str = "") -> HTTPException:
     """The 429 a throttled device-tier caller gets, with ``Retry-After``.
 
     The detail names the usual cause for the person reading it (2026-10-17:
@@ -3300,7 +3330,7 @@ def device_token_throttled_error(conn: Any) -> HTTPException:
     every caller. Same status, same tiers, same ``Retry-After``; it still
     names the header and keeps "retry in Ns", which the dashboard reads
     when a cross-origin page cannot see ``Retry-After``."""
-    wait = device_token_retry_after(conn)
+    wait = device_token_retry_after(conn, ledger=ledger)
     return HTTPException(
         status_code=429,
         detail=(

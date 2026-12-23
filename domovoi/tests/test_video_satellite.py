@@ -208,11 +208,42 @@ async def test_set_room_label_creates_row_for_legacy_room() -> None:
     from domovoi.db.repositories import RoomsRepository
 
     async with session_scope() as s:
-        await SatellitesRepository(s).set_room_label("kitchen", "Ground Floor")
+        await s.execute(text("DELETE FROM mpd_rooms WHERE room_id = 'kitchen'"))
+        await s.execute(text(
+            "INSERT INTO mpd_rooms (room_id, control_port, http_port, container_name) "
+            "VALUES ('kitchen', 6698, 8098, 'domovoi-mpd-kitchen-test')"))
+    try:
+        async with session_scope() as s:
+            assert await SatellitesRepository(s).set_room_label("kitchen", "Ground Floor")
+        async with session_scope() as s:
+            room = await RoomsRepository(s).get("kitchen")
+        assert room is not None and room["name"] == "Ground Floor"
+        assert await _get_row("kitchen") is None
+    finally:
+        async with session_scope() as s:
+            await s.execute(text("DELETE FROM mpd_rooms WHERE room_id = 'kitchen'"))
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_set_room_label_never_creates_a_room() -> None:
+    """CORE-25: an id the house does not have stays unknown, so
+    ``room_is_known`` cannot be taught a room by naming it. A device
+    that has a row but no room of its own any more gets none either."""
+    from domovoi.db.repositories import RoomsRepository
+
     async with session_scope() as s:
-        room = await RoomsRepository(s).get("kitchen")
-    assert room is not None and room["name"] == "Ground Floor"
-    assert await _get_row("kitchen") is None
+        assert not await SatellitesRepository(s).set_room_label("invented", "Ballroom")
+        await RoomsRepository(s).create("den")
+        await SatellitesRepository(s).preseed_upsert("mover", sat_type="voice")
+        assert await SatellitesRepository(s).move("mover", "den")
+        await RoomsRepository(s).delete("mover")
+    async with session_scope() as s:
+        assert not await SatellitesRepository(s).set_room_label("mover", "Ghost")
+    async with session_scope() as s:
+        for room_id in ("invented", "mover"):
+            assert await RoomsRepository(s).get(room_id) is None
+        assert not await SatellitesRepository(s).room_is_known("invented")
 
 
 # ─── /v1/admin/snapshot exposure ──────────────────────────────────────────

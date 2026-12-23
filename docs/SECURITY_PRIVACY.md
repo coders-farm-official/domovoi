@@ -146,6 +146,18 @@ household-wide 429 that any host on the LAN could trigger would be a worse
 failure than the guessing it prevents. Every transport goes through the
 same throttle, including the WebSocket subprotocol.
 
+**Another site's page can't use up your allowance.** A page on the internet
+can make your browser send this server a wrong token from your own address.
+A browser says where such a request came from on a socket or a cross-origin
+call (`Origin`), and on https and localhost everywhere else
+(`Sec-Fetch-Site`): a token from a page that is not on the home network is
+refused without being looked at or counted. Over plain http a picture load
+says nothing about its page, so wrong `?device_token=` values are counted
+apart from the header's: they can make that address's query reads wait, never
+its signed-in header requests or sockets. The price is that a guesser gets
+two per-address allowances instead of one. A page served by another device or
+port on the home network is not covered by either rule.
+
 **What that means for a token you chose.** The backoff is the *only* thing
 standing behind it. A generated phrase is 64 bits and no guesser reaches it;
 a memorable one may be in the first million a wordlist tries, and while the

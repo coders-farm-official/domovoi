@@ -113,7 +113,13 @@ def prepare(req: dict[str, Any], d: Path) -> dict[str, Any]:
     if kind == "pdf":
         shutil.copyfile(src, out)
     elif kind == "image":
-        templates.image_document(out, src, paper=paper)
+        from domovoi.image_safety import PictureRefused
+
+        try:
+            templates.image_document(out, src, paper=paper)
+        except PictureRefused as e:
+            raise Refused("That picture is too large to print." if e.too_large
+                          else "That file isn't a picture Domovoi can print.") from e
     elif kind in ("text", "markdown"):
         templates.text_document(out, _read_text(src), title=req.get("title") or "", paper=paper,
                                 markdown=kind == "markdown")

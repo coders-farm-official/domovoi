@@ -7892,12 +7892,15 @@ async def admin_set_satellite_label(
 ) -> dict[str, Any]:
     """Set (or clear, with null) a satellite's display room label — the
     grouping tag for several satellites sharing a physical room. Cosmetic
-    metadata, daily-tier like volume/restart."""
+    metadata, daily-tier like volume/restart. 404 for a room the house
+    does not have: a label never creates one (CORE-25)."""
     from domovoi.db.repositories import SatellitesRepository
 
     label = body.room_label.strip() if body.room_label else None
     async with session_scope() as s:
-        await SatellitesRepository(s).set_room_label(room_id, label or None)
+        found = await SatellitesRepository(s).set_room_label(room_id, label or None)
+    if not found:
+        raise HTTPException(status_code=404, detail=f"there is no room named {room_id!r}")
     return {"room_id": room_id, "room_label": label or None}
 
 

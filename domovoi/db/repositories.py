@@ -3722,16 +3722,30 @@ class SatellitesRepository:
     async def set_room_voice(self, room_id: str, voice: str | None) -> None:
         await RoomsRepository(self.s).set_voice(room_id, voice)
 
-    async def set_room_label(self, room_id: str, room_label: str | None) -> None:
-        """Set (or clear, with None) a room's display name. Upserts so a
-        room known only by its music player can be named."""
-        await self.s.execute(
-            text(
-                "INSERT INTO rooms (room_id, name) VALUES (:r, :n) "
-                "ON CONFLICT (room_id) DO UPDATE SET name = EXCLUDED.name, updated_at = now()"
-            ),
-            {"r": room_id, "n": (room_label or "").strip() or room_id},
-        )
+    async def set_room_label(self, room_id: str, room_label: str | None) -> bool:
+        """Set (or clear, with None) a room's display name. A name never
+        makes a room up (CORE-25): False, and nothing written, for an id
+        the house does not have. A room known only by its music player or
+        its pairing (and no device row, which would already have a room)
+        gets its `rooms` row here."""
+        name = (room_label or "").strip() or room_id
+        if await RoomsRepository(self.s).rename(room_id, name):
+            return True
+        row = (
+            await self.s.execute(
+                text(
+                    "INSERT INTO rooms (room_id, name) "
+                    "SELECT CAST(:r AS text), CAST(:n AS text) "
+                    "WHERE NOT EXISTS (SELECT 1 FROM satellites WHERE satellite_id = :r) "
+                    "AND (EXISTS (SELECT 1 FROM mpd_rooms WHERE room_id = :r) "
+                    "OR EXISTS (SELECT 1 FROM satellite_pairings WHERE satellite_id = :r)) "
+                    "ON CONFLICT (room_id) DO UPDATE SET name = EXCLUDED.name, updated_at = now() "
+                    "RETURNING 1"
+                ),
+                {"r": room_id, "n": name},
+            )
+        ).first()
+        return row is not None
 
     async def _name_room_of(self, satellite_id: str, room_label: str | None) -> None:
         await self.s.execute(
