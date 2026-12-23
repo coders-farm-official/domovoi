@@ -227,8 +227,11 @@ APKs, so servers keep fetching them from there ([docs/CONTRIBUTING.md,
    tag **`app-<versionName>` on the commit the APKs were built from** (the
    one before), which is the commit F-Droid builds. The release carries the two APKs and an
    APK-only `SHA256SUMS`, with the certificate's SHA-256 in the notes.
-   Every release is a full one, marked Latest, release candidates
-   (`1.0.0-rc3`) included: the suffix says what it is. `-Prerelease` / `--prerelease` makes one a pre-release.
+   Every release is a full one, release candidates (`1.0.0-rc3`)
+   included: the suffix says what it is. `-Prerelease` / `--prerelease` makes
+   one a pre-release. It is not marked Latest here: finish-release does that
+   once the Setup and the other files are on it, so the README's
+   `releases/latest/download` link never points at a half-made release.
    Last it checks the tag is that commit and downloads
    each file back by the URL the manifest names.
 

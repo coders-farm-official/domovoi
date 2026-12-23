@@ -1679,6 +1679,90 @@ def _app_release_on_its_branch(w: World) -> tuple[str, str]:
     return head, rc
 
 
+def _wait(w: World, minutes: float = 0, *, on_sleep=None) -> None:
+    """finish_release.wait_for_main against the world's GitHub, on a fake clock."""
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+        if on_sleep:
+            on_sleep()
+
+    fr.wait_for_main(w.tools(), "v1.0.1", minutes, every=30, sleep=sleep, clock=lambda: now[0])
+
+
+def _merge_release_pr(w: World, rc: str, *, squash: bool = False) -> None:
+    if squash:
+        _git(w.work, "checkout", "--quiet", rc, "--", "android/release.json")
+        _git(w.work, "commit", "--quiet", "-m", "android: release v1.0.1 (squashed)")
+    else:
+        _git(w.work, "merge", "--quiet", "--no-ff", "-m", "Merge release/v1.0.1", rc)
+    _git(w.work, "push", "--quiet", "origin", "main")
+
+
+@requires_git
+def test_the_finish_waits_for_the_release_s_pull_request_to_merge(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, version="1.0.0")
+    _head, rc = _app_release_on_its_branch(w)
+    polls: list[int] = []
+
+    def merged_after_two_polls() -> None:
+        polls.append(1)
+        if len(polls) == 2:
+            _merge_release_pr(w, rc)
+            # GitHub deletes the merged branch; the tag stays.
+            _git(w.work, "push", "--quiet", "origin", ":refs/heads/release/v1.0.1")
+
+    _wait(w, 60, on_sleep=merged_after_two_polls)
+    assert len(polls) == 2
+    assert any("waiting up to 60 minutes" in m for m in w.said) and any("is on main" in m for m in w.said)
+
+
+@requires_git
+def test_the_finish_gives_up_with_what_to_do_and_changes_nothing(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, version="1.0.0")
+    _app_release_on_its_branch(w)
+    with pytest.raises(fr.Refused, match=r"still not on main after 2 minutes.*merge commit.*Re-run failed jobs"):
+        _wait(w, 2)
+    assert _origin_has_tag(w, "v1.0.1") and not w.calls("edit") and not w.calls("upload")
+
+
+@requires_git
+def test_the_finish_says_at_once_when_the_pull_request_was_squashed(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, version="1.0.0")
+    _head, rc = _app_release_on_its_branch(w)
+    _merge_release_pr(w, rc, squash=True)
+    with pytest.raises(fr.Refused, match="squashed or rebased"):
+        _wait(w, 60, on_sleep=lambda: pytest.fail("no waiting for what can't happen"))
+
+
+@requires_git
+def test_wait_for_main_needs_the_tag_on_github(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, version="1.0.0")
+    with pytest.raises(fr.Refused, match="GitHub has no tag v1.0.1"):
+        _wait(w)
+    with pytest.raises(fr.Refused, match="needs --tag"):
+        w.run("--wait-for-main", "1")
+
+
+@requires_git
+def test_wait_for_main_from_the_command_line_after_the_merge(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, version="1.0.0")
+    _head, rc = _app_release_on_its_branch(w)
+    _merge_release_pr(w, rc)
+    assert fr.run(["--tag", "v1.0.1", "--wait-for-main", "0"], tools=w.tools(), repo=w.work) == 0
+    assert not w.load()["calls"], "it only fetches: gh is never run"
+
+
+@pytest.mark.parametrize("script", ["android/scripts/release.ps1", "android/scripts/release.sh"])
+def test_release_scripts_never_mark_the_half_made_release_latest(script):
+    """finish-release marks it Latest once the Setup is on it, so the
+    README's releases/latest/download link never 404s."""
+    text = (REPO / script).read_text(encoding="utf-8")
+    assert "--latest=false" in text
+    assert not re.search(r"--latest(?!=false)", text)
+
+
 @pytest.mark.parametrize("merge", ["none", "squash", "merge"])
 @requires_git
 def test_plan_waits_for_the_last_app_release_s_pull_request(tmp_path, monkeypatch, merge):
