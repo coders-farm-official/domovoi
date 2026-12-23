@@ -8,7 +8,8 @@ hold (1.0.2 staged with the apps on 1.0.1 is the build where calls from away
 end at two minutes). So both apps' pins (android/app/build.gradle.kts
 ``domovoiCallsRelease``; ios/Vendor/domovoi-calls/Package.swift ``release``)
 must name ``domovoi-calls-<DC_VERSION>`` (Android's may add ``-linux<N>``: the
-canonical Linux build of the same sources, native/canonical/README.md), and the iPhone's package must use
+canonical Linux build of the same sources, native/canonical/README.md; the iPhone's may add ``-apple<N>``:
+the Apple build of the same sources, native/domovoi-calls/README.md), and the iPhone's package must use
 it (``let published = true``; false builds the app with an empty stand-in and
 no calls library at all).
 
@@ -33,7 +34,7 @@ PINS = {
     "android": ("android/app/build.gradle.kts",
                 re.compile(r'^\s*val\s+domovoiCallsRelease\s*:\s*String\?\s*=\s*"domovoi-calls-([^"]+?)(?:-linux[0-9]+)?"', re.M)),
     "iphone": ("ios/Vendor/domovoi-calls/Package.swift",
-               re.compile(r'^\s*let\s+release\s*=\s*"[^"]*/domovoi-calls-([^"/]+)"', re.M)),
+               re.compile(r'^\s*let\s+release\s*=\s*"[^"]*/domovoi-calls-([^"/]+?)(?:-apple[0-9]+)?"', re.M)),
 }
 
 
