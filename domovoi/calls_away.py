@@ -32,8 +32,10 @@ is never disturbed (CALLS.md 7).
 * ``call.media``: the phone's direct-link keys and candidates. Every
   candidate must be a globally routable address that isn't one of the
   house's own (Security's C3, :func:`usable_phone_candidates`), or it is
-  dropped; none left is ``ERR no_direct_path``. Then the direct link and
-  the call's leg in the room: domovoi/calls_away_media.py.
+  dropped. With none the house can send to, it only answers: the phone
+  dials a port the house has open (a confirmed router mapping or a forward
+  the owner set up); without one, ``ERR no_direct_path``. Then the direct
+  link and the call's leg in the room: domovoi/calls_away_media.py.
 """
 
 from __future__ import annotations
@@ -63,6 +65,16 @@ AWAY_CALLS_PER_HOUSE = 2
 #: How often the ring-only links' ages are looked at.
 SWEEP_EVERY_SEC = 60.0
 
+#: Why a call found no way through, one sentence per cause (the ``ERR`` code
+#: stays ``no_direct_path``; the app shows ``detail`` as it is). The phone
+#: offered nothing usable, and no open port of the house's could make up for it:
+NO_PHONE_ADDRESS = ("This network doesn't give the phone an address the house can reach, "
+                    "and the house has no open port for the phone to call into.")
+#: The phone has an internet address this house can't send to (IPv6 only, say),
+#: and the house has no open port:
+NO_HOUSE_PORT = ("Your house has no open port, so this network can't reach it: turn on UPnP in your "
+                 "router, or set up a port forward in the fast transfer settings.")
+
 #: The ``ERR`` codes (CALLS.md 8.2), with the plain words the app may show.
 REASONS = {
     "calls_off": "Calls are turned off in this house.",
@@ -73,6 +85,7 @@ REASONS = {
     "kids_room": "That's a kids' room. Only its parents or an admin can listen in, at home.",
     "not_allowed": "This connection can't do that.",
     "no_direct_path": "This network doesn't give the phone an address the house can reach.",
+    "timeout": "The call didn't connect in time. Try again, or try from another network.",
     "helper_down": "This house can't carry calls from away right now.",
     "internet_off": "This house's internet setting doesn't allow calls from away.",
     "already_answered": "Another phone answered.",
@@ -458,6 +471,14 @@ def _expire(away: _Away, now: float | None = None, reg: Any = None) -> None:
             away.media_tries.pop(cid, None)
 
 
+def kinds_text(candidates: list[Any]) -> str:
+    """Candidates counted by kind, for the log. Never an address."""
+    from collections import Counter
+
+    n = Counter(str(c.get("kind")) if isinstance(c, dict) else "?" for c in candidates)
+    return ", ".join(f"{k} {v}" for k, v in sorted(n.items())) or "none"
+
+
 async def _media(app: Any, conn: int, req: int, device_id: str, body: dict[str, Any], *,
                  member: tuple[int, str | None] = (0, None), hybrid: bool = False) -> None:
     reg = calls.registry(app)
@@ -476,10 +497,14 @@ async def _media(app: Any, conn: int, req: int, device_id: str, body: dict[str, 
     if tries > MEDIA_TRIES:
         await _err(conn, req, "rate", retry_after=60)
         return
-    kept, dropped = usable_phone_candidates(list(body.get("candidates") or []))
+    offered = list(body.get("candidates") or [])
+    kept, dropped = usable_phone_candidates(offered)
     if dropped:
-        log.info("calls from away: %d of the phone's candidate addresses dropped by the filter", dropped)
-    if not kept:
+        log.info("calls from away: %d of the phone's candidate addresses dropped by the filter (offered: %s)",
+                 dropped, kinds_text(offered))
+    if not kept and not audio_ready():
+        # Nothing could take the call without the phone's address.
+        log.info("calls from away: no way through (phone_no_address; offered: %s)", kinds_text(offered))
         _fail(app, call_id, "no_direct_path")
         await _err(conn, req, "no_direct_path")
         return

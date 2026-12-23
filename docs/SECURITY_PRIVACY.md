@@ -5736,7 +5736,13 @@ local or special one, nor an IPv6 tunnel or translator address (Teredo,
 6to4, NAT64) that could carry a home-network address inside, so a phone
 (or a stolen one) can't aim the house at the home network. The core checks this, again after it learns its own
 public addresses, and the helper checks it a third time, refusing any of
-the house's own addresses on any port. Hanging up, or switching calls from
+the house's own addresses on any port. The same rule is applied to the
+address a verified probe came from before the house answers it or sends the
+call there, and one attempt learns only 16 addresses it wasn't told of. When a
+phone offers no address the house can send to (a mobile network that only
+gives it an IPv6 address, say), the house sends nothing first: it only
+answers the phone's probe, and only when it has a confirmed router mapping
+or a forward you set up for the phone to call into. Hanging up, or switching calls from
 away off, while a call connects stops it before the room is reached; a
 room that asks first stops ringing at once. A room never rings an away
 phone when the house can't carry the sound. The house opens

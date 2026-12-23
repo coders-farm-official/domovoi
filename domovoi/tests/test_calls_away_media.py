@@ -51,6 +51,7 @@ class FakeHelper:
         self.gate: asyncio.Event | None = None  # set: the step waits for it
         self.step_ok = step_ok
         self.pq = pq
+        self.report: dict | None = None
         self.orders: list[tuple[str, dict]] = []
         self.posted: list[tuple[str, dict]] = []
 
@@ -59,6 +60,8 @@ class FakeHelper:
         if op == "prepare":
             return {"ev": "prepared", "public_key": "11" * 32, "token": "22" * 32}
         if op == "probe-nat":
+            if self.report is not None:
+                return dict(self.report)
             return {"ev": "nat-report", "lan": ["192.168.1.5"], "ipv6": ["2a00:1450:4001::7"],
                     "external": "203.0.113.7", "external_port": 41000, "mapping_ok": True,
                     "mapped": {"address": "203.0.113.7", "port": 41000}, "nat": "keeps_port"}
@@ -381,7 +384,8 @@ async def test_a_call_that_cant_connect_never_disturbs_the_room(db_session, monk
     call_id = await _start(app, sent)
     await asyncio.wait_for(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
                                              ring_only=False, hybrid=True), 5)
-    assert _events(sent, 7, 3) == [{"type": "ended", "reason": "no_direct_path"}]
+    assert _events(sent, 7, 3) == [{"type": "ended", "reason": "timeout",
+                                    "detail": calls_away.REASONS["timeout"]}]
     assert "call-open" not in helper.ops() and "cancel" in helper.ops()
     assert room.ws.sent_text == [] and room.ws.sent_bytes == [] and room.said == []
     # The house's own addresses only: no_direct_path before any probe goes out.
@@ -744,3 +748,140 @@ async def test_a_calls_nat_probe_is_the_quick_one(db_session, monkeypatch, sent,
     assert ds._STATE.get("last_probe") == before  # a quick probe's label isn't kept
     resp = next(s for s in sent if s[1] == 3 and s[2] == "resp")
     assert resp[3]["go_delay_ms"] == calls_away_media.GO_DELAY_MS <= 500
+
+
+# ─── A phone with no address the house can send to: the house only answers ─
+
+PORT_REPORT = {"ev": "nat-report", "lan": ["192.168.1.5"], "ipv6": [], "external": "9.9.9.9",
+               "external_port": 41000, "mapping_ok": True, "mapped": {"address": "9.9.9.9", "port": 41000},
+               "nat": "keeps_port"}
+NO_MAPPING = {**PORT_REPORT, "mapping_ok": False, "external_port": None}
+V6_ONLY = [_c("2001:4860:4860::8888")]
+
+
+def _house_settings(monkeypatch, **kw):
+    async def house():
+        return dr.Settings(enabled=True, **kw)
+    monkeypatch.setattr(ds, "load_settings", house)
+
+
+async def _media_call(app, sent, cands, conn=7, hybrid=True):
+    call_id = await _start(app, sent, conn=conn)
+    await asyncio.wait_for(calls_away.handle(conn, 3, "dad-phone", _req(_media_doc(call_id, cands)),
+                                             ring_only=False, hybrid=hybrid), 5)
+    return call_id
+
+
+@requires_db
+@pytest.mark.parametrize("cands", [V6_ONLY, [], [_c("192.0.0.4"), _c("100.64.1.2")]])
+async def test_no_usable_phone_address_and_a_mapped_port_connects(db_session, monkeypatch, sent, helper, cands):
+    ids, app = await _away_house(db_session, monkeypatch)
+    _room(app, "office")
+    helper.report = PORT_REPORT
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, cands)),
+                                                   ring_only=False, hybrid=True))
+    assert await _wait(lambda: any(e.get("type") == "open" for e in _events(sent, 7, 3)))
+    attempt = dict(helper.orders)["attempt"]
+    # Passive: a dial the house answers, whatever its punch setting says (on).
+    assert attempt["step"] == "dial" and attempt["initiator"] is False and attempt["purpose"] == "call"
+    body = next(s for s in sent if s[1] == 3 and s[2] == "resp")[3]
+    assert body["step"] == "dial" and any(c["kind"] == "upnp" for c in body["candidates"])
+    calls_away_media.cancel(call_id, "ended")
+    await asyncio.wait_for(task, 5)
+    assert "upnp-unmap" in helper.ops()
+
+
+@requires_db
+async def test_no_usable_phone_address_and_a_forward_connects(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    _room(app, "office")
+    helper.report = NO_MAPPING
+    _house_settings(monkeypatch, upnp=False, forward=True)
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [])),
+                                                   ring_only=False, hybrid=True))
+    assert await _wait(lambda: any(e.get("type") == "open" for e in _events(sent, 7, 3)))
+    assert dict(helper.orders)["attempt"]["step"] == "dial"
+    calls_away_media.cancel(call_id, "ended")
+    await asyncio.wait_for(task, 5)
+
+
+@requires_db
+@pytest.mark.parametrize("settings_kw", [dict(upnp=False, forward=False),
+                                         dict(upnp=False, forward=True, no_outside_lookups=True)])
+async def test_no_phone_address_and_no_possible_port_is_refused_before_the_helper_is_asked(
+        db_session, monkeypatch, sent, helper, settings_kw, caplog):
+    import logging
+
+    ids, app = await _away_house(db_session, monkeypatch)
+    _house_settings(monkeypatch, **settings_kw)
+    caplog.set_level(logging.INFO)
+    await _media_call(app, sent, [_c("192.0.0.4"), _c("100.64.1.2")])
+    assert sent[-1][2] == "err" and sent[-1][3] == {"code": "no_direct_path",
+                                                    "detail": calls_away.NO_PHONE_ADDRESS}
+    assert helper.ops() == []
+    assert "phone_no_address" in caplog.text and "stun 2" in caplog.text
+    assert "192.0.0" not in caplog.text and "100.64" not in caplog.text
+
+
+@requires_db
+@pytest.mark.parametrize("report", [
+    NO_MAPPING,                                          # STUN alone doesn't count
+    {**PORT_REPORT, "external": "100.64.0.9", "mapped": None},   # a mapping behind carrier NAT
+])
+async def test_no_phone_address_and_no_confirmed_port_is_refused_without_an_attempt(
+        db_session, monkeypatch, sent, helper, report):
+    ids, app = await _away_house(db_session, monkeypatch)
+    helper.report = report
+    await _media_call(app, sent, [])
+    assert sent[-1][3] == {"code": "no_direct_path", "detail": calls_away.NO_PHONE_ADDRESS}
+    assert "attempt" not in helper.ops()
+    assert "upnp-unmap" in helper.ops()                   # the probe's mapping is removed
+
+
+@requires_db
+async def test_an_ipv6_phone_and_a_house_with_no_port_says_it_is_the_houses(db_session, monkeypatch, sent,
+                                                                            helper, caplog):
+    import logging
+
+    ids, app = await _away_house(db_session, monkeypatch)
+    helper.report = NO_MAPPING
+    caplog.set_level(logging.INFO)
+    await _media_call(app, sent, V6_ONLY)
+    assert sent[-1][3] == {"code": "no_direct_path", "detail": calls_away.NO_HOUSE_PORT}
+    assert "attempt" not in helper.ops()
+    assert "house_no_port" in caplog.text and "2001:4860" not in caplog.text
+
+
+@requires_db
+async def test_an_attempt_that_runs_and_times_out_says_so(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    helper.report = PORT_REPORT
+    helper.step_ok = False
+    await _media_call(app, sent, [])
+    assert _events(sent, 7, 3) == [{"type": "ended", "reason": "timeout",
+                                    "detail": calls_away.REASONS["timeout"]}]
+    assert len({calls_away.NO_PHONE_ADDRESS, calls_away.NO_HOUSE_PORT, calls_away.REASONS["timeout"]}) == 3
+
+
+@requires_db
+async def test_a_passive_call_keeps_the_media_try_limit(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    helper.report = PORT_REPORT
+    call_id = await _start(app, sent)
+    calls_away._state(app).media_tries[call_id] = calls_away.MEDIA_TRIES
+    await calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [])), ring_only=False)
+    assert sent[-1][3]["code"] == "rate" and helper.ops() == []
+
+
+@pytest.mark.parametrize("cands,dialable", [
+    ([{"kind": "upnp", "address": "9.9.9.9"}], True),
+    ([{"kind": "forward", "address": "9.9.9.9"}], True),
+    ([{"kind": "stun", "address": "9.9.9.9"}, {"kind": "guess", "address": "9.9.9.9"},
+      {"kind": "ipv6", "address": "2a00:1450:4001::7"}], False),
+    ([{"kind": "upnp", "address": "192.168.0.1"}, {"kind": "forward", "address": "100.64.0.1"}], False),
+    ([], False),
+])
+def test_what_counts_as_a_port_the_phone_can_dial(cands, dialable):
+    assert calls_away_media.has_dial_port(cands) is dialable

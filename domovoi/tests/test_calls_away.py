@@ -115,7 +115,7 @@ def test_the_phones_addresses_are_filtered_before_any_probe():
 def test_cant_connect_says_why_in_plain_words():
     for code in ("calls_off", "calls_away_off", "room_offline", "room_no_aec", "room_busy", "kids_room",
                  "not_allowed", "no_direct_path", "helper_down", "internet_off", "already_answered",
-                 "link_lost", "rate", "busy"):
+                 "link_lost", "rate", "busy", "timeout"):
         words = calls_away.REASONS[code]
         assert words.endswith(".") and "_" not in words, code
     assert calls_away.REASONS["no_direct_path"] == ("This network doesn't give the phone an address the "

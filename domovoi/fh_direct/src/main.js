@@ -217,13 +217,21 @@ class Helper {
     const p = this.prepared.get(k)
     if (!p) throw Object.assign(new Error('unknown attempt'), { code: 'cancelled' })
     if (!this.bound) throw Object.assign(new Error('port'), { code: 'helper_down' })
+    let allowSource = null
     if (o.purpose === 'call') {
       // A phone's candidates (CALLS.md 8.2): never this house, on any port
       // (its LAN and IPv6 addresses, its public and mapped ones). Core
-      // checked this; here again. Nothing left: no step at all.
-      const own = new Set([...this._own(), ...this.publicAddresses])
-      o.remote = o.remote.filter(c => !own.has(c.address))
-      if (!o.remote.length) return { ev: 'step', ok: false, step: o.step, reason: 'no_packets' }
+      // checked this; here again.
+      const own = new Set([...this._own(), ...this.publicAddresses].map(nat.canonical))
+      o.remote = o.remote.filter(c => !own.has(nat.canonical(c.address)))
+      // Nothing left to send to: only a dial this house answers can still
+      // work (the phone dials the house's open port; core asks for this
+      // only when there is one). It sends nothing until a probe proves it.
+      const passive = o.step === 'dial' && !o.initiator
+      if (!o.remote.length && !passive) return { ev: 'step', ok: false, step: o.step, reason: 'no_packets' }
+      // And the address a verified probe came from obeys the same rule
+      // before it is answered or becomes the call's pair (#522).
+      allowSource = host => nat.usablePhone(host, { loopbackOk: this.loopbackOk }) && !own.has(nat.canonical(host))
     }
     let live = this.live.get(k)
     if (!live) {
@@ -235,12 +243,17 @@ class Helper {
         remoteToken: o.remoteToken,
         remoteKey: o.remoteKey,
         remote: o.remote,
-        psk: o.psk
+        psk: o.psk,
+        allowSource
       })
       live = { attempt }
       this.live.set(k, live)
     }
     const res = await live.attempt.run(o.step, o.delayMs)
+    const refused = live.attempt.refusedSources
+    if (refused.rule || refused.limit) {
+      this.log(`verified probes not answered: ${refused.rule} by the address rule, ${refused.limit} past the address limit`)
+    }
     if (!res.ok) return { ev: 'step', ok: false, step: o.step, reason: res.reason }
     try {
       live.stream = await live.attempt.connect(res.pair)

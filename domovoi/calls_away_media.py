@@ -12,6 +12,10 @@
    candidates (never its LAN addresses: the phone is away), the STUN list
    and the "Don't ask outside servers" switch, ``go_delay_ms`` and the
    ``step`` both ends run.
+   When the phone offered no address the house can send to, the step is
+   ``dial`` and the house only answers: the phone dials the house's
+   confirmed router mapping or the owner's port forward (without one the
+   call is refused before the helper attempts anything).
 2. The request stays open. The helper runs the step as the responder,
    with the psk ``HKDF-SHA256(salt = call_id, ikm = pq_half_phone ||
    pq_half_house, info = "domovoi-call-direct-pq-v1")`` mixed into the
@@ -43,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import logging
 import secrets
@@ -101,6 +106,27 @@ def call_psk(raw_call_id: bytes, pq_half_phone: bytes, pq_half_house: bytes) -> 
     if len(pq_half_phone) != 32 or len(pq_half_house) != 32:
         raise ValueError("each pq_half is 32 bytes")
     return dw._hkdf_sha256(raw_call_id, pq_half_phone + pq_half_house, CALL_PSK_INFO)
+
+
+def has_dial_port(candidates: list[dict[str, Any]]) -> bool:
+    """Whether the house has a port a phone outside can dial: a confirmed
+    router mapping or the owner's forward, at a public address. An address
+    only STUN or a guess knows of doesn't count."""
+    for c in candidates:
+        if c.get("kind") not in ("upnp", "forward"):
+            continue
+        try:
+            if ipaddress.ip_address(str(c.get("address"))).is_global:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def could_have_port(house: Any) -> bool:
+    """Whether the settings allow a dialable port at all: UPnP / NAT-PMP,
+    or a forward (which needs an outside lookup to know the address)."""
+    return bool(house.upnp or (house.forward and not house.no_outside_lookups))
 
 
 def report_addresses(report: dict[str, Any]) -> set[str]:
@@ -436,7 +462,8 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
     ``started`` is the phone's own call into a room (``call.start``),
     ``rung`` a room's call it answered; ``fail(reason)`` ends either
     before the room is in it; ``err(code)`` answers the request."""
-    from domovoi.calls_away import _house_addresses, usable_phone_candidates
+    from domovoi.calls_away import (NO_HOUSE_PORT, NO_PHONE_ADDRESS, REASONS, _house_addresses, kinds_text,
+                                    usable_phone_candidates)
     from domovoi.friend_houses import direct_service as ds
 
     call_id = body["call_id"]
@@ -466,8 +493,21 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
     report: dict[str, Any] = {}
     answered = False
     reason = "failed"
+    offered = list(body.get("candidates") or [])
+
+    async def no_way(nothing_offered: bool) -> None:
+        """No address to send to and no port to be dialled at."""
+        cause = "phone_no_address" if nothing_offered else "house_no_port"
+        log.info("calls from away: no way through (%s; the phone offered: %s; usable: %s)",
+                 cause, kinds_text(offered), kinds_text(kept))
+        fail("no_direct_path")
+        await err("no_direct_path", NO_PHONE_ADDRESS if nothing_offered else NO_HOUSE_PORT)
+
     try:
         house = await ds.load_settings()
+        if not kept and not could_have_port(house):
+            await no_way(True)
+            return
         try:
             prep = await _guard(m, h.call("prepare", attempt=aid))
             report = await _guard(m, ds.probe(house, map_router=True, quick=True))
@@ -479,15 +519,19 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
         kept, dropped = usable_phone_candidates(kept, _house_addresses() | report_addresses(report))
         if dropped:
             log.info("calls from away: %d more of the phone's candidate addresses dropped", dropped)
-        if not kept:
-            fail("no_direct_path")
-            await err("no_direct_path")
-            return
         _check(m)
         mine = [c for c in ds._cand_dicts(ds.candidates(report, house)) if c["kind"] != "lan"]
+        # What the house can send to: IPv4, and IPv6 only with IPv6 of its
+        # own. Nothing: it can only answer, so it needs a port to be dialled.
+        passive = not any(c["family"] == 4 or report.get("ipv6") for c in kept)
+        if passive and not has_dial_port(mine):
+            await no_way(not kept)
+            return
         pq_house = secrets.token_bytes(32)
         psk = call_psk(raw, pq_phone, pq_house)
-        step = "punch" if house.punch else "dial"
+        # Passive: the phone dials, the house answers, whatever the punch
+        # setting says.
+        step = "punch" if house.punch and not passive else "dial"
         await _reply(conn, req, "resp", {
             "pub": b64url(bytes.fromhex(prep["public_key"])),
             "token_half": b64url(bytes.fromhex(prep["token"])),
@@ -504,7 +548,10 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
                                          remote_key=pub.hex(), remote_token=token.hex(), remote=kept, step=step,
                                          delay_ms=GO_DELAY_MS, purpose="call", psk=psk.hex()))
             if not out.get("ok"):
-                reason = "no_direct_path"
+                # The step ran: it timed out. Anything else: it broke.
+                reason = "timeout" if out.get("ev") == "step" else "failed"
+                log.info("calls from away: the link didn't connect (%s; step %s; usable: %s)",
+                         reason, step, kinds_text(kept))
                 fail(reason)
                 return
             opened = await _guard(m, h.call("call-open", timeout=10.0, attempt=aid, call=aid))
@@ -549,7 +596,10 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
             except Exception:  # noqa: BLE001
                 pass
         if answered:
-            await _event(conn, req, {"type": "ended", "reason": reason}, end=True)
+            ended = {"type": "ended", "reason": reason}
+            if reason == "timeout":
+                ended["detail"] = REASONS["timeout"]
+            await _event(conn, req, ended, end=True)
         if m.link is not None:
             c = m.link.counts
             h_ = m.codec
