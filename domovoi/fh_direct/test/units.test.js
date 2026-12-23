@@ -142,7 +142,7 @@ test('a mapping the router does not list back is not trusted', async () => {
     run: async (cmd, args) => ({ ok: true, out: args[0] === '-s' ? 'Found valid IGD\nLocal LAN ip address : 192.168.1.20\n' : '' })
   })
   await r.detect()
-  assert.deepEqual(await r.map(6372), { ok: false, externalPort: null })
+  assert.deepEqual(await r.map(6372), { ok: false, externalPort: null, unread: true })
 })
 
 test('orders are checked field by field', () => {
@@ -614,4 +614,39 @@ test('a removal asked while the list is still being read means no add', async ()
   assert.equal((await adding).ok, false)
   assert.deepEqual(await removing, { ok: true })
   assert.ok(!f.calls.includes('-e'))
+})
+
+test('a list that stops short shows nobody, so nothing is added; 402 and 714 end a whole list', async () => {
+  for (const end of ['', 'GetGenericPortMappingEntry() returned 501 (Action Failed)\n']) {
+    const f = await upnpRouter([], { end })
+    assert.deepEqual(await f.r.map(6372), { ok: false, externalPort: null, unread: true })
+    assert.ok(!f.calls.includes('-e'))
+  }
+  for (const code of [402, 714]) {
+    const f = await upnpRouter([], { end: `GetGenericPortMappingEntry() returned ${code} (x)\n` })
+    assert.equal((await f.r.map(6372)).ok, true)
+    assert.deepEqual(await f.r.unmap(), { ok: true })
+    assert.deepEqual(f.table, [])
+  }
+})
+
+test('an entry here under another name is not removed on NAT-PMP\'s failure', async () => {
+  const fail = { natpmp: true }
+  const f = await upnpRouter([{ ...BY_HAND }], fail)
+  assert.deepEqual(await f.r.unmapStale(6372, ['192.168.1.20']), { ok: false })
+  fail.natpmp = false
+  assert.deepEqual(await f.r.unmap(), { ok: true })
+  assert.deepEqual(f.table, [BY_HAND])
+})
+
+test('an add asked while a removal is running waits for it, so the delete cannot take it', async () => {
+  const f = await upnpRouter([])
+  assert.equal((await f.r.map(6372)).ok, true)
+  const removing = f.r.unmap()
+  const adding = f.r.map(6372)
+  assert.deepEqual(await removing, { ok: true })
+  assert.equal((await adding).ok, true)
+  assert.equal(f.table.length, 1)
+  assert.deepEqual(await f.r.unmap(), { ok: true })
+  assert.deepEqual(f.table, [])
 })

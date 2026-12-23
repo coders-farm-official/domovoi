@@ -4899,7 +4899,7 @@ Some openings are therefore left to the lease:
   place until it ends);
 - another program, or a second house on this computer, holds the port;
 - the router doesn't keep the mapping's name, or its list can't be read;
-- fast transfer's port was changed after a sudden stop.
+- fast transfer's port was changed before an old opening was removed.
 
 A router that ignores leases keeps such an opening until you remove it in its
 settings. Nothing of Domovoi's listens behind it once the helper stops or

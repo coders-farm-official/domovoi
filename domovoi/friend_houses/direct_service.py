@@ -362,11 +362,12 @@ class HelperProc:
         # (its Opus codec loaded). Said in its "ready".
         self.calls = False
         self.stopping = False
+        self.gone = False
         self.started_at = time.monotonic()
 
     @property
     def running(self) -> bool:
-        return self.proc is not None and self.proc.returncode is None
+        return self.proc is not None and self.proc.returncode is None and not self.gone
 
     async def start(self) -> None:
         from domovoi.friend_houses import direct_runtime as drt
@@ -417,6 +418,7 @@ class HelperProc:
                 if fut is not None and not fut.done():
                     fut.set_result(msg)
         finally:
+            self.gone = True     # its output ended, whether or not it has exited yet
             for fut in self._waiting.values():
                 if not fut.done():
                     fut.set_exception(HelperDown())
@@ -1691,7 +1693,7 @@ async def self_test() -> dict[str, Any]:
             name = {"natpmp": "NAT-PMP", "igd2": "UPnP (IGDv2)"}.get(router, "UPnP")
             ok = bool(report.get("mapping_ok"))
             if not ok:
-                how = ", but it didn't open the port: it refused, or another device already uses it."
+                how = ", but it didn't open the port: it refused, or it already sends that port somewhere else."
             elif report.get("mapping_kept"):
                 how = ", and it already forwards the port to this computer."
             else:

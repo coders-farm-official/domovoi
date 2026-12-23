@@ -1091,6 +1091,14 @@ async def test_an_old_mapping_is_removed_before_anyone_can_use_the_helper(house,
     await ds.release_mapping()
 
 
+async def test_a_helper_whose_output_ended_is_not_put_to_use(house, monkeypatch) -> None:
+    h = ds.HelperProc(6372)
+    h.proc = SimpleNamespace(returncode=None)           # not reaped yet
+    assert h.running
+    h.gone = True
+    assert not h.running
+
+
 class _SweepHelper(FakeHelper):
     """Stands in for the helper a sweep starts."""
 

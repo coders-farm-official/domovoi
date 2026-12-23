@@ -23,7 +23,7 @@ const NATPMP_DETECT_MS = 3000
 
 function defaultRun (cmd, args, timeoutMs = TIMEOUT_MS) {
   return new Promise(resolve => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' } },
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 256 * 1024, env: { PATH: '/usr/bin:/bin' } },
       (err, stdout, stderr) => resolve({ ok: !err, out: String(stdout || ''), err: String(stderr || '') }))
   })
 }
@@ -39,10 +39,10 @@ function entries (out, port) {
 }
 
 // `upnpc -l` asks for one entry after another until the router says there
-// is no such index (713, or 714 on some). A list without that answer is
+// is no such index (713; 714 or 402 on some). A list without that answer is
 // empty or cut short: what it doesn't show is unknown, not absent.
 function complete (out) {
-  return /GetGenericPortMappingEntry\(\) returned 71[34]\b/.test(out)
+  return /GetGenericPortMappingEntry\(\) returned (713|714|402)\b/.test(out)
 }
 
 // upnpc saying there is no UPnP router here at all (on stderr). One that
@@ -90,6 +90,7 @@ class Router {
     this.lan = null
     this.mapped = null // { port, via }: made, or maybe made, and not yet confirmed removed
     this.mapping = null // the add in flight
+    this.removing = null // the removal in flight: an add waits for it
     this.unmaps = 0 // removals asked for: a probe that saw one adds nothing after it
   }
 
@@ -114,7 +115,9 @@ class Router {
 
   async map (port, lanAddress) {
     checkPort(port)
-    const adding = this._map(port, lanAddress)
+    // After a removal still running, whose delete would take the new one.
+    const before = this.removing
+    const adding = before ? before.then(() => this._map(port, lanAddress)) : this._map(port, lanAddress)
     this.mapping = adding
     try {
       return await adding
@@ -132,10 +135,13 @@ class Router {
       // refusing, which would take another device's port.
       const unmaps = this.unmaps
       const held = await this.run('upnpc', ['-l'])
-      if (!held.ok || this.unmaps !== unmaps) return { ok: false, externalPort: null }
+      if (this.unmaps !== unmaps) return { ok: false, externalPort: null }
+      if (!held.ok) return { ok: false, externalPort: null, unread: true }
       const here = e => e.address === lan && e.port === port
       const holders = entries(held.out, port)
       if (!holders.every(here)) return { ok: false, externalPort: null, taken: true }
+      // Nobody seen in a list that stops short isn't nobody: not added.
+      if (!holders.length && !complete(held.out)) return { ok: false, externalPort: null, unread: true }
       // Already forwarded to this port under another name (made by hand):
       // it works as it is, and it isn't ours to renew or remove.
       if (holders.some(e => !e.named)) return { ok: true, externalPort: port, kept: true }
@@ -171,12 +177,21 @@ class Router {
 
   // ok only when the removal is confirmed; else the mapping stays noted and
   // is tried again.
-  async unmap () {
+  unmap () {
     this.unmaps++
-    if (this.mapping) await this.mapping.catch(() => {})
+    // The add in flight now (not one that will be waiting for this removal).
+    const removal = this._unmap(this.mapping)
+    const done = removal.then(() => {}, () => {})
+    this.removing = done
+    done.then(() => { if (this.removing === done) this.removing = null })
+    return removal
+  }
+
+  async _unmap (adding) {
+    if (adding) await adding.catch(() => {})
     const m = this.mapped
     if (!m) return { ok: true }
-    const ok = m.via === 'upnp' ? await this._removeUpnp(m.port, this._ours(), m.renamed) === 'gone'
+    const ok = m.via === 'upnp' ? ['gone', 'other'].includes(await this._removeUpnp(m.port, this._ours(), m.renamed))
       : m.via === 'natpmp' ? await this._removeNatpmp(m.port)
         : await this._removeEither(m.port, this._ours(m.lan))
     if (ok && this.mapped === m) this.mapped = null
@@ -193,6 +208,8 @@ class Router {
   // AND carries our name is removed. Another computer's, another house's or
   // a forward the owner made by hand is left alone. Answers:
   //   gone    nothing of ours is there (removed now, or it never was)
+  //   other   the port leads here under another name: made by hand, or ours
+  //           on a router that drops names; left alone either way
   //   stuck   ours is (or may be) there and wasn't removed
   //   unknown the list couldn't be read, or was empty or cut short
   //   none    there is no UPnP router here
@@ -204,6 +221,7 @@ class Router {
     const held = entries(before.out, port)
     if (!held.some(ourEntry)) {
       if (renamed && held.some(toUs)) return 'stuck'
+      if (held.some(toUs)) return 'other'
       return held.length || complete(before.out) ? 'gone' : 'unknown'
     }
     if (!held.every(ourEntry)) return 'stuck' // `-d` could take the other one
@@ -216,11 +234,12 @@ class Router {
   }
 
   // Either tool may have made it. NAT-PMP "removes" a mapping that isn't
-  // there just as well, so its yes counts only where UPnP has no router.
+  // there just as well, so its yes counts only where UPnP has no router, or
+  // lists an entry here that only NAT-PMP may take down.
   async _removeEither (port, ours) {
     const upnp = await this._removeUpnp(port, ours)
     const natpmp = await this._removeNatpmp(port)
-    return upnp === 'gone' || (upnp === 'none' && natpmp)
+    return upnp === 'gone' || ((upnp === 'none' || upnp === 'other') && natpmp)
   }
 
   // RFC 6886: removal is our PRIVATE port with public port and lifetime 0
