@@ -810,3 +810,38 @@ async def test_an_ignored_offer_comes_back_only_once(db_session) -> None:
     assert await a_day_later() == []
     # Kept, and a "yes" to that second offer still saves it.
     assert await repo.set_status(memory_id, person_id, "active") == 1
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_router_makes_no_offer_after_the_models_own_question(db_session, monkeypatch) -> None:
+    """One question at a time: the model's is heard, the memory waits."""
+    from domovoi import router as router_mod
+    from domovoi.clients.ollama import QAWithUncertainty
+
+    class _Asks:
+        async def route(self, transcript, tool_schemas):
+            return None
+
+        async def qa_with_uncertainty(self, transcript, history=None, profile_prefix=None):
+            return QAWithUncertainty(
+                answer="Lovely! What did you do there?",
+                needs_verification=False, candidate_claim="",
+            )
+
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Asks())
+    person_id = await PeopleRepository(db_session).create(name="Alex")
+    await MemoriesRepository(db_session).add(
+        person_id=person_id, body="has a dog named Max", source="implicit", status="pending",
+    )
+    await db_session.commit()
+
+    response = await route(
+        Intent(transcript=_REMARK, room_id="kitchen"),
+        Context(room_id="kitchen", person_id=person_id, online=True), db_session,
+    )
+    await db_session.commit()
+
+    assert response.text == "Lovely! What did you do there?" and response.expect_followup
+    ctx_data = await SessionRepository(db_session).get_context(response.session_id)
+    assert not ctx_data.get("pending_confirmation")

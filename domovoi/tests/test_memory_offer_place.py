@@ -54,3 +54,16 @@ def test_replies_saying_it_did_not_happen(answer: str) -> None:
 
 def test_a_plain_reply_is_not_one() -> None:
     assert not answer_says_unfulfilled("That sounds like a lovely day.")
+
+
+@pytest.mark.parametrize("answer, offered", [
+    ("That sounds like a lovely day.", True),
+    ("Lovely! What did you do there?", False),
+    ('You could ask them, "How was it?"', False),
+    ("Nice. Anything else?  ", False),
+    ("Did it rain? It usually does there.", True),
+])
+def test_no_offer_after_a_reply_that_asks(answer: str, offered: bool) -> None:
+    from domovoi.router import _place_for_memory_offer
+
+    assert _place_for_memory_offer("we had a lovely day at the beach", answer) is offered

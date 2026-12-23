@@ -872,9 +872,11 @@ def tool_action_offered(handler: Any, args: Any) -> bool:
 def _place_for_memory_offer(transcript: str, answer: str) -> bool:
     """Only after a remark or a bit of chat: never after a question, a
     request or a command, one the house misheard included, nor after a
-    reply saying it couldn't do what was asked."""
+    reply saying it couldn't do what was asked. Never after a reply that
+    ends with a question of its own: that would ask two at once."""
     return (
-        is_remark(transcript)
+        not answer.rstrip("\"')]*_ \u201d\u2019\n").endswith("?")
+        and is_remark(transcript)
         and misheard_play_rest(strip_leading_filler(normalize_transcript(transcript))) is None
         and not answer_says_unfulfilled(answer)
     )
