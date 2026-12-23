@@ -763,7 +763,7 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             else:
                 peer.call_log_id = call.log_id
                 peer.call_peer_label = who
-                await room._begin_dropin(peer)
+                await room._begin_dropin(peer, rooms=((room, call.room_id),))
                 opened = room.dropin_peer is peer
                 if not opened:
                     call.outcome = "not_connected"

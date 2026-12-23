@@ -553,14 +553,19 @@ def _log_name(p: PureWindowsPath) -> str | None:
     return p.name
 
 
-# A path inside free text: a drive, a \\server share, or a home folder of
-# Linux or a Mac. It runs to a character no path holds, or the next drive:
-# spaces are part of it (account names have them), so it may take words
-# after the path with it, which only cuts more.
-_TEXT_PATH_RE = re.compile(
-    r"""(?<![A-Za-z])(?:[A-Za-z]:[\\/]|\\\\\?\\UNC\\|\\\\(?![?.]\\)"""
-    r"""|(?<![\w.\\/:])(?:/mnt/[A-Za-z]|/[A-Za-z])?/(?:home|Users|var/home)/)"""
-    r"""(?:(?![A-Za-z]:[\\/])[^"<>|?*:\r\n])*""")
+# Where a path starts inside free text: a drive, a share (\\server or
+# //server, WSL's \\wsl.localhost among them; not a web address), or a home
+# folder of Linux, WSL's view of Windows or a Mac.
+_PATH_START = (
+    r"""(?:(?<![A-Za-z])[A-Za-z]:[\\/]"""
+    r"""|\\\\\?\\UNC\\"""
+    r"""|(?<![A-Za-z\\])\\\\(?![?.]\\)"""
+    r"""|(?<![^\s"'`=(\[{<>|,;:])(?<!http:)(?<!https:)(?<!ws:)(?<!wss:)//(?=[^/\s])"""
+    r"""|(?<![\w.\\/])/*(?:/mnt/[A-Za-z]|/[A-Za-z])?/(?:home|(?i:users)|var/home)/)""")
+# A path runs from its start to a character no path holds, or to the next
+# path's start: spaces are part of it (account names have them), so it may
+# take words after the path with it, which only cuts more.
+_TEXT_PATH_RE = re.compile(_PATH_START + r"""(?:(?!""" + _PATH_START + r""")[^"<>|?*:\r\n])*""")
 _QUOTE_END_RE = re.compile(r"""'(?![A-Za-z])""")
 
 
@@ -619,6 +624,8 @@ def _clean_text(s: object, limit: int) -> str | None:
 def _scrubbed(s: object, limit: int) -> str | None:
     """:func:`_clean_text` with paths scrubbed first, so a cut can't leave
     half of one."""
+    if isinstance(s, str):
+        s = re.sub(r"[\r\n\t]+", " ", s)  # dropped, they'd glue a path to a word
     out = _scrub_paths(_clean_text(s, 10_000))
     return _clean_text(out, limit)
 

@@ -357,6 +357,38 @@ def test_the_details_paths_never_name_a_home_folder(sent, shown) -> None:
     assert "alex" not in shown.replace("https://", "") and "Smith" not in doc["detail"]
 
 
+_OURS = "C:\\ProgramData\\Domovoi\\a.tmp"
+
+
+@pytest.mark.parametrize(("sent", "shown"), [
+    # Each path in a message is judged on its own.
+    (f"copy {_OURS} to \\\\wsl.localhost\\Ubuntu\\home\\sam\\x failed",
+     f"copy {_OURS} to (a file on the PC)"),
+    (f"copy {_OURS} to /home/sam/x failed", f"copy {_OURS} to (a file on the PC)"),
+    ("open //wsl.localhost/Ubuntu/home/sam/x", "open (a file on the PC)"),
+    ("error:/home/sam/x", "error:(a file on the PC)"),
+    ("error:\\\\nas\\sam\\x", "error:(a file on the PC)"),
+    ("/mnt/c/users/sam/x.log", "x.log"),
+    ("see /home/sam/domovoi/u.log", "see u.log"),
+    ("open file:///home/sam/x", "open file:(a file on the PC)"),
+    ("\\\\wsl$\\Ubuntu\\home\\sam", "(a file on the PC)"),
+    (f"{_OURS} and //nas/sam/x", f"{_OURS} and (a file on the PC)"),
+    ("get https://example.com/users/x failed", "get https://example.com/users/x failed"),
+    ("failed.\\\\nas\\sam\\x", "failed.(a file on the PC)"),
+    ("(5)\\\\nas\\sam\\x", "(5)(a file on the PC)"),
+])
+def test_every_path_in_a_message_is_judged_on_its_own(sent, shown) -> None:
+    got = windows_side._scrub_paths(sent)
+    assert got == shown
+    assert "sam" not in got
+
+
+@pytest.mark.parametrize("path", ["/home/sam/x", "\\\\nas\\sam\\x", "C:\\Users\\sam"])
+def test_a_path_on_its_own_line_is_still_cut(path) -> None:
+    doc = windows_side.record_result({"outcome": "failed", "detail": f"cannot open\r\n\t{path}"}, None)
+    assert doc["detail"] == "cannot open (a file on the PC)"
+
+
 def test_a_result_kept_by_an_older_core_is_cut_when_read() -> None:
     windows_side.record_result({"outcome": "failed", "log": TRAY_LOG}, None)
     path = windows_side.state_dir() / "result.json"

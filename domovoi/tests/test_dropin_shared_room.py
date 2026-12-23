@@ -152,13 +152,24 @@ async def test_a_call_a_second_satellite_holds_can_be_hung_up(how, monkeypatch):
     assert app.state.active_dropins == {}
 
 
+def _no_kids_rooms(monkeypatch) -> None:
+    """A "yes" reads the kids' rooms, and an unreadable answer refuses."""
+    from domovoi import kids_room
+
+    async def no(_room_id):
+        return False
+
+    monkeypatch.setattr(kids_room, "is_kids_room", no)
+
+
 @pytest.mark.parametrize("cancels", [True, False])
-async def test_a_yes_connects_the_satellite_that_asked(cancels):
+async def test_a_yes_connects_the_satellite_that_asked(cancels, monkeypatch):
     """Not its room's speaker; and nobody at all when the asker no longer
     can."""
     from domovoi import dropin_common
     from domovoi.models import Response
 
+    _no_kids_rooms(monkeypatch)
     app = make_app()
     app.state.active_satellites = {}
     speaker = _room(app, "office", "desk_pi", True)
@@ -293,6 +304,7 @@ async def test_a_phone_hanging_up_ends_the_satellite_that_answered(monkeypatch):
     from domovoi.tests.test_phone_dropin import FakeWS as PhoneWS
 
     monkeypatch.setattr(settings, "dropin_accept_mode", "ring", raising=False)
+    _no_kids_rooms(monkeypatch)
     app = make_app()
     app.state.active_satellites = {}
     speaker = _room(app, "kitchen", "kitchen", True)
