@@ -30,6 +30,7 @@
 
 from __future__ import annotations
 
+import lzma
 import stat
 import struct
 import zipfile
@@ -238,6 +239,8 @@ class SafeZip:
         self.allow_encrypted = allow_encrypted
         #: Whether any member is password-locked (only with ``allow_encrypted``).
         self.encrypted = False
+        #: A ZipCrypto password that has read a whole member (its CRC matched).
+        self._proven: bytes | None = None
         #: The declared size of everything in it, inflated.
         self.total = 0
         precheck_zip(path, what, max_members=(limits or document_limits()).max_members)
@@ -306,7 +309,12 @@ class SafeZip:
         """Member ``zi``'s bytes, a chunk at a time, through a bounded
         stream: never more than its declared size (a size that lies is
         :class:`Refused` as it inflates). A locked member needs
-        ``password``; a wrong one raises :class:`WrongPassword`."""
+        ``password``; a wrong one raises :class:`WrongPassword`.
+
+        ZipCrypto checks one byte of the password, so about 1 wrong one in
+        256 gets past it and only fails as the garbage is inflated or at the
+        CRC. Such a failure is therefore a wrong password, unless the same
+        password has already read a whole member of this zip."""
         from domovoi import zip_aes
 
         cap = zi.file_size
@@ -325,6 +333,12 @@ class SafeZip:
                 return
         pwd = password.encode("utf-8") if (password and zi.flag_bits & 0x1) else None
         out = 0
+
+        def garbled() -> Refused:
+            if pwd is not None and pwd != self._proven:
+                return WrongPassword()
+            return Refused(f"That {self.what} is damaged and couldn't be read.")
+
         try:
             with self.zf.open(zi, pwd=pwd) as f:
                 while True:
@@ -335,18 +349,25 @@ class SafeZip:
                     if out > cap:
                         raise Refused(f"A part of that {self.what} unpacks to more than it says.")
                     yield chunk
+            # An empty member proves nothing: any password past the one-byte
+            # check reads it.
+            if pwd is not None and out:
+                self._proven = pwd
         except RuntimeError as e:
             # zipfile: "Bad password for file" (ZipCrypto's one-byte check).
             if "password" in str(e).lower():
                 raise WrongPassword() from e
             raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
-        except zipfile.BadZipFile as e:
-            # A ZipCrypto password that passed the one-byte check but isn't
-            # it ends in a CRC mismatch.
-            if pwd is not None:
-                raise WrongPassword() from e
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError) as e:
+            raise garbled() from e
+        except OSError as e:
+            # bz2 reports garbage as an OSError with no errno; a failed read
+            # of the disk has one, and is no password's fault.
+            if e.errno is None:
+                raise garbled() from e
             raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
-        except (OSError, EOFError, ValueError, NotImplementedError, zlib.error) as e:
+        except (EOFError, ValueError, NotImplementedError) as e:
+            # EOFError: the file is cut short, whatever the password.
             raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
 
     def names(self) -> list[str]:
@@ -367,7 +388,8 @@ class SafeZip:
                 data = f.read(cap + 1)
         except KeyError as e:
             raise Refused(f"That {self.what} is missing a part it needs.") from e
-        except (zipfile.BadZipFile, OSError, EOFError, ValueError, NotImplementedError, zlib.error) as e:
+        except (zipfile.BadZipFile, OSError, EOFError, ValueError, NotImplementedError, zlib.error,
+                lzma.LZMAError) as e:
             raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
         if len(data) > cap:
             raise Refused(f"Part of that {self.what} is too large to read.")

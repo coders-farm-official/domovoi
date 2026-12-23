@@ -26,6 +26,7 @@ directory and the first bytes of each part, never unpacked.
 
 from __future__ import annotations
 
+import lzma
 import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
@@ -122,7 +123,7 @@ def _zip_flag(path: Path) -> str:
                     with z.zf.open(zi) as part:
                         head = part.read(_HEAD)
                 except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, NotImplementedError,
-                        EOFError, zlib.error):
+                        EOFError, zlib.error, lzma.LZMAError):
                     flag = worst(flag, "nested")
                     continue
                 if by_head(head) == "program":

@@ -38,6 +38,14 @@ if [ "$1" = -i ]; then exit "${CACHED_EXIT:-0}"; fi
 """
 
 
+def test_the_android_repro_compare_installs_diffoscope_through_it():
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job = ci.split("\n  android-repro-compare:\n", 1)[1].split("\n  android-release-rehearsal", 1)[0]
+    assert 'scripts/dev/ci_apt.sh" "$RUNNER_TEMP/apt-debs" diffoscope-minimal' in job
+    assert "apt-get" not in job
+    assert "sparse-checkout: scripts/dev" in job
+
+
 def _run(tmp_path: Path, *, debs: bool = False, **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
     fake, root, cache = tmp_path / "bin", tmp_path / "root", tmp_path / "debs"
     fake.mkdir()
