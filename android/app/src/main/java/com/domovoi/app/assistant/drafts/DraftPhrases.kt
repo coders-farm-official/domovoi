@@ -209,7 +209,7 @@ object DraftPhrases {
         return afterDraft && EDIT_ONLY.find(s) != null
     }
 
-    fun printRequest(text: String): Boolean = PRINT.find(normalize(text)) != null
+    fun printRequest(text: String): Boolean = PRINT.find(withoutPoliteEnd(normalize(text))) != null
 
     fun titleFor(kindLabel: String, topic: String): String {
         val t = topic.trim()
