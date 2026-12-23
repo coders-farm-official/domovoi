@@ -412,7 +412,8 @@ function gateway (mappings) {
     reply[1] = 128 + m[1]
     reply.writeUInt32BE(1, 4) // seconds since the gateway started
     if (m[1] === 0) {
-      Buffer.from([203, 0, 113, 9]).copy(reply, 8)
+      // A public one: Debian's natpmpc stops at a reserved address.
+      Buffer.from([9, 9, 9, 9]).copy(reply, 8)
     } else {
       const req = { op: m[1], internal: m.readUInt16BE(4), external: m.readUInt16BE(6), lifetime: m.readUInt32BE(8) }
       requests.push(req)
