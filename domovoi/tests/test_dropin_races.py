@@ -537,6 +537,29 @@ async def test_a_child_may_still_drop_in_from_their_own_room_by_voice(monkeypatc
         await a._end_dropin(ended_by="nursery")
 
 
+@pytest.mark.parametrize("from_kids_room", [True, False])
+async def test_a_voice_ask_that_rings_first_keeps_who_may_call_out(monkeypatch, from_kids_room):
+    from domovoi import calls_store
+
+    app = make_app()
+    a, _b = _room(app, "nursery"), _room(app, "kitchen")
+    monkeypatch.setattr(settings, "dropin_accept_mode", "ring", raising=False)
+
+    async def no_ask_first(*_a, **_kw):
+        return False
+
+    async def prompt(target):
+        dropin_common.note_ask(app, target.room_id, "nursery", caller=a)
+
+    monkeypatch.setattr(calls_store, "asks_first_now", no_ask_first)
+    a._prompt_target_for_dropin = prompt
+    await a._handle_dropin_action(Response(
+        text="Asking the kitchen.", matched_handler="dropin", dropin_action="request",
+        dropin_room="kitchen", dropin_from_kids_room=from_kids_room,
+    ))
+    assert dropin_common.ask_for(app, "kitchen")["voice_from"] == ("nursery" if from_kids_room else None)
+
+
 async def test_the_voice_exception_never_covers_the_room_called(monkeypatch):
     app = make_app()
     a, b = _room(app, "nursery"), _room(app, "kitchen")

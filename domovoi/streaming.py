@@ -7594,7 +7594,7 @@ class StreamSession:
             # A room whose "Ask first for calls from away and in quiet
             # hours" is on, in its quiet hours, rings first whatever the
             # mode (1.6.0, off by default: domovoi/calls_store.py).
-            from domovoi import calls_store
+            from domovoi import calls_store, dropin_common
 
             ring = mode in ("confirm", "ring") or await calls_store.asks_first_now(target_room)
             if target.room_id != target_room:
