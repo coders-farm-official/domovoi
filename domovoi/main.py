@@ -20,7 +20,7 @@ from domovoi import bootstrap  # noqa: E402
 
 bootstrap.register_nvidia_dlls()
 
-from pathlib import Path  # noqa: E402
+from pathlib import Path, PureWindowsPath  # noqa: E402
 
 from fastapi import (  # noqa: E402
     Depends,
@@ -4257,7 +4257,13 @@ async def admin_version(request: Request = None) -> dict[str, Any]:  # type: ign
     # The last time the loop watchdog ended a frozen core on this box
     # ({at, reason, pid, log}), or None: the Version card says when and
     # why, and where the stacks are (domovoi/loop_watchdog.py).
-    state["last_watchdog_restart"] = await asyncio.to_thread(loop_watchdog.last_stall)
+    stall = await asyncio.to_thread(loop_watchdog.last_stall)
+    if stall and stall.get("log"):
+        # The note on disk holds the full path, the service account's home
+        # folder included: the answer carries the file's name alone.
+        # (PureWindowsPath splits on both kinds of slash.)
+        stall["log"] = PureWindowsPath(str(stall["log"])).name
+    state["last_watchdog_restart"] = stall
     # Which library signs and checks signatures ({backend, cryptography,
     # openssl, signing}; domovoi/crypto_backend.py): "pure" with signing
     # false is an install missing its cryptography package.

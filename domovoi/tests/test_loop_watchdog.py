@@ -950,3 +950,23 @@ def test_the_control_probe_reaches_the_database_on_its_own_loop() -> None:
     t.start()
     t.join(15)
     assert not t.is_alive() and errors == []
+
+
+@pytest.mark.parametrize("folder", ["/home/someone/.domovoi/logs/", "C:\\Users\\someone\\.domovoi\\logs\\", ""],
+                         ids=["posix", "windows", "bare"])
+async def test_the_version_answer_names_the_freeze_log_without_its_folder(folder, tmp_path, monkeypatch) -> None:
+    from domovoi import git_version, loop_watchdog
+    from domovoi import main as core_main
+
+    async def state():
+        return {"restart_required": False}
+
+    note = tmp_path / "core-watchdog-last.json"
+    monkeypatch.setattr(git_version, "version_state", state)
+    monkeypatch.setattr(loop_watchdog, "last_stall_path", lambda: note)
+    loop_watchdog.note_last_stall("stuck", pid=1, log=None)
+    stored = json.loads(note.read_text(encoding="utf-8"))
+    note.write_text(json.dumps({**stored, "log": folder + "core-watchdog.log"}), encoding="utf-8")
+
+    answer = (await core_main.admin_version())["last_watchdog_restart"]
+    assert answer == {**stored, "log": "core-watchdog.log"}

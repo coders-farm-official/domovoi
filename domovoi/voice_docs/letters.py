@@ -101,7 +101,9 @@ CANCEL_RE = re.compile(
 )
 UNDO_RE = re.compile(r"^(?:scratch that|strike that|delete that|undo(?: that)?|take that out|remove that(?: last bit)?"
                      r"|cut that|leave that out|not that)$")
-_NEW_PARAGRAPH = re.compile(r"\s*\bnew (?:paragraph|line)\b[.,]?\s*")
+# The spaces before it are trimmed by :func:`clean_dictation`: a leading
+# "\s*" here re-read a long run of them from every place in it.
+_NEW_PARAGRAPH = re.compile(r"\bnew (?:paragraph|line)\b[.,]?\s*")
 
 
 @dataclass(frozen=True)
@@ -150,7 +152,8 @@ def parse_request(transcript: str) -> LetterAsk | None:
 def clean_dictation(said: str) -> str:
     """One dictated utterance as words for the letter: "new paragraph" kept
     as a paragraph break, spaces tidied."""
-    s = _NEW_PARAGRAPH.sub("\n\n", said or "")
+    *before, last = _NEW_PARAGRAPH.split(said or "")
+    s = "\n\n".join([*(b.rstrip() for b in before), last])
     return "\n\n".join(" ".join(p.split()) for p in s.split("\n\n")).strip()
 
 
