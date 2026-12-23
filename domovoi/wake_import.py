@@ -693,11 +693,14 @@ try:
     shape = i[0].shape
     assert len(i) == 1 and len(o) == 1 and i[0].type == "tensor(float)"
     assert len(shape) == 3 and shape[2] == 96 and isinstance(shape[1], int) and 1 <= shape[1] <= 256
-    feed = {i[0].name: np.zeros((1, shape[1], 96), np.float32)}
+    y = s.run(None, {i[0].name: np.zeros((1, shape[1], 96), np.float32)})[0]
+    # Timed on values like real audio's: silence hides slow arithmetic.
+    noise = np.random.default_rng(0).standard_normal((1, shape[1], 96)) * 10
+    feed = {i[0].name: noise.astype(np.float32)}
     best = float("inf")
     for _ in range(5):
         start = time.perf_counter()
-        y = s.run(None, feed)[0]
+        s.run(None, feed)
         best = min(best, time.perf_counter() - start)
     assert best <= RUN_SEC
     assert y.shape == (1, 1) and np.isfinite(y).all() and 0.0 <= float(y[0, 0]) <= 1.0
