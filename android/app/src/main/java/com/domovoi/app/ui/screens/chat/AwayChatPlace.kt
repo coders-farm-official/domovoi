@@ -179,6 +179,8 @@ internal fun rememberAwayChatPlace(): ChatPlace {
     // pending work is caught up when the network comes back (AwayRecheck.kt).
     val linkNow by session.link.collectAsState()
     val notesNow by app.prefs.awayNotes.collectAsState()
+    // Ready before a first message is typed in the list's box.
+    LaunchedEffect(enrolled) { if (enrolled) app.awayKept.submit { prepareWriteAhead() } }
     AwayRecheckEffect(session, hooks, enabled = enrolled) {
         linkNow is AwayLink.Failed || notesNow[com.domovoi.app.data.ServerCredentials.normalize(server)] != null
     }

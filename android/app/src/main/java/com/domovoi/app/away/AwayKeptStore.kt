@@ -241,7 +241,8 @@ class AwayKeptStore(
      * Keep [m] (or update the one with its client id, keeping when it was
      * first queued and written). False when it isn't kept: too long, the
      * phone is already holding [MAX_MESSAGES], or the write failed. A picture
-     * that doesn't fit is left out and the words are kept.
+     * that doesn't fit is left out and the words are kept. After a failure to
+     * read or write, a copy [writeAhead] made stays: it is the only one on disk.
      */
     @Synchronized
     fun keep(m: KeptMessage, jpeg: ByteArray? = null, wipesSeen: Int? = null): Boolean {
@@ -494,7 +495,7 @@ class AwayKeptStore(
     }
 
     /** Pictures, markers and half-written files no kept message names. */
-    private fun sweep(kept: List<KeptMessage>) {
+    private fun sweep(kept: List<KeptMessage>) = synchronized(markerLock) {
         val wanted = kept.filter { it.picture }.map { pictureFile(it.clientId).name }.toSet() +
             kept.map { freshFile(it.clientId).name } + INDEX +
             // One written ahead and not read yet keeps its marker.
