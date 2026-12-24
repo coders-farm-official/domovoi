@@ -10442,7 +10442,7 @@ def _env_write_refusal(e: BaseException) -> str:
     and the character) as it is; anything else, an OSError with the
     server's absolute path in it, as a fixed sentence (the log keeps the
     detail)."""
-    if isinstance(e, ValueError):
+    if isinstance(e, ValueError) and not isinstance(e, UnicodeError):
         return str(e)
     return "couldn't save the settings"
 
@@ -10456,15 +10456,17 @@ def _env_write_refusal(e: BaseException) -> str:
 )
 async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     """Validate, persist, and (where the tier allows) live-apply config
-    changes. 'hot'/'reapply' fields mutate the live settings singleton now;
-    'restart' fields are written to .env but returned in restart_required.
-    Unknown or out-of-range fields are rejected and nothing is applied for
-    them. Serialized behind app.state.config_apply_lock.
+    changes. ``.env`` is written first: only after that do 'hot'/'reapply'
+    fields mutate the live settings singleton, and 'restart' fields are
+    returned in restart_required. When ``.env`` can't be written nothing
+    changes, and every unsaved field (and ``__persist__``) is rejected with
+    the reason. Unknown or out-of-range fields are rejected and nothing is
+    applied for them. Serialized behind app.state.config_apply_lock.
 
     The internet answer (``internet_access``) is saved on its own, after
     the other changes: refused when the process environment pins
-    INTERNET_ACCESS; reverted and refused when ``.env`` can't be written
-    (both processes read the answer from there); otherwise every setting
+    INTERNET_ACCESS, or when ``.env`` can't be written (both processes
+    read the answer from there); otherwise every setting
     that follows it is re-derived (``internet_profile.apply_answer``) and
     its reapply hooks run. ``follow_internet`` lets hand-set followers
     follow the answer again; the response lists them in ``followed``."""
@@ -10567,24 +10569,37 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             persist[name] = coerced
             if spec.tier == "restart":
                 restart_required.append(name)
-                continue
-            # hot / reapply — mutate the live singleton now.
-            setattr(settings, name, coerced)
-            applied.append(name)
-            if spec.tier == "reapply":
-                reapply_fields.append(name)
 
         # Cross-field: a Whisper device + compute type that can't load.
         normalized.update(_guard_whisper_pair(persist, restart_required, rejected))
 
-        # Persist every accepted change (incl. restart-tier) to .env.
+        # Persist every accepted change (incl. restart-tier) to .env FIRST
+        # (atomic: temp file, fsync, rename): a value that isn't on disk is
+        # never applied, as for plugin settings.
+        not_saved: str | None = None
         if persist:
             try:
                 write_env_values(persist)
             except Exception as e:
                 log.warning("config save: .env write failed: %s", e)
-                rejected["__persist__"] = _env_write_refusal(e)
+                not_saved = _env_write_refusal(e)
+                # Under each field's name as well, so a page that asks about
+                # its own field doesn't say "saved".
+                rejected.update({name: not_saved for name in persist})
+                rejected["__persist__"] = not_saved
+                persist.clear()
+                restart_required.clear()
+                normalized.clear()
             else:
+                # hot / reapply — now the live singleton.
+                for name, value in persist.items():
+                    spec = FIELD_BY_NAME[name]
+                    if spec.tier == "restart":
+                        continue
+                    setattr(settings, name, value)
+                    applied.append(name)
+                    if spec.tier == "reapply":
+                        reapply_fields.append(name)
                 # A setting a follower's condition reads (the AcoustID key):
                 # the follower itself (song recognition) is restart-tier,
                 # so say so when its next boot just changed.
@@ -10594,17 +10609,19 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
 
         # The internet answer. .env is where BOTH processes read it
         # (egress.policy), so an answer that can't be written there is not
-        # an answer: revert the live value and refuse.
-        if internet_answer is not None:
+        # an answer. Not tried when the other changes weren't saved: a
+        # follower pinned in this same write would follow the answer.
+        if internet_answer is not None and not_saved is not None:
+            rejected["internet_access"] = not_saved
+        elif internet_answer is not None:
             old_answer = settings.internet_access
-            setattr(settings, "internet_access", internet_answer)
             try:
                 write_env_values({"internet_access": internet_answer})
             except Exception as e:
-                setattr(settings, "internet_access", old_answer)
                 log.warning("config save: internet answer not saved, .env write failed: %s", e)
                 rejected["internet_access"] = _env_write_refusal(e)
             else:
+                setattr(settings, "internet_access", internet_answer)
                 internet_saved = True
                 applied.append("internet_access")
                 reapply_fields.append("internet_access")
@@ -10616,7 +10633,9 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 normalized.update(outcome.notes)
 
         # "Follow the internet answer again" for settings pinned by hand.
-        if body.follow_internet:
+        if body.follow_internet and not_saved is not None:
+            rejected.update({name: not_saved for name in body.follow_internet})
+        elif body.follow_internet:
             try:
                 followed, refused, follow_restart = internet_profile.follow_again(
                     list(body.follow_internet)

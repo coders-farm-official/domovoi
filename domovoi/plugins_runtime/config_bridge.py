@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 from domovoi.config_env_writer import control_character, write_env_values
+from domovoi.config_schema import MAX_SETTING_CHARS, TOO_LONG
 
 log = logging.getLogger(__name__)
 
@@ -308,6 +309,10 @@ class PluginConfigRegistry:
         # coercion/validators run; a secret field's value is redacted from
         # any raised message. (The numbers' range is checked after, on the
         # coerced values.)
+        for name, value in changes.items():
+            if isinstance(value, (str, list, dict)) and len(str(value)) > MAX_SETTING_CHARS:
+                raise ConfigFieldRejected(name, TOO_LONG)
+
         merged = {**cfg.instance.model_dump(), **changes}
         try:
             new_instance = cfg.model_cls.model_validate(merged)

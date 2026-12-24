@@ -1309,7 +1309,7 @@ def _changed_meanwhile(target: Path, *, grid: bool) -> HTTPException:
             detail={
                 "reason": "changed",
                 "gone": True,
-                "message": "That file was moved or deleted. Keep mine saves it again here.",
+                "message": "That file was moved or deleted, so nothing was written.",
             },
         )
     if grid:

@@ -60,15 +60,15 @@ def _format_value(value: object) -> str:
       variable with no name, which is unset, so its default: a ``$``);
     * anything else: double-quoted, with ``\\`` and ``"`` escaped.
 
-    Compose and a shell read ``${`` and an end backslash back as the
-    escapes above, not the value: Compose substitutes only keys the
-    dashboard can't set, and only two macOS tests source the file.
+    Compose reads ``${`` and an end backslash back as the escapes above,
+    not the value: it substitutes only keys the dashboard can't set.
 
     A closing quote never follows a backslash: python-dotenv then reads on
     into the lines below, to the next quote in the file. Backslashes at the
     end are written as that same default, ``${:-\\}``. A single-quoted ``'``
     is ``\'``: python-dotenv and Compose read it, but a shell that sources
-    the file ends the string there and would run what follows."""
+    the file ends the string there and would run what follows. Nothing may
+    ``source`` it (domovoi/tests/test_env_never_sourced.py)."""
     if isinstance(value, bool):
         return "true" if value else "false"
     s = str(value)

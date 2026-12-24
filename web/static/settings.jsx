@@ -2730,6 +2730,11 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
   );
 
   const rejectedCount = result && result.rejected ? Object.keys(result.rejected).length : 0;
+  // `__persist__`: .env wasn't written, so nothing changed and every unsaved
+  // field carries the same reason: said once, the edits kept.
+  const notSaved = (result && result.rejected && result.rejected.__persist__) || null;
+  const refusals = Object.entries((result && result.rejected) || {})
+    .filter(([k, v]) => k !== '__persist__' && !(notSaved && v === notSaved));
 
   return (
     <React.Fragment>
@@ -2817,9 +2822,14 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
         <div style={{ marginTop: 8, borderTop: '1px solid var(--border-soft)', paddingTop: 12 }}>
           {result && result.error &&
             <div style={{ fontSize: 12, color: 'var(--err-ink)', marginBottom: 8 }}>{result.error}</div>}
-          {rejectedCount > 0 &&
+          {notSaved &&
+            <div role="alert" style={{ fontSize: 12, color: 'var(--err-ink)', marginBottom: 8 }}>
+              Domovoi couldn’t save the settings. Nothing changed; try again.
+              <details><summary>details</summary>{notSaved}</details>
+            </div>}
+          {refusals.length > 0 &&
             <div style={{ fontSize: 12, color: 'var(--err-ink)', marginBottom: 8 }}>
-              rejected: {Object.entries(result.rejected).map(([k, v]) => `${k} (${v})`).join('; ')}
+              rejected: {refusals.map(([k, v]) => `${k} (${v})`).join('; ')}
             </div>}
           {result && result.normalized && Object.keys(result.normalized).length > 0 &&
             <div style={{ fontSize: 12, color: 'var(--warn-ink)', marginBottom: 8 }}>
@@ -3051,7 +3061,9 @@ const InternetPanel = () => {
   const statusTone = !answer ? 'warn' : conn.reason === 'connected' ? 'ok' : conn.reason === 'offline' ? 'warn' : 'idle';
   const restartNames = (result && result.restart_required && result.restart_required.length)
     ? result.restart_required : (data.restart_required || []);
-  const refusedText = result && result.rejected ? Object.entries(result.rejected) : [];
+  // `__persist__` repeats the reason each unsaved field already carries.
+  const refusedText = result && result.rejected
+    ? Object.entries(result.rejected).filter(([k]) => k !== '__persist__') : [];
   const notes = result && result.normalized ? Object.entries(result.normalized) : [];
   // The internet answer's own note already says what it is about: no label.
   const noteText = ([k, v]) => (k === 'internet_access' ? v : `${labelOf(k)}: ${v}`);
