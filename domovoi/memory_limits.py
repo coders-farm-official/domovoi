@@ -26,13 +26,11 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 #: How long the house check says that something was stopped.
 SHOW_FOR_SEC = 7 * 24 * 3600
@@ -40,6 +38,7 @@ SHOW_FOR_SEC = 7 * 24 * 3600
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 PROC = Path("/proc")
 UNIT_DIR = Path("/etc/systemd/system")
+STATE_DIR = Path("/var/lib/domovoi-memory-limits")
 SLICE = "domovoi.slice"
 
 AI_STOPPED = "AI was stopped because this computer ran out of memory"
@@ -69,33 +68,16 @@ def _counter(path: Path, key: str) -> int | None:
     return None
 
 
-def _ollama_is_here() -> bool:
-    """Is the core's ``OLLAMA_URL`` this computer? As memory-limits.sh
-    decides it: a loopback, or a name or address that is one of its own (only
-    those can be bound to). Never raises."""
-    from domovoi.config import settings
-
-    url = str(settings.ollama_url or "")
-    try:
-        host = (urlsplit(url if "://" in url else f"//{url}").hostname or "").lower()
-        if not host or host == "localhost" or host.endswith(".localhost"):
-            return True
-        for family, _, _, _, address in socket.getaddrinfo(host, 0, type=socket.SOCK_DGRAM):
-            try:
-                with socket.socket(family, socket.SOCK_DGRAM) as s:
-                    s.bind((address[0], 0))
-                return True
-            except OSError:
-                continue
-    except (OSError, ValueError):
-        pass
-    return False
+def _ollama_kind() -> str:
+    """What memory-limits.sh took the core's ``OLLAMA_URL`` for, from the
+    record it writes: own, other, remote, unknown, or "" (none)."""
+    return (_read(STATE_DIR / "ollama") or "").strip()
 
 
 def _ollama_events() -> Path:
     inside = CGROUP_ROOT / SLICE / "ollama.service" / "memory.events"
-    # An Ollama on another computer: a local one is somebody else's.
-    if inside.is_file() or not _ollama_is_here():
+    # Outside the slice it counts only when it is this computer's Ollama.
+    if inside.is_file() or _ollama_kind() not in ("own", "other"):
         return inside
     return CGROUP_ROOT / "system.slice" / "ollama.service" / "memory.events"
 
@@ -169,6 +151,14 @@ def _vm_capped_by_its_host() -> bool:
     its own (memory-limits.sh, capped_vm)."""
     release = (_read(PROC / "sys" / "kernel" / "osrelease") or "").lower()
     return "microsoft" in release or (UNIT_DIR / "domovoi-vm-guard.service").is_file()
+
+
+def lookup_note() -> str | None:
+    """The line for an Ollama address that couldn't be looked up when the
+    limits were set, or None."""
+    if _ollama_kind() != "unknown":
+        return None
+    return "Domovoi couldn't look up the AI's address, so it left Ollama as it is"
 
 
 def not_limited_reason() -> str | None:

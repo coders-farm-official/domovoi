@@ -3778,6 +3778,7 @@ case_memory_limits_installed() {
   check "Ollama goes first" has_line "$units/ollama.service.d/60-domovoi-memory.conf" "OOMScoreAdjust=800"
   check "a killed model does not stop Ollama" has_line "$units/ollama.service.d/60-domovoi-memory.conf" "OOMPolicy=continue"
   check "Ollama restarted into it" called "systemctl try-restart ollama.service"
+  check "the record Health reads" has_line "$ROOT/var/lib/domovoi-memory-limits/ollama" "own"
   run_prov --internet always --timezone Etc/UTC --skip-models
   check "second run: units skipped" eq "$(state_of units)" skip
   mkdir -p "$ROOT/etc/default"
@@ -3785,6 +3786,16 @@ case_memory_limits_installed() {
   run_prov --internet always --timezone Etc/UTC --skip-models
   check "opted out: removed" absent "$units/domovoi.slice"
   check "and the drop-in" absent "$units/ollama.service.d/60-domovoi-memory.conf"
+  end_case
+}
+
+# The address .env holds is what decides (here: another computer).
+case_memory_limits_go_by_the_env_address() {
+  new_case memory_limits_go_by_the_env_address
+  run_prov "${wsl_args[@]}" --ollama-url http://192.0.2.7:11434 --skip-models
+  check "exit 0" eq "$RC" 0
+  check "recorded as another computer's" has_line "$ROOT/var/lib/domovoi-memory-limits/ollama" "remote"
+  check "no Ollama drop-in" absent "$ROOT/etc/systemd/system/ollama.service.d/60-domovoi-memory.conf"
   end_case
 }
 
@@ -6881,6 +6892,7 @@ CASES=(
   case_ollama_parallel_owned_by_the_core
   case_ollama_parallel_opt_out
   case_memory_limits_installed
+  case_memory_limits_go_by_the_env_address
   case_memory_limits_wsl_has_no_cap
   case_fh_firewall_installed
   case_fh_firewall_opt_out

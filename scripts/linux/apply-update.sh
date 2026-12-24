@@ -3338,6 +3338,12 @@ install_if_changed() {
   return 2
 }
 
+memory_limits() {
+  bash "$MEMORY_LIMITS" "$1" --units "$MEMORY_LIMITS_UNIT_DIR" --proc "$TEST_ROOT/proc" \
+    --cgroup "$TEST_ROOT/sys/fs/cgroup" --state "$TEST_ROOT/var/lib/domovoi-memory-limits" \
+    --env-file "$REPO_DIR/domovoi/.env" --user "$SERVICE_USER"
+}
+
 # The memory limits (docs/LINUX_HOST.md, "Memory limits"): the house's slice
 # and its services' drop-ins, so a house out of memory ends its own biggest
 # user and never takes the computer down. Before the services stop, so the
@@ -3345,17 +3351,18 @@ install_if_changed() {
 # removes them. Never fatal.
 reconcile_memory_limits() {
   local t0 out rc=0 had=0 marker=$UPDATE_DIR/memory-limits-unproven
-  local -a where=(--units "$MEMORY_LIMITS_UNIT_DIR" --cgroup "$TEST_ROOT/sys/fs/cgroup")
   [ -f "$MEMORY_LIMITS" ] || return 0
   if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then log "not root: the memory limits left as they are"; return 0; fi
   command -v systemctl >/dev/null 2>&1 || return 0
   case "$(printf '%s' "$MANAGE_MEMORY_LIMITS" | tr '[:upper:]' '[:lower:]')" in
     0|false|no|off)
       t0=$(now_ms)
-      out=$(bash "$MEMORY_LIMITS" remove "${where[@]}" 2>&1) || true
+      out=$(memory_limits remove 2>&1) || rc=$?
       rm -f "$marker"
       log "the memory limits are turned off (DOMOVOI_MANAGE_MEMORY_LIMITS)"
-      if [ "$(printf '%s\n' "$out" | tail -n 1)" = removed ]; then
+      if [ "$rc" != 0 ]; then
+        add_step memory-limits warn "$t0" "$(trunc "$(printf '%s\n' "$out" | tail -n 1)" 600)"
+      elif [ "$(printf '%s\n' "$out" | tail -n 1)" = removed ]; then
         add_step memory-limits ok "$t0" "Domovoi's memory limits are turned off"
       fi
       return 0 ;;
@@ -3365,8 +3372,7 @@ reconcile_memory_limits() {
   if [ -f "$marker" ]; then MEMORY_LIMITS_NEW=1; fi
   if [ "$had" = 0 ]; then : >"$marker" 2>/dev/null || true; fi
   t0=$(now_ms)
-  out=$(bash "$MEMORY_LIMITS" apply "${where[@]}" --proc "$TEST_ROOT/proc" \
-    --ollama-url "$(dotenv_get OLLAMA_URL)" 2>&1) || rc=$?
+  out=$(memory_limits apply 2>&1) || rc=$?
   out=$(printf '%s\n' "$out" | tail -n 1)
   if [ "$had" = 0 ]; then
     if [ -f "$MEMORY_LIMITS_UNIT_DIR/domovoi.slice" ]; then MEMORY_LIMITS_NEW=1; else rm -f "$marker"; fi
@@ -3386,8 +3392,7 @@ reconcile_memory_limits() {
 drop_new_memory_limits() {
   [ "$MEMORY_LIMITS_NEW" = 1 ] || return 0
   MEMORY_LIMITS_NEW=0
-  bash "$MEMORY_LIMITS" remove --units "$MEMORY_LIMITS_UNIT_DIR" --cgroup "$TEST_ROOT/sys/fs/cgroup" \
-    >/dev/null 2>&1 || true
+  memory_limits remove >/dev/null 2>&1 || true
   rm -f "$UPDATE_DIR/memory-limits-unproven"
   log "took the new memory limits out again"
 }

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -42,10 +43,17 @@ def _box(tmp_path: Path, mem_mib: int, *, release: str = "6.8.0-45-generic",
 
 
 def _run(action: str, units: Path, proc: Path, url: str = "") -> str:
+    env = units.parent / "env"
+    env.write_text(f"OLLAMA_URL={url}\n" if url else "", encoding="utf-8", newline="\n")
+    return _script(action, units, proc, env)
+
+
+def _script(action: str, units: Path, proc: Path, env: Path, code: int = 0) -> str:
     out = subprocess.run([BASH, SCRIPT.as_posix(), action, "--units", units.as_posix(), "--proc", proc.as_posix(),
-                          "--cgroup", (units.parent / "cgroup").as_posix(), "--ollama-url", url],
+                          "--cgroup", (units.parent / "cgroup").as_posix(),
+                          "--state", (units.parent / "state").as_posix(), "--env-file", env.as_posix()],
                          capture_output=True, text=True, timeout=60)
-    assert out.returncode == 0, out.stdout + out.stderr
+    assert out.returncode == code, out.stdout + out.stderr
     return out.stdout
 
 
@@ -96,6 +104,22 @@ def test_odd_memory_sizes(tmp_path, meminfo, limit):
         assert "MemoryMax=" not in text and "Slice=domovoi.slice" in text
     else:
         assert f"\n{limit}\n" in text
+
+
+def _shim(tmp_path, monkeypatch, name: str, body: str) -> None:
+    """A stand-in for a program the script runs, first on PATH."""
+    shims = tmp_path / "bin"
+    shims.mkdir(exist_ok=True)
+    (shims / name).write_text(f"#!/bin/sh\n{body}\n", newline="\n")
+    (shims / name).chmod(0o755)
+    if str(shims) not in os.environ["PATH"]:
+        monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.fixture
+def systemd(tmp_path, monkeypatch):
+    """A systemctl that reloads and calls every limit unlimited."""
+    _shim(tmp_path, monkeypatch, "systemctl", '[ "$1" != show ] || echo infinity')
 
 
 def _scores(text: str) -> dict[str, int]:
@@ -175,8 +199,10 @@ def test_apply_and_remove_take_full_effect(tmp_path, monkeypatch):
         (live / name).write_text("1000\n", newline="\n")
     shims = tmp_path / "bin"
     shims.mkdir()
-    log = tmp_path / "systemctl.log"
-    (shims / "systemctl").write_text(f'#!/bin/sh\necho "$*" >>"{log.as_posix()}"\n', newline="\n")
+    log, answer = tmp_path / "systemctl.log", tmp_path / "limit"
+    answer.write_text("infinity\n", newline="\n")
+    (shims / "systemctl").write_text(
+        f'#!/bin/sh\necho "$*" >>"{log.as_posix()}"\n[ "$1" != show ] || cat "{answer.as_posix()}"\n', newline="\n")
     (shims / "systemctl").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
     # An empty slice file (a power cut) is written again.
@@ -194,13 +220,111 @@ def test_apply_and_remove_take_full_effect(tmp_path, monkeypatch):
     assert _run("remove", units, proc).strip() == "removed"
     assert "daemon-reload" in log.read_text() and "try-restart ollama.service" in log.read_text()
     assert (live / "memory.max").read_text() == "max\n" and (live / "memory.swap.max").read_text() == "max\n"
-    # The household's own limit on the slice is left in force.
+    # A limit systemd still reports (the household's: a drop-in or
+    # set-property) is left in force.
     _run("apply", units, proc)
-    (units / "domovoi.slice.d").mkdir()
-    (units / "domovoi.slice.d" / "90-local.conf").write_text("[Slice]\nMemoryMax=12G\n", newline="\n")
+    answer.write_text("12884901888\n", newline="\n")
     (live / "memory.max").write_text("1000\n", newline="\n")
     _run("remove", units, proc)
     assert (live / "memory.max").read_text() == "1000\n"
+    # A remove cut short (files gone, limit still there) is finished.
+    answer.write_text("infinity\n", newline="\n")
+    log.write_text("")
+    assert _run("remove", units, proc).strip() == "in place"
+    assert "daemon-reload" in log.read_text()
+    assert (live / "memory.max").read_text() == "max\n"
+    # A VM gets no limit: apply lifts one left on the live slice.
+    (live / "memory.max").write_text("1000\n", newline="\n")
+    (proc / "sys" / "kernel" / "osrelease").write_text("6.6-microsoft-standard-WSL2\n", newline="\n")
+    assert _run("apply", units, proc).strip() == "installed"
+    assert (live / "memory.max").read_text() == "max\n"
+
+
+@requires_bash
+@pytest.mark.parametrize("line", [
+    "OLLAMA_URL=http://192.0.2.7:11434  # the big box",
+    "OLLAMA_URL=http://192.0.2.7:11434   ",
+    "export OLLAMA_URL=http://192.0.2.7:11434",
+    'OLLAMA_URL="http://192.0.2.7:11434" # quoted',
+    "ollama_url = 'http://192.0.2.7:11434'",
+    "OLLAMA_URL=http://localhost:11434\r\nOLLAMA_URL=http://192.0.2.7:11434\r",
+])
+def test_the_address_is_read_one_way(tmp_path, systemd, line):
+    units, proc = _box(tmp_path, 15900)
+    env = tmp_path / "env"
+    env.write_bytes(line.encode() + b"\n")
+    _script("apply", units, proc, env)
+    assert (tmp_path / "state" / "ollama").read_text() == "remote\n"
+
+
+# What the service user writes there never holds up root's run, and a line
+# inside another value is not the address.
+@requires_bash
+def test_a_long_line_and_a_value_over_several_lines(tmp_path, systemd):
+    units, proc = _box(tmp_path, 15900)
+    env = tmp_path / "env"
+    env.write_text("OLLAMA_URL=http://localhost:11434\n"
+                   'NOTE="first line\nOLLAMA_URL=http://192.0.2.7:11434\nlast"\n'
+                   "OLLAMA_URL=x" + " " * 60000 + "\n", encoding="utf-8", newline="\n")
+    started = time.monotonic()
+    _script("apply", units, proc, env)
+    assert time.monotonic() - started < 30
+    assert (tmp_path / "state" / "ollama").read_text() == "own\n"
+
+
+@requires_bash
+def test_the_address_is_never_run(tmp_path, systemd):
+    units, proc = _box(tmp_path, 15900)
+    marker = (tmp_path / "ran").as_posix()
+    env = tmp_path / "env"
+    env.write_text(f"OLLAMA_URL=$(touch {marker})`touch {marker}`\nX=$(touch {marker})\n", newline="\n")
+    _script("apply", units, proc, env)
+    assert not (tmp_path / "ran").exists()
+
+
+def _getent(tmp_path, monkeypatch, body: str) -> None:
+    _shim(tmp_path, monkeypatch, "getent", body)
+
+
+# A lookup that fails or hangs changes nothing that was applied.
+@requires_bash
+@pytest.mark.parametrize("failing", ["exit 2", "sleep 60"])
+def test_a_failed_lookup_keeps_what_was_applied(tmp_path, systemd, monkeypatch, failing):
+    units, proc = _box(tmp_path, 15900)
+    url, record = "http://house.lan:11434", tmp_path / "state" / "ollama"
+    _getent(tmp_path, monkeypatch, 'echo "127.0.1.1 STREAM house.lan"')
+    _run("apply", units, proc, url)
+    assert record.read_text() == "own\n"
+    _getent(tmp_path, monkeypatch, failing)
+    started = time.monotonic()
+    assert _run("apply", units, proc, url).strip() == "in place"
+    assert time.monotonic() - started < 30
+    assert record.read_text() == "own\n" and (units / "ollama.service.d").exists()
+
+
+@requires_bash
+def test_a_failed_first_lookup_touches_nothing_of_ollamas(tmp_path, systemd, monkeypatch):
+    units, proc = _box(tmp_path, 15900)
+    _getent(tmp_path, monkeypatch, "exit 2")
+    _run("apply", units, proc, "http://house.lan:11434")
+    assert (tmp_path / "state" / "ollama").read_text() == "unknown\n"
+    assert not (units / "ollama.service.d").exists()
+    # A drop-in from before there was a record counts as what was applied.
+    (tmp_path / "state" / "ollama").unlink()
+    _run("apply", units, proc)
+    (tmp_path / "state" / "ollama").unlink()
+    _run("apply", units, proc, "http://house.lan:11434")
+    assert (tmp_path / "state" / "ollama").read_text() == "own\n"
+
+
+@requires_bash
+def test_a_file_that_cannot_be_written_or_removed_is_said(tmp_path, systemd):
+    units, proc = _box(tmp_path, 15900)
+    (units / "domovoi.slice").mkdir()          # in the way of the write
+    (units / "domovoi.slice" / "x").write_text("x")
+    env = tmp_path / "env"
+    assert "could not be written" in _script("apply", units, proc, env, code=3)
+    assert "could not be removed" in _script("remove", units, proc, env, code=3)
 
 
 # ─── What the house says ──────────────────────────────────────────────────
@@ -215,6 +339,7 @@ def cgroups(tmp_path, monkeypatch):
     monkeypatch.setattr(memory_limits, "CGROUP_ROOT", root)
     monkeypatch.setattr(memory_limits, "PROC", proc)
     monkeypatch.setattr(memory_limits, "UNIT_DIR", etc)
+    monkeypatch.setattr(memory_limits, "STATE_DIR", tmp_path / "record")
     monkeypatch.setattr(memory_limits, "state_path", lambda: tmp_path / "state" / "memory-limit.json")
 
     def counters(*, ai: int = 0, house: int = 0, boot: str = "a") -> None:
@@ -252,17 +377,17 @@ def test_a_unit_made_again_counts_from_zero(cgroups):
     assert memory_limits.observe(now=NOW + 5) == {"at": NOW + 5, "ai": True}
 
 
-def test_another_computers_ai_ignores_the_local_ollama(cgroups, monkeypatch):
-    from domovoi.config import settings
-
+def test_health_goes_by_the_scripts_record(cgroups):
     root = memory_limits.CGROUP_ROOT
     (root / "domovoi.slice" / "ollama.service" / "memory.events").unlink()
     (root / "system.slice" / "ollama.service").mkdir(parents=True)
     (root / "system.slice" / "ollama.service" / "memory.events").write_text("oom_kill 1\n")
-    for url in ("http://192.0.2.7:11434", "http://[::1"):    # elsewhere, or garbled
-        monkeypatch.setattr(settings, "ollama_url", url)
+    memory_limits.STATE_DIR.mkdir()
+    for kind in ("", "remote", "unknown"):
+        (memory_limits.STATE_DIR / "ollama").write_text(kind)
         assert memory_limits.observe(now=NOW) is None
-    monkeypatch.setattr(settings, "ollama_url", "http://localhost:11434")
+        assert (memory_limits.lookup_note() is not None) is (kind == "unknown")
+    (memory_limits.STATE_DIR / "ollama").write_text("own\n")
     assert memory_limits.observe(now=NOW) == {"at": NOW, "ai": True}
 
 

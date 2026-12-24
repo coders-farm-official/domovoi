@@ -101,6 +101,8 @@ write_shims() {
 echo "systemctl $*" >>"$SHIM_STATE/calls.log"
 if [ "${1-}" = show ]; then
   case "$*" in *ExecStart*) cat "$SHIM_STATE/show-execstart" 2>/dev/null ;; esac
+  # The memory slice's limits (memory-limits.sh): none, once removed.
+  case "$*" in *"-p MemoryMax "*|*"-p MemorySwapMax "*) echo infinity ;; esac
   # How the unit's last stop went: show-<unit> holds Key=Value lines.
   case "$*" in *Result*) cat "$SHIM_STATE/show-${2-}" 2>/dev/null ;; esac
   # The core unit's Restart= (reconcile_core_restart): show-restart, else
@@ -2246,6 +2248,23 @@ case_memory_limits_removed_when_a_plain_restart_fails() {
   check "the new limits are out again" test ! -e "$OSROOT/etc/systemd/system/domovoi.slice"
   check "and the drop-in" test ! -e "$OSROOT/etc/systemd/system/domovoi-core.service.d"
   check "services restarted without them" called "systemctl restart domovoi-core.service domovoi-web.service"
+  end_case
+}
+
+# Limits left by a run that died before a healthy core (its marker) go when
+# a later run fails.
+case_memory_limits_of_a_dead_run_go_when_a_later_one_fails() {
+  new_case memory_limits_of_a_dead_run_go_when_a_later_one_fails
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "installed" test -f "$OSROOT/etc/systemd/system/domovoi.slice"
+  : >"$UPD/memory-limits-unproven"
+  echo "$SHA_A" >"$STATE/curl-fail-when-head"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status failed" eq "$(field status)" '"failed"'
+  check "the dead run's limits are out" test ! -e "$OSROOT/etc/systemd/system/domovoi.slice"
+  check "and the marker" test ! -e "$UPD/memory-limits-unproven"
   end_case
 }
 
@@ -6516,6 +6535,7 @@ CASES=(
   case_memory_limits_ollama_and_opt_out
   case_memory_limits_removed_when_a_plain_restart_fails
   case_memory_limits_not_added_by_a_refused_update
+  case_memory_limits_of_a_dead_run_go_when_a_later_one_fails
   case_fh_firewall_installed_once
   case_fh_firewall_start_failure_is_a_warn
   case_fh_firewall_refuses_a_folder_others_can_write
