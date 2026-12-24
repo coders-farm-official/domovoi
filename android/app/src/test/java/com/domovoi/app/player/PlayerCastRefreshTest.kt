@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 
@@ -95,6 +96,6 @@ class PlayerCastRefreshTest {
         assertNull(roomCoverPath(q, null))
         casting()
         val art = player.roomArtworkUrl(player.remote.value)!!
-        assert(art.contains("/api/music/library/101/cover") && art.contains("size=xl")) { art }
+        assertTrue(art, art.contains("/api/music/library/101/cover") && art.contains("size=xl"))
     }
 }
