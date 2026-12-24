@@ -469,7 +469,8 @@ async def check_memory(*, admin: bool, now: float | None = None) -> Check | None
                      say=f"{what}. An admin can turn AI off, or use a computer with more memory.",
                      problem=what if event.get("ai") else "p" + what[1:],
                      fix=("#settings/models", "models") if admin else ("", ""))
-    reason = await asyncio.to_thread(memory_limits.not_limited_reason)
+    reason = (await asyncio.to_thread(memory_limits.not_limited_reason)
+              or await asyncio.to_thread(memory_limits.lookup_note))
     if reason:
         return Check("memory_limit", label, INFO, reason)
     return None

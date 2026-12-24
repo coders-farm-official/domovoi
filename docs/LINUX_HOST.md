@@ -1597,6 +1597,13 @@ runs out (`OOMScoreAdjust`, higher goes first):
   core. That Ollama is outside the slice, so the limit doesn't cover it;
 - another computer: no Ollama here is touched.
 
+A name (`house.lan`) is looked up. If the lookup fails, what was applied last
+stays; if nothing was recorded yet, Ollama is left as it is, the core and
+dashboard score 0, and Health says the address couldn't be looked up. What
+the address was taken for is in `/var/lib/domovoi-memory-limits/ollama`
+(`own`, `other`, `remote` or `unknown`); Health goes by that file. Only
+`domovoi/.env`'s `OLLAMA_URL` is read, not the process environment.
+
 A change of address takes effect at the next update or restart from the
 dashboard.
 
@@ -1629,7 +1636,9 @@ tighter than before; only the order and the restart delays apply.
 
 **Changing it.** Add a later drop-in, for example
 `/etc/systemd/system/domovoi.slice.d/90-local.conf` with `[Slice]` and
-`MemoryMax=12G`, then `sudo systemctl daemon-reload`; updates leave it alone.
+`MemoryMax=12G`, then `sudo systemctl daemon-reload` (or
+`sudo systemctl set-property domovoi.slice MemoryMax=12G`); updates leave it
+alone, and turning Domovoi's limits off leaves yours in force.
 `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in `/etc/default/domovoi-update` takes the
 limits out at the next update or restart from the dashboard, which restarts
 the core, the dashboard and, if it had Domovoi's settings, Ollama; no reboot
