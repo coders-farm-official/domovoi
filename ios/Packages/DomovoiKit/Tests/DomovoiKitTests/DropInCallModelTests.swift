@@ -324,7 +324,28 @@ final class DropInCallModelTests: XCTestCase {
 
         await rig.model.start(room: "kitchen")
 
-        XCTAssertEqual(rig.model.state, .failed(note: DropInStrings.cannotReachTheServer))
+        XCTAssertEqual(rig.model.state, .failed(note: DropInStrings.noConnect))
+        XCTAssertEqual(
+            DropInStrings.noConnect,
+            "Couldn't connect the call. Check that this phone is on your home network.")
+        XCTAssertNil(PlayerMicArbiter.shared.holder())
+        XCTAssertEqual(rig.audio.starts, 0)
+    }
+
+    /// No usable address (here a port outside 1...65535) is Android's
+    /// `DROPIN_NO_ADDRESS`, word for word (`DropinCallClient.kt:84-86`,
+    /// `:298`, `:319`), and holds nothing.
+    func testNoUsableAddressSaysSoAndHoldsNothing() async {
+        let rig = rig()
+        rig.house.phoneInfo.set(#"{"room_id":"kitchen","domovoi_host":null,"domovoi_port":70000,"ws_path":"/v1/dropin/kitchen","audio_sample_rate":16000}"#)
+
+        await rig.model.start(room: "kitchen")
+
+        XCTAssertEqual(rig.model.state, .failed(note: DropInStrings.noAddress))
+        XCTAssertEqual(
+            DropInStrings.noAddress,
+            "couldn't work out the house's address for the call")
+        XCTAssertTrue(rig.transport.opened.current.isEmpty)
         XCTAssertNil(PlayerMicArbiter.shared.holder())
         XCTAssertEqual(rig.audio.starts, 0)
     }
