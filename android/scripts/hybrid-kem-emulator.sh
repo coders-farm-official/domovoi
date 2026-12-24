@@ -25,8 +25,16 @@
 # Without --phone it runs on an emulator only (it refuses a device that isn't
 # one); a real phone only ever by --phone SERIAL.
 set -euo pipefail
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+# Windows (Git Bash): the SDK's tools are Windows programs. Host paths are
+# handed to them as C:/ paths (hp), and Git Bash's own rewriting is off, so it
+# leaves the device's /data/... paths alone.
+windows=
+case $(uname -s) in MINGW* | MSYS*) windows=1; export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ;; esac
+hp() { if [ -n "$windows" ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+here=$(hp "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)")
 sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+[ -z "$windows" ] || sdk=$(hp "${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}")
+d8=d8${windows:+.bat}
 adb=$sdk/platform-tools/adb
 phone=
 if [ "${1:-}" = "--phone" ]; then
@@ -35,21 +43,21 @@ if [ "${1:-}" = "--phone" ]; then
   [ $# -eq 2 ] || { echo "usage: $0 --phone SERIAL" >&2; exit 2; }
   avd=
 else
-  avd=${1:-$("$sdk/emulator/emulator" -list-avds | head -1)}
+  avd=${1:-$("$sdk/emulator/emulator" -list-avds | head -1 | tr -d '\r')}
   [ -n "$avd" ] || { echo "no AVD" >&2; exit 1; }
 fi
 # Every adb call goes through this: the one phone, or the emulator.
 if [ -n "$phone" ]; then dev=(-s "$phone"); else dev=(-e); fi
-apk=${APK:-$here/app/build/outputs/apk/debug/app-debug.apk}
-classes=${CLASSES:-$here/app/build/tmp}
+apk=$(hp "${APK:-$here/app/build/outputs/apk/debug/app-debug.apk}")
+classes=$(hp "${CLASSES:-$here/app/build/tmp}")
 tests=$classes/kotlin-classes/debugUnitTest
 main=$classes/kotlin-classes/debug
-repo=$(cd "$here/.." && pwd -P)
+repo=$(hp "$(cd "$here/.." && pwd -P)")
 kat=$repo/native/domovoi-tor/testdata/mlkem768_vectors.json
 hyb=$repo/domovoi/tests/vectors/pq_hybrid.json
 [ -f "$kat" ] && [ -f "$hyb" ] || { echo "missing vector files: $kat $hyb" >&2; exit 1; }
 [ -f "$apk" ] && [ -d "$tests" ] && [ -d "$main" ] || { echo "build first: ./gradlew assembleDebug compileDebugUnitTestKotlin" >&2; exit 1; }
-work=$(mktemp -d)
+work=$(hp "$(mktemp -d)")
 emu_pid=
 dest=/data/local/tmp/domovoi-hybrid-kem
 [ -z "$phone" ] || dest=/data/local/tmp/domovoi-hybrid-kem-$$-$RANDOM
@@ -86,7 +94,7 @@ sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 
 echo "libdomovoi_tor.so in the APK ($abi): $(sha "$lib")"
 bt=$(ls -d "$sdk"/build-tools/* | LC_ALL=C sort | tail -1)
 platform=$(ls -d "$sdk"/platforms/android-* | LC_ALL=C sort | tail -1)
-"$bt/d8" --min-api 26 --lib "$platform/android.jar" --classpath "$main" --output "$work" \
+"$bt/$d8" --min-api 26 --lib "$platform/android.jar" --classpath "$main" --output "$work" \
   $(find "$tests/com/domovoi/app/away" -maxdepth 1 \( -name 'HybridKemEmulatorMain*.class' -o -name 'FakeHouse*.class' -o -name 'TestKem*.class' \)) 2>"$work/d8.log" || { cat "$work/d8.log"; exit 1; }
 "$adb" "${dev[@]}" shell "rm -rf $dest && mkdir -p $dest" >/dev/null
 "$adb" "${dev[@]}" push "$work/classes.dex" "$dest/tests.dex" >/dev/null
