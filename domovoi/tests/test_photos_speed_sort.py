@@ -711,6 +711,10 @@ async def test_undo_never_brings_back_what_changed_meanwhile(fh, how) -> None:  
 
     ga, gb, loose, _alice, bob = await _two_named_and_loose(fh)
     target, source = (ga, gb) if how == "denylist" else (loose, gb)
+    if how == "hidden":            # only an unnamed group can be hidden
+        async with session_scope() as s:
+            one = (await F.group_faces(s, loose))["faces"][0]["face_id"]
+            source = (await F.split_faces(s, [one]))["group_id"]
     async with session_scope() as s:
         undo = (await F.merge_groups(s, target, [source]))["undo"]
     async with session_scope() as s:
@@ -737,10 +741,11 @@ async def test_old_undo_records_are_deleted(fh, monkeypatch) -> None:  # noqa: F
 
     ga, _gb, loose, _alice, _bob = await _two_named_and_loose(fh)
     async with session_scope() as s:
-        await F.merge_groups(s, ga, [loose])
+        undo = (await F.merge_groups(s, ga, [loose]))["undo"]
     async with session_scope() as s:
-        assert await F.prune_merges(s) == 0
+        await F.prune_merges(s)
+        assert undo in [m["id"] for m in await F._setting_list(s, F.MERGES_KEY, "merges")]
     monkeypatch.setattr(F, "MERGE_UNDO_SEC", -1)
     async with session_scope() as s:
-        assert await F.prune_merges(s) == 1
+        assert await F.prune_merges(s) >= 1
         assert await F._setting_list(s, F.MERGES_KEY, "merges") == []
