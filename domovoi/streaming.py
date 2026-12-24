@@ -4898,6 +4898,7 @@ class StreamSession:
                 # this capture is its duplicate. Nothing of it is kept.
                 self._dup_capture = True
                 self.utterance_active = True
+                self._utt_id = ctrl.get("utt")
                 self.audio_buf.clear()
                 self._last_audio_at = time.monotonic()
                 if self._capture_control and ctrl.get("utt") is not None:

@@ -850,3 +850,28 @@ async def test_session_a_linked_room_s_audio_is_not_kept_under_the_owner_s_opt_i
     assert owner._keep_capture(VOICE, audio_room_id="hall", **args) is None
     await owner._keep_capture(VOICE, audio_room_id="kitchen", **args)
     assert kept == ["kitchen"]
+
+
+async def test_session_a_duplicate_capture_can_be_cancelled(turns) -> None:
+    app = _app()
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    await owner._on_control(TURNS["claim"])
+    await owner._on_control(TURNS["owner_utterance_start"])
+    await phone._on_control(TURNS["claim_late"])
+    await phone._on_control({"type": "utterance_start", "trigger": "wake_word", "claim": 3, "utt": 4})
+    await phone._on_control({"type": "capture_cancel", "claim": 3, "utt": 4})
+    assert not phone._dup_capture and not phone.utterance_active
+    assert wake_claims.arbiter(app).turns[0].capturing   # the owner's is untouched
+
+
+async def test_a_stream_that_ended_before_the_pick_is_cleared_at_it() -> None:
+    _, arb, d = _house(("k_sat", "kitchen"), ("k_phone", "kitchen"))
+    await arb.on_claim(d["k_sat"], {"claim": 1, "floor_dbfs": -40.0})
+    await arb.on_claim(d["k_phone"], {"claim": 2, "floor_dbfs": -40.0})
+    for _ in range(5):
+        await arb.on_quiet_audio(d["k_phone"], VOICE)
+    stream = d["k_phone"].quiet_stream
+    arb.on_quiet_end(d["k_phone"], {"claim": 2})
+    await arb.on_owner_end(d["k_sat"])
+    assert len(stream.pcm) == 0 and stream.levels == []
+    assert not [f for f in d["k_phone"].sent if f["type"] in ("capture_keep", "end_capture")]

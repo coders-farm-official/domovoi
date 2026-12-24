@@ -567,15 +567,19 @@ class Arbiter:
         log.info("wake claims: turn %s heard best by %s (%s)", t.id, best,
                  ", ".join(f"{k} {'-' if v is None else f'{v:.1f} dB'}" for k, v in sorted(scores.items())))
         for sid, s in t.streams.items():
-            if not s.quiet or s.done.is_set():
-                continue  # the owner's, or one let go meanwhile
+            if not s.quiet:
+                continue
+            over = s.done.is_set()  # ended, or let go meanwhile
             if sid == best:
-                await self.send(s.session, {"type": "capture_keep", "claim": s.claim, "turn": t.id})
+                if not over:
+                    await self.send(s.session,
+                                    {"type": "capture_keep", "claim": s.claim, "turn": t.id})
             else:
                 s.dropped = True
                 s.pcm.clear()
                 s.levels.clear()
-                await self.send(s.session, {"type": "end_capture", "claim": s.claim})
+                if not over:
+                    await self.send(s.session, {"type": "end_capture", "claim": s.claim})
         return best
 
     def _owned(self, session: Any) -> Turn | None:
