@@ -286,7 +286,7 @@ extension RoomEngine {
     /// do nothing, while the `utterance_end` clears the duplicate mark it
     /// put on the capture. Android does the same. Before the capture
     /// starts, ``WakeClaimBook/revoked(_:)`` is asked instead
-    /// (``RoomEngine/cancelRevoked(_:)``).
+    /// (``RoomEngine/tellStopped(claim:utt:reason:)``).
     func onWakeGrant(_ grant: RoomWakeGrant) {
         guard let late = claims.onGrant(grant) else { return }
         shared.withLock { s in
@@ -294,13 +294,14 @@ extension RoomEngine {
         }
     }
 
-    /// The claim was revoked before `utterance_start`: no capture, and the
-    /// core still holds its quiet stream for this phone, so `quiet_end`
-    /// closes it (once: the callers return straight after).
-    func cancelRevoked(_ claim: Int) -> RoomCaptureOutcome {
-        shared.withLock { $0.captureUtt = nil }
-        send(RoomProtocol.quietEnd(claim: claim, frames: 0, reason: WakeClaim.stopped))
-        return .cancelled
+    /// A capture stopped, or never started, with no `utterance_end`: the
+    /// core is told at once (``WakeClaim/stoppedFrame(claim:revoked:utt:reason:)``).
+    /// A revoked claim, before `utterance_start`, gets `quiet_end` (the core
+    /// still holds its quiet stream); an owned one `capture_cancel`, when the
+    /// core lists it. Sent once: every caller returns straight after.
+    func tellStopped(claim: Int?, utt: Int?, reason: String) {
+        let revoked = claim != nil && claims.revoked(claim)
+        if let frame = WakeClaim.stoppedFrame(claim: claim, revoked: revoked, utt: utt, reason: reason) { send(frame) }
     }
 
     func onError(reason: String?, code: String?) {

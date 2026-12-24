@@ -32,6 +32,8 @@ public struct RoomWakeGrant: Equatable, Sendable {
 
 public enum WakeClaim {
     public static let ability = "wake_claim"
+    /// The core takes `capture_cancel` (listed in `ready.features`).
+    public static let cancelAbility = "capture_cancel"
     /// No `wake_grant` within this: the phone owns the turn (fail open).
     public static let failOpenMS: Int64 = 150
     /// After a quiet stream or a stand-down, no wake word for this long.
@@ -39,6 +41,23 @@ public enum WakeClaim {
     /// A quiet stream never runs longer than this before `capture_keep`,
     /// whatever a grant says (the protocol's `stream_ms` is 2000).
     public static let maxStreamMS = 5_000
+
+    /// `capture_cancel` reasons.
+    public static let muted = "muted"
+    public static let call = "call"
+
+    /// What to tell the core when a capture stops, or never starts, with no
+    /// `utterance_end` (docs/uml/satellite-protocol.md, "Cancelled
+    /// captures"). `utt`: the capture `utterance_start` went out for, else
+    /// nil. `revoked`: `claim` was answered `quiet` late. Nil: nothing to say.
+    public static func stoppedFrame(claim: Int?, revoked: Bool, utt: Int?, reason: String) -> RoomProtocol.Frame? {
+        if utt != nil { return RoomProtocol.captureCancel(claim: claim, utt: utt, reason: reason) }
+        guard let claim else { return nil }
+        // A claim answered `quiet` late is no capture: its quiet stream
+        // is closed as it always was.
+        if revoked { return RoomProtocol.quietEnd(claim: claim, frames: 0, reason: stopped) }
+        return RoomProtocol.captureCancel(claim: claim, utt: nil, reason: reason)
+    }
 
     /// `quiet_end` reasons (the other two are ``CaptureExitReason``'s).
     public static let limit = "limit"

@@ -173,6 +173,19 @@ public enum RoomProtocol {
         ]
     }
 
+    /// `capture_cancel`: the device stopped a capture it owns with no
+    /// `utterance_end` (muted, or a call took the microphone). `utt` once
+    /// `utterance_start` went out, `claim` when the wake was claimed; a key
+    /// that does not apply is left out, never null. Only to a core whose
+    /// `ready.features` lists `capture_cancel` (``gatedTypes``).
+    public static func captureCancel(claim: Int?, utt: Int?, reason: String) -> Frame {
+        var f: Frame = ["type": .string("capture_cancel")]
+        if let claim { f["claim"] = .int(Int64(claim)) }
+        if let utt { f["utt"] = .int(Int64(utt)) }
+        f["reason"] = .string(reason)
+        return f
+    }
+
     /// The room's effective wake settings as `config_status` (flat
     /// `section.key` map, domovoi/satellite_config_schema.py): the threshold
     /// the room wakes at, and the wake gate's patience and cooldown. Sent
@@ -222,6 +235,8 @@ public enum RoomProtocol {
         // One turn per wake word (``WakeClaim``).
         "wake_claim": WakeClaim.ability,
         "quiet_end": WakeClaim.ability,
+        // A capture the owner stopped with no `utterance_end` (mute, a call).
+        "capture_cancel": WakeClaim.cancelAbility,
     ]
 
     /// Whether `frame` may go to a core whose `ready` listed `features`.
