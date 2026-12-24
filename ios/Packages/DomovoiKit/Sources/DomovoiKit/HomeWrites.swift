@@ -130,12 +130,21 @@ extension HomeApi {
         _ client: DomovoiClient,
         message: String
     ) async throws(DomovoiError) -> [String] {
+        try await announceAllAnswer(client, message: message).announcedTo
+    }
+
+    /// The whole answer, for the toast that also needs `after_call`: the rooms
+    /// where a satellite is on a call, which hear the line when it ends.
+    public static func announceAllAnswer(
+        _ client: DomovoiClient,
+        message: String
+    ) async throws(DomovoiError) -> HomeAnnounceResult {
         let body = try? JSONSerialization.data(withJSONObject: ["message": message])
         return try await client.post(
             "/api/satellites/announce-all",
             body: body ?? DomovoiClient.emptyObject,
             as: HomeAnnounceResult.self
-        ).announcedTo
+        )
     }
 }
 
@@ -162,19 +171,29 @@ public func encodedRoomPathSegment(_ room: String) -> String {
 /// `HomeModels.kt:210`).
 public struct HomeAnnounceResult: Equatable, Sendable, Decodable {
 
+    /// The rooms that took it, including those that hold it until a call ends.
     public let announcedTo: [String]
 
-    public init(announcedTo: [String] = []) {
+    /// `after_call`: rooms where a satellite is on a call. The line is held
+    /// there and said when the call ends, within 30 minutes (at most 5 held
+    /// lines a room). Optional: an older server leaves it out, and so does an
+    /// answer with nothing held.
+    public let afterCall: [String]
+
+    public init(announcedTo: [String] = [], afterCall: [String] = []) {
         self.announcedTo = announcedTo
+        self.afterCall = afterCall
     }
 
     enum CodingKeys: String, CodingKey {
         case announcedTo = "announced_to"
+        case afterCall = "after_call"
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         announcedTo = try c.decodeIfPresent([String].self, forKey: .announcedTo) ?? []
+        afterCall = try c.decodeIfPresent([String].self, forKey: .afterCall) ?? []
     }
 }
 
@@ -261,6 +280,25 @@ public func announceToast(delivered: [String], onlineCount: Int) -> String {
     return HomeToastStrings.broadcastedToPrefix + plural(delivered.count, HomeToastStrings.room)
 }
 
+/// The broadcast toast when some rooms are on a call (`after_call`). The same
+/// meaning as the dashboard's (`web/static/satellites.jsx:3231`); a held line is
+/// said only if the call ends within 30 minutes.
+///
+/// `delivered` is `announced_to`, which **includes** the held rooms, so the
+/// rooms that heard it now are `delivered` minus `afterCall`. With nothing
+/// held this is exactly ``announceToast(delivered:onlineCount:)``.
+public func announceToast(delivered: [String], afterCall: [String], onlineCount: Int) -> String {
+    let later = afterCall.filter { delivered.contains($0) }
+    if later.isEmpty { return announceToast(delivered: delivered, onlineCount: onlineCount) }
+    let now = delivered.filter { !later.contains($0) }
+    let rooms = later.joined(separator: ", ")
+    if now.isEmpty { return HomeToastStrings.onACallIn(rooms) }
+    // Rooms on a call are not "missing": the partial test is against the rooms
+    // that were free to hear it.
+    return announceToast(delivered: now, onlineCount: onlineCount - later.count)
+        + HomeToastStrings.saidAfterTheCall(rooms)
+}
+
 /// What the announce button does before it sends anything
 /// (`onAnnounce`, `HomeScreen.kt:354`).
 ///
@@ -342,4 +380,20 @@ public enum HomeToastStrings {
     /// `broadcasted to ` plus a ``plural(_:_:_:)`` of ``room``
     /// (`HomeIo.kt:123`). **`broadcasted`, not `broadcast`.**
     public static let broadcastedToPrefix = "broadcasted to "
+
+    /// One room, on a call: `after_call` holds it until the call ends. Matches
+    /// `web/static/satellites.jsx:1442`.
+    public static func roomOnACall(_ room: String) -> String {
+        "\(room) is on a call. It will be said there when the call ends, within 30 minutes"
+    }
+
+    /// Every room that took it is on a call.
+    public static func onACallIn(_ rooms: String) -> String {
+        "on a call in \(rooms). It will be said there when the call ends, within 30 minutes"
+    }
+
+    /// Some rooms heard it now; these hold it until their call ends.
+    public static func saidAfterTheCall(_ rooms: String) -> String {
+        ". It will be said in \(rooms) when the call ends, within 30 minutes"
+    }
 }
