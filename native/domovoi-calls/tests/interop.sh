@@ -30,6 +30,10 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 repo=$(cd "$here/../.." && pwd -P)
 die() { echo "interop.sh: $*" >&2; exit 1; }
+# Paths handed to node: C:/ ones on Windows (Git Bash).
+windows=
+case $(uname -s) in MINGW* | MSYS*) windows=1 ;; esac
+hp() { if [ -n "$windows" ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 tar_file=
 peer=
 while [ $# -gt 0 ]; do
@@ -48,7 +52,7 @@ fh=$work/fh_direct
 mkdir -p "$fh"
 cp -R "$repo/domovoi/fh_direct/src" "$repo/domovoi/fh_direct/package.json" "$repo/domovoi/fh_direct/package-lock.json" "$fh/"
 if [ -n "$tar_file" ]; then
-  want=$(node -p "require('$repo/domovoi/fh_direct/vendor.json').sha256")
+  want=$(node -p "require('$(hp "$repo/domovoi/fh_direct/vendor.json")').sha256")
   [ "$(sha256 "$tar_file")" = "$want" ] || die "$tar_file isn't the vendored tar domovoi/fh_direct/vendor.json pins"
   tar -C "$fh" -xf "$tar_file"
 else
@@ -63,8 +67,9 @@ fi
 [ -f "$fh/node_modules/.libopus/opus.wasm" ] || die "no opus.wasm in the helper's node_modules"
 
 if [ -z "$peer" ]; then
+  [ -z "$windows" ] || die "no host build on Windows: run tests/emulator.sh"
   bash "$here/build-host.sh"
   peer=$here/target/host/dc-peer
 fi
 cd "$work"
-node "$here/tests/interop.js" "$fh" "$peer"
+node "$(hp "$here/tests/interop.js")" "$(hp "$fh")" "$(hp "$peer")"

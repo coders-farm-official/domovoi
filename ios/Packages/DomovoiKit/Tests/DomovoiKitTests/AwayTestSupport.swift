@@ -352,6 +352,14 @@ func awayEventually(_ timeout: Double = 3, _ condition: @MainActor () -> Bool) a
     return condition()
 }
 
+/// A wait that must come true: asserted, with a ceiling a slow runner won't hit.
+@MainActor
+func awayExpect(_ what: String, _ timeout: Double = 30, file: StaticString = #filePath, line: UInt = #line,
+                _ condition: @MainActor () -> Bool) async {
+    let ok = await awayEventually(timeout, condition)
+    if !ok { XCTFail("never happened: \(what)", file: file, line: line) }
+}
+
 // MARK: - the house's signed answers (R7-TOR-1)
 
 /// The house's server identity in the fake routes: the shared test vector's

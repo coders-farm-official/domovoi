@@ -18,6 +18,10 @@ const { EventEmitter } = require('node:events')
 const dgram = require('node:dgram')
 
 const [FH, PEER] = process.argv.slice(2)
+// INTEROP_SH (Windows): the shell that runs a --peer script.
+const spawnPeer = (args, opts) => process.env.INTEROP_SH
+  ? spawn(process.env.INTEROP_SH, [PEER, ...args], opts)
+  : spawn(PEER, args, opts)
 const { Endpoint } = require(path.join(FH, 'src', 'link.js'))
 const call = require(path.join(FH, 'src', 'call.js'))
 const opus = require(path.join(FH, 'src', 'opus.js'))
@@ -80,7 +84,7 @@ async function run (name, opts) {
     callId.toString('hex'), pqPhone.toString('hex'), pqHouse.toString('hex'), opts.step || 'punch', String(opts.seconds || 4)]
   if (opts.wrongHouseKey) args[2] = SecretStream.keyPair().publicKey.toString('hex')
   if (opts.wrongPsk) args.push(crypto.randomBytes(32).toString('hex'))
-  const peer = spawn(PEER, args, { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...(opts.env || {}) } })
+  const peer = spawnPeer(args, { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...(opts.env || {}) } })
   const lines = readline.createInterface({ input: peer.stdout })
   const it = lines[Symbol.asyncIterator]()
   const first = JSON.parse((await it.next()).value)
@@ -245,7 +249,7 @@ async function stunRun () {
     sock.send(stun.response(msg.subarray(8, 20), rinfo.address, rinfo.port), rinfo.port, rinfo.address)
   })
   const z = '00'.repeat(32)
-  const peer = spawn(PEER, ['stun', String(sock.address().port), z, z, z, z, z, 'dial', '1'], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const peer = spawnPeer(['stun', String(sock.address().port), z, z, z, z, z, 'dial', '1'], { stdio: ['ignore', 'pipe', 'inherit'] })
   const lines = readline.createInterface({ input: peer.stdout })
   const out = []
   for await (const l of lines) out.push(JSON.parse(l))

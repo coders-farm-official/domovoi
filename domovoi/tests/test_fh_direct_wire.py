@@ -294,6 +294,7 @@ async def test_direct_needs_a_protocol_3_caps_first(tmp_path, capsys) -> None:
         await sess.send(fs.Kind.CAPS, pw.encode_caps([]))
         await sess.send(fs.Kind.DIRECT, body)
         assert await sess.ping() >= 0                  # taken, the connection stays
+        await sess.close()                             # or the server waits out its idle timeout
     direct = [e for e in _events(capsys) if e["event"] == "direct"]
     assert direct == [{"event": "direct", "house": a.house_key.hex(), "body": body.hex(), "hybrid": "0"}]
 

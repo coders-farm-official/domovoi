@@ -1,0 +1,20 @@
+[Unit]
+# Installed by scripts/linux/doc-sandbox.sh, which provision.sh and
+# apply-update.sh run (docs/LINUX_HOST.md, "The document worker"). Each
+# connection is one document, read by its own domovoi-docworker@ instance.
+Description=Domovoi document worker socket
+Documentation=file:///opt/domovoi/docs/LINUX_HOST.md
+
+[Socket]
+ListenStream=/run/domovoi-docworker.sock
+# The service user (the core and the dashboard) and nobody else.
+SocketUser=domovoi
+SocketMode=0600
+Accept=yes
+MaxConnections=32
+TriggerLimitIntervalSec=10s
+TriggerLimitBurst=1000
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

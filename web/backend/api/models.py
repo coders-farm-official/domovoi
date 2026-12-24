@@ -59,7 +59,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import admin_auth, ai_features, egress, net_safety, whisper_cache
+from domovoi import admin_auth, ai_features, ai_memory, egress, net_safety, whisper_cache
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -732,9 +732,12 @@ async def _ai_state(request: Request | None) -> dict[str, Any]:
             missing_gb = None
             break
         missing_gb = round((missing_gb or 0.0) + float(m["download_gb"]), 1)
+    url = (by_name.get("ollama_url") or {}).get("value") or core_settings.ollama_url
     return {
         "enabled": ai_features.enabled(),
         "locked": ai_features.locked(),
+        # Why AI can't be turned on here (too little memory), else None.
+        "memory_blocked": None if ai_features.enabled() else ai_memory.refusal(str(url)),
         "ollama_reachable": tags is not None,
         "models": models,
         "missing": [m["model"] for m in missing],

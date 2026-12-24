@@ -177,19 +177,12 @@ stays yours to do:
    fills tags that are empty; it doesn't rewrite a title or artist they
    already have, so names you corrected by hand are kept.
 
-3. **FM stations by frequency (radio plugin):** in
-   `~/.domovoi/plugins/radio.env` (the home of the user the core runs
-   as),
-
-   ```
-   RADIO_MARKET_STATE=CO
-   RADIO_MARKET_CITY=Denver
-   ```
-
-   with your own two-letter state and city, restart the core, then press
-   **Import FCC FM** once on the Stations page (admin sign-in).
-   `RADIO_FCC_IMPORT_ON_BOOT=true` does the same at every start instead;
-   the button is enough, the list rarely changes.
+3. **FM stations by frequency (radio plugin, US):** press **Import FCC FM**
+   once on the Stations page (admin sign-in) and pick your state. Domovoi
+   remembers it. If several stations share a frequency, your city breaks the
+   tie: Plugins → Radio → **settings** → *Market city*. *FCC import on boot*
+   there repeats the import at every start instead; the button is enough,
+   the list rarely changes.
 
    *Why:* "play 97.5 FM" finds the station in your market rather than any
    97.5 in the country.

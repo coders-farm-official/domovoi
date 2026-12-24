@@ -242,7 +242,7 @@ struct HouseholdRootView: View {
                 // role and the text role are two tokens for a reason. A
                 // `.borderedProminent` left untinted fills with this ink and
                 // draws white on it; none is left (unit ix-fill, and
-                // `FilledButtonLabelTests` keeps it that way).
+                // `domovoi/tests/test_ios_source_rules.py` keeps it that way).
                 .tint(Color.brandInk)
                 // The alerts' hint: the model goes into the environment for
                 // Home's timers card to draw a row from, and the lifecycle

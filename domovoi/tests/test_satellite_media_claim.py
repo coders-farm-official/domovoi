@@ -15,6 +15,8 @@ runs anywhere; the setup-key route's restart path reads the job row and is
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import zipfile
 from pathlib import Path
@@ -24,6 +26,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 import web.backend.api.satellite_media as media_api
+from domovoi import server_identity
 from domovoi.db.session import engine
 from domovoi.satellite_media import builder, payload
 from domovoi.tests.conftest import requires_db
@@ -114,6 +117,15 @@ def test_a_wifi_setup_zip_carries_the_pass_and_no_password(tmp_path, monkeypatch
         claim = json.loads(zf.read(builder.CLAIM_JSON_PATH))
     assert builder.CLAIM_JSON_PATH in names
     assert claim == in_zip
+    # The house's signature covers the whole zip (WIN-6).
+    with zipfile.ZipFile(artifact) as zf:
+        manifest = zf.read(builder.overlay.CARD_MANIFEST_PATH)
+        signature = base64.b64decode(zf.read(builder.overlay.CARD_SIGNATURE_PATH).strip())
+        listed = json.loads(manifest)["files"]
+        assert set(listed) == set(names) - set(builder.overlay.UNSIGNED_ZIP_FILES)
+        assert all(hashlib.sha256(zf.read(n)).hexdigest() == h for n, h in listed.items())
+    public = base64.b64decode(server_identity.public_document()["public_key"])
+    assert server_identity.verify(public, server_identity.card_zip_message(manifest), signature)
     assert claim["job_id"] == 41 and len(claim["secret"]) >= 43   # 256 bits
     assert claim["expires_at"].endswith("Z")
     # Still no plaintext password anywhere in it (WEB-1).

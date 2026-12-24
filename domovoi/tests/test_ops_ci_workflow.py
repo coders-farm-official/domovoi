@@ -218,6 +218,52 @@ def test_the_nat_lab_runs_as_root_from_hash_pinned_core_imports() -> None:
     assert "fh-natlab" in jobs["ci-ok"]["needs"]
 
 
+def test_the_pytest_shards_run_the_python_houses_run() -> None:
+    """A bug only CPython 3.14 had went unseen while CI tested 3.12: the six
+    shards run the installers' Python and the server lock, one more job runs
+    3.13 (Pi satellites, the Friend Houses containers), and both gate
+    `ci passed`."""
+    job = _ci()["jobs"]["python"]
+    matrix = job["strategy"]["matrix"]
+    manifest = (REPO_ROOT / "scripts" / "linux" / "provision-manifest.conf").read_text(encoding="utf-8")
+    shipped = re.search(r"^python_version=(\d+\.\d+)\.", manifest, re.M).group(1)
+    assert matrix["shard"] == [1, 2, 3, 4, 5, 6] and matrix["python"] == [shipped]
+    assert shipped.replace(".", "") in "requirements-linux-py314.lock"
+    assert matrix["include"] == [{"shard": "satellites-friends", "python": "3.13"}]
+    (setup,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/setup-python@")]
+    assert setup["with"]["python-version"] == "${{ matrix.python }}"
+    assert job["if"] == "needs.changes.outputs.code == 'true'"
+    assert "python" in _ci()["jobs"]["ci-ok"]["needs"]
+
+
+def test_the_313_job_takes_friend_houses_and_the_quick_satellite_tests() -> None:
+    from scripts.dev import ci_shard
+
+    job = _ci()["jobs"]["python"]
+    assert any("ci_shard.py --satellites-friends" in str(s.get("run", "")) for s in job["steps"])
+    files = [Path(p) for p in (
+        "domovoi/tests/test_friend_shares.py", "domovoi/tests/test_fh_direct_wire.py",
+        "domovoi/tests/test_admin.py", "satellite/tests/test_quick.py",
+        "satellite/tests/test_new.py", "satellite/tests/test_slow.py")]
+    times = {"satellite/tests/test_quick.py": 3.0, "satellite/tests/test_slow.py": 90.0,
+             "domovoi/tests/test_friend_shares.py": 90.0}
+    assert [f.name for f in ci_shard.satellites_friends(files, times)] == [
+        "test_friend_shares.py", "test_fh_direct_wire.py", "test_quick.py", "test_new.py"]
+
+
+def test_lock_stanzas_takes_pins_with_their_hashes() -> None:
+    from scripts.dev.lock_stanzas import stanzas
+
+    lock = "# head\na-b==1 \\\n    --hash=sha256:aa\n    # via x\nc==2 \\\n    --hash=sha256:cc\n"
+    assert stanzas(lock, ["A_b"]) == "a-b==1 \\\n    --hash=sha256:aa\n"
+    with pytest.raises(ValueError, match="nope"):
+        stanzas(lock, ["c", "nope"])
+    real = (REPO_ROOT / "requirements.lock").read_text(encoding="utf-8")
+    ci = CI_YML.read_text(encoding="utf-8")
+    names = re.search(r"lock_stanzas\.py requirements\.lock ([\w -]+?) >", ci).group(1).split()
+    assert "--hash=sha256:" in stanzas(real, names)
+
+
 def test_scorecard_sees_the_fuzzer() -> None:
     """OpenSSF Scorecard's Fuzzing check finds Python fuzzing by a *.py file
     with a line matching ``import atheris`` (checks/raw/fuzzing.go)."""
@@ -273,6 +319,10 @@ APPLE_CASES = {
     "native/domovoi-tor/Cargo.lock": {"ios"},
     "native/domovoi-calls/third_party/opus": {"ios"},
     "android/app/src/main/java/com/domovoi/app/ui/shell/Routes.kt": {"ios"},
+    "android/app/src/main/java/com/domovoi/app/ui/screens/chat/ChatScreen.kt": {"ios"},
+    "android/app/src/main/java/com/domovoi/app/alerts/FireModels.kt": {"ios"},
+    "android/app/src/main/java/com/domovoi/app/MainActivity.kt": set(),
+    "android/app/src/main/java/com/domovoi/app/ui/theme/Color.kt": set(),
     "android/app/src/test/resources/roommode/identity-fixture.json": {"ios"},
     "docs/uml/satellite-fixtures.json": {"ios"},
     "web/static/settings.jsx": {"ios"},
@@ -280,13 +330,22 @@ APPLE_CASES = {
     "mac/build.sh": {"mac"},
     "mac/installer/pins.conf": {"mac"},
     "mac/Package.swift": {"mac"},
-    "windows/common/OfflineKit.cs": {"mac"},
+    "windows/common/OfflineKit.cs": set(),
+    "windows/tests/card-goldens.json": {"mac"},
+    "windows/installer/release-signing.pub": {"mac"},
     "windows/tests/release-sig/package.bin": {"mac"},
-    "scripts/linux/provision.sh": {"mac"},
+    "scripts/linux/provision.sh": set(),
     "scripts/linux/provision-manifest.conf": {"mac"},
-    "scripts/release/finish_release.py": {"mac"},
+    "scripts/release/finish_release.py": set(),
     "domovoi/lan_name/service.py": {"mac"},
-    "docs/LINUX_HOST.md": {"mac"},
+    "domovoi/windows_side.py": set(),
+    "domovoi/host_kind.py": set(),
+    "domovoi/lan_address.py": set(),
+    "web/static/assets/domovoi.svg": set(),
+    "web/static/components.jsx": set(),
+    "web/static/music.jsx": set(),
+    "domovoi/satellite_media/fetchers.py": set(),
+    "docs/LINUX_HOST.md": set(),
     ".gitattributes": {"ios", "mac"},
 }
 
@@ -300,12 +359,20 @@ def test_a_change_starts_only_the_apple_jobs_that_read_it(path: str) -> None:
 #: folder of the repository outside the two apps.
 _REPO_LITERAL = re.compile(r'"((?:android|domovoi|docs|scripts|web|windows|native)/[^"\\\n]*[^"\\\n/])"')
 
+#: The Android app's sources. The iPhone's tests join file names onto this
+#: folder, so the folder itself is not in the filter: each ``.kt`` is.
+_KOTLIN_BASE = "android/app/src/main/java/com/domovoi/app"
+_KOTLIN_NAME = re.compile(r'"([^"\\\n]*\.kt)"')
 
-@pytest.mark.parametrize("job, roots", [
-    ("ios", ("ios/Packages/DomovoiKit/Tests",)),
-    ("mac", ("mac/tests/DomovoiMacKitTests", "mac/Sources")),
+
+# `least`: how many such names the scan finds at the very least; under that it
+# is reading the wrong folder. The Mac's tests open few files: their checks
+# that only compare text are in test_apple_files_agree.py.
+@pytest.mark.parametrize("job, roots, least", [
+    ("ios", ("ios/Packages/DomovoiKit/Tests",), 8),
+    ("mac", ("mac/tests/DomovoiMacKitTests", "mac/Sources"), 4),
 ])
-def test_every_repo_file_the_swift_tests_open_starts_their_job(job: str, roots: tuple[str, ...]) -> None:
+def test_every_repo_file_the_swift_tests_open_starts_their_job(job: str, roots: tuple[str, ...], least: int) -> None:
     rx, missed, seen = _apple_paths(job), [], 0
     for root in roots:
         for source in sorted((REPO_ROOT / root).rglob("*.swift")):
@@ -314,13 +381,41 @@ def test_every_repo_file_the_swift_tests_open_starts_their_job(job: str, roots: 
                     continue
                 for name in _REPO_LITERAL.findall(line):
                     target = REPO_ROOT / name
+                    if name == _KOTLIN_BASE:  # its files: the test below
+                        continue
                     if not target.exists():
                         continue
                     seen += 1
                     if not rx.search(f"{name}/x" if target.is_dir() else name):
                         missed.append(f"{source.relative_to(REPO_ROOT).as_posix()}: {name}")
-    assert seen >= 8, "the scan found too little to prove anything"
+    assert seen >= least, "the scan found too little to prove anything"
     assert not missed, f"add these to ci.yml's {job} paths:\n" + "\n".join(sorted(set(missed)))
+
+
+def test_every_kotlin_file_the_iphone_tests_read_starts_the_ios_job() -> None:
+    rx, problems, seen = _apple_paths("ios"), [], set()
+    for source in sorted((REPO_ROOT / "ios/Packages/DomovoiKit/Tests").rglob("*.swift")):
+        text = source.read_text(encoding="utf-8")
+        code = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("//"))
+        names = set(_KOTLIN_NAME.findall(code))
+        full = {n if n.startswith("android/") else f"{_KOTLIN_BASE}/{n}" for n in names if "/" in n}
+        where = source.name
+        for path in sorted(full):
+            if not (REPO_ROOT / path).is_file():
+                # A renamed file, or a name joined from parts this can't follow.
+                problems.append(f"{where}: {path} is not a file")
+            elif not rx.search(path):
+                problems.append(f"{where}: add {path} to ci.yml's ios paths")
+            else:
+                seen.add(path)
+        # A bare name is only a label for a file the same test names in full.
+        problems += [f"{where}: give {n} as a path under {_KOTLIN_BASE}" for n in sorted(names)
+                     if "/" not in n and not any(p.endswith(f"/{n}") for p in full)]
+        if _KOTLIN_BASE in code and re.search(
+                r'enumerator\(|contentsOfDirectory|subpathsOfDirectory|appendingPathExtension|\\\([^\n"]*\.kt"', code):
+            problems.append(f"{where}: lists or builds Kotlin file names, which the filter can't follow")
+    assert len(seen) >= 30, "the scan found too little to prove anything"
+    assert not problems, "\n".join(problems)
 
 
 def _git(repo: Path, *args: str) -> str:

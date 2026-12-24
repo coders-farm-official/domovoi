@@ -619,6 +619,7 @@ import secrets
 import socket
 import time
 import wave
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -633,7 +634,7 @@ from domovoi import fast_lane
 from domovoi import room_ids
 from domovoi.interim import while_waiting as _interim_while_waiting
 from domovoi import smart_memory, voice_activity
-from domovoi.admin_auth import TRUSTED_PROXIES, SlidingWindowLimiter, token_sha256
+from domovoi.admin_auth import SlidingWindowLimiter, proxy_trusted, token_sha256
 from domovoi.clients.letta import get_letta_client
 from domovoi.clients.tts import get_tts_client
 from domovoi.clients.whisper import (
@@ -678,6 +679,7 @@ from domovoi.router import (
     route,
     TURN_FAILED_TEXT,
 )
+from domovoi import dropin_common, held_announcements
 from domovoi import announce_chime, quiet_hours, room_battery, satellite_abilities, satellite_health, satellite_upgrades
 from domovoi import satellite_diagnostics
 from domovoi.satellite_abilities import Abilities, NotDeclared
@@ -690,7 +692,7 @@ from domovoi.turn_timings import (
     whisper_block,
 )
 from domovoi.log_privacy import said
-from domovoi import loud_room, overheard, room_devices, room_display, room_invites, room_sound, stt_denoise
+from domovoi import link_history, loud_room, overheard, room_devices, room_display, room_invites, room_sound, stt_denoise
 from domovoi import turn_history, turn_watchdog, wake_claims, wake_default
 from domovoi.turn_watchdog import (
     STAGE_IDENTIFY,
@@ -944,12 +946,49 @@ CALL_ALARM_TAIL_SEC = 0.5
 # long afterwards a wake-word recording does not hold the line back.
 ALARM_CANCEL_WAIT_SEC = 2.0
 ALARM_OVER_RECORDING_SEC = 15.0
+# One sentence of an announcement gets this long to synthesize (Piper has
+# no limit of its own); past it the announcement failed for TTS, not for
+# the satellite.
+ANNOUNCE_SYNTH_TIMEOUT_SEC = 30.0
+# Said after the timer or reminder that took the place of a command.
+ALARM_LOST_COMMAND_LINE = "I didn't hear your request. Please say it again."
+# That line is dropped if the alarm hasn't got through this long after.
+ALARM_LOST_LINE_KEEP_SEC = 120.0
+# In a call, the dropped capture's microphone stays off the far end until the
+# satellite says the capture ended; never longer than this.
+ALARM_DROPPED_MUTE_SEC = 30.0
+# How long after a wake-word recording's last clip the satellite is asked
+# for the ones a timer spoiled (its clip loop ends 0.6 s after that clip).
+WAKE_REASK_DELAY_SEC = 1.5
 
 #: How long a line about a call waits for a room that is busy.
 CALL_LINE_WAIT_SEC = 20.0
 #: A call-log write given up on is left to finish this long (its row is
 #: then finished) before it is cancelled.
 CALL_ROW_ORPHAN_SEC = 60.0
+#: The longest another satellite's wake acknowledgement (greeting or chime,
+#: then its mic tail) keeps a call's microphone from being relayed, when its
+#: capture never opens. The satellite may take 3 s to stop its music and
+#: caps the greeting at 4 s.
+WAKE_ACK_HOLD_SEC = 9.0
+#: The most one satellite's wake claims may keep a call's microphone quiet,
+#: in any window this long: past it, its claims no longer do.
+WAKE_ACK_BUDGET_SEC = 60.0
+WAKE_ACK_WINDOW_SEC = 600.0
+#: Announcements held for a room whose speaker is on a call: how many, how
+#: long they stay worth saying, and how often the room is looked at. What
+#: people said to announce and the server's own notices are counted apart,
+#: so a notice never pushes a person's line out.
+HELD_ANNOUNCE_MAX = 5
+HELD_NOTICE_MAX = 3
+HELD_ANNOUNCE_MAX_SEC = 30 * 60.0
+HELD_ANNOUNCE_POLL_SEC = 0.5
+HELD_ANNOUNCE_RETRY_SEC = 3.0
+#: A held line a timer cut off with less than this much of it (past the
+#: chime) played is said again after the timer, at most HELD_REPEAT_MAX
+#: times. Never one that was played nearly whole.
+HELD_BARELY_HEARD_SEC = 2.0
+HELD_REPEAT_MAX = 2
 DEFAULT_AUDIO_CHUNK_BYTES = 16 * 1024
 MAX_UTTERANCE_BYTES = 60 * PCM_INPUT_SAMPLE_RATE * 2  # 60s of int16 PCM
 
@@ -1230,6 +1269,12 @@ class WakeRecordingState:
     clip_seconds: float
     target_count: int
     clips_written: int = 0
+    # The clips of the request now running that arrived, and how many of
+    # them a timer spoiled (they are asked for again, `_count_clip`).
+    # ``batch`` 0: the first request, of `target_count`.
+    batch: int = 0
+    clips_in: int = 0
+    clips_spoiled: int = 0
     # Takes APPEND (2026-11): the number the next clip is written under.
     # 0 = work it out from the folder at the first clip
     # (wake_clip_quality.next_clip_number: after the highest clip there).
@@ -2278,6 +2323,13 @@ class StreamSession:
         self._announce_lock = asyncio.Lock()
         self._announce_task: asyncio.Task[None] | None = None
         self._announce_cut = False
+        # The line being sent was cut by a timer (`make_way_for_alarm`), and
+        # since when and how much audio of it went out (`_cut_barely_heard`).
+        self._announce_cut_by_alarm = False
+        self._announce_audio_at = 0.0
+        self._announce_audio_sec = 0.0
+        self._announce_chime_sec = 0.0
+        self._announce_all_sent = False
         # Numbers the music restarts that follow announcements here, so an
         # older one still waiting on the stream steps aside for a newer one
         # (see `_restart_music_after_announce`).
@@ -2328,10 +2380,25 @@ class StreamSession:
         # microphone's audio isn't relayed (the far end doesn't hear the
         # alarm), and no call audio goes to this speaker while it says one.
         self._call_mic_muted_until: float = 0.0
+        # Until when this satellite may be playing its wake greeting or
+        # chime (`_neighbour_speaking`); 0 once its capture opens.
+        self._wake_ack_until: float = 0.0
         self._call_alarm_until: float = 0.0
         # A timer or reminder interrupted a wake-word recording at this time
         # (`make_way_for_alarm`); 0 when none has.
         self._alarm_over_recording_at: float = 0.0
+        # A timer dropped a command capture here (`make_way_for_alarm`),
+        # until the next one: its stray `noisy_capture` is not answered; the
+        # satellite is still owed an end to that turn; and the person has
+        # not yet been told the command was not heard.
+        self._timer_took_capture: bool = False
+        self._timer_owes_reply: bool = False
+        self._timer_owes_line: bool = False
+        self._timer_took_at: float = 0.0
+        # In a call: the dropped capture is still arriving, not to be relayed.
+        self._timer_mic_muted_until: float = 0.0
+        # Announcement sentences being synthesized right now.
+        self._announce_synths: int = 0
         # ── Conversational chat mode (Feature 8) ─────────────────────
         # In-memory mirror of sessions.context["conversational_mode"], refreshed
         # at the top of every turn so the tool bridge + watchdog can read it
@@ -2500,7 +2567,7 @@ class StreamSession:
         if not settings.use_stubs:
             try:
                 from domovoi.mpd_provisioner import ensure_room
-                await ensure_room(self.room_id)
+                await link_history.bounded_player_setup(ensure_room, self.room_id)
             except Exception as e:
                 log.warning(
                     "MPD provisioning failed for room=%s (music will be unavailable): %s",
@@ -2603,11 +2670,13 @@ class StreamSession:
         if room_display.ABILITY in ready["features"]:
             self.room_display = room_display.RoomDisplayFeed(self)
             self.room_display.start()
+        close_code: int | None = None
         try:
             while True:
                 msg = await self.ws.receive()
                 kind = msg.get("type")
                 if kind == "websocket.disconnect":
+                    close_code = msg.get("code")
                     break
                 if msg.get("bytes") is not None:
                     await self._on_audio(msg["bytes"])
@@ -2622,8 +2691,8 @@ class StreamSession:
                     # hello handler; stop reading so the connection tears down.
                     if self._pairing_refused:
                         break
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as e:
+            close_code = e.code
         except Exception as e:
             # Non-disconnect errors land here. Log at warning so a
             # ping-timeout / unexpected close is visible — the
@@ -2635,6 +2704,10 @@ class StreamSession:
             # A turn cut off from here on lost its room, not a talk-over:
             # its history row says so (TURN-28).
             self._socket_closed = True
+            link_history.note_close(
+                self.ws.app, self.satellite_id, close_code,
+                replaced=room_devices.registry(self.ws.app).satellites.get(
+                    self.satellite_id) not in (self, None))
             if self.room_display is not None:
                 feed, self.room_display = self.room_display, None
                 await feed.stop()
@@ -2796,7 +2869,7 @@ class StreamSession:
             if gate > -120.0 and _pcm_dbfs(data) < gate:
                 return
             self._dropin_last_audio = asyncio.get_running_loop().time()
-            if now < self._call_mic_muted_until:
+            if now < max(self._call_mic_muted_until, self._timer_mic_muted_until):
                 return  # an alarm is being said in this room
             if self._neighbour_speaking(now):
                 return  # another satellite here is answering someone
@@ -3591,7 +3664,7 @@ class StreamSession:
             peer = getattr(client, "host", None) or "unknown"
             headers = getattr(self.ws, "headers", None) or {}
             fwd = headers.get("x-forwarded-for") if hasattr(headers, "get") else None
-            if fwd and peer in TRUSTED_PROXIES:
+            if fwd and proxy_trusted(peer):
                 return fwd.split(",")[0].strip()
             return peer
         except Exception:  # pragma: no cover — defensive
@@ -4334,16 +4407,78 @@ class StreamSession:
             return
         await self.ws.send_bytes(chunk)
 
+    def _wake_ack_key(self) -> tuple[str, Any]:
+        """The budget is the room's, for each call: every satellite of the
+        room spends from it, so a room of several can't add budgets up."""
+        holder = dropin_common.call_holder(self.ws.app, self.room_id)
+        return (self.room_id, getattr(holder, "_dropin_token", None))
+
+    def _wake_ack_holds(self) -> "deque[list[Any]]":
+        """The room's recent wake holds in this call, as ``[from, until,
+        session]``. Kept on the app, so a reconnect doesn't start a new
+        budget."""
+        state = self.ws.app.state
+        holds = getattr(state, "wake_ack_holds", None)
+        if holds is None:
+            holds = state.wake_ack_holds = {}
+        return holds.setdefault(self._wake_ack_key(), deque())
+
+    def _hold_for_wake_ack(self) -> None:
+        """A wake claim was granted: its greeting or chime plays now."""
+        now = time.monotonic()
+        key = self._wake_ack_key()
+        spans = self._wake_ack_holds()
+        holds = self.ws.app.state.wake_ack_holds
+        # Calls that are over and done with.
+        for old in [k for k, v in holds.items()
+                    if k != key and (not v or v[-1][1] < now - WAKE_ACK_WINDOW_SEC)]:
+            del holds[old]
+        while spans and spans[0][1] < now - WAKE_ACK_WINDOW_SEC:
+            spans.popleft()
+        if spans and spans[-1][1] > now:
+            spans[-1][1] = now  # the new hold takes its place
+        left = WAKE_ACK_BUDGET_SEC - sum(span[1] - span[0] for span in spans)
+        if left <= 0:
+            self._wake_ack_until = 0.0
+            state = self.ws.app.state
+            warned = getattr(state, "wake_ack_warned", None)
+            if warned is None:
+                warned = state.wake_ack_warned = {}
+            last = warned.get(self.room_id)
+            if last is None or now - last >= WAKE_ACK_WINDOW_SEC:
+                warned[self.room_id] = now
+                log.warning("room %s: too many wake words; the call here is no longer muted for them",
+                            self.room_id)
+            return
+        self._wake_ack_until = now + min(WAKE_ACK_HOLD_SEC, left)
+        spans.append([now, self._wake_ack_until, self])
+        self._wake_ack_spans = spans
+
+    def _wake_ack_over(self) -> None:
+        """Its capture opened: what is left of its hold isn't spent, though
+        another satellite's sound still playing is."""
+        now = time.monotonic()
+        spans = getattr(self, "_wake_ack_spans", None)
+        if self._wake_ack_until > now and spans and spans[-1][2] is self:
+            others = [getattr(s, "_wake_ack_until", 0.0)
+                      for _a, _b, s in spans if s is not self]
+            spans[-1][1] = max(now, min(spans[-1][1], max(others, default=now)))
+        self._wake_ack_until = 0.0
+
     def _neighbour_speaking(self, now: float) -> bool:
-        """Another satellite of this room is saying something (a reply, a
-        question, an announcement): this microphone, on a call, would carry
-        it to the far end, so it isn't relayed until that is over."""
+        """Another satellite of this room is saying something (a wake
+        greeting or chime, a reply, a question, an announcement): this
+        microphone, on a call, would carry it to the far end, so it isn't
+        relayed until that is over. What a person then says to that satellite
+        is said in the room, and the call hears it."""
         state = self.ws.app.state
         live = getattr(state, "active_satellites", None) or {}
         speaker = (getattr(state, "active_sessions", None) or {}).get(self.room_id)
         for sess in (speaker, *live.values()):
             if sess is None or sess is self or getattr(sess, "room_id", None) != self.room_id:
                 continue
+            if now < getattr(sess, "_wake_ack_until", 0.0):
+                return True
             heard_until = max(getattr(sess, "_playout_until", 0.0),
                               getattr(sess, "_sending_audio_at", 0.0))
             if now < heard_until + CALL_ALARM_TAIL_SEC:
@@ -4707,6 +4842,8 @@ class StreamSession:
             if self.abilities.allows(wake_claims.ABILITY) and self.mic_enabled:
                 grant = await wake_claims.arbiter(self.ws.app).on_claim(self, ctrl)
                 if grant.get("role") == "owner":
+                    # The greeting or chime plays before the capture opens.
+                    self._hold_for_wake_ack()
                     # The room's synced music falls silent for the turn.
                     room_sound.turn_started(self.ws.app, self.room_id)
                     # The models start loading now, if they aren't, beside
@@ -4718,8 +4855,13 @@ class StreamSession:
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
             return
         if t == "utterance_start":
+            self._wake_ack_over()  # its wake sound is over
             self._dup_capture = False
             self._dropped_followup_utt = None
+            # Speaking again: nothing to say about a command a timer took.
+            self._timer_took_capture = False
+            self._timer_owes_reply = self._timer_owes_line = False
+            self._timer_mic_muted_until = 0.0
             if self.dropin_peer is not None and ctrl.get("trigger") == "followup":
                 # A follow-up listen during a call (a question's flag left
                 # armed on the satellite from before the call): the call
@@ -4800,6 +4942,9 @@ class StreamSession:
             # — never the unknown-type error, which ends the turn on a Pi.
             self._on_speech_hint(t, ctrl)
             return
+        if t in ("utterance_end", "noisy_capture"):
+            # The capture a timer dropped is over on the satellite.
+            self._timer_mic_muted_until = 0.0
         if t == "utterance_end":
             if self._dup_capture:
                 self._dup_capture = False
@@ -4819,6 +4964,14 @@ class StreamSession:
                     # other device with the bare end that answers a blank
                     # capture.
                     self._dropped_followup_utt = None
+                    if self._timer_owes_reply and self._announce_lock.locked():
+                        return  # the timer being said is the answer
+                    if self._timer_took_capture and self.dropin_peer is None:
+                        # Outside a call the alarm itself was the answer:
+                        # anything more would cut into it.
+                        await self._end_turn_taken_by_timer()
+                        return
+                    self._timer_owes_reply = False
                     if self._needs_reply_release():
                         await self._release_reply_wait_in_call()
                     else:
@@ -4854,8 +5007,12 @@ class StreamSession:
             # never route it.
             if trigger == "wake_clip":
                 rec = self.wake_recording
-                if rec is not None and not self._alarm_spoiled_clip(rec):
-                    await self._save_wake_clip(pcm)
+                if rec is not None:
+                    spoiled = self._alarm_spoiled_clip(rec)
+                    if not spoiled:
+                        await self._save_wake_clip(pcm)
+                    if isinstance(rec, WakeRecordingState):
+                        self._count_clip(rec, spoiled)
                 return
             # Exactly which frame was the last word, when that can be known,
             # and whether this utterance's early transcript covers it.
@@ -5099,6 +5256,12 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
+            if self._timer_took_capture and not self.utterance_active:
+                # The capture a timer dropped, ending as too noisy (the
+                # timer itself, into its mic): no apology over the timer.
+                if not self._announce_lock.locked():
+                    await self._end_turn_taken_by_timer()
+                return
             # Pi-side noise-gate auto-tune detected an unusually loud
             # capture and bailed before sending utterance_end. We don't
             # have audio worth transcribing — instead, kick a static
@@ -7134,7 +7297,9 @@ class StreamSession:
                 if target is None or target is self:
                     continue
                 try:
-                    await target.announce(response.announce_text, kind="user")
+                    await target.announce(
+                        response.announce_text, kind="user",
+                        origin=held_announcements.Origin("voice", ask_room=self.room_id))
                 except Exception as e:
                     log.warning(
                         "intercom: failed to announce to room=%s: %s",
@@ -7888,15 +8053,21 @@ class StreamSession:
         _detached(self._say_after_turn(line, turn or asyncio.current_task()),
                   name=f"dropin-refused-{self.room_id}")
 
-    async def _say_after_turn(self, line: str, turn: "asyncio.Task[Any] | None") -> None:
+    async def _say_after_turn(
+        self, line: str, turn: "asyncio.Task[Any] | None",
+        still: Callable[[], bool] | None = None,
+    ) -> None:
         """``line``, once the reply being spoken now has finished; a room
-        that is listening or answering (a new wake word) hears it after."""
+        that is listening or answering (a new wake word) hears it after.
+        ``still``: asked before every try; False and it is never said."""
         try:
             if turn is not None:
                 await asyncio.wait({turn}, timeout=10.0)
             loop = asyncio.get_running_loop()
             give_up = loop.time() + CALL_LINE_WAIT_SEC
-            while await self.say_call_line(line) is False:
+            while still is None or still():
+                if await self.say_call_line(line) is not False:
+                    return
                 if self.dropin_peer is not None or loop.time() >= give_up:
                     return
                 await asyncio.sleep(0.5)
@@ -8884,29 +9055,48 @@ class StreamSession:
             return "capturing"
         return None
 
-    async def make_way_for_alarm(self) -> bool:
+    async def make_way_for_alarm(self, *, over_call: bool = False) -> bool:
         """A timer or reminder has waited long enough
         (domovoi/timer_delivery.py): stop what is in its way, so the
         `announce` that follows goes out. A call is not ended here
         (``over_call``). False when the reply being made will not stop.
+        ``AnnounceNotStarted``, with nothing touched, when `announce` would
+        refuse this device anyway (a call, or it takes no announcements).
 
-        A live command capture is thrown away unheard, so the alarm's own
-        words are never taken for a command. A wake-word recording carries
-        on; the clip the line lands in is not kept. Audio already queued on
-        the satellite can't be recalled: the line plays after it."""
+        A live command capture is ended on the satellite and thrown away
+        unheard, so the alarm's own words are never taken for a command;
+        the person is told after the alarm. A wake-word recording carries
+        on; a clip the line lands in is asked for again. Audio already
+        queued on the satellite can't be recalled: the line plays after
+        it."""
+        if not self.abilities.allows("announce_after_session_end"):
+            raise AnnounceNotStarted(
+                f"room {self.room_id} did not declare announcements",
+                reason="unsupported",
+            )
+        if self._room_has_call() and (
+            not over_call or (self.dropin_peer is not None and self._dropin_awaiting_ready)
+        ):
+            raise AnnounceNotStarted(f"room {self.room_id} is in a call", reason="in_call")
         now = time.monotonic()
         if self.wake_recording is not None:
             self._alarm_over_recording_at = now
         if self.utterance_active and self._utterance_trigger != "wake_clip":
-            if self.dropin_peer is not None:
-                # As a call taking the mic does: its utterance_end is
-                # answered without a turn.
-                self._dropped_followup_utt = self._utt_id or "?"
+            # A capture that went quiet with no utterance_end is over
+            # already, and another device's duplicate was never a command:
+            # neither is anything the person needs telling about.
+            # In a call a Wi-Fi gap is not the end of a command.
+            fresh = (self._quiet_capture_over_sec() if self.dropin_peer is not None
+                     else ANNOUNCE_CAPTURE_FRESH_SEC)
+            live = now - self._last_audio_at < fresh and not self._dup_capture
+            utt = self._utt_id
             log.info("room %s: command capture dropped for a timer", self.room_id)
             self.utterance_active = False
             self.audio_buf.clear()
+            self.dropped_overflow = False
             self._utterance_trigger = None
             self._utterance_in_call = False
+            self._commit_on = False
             self._spec_on = False
             self._pause_detector = None
             self._discard_speculation()
@@ -8914,7 +9104,25 @@ class StreamSession:
             self._fastlane = fast_lane.close(self._fastlane)
             if self.owner_claim is not None:
                 wake_claims.arbiter(self.ws.app).forget(self)
+            if live:
+                self._timer_took_capture = True
+                self._timer_owes_reply = self._timer_owes_line = True
+                self._dropped_followup_utt = utt if utt is not None else "?"
+                if self.dropin_peer is not None:
+                    # The rest of the sentence is not for the far end.
+                    self._timer_mic_muted_until = now + ALARM_DROPPED_MUTE_SEC
+                self._timer_took_at = now
+                if self._capture_control and utt is not None:
+                    try:
+                        await asyncio.wait_for(
+                            self._safe_send_text({"type": "end_capture", "utt": utt}),
+                            ALARM_CANCEL_WAIT_SEC,
+                        )
+                    except TimeoutError:
+                        return False  # its socket takes nothing: stuck
         self._followup_hold_until = 0.0
+        if self._announce_task is not None and not self._announce_task.done():
+            self._announce_cut_by_alarm = True
         self._cut_announcement()
         task = self._response_task
         if task is None or task.done():
@@ -8924,6 +9132,44 @@ class StreamSession:
         self._cut_room_speech()
         await asyncio.wait({task}, timeout=ALARM_CANCEL_WAIT_SEC)
         return task.done()
+
+    async def _end_turn_taken_by_timer(self) -> None:
+        """The satellite whose command a timer dropped is still waiting for
+        that turn, and no announcement is going to end it: end it here."""
+        if not self._timer_owes_reply:
+            return
+        self._timer_owes_reply = False
+        if self.dropin_peer is not None and self._needs_reply_release():
+            await self._release_reply_wait_in_call()
+            return
+        await self._safe_send_text({
+            "type": "response_end", "interrupted": False, "expect_followup": False,
+        })
+
+    def _count_clip(self, rec: WakeRecordingState, spoiled: bool) -> None:
+        """The satellite counts every clip it sends as recorded, so once it
+        has sent all it was asked for, ask again for the ones a timer
+        spoiled: the take ends with as many as were wanted."""
+        rec.clips_in += 1
+        rec.clips_spoiled += spoiled
+        if rec.clips_in < (rec.batch or rec.target_count) or not rec.clips_spoiled:
+            return
+        rec.batch, rec.clips_in, rec.clips_spoiled = rec.clips_spoiled, 0, 0
+        _detached(self._ask_for_clips(rec, rec.batch), name=f"wake-reask-{self.room_id}")
+
+    async def _ask_for_clips(self, rec: WakeRecordingState, count: int) -> None:
+        await asyncio.sleep(WAKE_REASK_DELAY_SEC)
+        if self.wake_recording is not rec:
+            return  # stopped meanwhile
+        log.info("wake recording: asking %s for %d more clip(s) in place of ones "
+                 "a timer spoiled", self.room_id, count)
+        await self._safe_send_text({
+            "type": "start_wake_recording",
+            "wake_word_id": rec.wake_word_id,
+            "slug": rec.slug,
+            "clip_seconds": rec.clip_seconds,
+            "target_count": count,
+        })
 
     def _alarm_spoiled_clip(self, rec: WakeRecordingState) -> bool:
         """Whether the wake-word clip arriving now was being recorded while
@@ -8956,8 +9202,22 @@ class StreamSession:
         kind: str = "notice",
         question: bool = False,
         over_call: bool = False,
-    ) -> None:
+        during_call: bool = False,
+        hold: bool = True,
+        origin: "held_announcements.Origin | None" = None,
+    ) -> bool | None:
         """Inject a TTS-synthesized announcement into this Pi's stream.
+
+        A satellite that is itself on a call doesn't say it then: it is held
+        and said once the room's call is over (``_hold_announcement``), and
+        this returns True. ``during_call`` says it at once all the same, for
+        a line the room must hear before something happens (a support
+        session opening. Timers (``over_call``, ``defer_to_capture``) and
+        questions keep their own rules. ``hold=False`` (``sdk.speech``):
+        never held; where it would be, ``AnnounceNotStarted(reason='in_call')``
+        is raised instead, so the caller knows it wasn't said. ``origin``:
+        who sent it, told if a held line is never said
+        (domovoi/held_announcements.py).
 
         ``over_call`` (timers and reminders only, after a short wait:
         domovoi/timer_delivery.py): say it although the room is on a call.
@@ -9060,12 +9320,48 @@ class StreamSession:
         # still to come (`_restart_music_after_announce`).
         self._announce_callers += 1
         try:
-            await self._announce(
+            held = await self._announce(
                 text, defer_to_capture, voice, pi_action, pi_action_arg, kind, question,
-                over_call,
+                over_call, during_call, hold, origin,
             )
+        except AnnounceInterrupted:
+            if kind == "alarm":
+                self._timer_owes_reply = self._timer_owes_line = False
+            raise
+        except BaseException:
+            # Nothing was said: don't leave the satellite waiting. The line
+            # about its command stays owed for the next try.
+            if kind == "alarm":
+                await self._end_turn_taken_by_timer()
+            raise
+        else:
+            if kind == "alarm":
+                self._timer_owes_line = False
+                if self.dropin_peer is not None:
+                    # A line on the call path has no response frames.
+                    await self._end_turn_taken_by_timer()
+                self._timer_owes_reply = False
+            return held
         finally:
             self._announce_callers -= 1
+
+    async def _synth_for_announce(
+        self, tts: Any, text: str, engine: Any, voice: Any,
+    ) -> bytes:
+        """``tts.synthesize`` with a time limit, counted while it runs: the
+        timer delivery does not take that time for a stuck satellite."""
+        self._announce_synths += 1
+        try:
+            return await asyncio.wait_for(
+                tts.synthesize(text, engine=engine, voice=voice),
+                ANNOUNCE_SYNTH_TIMEOUT_SEC,
+            )
+        finally:
+            self._announce_synths -= 1
+
+    @property
+    def announce_synthesizing(self) -> bool:
+        return self._announce_synths > 0
 
     async def _announce(
         self,
@@ -9077,11 +9373,18 @@ class StreamSession:
         kind: str = "notice",
         question: bool = False,
         over_call: bool = False,
-    ) -> None:
+        during_call: bool = False,
+        hold: bool = True,
+        origin: Any = None,
+    ) -> bool | None:
         """`announce`'s body, run while it is counted in
         `_announce_callers`; see there."""
+        holdable = not (during_call or over_call or defer_to_capture or question)
+        extra = {"voice": voice, "pi_action": pi_action,
+                 "pi_action_arg": pi_action_arg, "kind": kind}
         async with self._announce_lock:
             self._announce_cut = False
+            self._announce_cut_by_alarm = False
             # Quiet hours (domovoi/quiet_hours.py), checked under the lock so
             # announcements still take their turns in the order they came.
             if await quiet_hours.holds_back(self.room_id, kind):
@@ -9090,6 +9393,11 @@ class StreamSession:
                     f"room {self.room_id} is in quiet hours",
                     reason="quiet_hours",
                 )
+            # Behind what is already held, too, so the order is kept.
+            waiting = getattr(self.ws.app.state, "held_announcements", None) or {}
+            if holdable and (self.dropin_peer is not None or self.room_id in waiting):
+                self._hold_announcement(text, extra, hold, origin)
+                return True
             if self._response_task is not None and not self._response_task.done():
                 log.warning(
                     "intercom: room=%s mid-response, skipping announce", self.room_id
@@ -9103,16 +9411,19 @@ class StreamSession:
 
             tts = get_tts_client()
             sentences = _split_sentences(text) or [text]
+            if (kind == "alarm" and self._timer_owes_line
+                    and time.monotonic() - self._timer_took_at < ALARM_LOST_LINE_KEEP_SEC):
+                sentences = [*sentences, ALARM_LOST_COMMAND_LINE]
             # Announce in this room's own voice, like its normal responses.
             a_engine, a_voice = await resolve_voice(
                 voice or self.ws.app.state.satellite_voice.get(self.room_id)
             )
             if over_call and self.dropin_peer is not None:
                 await self._announce_into_call(sentences, a_engine, a_voice)
-                return
+                return None
             try:
                 first_pcm, sr = _wav_to_pcm(
-                    await tts.synthesize(sentences[0], engine=a_engine, voice=a_voice)
+                    await self._synth_for_announce(tts, sentences[0], a_engine, a_voice)
                 )
             except Exception as e:
                 log.warning("intercom: TTS synth failed for room=%s: %s", self.room_id, e)
@@ -9153,7 +9464,14 @@ class StreamSession:
                     reason="responding",
                 )
 
+            # A call opened on this satellite while the sentence synthesized.
+            if holdable and self.dropin_peer is not None:
+                self._hold_announcement(text, extra, hold, origin)
+                return True
+
+            spoken_pcm_len = len(first_pcm)
             first_pcm = self._with_chime(first_pcm, sr)
+            self._announce_chime_sec = (len(first_pcm) - spoken_pcm_len) / (2 * sr)
 
             # Another satellite of this room holds the call: its microphone
             # would carry this announcement to the far end.
@@ -9165,6 +9483,9 @@ class StreamSession:
             if muted is not None:
                 muted._call_mic_muted_until = float("inf")
 
+            self._announce_audio_at = 0.0
+            self._announce_audio_sec = 0.0
+            self._announce_all_sent = False
             task = asyncio.create_task(
                 self._send_announcement(
                     text, sentences, first_pcm, sr, a_engine, a_voice,
@@ -9190,9 +9511,11 @@ class StreamSession:
                 if cut and (me is None or not me.cancelling()):
                     log.info("intercom: room=%s announcement cut off by a capture",
                              self.room_id)
-                    raise AnnounceInterrupted(
+                    interrupted = AnnounceInterrupted(
                         f"room {self.room_id}: announcement interrupted"
-                    ) from None
+                    )
+                    interrupted.barely_heard = self._cut_barely_heard()
+                    raise interrupted from None
                 raise
             except Exception as e:
                 log.warning(
@@ -9221,6 +9544,54 @@ class StreamSession:
             url = self.ws.app.state.resumable_music.get(self.room_id)
             if url:
                 self._restart_music_after_announce(url)
+        return None
+
+    def _cut_barely_heard(self) -> bool:
+        """A timer cut this line with so little of it played that the room
+        hasn't heard it. Never true of one that had played nearly whole."""
+        if not self._announce_cut_by_alarm:
+            return False
+        if not self._announce_audio_at:
+            return True
+        heard = max(0.0, time.monotonic() - self._announce_audio_at - self._announce_chime_sec)
+        sent = max(0.0, self._announce_audio_sec - self._announce_chime_sec)
+        return heard < HELD_BARELY_HEARD_SEC and (not self._announce_all_sent or heard < sent / 2)
+
+    def _hold_announcement(
+        self, text: str, extra: dict[str, Any], hold: bool, origin: Any = None,
+    ) -> None:
+        """Keep an announcement for this room until its call is over. Held
+        by room, so a satellite that reconnects meanwhile still says it.
+        Not ``hold``: nothing is kept, and the caller is told it wasn't said."""
+        if not hold:
+            raise AnnounceNotStarted(
+                f"room {self.room_id} is on a call, announcement not said", reason="in_call")
+        state = self.ws.app.state
+        held = getattr(state, "held_announcements", None)
+        if held is None:
+            held = state.held_announcements = {}
+        queue = held.get(self.room_id)
+        if queue is None:
+            queue = held[self.room_id] = deque()
+            tasks = getattr(state, "held_announcement_tasks", None)
+            if tasks is None:
+                tasks = state.held_announcement_tasks = {}
+            tasks[self.room_id] = _detached(
+                _say_held_announcements(self.ws.app, self.room_id),
+                name=f"announce-held-{self.room_id}")
+        person = extra["kind"] == "user"
+        # Never the one being said right now.
+        alike = [i for i in queue
+                 if (i["extra"]["kind"] == "user") is person and not i.get("saying")]
+        if alike and len(alike) >= (HELD_ANNOUNCE_MAX if person else HELD_NOTICE_MAX):
+            queue.remove(alike[0])
+            _held_dropped(self.ws.app, self.room_id, alike[0], "too many waiting", "too_many")
+        item = {"text": text, "extra": extra, "at": time.monotonic()}
+        if origin is not None:
+            item["record"] = held_announcements.open_record(
+                origin, self.room_id, HELD_ANNOUNCE_MAX_SEC)
+        queue.append(item)
+        log.info("intercom: room=%s is on a call; announcement held until it ends", self.room_id)
 
     @staticmethod
     def _with_chime(pcm: bytes, rate: int) -> bytes:
@@ -9258,7 +9629,7 @@ class StreamSession:
         for i, sentence in enumerate(sentences):
             try:
                 part, sr = _wav_to_pcm(
-                    await tts.synthesize(sentence, engine=a_engine, voice=a_voice)
+                    await self._synth_for_announce(tts, sentence, a_engine, a_voice)
                 )
             except Exception as e:  # noqa: BLE001
                 log.warning("intercom: TTS synth failed for room=%s: %s", self.room_id, e)
@@ -9360,13 +9731,15 @@ class StreamSession:
                 f"room {self.room_id}: socket closed before the announcement started: {e}",
                 reason="send_failed",
             ) from e
+        self._announce_audio_at = time.monotonic()
         for chunk in _iter_chunks(first_pcm):
             await self._send_pcm(chunk)
             self._note_audio_sent(len(chunk), sr)
+            self._announce_audio_sec += len(chunk) / (2 * sr)
         for sentence in sentences[1:]:
             try:
                 pcm, _sr = _wav_to_pcm(
-                    await tts.synthesize(sentence, engine=a_engine, voice=a_voice)
+                    await self._synth_for_announce(tts, sentence, a_engine, a_voice)
                 )
             except Exception as e:
                 log.warning(
@@ -9380,6 +9753,8 @@ class StreamSession:
             for chunk in _iter_chunks(pcm):
                 await self._send_pcm(chunk)
                 self._note_audio_sent(len(chunk), _sr)
+                self._announce_audio_sec += len(chunk) / (2 * _sr)
+        self._announce_all_sent = True
         room_end = ({"play_end_us": int(self._room_play_end_us)} if self._room_reply else {})
         self._room_reply = False
         end_frame = {
@@ -10815,19 +11190,40 @@ class StreamSession:
         ``restore_asker``: the turn that asked by voice. Its wake word
         stopped this room's music and the turn doesn't bring it back, so
         the watcher does, when the ask opens no call."""
+        from domovoi import dropin_common
+
+        mark = dropin_common.hang_up_counts(self.ws.app, self.room_id)
         rang = await ring_target_for_dropin(
             self.room_id, target, caller=self, voice_from=voice_from, prompt=prompt)
         if rang:
-            from domovoi import dropin_common
-
             ask = dropin_common.ask_for(self.ws.app, target.room_id)
             if ask is not None and ask.get("initiator") == self.room_id:
-                _detached(self._watch_room_ask(target, ask["id"], restore_asker),
+                _detached(self._watch_room_ask(target, ask["id"], restore_asker, mark),
                           name=f"dropin-ask-{self.room_id}")
-            else:
+            elif ask is not None:
                 # Another caller's ask replaced this one while it was said.
+                _detached(self._ask_was_replaced(target, mark, restore_asker),
+                          name=f"dropin-replaced-{self.room_id}")
+            else:
                 await self._restore_asker_music(restore_asker)
         return rang
+
+    async def _ask_was_replaced(
+        self, target: "StreamSession", mark: dict[str, int],
+        restore_asker: "asyncio.Task[Any] | None",
+    ) -> None:
+        """Someone else's ask took this one's place, so no answer can reach
+        this room: it is told, unless it hung up or is in a call by now."""
+        from domovoi import dropin_common
+
+        # The turn first: a hang-up while it was speaking counts too.
+        if restore_asker is not None and restore_asker is not asyncio.current_task():
+            await asyncio.wait({restore_asker}, timeout=10.0)
+        if self.dropin_peer is None:
+            await self._say_after_turn(
+                f"The {pretty_room_name(target.room_id)} didn't answer.", None,
+                still=lambda: not dropin_common.hung_up_since(self.ws.app, mark))
+        await self._restore_asker_music(restore_asker)
 
     async def _restore_asker_music(self, asked_in: "asyncio.Task[Any] | None") -> None:
         """The asking room's music, after an ask that opened nothing. A
@@ -10841,6 +11237,7 @@ class StreamSession:
     async def _watch_room_ask(
         self, target: "StreamSession", ask_id: str,
         restore_asker: "asyncio.Task[Any] | None" = None,
+        mark: dict[str, int] | None = None,
     ) -> None:
         """Wait out an ask this room made; say how it ended if it didn't
         open a call."""
@@ -10849,6 +11246,8 @@ class StreamSession:
         timeout = float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
+        if mark is None:
+            mark = dropin_common.hang_up_counts(self.ws.app, self.room_id)
         while loop.time() < deadline:
             ask = dropin_common.ask_for(self.ws.app, target.room_id)
             if ask is None or ask.get("id") != ask_id or ask.get("outcome") is not None:
@@ -10858,8 +11257,10 @@ class StreamSession:
         if ask is None or ask.get("id") != ask_id:
             # A newer ask replaced it (someone else's: this room's own newer
             # one is watched by its own watcher).
-            if ask is None or ask.get("initiator") != self.room_id:
+            if ask is None:
                 await self._restore_asker_music(restore_asker)
+            elif ask.get("initiator") != self.room_id:
+                await self._ask_was_replaced(target, mark, restore_asker)
             return
         if ask.get("outcome") == dropin_common.ASK_ACCEPTED:
             return
@@ -10877,8 +11278,100 @@ class StreamSession:
                 await target._restore_music_for(target)
         if self.dropin_peer is None:
             await self._say_after_turn(
-                f"The {pretty_room_name(target.room_id)} didn't answer.", None)
+                f"The {pretty_room_name(target.room_id)} didn't answer.", None,
+                still=lambda: not dropin_common.hung_up_since(self.ws.app, mark))
         await self._restore_asker_music(restore_asker)
+
+
+# ─── Announcements held for a call ───────────────────────────────────────
+
+
+def _held_dropped(app: Any, room_id: str, item: dict[str, Any], why: str, reason: str) -> None:
+    """A held line that will never be said: logged, and its sender told."""
+    _held_not_said(room_id, item, why)
+    if item.get("record") is not None:
+        held_announcements.finish(app, item["record"], reason)
+
+
+def _held_not_said(room_id: str, item: dict[str, Any], why: str) -> None:
+    """The record that a held announcement was never said (the server's
+    log: the room, whose it was and why, never its words)."""
+    who = "a person's" if item["extra"]["kind"] == "user" else "a server notice"
+    log.warning("intercom: room=%s held announcement NOT said (%s, held %d s): %s",
+                room_id, who, int(time.monotonic() - item["at"]), why)
+
+
+async def drop_held_announcements(app: Any) -> None:
+    """The server is stopping: what is still held is never said, and each
+    line is logged as such."""
+    held = getattr(app.state, "held_announcements", None) or {}
+    tasks = getattr(app.state, "held_announcement_tasks", None) or {}
+    stopping = []
+    for room_id, queue in list(held.items()):
+        for item in queue:
+            _held_not_said(room_id, item, "server stopping")
+        task = tasks.get(room_id)
+        if task is not None and not task.done():
+            task.cancel()
+            stopping.append(task)
+    held.clear()
+    tasks.clear()
+    if stopping:
+        await asyncio.wait(stopping)
+
+
+async def _say_held_announcements(app: Any, room_id: str) -> None:
+    """Say what was held for ``room_id``, in order, once its speaker can
+    take it (``announce_block``: no call in the room, not listening or
+    speaking)."""
+    held = app.state.held_announcements
+    queue = held[room_id]
+    try:
+        while queue:
+            await asyncio.sleep(HELD_ANNOUNCE_POLL_SEC)
+            item = queue[0]
+            if time.monotonic() - item["at"] > HELD_ANNOUNCE_MAX_SEC:
+                queue.popleft()
+                holder = dropin_common.call_holder(app, room_id)
+                _held_dropped(app, room_id, item, "too old",
+                              "call_too_long" if holder is not None else "unavailable")
+                continue
+            sess = (getattr(app.state, "active_sessions", None) or {}).get(room_id)
+            if sess is None or sess.announce_block() is not None:
+                continue
+            item["saying"] = True
+            try:
+                await sess.announce(item["text"], defer_to_capture=True, **item["extra"])
+            except AnnounceNotStarted as e:
+                if e.reason not in ("quiet_hours", "unsupported"):
+                    await asyncio.sleep(HELD_ANNOUNCE_RETRY_SEC)
+                    continue
+                if queue and queue[0] is item:
+                    queue.popleft()
+                    _held_dropped(app, room_id, item, e.reason.replace("_", " "), e.reason)
+                continue
+            except AnnounceInterrupted as e:
+                if getattr(e, "barely_heard", False) and item.get("repeats", 0) < HELD_REPEAT_MAX:
+                    item["repeats"] = item.get("repeats", 0) + 1
+                    await asyncio.sleep(HELD_ANNOUNCE_RETRY_SEC)
+                    continue
+                # Otherwise it had started playing: heard.
+            except Exception as e:  # noqa: BLE001 — nobody awaits this task
+                # A dropped connection: said again once the room is back,
+                # until it goes stale.
+                log.warning("intercom: room=%s held announcement failed: %s",
+                            room_id, type(e).__name__)
+                await asyncio.sleep(HELD_ANNOUNCE_RETRY_SEC)
+                continue
+            finally:
+                item.pop("saying", None)
+            # Another may be at the front by now.
+            if queue and queue[0] is item:
+                queue.popleft()
+            if item.get("record") is not None:
+                held_announcements.finish(app, item["record"], None)
+    finally:
+        held.pop(room_id, None)
 
 
 # ─── Ringing a room before a call opens ──────────────────────────────────

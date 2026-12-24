@@ -199,7 +199,7 @@ beside Lists with the inbox's unread count as its badge
   another house and is drawn with `Text(verbatim:)` only (no Markdown, no
   links, no previews, line breaks kept), never logged, and never in a URL: a
   path carries only the checked 64-hex house key and numbers.
-  `FriendHousesPlainTextTests` holds the folder to it.
+  `domovoi/tests/test_ios_source_rules.py` holds the folder to it.
 
 ## Kids' room listen-in
 

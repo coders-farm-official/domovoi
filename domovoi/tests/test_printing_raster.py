@@ -186,6 +186,50 @@ def test_tables_text_and_images_become_pdfs(tmp_path):
     assert r["sizes"][0] == [612, 792]
 
 
+def test_the_print_worker_only_decodes_picture_formats(tmp_path):
+    """CORE-26: an EPS named ``.png`` never reaches its decoder (which runs
+    Ghostscript); TIFF still prints."""
+    from PIL import Image
+
+    from domovoi.printing import render
+
+    eps = (b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n%%EndComments\nshowpage\n")
+    tif = io.BytesIO()
+    Image.new("RGB", (40, 30), (200, 0, 0)).save(tif, "TIFF")
+
+    async def prepare(data, ext):
+        with render.Workdir() as w:
+            w.input().write_bytes(data)
+            return await render.prepare(w, kind="image", paper=[612, 792], title="t", ext=ext)
+
+    with pytest.raises(render.RenderFailed, match="isn't a picture"):
+        asyncio.run(prepare(eps, ".png"))
+    assert asyncio.run(prepare(tif.getvalue(), ".tiff"))["pages_total"] == 1
+
+
+def test_print_pictures_are_opened_with_the_allow_list(tmp_path, monkeypatch):
+    """The same in this process, so the decoder asked for is seen: and a
+    50-megapixel phone photo is still inside the print worker's limit."""
+    from PIL import Image
+
+    from domovoi import image_safety
+    from domovoi.printing import templates
+
+    eps = tmp_path / "cat.png"
+    eps.write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n%%EndComments\n")
+    with pytest.raises(image_safety.PictureRefused):
+        templates.image_document(tmp_path / "out.pdf", eps, paper=(612, 792))
+    assert "EPS" not in templates.PRINT_PICTURE_FORMATS
+    # A header-only open: nothing of the 50 megapixels is decoded.
+    big = tmp_path / "phone.png"
+    Image.new("1", (8192, 6144)).save(big)
+    with image_safety.open_image(big, templates.PRINT_PICTURE_FORMATS,
+                                 ceiling=templates.MAX_PRINT_PICTURE_PIXELS) as im:
+        assert im.size == (8192, 6144)
+    with pytest.raises(image_safety.PictureRefused):
+        image_safety.open_image(big, templates.PRINT_PICTURE_FORMATS)
+
+
 def test_scan_pdf_embeds_the_scanner_jpegs_byte_for_byte():
     from domovoi.printing import templates
     from domovoi.tests.printing_fakes import scan_page_jpeg

@@ -39,6 +39,7 @@ async def _away_words_settled(monkeypatch):
     from domovoi.away import routes
 
     monkeypatch.setattr(svc, "_FILES_LOCK", _asyncio.Lock())
+    monkeypatch.setattr(svc, "_PHONES_LOCK", _asyncio.Lock())
     routes._NOW.update(task=None, again=False)
     routes._KICK.update(task=None, again=False)
     yield
@@ -318,7 +319,7 @@ def quiet_listener(monkeypatch):
         told.append(line)
         return True
 
-    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "write_phones_now", write)
     monkeypatch.setattr(svc, "send_listener_line", tell)
     return told
 
@@ -364,7 +365,7 @@ async def test_a_failing_listener_word_never_stops_the_reconcile(monkeypatch) ->
     async def reconcile(*_why):
         ran.append(1)
 
-    monkeypatch.setattr(svc, "write_listener_files", broken)
+    monkeypatch.setattr(svc, "write_phones_now", broken)
     monkeypatch.setattr(svc, "reconcile", reconcile)
     monkeypatch.setitem(routes._KICK, "task", None)
     monkeypatch.setitem(routes._KICK, "again", False)
@@ -979,7 +980,7 @@ def _order(away, monkeypatch, *, listener="answers"):
 
     events: list[str] = []
     monkeypatch.setattr(svc, "AWAY_BYE_FLUSH_SEC", 0.2)
-    real_write = svc.write_listener_files
+    real_write = svc.write_phones_now
 
     async def write(*a, **kw):
         await real_write(*a, **kw)
@@ -1006,7 +1007,7 @@ def _order(away, monkeypatch, *, listener="answers"):
         events.append("stop")
         await real_stop(*a, **kw)
 
-    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "write_phones_now", write)
     monkeypatch.setattr(svc, "send_listener_line", tell)
     monkeypatch.setattr(rt, "reload", reload)
     monkeypatch.setattr(rt, "stop", stop)
@@ -1025,6 +1026,22 @@ async def test_away_off_by_reload_tells_the_listener_after_the_files_and_before_
     assert "phones.json off" in events[:told]                 # the file first
     assert events.index("reload") > told                       # then the HUP, after the listener
     assert "hs-away" not in (_tor(away) / "torrc").read_text()
+
+
+async def test_the_phone_list_never_waits_for_the_friend_files(away, monkeypatch) -> None:
+    """The friend files can take seconds (fsync on a busy disk): away chat
+    off reaches phones.json while their lock is held."""
+    import asyncio
+
+    away.enable()
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    phones = away.root / "friend-houses" / "listener" / al.PHONES_FILE
+    assert json.loads(phones.read_text())["on"] is True
+    away.away["on"] = False
+    async with svc._FILES_LOCK:                      # a slow write of the friend files
+        await asyncio.wait_for(svc.write_phones_now(), 2)
+    assert _plain(json.loads(phones.read_text())) == {"on": False, "phones": {}}
 
 
 async def test_a_change_during_a_long_reconcile_reaches_phones_json_at_once(away, monkeypatch) -> None:
@@ -1198,7 +1215,7 @@ async def test_listener_words_meanwhile_share_one_more_run(monkeypatch) -> None:
     async def tell(line):
         return True
 
-    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "write_phones_now", write)
     monkeypatch.setattr(svc, "send_listener_line", tell)
     routes._listener_soon()
     await asyncio.sleep(0)
@@ -1223,7 +1240,7 @@ async def test_a_slow_listener_word_says_where_the_time_went(monkeypatch, caplog
     async def tell(line):
         return True
 
-    monkeypatch.setattr(svc, "write_listener_files", slow_write)
+    monkeypatch.setattr(svc, "write_phones_now", slow_write)
     monkeypatch.setattr(svc, "send_listener_line", tell)
     routes._listener_soon()
     await routes._NOW["task"]
@@ -1295,3 +1312,20 @@ async def test_the_listener_stops_on_sigterm_or_its_pipe_closing(how) -> None:
         reader.feed_eof()
         why = await asyncio.wait_for(fl.until_stopped(reader, state, None, stop), 2)
         assert why == "core closed the pipe"
+
+
+def test_a_refusal_is_logged_with_its_op_and_code_only(caplog) -> None:
+    """A refusal comes back as HTTP 200 from the web; the log must not read
+    it as served (D16)."""
+    import logging
+
+    from domovoi.away import bridge
+
+    caplog.set_level(logging.INFO, logger=bridge.__name__)
+    payload = {"device_id": "android-alex", "request": {"op": "chat.send", "text": "secret words"}}
+    bridge._log_not_served(payload, "bye", {"code": "away_off"})
+    assert "away chat: chat.send not served: bye away_off" in caplog.text
+    bridge._log_not_served({"request": {"op": "evil\nline"}}, "err", {"code": "Nope; rm -rf", "detail": "x"})
+    assert "away chat: a request not served: err ?" in caplog.text
+    for private in ("android-alex", "secret words", "evil", "rm -rf"):
+        assert private not in caplog.text

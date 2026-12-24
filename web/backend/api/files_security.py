@@ -681,24 +681,19 @@ def _plugin_env_path(slug: str) -> Path:
 
 def _read_plugin_env(slug: str) -> dict[str, str]:
     """Parse ``~/.domovoi/plugins/<slug>.env`` into an UPPER-cased key→value
-    dict. Only ever consulted to resolve a plugin's declared media-path key —
-    the file itself is never exposed as a browsable root."""
+    dict, as the plugin's settings model reads it (python-dotenv: quotes and
+    escapes undone). Only ever consulted to resolve a plugin's declared
+    media-path key — the file itself is never exposed as a browsable root."""
+    from dotenv import dotenv_values
+
     path = _plugin_env_path(slug)
-    out: dict[str, str] = {}
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return out
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, val = line.partition("=")
-        key = key.strip()
-        val = val.strip().strip('"').strip("'")
-        if key:
-            out[key.upper()] = val
-    return out
+        if not path.is_file():
+            return {}
+        values = dotenv_values(path)
+    except (OSError, ValueError):  # unreadable, or not UTF-8
+        return {}
+    return {k.upper(): v for k, v in values.items() if v is not None}
 
 
 def _config_values(slug: str, key: str, env_prefix: str, separator: str | None) -> list[str]:

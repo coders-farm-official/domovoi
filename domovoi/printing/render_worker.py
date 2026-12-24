@@ -87,25 +87,28 @@ def _table_rows(path: Path, ext: str) -> list[list[str]]:
         safe.check_for_library(path, "spreadsheet")   # openpyxl reads parts whole
     except safe.Refused as e:
         raise Refused(str(e)) from e
-    wb = load_workbook(path, read_only=True, data_only=True)
-    try:
-        ws = wb.active
-        rows = []
-        for i, row in enumerate(ws.iter_rows(values_only=True)):
-            if i >= MAX_TABLE_ROWS:
-                break
-            vals = ["" if v is None else str(v) for v in row[:MAX_TABLE_COLS]]
-            rows.append(vals)
-        while rows and not any(rows[-1]):
-            rows.pop()
-        if rows:
-            width = max(len(r) for r in rows)
-            while width and all((len(r) < width or not r[width - 1]) for r in rows):
-                width -= 1
-            rows = [r[:width] for r in rows]
-        return rows
-    finally:
-        wb.close()
+    # The file object, not the path: openpyxl refuses a path without a
+    # spreadsheet ending, and the job's copy is named "input".
+    with open(path, "rb") as f:
+        wb = load_workbook(f, read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            rows = []
+            for i, row in enumerate(ws.iter_rows(values_only=True)):
+                if i >= MAX_TABLE_ROWS:
+                    break
+                vals = ["" if v is None else str(v) for v in row[:MAX_TABLE_COLS]]
+                rows.append(vals)
+            while rows and not any(rows[-1]):
+                rows.pop()
+            if rows:
+                width = max(len(r) for r in rows)
+                while width and all((len(r) < width or not r[width - 1]) for r in rows):
+                    width -= 1
+                rows = [r[:width] for r in rows]
+            return rows
+        finally:
+            wb.close()
 
 
 def prepare(req: dict[str, Any], d: Path) -> dict[str, Any]:
@@ -119,7 +122,13 @@ def prepare(req: dict[str, Any], d: Path) -> dict[str, Any]:
     if kind == "pdf":
         shutil.copyfile(src, out)
     elif kind == "image":
-        templates.image_document(out, src, paper=paper)
+        from domovoi.image_safety import PictureRefused
+
+        try:
+            templates.image_document(out, src, paper=paper)
+        except PictureRefused as e:
+            raise Refused("That picture is too large to print." if e.too_large
+                          else "That file isn't a picture Domovoi can print.") from e
     elif kind in ("text", "markdown"):
         templates.text_document(out, _read_text(src), title=req.get("title") or "", paper=paper,
                                 markdown=kind == "markdown")
@@ -342,7 +351,8 @@ def main(argv: list[str]) -> int:
     try:
         from PIL import Image
 
-        # Pictures and scanner pages past this are refused, not decoded.
+        # Scanner pages past this are refused, not decoded. (A picture to
+        # print is held to templates.MAX_PRINT_PICTURE_PIXELS.)
         Image.MAX_IMAGE_PIXELS = limits.MAX_SHEET_PIXELS
         if req["action"] == "prepare":
             result = prepare(req, d)

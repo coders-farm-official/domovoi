@@ -153,6 +153,24 @@ def is_reserved_slug(slug: str) -> bool:
     return slug in RESERVED_SLUGS or wake_tuning.is_tuned(slug)
 
 
+def household_slug(name: str) -> str:
+    """The slug for a word a household names ``name``.
+
+    A name whose slug is a model Domovoi never offers ("Alexa" and the
+    other openWakeWord words it doesn't use, and the room's own model
+    names) gets ``_house`` added: the household's word keeps its name,
+    and no room loads the stock model for it. A name that is a word rooms
+    already offer ("Hey Jarvis", "Domovoi v1", a tuned copy) keeps its
+    slug, so :func:`is_reserved_slug` refuses it: that word is in the list
+    to pick."""
+    from domovoi.canned_sounds import wake_slug
+
+    slug = wake_slug(name)
+    if slug in (STOCK_SLUGS | _BASE_MODEL_SLUGS) and slug not in BUILTIN_WORDS:
+        return f"{slug}_house"
+    return slug
+
+
 # ─── the published model on this server ──────────────────────────────────
 
 _DIGESTS: dict[tuple[str, int, int], str] = {}

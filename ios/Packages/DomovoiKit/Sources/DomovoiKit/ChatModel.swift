@@ -1384,6 +1384,9 @@ public final class ChatModel {
         // missing when Chat was opened, and turned up later, after the first
         // push or the first write, for no reason the person could see.
         archivedThreads.refresh()
+        // What the phone kept from being away, for the list's "Not sent" lines
+        // (at home too: they open over the away link, ``AwayChatView``).
+        refreshUnsentChats()
     }
 
     /// The app moved house. Everything here is the old house's — the thread
@@ -1393,6 +1396,7 @@ public final class ChatModel {
         threads.serverChanged()
         archivedThreads.serverChanged()
         models.serverChanged()
+        refreshUnsentChats()
     }
 
     /// Who asks changed (``PersonScope``, ``PersonScope/Part/person``): "this

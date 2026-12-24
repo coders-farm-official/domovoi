@@ -352,6 +352,17 @@ def test_trained_words_cant_take_a_room_word():
     assert not wake_default.is_reserved_slug(wake_slug("Domovoi"))
 
 
+def test_a_household_word_may_be_called_after_a_model_nobody_can_pick():
+    for name, slug in (("Alexa", "alexa_house"), ("Hey Mycroft", "hey_mycroft_house"),
+                       ("Timer", "timer_house"), ("Melspectrogram", "melspectrogram_house"),
+                       ("Hey Domovoi", "hey_domovoi")):
+        assert wake_default.household_slug(name) == slug
+        assert not wake_default.is_reserved_slug(slug), name
+    # Words rooms can already pick stay refused, by their own slug.
+    for name in ("Hey Jarvis", "Domovoi v1", "Domovoi v1 tuned"):
+        assert wake_default.is_reserved_slug(wake_default.household_slug(name)), name
+
+
 def test_the_published_word_comes_from_an_exact_release_tag():
     word = wake_default.PUBLISHED["domovoi_v1"]
     assert word.url.startswith(

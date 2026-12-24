@@ -454,6 +454,26 @@ async def test_radio_fcc_import_stays_admin(radio_app, monkeypatch) -> None:
         assert r.status_code == 418, r.text
 
 
+# What the house listens to and searches for (D11).
+RADIO_DEVICE_READS = ["/search", "/stations", "/stations/1", "/recent", "/detections"]
+
+
+@pytest.mark.parametrize("path", RADIO_DEVICE_READS)
+async def test_radio_reads_of_the_households_listening_need_the_token(
+    radio_app, monkeypatch, path: str
+) -> None:
+    _radio_claimed(monkeypatch)
+    from domovoi.tests.auth_testkit import HEADER
+
+    async with _client(radio_app) as c:
+        r = await c.get(f"/api/plugins/radio{path}")
+        assert r.status_code == 401, (path, r.text)
+        r = await c.get(f"/api/plugins/radio{path}", headers={HEADER: RADIO_TOKEN})
+        # Let through to the handler (search answers from the stubbed
+        # directory; the others reach the 418 database).
+        assert r.status_code in (200, 418), (path, r.text)
+
+
 async def test_radio_reads_stay_open(radio_app, monkeypatch) -> None:
     _fake_admin(monkeypatch, "no-auth")
     async with _client(radio_app) as c:

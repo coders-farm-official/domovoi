@@ -152,12 +152,14 @@ def _ids(raw: Any) -> list[int]:
 @router.get("/timeline", dependencies=READ)
 async def timeline(request: Request,
                    month: str | None = Query(None, max_length=7), cursor: str | None = Query(None, max_length=48),
-                   limit: int = Query(org.PAGE_DEFAULT, ge=1, le=org.PAGE_MAX)) -> dict[str, Any]:
+                   limit: int = Query(org.PAGE_DEFAULT, ge=1, le=org.PAGE_MAX),
+                   sort: str = Query("newest", pattern="^(newest|oldest)$")) -> dict[str, Any]:
     mo = _month(month)
     async with session_scope() as s:
         v = await viewer(request, s)
         try:
-            return await org.timeline(s, v, cursor=cursor, month=mo, limit=limit)
+            return await org.timeline(s, v, cursor=cursor, month=mo, limit=limit,
+                                      oldest=sort == "oldest")
         except org.BadCursor as e:
             raise _bad_cursor(e) from None
 
