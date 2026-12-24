@@ -8,7 +8,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Net;
 using System.ServiceProcess;
 using System.Text;
 
@@ -34,6 +33,9 @@ namespace Domovoi.Windows.Tray
         // (host\out\setup.json, common\WindowsSide.cs SetupOutcome); null
         // when it hasn't said.
         public SetupOutcome Setup;
+        // Something that isn't Domovoi answered on one of its ports
+        // (common\HouseDoor.cs): nothing was sent to it or taken from it.
+        public bool Intruder;
     }
 
     public enum TrayState { Running, Starting, Stopped, Problem }
@@ -61,6 +63,8 @@ namespace Domovoi.Windows.Tray
             // had (2026-11-16: the icon said only "running" while every
             // update since failed): the menu's second line says so.
             string setup = f.Setup != null ? f.Setup.MenuLine() : null;
+            if (f.Intruder)
+                return V(TrayState.Problem, "Another program is using Domovoi's port", "Restart this PC. If this stays, a program here uses port 6369 or 6370.");
             if (f.Web == WebFact.Ok)
                 return V(TrayState.Running, "Domovoi is running", setup);
             // WSL went away under Domovoi (incident 2026-11-10: Windows
@@ -178,7 +182,7 @@ namespace Domovoi.Windows.Tray
             // The dashboard asks the core before it answers, and a refused
             // connection on Windows takes about two seconds per try: give it
             // time to say "degraded" rather than counting it as silent.
-            Dictionary<string, object> health = GetJson(webUrl + "/api/health", HealthTimeoutMs);
+            Dictionary<string, object> health = GetJson(webUrl + "/api/health", HealthTimeoutMs, ref f.Intruder);
             if (health != null)
             {
                 f.DbReachable = Json.Bool(health, "db_reachable") == true;
@@ -186,7 +190,7 @@ namespace Domovoi.Windows.Tray
                 f.CoreAlive = Json.Bool(health, "core_alive");
                 f.Web = Json.Str(health, "status") == "ok" ? WebFact.Ok : WebFact.Degraded;
             }
-            if (f.CoreAlive == null) f.CoreAlive = GetJson(coreUrl + "/v1/alive", 4000) != null;
+            if (f.CoreAlive == null) f.CoreAlive = GetJson(coreUrl + "/v1/alive", 4000, ref f.Intruder) != null;
             if (f.Web != WebFact.Ok) f.Wsl = WslOutage.Look(Paths.WslExe);
             f.Setup = ReadSetup(Path.Combine(Paths.HostOut, SetupOutcome.TrayFile));
             return f;
@@ -213,7 +217,8 @@ namespace Domovoi.Windows.Tray
         // fingerprint and public key), or null when it doesn't answer.
         public static ServerKey ServerIdentity(string webUrl)
         {
-            Dictionary<string, object> health = GetJson(Loopback(webUrl.TrimEnd('/')) + "/api/health", HealthTimeoutMs);
+            bool intruder = false;
+            Dictionary<string, object> health = GetJson(Loopback(webUrl.TrimEnd('/')) + "/api/health", HealthTimeoutMs, ref intruder);
             return ServerKey.From(Json.Obj(health, "identity"));
         }
 
@@ -261,41 +266,16 @@ namespace Domovoi.Windows.Tray
             return b.Uri.GetLeftPart(UriPartial.Authority) + u.PathAndQuery.TrimEnd('/');
         }
 
-        static Dictionary<string, object> GetJson(string url, int timeoutMs)
+        // intruder: set when what answered isn't Domovoi (never cleared).
+        static Dictionary<string, object> GetJson(string url, int timeoutMs, ref bool intruder)
         {
-            try
-            {
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.Timeout = timeoutMs;
-                req.ReadWriteTimeout = timeoutMs;
-                req.Proxy = null;
-                req.AllowAutoRedirect = false;
-                req.Accept = "application/json";
-                req.UserAgent = "DomovoiTray";
-                HttpWebResponse resp;
-                try { resp = (HttpWebResponse)req.GetResponse(); }
-                catch (WebException e)
-                {
-                    resp = e.Response as HttpWebResponse;
-                    if (resp == null) return null;
-                }
-                using (resp)
-                using (Stream s = resp.GetResponseStream())
-                using (var r = new StreamReader(s, Encoding.UTF8))
-                {
-                    char[] buf = new char[65536];
-                    int n = r.ReadBlock(buf, 0, buf.Length);
-                    try { return Json.ParseObject(new string(buf, 0, n)); }
-                    catch (FormatException) { return new Dictionary<string, object>(); }
-                    catch (ArgumentException) { return new Dictionary<string, object>(); }
-                    catch (InvalidOperationException) { return new Dictionary<string, object>(); }
-                }
-            }
-            catch (WebException) { return null; }
-            catch (IOException) { return null; }
-            catch (UriFormatException) { return null; }
-            catch (NotSupportedException) { return null; }
+            DoorReply r = HouseDoor.Send("GET", url, null, null, timeoutMs, 64 * 1024);
+            if (r == null) return null;
+            if (r.Refused) { intruder = true; return null; }
+            try { return Json.ParseObject(r.Body) ?? new Dictionary<string, object>(); }
+            catch (FormatException) { return new Dictionary<string, object>(); }
+            catch (ArgumentException) { return new Dictionary<string, object>(); }
+            catch (InvalidOperationException) { return new Dictionary<string, object>(); }
         }
     }
 }

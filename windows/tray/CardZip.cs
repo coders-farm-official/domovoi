@@ -18,6 +18,12 @@
 // SHA-256 and domovoi/card-manifest.sig is the house's Ed25519 signature
 // over it (domovoi/satellite_media/overlay.py, sign_card_zip); neither goes
 // on the card.
+//
+// The order, so a huge or hostile file costs little: its size on disk, the
+// size of its directory and its count of names (before .NET reads them),
+// the names and the small files (Open); then the signature over the
+// manifest; and only for a zip this house signed, the hashing of what is in
+// it (Check). No size a zip declares is trusted: what is read is counted.
 
 using System;
 using System.Collections.Generic;
@@ -27,6 +33,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace Domovoi.Windows.Tray
 {
@@ -60,8 +67,12 @@ namespace Domovoi.Windows.Tray
         public CardClaim Claim;            // domovoi/claim.json, or null (a USB card, an older zip)
         public byte[] Manifest;            // domovoi/card-manifest.json as it is in the zip, or null
         public byte[] Signature;           // domovoi/card-manifest.sig decoded, or null
-        // SHA-256 of every file the manifest has to list, by its name in the
-        // zip: filled only for a zip that carries a manifest and a signature.
+        // Every name in the zip, and the SHA-256 of each small file Open
+        // read, as it read it.
+        public HashSet<string> Names = new HashSet<string>(StringComparer.Ordinal);
+        public Dictionary<string, string> ReadHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+        // SHA-256 of every signed file, by its name in the zip: filled only
+        // by CardZip.Check, and only for a zip this house signed.
         public Dictionary<string, string> EntryHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         public List<CardFile> Files = new List<CardFile>();
 
@@ -129,8 +140,15 @@ namespace Domovoi.Windows.Tray
         public const string ManifestSig = "domovoi/card-manifest.sig";
         // server_identity.py CARD_ZIP_CONTEXT, and the newline after it.
         public const string SignContext = "domovoi-card-zip-v1\n";
-        // Far past any card's worth of room software.
-        const long SignedMax = 4L * 1024 * 1024 * 1024;
+        // What a card's files can be: they have to fit on its boot partition,
+        // which Raspberry Pi OS makes 512 MB. These are far past that.
+        public const long FileMax = 1024L * 1024 * 1024;           // the zip on disk
+        public const long ContentMax = 2048L * 1024 * 1024;        // what it unpacks to
+        public const int EntryMax = 64;                            // a card zip holds about 14
+        public const int DirectoryMax = 64 * 1024;                 // the zip's list of names
+        const string TooBig = "That zip is far too big to be Domovoi's.";
+        const string NotAZip = "That file isn't a zip (or it's damaged). Download the card files again from the dashboard.";
+        const string Damaged = "Part of that zip is damaged. Download the card files again from the dashboard.";
         static readonly Regex ClaimSecret = new Regex(@"^[A-Za-z0-9_-]{32,200}\z");
 
         // The boards the server prepares cards for (boards.py, BOARDS with
@@ -189,17 +207,89 @@ namespace Domovoi.Windows.Tray
             throw new CardZipException("This zip holds \"" + entry + "\", which a Domovoi card zip never does. Download the card files again from the dashboard.");
         }
 
-        // Open, with any failure (a damaged entry, an odd compression, a
-        // file in use) as a CardZipException the window can show.
+        // Open: the zip's shape, names and small files, nothing big read or
+        // hashed (Check does that), with any failure (a damaged entry, an
+        // odd compression, a file in use) as a CardZipException the window
+        // can show.
         public static CardPackage Open(string path)
         {
-            try { return OpenChecked(path); }
+            return Guarded(delegate { return OpenChecked(path); });
+        }
+
+        static T Guarded<T>(Func<T> read)
+        {
+            try { return read(); }
             catch (CardZipException) { throw; }
-            catch (InvalidDataException) { throw new CardZipException("Part of that zip is damaged. Download the card files again from the dashboard."); }
+            catch (InvalidDataException) { throw new CardZipException(Damaged); }
             catch (NotSupportedException) { throw new CardZipException("That zip uses a kind of compression Domovoi's zips never use. Download the card files again from the dashboard."); }
             catch (IOException e) { throw new CardZipException("Can't read that file: " + e.Message); }
             catch (UnauthorizedAccessException) { throw new CardZipException("Windows won't let this program read that file."); }
-            catch (OutOfMemoryException) { throw new CardZipException("That zip is far too big to be Domovoi's."); }
+            catch (ArgumentException) { throw new CardZipException(Damaged); }
+            catch (OutOfMemoryException) { throw new CardZipException(TooBig); }
+        }
+
+        // The zip for reading, after the checks that need no more than its
+        // end: .NET reads every name in a zip's directory into memory, so
+        // the directory's size is held down first, on the same open file.
+        public static ZipArchive OpenArchive(string path)
+        {
+            var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                CheckShape(file);
+                file.Position = 0;
+                return new ZipArchive(file, ZipArchiveMode.Read);
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
+        }
+
+        static void CheckShape(FileStream file)
+        {
+            long length = file.Length;
+            if (length > FileMax) throw new CardZipException(TooBig);
+            if (length < 22) throw new CardZipException(NotAZip);
+            var tail = new byte[(int)Math.Min(length, 22 + 65535)];
+            file.Position = length - tail.Length;
+            for (int got = 0, n; got < tail.Length; got += n)
+                if ((n = file.Read(tail, got, tail.Length - got)) <= 0) throw new CardZipException(NotAZip);
+            // The last end-of-directory record, the one .NET takes too.
+            int at = tail.Length - 22;
+            while (at >= 0 && !(tail[at] == 0x50 && tail[at + 1] == 0x4b && tail[at + 2] == 5 && tail[at + 3] == 6)) at--;
+            if (at < 0) throw new CardZipException(NotAZip);
+            int disk = BitConverter.ToUInt16(tail, at + 4), directoryDisk = BitConverter.ToUInt16(tail, at + 6);
+            int here = BitConverter.ToUInt16(tail, at + 8), count = BitConverter.ToUInt16(tail, at + 10);
+            long size = BitConverter.ToUInt32(tail, at + 12), offset = BitConverter.ToUInt32(tail, at + 16);
+            // 0xFFFF and 0xFFFFFFFF send .NET to the zip64 records: no card
+            // zip has them, and these bounds refuse them.
+            if (disk != 0 || directoryDisk != 0 || here > EntryMax || count > EntryMax || size > DirectoryMax)
+                throw new CardZipException(TooBig);
+            if (offset + size != length - tail.Length + at) throw new CardZipException(NotAZip);
+        }
+
+        static Dictionary<string, ZipArchiveEntry> Entries(ZipArchive zip)
+        {
+            var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+            // The card is FAT: names differing only in case (or in
+            // trailing dots and spaces) are the same file there.
+            var onCard = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (zip.Entries.Count > EntryMax) throw new CardZipException(TooBig);
+            long total = 0;
+            foreach (ZipArchiveEntry e in zip.Entries)
+            {
+                string name = e.FullName;
+                if (name.EndsWith("/", StringComparison.Ordinal) && e.Length == 0) continue;   // a folder entry
+                if (entries.ContainsKey(name) || !onCard.Add(name.TrimEnd('.', ' ')))
+                    throw new CardZipException("This zip names \"" + name + "\" twice. Download the card files again.");
+                // What it declares: enough to refuse, never to trust.
+                if (e.Length < 0 || e.Length > ContentMax - total) throw new CardZipException(TooBig);
+                total += e.Length;
+                entries[name] = e;
+            }
+            return entries;
         }
 
         // Whether the card files are the ones the Domovoi on this PC built.
@@ -210,6 +300,15 @@ namespace Domovoi.Windows.Tray
 
         public static Origin Check(CardPackage p, ServerKey server)
         {
+            return Check(p, server, CancellationToken.None, null);
+        }
+
+        // The signature first: a zip this house didn't sign is never read
+        // any further. Then everything in it is hashed, which takes a while
+        // (progress: 0 to 100; cancel: OperationCanceledException).
+        public static Origin Check(CardPackage p, ServerKey server, CancellationToken cancel, Action<int> progress)
+        {
+            p.EntryHashes.Clear();
             if (server == null) return Origin.Unknown;
             bool other = !string.IsNullOrEmpty(p.ServerFingerprint) && p.ServerFingerprint != server.Fingerprint;
             if (p.Manifest == null || p.Signature == null) return other ? Origin.OtherServer : Origin.Unsigned;
@@ -218,47 +317,74 @@ namespace Domovoi.Windows.Tray
             Buffer.BlockCopy(context, 0, message, 0, context.Length);
             Buffer.BlockCopy(p.Manifest, 0, message, context.Length, p.Manifest.Length);
             if (!server.Signed(message, p.Signature)) return other ? Origin.OtherServer : Origin.Altered;
-            return ListsExactly(p.Manifest, p.EntryHashes) ? Origin.ThisServer : Origin.Altered;
+
+            // The signed manifest names every file the zip holds, and no
+            // other, and the files Open read are the ones it signed.
+            Dictionary<string, object> listed = ManifestFiles(p.Manifest);
+            var signed = new List<string>();
+            foreach (string name in p.Names)
+                if (name != Readme && name != ManifestJson && name != ManifestSig) signed.Add(name);
+            if (listed == null || listed.Count != signed.Count) return Origin.Altered;
+            foreach (string name in signed)
+            {
+                string read;
+                if (Json.Str(listed, name) == null || (p.ReadHashes.TryGetValue(name, out read) && Json.Str(listed, name) != read)) return Origin.Altered;
+            }
+
+            Dictionary<string, string> hashes = Guarded(delegate { return HashSigned(p, listed, signed, cancel, progress); });
+            if (hashes == null) return Origin.Altered;
+            if (hashes["domovoi/payload.tar.gz"] != p.PayloadSha256)
+                throw new CardZipException("The room software in this zip is damaged (its SHA-256 doesn't match). Download the card files again.");
+            foreach (KeyValuePair<string, string> kv in hashes) p.EntryHashes[kv.Key] = kv.Value;
+            return Origin.ThisServer;
         }
 
-        // The signed manifest names every file the zip holds, and no other,
-        // each with the SHA-256 it has.
-        static bool ListsExactly(byte[] manifest, Dictionary<string, string> hashes)
+        static Dictionary<string, object> ManifestFiles(byte[] manifest)
         {
             Dictionary<string, object> doc;
             try { doc = Json.ParseObject(new UTF8Encoding(false, true).GetString(manifest)); }
-            catch (FormatException) { return false; }
-            catch (ArgumentException) { return false; }      // DecoderFallbackException too
-            catch (InvalidOperationException) { return false; }
-            Dictionary<string, object> files = Json.Obj(doc, "files");
-            if (Json.Long(doc, "schema") != 1 || files == null || files.Count != hashes.Count) return false;
-            foreach (KeyValuePair<string, string> kv in hashes)
-                if (Json.Str(files, kv.Key) != kv.Value) return false;
-            return true;
+            catch (FormatException) { return null; }
+            catch (ArgumentException) { return null; }      // DecoderFallbackException too
+            catch (InvalidOperationException) { return null; }
+            return Json.Long(doc, "schema") == 1 ? Json.Obj(doc, "files") : null;
+        }
+
+        // Null when a file isn't the one the manifest signs.
+        static Dictionary<string, string> HashSigned(CardPackage p, Dictionary<string, object> listed, List<string> signed, CancellationToken cancel, Action<int> progress)
+        {
+            using (ZipArchive zip = OpenArchive(p.ZipPath))
+            {
+                Dictionary<string, ZipArchiveEntry> entries = Entries(zip);
+                if (!p.Names.SetEquals(entries.Keys)) return null;
+                long all = 0, done = 0;
+                foreach (string name in signed) all += entries[name].Length;
+                all = Math.Max(1, all);
+                int said = -1;
+                Action<int> count = delegate (int n)
+                {
+                    done += n;
+                    int percent = (int)Math.Min(100, done * 100 / all);
+                    if (progress != null && percent != said) progress(said = percent);
+                };
+                var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (string name in signed)
+                {
+                    hashes[name] = HashEntry(entries[name], cancel, count);
+                    if (hashes[name] != Json.Str(listed, name)) return null;
+                }
+                return hashes;
+            }
         }
 
         static CardPackage OpenChecked(string path)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) throw new CardZipException("There's no file there.");
             ZipArchive zip;
-            try { zip = ZipFile.OpenRead(path); }
-            catch (InvalidDataException) { throw new CardZipException("That file isn't a zip (or it's damaged). Download the card files again from the dashboard."); }
-            catch (IOException e) { throw new CardZipException("Can't read that file: " + e.Message); }
-            catch (UnauthorizedAccessException) { throw new CardZipException("Windows won't let this program read that file."); }
+            try { zip = OpenArchive(path); }
+            catch (InvalidDataException) { throw new CardZipException(NotAZip); }
             using (zip)
             {
-                var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
-                // The card is FAT: names differing only in case (or in
-                // trailing dots and spaces) are the same file there.
-                var onCard = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (ZipArchiveEntry e in zip.Entries)
-                {
-                    string name = e.FullName;
-                    if (name.EndsWith("/", StringComparison.Ordinal) && e.Length == 0) continue;   // a folder entry
-                    if (entries.ContainsKey(name) || !onCard.Add(name.TrimEnd('.', ' ')))
-                        throw new CardZipException("This zip names \"" + name + "\" twice. Download the card files again.");
-                    entries[name] = e;
-                }
+                Dictionary<string, ZipArchiveEntry> entries = Entries(zip);
                 foreach (string req in new[] { "domovoi/build-info.json", "domovoi/payload.sha256", "domovoi/payload.tar.gz", "domovoi/firstrun.sh", "domovoi/device-info.json", "config.txt", "cmdline.txt" })
                     if (!entries.ContainsKey(req))
                         throw new CardZipException("This isn't a Domovoi room card zip (it has no " + req + "). Download it from the dashboard: Settings > Rooms > prepare a room's SD card.");
@@ -267,11 +393,14 @@ namespace Domovoi.Windows.Tray
                 pkg.ZipPath = Path.GetFullPath(path);
                 foreach (KeyValuePair<string, ZipArchiveEntry> kv in entries)
                 {
+                    pkg.Names.Add(kv.Key);
                     string dest = DestFor(kv.Key);
                     if (dest != null) pkg.Files.Add(new CardFile { Entry = kv.Key, Dest = dest, Size = kv.Value.Length });
                 }
+                Func<string, string, string> text = delegate (string name, string what) { return ReadText(entries[name], what, pkg.ReadHashes); };
+                Func<string, string, Dictionary<string, object>> json = delegate (string name, string what) { return ReadJson(text(name, what), what); };
 
-                Dictionary<string, object> info = ReadJson(entries["domovoi/build-info.json"], "build-info.json");
+                Dictionary<string, object> info = json("domovoi/build-info.json", "build-info.json");
                 if (Json.Long(info, "schema") != 1) throw new CardZipException("These card files come from a newer Domovoi than this card helper knows. Update Domovoi's tray icon (the release page has DomovoiTray.exe).");
                 pkg.Board = Json.Str(info, "board") ?? "";
                 string[] board;
@@ -283,7 +412,7 @@ namespace Domovoi.Windows.Tray
                 pkg.BuiltAt = Json.Str(info, "built_at") ?? "";
                 pkg.Offline = Json.Bool(info, "offline") ?? false;
 
-                Dictionary<string, object> dev = ReadJson(entries["domovoi/device-info.json"], "device-info.json");
+                Dictionary<string, object> dev = json("domovoi/device-info.json", "device-info.json");
                 pkg.SetupTransport = Json.Str(dev, "setup_transport") ?? "usb";
                 if (pkg.SetupTransport != "usb" && pkg.SetupTransport != "portal")
                     throw new CardZipException("These card files ask for a setup route this card helper doesn't know (\"" + pkg.SetupTransport + "\").");
@@ -294,55 +423,39 @@ namespace Domovoi.Windows.Tray
                         throw new CardZipException("These Wi-Fi setup card files don't name their setup network. Build them again in the dashboard.");
                 }
 
-                pkg.ConfigBlock = BootText.BlockFromZip(ReadText(entries["config.txt"], "config.txt"));
+                pkg.ConfigBlock = BootText.BlockFromZip(text("config.txt", "config.txt"));
                 if (pkg.ConfigBlock == null) throw new CardZipException("This zip's config.txt isn't the one Domovoi writes. Download the card files again.");
-                pkg.CmdlineTokens = BootText.TokensFromZip(ReadText(entries["cmdline.txt"], "cmdline.txt"));
+                pkg.CmdlineTokens = BootText.TokensFromZip(text("cmdline.txt", "cmdline.txt"));
                 if (pkg.CmdlineTokens == null) throw new CardZipException("This zip's cmdline.txt isn't the one Domovoi writes. Download the card files again.");
 
-                Match m = Sha256Line.Match(ReadText(entries["domovoi/payload.sha256"], "payload.sha256"));
+                Match m = Sha256Line.Match(text("domovoi/payload.sha256", "payload.sha256"));
                 if (!m.Success) throw new CardZipException("This zip's payload.sha256 isn't the one Domovoi writes. Download the card files again.");
                 pkg.PayloadSha256 = m.Groups[1].Value;
-                string actual;
-                using (Stream s = entries["domovoi/payload.tar.gz"].Open()) actual = Sha256Hex(s);
-                if (actual != pkg.PayloadSha256)
-                    throw new CardZipException("The room software in this zip is damaged (its SHA-256 doesn't match). Download the card files again.");
-                ZipArchiveEntry idEntry;
-                if (entries.TryGetValue("domovoi/server-identity.json", out idEntry))
-                    pkg.ServerFingerprint = Json.Str(ReadJson(idEntry, "server-identity.json"), "fingerprint");
-                ZipArchiveEntry claimEntry;
-                if (pkg.IsPortal && entries.TryGetValue(ClaimJson, out claimEntry))
-                    pkg.Claim = ReadClaim(ReadJson(claimEntry, "claim.json"));
+                if (entries.ContainsKey("domovoi/server-identity.json"))
+                    pkg.ServerFingerprint = Json.Str(json("domovoi/server-identity.json", "server-identity.json"), "fingerprint");
+                if (pkg.IsPortal && entries.ContainsKey(ClaimJson))
+                    pkg.Claim = ReadClaim(json(ClaimJson, "claim.json"));
                 ReadSignature(entries, pkg);
                 return pkg;
             }
         }
 
-        // The manifest, its signature, and what every file it has to list
-        // hashes to now. A zip without both keeps them null (Check refuses
-        // it). CardWriter holds each copied file to these hashes, so a zip
-        // swapped after the check is caught.
+        // The manifest and its signature. A zip without both keeps them null
+        // (Check refuses it).
         static void ReadSignature(Dictionary<string, ZipArchiveEntry> entries, CardPackage pkg)
         {
             ZipArchiveEntry manifest, sig;
             if (!entries.TryGetValue(ManifestJson, out manifest) || !entries.TryGetValue(ManifestSig, out sig)) return;
             byte[] signature;
-            try { signature = Convert.FromBase64String(ReadText(sig, "card-manifest.sig").Trim()); }
+            try { signature = Convert.FromBase64String(ReadText(sig, "card-manifest.sig", null).Trim()); }
             catch (FormatException) { return; }
-            long total = 0;
-            foreach (KeyValuePair<string, ZipArchiveEntry> kv in entries)
-            {
-                if (kv.Key == Readme || kv.Key == ManifestJson || kv.Key == ManifestSig) continue;
-                if (kv.Value.Length > SignedMax - total) throw new CardZipException("That zip is far too big to be Domovoi's.");
-                total += kv.Value.Length;
-                pkg.EntryHashes[kv.Key] = HashEntry(kv.Value);
-            }
             pkg.Manifest = ReadBytes(manifest, "card-manifest.json");
             pkg.Signature = signature;
         }
 
         // An entry can inflate past the size it declares: read no further
         // than that.
-        static string HashEntry(ZipArchiveEntry e)
+        static string HashEntry(ZipArchiveEntry e, CancellationToken cancel, Action<int> count)
         {
             using (SHA256 h = SHA256.Create())
             using (Stream s = e.Open())
@@ -352,9 +465,11 @@ namespace Domovoi.Windows.Tray
                 int n;
                 while ((n = s.Read(buf, 0, buf.Length)) > 0)
                 {
+                    cancel.ThrowIfCancellationRequested();
                     read += n;
-                    if (read > e.Length) throw new CardZipException("Part of that zip is damaged. Download the card files again from the dashboard.");
+                    if (read > e.Length) throw new CardZipException(Damaged);
                     h.TransformBlock(buf, 0, n, null, 0);
+                    count(n);
                 }
                 h.TransformFinalBlock(buf, 0, 0);
                 return Hex(h.Hash);
@@ -381,9 +496,10 @@ namespace Domovoi.Windows.Tray
 
         // At most TextMax bytes, counted as they are read (an entry can
         // declare a smaller size than it inflates to).
-        static string ReadText(ZipArchiveEntry e, string what)
+        static string ReadText(ZipArchiveEntry e, string what, Dictionary<string, string> hashes)
         {
             byte[] b = ReadBytes(e, what);
+            if (hashes != null) hashes[e.FullName] = Sha256Hex(b);
             try { return new UTF8Encoding(false, true).GetString(b); }
             catch (DecoderFallbackException) { throw new CardZipException("This zip's " + what + " isn't text."); }
         }
@@ -405,9 +521,9 @@ namespace Domovoi.Windows.Tray
             }
         }
 
-        static Dictionary<string, object> ReadJson(ZipArchiveEntry e, string what)
+        static Dictionary<string, object> ReadJson(string text, string what)
         {
-            try { return Json.ParseObject(ReadText(e, what)); }
+            try { return Json.ParseObject(text); }
             catch (FormatException) { throw new CardZipException("This zip's " + what + " isn't readable. Download the card files again."); }
             catch (ArgumentException) { throw new CardZipException("This zip's " + what + " isn't readable. Download the card files again."); }
             catch (InvalidOperationException) { throw new CardZipException("This zip's " + what + " isn't readable. Download the card files again."); }

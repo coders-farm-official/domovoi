@@ -1,13 +1,11 @@
 // JSON over this PC's loopback to the Domovoi core, for the Windows
 // update's state and results (domovoi/windows_side.py; the core answers
 // these routes to a loopback peer only, and refuses any request carrying a
-// forwarding header). Never through a proxy, never following a redirect,
-// and nothing here carries a credential.
+// forwarding header). Sent only to Domovoi itself (HouseDoor.cs), never
+// through a proxy, never following a redirect.
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Net;
 using System.Text;
 
 namespace Domovoi.Windows
@@ -25,53 +23,18 @@ namespace Domovoi.Windows
         public const string ResultPath = "/v1/windows/update/result";
         public const string ClaimPath = "/v1/windows/update/claim";
 
-        // Null when nothing answered at all.
+        // Null when nothing answered at all, or what answered isn't Domovoi
+        // (HouseDoor.cs: then nothing was sent).
         public static JsonReply Send(string method, string url, string json, int timeoutMs)
         {
-            NetGuard.Check(url);
-            try
-            {
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = method;
-                req.Timeout = timeoutMs;
-                req.ReadWriteTimeout = timeoutMs;
-                req.Proxy = null;
-                req.AllowAutoRedirect = false;
-                req.Accept = "application/json";
-                req.UserAgent = "DomovoiTray";
-                req.Headers["X-Requested-With"] = "DomovoiTray";
-                if (json != null)
-                {
-                    byte[] b = new UTF8Encoding(false).GetBytes(json);
-                    req.ContentType = "application/json";
-                    req.ContentLength = b.Length;
-                    using (Stream s = req.GetRequestStream()) s.Write(b, 0, b.Length);
-                }
-                HttpWebResponse resp;
-                try { resp = (HttpWebResponse)req.GetResponse(); }
-                catch (WebException e)
-                {
-                    resp = e.Response as HttpWebResponse;
-                    if (resp == null) return null;
-                }
-                using (resp)
-                using (Stream s = resp.GetResponseStream())
-                using (var rd = new StreamReader(s, Encoding.UTF8))
-                {
-                    var reply = new JsonReply { Status = (int)resp.StatusCode };
-                    char[] buf = new char[256 * 1024];
-                    int n = rd.ReadBlock(buf, 0, buf.Length);
-                    try { reply.Body = Json.ParseObject(new string(buf, 0, n)) ?? new Dictionary<string, object>(); }
-                    catch (FormatException) { }
-                    catch (ArgumentException) { }
-                    catch (InvalidOperationException) { }
-                    return reply;
-                }
-            }
-            catch (WebException) { return null; }
-            catch (IOException) { return null; }
-            catch (UriFormatException) { return null; }
-            catch (NotSupportedException) { return null; }
+            DoorReply r = HouseDoor.Send(method, url, json, new[] { "X-Requested-With", "DomovoiTray" }, timeoutMs, 256 * 1024);
+            if (r == null || r.Refused) return null;
+            var reply = new JsonReply { Status = r.Status };
+            try { reply.Body = Json.ParseObject(r.Body) ?? new Dictionary<string, object>(); }
+            catch (FormatException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            return reply;
         }
 
         // A JSON string.

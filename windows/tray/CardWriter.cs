@@ -138,9 +138,13 @@ namespace Domovoi.Windows.Tray
             if (!FreeSpace.Get(root, out free, out total)) throw new CardWriteException("Windows can't say how much space the card has. Put it back in and try again.");
             CheckFree(free, pkg.CopyBytes + Margin);
 
+            // Only files CardZip.Check held to the house's signature.
+            foreach (CardFile f in pkg.Files)
+                if (!pkg.EntryHashes.ContainsKey(f.Entry)) throw new CardWriteException("These card files haven't been checked. Pick the zip again.");
+
             var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             Directory.CreateDirectory(Path.Combine(root, "domovoi"));
-            using (ZipArchive zip = ZipFile.OpenRead(pkg.ZipPath))
+            using (ZipArchive zip = CardZip.OpenArchive(pkg.ZipPath))
             {
                 long done = 0, all = Math.Max(1, pkg.CopyBytes);
                 // The payload first (the big one), the hook's files after it.
@@ -161,8 +165,7 @@ namespace Domovoi.Windows.Tray
                     }
                     // What was checked against the house's signature, and
                     // nothing swapped in since (CardZip.Check).
-                    string signed;
-                    if (pkg.EntryHashes.TryGetValue(f.Entry, out signed) && hashes[f.Dest] != signed)
+                    if (hashes[f.Dest] != pkg.EntryHashes[f.Entry])
                     {
                         File.Delete(dest);
                         throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
