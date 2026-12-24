@@ -128,6 +128,15 @@ def test_a_quiet_answer_after_the_fail_open_revokes_the_turn():
     assert book.revoked(claim) and not book.revoked(claim + 1) and not book.revoked(None)
 
 
+def test_a_quiet_between_the_fail_open_and_own_is_not_lost():
+    book = wake_claim.ClaimBook()
+    claim = book.open()
+    assert book.wait(claim, timeout=0.01) is None
+    assert book.on_grant({**RT["grant_quiet"], "claim": claim}) == claim
+    book.own(claim)
+    assert book.revoked(claim)
+
+
 def test_keep_and_end_name_the_quiet_stream():
     book = wake_claim.ClaimBook()
     book.start_quiet(3)

@@ -1205,6 +1205,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         }
         if (muted) {
             // Muted during the acknowledgement: no capture.
+            closeRevokedClaim(claim)
             e.wake.reset()
             setPhase(Phase.LISTENING)
             return
@@ -1231,6 +1232,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             trigger = "followup"
             preSpeech = CaptureRules().followupPreSpeech
         }
+        // Muted before the loop began: no capture closed the claim.
+        if (first) closeRevokedClaim(claim)
         e.wake.reset()
         e.vad.reset()
         setPhase(Phase.LISTENING)
@@ -1283,9 +1286,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         // another device owns the turn, so nothing is captured. The core
         // holds a quiet stream for this phone, which is closed here. Asked
         // only now: a grant from this line on sees the capture above.
-        if (claim != null && claims.revoked(claim)) {
+        if (closeRevokedClaim(claim)) {
             captureUtt = null
-            send(RoomProtocol.quietEnd(claim, 0, WakeClaim.STOPPED))
             return CaptureOutcome.CANCELLED
         }
         responseEndSeen = false
@@ -1293,6 +1295,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         e.vad.reset()
         if (muted) {
             captureUtt = null
+            // Revoked between the check above and here: still closed.
+            closeRevokedClaim(claim)
             return CaptureOutcome.CANCELLED
         }
         if (!send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))) {
@@ -1339,13 +1343,31 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             // Speech that never paused (media, most likely): the next wake
             // waits out the cooldown.
             if (m.ended == ExitReason.MAX_LENGTH) quietNextWake = true
-            val afterEnd = if (m.ended == ExitReason.SERVER && m.speaking) listenAfterEnd(mic, frame, e, m) else emptyMap()
+            // A revoked turn (a late `quiet`) goes idle at once: no listening
+            // on. Its `utterance_end` still goes, which closes the capture
+            // at the core.
+            val revoked = claim != null && claims.revoked(claim)
+            val afterEnd = if (m.ended == ExitReason.SERVER && m.speaking && !revoked) {
+                listenAfterEnd(mic, frame, e, m)
+            } else {
+                emptyMap()
+            }
             captureUtt = null
             setPhase(Phase.THINKING)
             return if (send(m.endPayload(ack, clock(), afterEnd))) CaptureOutcome.SENT else CaptureOutcome.DROPPED
         } finally {
             update { it.copy(micLive = false) }
         }
+    }
+
+    /** The phone failed open, the grant then came and said `quiet`, and no
+     *  capture was started: the core holds a quiet stream for this phone,
+     *  which `quiet_end` closes (docs/uml/satellite-protocol.md, "Fail
+     *  open"). True when [claim] was revoked. */
+    private fun closeRevokedClaim(claim: Int?): Boolean {
+        if (claim == null || !claims.revoked(claim)) return false
+        send(RoomProtocol.quietEnd(claim, 0, WakeClaim.STOPPED))
+        return true
     }
 
     /** After the core ended the capture: listen on, sending nothing, for as

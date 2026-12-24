@@ -153,11 +153,7 @@ class WakeClaimTest {
     /** The engine claims before it stops the music or makes a sound, and
      *  only where the core and the room say so. */
     @Test fun theEngineClaimsBeforeTheChimeAndTheMusicStop() {
-        val repo = System.getProperty("domovoi.repo.dir")?.let(::File)
-        val src = listOfNotNull(
-            repo?.let { File(it, "android/app/src/main/java/com/domovoi/app/roommode/RoomEngine.kt") },
-            File("src/main/java/com/domovoi/app/roommode/RoomEngine.kt"),
-        ).first { it.isFile }.readText()
+        val src = engineSource()
         val turn = src.substringAfter("private fun turn(mic").substringBefore("\n    }\n")
         assertTrue(turn.indexOf("claimWake(") in 0 until turn.indexOf("turnAfterWake("))
         assertFalse("music.stop()" in turn)
@@ -165,10 +161,38 @@ class WakeClaimTest {
         // A late `quiet` is looked for after the capture is there to be
         // ended, and before `utterance_start`; the core's quiet stream is
         // closed then.
+        // (closeRevokedClaim asks `claims.revoked(claim)`.)
         val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
-        val asked = capture.indexOf("claims.revoked(claim)")
+        val asked = capture.indexOf("closeRevokedClaim(claim)")
         assertTrue(asked > capture.indexOf("endCaptureFor = null"))
         assertTrue(asked < capture.indexOf("utteranceStart("))
-        assertTrue("send(RoomProtocol.quietEnd(claim, 0, WakeClaim.STOPPED))" in capture)
+    }
+
+    /** A late `quiet` (docs/uml/satellite-protocol.md, "Fail open"): before
+     *  the capture, one `quiet_end`, also when mute skipped the capture;
+     *  during it, `utterance_end` and no listening on. */
+    @Test fun aRevokedTurnIsClosedAtTheCoreAndGoesIdle() {
+        assertEquals(turns["quiet_end_revoked"], RoomProtocol.quietEnd(3, 0, WakeClaim.STOPPED))
+        val src = engineSource()
+        val close = src.substringAfter("private fun closeRevokedClaim(").substringBefore("\n    }\n")
+        assertTrue("claims.revoked(claim)" in close)
+        assertTrue("send(RoomProtocol.quietEnd(claim, 0, WakeClaim.STOPPED))" in close)
+        val after = src.substringAfter("private fun turnAfterWake(").substringBefore("private fun playAndDrop(")
+        val mutedBranch = after.substringAfter("// Muted during the acknowledgement").substringBefore("return")
+        assertTrue("closeRevokedClaim(claim)" in mutedBranch)
+        assertTrue("if (first) closeRevokedClaim(claim)" in after)
+        val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
+        assertTrue("m.speaking && !revoked" in capture)
+        assertTrue("send(m.endPayload(" in capture)
+        val muted = capture.substringAfter("if (muted) {").substringBefore("return")
+        assertTrue("closeRevokedClaim(claim)" in muted)
+    }
+
+    private fun engineSource(): String {
+        val repo = System.getProperty("domovoi.repo.dir")?.let(::File)
+        return listOfNotNull(
+            repo?.let { File(it, "android/app/src/main/java/com/domovoi/app/roommode/RoomEngine.kt") },
+            File("src/main/java/com/domovoi/app/roommode/RoomEngine.kt"),
+        ).first { it.isFile }.readText().replace("\r\n", "\n")
     }
 }

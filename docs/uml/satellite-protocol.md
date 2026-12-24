@@ -337,6 +337,16 @@ sequenceDiagram
     S-->>A: response_end {..., play_end_us}
 ```
 
+**Revoked while capturing.** When the late `quiet` arrives after the
+capture's `utterance_start`, the device stops streaming at the next frame
+and still sends `utterance_end` (`exit_reason: "server_endpoint"`), as after
+any `end_capture`. The core closed the claim's quiet stream at that
+`utterance_start` and has dropped the capture as a duplicate (`end_capture`
+`{utt}`, `capture_control`); it answers the `utterance_end` with
+`response_end` `{"ignored": true, "duplicate": true}`. A `quiet_end` here
+does nothing and does NOT replace the `utterance_end`, without which the
+core holds the capture open until the next `utterance_start`.
+
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —
 the command's loudness over that device's background, so a phone's or an
