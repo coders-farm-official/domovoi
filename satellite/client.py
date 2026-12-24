@@ -7484,6 +7484,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
             wake_claim.ABILITY in getattr(self, "_core_features", frozenset())
         )
 
+    def _cancel_owned_claim(self) -> None:
+        """A call, chat or recording took the microphone before the owned
+        wake's capture: the core frees the turn at once."""
+        claim, self._owner_claim = getattr(self, "_owner_claim", None), None
+        if (claim is None or self._claim_book().revoked(claim)
+                or "capture_cancel" not in getattr(self, "_core_features", frozenset())):
+            return
+        self._emit_text({"type": "capture_cancel", "claim": claim, "reason": "call"})
+
     def _reply_playing_here(self) -> bool:
         """This device's speaker is playing (or draining) a reply, or the
         room's synced playout is speaking (1.5.0: an answer, a timer or an
@@ -7526,15 +7535,6 @@ class Satellite(pc_engine.SpareDeviceEngine):
             "-" if floor is None else f"{floor:.1f}",
         )
         return claim, decision
-
-    def _cancel_owned_claim(self) -> None:
-        """A call, chat or recording took the microphone before the owned
-        wake's capture: the core frees the turn at once."""
-        claim, self._owner_claim = getattr(self, "_owner_claim", None), None
-        if (claim is None or self._claim_book().revoked(claim)
-                or "capture_cancel" not in getattr(self, "_core_features", frozenset())):
-            return
-        self._emit_text({"type": "capture_cancel", "claim": claim, "reason": "call"})
 
     def _capture_gate(self, pre_wake: list[float] | None) -> "adaptive_gate.CaptureGate | None":
         """This capture's speech gate (noisy rooms, stage 1): the pre-wake
