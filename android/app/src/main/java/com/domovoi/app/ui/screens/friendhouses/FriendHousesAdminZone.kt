@@ -291,7 +291,7 @@ internal fun FriendsAndConnectionsTab(
                 if (reqs.isEmpty()) FhPlain(FhAdminWords.NO_REQUESTS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                 reqs.forEachIndexed { i, r ->
                     if (i > 0) HorizontalDivider(color = Domovoi.colors.border)
-                    RequestRow(r, busy, full = full, max = roster.friendMax ?: 0, change = ::change)
+                    RequestRow(r, busy, full = full, fullWords = fhFriendsFullWords(roster), change = ::change)
                 }
             }
             val (withMessages, former) = fhConversationsByFriend(friends, inbox)
@@ -355,7 +355,7 @@ private fun RequestRow(
     r: FhRequest,
     busy: Boolean,
     full: Boolean,
-    max: Int,
+    fullWords: String,
     change: (String, suspend (Map<String, String>, String) -> String) -> Unit,
 ) {
     val app = LocalApp.current
@@ -369,7 +369,7 @@ private fun RequestRow(
                 r.code?.let { FhPlain("Code $it. Optional: call them and check they see the same code.", style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted) }
                 // At the friend limit the sentence stands in for the add controls.
                 if (full) {
-                    FhPlain(FhCloseWords.friendCap(max), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+                    FhPlain(fullWords, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                 } else {
                     OutlinedTextField(
                         value = name, onValueChange = { name = it.take(60) }, singleLine = true, enabled = !busy,
