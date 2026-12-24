@@ -49,7 +49,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 #: numpy comes in with the imports, and its OpenBLAS sets aside memory for a
 #: thread per processor: about 740 MB of the worker's cap on 32 of them, so
 #: under a small cap the worker couldn't even start. It does no sums here.
-_ONE_THREAD = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+_ONE_THREAD = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
+               "NUMEXPR_NUM_THREADS": "1"}
 
 SAVES = ("save_grid", "save_workbook")
 

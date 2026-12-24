@@ -5,6 +5,7 @@ the queue."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -116,14 +117,6 @@ def test_the_messages_a_save_can_show_fit_the_toast():
     for _status, _read, save in sheet_runner._WHY.values():
         assert len(save) <= 120 and "Download" not in save, save
     assert len(sheet_queue.BUSY) <= 120
-
-
-def test_the_workbook_put_takes_its_turn_before_reading_the_body():
-    import inspect
-
-    source = inspect.getsource(documents.write_workbook)
-    assert source.index("sheet_queue.turn(") < source.index("request.body()") < source.index(
-        "_parse_workbook_put")
 
 
 async def test_callers_with_no_device_id_share_their_address_limit():
@@ -328,7 +321,7 @@ async def test_a_device_has_one_job_running_and_one_waiting():
     assert ran == ["a1", "b1"]                 # another device isn't behind a2
     gate.set()
     await asyncio.gather(*jobs)
-    assert ran == ["a1", "b1", "a2"] and not sheet_queue._jobs and not sheet_queue._turns
+    assert ran == ["a1", "b1", "a2"] and not sheet_queue._running.jobs and not sheet_queue._turns
 
 
 async def test_new_device_ids_do_not_get_past_the_address_and_the_total():
@@ -347,7 +340,7 @@ async def test_new_device_ids_do_not_get_past_the_address_and_the_total():
             pass
     gate.set()
     await asyncio.gather(*jobs)
-    assert not sheet_queue._jobs and sheet_queue._total == 0
+    assert not sheet_queue._running.jobs and sheet_queue._running.total == 0
 
 
 @pytest.mark.parametrize("name", ["read_sheet", "write_sheet", "read_workbook", "write_workbook",
@@ -356,3 +349,179 @@ def test_every_sheet_route_takes_a_turn(name):
     import inspect
 
     assert "sheet_queue.turn(request" in inspect.getsource(getattr(documents, name))
+
+
+# ── an upload that never ends ────────────────────────────────────────────
+
+
+def _stalled(device: str, address: str = "10.0.0.5"):
+    request = _request(device, address)
+
+    async def body() -> bytes:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    request.body = body
+    return request
+
+
+def _sent(device: str, raw: bytes, address: str = "10.0.0.5"):
+    request = _request(device, address)
+
+    async def body() -> bytes:
+        return raw
+
+    request.body = body
+    return request
+
+
+async def _stall(request) -> int:
+    try:
+        async with sheet_queue.upload(request):
+            raise AssertionError("the body never arrives")
+    except HTTPException as e:
+        return e.status_code
+
+
+async def test_a_stalled_upload_holds_no_turn_and_gives_up(monkeypatch):
+    monkeypatch.setattr(sheet_queue, "UPLOAD_TIMEOUT_SEC", 0.3)
+    stalls = [asyncio.create_task(_stall(_stalled(f"dev-{a}-{i}", f"10.0.0.{a}")))
+              for a in (1, 2) for i in range(sheet_queue.PER_ADDRESS)]
+    await asyncio.sleep(0.02)
+    # Every upload place is taken, and not one turn: anyone can still open.
+    assert sheet_queue._uploading.total == sheet_queue.TOTAL and sheet_queue._running.total == 0
+    for device in ("dev-1-0", "tablet-aaa"):
+        async with sheet_queue.turn(_request(device, "10.0.0.1")):
+            pass
+    assert await asyncio.gather(*stalls) == [408] * sheet_queue.TOTAL
+    assert not sheet_queue._uploading.jobs and sheet_queue._uploading.total == 0
+    async with sheet_queue.upload(_sent("dev-1-0", b"{}")) as raw:
+        assert raw == b"{}"
+    assert "Nothing was changed, and your edits are still open" in sheet_queue.STALLED
+
+
+def test_the_route_reads_the_body_before_it_takes_a_turn():
+    import inspect
+
+    source = inspect.getsource(documents.write_workbook)
+    assert "request.body()" not in source
+    assert source.index("sheet_queue.upload(") < source.index("sheet_queue.turn(") < source.index(
+        "_parse_workbook_put")
+
+
+async def test_the_bodys_device_id_counts_when_the_request_names_none():
+    raw = b'{"workbook": {"x": "\\"device_id\\": \\"not-this\\""}, "device_id":"phone-bbbb"}'
+    assert sheet_queue.body_device_id(raw) == "phone-bbbb"
+    assert sheet_queue.body_device_id(b'{"device_id": null}') is None
+    async with sheet_queue.turn(_request(""), "phone-bbbb"):
+        assert ("device", "phone-bbbb") in sheet_queue._running.jobs
+    async with sheet_queue.turn(_request("header-id"), "phone-bbbb"):
+        assert ("device", "header-id") in sheet_queue._running.jobs
+
+
+async def test_a_caller_that_does_not_retry_waits_for_a_place():
+    gate, ran = asyncio.Event(), []
+    a = _request("tablet-aaa")
+    jobs = [asyncio.create_task(_hold(a, gate, ran, str(i))) for i in range(sheet_queue.PER_DEVICE)]
+    await asyncio.sleep(0.01)
+    asyncio.get_running_loop().call_later(0.3, gate.set)
+    async with sheet_queue.turn(a, wait=5.0):
+        ran.append("third")
+    await asyncio.gather(*jobs)
+    assert ran[-1] == "third" and not sheet_queue._running.jobs
+
+
+# ── what the disk refuses, and a file that is gone ───────────────────────
+
+
+@pytest.mark.parametrize("number, status, words", [
+    (errno.EACCES, 423, "read-only"), (errno.EROFS, 423, "read-only"), (errno.ENOSPC, 507, "disk is full"),
+])
+@pytest.mark.parametrize("save", ["workbook", "grid"])
+def test_a_save_the_disk_refuses_says_so(tmp_path, monkeypatch, number, status, words, save):
+    path = tmp_path / "x.csv"
+    path.write_text("mine\n")
+
+    def refuse(_a, _b):
+        raise OSError(number, os.strerror(number))
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(HTTPException) as e:
+        if save == "grid":
+            documents._write_sheet_grid(path, [[documents.SheetCell(v="z")]])
+        else:
+            documents._write_workbook_file(path, _snapshot("z"), None, True)
+    assert e.value.status_code == status and words in e.value.detail
+    assert "Nothing was changed" in e.value.detail and len(e.value.detail) <= 120
+    assert path.read_text() == "mine\n" and [p.name for p in tmp_path.iterdir()] == ["x.csv"]
+
+
+def test_the_workers_disk_refusal_says_so_too(tmp_path, monkeypatch):
+    path = _workbook(tmp_path / "x.xlsx")
+    _answer(monkeypatch, _result({"os_error": [errno.EACCES, "Permission denied"]}))
+    with pytest.raises(HTTPException) as e:
+        documents._write_sheet_grid(path, [])
+    assert e.value.status_code == 423
+
+
+@pytest.mark.parametrize("name", ["x.xlsx", "x.csv"])
+def test_a_file_deleted_during_a_save_is_said_to_be_gone(tmp_path, monkeypatch, name):
+    path = tmp_path / name
+    _workbook(path) if name.endswith("xlsx") else path.write_text("mine\n")
+    version = documents._sheet_version(path)
+    if name.endswith("xlsx"):
+        real = sheet_runner.run
+        monkeypatch.setattr(sheet_runner, "run", lambda *a, **k: path.unlink() or real(*a, **k))
+    else:
+        real_rows = documents.sheet_workbook.csv_rows
+        monkeypatch.setattr(documents.sheet_workbook, "csv_rows",
+                            lambda s: path.unlink() or real_rows(s))
+    with pytest.raises(HTTPException) as e:
+        documents._write_workbook_file(path, _snapshot("edited"), version, False)
+    assert e.value.status_code == 409 and e.value.detail["gone"] is True
+    assert "moved or deleted" in e.value.detail["message"] and not list(tmp_path.iterdir())
+    monkeypatch.undo()
+    documents._write_workbook_file(path, _snapshot("edited"), version, True)   # "Keep mine"
+    assert path.exists()
+
+
+def test_the_editor_cannot_throw_away_the_only_copy():
+    source = (Path(__file__).resolve().parents[2] / "web" / "static" / "sheet_editor.jsx").read_text(
+        encoding="utf-8")
+    reload_theirs = source[source.index("const reloadTheirs"):source.index("const keepMine")]
+    assert reload_theirs.index("if (!there)") < reload_theirs.index("setReloadKey")
+    assert "!meta.gone && <Button onClick={reloadTheirs}>" in source
+    assert "addEventListener('beforeunload'" in source and "saveState === 'dirty' || busyRef.current" in source
+    assert "e.status === 429 || e.status === 408" in source
+
+
+# ── leftovers, and the worker's note ─────────────────────────────────────
+
+
+def test_a_stopped_saves_old_temporary_file_is_cleared_at_the_next_save(tmp_path):
+    path = tmp_path / "x[1].csv"
+    path.write_text("mine\n")
+    old, fresh = tmp_path / ".x[1].csv.saving-11", tmp_path / ".x[1].csv.saving-12"
+    for left in (old, fresh):
+        left.write_text("half")
+    then = os.stat(old).st_mtime - 200
+    os.utime(old, (then, then))
+    documents._write_csv_grid(path, [[documents.SheetCell(v="z")]])
+    assert not old.exists() and fresh.exists()
+
+
+def test_a_refused_swap_takes_its_note_back(tmp_path):
+    path = tmp_path / "x.csv"
+    path.write_text("mine\n")
+    notes = []
+    with pytest.raises(HTTPException):
+        documents._replace_atomically(path, lambda p: p.write_text("new\n"), expect="not-this",
+                                      report=lambda tmp, version: notes.append(tmp))
+    assert len(notes) == 2 and notes[-1] is None
+
+
+@pytest.mark.parametrize("module", ["domovoi/doc_extract/runner.py", "domovoi/printing/render.py",
+                                    "web/backend/sheet_runner.py"])
+def test_every_openpyxl_worker_starts_with_one_blas_thread(module):
+    source = (Path(__file__).resolve().parents[2] / module).read_text(encoding="utf-8")
+    assert "OPENBLAS_NUM_THREADS" in source and "NUMEXPR_NUM_THREADS" in source

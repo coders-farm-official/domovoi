@@ -90,9 +90,13 @@ def main(argv: list[str]) -> int:
         (d / "result.json").write_bytes(data)
         return 0
 
-    def report(tmp: Path, version: str) -> None:
+    def report(tmp: Path | None, version: str | None) -> None:
         # Written before the swap; the parent reads it if this process is
-        # stopped after (sheet_runner._saved_version).
+        # stopped after (sheet_runner._saved_version). None: the swap was
+        # refused after all.
+        if tmp is None:
+            (d / "renaming.json").unlink(missing_ok=True)
+            return
         note = {"tmp": str(tmp), "target": req["path"], "version": version}
         (d / "renaming.json").write_text(json.dumps(note), encoding="utf-8")
 
