@@ -182,3 +182,24 @@ def test_only_the_string_fields_of_the_block_are_forwarded() -> None:
     assert core_identity_block(None) is None
     assert core_identity_block([IDENTITY]) is None
     assert core_identity_block({}) is None
+
+
+@pytest.mark.asyncio
+async def test_on_wsl_the_house_key_comes_from_the_dashboards_own_file(monkeypatch, tmp_path) -> None:
+    """The Windows tray checks card zips with this key, so whatever answers
+    on the core's port while the core is down can't choose it (WIN-6)."""
+    from domovoi import admin_auth, host_kind, server_identity
+
+    monkeypatch.setattr(admin_auth, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(host_kind, "host_kind", lambda: "wsl")
+    squatter = _Resp(200, {"identity": {**IDENTITY, "signature": "theirs"}})
+    _, body, _ = await _health(monkeypatch, squatter)
+    assert body.get("identity") is None              # no key of its own: none
+
+    server_identity.reset_cache()
+    mine = server_identity.load_or_create(tmp_path / "server-identity.json").public_document()
+    _, body, _ = await _health(monkeypatch, squatter)
+    assert body["identity"] == mine
+    honest = _Resp(200, {"identity": {**mine, "signature": "the core's"}})
+    _, body, _ = await _health(monkeypatch, honest)
+    assert body["identity"] == {**mine, "signature": "the core's"}

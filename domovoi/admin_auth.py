@@ -103,6 +103,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import host_kind, web_hop
 from domovoi.config import ADMIN_IDLE_TIMEOUT_MIN, ADMIN_RELOAD_WINDOW_MAX_MIN
 from domovoi.db.session import session_scope
 from domovoi.transport_guard import origin_allowed
@@ -174,7 +175,19 @@ URL_FETCH_MAX_PER_WINDOW = 10
 # so a LAN host can't mint unlimited fresh zero-failure buckets by rotating
 # the header. An operator fronting the core with a real proxy adds that
 # proxy's LAN address here.
+#
+# On a WSL host the loopback entries don't count (:func:`proxy_trusted`):
+# every program on the Windows PC arrives from 127.0.0.1 there, so the
+# dashboard proves itself with a secret instead (domovoi/web_hop.py).
 TRUSTED_PROXIES: set[str] = {"127.0.0.1", "::1"}
+LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1"})
+
+
+def proxy_trusted(peer: str) -> bool:
+    """Whether what ``peer`` says it relays for is believed."""
+    if peer not in TRUSTED_PROXIES:
+        return False
+    return not (peer in LOOPBACK_PEERS and host_kind.is_wsl())
 
 # Header a household client presents on the device tier (design: two-tier
 # auth, 2026-09-22). Mirrored to ``device_token_path()`` at boot.
@@ -1958,7 +1971,7 @@ def request_source(request: Request) -> str:
     point its forwarded client becomes the key."""
     peer = request.client.host if request.client else "unknown"
     fwd = request.headers.get("x-forwarded-for")
-    if fwd and peer in TRUSTED_PROXIES:
+    if fwd and proxy_trusted(peer):
         return fwd.split(",")[0].strip()
     return peer
 
@@ -3596,7 +3609,8 @@ def request_user_agent(request: Any) -> str | None:
     is a trusted proxy (the same rule as :func:`request_source`), else the
     request's own."""
     peer = request.client.host if getattr(request, "client", None) else "unknown"
-    if peer in TRUSTED_PROXIES:
+    hop = (getattr(request, "scope", None) or {}).get(web_hop.SCOPE_KEY)
+    if hop or proxy_trusted(peer):
         forwarded = (request.headers.get(FORWARDED_UA_HEADER.lower()) or "").strip()
         if forwarded:
             return forwarded

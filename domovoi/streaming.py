@@ -634,7 +634,7 @@ from domovoi import fast_lane
 from domovoi import room_ids
 from domovoi.interim import while_waiting as _interim_while_waiting
 from domovoi import smart_memory, voice_activity
-from domovoi.admin_auth import TRUSTED_PROXIES, SlidingWindowLimiter, token_sha256
+from domovoi.admin_auth import SlidingWindowLimiter, proxy_trusted, token_sha256
 from domovoi.clients.letta import get_letta_client
 from domovoi.clients.tts import get_tts_client
 from domovoi.clients.whisper import (
@@ -3645,7 +3645,7 @@ class StreamSession:
             peer = getattr(client, "host", None) or "unknown"
             headers = getattr(self.ws, "headers", None) or {}
             fwd = headers.get("x-forwarded-for") if hasattr(headers, "get") else None
-            if fwd and peer in TRUSTED_PROXIES:
+            if fwd and proxy_trusted(peer):
                 return fwd.split(",")[0].strip()
             return peer
         except Exception:  # pragma: no cover — defensive

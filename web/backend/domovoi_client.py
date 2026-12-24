@@ -22,6 +22,8 @@ from typing import Any
 
 import httpx
 
+from domovoi import web_hop
+
 log = logging.getLogger(__name__)
 
 # Cached short-lived snapshot. The poll loop refreshes this; route
@@ -243,7 +245,8 @@ def auth_forward_headers(request: Any) -> dict[str, str]:
     if user_agent:
         headers["X-Forwarded-User-Agent"] = user_agent
     if request.client is not None:
-        headers["X-Forwarded-For"] = request.client.host
+        headers["X-Forwarded-For"] = web_hop.forwarded_for(request)
+        headers.update(web_hop.hop_headers(domovoi_url()))
     return headers
 
 
