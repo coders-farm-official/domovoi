@@ -278,7 +278,7 @@ public func shellChrome(
 /// sites with none is not answer 29 having a reading.
 ///
 /// So the bodies are read too, as source text, by
-/// `ShellFoldViewBodyTests`: the gate above `ShellTopBar` in both shells must
+/// `domovoi/tests/test_ios_source_rules.py`: the gate above `ShellTopBar` in both shells must
 /// be ``drawsBarAboveTheStack``, no body may name a case of this type, every
 /// ``forHeader(drawn:isAccessibilitySize:)`` must be asked with the
 /// environment's type size, and the `AuditStrip.topBar` wiring must still be
@@ -370,7 +370,7 @@ public enum ShellHeaderFold: String, Equatable, Sendable, CaseIterable {
 /// It lives here for the reason ``ShellHeaderFold`` does: `pkgtest.sh` builds
 /// this package and nothing else, so a rule written here has a reading on a
 /// machine with no Simulator, and a view body that stops asking it fails
-/// `ShellBackButtonWordTests`. It is deliberately **not** a case of
+/// `domovoi/tests/test_ios_source_rules.py`. It is deliberately **not** a case of
 /// ``ShellHeaderFold``: that type's three cases are about the header, and
 /// `AuditStrip.topBar` takes the header away at every size while the back
 /// button's word is wrong only at the accessibility ones.

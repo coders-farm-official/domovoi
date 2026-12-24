@@ -46,19 +46,6 @@ final class PrinterAdminTests: XCTestCase {
         XCTAssertEqual(60, printerRenameTo(current: "Office", draft: String(repeating: "x", count: 80))?.count)
     }
 
-    /// The words are the Kotlin's: read from `PrinterAdmin.kt` itself.
-    func testTheWordsAreTheKotlins() throws {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { root = root.deletingLastPathComponent() }
-        let kotlin = root.appendingPathComponent("android/app/src/main/java/com/domovoi/app/ui/screens/printing/PrinterAdmin.kt")
-        guard let source = try? String(contentsOf: kotlin, encoding: .utf8) else {
-            throw XCTSkip("the Android source isn't next to this package")
-        }
-        for words in [PrinterAdminWords.adminLineOrPhone, PrinterAdminWords.rename, PrinterAdminWords.remove, PrinterAdminWords.name] {
-            XCTAssertTrue(source.contains("\"\(words)\""), words)
-        }
-    }
-
     @MainActor
     private func signedIn(_ fh: FhHouse) async -> AdminSession {
         fh.answer("POST", "/api/auth/login", #"{"ok":true,"token":"\#(String(repeating: "a", count: 64))","idle_timeout_min":60}"#)

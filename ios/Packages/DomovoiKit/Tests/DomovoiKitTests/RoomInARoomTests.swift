@@ -359,42 +359,4 @@ final class RoomInARoomTests: XCTestCase {
         XCTAssertEqual("Kitchen", joining.inRoomName)
         XCTAssertEqual("This phone will join the Kitchen.", joining.inRoomName.map(RoomStatusText.joinLine))
     }
-
-    /// The phone never says "satellite" (the dashboard's admin pages do): no
-    /// string literal with a space in it in room mode's sources, the app's or
-    /// the package's, names one. Protocol names (`satellite_id`,
-    /// `satellite-sounds`) are words, not sentences. Android's
-    /// `roomModeNeverSaysSatellite`.
-    func testRoomModeNeverSaysSatellite() throws {
-        let folders = ["ios/Packages/DomovoiKit/Sources/DomovoiKit/RoomMode", "ios/Domovoi/RoomMode"]
-        let literal = try NSRegularExpression(pattern: #""((?:[^"\\]|\\.)*)""#)
-        let interpolation = try NSRegularExpression(pattern: #"\\\([^)]*\)"#)
-        var said: [String] = []
-        var files = 0
-        for folder in folders {
-            let dir = Self.repo.appendingPathComponent(folder)
-            let names = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".swift") }
-            for name in names {
-                files += 1
-                let text = try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
-                for raw in text.components(separatedBy: "\n") {
-                    let code = raw.trimmingCharacters(in: .whitespaces)
-                    if code.hasPrefix("//") || code.hasPrefix("*") || code.hasPrefix("/*") { continue }
-                    let line = code.components(separatedBy: " // ").first ?? code
-                    let range = NSRange(line.startIndex..., in: line)
-                    for m in literal.matches(in: line, range: range) {
-                        guard let r = Range(m.range(at: 1), in: line) else { continue }
-                        let inner = String(line[r])
-                        // An interpolation's code (`\(id)`) is not words.
-                        let words = interpolation.stringByReplacingMatches(
-                            in: inner, range: NSRange(inner.startIndex..., in: inner), withTemplate: ""
-                        )
-                        if words.contains(" ") && words.lowercased().contains("satellite") { said.append("\(name): \(words)") }
-                    }
-                }
-            }
-        }
-        XCTAssertGreaterThan(files, 20, "the scan is not reading room mode's sources")
-        XCTAssertEqual([], said)
-    }
 }

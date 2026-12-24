@@ -202,7 +202,7 @@ struct ManualView: View {
         // measured going wrong: a level presented as a pushed screen is not
         // an environment descendant of the view that installed this, and a
         // `route:` link tapped on a pushed piece did nothing at all.
-        // `ManualLinkHostTests` reads both halves of that off this file.
+        // `domovoi/tests/test_ios_source_rules.py` reads both halves of that off this file.
         .environment(\.openURL, links)
     }
 

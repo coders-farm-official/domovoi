@@ -18,8 +18,9 @@ import XCTest
 /// ### What this can and cannot catch
 ///
 /// It catches the rule changing back to "keep a coloured run" inside
-/// ``HintInk/inkingTheWholeHint(_:key:ink:)``, and the setter no longer
-/// routing through that function (the source reading below). It cannot catch
+/// ``HintInk/inkingTheWholeHint(_:key:ink:)``; the setter no longer routing
+/// through that function is `domovoi/tests/test_ios_source_rules.py`'s. It
+/// cannot catch
 /// SwiftUI changing which setter it calls, or the swap not being installed:
 /// `testShell_TheHintInkIsReadable` reads the field's pixels, and that is the
 /// behavioural half.
@@ -73,51 +74,5 @@ final class HintInkPlaceholderTests: XCTestCase {
         let inked = HintInk.inkingTheWholeHint(hint, key: key, ink: ink)
         XCTAssertEqual(inked.attribute(other, at: 0, effectiveRange: nil) as? String, "body")
         XCTAssertEqual(inked.attribute(key, at: inked.length - 1, effectiveRange: nil) as? String, ink)
-    }
-
-    // MARK: - the setter routes through the rule
-
-    /// This file is at `ios/Packages/DomovoiKit/Tests/DomovoiKitTests/`, so the
-    /// repository root is six directories up — the hop `AlertsStringsTests`
-    /// makes.
-    private static let repositoryRoot: URL = {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { url = url.deletingLastPathComponent() }
-        return url
-    }()
-
-    /// `ShellHintInkAppearance.swift` with its `//` and `///` lines dropped,
-    /// so that a doc comment naming the function cannot satisfy the reading.
-    private static func setterCode() -> String {
-        let url = repositoryRoot.appendingPathComponent("ios/Domovoi/Shell/ShellHintInkAppearance.swift")
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        return text
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-            .joined(separator: "\n")
-    }
-
-    /// The attributed setter hands on what the rule above returns, with the
-    /// real key and the real ink, and does no run-wise walk of its own.
-    /// Brittle about spelling on purpose, like `ShellFoldViewBodyTests`: a
-    /// reformatting that fails this is a one-line edit here.
-    func testTheAttributedSetterWritesThroughTheWholeHintRule() {
-        let code = Self.setterCode()
-        XCTAssertTrue(
-            code.contains("func shellHintInkSetAttributedPlaceholder"),
-            "ShellHintInkAppearance.swift read as \(code.count) characters from "
-                + "\(Self.repositoryRoot.path) with no attributed setter in it — the "
-                + "file moved, and every other reading here passes on nothing"
-        )
-        XCTAssertTrue(
-            code.contains("HintInk.inkingTheWholeHint(text, key: .foregroundColor, ink: HintInk.ink)"),
-            "the attributed setter no longer inks through HintInk.inkingTheWholeHint "
-                + "with .foregroundColor and HintInk.ink"
-        )
-        XCTAssertFalse(
-            code.contains("enumerateAttribute("),
-            "the setter walks the hint's runs again — the shape of ccba3f1c, which "
-                + "left every SwiftUI placeholder in Apple's grey"
-        )
     }
 }
