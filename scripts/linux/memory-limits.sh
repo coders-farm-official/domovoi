@@ -125,6 +125,8 @@ read_url() {
   if [ -n "$SVC_USER" ] && [ "$(id -u)" = 0 ]; then as=(runuser -u "$SVC_USER" --); fi
   text=$(timeout -k 5 10 ${as[@]+"${as[@]}"} head -c 65001 -- "$ENV_FILE" 2>/dev/null) || return 1
   [ "${#text}" -le 65000 ] || return 2
+  # An editor's mark before a first-line comment or blank: the core reads on.
+  if [[ $text == $'\xef\xbb\xbf'[#$'\r\n']* ]]; then text=${text:3}; fi
   while IFS= read -r line; do
     line=${line%$'\r'}
     case $line in *$'\r'*) return 2 ;; esac
@@ -189,7 +191,8 @@ stock_unit() { grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$UNITS/ollama.s
 last_kind() {
   local k
   k=$(cat "$STATE/ollama" 2>/dev/null) || k=""
-  case $k in own|other|remote|unknown) echo "$k"; return ;; esac
+  # (A recorded "unknown" is no answer: the drop-in says what was applied.)
+  case $k in own|other|remote) echo "$k"; return ;; esac
   if [ -e "$UNITS/ollama.service.d/$DROPIN" ]; then echo own; else echo unknown; fi
 }
 

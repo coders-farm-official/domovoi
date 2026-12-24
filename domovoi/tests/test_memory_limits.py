@@ -310,6 +310,7 @@ def _read_url(env: Path, then: str) -> str:
     ("OLLAMA_URL=http://a:1\r\nOLLAMA_URL=http://b:2\r\n", True),
     ("# OLLAMA_URL=http://a:1\n\nOTHER=\"say \\\"hi\\\"\"\nOLLAMA_URL=http://b:2#frag\n", True),
     ("OTHER=1\n", True),
+    ("\ufeff# saved by an editor\nOLLAMA_URL=http://b:2\n", True),
     ("LONG=" + "k" * 3000 + "\nOLLAMA_URL=http://b:2\n", True),
     ('A="abc\nOLLAMA_URL=http://192.0.2.7:11434\n', False),
     ('A="first\nOLLAMA_URL=http://192.0.2.7:11434\nlast"\n', False),
