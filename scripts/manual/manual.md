@@ -2366,6 +2366,11 @@ same rooms.
 
 - *offline*: power and Wi-Fi first. If **every** satellite says *can't
   connect*, see [Restarting](#node:restart).
+- A satellite's light went or blinked red *(admin)*: open the room, the
+  satellite, **Controls**. **Last problem** says when and what the server
+  told it went wrong; **details** lists earlier ones and each disconnect.
+  Nothing there for that time: it wasn't the server's report. A call keeps
+  the light red, and so can a satellite that can't reach the server.
 - The Wi-Fi bar is amber or red: move the satellite or the router
   closer.
 - A satellite says "having trouble reaching the network": it has lost the

@@ -1,17 +1,29 @@
-"""Why a satellite's links look the way they do (the room drawer's two
-lines): when its voice socket last closed, and whether its music plays in
-step with the room.
+"""Why a satellite's links look the way they do (the room drawer): when
+its voice socket last closed, what went wrong lately, and whether its music
+plays in step with the room.
 
-Everything here is in the core's memory, lost at a restart. The words are
-fixed sentences chosen from codes: nothing a device sent is ever shown.
+Closes and the `error` frames the house sends are kept in
+``satellite_link_events`` (V132), so they survive a restart: per satellite
+the last :data:`KEEP` of each, nothing older than :data:`KEEP_DAYS` days.
+What is stored is the time, a code from the lists below, how long the
+connection had lasted, the satellite's software version and whether it came
+over IPv4 or IPv6. The words shown are fixed sentences chosen from codes:
+nothing a device sent is ever shown, and no message text is kept (an
+exception's text can hold what was said).
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
+
+from sqlalchemy import text
+
+from domovoi.db.session import session_scope
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +52,235 @@ _AUDIO_REFUSALS = {
 }
 
 
+#: Kept per satellite: this many closes and this many errors.
+KEEP = 20
+KEEP_DAYS = 30
+#: Writes waiting at once; past it, new events are dropped (a flood of
+#: refused connections must not pile up work).
+MAX_PENDING = 100
+_WRITE_TIMEOUT_S = 5.0
+
+#: Every `error` the house sends a satellite, in words. The keys are the
+#: codes stored. test_link_history_events.py checks that every `error` in
+#: streaming.py and on /v1/room-audio has one.
+ERROR_WORDS = {
+    # Refused before `ready` (the socket is closed after it).
+    "hello_required": "it didn't introduce itself first",
+    "hello_repeated": "it introduced itself twice on one connection",
+    "satellite_id_mismatch": "it gave one name in the address and another inside",
+    "bad_room_id": "its name isn't one the house can use",
+    "pairing_rejected": "the house turned down a connection in its name (the pairing key didn't match)",
+    "tokenless_shared_room": "it has no pairing key and its room already has a device",
+    # Approval.
+    "awaiting_approval": "it is waiting to be approved on the dashboard",
+    "approval_code_invalid": "the approval code it brought isn't a usable code",
+    "approval_code_mismatch": "the code typed on the dashboard wasn't this device's",
+    "approval_conflict": "another device is already waiting for approval under its name",
+    "approval_declined": "it declined the approval for now",
+    "approval_pake_invalid": "its approval message couldn't be read (update its software)",
+    "approval_throttled": "too many approval requests at once",
+    "approval_unavailable": "the house couldn't record or run the approval",
+    "approval_withdrawn": "it withdrew its approval request",
+    # While connected.
+    "invalid_json": "the house couldn't read a message it sent",
+    "unknown_control": "it sent a message this house doesn't know (their software may not match)",
+    "speech_failed": "the house couldn't make the spoken reply (the voice engine failed)",
+    "turn_timeout_speech": "the house gave up: understanding the words took too long",
+    "turn_timeout_voice_id": "the house gave up: recognising the voice took too long",
+    "turn_timeout_reply": "the house gave up: working out the reply took too long",
+    "turn_timeout_other": "the house gave up: the reply took too long",
+    "turn_failed_speech": "something went wrong on the house while understanding the words",
+    "turn_failed_voice_id": "something went wrong on the house while recognising the voice",
+    "turn_failed_reply": "something went wrong on the house while answering",
+    "turn_failed_other": "something went wrong on the house while answering",
+    "chat_failed": "a chat reply failed on the house",
+    # The in-step sound connection (/v1/room-audio).
+    "audio_pairing_rejected": "in-step sound: the house turned down its pairing",
+    "audio_proto_unsupported": "in-step sound: its software and the house's don't match",
+    "audio_not_in_room": "in-step sound: the house doesn't have it in a room yet",
+    "audio_bad_hello": "in-step sound: the house couldn't read what it sent",
+    "other": "the house reported an error",
+}
+
+
+def error_code(payload: dict[str, Any], hint: str | None = None) -> str:
+    """The stored code of an `error` frame: its ``reason``, else what the
+    sender said it was (``hint``), else what its fixed message says. The
+    message itself is never stored."""
+    for code in (payload.get("reason"), hint):
+        if isinstance(code, str) and code in ERROR_WORDS:
+            return code
+    message = payload.get("message")
+    if message == "invalid json":
+        return "invalid_json"
+    if message == "chat reply failed":
+        return "chat_failed"
+    if isinstance(message, str) and message.startswith("unknown control type:"):
+        return "unknown_control"
+    return "other"
+
+
+def address_family(ws: Any) -> str | None:
+    """"ipv4" or "ipv6" for a socket's peer; the address is not kept."""
+    host = getattr(getattr(ws, "client", None), "host", None)
+    try:
+        ip = ipaddress.ip_address(str(host).split("%")[0])
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped is None:
+        return "ipv6"
+    return "ipv4"
+
+
+def record(app: Any, satellite_id: str, *, kind: str, reason: str,
+           after_ready: bool, close_code: int | None = None,
+           connected_since: float | None = None, version: str | None = None,
+           family: str | None = None) -> None:
+    """Keep one close or error, in the background and in order. Never raises:
+    a diagnostic must not break the connection it describes."""
+    try:
+        state = app.state
+        pending = getattr(state, "link_history_pending", None)
+        if pending is None:
+            pending = state.link_history_pending = set()
+        if len(pending) >= MAX_PENDING:
+            return
+        event = {
+            "satellite_id": str(satellite_id),
+            "kind": kind,
+            "at": datetime.now(timezone.utc),
+            "reason": reason,
+            "close_code": close_code if isinstance(close_code, int) else None,
+            "after_ready": bool(after_ready),
+            "connected_sec": (max(0, int(time.monotonic() - connected_since))
+                              if connected_since is not None else None),
+            "version": version,
+            "family": family,
+        }
+        before = getattr(state, "link_history_tail", None)
+        loop = asyncio.get_running_loop()
+        if before is not None and before.get_loop() is not loop:
+            before = None
+
+        async def _write() -> None:
+            if before is not None and not before.done():
+                await asyncio.wait({before})
+            try:
+                async with asyncio.timeout(_WRITE_TIMEOUT_S):
+                    await _store(event)
+            except Exception as e:  # noqa: BLE001
+                log.debug("link history: %s of %s not kept: %s",
+                          kind, satellite_id, type(e).__name__)
+
+        task = loop.create_task(_write())
+        state.link_history_tail = task
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+    except Exception as e:  # noqa: BLE001
+        log.debug("link history: not recorded: %s", type(e).__name__)
+
+
+async def drain(app: Any, timeout: float = 2.0) -> None:
+    """Let the writes still waiting finish (a stop, and tests)."""
+    pending = set(getattr(app.state, "link_history_pending", None) or ())
+    if pending:
+        await asyncio.wait(pending, timeout=timeout)
+
+
+async def _store(event: dict[str, Any]) -> None:
+    cutoff = event["at"] - timedelta(days=KEEP_DAYS)
+    async with session_scope() as s:
+        # Only a satellite the house has: a made-up name stores nothing.
+        known = await s.execute(
+            text("SELECT 1 FROM satellites WHERE satellite_id = :satellite_id"),
+            event,
+        )
+        if known.first() is None:
+            return
+        repeated = None
+        if not event["after_ready"]:
+            repeated = (await s.execute(text(
+                "UPDATE satellite_link_events SET repeats = repeats + 1, at = :at, "
+                "address_family = :family "
+                "WHERE satellite_id = :satellite_id AND kind = :kind AND reason = :reason "
+                "AND NOT after_ready RETURNING id"), event)).first()
+        if repeated is None:
+            await s.execute(text(
+                "INSERT INTO satellite_link_events (satellite_id, kind, at, reason, "
+                "close_code, after_ready, connected_sec, version, address_family) VALUES "
+                "(:satellite_id, :kind, :at, :reason, :close_code, :after_ready, "
+                ":connected_sec, :version, :family)"), event)
+        await s.execute(text("DELETE FROM satellite_link_events WHERE at < :cutoff"),
+                        {"cutoff": cutoff})
+        await s.execute(text(
+            "DELETE FROM satellite_link_events WHERE satellite_id = :satellite_id "
+            "AND kind = :kind AND after_ready = :after_ready AND id NOT IN ("
+            "SELECT id FROM satellite_link_events WHERE satellite_id = :satellite_id "
+            "AND kind = :kind AND after_ready = :after_ready "
+            "ORDER BY at DESC, id DESC LIMIT :keep)"), {**event, "keep": KEEP})
+
+
+def _close_label(reason: str, code: int | None) -> str:
+    if reason == "replaced":
+        return "it connected again, replacing this connection"
+    return _CLOSE_WORDS.get(code, "the connection closed")
+
+
+def _entry(row: Any) -> dict[str, Any]:
+    label = (_close_label(row["reason"], row["close_code"]) if row["kind"] == "close"
+             else ERROR_WORDS.get(row["reason"], ERROR_WORDS["other"]))
+    return {
+        "at": row["at"].astimezone(timezone.utc).isoformat(),
+        "reason": row["reason"],
+        "code": row["close_code"],
+        "label": label,
+        "times": row["repeats"],
+        "connected_sec": row["connected_sec"],
+        "version": row["version"],
+        "address_family": row["address_family"],
+    }
+
+
+async def history(s: Any, satellite_id: str) -> dict[str, Any]:
+    """One satellite's kept closes and errors, newest first, and the newest
+    error as ``last_problem`` (None: nothing went wrong in 30 days)."""
+    rows = (await s.execute(text(
+        "SELECT kind, at, reason, close_code, connected_sec, version, "
+        "address_family, repeats FROM satellite_link_events "
+        "WHERE satellite_id = :r AND at >= :cutoff ORDER BY at DESC, id DESC"),
+        {"r": satellite_id,
+         "cutoff": datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)},
+    )).mappings().all()
+    errors = [_entry(r) for r in rows if r["kind"] == "error"]
+    return {
+        "satellite_id": satellite_id,
+        "last_problem": errors[0] if errors else None,
+        "errors": errors,
+        "closes": [_entry(r) for r in rows if r["kind"] == "close"],
+    }
+
+
+async def stored_last_closes() -> dict[str, dict[str, Any]]:
+    """Each satellite's newest kept close, for the room drawer's line after
+    a restart. {} on failure."""
+    try:
+        async with session_scope() as s:
+            rows = (await s.execute(text(
+                "SELECT DISTINCT ON (satellite_id) satellite_id, at, reason, close_code "
+                "FROM satellite_link_events WHERE kind = 'close' AND at >= :cutoff "
+                "ORDER BY satellite_id, at DESC, id DESC"),
+                {"cutoff": datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)},
+            )).mappings().all()
+    except Exception as e:  # noqa: BLE001
+        log.debug("link history: last closes unavailable: %s", type(e).__name__)
+        return {}
+    return {r["satellite_id"]: {
+        "at": r["at"].astimezone(timezone.utc).isoformat(),
+        "code": r["close_code"],
+        "label": _close_label(r["reason"], r["close_code"]),
+    } for r in rows}
+
+
 async def bounded_player_setup(ensure_room: Any, room_id: str,
                                wait_s: float | None = None) -> None:
     """``ensure_room(room_id)``, waited for only so long: a `docker run` that
@@ -63,21 +304,24 @@ async def bounded_player_setup(ensure_room: Any, room_id: str,
                 "satellite without waiting for it", room_id, wait_s)
 
 
-def note_close(app: Any, satellite_id: str, code: int | None, *, replaced: bool = False) -> None:
+def note_close(app: Any, satellite_id: str, code: int | None, *, replaced: bool = False,
+               connected_since: float | None = None, version: str | None = None,
+               family: str | None = None) -> None:
     """Keep when and why this satellite's voice socket last closed."""
     store = getattr(app.state, "satellite_last_close", None)
     if store is None:
         store = app.state.satellite_last_close = {}
-    if replaced:
-        why = "it connected again, replacing this connection"
-    else:
-        why = _CLOSE_WORDS.get(code, "the connection closed")
+    reason = "replaced" if replaced else "closed"
+    why = _close_label(reason, code)
     store[satellite_id] = {
         "at": datetime.now(timezone.utc).isoformat(),
         "code": code if isinstance(code, int) else None,
         "label": why,
     }
     log.info("ws %s closed (code %s): %s", satellite_id, code, why)
+    record(app, satellite_id, kind="close", reason=reason, after_ready=True,
+           close_code=code, connected_since=connected_since, version=version,
+           family=family)
 
 
 def last_close(app: Any, satellite_id: str) -> dict[str, Any] | None:

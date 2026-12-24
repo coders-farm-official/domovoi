@@ -176,6 +176,8 @@ SECURITY_READ_TIER = [
 ADMIN_READ_TIER = [
     ("GET", "/v1/admin/satellite/{room_id}/logs"),
     ("GET", "/v1/admin/satellite/{room_id}/mic_dsp"),
+    # The errors a satellite was sent and its disconnects (V132).
+    ("GET", "/v1/admin/satellites/{satellite_id}/problems"),
 ]
 
 # The groups list (V060) is a household read: the cookie may render it.

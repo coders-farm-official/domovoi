@@ -1185,6 +1185,15 @@ def _clean_synced_sha(raw: object) -> str | None:
     return None
 
 
+def _stage_code(stage: str | None) -> str:
+    """Which part of a turn failed, for the link history's codes."""
+    if stage in (STAGE_STT, STAGE_STT_SLOT, STAGE_SECOND_HEARING):
+        return "speech"
+    if stage == STAGE_IDENTIFY:
+        return "voice_id"
+    return "reply" if stage == STAGE_REPLY else "other"
+
+
 # Speculative decodes per utterance, at most. Each is a full Whisper pass
 # (faster-whisper pads every call to a 30 s window, so a partial costs what
 # a whole one does), and a capture that keeps pausing and resuming — a TV,
@@ -2707,7 +2716,10 @@ class StreamSession:
             link_history.note_close(
                 self.ws.app, self.satellite_id, close_code,
                 replaced=room_devices.registry(self.ws.app).satellites.get(
-                    self.satellite_id) not in (self, None))
+                    self.satellite_id) not in (self, None),
+                connected_since=self._connected_at,
+                version=getattr(self, "_said_version", None),
+                family=link_history.address_family(self.ws))
             if self.room_display is not None:
                 feed, self.room_display = self.room_display, None
                 await feed.stop()
@@ -4743,6 +4755,7 @@ class StreamSession:
             # disconnect.
             synced_sha = _clean_synced_sha(ctrl.get("synced_sha"))
             self.ws.app.state.satellite_synced_sha[self.satellite_id] = synced_sha
+            self._said_version = synced_sha  # this connection's own (link_history)
             # The wake word this room answers to (its effective slug: a word
             # pushed from the dashboard, else its configured one), for the
             # user manual's "say ..." (GET /api/satellites wake_word). Kept
@@ -5636,6 +5649,7 @@ class StreamSession:
                 "stream %s: %s TTS failed: %s",
                 self.room_id, matched_handler.replace("_", "-"), e,
             )
+            self._error_why = "speech_failed"
             await self._safe_send_text({"type": "error", "message": str(e)})
             return False
 
@@ -6269,7 +6283,8 @@ class StreamSession:
                 ))
         else:
             self._close_history_later(history, turn_history.TIMED_OUT)
-        await self._tell_turn_failed(f"no reply: timed out while {stage}", trigger=trigger)
+        await self._tell_turn_failed(
+            f"no reply: timed out while {stage}", trigger=trigger, stage=stage)
         await self._resume_music_after_failed_turn(trigger)
         timing_write = self._finish_turn_timings(timings, trigger=trigger, response=response)
         if timing_write is not None:
@@ -6420,7 +6435,9 @@ class StreamSession:
             log.warning("stream %s: resuming music after a turn with no reply failed: %s",
                         self.room_id, e)
 
-    async def _tell_turn_failed(self, message: str, *, trigger: str | None) -> None:
+    async def _tell_turn_failed(
+        self, message: str, *, trigger: str | None, stage: str | None = None,
+    ) -> None:
         """End a turn that has no reply so the satellite recovers: the
         apology, spoken (response_start … response_end), within
         turn_watchdog.APOLOGY_TTS_SEC; else ``error`` + ``response_end``
@@ -6436,6 +6453,7 @@ class StreamSession:
                         return
             except TimeoutError:
                 log.warning("stream %s: the apology could not be said in time", self.room_id)
+        self._error_why = f"turn_timeout_{_stage_code(stage)}"
         await self._safe_send_text({"type": "error", "message": message})
         await self._safe_send_text({
             "type": "response_end",
@@ -6484,6 +6502,7 @@ class StreamSession:
         else:
             spoken = False
         if not spoken:
+            self._error_why = f"turn_failed_{_stage_code(stage)}"
             await self._safe_send_text({"type": "error", "message": str(e)})
             # Pair the error with a terminal response_end so the
             # satellite's mic thread unblocks `_await_response_with_barge`
@@ -9879,7 +9898,24 @@ class StreamSession:
         _ANNOUNCE_MUSIC_RESTARTS.add(task)
         task.add_done_callback(_ANNOUNCE_MUSIC_RESTARTS.discard)
 
+    def _note_error(self, payload: dict[str, Any]) -> None:
+        """Keep an `error` this device is being sent (link_history), so a
+        red ring can be explained later. Its code only, never its text."""
+        hint, self._error_why = getattr(self, "_error_why", None), None
+        ready = bool(getattr(self, "_ready_sent", False))
+        try:
+            link_history.record(
+                self.ws.app, self.satellite_id, kind="error",
+                reason=link_history.error_code(payload, hint), after_ready=ready,
+                connected_since=self._connected_at if ready else None,
+                version=getattr(self, "_said_version", None) if ready else None,
+                family=link_history.address_family(self.ws))
+        except Exception as e:  # noqa: BLE001 — never stops the frame
+            log.debug("link history: error not noted: %s", type(e).__name__)
+
     async def _safe_send_text(self, payload: dict[str, Any]) -> None:
+        if payload.get("type") == "error":
+            self._note_error(payload)
         # Remember the reply we're about to speak, so a barge-triggered
         # capture can be tested against it (see `self_echo_filter`). Hooked
         # here rather than at each call site because every response_start on

@@ -1938,6 +1938,7 @@ ids.
 | `POST /api/rooms/{room_id}/calibrate` | **Admin (Bearer)** | — | `Calibration` (below). "Tune the speakers": each speaker that can take part plays a short chirp in turn while every device records, and each one's output latency is measured and sent to it (docs/ROOM_AUDIO_PROTOCOL.md §11). Takes a few seconds per speaker. `409` with a sentence in `detail` when it cannot run: fewer than two connected speakers that can take part, something playing in the room, or a run already going. `404` no such room. |
 | `POST /api/satellites/{satellite_id}/room` | **Admin (Bearer)** | `{"room_id": "den"}` or `{"new_room_name": "Den"}` (exactly one) | `{"satellite_id", "room_id", "from_room_id", "moved": bool, "learned_samples_dropped": N, "connected": bool}`. Moves the satellite. Its id never changes and its history stays with the old room; its learned voice samples go (enrolled ones stay); its speaker calibration is cleared. A connected 1.5.0 device gets a `room` frame on its stream; an older one is closed (1001) and reconnects into the new room. `moved: false` when it is already there. `404` no such satellite or room, `409` when a tokenless satellite would share a room, `422` neither or both choices. |
 | `PATCH /api/satellites/{satellite_id}/name` | **Admin (Bearer)** | `{"name": "Kitchen phone"}` (`null` or blank clears it) | `{"satellite_id", "name"}`. The device's display name. `404` no such satellite. |
+| `GET /api/satellites/{satellite_id}/problems` | **Admin read** | — | `{"satellite_id", "last_problem", "errors": [...], "closes": [...]}`, newest first. An entry is `{at, reason, code, label, times, connected_sec, version, address_family}`: `errors` are the `error` frames the server sent it (`reason` a fixed code, `label` its words; `times` above 1 only for a refusal before `ready`, kept once per reason), `closes` each time its voice socket closed (`code` the WebSocket close code). `last_problem` is the newest error or `null`. The last 20 of each are kept for 30 days. |
 | `GET /api/satellites/approvals` | **Admin read** | — | `[Approval]` (below), oldest first. |
 | `POST /api/satellites/approvals/{satellite_id}/approve` | **Admin, security tier** | `{"code": "123456", "room_id": "kitchen"}` or `{"code": "123456", "new_room_name": "Kitchen 2"}` or `{"code": "123456"}` | `{"approved": true, "room_id": <satellite id>, "satellite_id", "into_room_id"}`, or for a device that checks the code itself `{"approved": false, "waiting_for_device": true, "room_id", "satellite_id", "into_room_id"}` (it lands in that room once it confirms). With no room sent the device goes to its `requested_room` when that room exists, else to a room of its own named by its id (as before 1.5.0). `404` unknown `room_id`, `409` when the room holds a tokenless satellite, `422` both choices sent or a wrong code (nothing is bound and no room is made); otherwise as in §2.5. |
 | `POST /api/satellites/approvals/{satellite_id}/reject` | **Admin, security tier** | — | `{"rejected": bool, "room_id"}` as before. |
@@ -2024,7 +2025,8 @@ from), `music` (how a connected satellite gets its room's music:
 `{path, label}`, `path` `synced` in step with the room, `own_player` its own
 stream player, or `none` when other speakers play in step and it can't;
 `null` while offline), `last_close` (`{at, code, label}`: when and why its
-voice socket last closed; `null` if it hasn't since the server started) and
+voice socket last closed; kept 30 days over a restart, `null` if it never
+did) and
 `health`:
 
 | Field | Meaning |
@@ -2365,6 +2367,7 @@ updated_at}`. Text is plain (tags and control characters dropped); at most
 | `POST /api/satellites/android-app/upload` | **Admin** | multipart `file` | Streamed through to core `POST /v1/admin/android-app/upload` without being held here (the card's **upload an APK**); the core's answer verbatim. `415` for anything but a multipart upload. |
 | `GET /api/satellites/linux-runtime` | **Admin read** | — | Proxy → core `GET /v1/admin/satellite-linux`. |
 | `POST /api/satellites/linux-runtime/fetch` | **Admin** | — | Proxy → core `POST /v1/admin/satellite-linux/fetch` (the card's **get the Linux Python**). |
+| `GET /api/satellites/{satellite_id}/problems` | **Admin read** | — | Proxy → core `GET /v1/admin/satellites/{satellite_id}/problems`: what went wrong between the satellite and the server lately (§3.7a). |
 | `GET /api/satellites/approvals` | **Admin read** | — | Proxy → pending approvals. Declared before `/{room_id}` so the path parameter can't shadow it. |
 | `POST /api/satellites/approvals/{room_id}/approve` | **Admin, security tier** | `{code}` | Proxy → approve (`501` before setup at both hops). `code` must be digits; the core compares it and counts the attempt — or, for a device that checks the code itself, answers `{approved: false, waiting_for_device: true}` until the device confirms on its next visit. |
 | `GET /api/satellites/join-problems` | **Admin read** | — | Proxy → `GET /v1/admin/satellites/join-problems`: why room devices could not join lately, `{problems: [{kind, subject, text, count, at}]}`, shown in Settings → Rooms. |
