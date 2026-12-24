@@ -385,7 +385,9 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
             friend_file=f.to_text(), days=min(days, MAX_DAYS + ACCEPT_GRACE_DAYS), shard=shard)
         # A removal notice still queued for that house was about the
         # friendship before: it must not reach them after this request.
-        await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": f.house_key})
+        from domovoi.friend_houses import goodbye
+
+        await goodbye.forget(s, f.house_key)
     log.info("Friend Houses: friend file imported; asking %s", f.fingerprint)
     await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()

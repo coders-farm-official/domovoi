@@ -227,6 +227,11 @@ async def prepare(s: Any, friend_id: str) -> tuple[Any, ...] | None:
     return keys, row, pq, word
 
 
+async def forget(s: Any, house_key: bytes) -> None:
+    """Drop the notice still queued for a house."""
+    await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house_key})
+
+
 async def store_notice(s: Any, notice: tuple[Any, ...]) -> bool | None:
     """Queue the notice :func:`prepare` read (it takes the state row, for the
     sequence). True or None as :func:`queue` says."""

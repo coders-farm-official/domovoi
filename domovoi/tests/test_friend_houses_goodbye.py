@@ -202,7 +202,7 @@ async def test_a_late_notice_leaves_the_request_they_have_made_since(house) -> N
     await _proto(4)
     async with fm._db() as s:
         await store.insert_request(
-            s, id="rq-again", direction="in", state="waiting", house_key=house.them.house_key,
+            s, id="r0123456789ab", direction="in", state="waiting", house_key=house.them.house_key,
             session_key=house.them.session_key, their_name="The Smiths", local_name=None, invite_id="ab" * 16,
             reach_public=b"\x0b" * 32, reach_gift=None, days=7, shard=0, code="222222")
     env = fe.signed(house.them, kind=fe.KIND_UNFRIEND, to=house.us.house_key, body=fe.unfriend_body(_tag(house)),
@@ -213,7 +213,7 @@ async def test_a_late_notice_leaves_the_request_they_have_made_since(house) -> N
     async with fm._db() as s:
         left = [r[0] for r in await s.execute(text("SELECT id FROM friend_houses_requests"))]
         await s.execute(text("DELETE FROM friend_houses_requests"))
-    assert left == ["rq-again"]
+    assert left == ["r0123456789ab"]
 
 
 async def test_when_the_friend_removes_this_house_it_is_dropped_here_and_what_arrived_stays(house) -> None:  # noqa: F811
@@ -619,9 +619,12 @@ async def test_r20_friending_again_drops_a_queued_notice_and_retries_back_off_an
             {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16)})
 
     async def refused(*a, **k):
-        raise fs.SessionRefused("not a friend")
+        raise fs.ClosedBeforeAnswer("not a friend")
 
     monkeypatch.setattr(fc, "open_session", refused)
+    assert await goodbye.deliver() == 0                                          # once may be the network
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
     assert await goodbye.deliver() == 1 and await _goodbyes() == []
 
 

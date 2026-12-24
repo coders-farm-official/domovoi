@@ -789,7 +789,8 @@ async def test_blocking_a_friend_mid_move_frees_both_addresses_and_renews_both(m
 
     from domovoi.friend_houses import shares
 
-    fake = SimpleNamespace(move_to_new_address=move, reconcile=nothing, apply_soon=nothing)
+    fake = SimpleNamespace(move_to_new_address=move, reconcile=nothing, apply_soon=nothing,
+                           tor_wanted=lambda: True, shard_onions=lambda: {0: b"x", 1: b"y"})
     monkeypatch.setattr(blocking, "_service", lambda: fake)
     async def no_shares(*a, **k):
         return []

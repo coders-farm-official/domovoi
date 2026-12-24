@@ -278,11 +278,11 @@ async def test_settings_written_at_once_never_lose_each_other(house) -> None:
     assert (kept["house_name"], kept["invite_days"], kept["max_friends"]) == ("After", 3, 50)
     assert kept["invite_tries"] == {made["id"]: 1}
     assert sorted(kept["held_announcements"]) == ["one", "two"]
-    assert kept["notice"]["kind"] == "x"
+    assert [n["kind"] for n in kept["notices"]] == ["x"]
     await fr.dismiss_notice()
     async with presence._db() as s:
         after = await store.household_settings(s)
-    assert "notice" not in after and after["max_friends"] == 50
+    assert "notices" not in after and after["max_friends"] == 50
 
 
 @requires_db

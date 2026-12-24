@@ -374,7 +374,7 @@ async def test_a_repeat_request_from_a_listed_house_says_so(house) -> None:
 # ─── this house asked (A), then took it back or let it expire ────────────
 
 
-async def _asked(house, monkeypatch) -> tuple[fid.HouseKeys, fid.HouseKeys, str]:
+async def _asked(house, monkeypatch, before=None) -> tuple[fid.HouseKeys, fid.HouseKeys, str]:
     """This house imports B's friend file and its request is delivered, all
     through the real functions (B's side of the pairing is faked on the
     wire). Returns both houses' keys and the request's id."""
@@ -393,6 +393,8 @@ async def _asked(house, monkeypatch) -> tuple[fid.HouseKeys, fid.HouseKeys, str]
     monkeypatch.setattr(fp, "ask", ask)
     file_text = ff.make(b, pairing_onion=bytes([9]) * 32, invite_id=os.urandom(16),
                         expires_day=int(time.time() // 86400) + 5, name="B").to_text()
+    if before is not None:
+        await before(b)
     request_id = (await fr.send_request(file_text, local_name="B"))["id"]
     await fr.deliver_pending()
     assert [(r["state"], r["code"]) for r in await fr.list_requests()] == [("sent", "222222")]
@@ -613,12 +615,14 @@ async def test_a_blocks_new_address_waits_for_tor(house, monkeypatch) -> None:
 @requires_db
 async def test_asking_a_house_again_cancels_the_notice_still_queued_for_it(house, monkeypatch) -> None:
     """M3, the sender's half."""
-    b = _other(house.tmp, "b")
-    async with fr._db() as s:
-        await s.execute(text(
-            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, envelope) "
-            "VALUES (:h, 'x', :k, :k, :m, '\\x00')"), {"h": b.house_key, "k": b.session_key, "m": b"\x07" * 16})
-    await _asked(house, monkeypatch)
+    async def queued(b: fid.HouseKeys) -> None:
+        async with fr._db() as s:
+            await s.execute(text(
+                "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, "
+                "envelope) VALUES (:h, 'x', :k, :k, :m, '\\x00')"),
+                {"h": b.house_key, "k": b.session_key, "m": b"\x07" * 16})
+
+    await _asked(house, monkeypatch, before=queued)
     assert await _rows("SELECT 1 FROM friend_houses_goodbyes") == []
 
 
