@@ -26,6 +26,21 @@ a way that would otherwise get reported as a bug.
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with
   "couldn't be drawn for printing".
 
+* **"Which room heard me", with several devices in a room** (needs "Upgrade
+  satellite", and the next app release for phones):
+  * A turn is freed however its command ends, so another device can be woken
+    again at once, and a device asked to listen quietly is told to stop.
+  * Muting, or a call taking the microphone, gives the turn up at once; a
+    command a call cuts into isn't answered into the call.
+  * A room's audio is only ever kept under that room's own recording opt-in,
+    never under the opt-in of a room linked to it.
+  * **Mute on a spare computer now means mute:** muting in the middle of a
+    command cancels it, unless the server had already taken the whole command.
+    It used to be answered with what was said so far.
+  * **Update the server for mute to cover every device in a room.** With an
+    older server, muting a device that is only listening along (another one
+    heard the wake word first) can still have its words used.
+
 * **Documents are read in a locked-down account** (Linux, Windows and Mac
   houses). Chat documents, Word copies, print previews and scans are now
   handled by a throwaway system user with no network and no view of your

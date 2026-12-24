@@ -116,6 +116,11 @@ class Stream:
     pcm: bytearray = field(default_factory=bytearray)
     ended: bool = False
     dropped: bool = False
+    #: The device was muted during the turn: none of it is to be used.
+    muted: bool = False
+    #: Its `quiet_end` came. A stream cut off without one (the link dropped,
+    #: or it never came) may have been muted unheard: it is not used either.
+    clean: bool = False
     done: asyncio.Event = field(default_factory=asyncio.Event)
     #: The room the microphone was in when the stream began.
     room_id: str = ""
@@ -514,10 +519,32 @@ class Arbiter:
         if s is None:
             return
         s.ended = True
+        s.clean = True
         session.quiet_stream = None
-        if s.dropped:
+        if ctrl.get("reason") in ("muted", "call"):
+            s.muted = True
+        if s.dropped or s.muted:
             s.pcm.clear()
+            s.levels.clear()
         s.done.set()
+
+    def mute_stream(self, session: Any, claim: int) -> bool:
+        """The device was muted after (or while) it streamed quietly for
+        ``claim``: the turn uses none of its audio. Only the session's own
+        stream is ever touched."""
+        for t in self.turns:
+            s = t.streams.get(session.satellite_id)
+            # By device, not socket: it may have reconnected since it streamed.
+            if s is None or not s.quiet or s.claim != claim:
+                continue
+            s.muted = s.ended = True
+            s.pcm.clear()
+            s.levels.clear()
+            s.done.set()
+            if getattr(session, "quiet_stream", None) is s:
+                session.quiet_stream = None
+            return True
+        return False
 
     async def on_owner_end(self, session: Any) -> "Handover | None":
         """The owner's ``utterance_end``. None: transcribe the owner's own
@@ -611,6 +638,12 @@ class Handover:
     def room_id(self) -> str:
         return self.stream.room_id
 
+    @property
+    def usable(self) -> bool:
+        """The picked stream ended cleanly and was not muted. Else the turn
+        uses the owner's own capture."""
+        return self.stream.clean and not self.stream.muted
+
     def close(self) -> None:
         """The turn has its audio, or will never read it (timed out, or
         cancelled): the stream is let go."""
@@ -622,7 +655,7 @@ class Handover:
             try:
                 await asyncio.wait_for(self.stream.done.wait(), timeout)
             except asyncio.TimeoutError:
-                log.warning("wake claims: %s's kept stream never ended; using what came",
+                log.warning("wake claims: %s's kept stream never ended",
                             self.satellite_id)
             return bytes(self.stream.pcm)
         finally:

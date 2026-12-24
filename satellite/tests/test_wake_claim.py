@@ -542,3 +542,36 @@ def test_a_revoked_capture_sends_utterance_end_and_does_not_listen_on(monkeypatc
     (end,) = _texts(out, "utterance_end")
     assert end["exit_reason"] == "server_endpoint"
     assert listened == ([] if revoked else [1])
+
+
+def test_mute_stops_a_quiet_stream_and_says_why(monkeypatch):
+    upcoming = W + [USER] * 20 + [*W2, USER]
+
+    def mute(sat, n):
+        if n == 3:
+            sat._muted = True
+            sat._mute_count = 1
+
+    sat, loop = _quiet_with(monkeypatch, upcoming, mute)
+    try:
+        sat._muted = False
+        sat.shutdown_event.wait(0)
+        assert sat._wait_for_wake(_Oww()) is not None
+        out = _sent(sat, loop)
+    finally:
+        loop.close()
+    (end,) = _texts(out, "quiet_end")
+    assert (end["reason"], end["frames"]) == ("muted", 2)   # the third is not sent
+
+
+def test_an_earlier_wake_s_mute_count_cancels_no_later_capture(monkeypatch):
+    sat, loop = _claiming(monkeypatch, [*W, USER], [OWNER])
+    try:
+        sat._woke_mute_count, sat._mute_count = 0, 2
+        sat._begin_utterance("followup")
+        assert sat._utt_mute_count == 2
+        assert sat._wait_for_wake(_Oww()) is True
+        sat._begin_utterance("wake_word")
+        assert sat._utt_mute_count == 2
+    finally:
+        loop.close()

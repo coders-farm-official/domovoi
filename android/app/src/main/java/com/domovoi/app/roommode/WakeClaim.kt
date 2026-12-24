@@ -36,6 +36,18 @@ object WakeClaim {
     const val STOPPED = "stopped"
     /** `capture_cancel` reason. */
     const val MUTED = "muted"
+    const val CALL = "call"
+    /** The `ready.features` name for `capture_cancel`. */
+    const val CANCEL_FEATURE = "capture_cancel"
+
+    /**
+     * A call opened while a capture that began outside it was running, and
+     * the core takes `capture_cancel`: the command is not to be answered
+     * into the call. A command said during a call goes on, and so does one
+     * the core already ended (it is being answered).
+     */
+    fun cancelledByCall(inCall: Boolean, startedInCall: Boolean, serverEnded: Boolean, features: Set<String>): Boolean =
+        inCall && !startedInCall && !serverEnded && CANCEL_FEATURE in features
 
     // satellite/adaptive_gate.py `GateSettings`, the floor's part.
     private const val FLOOR_WINDOW_FRAMES = 2_000 / RoomProtocol.FRAME_MS
@@ -70,12 +82,29 @@ object WakeClaim {
      * stream waits for it. [utt]: the capture `utterance_start` went out
      * for, else null. [revoked]: [claim] was answered `quiet` late.
      */
-    fun stoppedFrame(claim: Int?, revoked: Boolean, utt: Int?): JsonObject? = when {
-        utt != null -> RoomProtocol.captureCancel(claim, utt, MUTED)
-        claim == null -> null
+    fun stoppedFrame(claim: Int?, revoked: Boolean, utt: Int?, reason: String = MUTED): JsonObject? = when {
+        utt != null -> RoomProtocol.captureCancel(claim, utt, reason)
+        // No claim, nothing started: the core brings back what the wake paused.
+        claim == null -> RoomProtocol.captureCancel(null, null, reason)
         revoked -> RoomProtocol.quietEnd(claim, 0, STOPPED)
-        else -> RoomProtocol.captureCancel(claim, null, MUTED)
+        else -> RoomProtocol.captureCancel(claim, null, reason)
     }
+
+    /** `quiet_end`'s reason when the mic gave no frame: [mutedRead] or not. */
+    fun micStopReason(mutedRead: Boolean): String = if (mutedRead) MUTED else STOPPED
+
+    /** A mute this soon after a quiet stream still reaches its turn (the
+     *  longest a turn can go on capturing). */
+    const val QUIET_CLAIM_MUTABLE_MS = 60_000L
+
+    /** What a mute tells the core about a quiet stream already over, so the
+     *  turn still running uses none of it. */
+    fun muteQuietFrame(claim: Int?, sinceMs: Long): JsonObject? =
+        if (claim != null && sinceMs <= QUIET_CLAIM_MUTABLE_MS) {
+            RoomProtocol.captureCancel(claim, null, MUTED)
+        } else {
+            null
+        }
 
     /** Whether the phone listens on (sending nothing) after a capture ended:
      *  the core ended it mid-speech, and the turn is still this phone's. */

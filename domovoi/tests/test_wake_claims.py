@@ -875,3 +875,156 @@ async def test_a_stream_that_ended_before_the_pick_is_cleared_at_it() -> None:
     await arb.on_owner_end(d["k_sat"])
     assert len(stream.pcm) == 0 and stream.levels == []
     assert not [f for f in d["k_phone"].sent if f["type"] in ("capture_keep", "end_capture")]
+
+
+async def test_session_a_picked_stream_that_was_muted_is_not_used(monkeypatch) -> None:
+    seen: list[tuple[bytes, dict]] = []
+
+    async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
+        seen.append((pcm, kw))
+
+    monkeypatch.setattr(StreamSession, "_process_utterance_turn", turn)
+    app = _app()
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    await owner._on_control({**TURNS["claim"], "floor_dbfs": -40.0})
+    await phone._on_control({**TURNS["claim_late"], "floor_dbfs": -40.0})
+    await owner._on_control(TURNS["owner_utterance_start"])
+    wake_claims.arbiter(app).turns[0].winner = "k_phone"
+    await owner._on_audio(VOICE)
+    await phone._on_audio(VOICE)
+    await phone._on_control({**TURNS["quiet_end"], "reason": "muted"})
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    [(pcm, kw)] = seen
+    assert pcm == VOICE and "mic_satellite_id" not in kw
+    assert kw["audio_room_id"] == "kitchen"
+
+
+async def test_session_a_call_that_opens_mid_capture_can_cancel_it(turns, monkeypatch) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control(TURNS["claim"])
+    await owner._on_control(TURNS["owner_utterance_start"])
+    await owner._on_audio(VOICE)
+    # What `_begin_dropin` does to a capture already open.
+    owner.dropin_peer = peer
+    owner._utterance_in_call = True
+    await owner._on_control(TURNS["capture_cancel_call"])
+    assert not owner.utterance_active and owner.audio_buf == bytearray()
+    assert not any(t.capturing for t in wake_claims.arbiter(app).turns)
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    peer.ws.send_bytes = send_bytes
+    await owner._on_audio(VOICE)
+    await _settle(owner)
+    assert heard == [VOICE] and turns == []
+
+
+# ─── mute means mute, for every device of the turn ────────────────────────
+
+
+async def _picked_phone(monkeypatch) -> tuple[Any, StreamSession, StreamSession, list, list]:
+    seen: list[tuple[bytes, dict]] = []
+    false_wakes: list[str | None] = []
+
+    async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
+        seen.append((pcm, kw))
+
+    async def false_wake(self: StreamSession, trigger: str | None, *, audio_bytes: int) -> None:
+        false_wakes.append(trigger)
+
+    monkeypatch.setattr(StreamSession, "_process_utterance_turn", turn)
+    monkeypatch.setattr(StreamSession, "_end_false_wake", false_wake)
+    app = _app()
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    await owner._on_control({**TURNS["claim"], "floor_dbfs": -40.0})
+    await phone._on_control({**TURNS["claim_late"], "floor_dbfs": -40.0})
+    await owner._on_control(TURNS["owner_utterance_start"])
+    wake_claims.arbiter(app).turns[0].winner = "k_phone"
+    await owner._on_audio(VOICE)
+    await phone._on_audio(VOICE)
+    return app, owner, phone, seen, false_wakes
+
+
+async def test_session_muted_pick_and_a_silent_owner_is_a_false_wake(monkeypatch) -> None:
+    _, owner, phone, seen, false_wakes = await _picked_phone(monkeypatch)
+    await phone._on_control({**TURNS["quiet_end"], "reason": "muted"})
+    await owner._on_control({"type": "utterance_end", "utt": 1,
+                             "exit_reason": "no_speech_after_wake"})
+    await _settle(owner)
+    assert seen == [] and false_wakes == ["wake_word"]
+
+
+async def test_session_a_mute_after_the_stream_ended_still_discards_it(monkeypatch) -> None:
+    _, owner, phone, seen, _ = await _picked_phone(monkeypatch)
+    await phone._on_control(TURNS["quiet_end"])
+    await phone._on_control({"type": "capture_cancel", "claim": 3, "reason": "muted"})
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    [(pcm, kw)] = seen
+    assert pcm == VOICE and "mic_satellite_id" not in kw
+
+
+async def test_session_a_mute_reaches_only_its_own_stream(monkeypatch) -> None:
+    app, owner, phone, seen, _ = await _picked_phone(monkeypatch)
+    other = _session(app, "k_tab", "kitchen")
+    await other._on_control({"type": "capture_cancel", "claim": 3, "reason": "muted"})
+    await phone._on_control({"type": "capture_cancel", "claim": 99, "reason": "muted"})
+    await phone._on_control(TURNS["quiet_end"])
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    [(_, kw)] = seen
+    assert kw["mic_satellite_id"] == "k_phone"
+
+
+async def test_session_a_stream_cut_off_by_a_disconnect_is_not_used(monkeypatch) -> None:
+    app, owner, phone, seen, _ = await _picked_phone(monkeypatch)
+    wake_claims.arbiter(app).forget(phone)
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    [(pcm, kw)] = seen
+    assert pcm == VOICE and "mic_satellite_id" not in kw
+
+
+async def test_session_a_finished_stream_survives_a_reconnect(monkeypatch) -> None:
+    app, owner, phone, seen, _ = await _picked_phone(monkeypatch)
+    await phone._on_control(TURNS["quiet_end"])
+    wake_claims.arbiter(app).forget(phone)
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    [(_, kw)] = seen
+    assert kw["mic_satellite_id"] == "k_phone"
+
+
+async def test_session_a_wake_given_up_brings_back_what_it_paused(turns, monkeypatch) -> None:
+    resumed: list[str] = []
+
+    async def resume(self: StreamSession, trigger: str | None) -> None:
+        resumed.append(self.satellite_id)
+
+    monkeypatch.setattr(StreamSession, "_resume_music_after_failed_turn", resume)
+    app = _app()
+    sat = _session(app, "k_sat", "kitchen")
+    await sat._on_control({"type": "capture_cancel", "reason": "muted"})
+    assert resumed == ["k_sat"]
+    await sat._on_control(TURNS["owner_utterance_start"])
+    await sat._on_control({"type": "capture_cancel", "reason": "muted"})
+    assert resumed == ["k_sat"] and sat.utterance_active
+
+
+@pytest.mark.parametrize("how", ["call", "muted_after_a_reconnect"])
+async def test_session_a_quiet_device_s_call_or_late_mute_discards_its_stream(monkeypatch, how) -> None:
+    app, owner, phone, seen, _ = await _picked_phone(monkeypatch)
+    if how == "call":
+        await phone._on_control({**TURNS["quiet_end"], "reason": "call"})
+    else:
+        await phone._on_control(TURNS["quiet_end"])
+        again = _session(app, "k_phone", "kitchen")
+        await again._on_control({"type": "capture_cancel", "claim": 3, "reason": "muted"})
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    [(pcm, kw)] = seen
+    assert pcm == VOICE and "mic_satellite_id" not in kw

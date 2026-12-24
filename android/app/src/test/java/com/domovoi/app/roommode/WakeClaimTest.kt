@@ -175,12 +175,41 @@ class WakeClaimTest {
         assertEquals(RoomProtocol.captureCancel(7, null, "muted"), WakeClaim.stoppedFrame(7, false, null))
         // Answered `quiet` late, nothing started: the quiet stream closes.
         assertEquals(turns["quiet_end_revoked"], WakeClaim.stoppedFrame(3, revoked = true, utt = null))
-        // Nothing claimed, nothing started: nothing to say.
-        assertNull(WakeClaim.stoppedFrame(null, false, null))
+        // Nothing claimed, nothing started: bare, so paused music returns.
+        assertEquals(RoomProtocol.captureCancel(null, null, "muted"), WakeClaim.stoppedFrame(null, false, null))
         // Only to a core that lists it.
         val f = WakeClaim.stoppedFrame(7, false, 1)!!
         assertFalse(RoomProtocol.maySend(f, setOf(WakeClaim.ABILITY)))
         assertTrue(RoomProtocol.maySend(f, setOf(WakeClaim.ABILITY, "capture_cancel")))
+    }
+
+    @Test fun aCallOpeningMidCommandCancelsIt() {
+        val takes = setOf(WakeClaim.ABILITY, "capture_cancel")
+        assertTrue(WakeClaim.cancelledByCall(inCall = true, startedInCall = false, serverEnded = false, features = takes))
+        // No call, a command said during one, one already being answered,
+        // or a core without the frame: it goes on.
+        assertFalse(WakeClaim.cancelledByCall(false, false, false, takes))
+        assertFalse(WakeClaim.cancelledByCall(true, true, false, takes))
+        assertFalse(WakeClaim.cancelledByCall(true, false, true, takes))
+        assertFalse(WakeClaim.cancelledByCall(true, false, false, setOf(WakeClaim.ABILITY)))
+        assertEquals(turns["capture_cancel_call"], WakeClaim.stoppedFrame(7, false, 1, WakeClaim.CALL))
+        val src = engineSource()
+        val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
+        assertEquals(3, capture.split("WakeClaim.cancelledByCall(").size - 1)
+        assertTrue("muteCount.get() != mutesAtWake" in src)
+        assertTrue("startedInCall = true" in src.substringAfter("private fun callCommand("))
+    }
+
+    @Test fun muteReachesAQuietStreamLiveOrOver() {
+        assertEquals("muted", WakeClaim.micStopReason(mutedRead = true))
+        assertEquals("stopped", WakeClaim.micStopReason(mutedRead = false))
+        assertEquals(RoomProtocol.captureCancel(3, null, "muted"), WakeClaim.muteQuietFrame(3, 0L))
+        assertEquals(RoomProtocol.captureCancel(3, null, "muted"), WakeClaim.muteQuietFrame(3, 60_000L))
+        assertNull(WakeClaim.muteQuietFrame(3, 60_001L))
+        assertNull(WakeClaim.muteQuietFrame(null, 0L))
+        val src = engineSource()
+        assertTrue("WakeClaim.micStopReason(n == RoomMic.MUTED)" in src)
+        assertTrue("WakeClaim.muteQuietFrame(" in src.substringAfter("fun setMuted(").substringBefore("\n    }\n"))
     }
 
     @Test fun aRevokedTurnDoesNotListenOn() {
