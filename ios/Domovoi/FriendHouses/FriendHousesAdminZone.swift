@@ -23,7 +23,7 @@ import UniformTypeIdentifiers
 /// (``FhAdminWords/onDashboard``).
 ///
 /// Every name and `last_error` came from another house: shown only through
-/// ``FhPlainText``, as the rest of the folder (`FriendHousesPlainTextTests`).
+/// ``FhPlainText``, as the rest of the folder (`domovoi/tests/test_ios_source_rules.py`).
 struct FhConnectionsTab: View {
 
     let model: ShellModel

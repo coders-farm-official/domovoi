@@ -301,11 +301,14 @@ def test_a_change_starts_only_the_apple_jobs_that_read_it(path: str) -> None:
 _REPO_LITERAL = re.compile(r'"((?:android|domovoi|docs|scripts|web|windows|native)/[^"\\\n]*[^"\\\n/])"')
 
 
-@pytest.mark.parametrize("job, roots", [
-    ("ios", ("ios/Packages/DomovoiKit/Tests",)),
-    ("mac", ("mac/tests/DomovoiMacKitTests", "mac/Sources")),
+# `least`: how many such names the scan finds at the very least; under that it
+# is reading the wrong folder. The Mac's tests open few files: their checks
+# that only compare text are in test_apple_files_agree.py.
+@pytest.mark.parametrize("job, roots, least", [
+    ("ios", ("ios/Packages/DomovoiKit/Tests",), 8),
+    ("mac", ("mac/tests/DomovoiMacKitTests", "mac/Sources"), 4),
 ])
-def test_every_repo_file_the_swift_tests_open_starts_their_job(job: str, roots: tuple[str, ...]) -> None:
+def test_every_repo_file_the_swift_tests_open_starts_their_job(job: str, roots: tuple[str, ...], least: int) -> None:
     rx, missed, seen = _apple_paths(job), [], 0
     for root in roots:
         for source in sorted((REPO_ROOT / root).rglob("*.swift")):
@@ -319,7 +322,7 @@ def test_every_repo_file_the_swift_tests_open_starts_their_job(job: str, roots: 
                     seen += 1
                     if not rx.search(f"{name}/x" if target.is_dir() else name):
                         missed.append(f"{source.relative_to(REPO_ROOT).as_posix()}: {name}")
-    assert seen >= 8, "the scan found too little to prove anything"
+    assert seen >= least, "the scan found too little to prove anything"
     assert not missed, f"add these to ci.yml's {job} paths:\n" + "\n".join(sorted(set(missed)))
 
 

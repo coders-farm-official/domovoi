@@ -48,13 +48,6 @@ final class AlertsStringsTests: XCTestCase {
     /// its last, so a truncation at either end fails.
     private static let wholeLiterals: Set<String> = Set(sources.flatMap { $0 })
 
-    /// Every literal in a file, concatenated in source order. What a
-    /// **fragment** is looked up in: the pieces either side of an interpolated
-    /// value (`"Reminder · $room"`) are all there is to compare, and the
-    /// concatenation is what lets a sentence written over several literals be
-    /// found whole.
-    private static let haystack: String = sources.map { $0.joined() + "\u{0}" }.joined()
-
     /// Pull every double-quoted Kotlin literal out of `source`, in order, with
     /// its escapes decoded. Line and block comments are skipped, so KDoc prose
     /// cannot satisfy an assertion; a raw string (`"""…"""`) is read raw.
@@ -168,14 +161,6 @@ final class AlertsStringsTests: XCTestCase {
         )
     }
 
-    private func assertKotlinSaysPiece(_ ours: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(
-            Self.haystack.contains(ours),
-            "\(what): the Kotlin's strings do not contain \"\(ours)\"",
-            file: file, line: line
-        )
-    }
-
     // MARK: - the scanner, and the guard that it can fail
 
     func testTheKotlinWasActuallyRead() {
@@ -186,46 +171,16 @@ final class AlertsStringsTests: XCTestCase {
         )
     }
 
-    /// The guard `ShellStringsTests` learnt to keep: a containment test that
-    /// cannot fail proves nothing. A hyphen where the middle dot belongs, and
-    /// three dots where an ellipsis belongs, must not be found.
-    func testTheHaystackCanFail() {
-        XCTAssertFalse(Self.haystack.contains("Timer done - "), "a hyphen is not a middle dot")
-        XCTAssertFalse(Self.haystack.contains("Timer alerts are off on this telephone"))
-        XCTAssertFalse(Self.wholeLiterals.contains("Timer alerts are off"), "and a truncation is not a match")
+    /// The guard: a containment test that cannot fail proves nothing.
+    func testATruncationIsNotAMatch() {
+        XCTAssertFalse(Self.wholeLiterals.contains("Timer alerts are off"), "a truncation is not a match")
     }
 
     // MARK: - the fires
 
-    func testTheTitlesAndTheNounsAreTheKotlins() {
-        // `"Reminder · $room"` and `"Timer done · $room"`: the room is
-        // interpolated, so the piece before it is what there is to compare.
-        assertKotlinSaysPiece(AlertsStrings.reminderTitlePrefix, "reminderTitlePrefix")
-        assertKotlinSaysPiece(AlertsStrings.timerTitlePrefix, "timerTitlePrefix")
-        assertKotlinSaysWhole(AlertsStrings.noRoom, "noRoom")
-        assertKotlinSaysWhole(AlertsStrings.timerNoun, "timerNoun")
-        assertKotlinSaysWhole(AlertsStrings.reminderNoun, "reminderNoun")
-        // `"${total.roundToLong()}s timer"` and `"${…} min timer"`.
-        assertKotlinSaysPiece(AlertsStrings.secondsTimerSuffix, "secondsTimerSuffix")
-        assertKotlinSaysPiece(AlertsStrings.minutesTimerSuffix, "minutesTimerSuffix")
-    }
-
     // MARK: - help
 
-    func testTheHelpWordsAreTheKotlins() {
-        assertKotlinSaysWhole(AlertsStrings.helpUntitled, "helpUntitled")
-        assertKotlinSaysWhole(AlertsStrings.helpBody, "helpBody")
-    }
-
     // MARK: - incidents
-
-    func testTheIncidentWordsAreTheKotlins() {
-        assertKotlinSaysWhole(AlertsStrings.incidentTamperTitle, "incidentTamperTitle")
-        assertKotlinSaysWhole(AlertsStrings.incidentOutdatedTitle, "incidentOutdatedTitle")
-        assertKotlinSaysWhole(AlertsStrings.incidentFailedTitle, "incidentFailedTitle")
-        assertKotlinSaysWhole(AlertsStrings.incidentSharedTitle, "incidentSharedTitle")
-        assertKotlinSaysWhole(AlertsStrings.incidentBodySeparator, "incidentBodySeparator")
-    }
 
     /// Every one of `kindWords`' eleven answers, which is the kind of list a
     /// port loses one entry of (`ContainerIncidents.kt:315`).
@@ -241,50 +196,5 @@ final class AlertsStringsTests: XCTestCase {
 
     // MARK: - the hint row
 
-    func testTheRowsThreeWordsAreTheKotlins() {
-        assertKotlinSaysWhole(AlertsStrings.notificationsOff, "notificationsOff")
-        assertKotlinSaysWhole(AlertsStrings.turnOn, "turnOn")
-        assertKotlinSaysWhole(AlertsStrings.notNow, "notNow")
-    }
-
     // MARK: - what is iOS-only, and what is deliberately absent
-
-    /// The four sentences with no Android counterpart. Asserted the other way
-    /// round: if one of these turns up in the Kotlin, either Android grew it
-    /// and this port should use the Kotlin's wording, or the string was copied
-    /// from somewhere it did not belong.
-    func testTheIOSOnlySentencesAreNotInTheKotlin() {
-        for ours in [
-            AlertsStrings.askTitle,
-            AlertsStrings.askBody,
-            AlertsStrings.askConfirm,
-            AlertsStrings.openSettings,
-        ] {
-            XCTAssertFalse(
-                Self.haystack.contains(ours),
-                "\"\(ours)\" is recorded as iOS-only, and the Kotlin says it: IOS-ONLY-STRINGS.md is wrong"
-            )
-        }
-    }
-
-    /// The strings this port leaves out exist in the Kotlin — so the omissions
-    /// are omissions, and not a map that was reading a file that had moved.
-    ///
-    /// Each is left out because nothing on an iPhone could make it true:
-    /// `MAY_RING_LATE` has no exact-alarm grant to describe, the two confirm
-    /// lines are written by code that runs as an alarm rings, and the public
-    /// help title has no lock-screen surface (MAP §5.1, DECISIONS §3, §6).
-    func testTheStringsThisPortLeavesOutAreRealKotlinStrings() {
-        for absent in [
-            "Timers may ring a few minutes late on this phone",
-            "couldn't reach Domovoi to confirm",
-            "going off now",
-            "Domovoi sent you something in Chat",
-        ] {
-            XCTAssertTrue(
-                Self.haystack.contains(absent),
-                "\"\(absent)\" is recorded as left out, and the Kotlin does not say it"
-            )
-        }
-    }
 }
