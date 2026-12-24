@@ -85,14 +85,19 @@ _WEB_GATES: dict[str, Any] = {
     "satellite_adoption_enabled": False,
 }
 
+#: In ``env`` of a record: .env couldn't be read (or the line is too long to
+#: keep), so a later difference says nothing and the hold stays.
+_UNKNOWN = 0
+_MAX_ENV_CHARS = 200
+
 RETRY_SEC = 30.0
 _MAX_BYTES = 4096
 _RUN_DIR = "/run/domovoi"
 
 # name -> the value held that .env doesn't have.
 _HELD: dict[str, Any] = {}
-# name -> the .env line's value when it was held.
-_ENV_AT: dict[str, str | None] = {}
+# name -> the .env line's value when it was held (None: no line; _UNKNOWN).
+_ENV_AT: dict[str, str | int | None] = {}
 # Which change of _HELD this is, so the web can drop an older snapshot.
 _EPOCH = uuid.uuid4().hex
 _SEQ = 0
@@ -274,13 +279,21 @@ def record_paths() -> list[tuple[Path, bool]]:
     return out
 
 
-def _env_value(name: str) -> str | None:
+def _env_value(name: str) -> str | int | None:
     from domovoi import config_env_writer
 
     try:
-        return config_env_writer.get_value(name)
+        value = config_env_writer.get_value(name)
     except (OSError, ValueError):
-        return None
+        return _UNKNOWN
+    return _UNKNOWN if value is not None and len(value) > _MAX_ENV_CHARS else value
+
+
+def _decided_again(name: str, before: object) -> bool:
+    """Whether ``name``'s .env line is known to differ from what it was when
+    held: somebody has decided again."""
+    now = _env_value(name)
+    return before != _UNKNOWN and now != _UNKNOWN and now != before
 
 
 def _read(path: Path) -> tuple[int, dict[str, Any]] | None:
@@ -306,17 +319,18 @@ def _newest() -> tuple[int, dict[str, Any]]:
     return max(found, key=lambda r: r[0]) if found else (0, {})
 
 
-def _still_wanted(entries: Mapping[str, Any]) -> dict[str, tuple[Any, str | None]]:
-    out: dict[str, tuple[Any, str | None]] = {}
+def _still_wanted(entries: Mapping[str, Any]) -> dict[str, tuple[Any, str | int | None]]:
+    out: dict[str, tuple[Any, str | int | None]] = {}
     for name, entry in entries.items():
         if not isinstance(entry, dict) or not _safe(str(name), entry.get("value")):
             continue
         before = entry.get("env")
-        now = _env_value(str(name))
-        # Changed since it was held: somebody has decided again.
-        if now is not None and now != before:
+        if not (before is None or isinstance(before, str)):
+            before = _UNKNOWN
+        if _decided_again(str(name), before):
+            log.info("settings: %s changed in .env since it was held; the file decides", name)
             continue
-        out[str(name)] = (entry["value"], before if isinstance(before, str) else None)
+        out[str(name)] = (entry["value"], before)
     return out
 
 
@@ -339,6 +353,9 @@ def write_record() -> None:
         "held": {n: {"value": v, "env": _ENV_AT.get(n)} for n, v in _HELD.items()},
     }).encode("utf-8")
     written: list[bool] = []
+    if len(body) > _MAX_BYTES:  # couldn't be read back
+        log.warning("held settings: too much to note down")
+        paths = []
     for path, durable in paths:
         tmp = None
         try:
@@ -358,6 +375,29 @@ def write_record() -> None:
                 except OSError:
                     pass
     _kept = "all" if any(written) else "restart" if written else ""
+
+
+def is_owner() -> bool:
+    """Whether this process is the one that saves and notes what is held (the
+    core, after :func:`load`)."""
+    return _owner
+
+
+def adopt_record() -> dict[str, Any]:
+    """A process that only reads (the dashboard, a one-off command): hold
+    what the record says."""
+    for name, value in recorded().items():
+        _put(name, value)
+    return held_all()
+
+
+def how_long() -> str:
+    """One sentence for the house check: what a restart does."""
+    if _kept == "all":
+        return "It stays that way through restarts."
+    if _kept == "restart":
+        return "It goes back if the computer restarts before the disk problem is fixed."
+    return "It goes back at the next restart unless the disk problem is fixed."
 
 
 def kept() -> str:
@@ -393,7 +433,9 @@ def save_held(settings: Any) -> bool:
     back over the newer value."""
     from domovoi import config_env_writer
 
-    release([name for name, value in held_all().items() if getattr(settings, name, None) != value])
+    release([name for name, value in held_all().items()
+             if getattr(settings, name, None) != value
+             or (name in _ENV_AT and _decided_again(name, _ENV_AT[name]))])
     if not _HELD:
         return True
     try:
@@ -450,4 +492,4 @@ def restart_refusal(mode: str, *, anyway: bool) -> tuple[str, bool] | None:
     lasts = all(on_record.get(n) == v for n, v in _HELD.items())
     then = ("They stay as they are through the restart." if lasts
             else "They will go back to how they were (switched-off things come back on).")
-    return f"Not saved yet: {labels(_HELD)}. {then} Restart anyway?", True
+    return f"Not saved yet: {labels(_HELD)}. {then} The dashboard can restart anyway.", True

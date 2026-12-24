@@ -532,3 +532,41 @@ def test_the_units_keep_run_domovoi_across_restarts() -> None:
     update = (linux / "apply-update.sh").read_text(encoding="utf-8")
     assert "\n  reconcile_runtime_dir\n" in update
     assert "RuntimeDirectoryPreserve=yes\\n" in update
+
+
+@pytest.mark.asyncio
+async def test_the_windows_update_hears_what_is_held(house) -> None:
+    from domovoi import windows_side
+
+    off_switches.load(settings)
+    off_switches.hold("internet_access", "never")
+    off_switches._HELD.clear()  # DomovoiHost's own process: only the record
+    said = await windows_side.linux_update()
+    assert said["ok"] is False and "Internet" in said["error"]
+
+
+def test_a_hold_made_while_env_could_not_be_read_stays(house, monkeypatch) -> None:
+    house["env"].write_bytes(b"DROPIN_ENABLED=\xff\n")
+    off_switches.load(settings)
+    off_switches.hold("dropin_enabled", False)
+    _restart(monkeypatch)
+    house["env"].write_text("DROPIN_ENABLED=true\n", encoding="utf-8")
+    assert off_switches.recorded() == {"dropin_enabled": False}
+
+
+def test_the_retry_leaves_a_later_hand_edit_alone(house) -> None:
+    writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
+    off_switches.load(settings)
+    settings.dropin_enabled = False
+    off_switches.hold("dropin_enabled", False)
+    house["env"].write_text("DROPIN_ENABLED=1\n", encoding="utf-8")
+    assert off_switches.save_held(settings) is True
+    assert house["env"].read_text(encoding="utf-8") == "DROPIN_ENABLED=1\n"
+
+
+@pytest.mark.asyncio
+async def test_the_speech_watchdog_can_still_restart(house, systemd) -> None:
+    from domovoi import self_restart
+
+    await _hold_dropin(house)
+    assert (await self_restart.restart(restart_anyway=True))["ok"] is True

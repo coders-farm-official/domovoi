@@ -403,7 +403,8 @@ async def restart(*, restart_anyway: bool = False) -> dict:
     from domovoi.config import settings
 
     if off_switches.held_all():
-        off_switches.save_held(settings)
+        if off_switches.is_owner():
+            off_switches.save_held(settings)
         refusal = off_switches.restart_refusal(mode, anyway=restart_anyway)
         if refusal is not None:
             return {"ok": False, "mode": mode, "units": units, "delay_sec": None,

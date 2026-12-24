@@ -66,7 +66,7 @@ def home_problems_visibility() -> str:
     live = (get_cached_snapshot() or {}).get("home_problems_visibility")
     if live in HOME_PROBLEMS_VISIBILITY_CHOICES:
         return live
-    return core_settings.home_problems_visibility
+    return off_switches.held("home_problems_visibility", core_settings.home_problems_visibility)
 
 
 @router.get("/config", response_model=ConfigResponse)

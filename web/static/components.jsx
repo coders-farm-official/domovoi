@@ -1852,7 +1852,7 @@ const restartDomovoiServer = async ({ core, fire, question, plain = false, confi
     // Something is switched off but not saved: the server says what, and
     // asks before it restarts.
     if (res && res.needs_confirm) {
-      if (!await askConfirm(res.error, { confirmLabel: 'Restart anyway' })) return false;
+      if (!await askConfirm(`${res.error} Restart anyway?`, { confirmLabel: 'Restart anyway' })) return false;
       res = await apiPost('/api/config/version/restart', { restart_anyway: true });
     }
     if (res && res.ok) {

@@ -397,7 +397,11 @@ def _load_held_off_switches() -> None:
     off_switches.save_held(settings)
     if held.get("internet_access") == "never":
         # settings was built from the old answer: follow "never" instead.
-        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        from domovoi import config as config_mod
+
+        if not os.environ.get("HF_HUB_OFFLINE"):
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            config_mod.HF_HUB_OFFLINE_SET_BY_PROFILE = True  # not set by hand
         internet_profile.apply_answer(saved_answer, "never")
 
 
@@ -3395,8 +3399,14 @@ async def admin_offline_kit_update_apply(sid: str) -> dict[str, Any]:
     """Every file is here: check the release, move the checkout to the
     kit's release and start the update unit with the kit as its source."""
     await container_freeze.require_unfrozen("offline_kit")
-    from domovoi import kit_update, self_restart
+    from domovoi import kit_update, off_switches, self_restart
 
+    # Before the checkout moves: the restart after it would be refused.
+    async with app.state.config_apply_lock:
+        if off_switches.held_all() and not off_switches.save_held(settings):
+            raise HTTPException(status_code=409, detail=(
+                f"Not saved yet: {off_switches.labels(off_switches.held_all())}. "
+                "Free up disk space, then update."))
     try:
         view = await asyncio.to_thread(kit_update.prepare_apply, sid)
     except kit_update.Refusal as e:

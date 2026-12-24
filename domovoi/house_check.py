@@ -486,7 +486,7 @@ async def check_unsaved_settings(*, admin: bool) -> Check | None:
     if not held:
         return None
     names = join_words([FIELD_BY_NAME[n].label if n in FIELD_BY_NAME else n for n in held])
-    text = (f"not saved yet: {names}. It goes back at the next restart unless the disk problem is fixed."
+    text = (f"not saved yet: {names}. {off_switches.how_long()}"
             if admin else "a settings change isn't saved yet; an admin can see which.")
     return Check("unsaved_settings", "settings", WARN, text,
                  say="A settings change isn't saved yet, because the server couldn't write it.",
