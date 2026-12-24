@@ -112,8 +112,9 @@ def _zip_flag(path: Path) -> str:
             flag = "locked" if z.encrypted else "none"
             # Where each member ends: at the next one's start.
             starts = sorted({zi.header_offset for zi in z.zf.infolist()})
-            ends = dict(zip(starts, starts[1:]))
+            ends = dict(zip(starts, starts[1:] + [path.stat().st_size]))
             read: set[int] = set()
+            heads = 0
             for zi in z.zf.infolist():
                 if zi.is_dir():
                     continue
@@ -130,6 +131,12 @@ def _zip_flag(path: Path) -> str:
                     flag = worst(flag, "nested")
                 if zi.flag_bits & 0x1 or zi.file_size < 2:
                     continue                    # locked: its bytes can't be read
+                # Each byte of the file is read for one member only: entries
+                # that share bytes, or run into the next, can't be checked.
+                if zi.header_offset in read or zi.compress_size > ends[zi.header_offset] - zi.header_offset:
+                    flag = worst(flag, "nested")
+                    continue
+                read.add(zi.header_offset)
                 try:
                     # Only the first bytes are inflated (never the whole part).
                     if safe.bounded_method(zi):
@@ -138,11 +145,10 @@ def _zip_flag(path: Path) -> str:
                     else:
                         # Never fully checked; still a program if it starts as one.
                         flag = worst(flag, "nested")
-                        # Entries that share one member's bytes are read once.
-                        if zi.header_offset in read or len(read) >= _MAX_HEADS:
+                        if heads >= _MAX_HEADS:
                             continue
-                        read.add(zi.header_offset)
-                        head = safe.read_head(path, zi, _HEAD, end=ends.get(zi.header_offset))
+                        heads += 1
+                        head = safe.read_head(path, zi, _HEAD, end=ends[zi.header_offset])
                 except Exception:  # noqa: BLE001 - zlib, bz2, lzma and zstd each raise their own
                     flag = worst(flag, "nested")
                     continue

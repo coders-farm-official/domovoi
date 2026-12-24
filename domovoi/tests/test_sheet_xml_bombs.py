@@ -101,6 +101,65 @@ def test_a_dtd_in_any_part_is_refused(tmp_path, part, encoding):
         safe.check_for_library(path, "workbook")
 
 
+def test_the_web_process_never_parses_the_xml(tmp_path):
+    """The parser itself keeps every unclosed tag: 16 MiB of them grew the
+    web process by 600 MiB when the check ran there."""
+    rng = random.Random(2)
+    nested = b"".join(b"<a>" * 300 + _padding(rng) for _ in range(16 * MIB // 1000))
+    path = _workbook(tmp_path / "x.xlsx", **{"xl/styles.xml": nested})
+    with grown() as peak:
+        documents._assert_xlsx_fits(path)
+    assert peak[0] < 100 * MIB, peak[0] // MIB
+    with grown() as peak, pytest.raises(HTTPException) as e:
+        documents._read_workbook_model(path)
+    assert e.value.status_code in (413, 415, 422)
+    assert peak[0] < 100 * MIB, peak[0] // MIB
+
+
+def test_a_pictures_plain_doctype_is_allowed_and_one_with_declarations_is_not(tmp_path):
+    plain = (b'<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+             b'"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg/>')
+    path = _workbook(tmp_path / "x.xlsx", **{"xl/media/image1.svg": plain})
+    safe.check_for_library(path, "workbook")
+    for name, data in (("xl/media/image1.svg", b'<!DOCTYPE svg [<!ENTITY a "x">]><svg/>'),
+                       ("xl/styles.xml", plain)):
+        with pytest.raises(safe.Refused, match="entity declarations"):
+            safe.check_for_library(_workbook(tmp_path / "y.xlsx", **{name: data}), "workbook")
+
+
+def test_a_save_the_disk_refuses_is_an_os_error_here(tmp_path, monkeypatch):
+    _stand_in(monkeypatch, "import json, sys, pathlib; (pathlib.Path(sys.argv[1]) / 'result.json')"
+                           ".write_text(json.dumps({'os_error': [13, 'Permission denied']}))")
+    with pytest.raises(PermissionError):
+        sheet_runner.run("save_grid", tmp_path / "x.xlsx", rows=[])
+
+
+def test_the_sweep_takes_the_workers_temporary_folder():
+    from web.backend.api import chat_doc_jobs
+
+    assert "domovoi-sheet-" in chat_doc_jobs.TEMP_PREFIXES
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED])
+def test_entries_that_share_bytes_are_read_once_whatever_the_method(tmp_path, monkeypatch, method):
+    path = tmp_path / "x.zip"
+    with zipfile.ZipFile(path, "w", method) as z:
+        for i in range(20):
+            z.writestr(f"part{i:02}", b"hello " * 50)
+    raw = bytearray(path.read_bytes())
+    at = raw.find(b"PK\x01\x02")
+    while at >= 0:
+        raw[at + 42:at + 46] = bytes(4)
+        at = raw.find(b"PK\x01\x02", at + 4)
+    path.write_bytes(bytes(raw))
+    opened = []
+    real = zipfile.ZipFile.open
+    monkeypatch.setattr(zipfile.ZipFile, "open",
+                        lambda self, *a, **k: opened.append(1) or real(self, *a, **k))
+    assert file_flags.of_file(path) == "nested"
+    assert len(opened) == 1
+
+
 def test_a_part_that_is_not_xml_is_let_through(tmp_path):
     path = _workbook(tmp_path / "x.xlsx", **{
         "xl/media/image1.png": b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 40,

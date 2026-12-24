@@ -89,7 +89,7 @@ def run(op: str, target: Path, **args: Any) -> Any:
     cap = memory_bytes()
     try:
         request = {"op": op, "path": str(Path(target).resolve()), "args": args,
-                   "max_open_cells": sheet_workbook.MAX_OPEN_CELLS,
+                   "max_open_cells": sheet_workbook.MAX_OPEN_CELLS, "max_result_bytes": MAX_RESULT_BYTES,
                    "memory_bytes": cap, "cpu_seconds": int(TIMEOUT_SEC)}
         (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
@@ -118,6 +118,11 @@ def run(op: str, target: Path, **args: Any) -> Any:
         # A save that was stopped half way leaves its temporary file.
         for left in Path(target).parent.glob(f".{_glob_escape(Path(target).name)}.saving-*"):
             left.unlink(missing_ok=True)
+        if isinstance(result, dict) and "os_error" in result:
+            # As the save would have raised it here (a locked or read-only
+            # file, a full disk): the routes turn that into their own answer.
+            number, text = result["os_error"]
+            raise OSError(number, text, str(target))
         if isinstance(result, dict) and "status" in result:
             raise HTTPException(status_code=int(result["status"]), detail=result.get("detail"))
         if isinstance(result, dict) and result.get("error"):

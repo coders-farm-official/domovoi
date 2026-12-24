@@ -17,15 +17,23 @@ from typing import Any
 
 
 def _do(op: str, path: Path, args: dict[str, Any], max_open_cells: int) -> Any:
-    from web.backend.api import sheet_workbook
+    from fastapi import HTTPException
 
+    from domovoi.doc_extract import safe
+    from web.backend.api import documents, sheet_workbook
+
+    try:
+        safe.check_for_library(path, "workbook")     # the XML too, under the cap
+    except safe.Refused as e:
+        # A file openpyxl can't open either is answered in the operation's
+        # own words.
+        if documents._zipfile_opens(path):
+            raise HTTPException(status_code=422, detail=f"{path.name} can't be opened here. {e}") from e
     sheet_workbook.MAX_OPEN_CELLS = max_open_cells
     if op == "workbook":
         return sheet_workbook.read_xlsx(path)
     if op == "values":
         return sheet_workbook.read_xlsx_values_only(path)
-    from web.backend.api import documents
-
     if op == "grid":
         return documents._xlsx_grid(path)
     if op == "save_grid":
@@ -42,7 +50,10 @@ def main(argv: list[str]) -> int:
     from domovoi.doc_extract import limits
 
     def done(result: dict[str, Any]) -> int:
-        (d / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        text = json.dumps(result)             # ASCII: its length is its size
+        if len(text) > int(req["max_result_bytes"]):
+            text = json.dumps({"too_big": True})
+        (d / "result.json").write_text(text, encoding="utf-8")
         return 0
 
     try:
@@ -51,6 +62,10 @@ def main(argv: list[str]) -> int:
         # macOS takes no such cap: the parent watches the size instead.
         if sys.platform != "darwin":
             return done({"error": "LimitError"})
+        import resource
+
+        seconds = int(req["cpu_seconds"])
+        resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 5))
     from fastapi import HTTPException
 
     try:
@@ -60,6 +75,8 @@ def main(argv: list[str]) -> int:
         return done({"status": e.status_code, "detail": e.detail})
     except MemoryError:
         return done({"too_big": True})
+    except OSError as e:
+        return done({"os_error": [e.errno, e.strerror]})
     except Exception as e:  # noqa: BLE001 — a damaged workbook
         # Only the kind: the text can quote the file.
         return done({"error": type(e).__name__})

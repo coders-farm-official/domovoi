@@ -1198,7 +1198,8 @@ def _assert_xlsx_fits(target: Path) -> None:
             f"to more than {_XLSX_MAX_INFLATED_BYTES // (1024 * 1024)} MiB.",
         )
     try:
-        safe.check_for_library(target, "workbook")
+        # The zip alone here; the XML in it is read in the sheet worker.
+        safe.check_for_library(target, "workbook", xml=False)
     except safe.Refused as e:
         raise HTTPException(status_code=422, detail=f"{target.name} can't be opened here. {e}") from e
 

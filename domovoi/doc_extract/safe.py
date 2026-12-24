@@ -221,6 +221,11 @@ def read_head(path: Path | str, zi: zipfile.ZipInfo, n: int = 8, *, end: int | N
         return out
 
 
+def _refuse_subset(_name: str, _system: str, _public: str, has_internal_subset: int) -> None:
+    if has_internal_subset:
+        raise _EntityRefused()
+
+
 class _PartXml:
     """One part, fed to a refusing expat parser a piece at a time: a
     DOCTYPE or an entity declaration is refused whatever the part is called
@@ -239,6 +244,10 @@ class _PartXml:
         self.rooted = self.dead = False
         self.parser = expat.ParserCreate()
         _harden(self.parser)
+        if self.name.endswith(".svg"):
+            # A picture's standard DOCTYPE names an outside file and declares
+            # nothing: allowed. One with declarations of its own is not.
+            self.parser.StartDoctypeDeclHandler = _refuse_subset
         self.parser.StartElementHandler = self._root
 
     def _root(self, *_args: object) -> None:
@@ -293,7 +302,7 @@ def _part_pieces(f: "object", zi: zipfile.ZipInfo, start: int, what: str) -> Ite
                 break
 
 
-def check_for_library(path: Path | str, what: str = "document") -> None:
+def check_for_library(path: Path | str, what: str = "document", *, xml: bool = True) -> None:
     """For a zip about to be read by code that calls ``ZipFile.read``
     (openpyxl): refuse a part packed by an unbounded method, parts whose
     compressed bytes overlap or aren't all in the file, and a Deflate part
@@ -301,9 +310,13 @@ def check_for_library(path: Path | str, what: str = "document") -> None:
     part over :data:`LIBRARY_MAX_PART`, parts over
     :data:`LIBRARY_MAX_UNZIPPED` in all and the ratio rule; and any part with
     a DOCTYPE or an entity declaration (:class:`_PartXml`). Reads a piece at
-    a time and keeps nothing; each byte of the file at most once. It does
-    not bound what a library BUILDS from honest XML (millions of empty
-    elements): the caller runs that library in a memory-capped process."""
+    a time and keeps nothing; each byte of the file at most once.
+
+    The XML pass is NOT bounded in memory (the parser keeps every open tag
+    and every new name: 24 MiB of unclosed tags took 0.9 GiB), and neither
+    is what a library builds from honest XML. A caller with ``xml=True``,
+    and the library after it, runs in a memory-capped process; the web
+    process passes ``xml=False`` (the zip checks alone)."""
     damaged = Refused(f"That {what} is damaged and couldn't be read.")
     precheck_zip(path, what)
     try:
@@ -328,10 +341,12 @@ def check_for_library(path: Path | str, what: str = "document") -> None:
                 end = start + zi.compress_size
                 if zi.flag_bits & 0x1:
                     continue         # locked: no library here has the password
-                xml = _PartXml(zi.filename, what)
+                parser = _PartXml(zi.filename, what) if xml else None
                 for piece in _part_pieces(f, zi, start, what):
-                    xml.feed(piece)
-                xml.feed(b"", final=True)
+                    if parser:
+                        parser.feed(piece)
+                if parser:
+                    parser.feed(b"", final=True)
     except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, zlib.error) as e:
         raise damaged from e
 
