@@ -906,10 +906,10 @@ class Settings(BaseSettings):
     # answer, has just connected, or has just finished speaking. Replies,
     # captures, calls and wake-word recording are always waited out.
     timer_announce_busy_wait_sec: float = 45.0
-    # A room still busy after this long skips the announcement
-    # (busy_timeout); the phone and the dashboard still show it. A call
-    # never counts: the announcement is said over it after a short wait.
-    timer_announce_max_wait_sec: float = 300.0
+    # A room still busy after this long is interrupted and told: a timer or
+    # reminder is never skipped. A call never counts: the announcement is
+    # said over it after a short wait of its own.
+    timer_announce_max_wait_sec: float = 45.0
     # How long fired timers and reminders, and where they were heard, are
     # kept (timer_fires). Pruned hourly by the timer watcher.
     timer_fire_retention_days: int = 7
