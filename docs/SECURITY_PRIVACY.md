@@ -4647,6 +4647,22 @@ either way. A request this house sent can be taken back before it is
 accepted, and a friend file naming a key another friend already uses is
 refused.
 
+**Taking a request back closes their way in at once.** The other house can't
+accept it any more. A request that has expired is the same: a late accept is
+neither taken nor acknowledged. A house that had already pressed **Accept**
+listed this one, and finds out from its own side: an accept that is refused for
+3 days (50 tries), or can't get through for 14 days (200 tries), is given up,
+that house stops listing this one, tells its admin why, and queues the removal
+notice in case this house did list it. A house that has been heard from since
+accepting is never given up. **Blocking can't be refused:** the block is
+recorded and obeyed first, and the cleanup follows.
+
+**Two houses can still disagree** in these cases: the other house runs a
+Domovoi older than this (it keeps listing you; an accept it couldn't deliver
+it just drops); it can't be reached for the seven days a removal notice is kept;
+or it was blocked (blocking tells it nothing). Removing the house from the list
+puts this side right.
+
 **Messages.** There is one inbox for the whole house; Domovoi has no
 per-person sign-in, so per-person inboxes wait for one. Every message is
 **signed** by the house that sent it, and a saved copy of a conversation
@@ -4674,15 +4690,15 @@ to the chat model.
 Removing a friend keeps the conversation, marked "no longer a friend", so
 it can be read or exported before it is deleted.
 
-**Removing tells the other house (1.6.0).** Before anything here is torn
-down, this house sends the friend one signed notice (an envelope of its own
+**Removing tells the other house (1.6.0).** In the same step as the removal,
+this house queues the friend one signed notice (an envelope of its own
 kind, signed under its own context, with no content but its version): the
 other house learns only that this house removed it, and when (it already
 knows who this house is). It drops the friendship on its side and shows
 "<house> removed you as a friend"; messages, shared photos and files that
-already arrived stay at both houses, and shares still on their way end. The
-notice is tried for a few seconds while the friend's keys are still here;
-an offline friend gets it when it comes back, for at most seven days, during
+already arrived stay at both houses, and shares still on their way end (here
+with the removal, there when the notice arrives). The
+notice is sent at once; an offline friend gets it when it comes back: it is tried again, at most every six hours, for seven days, during
 which this house keeps only what reaching that one house takes (its keys,
 Tor's client key for its onion, how it accepts calls, and the signed
 notice), never a way for it to reach this house. Only a house that said it

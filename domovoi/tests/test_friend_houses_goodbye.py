@@ -35,6 +35,7 @@ from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import listener as fl
 from domovoi.friend_houses import messages as fm
 from domovoi.friend_houses import session as fs
+from domovoi.friend_houses import store
 from domovoi.friend_houses import shares
 from domovoi.tests.conftest import requires_db
 from domovoi.tests.test_friend_houses_messages import house  # noqa: F401
@@ -402,7 +403,8 @@ async def test_blocking_sends_nothing(house, monkeypatch) -> None:  # noqa: F811
         return None
 
     monkeypatch.setattr(blocking, "_service", lambda: SimpleNamespace(reconcile=reconcile,
-                                                                     move_to_new_address=reconcile))
+                                                                     move_to_new_address=reconcile,
+                                                                     apply_soon=reconcile))
     await blocking.block("fthem", new_address=False)
     assert calls == [] and await _goodbyes() == []
 
@@ -452,6 +454,56 @@ async def test_an_offline_friend_gets_the_notice_when_it_comes_back(
             "expires_at) VALUES (:h, 'x', :k, :k, :m, '\\x00', now() - interval '1 minute')"),
             {"h": secrets.token_bytes(32), "k": secrets.token_bytes(32), "m": secrets.token_bytes(16)})
     assert await goodbye.deliver() == 0 and await _goodbyes() == []
+
+
+async def test_a_day_away_and_a_restart_later_the_notice_arrives_and_they_drop_us(
+        tmp_path, house, monkeypatch, capsys) -> None:  # noqa: F811
+    await _proto(4)
+
+    async def offline(*a, **k):
+        raise fc.Unreachable("onion descriptor not found")
+
+    real_open = fc.open_session
+    monkeypatch.setattr(fc, "open_session", offline)
+    assert await _unfriend()
+    for _ in range(20):  # a day of backed-off tries
+        async with fm._db() as s:
+            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+        await goodbye.deliver()
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now() + interval '6 hours', "
+                             "created_at = created_at - interval '1 day', expires_at = expires_at - interval '1 day'"))
+    assert await goodbye.deliver() == 0 and len(await _goodbyes()) == 1
+    # A restart: what was waiting is in the database, and is due at once.
+    goodbye._IN_FLIGHT.clear()
+    await goodbye.try_all_again()
+    monkeypatch.setattr(fc, "open_session", real_open)
+    state = _their_listener(tmp_path, house.them, house.us, pq_ok=True)
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    _dial_into(monkeypatch, server.sockets[0].getsockname()[1], house, hybrid_first=True, calls=[])
+    seen: list = []
+    stop = asyncio.Event()
+    async with server:
+        task = asyncio.create_task(_their_core(state, capsys, seen, stop))
+        try:
+            assert await goodbye.deliver() == 1
+        finally:
+            stop.set()
+            await task
+    assert await _goodbyes() == []
+    notice = next(e for e in seen if e["event"] == "unfriend")
+    # Now this database is theirs: they still list us, and the notice ends it.
+    async with fm._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_ended"))
+        await store.insert_friend(
+            s, id="fus", house_key=house.us.house_key, session_key=house.us.session_key,
+            onion_key=bytes([9]) * 32, statement=house.us.address_statement(bytes([9]) * 32, 1).to_bytes(),
+            statement_at=1, reach_public=b"\x01" * 32, reach_private=b"\x02" * 32, local_name="Us",
+            code="1234", added_by="t")
+    monkeypatch.setattr(fid, "load", lambda: house.them)
+    assert await goodbye.on_event(notice) is True
+    async with fm._db() as s:
+        assert await store.friend_by_house(s, house.us.house_key) is None
 
 
 # ─── Testing r20 ─────────────────────────────────────────────────────────
@@ -514,8 +566,8 @@ async def test_r20_a_stale_notice_never_ends_the_next_friendship(tmp_path, house
 
 async def test_r20_friending_again_drops_a_queued_notice_and_retries_back_off_and_end(house, monkeypatch) -> None:  # noqa: F811
     """(b) A's side: a notice queued for B goes when they become friends
-    again. (d) Retries back off, stop after MAX_ATTEMPTS, and a notice that
-    went out once counts as applied when B then refuses A at the handshake."""
+    again. (d) Retries back off, and a notice that went out once counts as
+    applied when B then refuses A at the handshake."""
     from domovoi.friend_houses import store
 
     await _proto(4)
@@ -550,14 +602,6 @@ async def test_r20_friending_again_drops_a_queued_notice_and_retries_back_off_an
 
     monkeypatch.setattr(fc, "open_session", refused)
     assert await goodbye.deliver() == 1 and await _goodbyes() == []
-    # The most tries: then it goes, delivered or not.
-    async with fm._db() as s:
-        await s.execute(text(
-            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, envelope, "
-            "attempts) VALUES (:h, 'x', :k, :k, :m, '\\x00', :a)"),
-            {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16),
-             "a": goodbye.MAX_ATTEMPTS})
-    assert await goodbye.deliver() == 0 and await _goodbyes() == []
 
 
 async def test_r20_removed_before_the_word_came_the_notice_waits_and_goes_when_it_does(
@@ -899,29 +943,6 @@ async def test_r22_a_caps_from_a_friend_is_answered_when_ours_is_old(house, monk
         assert (await s.execute(text("SELECT caps_needed FROM friend_houses_friends WHERE id = 'fthem'"))).scalar()
 
 
-async def test_r22_a_notice_that_cant_reach_the_house_is_given_up(house, monkeypatch) -> None:  # noqa: F811
-    """A lost ack (sent once, then the house no longer lets this one in):
-    given up after 3 unreachable tries. Never sent (both removed each
-    other): after 6. Each one logged once, plainly."""
-    async def offline(*a, **k):
-        raise fc.Unreachable("onion descriptor not found")
-
-    monkeypatch.setattr(fc, "open_session", offline)
-    for sent_once, limit in ((True, goodbye.UNREACHABLE_AFTER_SENT), (False, goodbye.UNREACHABLE_MAX)):
-        async with fm._db() as s:
-            await s.execute(text("DELETE FROM friend_houses_goodbyes"))
-            await s.execute(text(
-                "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, "
-                "envelope, sent_once) VALUES (:h, 'x', :k, :k, :m, '\\x00', :so)"),
-                {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16),
-                 "so": sent_once})
-        for n in range(1, limit + 1):
-            async with fm._db() as s:
-                await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
-            await goodbye.deliver()
-            assert (await _goodbyes() == []) == (n == limit), (sent_once, n)
-
-
 async def test_r22_a_new_request_from_a_one_sided_friend_is_listed_beside_it(
         tmp_path, house, monkeypatch) -> None:  # noqa: F811
     """The removed house never heard (its notice was lost) and still counts
@@ -1013,29 +1034,28 @@ async def _a_notice(house, **cols) -> None:
             await s.execute(text(f"UPDATE friend_houses_goodbyes SET {col} = :v"), {"v": val})
 
 
-async def test_r23_houses_that_removed_each_other_give_their_notices_up(house, monkeypatch) -> None:  # noqa: F811
-    """Its listener no longer knows this house (it removed this one too):
-    each try is refused at the handshake. Given up after REFUSED_MAX, and
-    the bye key goes with a reconcile."""
-    async def refused(*a, **k):
-        raise fs.ClosedBeforeAnswer("the stream closed before message 2")
+@pytest.mark.parametrize("error", [fc.Unreachable("onion descriptor not found"),
+                                   fs.ClosedBeforeAnswer("the stream closed before message 2")],
+                         ids=["unreachable", "refused"])
+@pytest.mark.parametrize("sent_once", [False, True])
+async def test_a_notice_is_tried_for_its_whole_seven_days(house, monkeypatch, error, sent_once) -> None:  # noqa: F811
+    """However often it fails (it was dropped after 3 or 6 tries, about 40
+    minutes). Refused after it once went out still counts as applied."""
+    async def failing(*a, **k):
+        raise error
 
-    reconciled: list = []
-
-    async def reconcile(*a, **k):
-        reconciled.append(1)
-
-    monkeypatch.setattr(fc, "open_session", refused)
-    real = fm._service()
-    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
-        reconcile=reconcile, hello_for=real.hello_for, goodbye_hello_for=real.goodbye_hello_for, socks_path=real.socks_path))
-    await _a_notice(house)
-    for n in range(1, goodbye.REFUSED_MAX + 1):
+    monkeypatch.setattr(fc, "open_session", failing)
+    await _a_notice(house, sent_once=sent_once)
+    applied = sent_once and isinstance(error, fs.SessionRefused)
+    for _ in range(60):
         async with fm._db() as s:
             await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
         await goodbye.deliver()
-        assert (await _goodbyes() == []) == (n == goodbye.REFUSED_MAX), n
-    assert reconciled == [1]
+    assert (await _goodbyes() == []) is applied
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_goodbyes SET expires_at = now() - interval '1 second'"))
+    await goodbye.deliver()
+    assert await _goodbyes() == []
 
 
 async def test_r23_a_first_try_that_failed_goes_again_at_30_then_90_seconds(house, monkeypatch) -> None:  # noqa: F811
@@ -1076,46 +1096,3 @@ async def test_r23_the_seven_day_expiry_is_logged_and_withdraws_the_key(house, m
 # ─── Testing r24 ─────────────────────────────────────────────────────────
 
 
-async def test_r24_unreachable_after_a_refusal_counts_toward_the_refusal_limit(house, monkeypatch,  # noqa: F811
-                                                                                caplog) -> None:
-    """Two houses removed each other: B's tries were refused twice, then A
-    gave up and withdrew B's key, so B's third try found A unreachable. It
-    ends at the third try (it ran 6 tries, ~38 minutes)."""
-    import logging
-
-    tries = {"n": 0}
-
-    async def refused_then_gone(*a, **k):
-        tries["n"] += 1
-        if tries["n"] <= 2:
-            raise fs.ClosedBeforeAnswer("the stream closed before message 2")
-        raise fc.Unreachable("timed out reaching the friend house")
-
-    async def reconcile(*a, **k):
-        pass
-
-    monkeypatch.setattr(fc, "open_session", refused_then_gone)
-    real = fm._service()
-    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
-        reconcile=reconcile, hello_for=real.hello_for, goodbye_hello_for=real.goodbye_hello_for, socks_path=real.socks_path))
-    caplog.set_level(logging.INFO, logger="domovoi.friend_houses")
-    await _a_notice(house)
-    for n in range(1, goodbye.REFUSED_MAX + 1):
-        async with fm._db() as s:
-            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
-        await goodbye.deliver()
-        assert (await _goodbyes() == []) == (n == goodbye.REFUSED_MAX), n
-    assert "it no longer knows this house (it ended the friendship too), 3 tries in a row" in caplog.text
-
-
-async def test_r24_unreachable_without_a_refusal_keeps_the_longer_limit(house, monkeypatch) -> None:  # noqa: F811
-    async def gone(*a, **k):
-        raise fc.Unreachable("timed out reaching the friend house")
-
-    monkeypatch.setattr(fc, "open_session", gone)
-    await _a_notice(house)
-    for _ in range(goodbye.REFUSED_MAX):
-        async with fm._db() as s:
-            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
-        await goodbye.deliver()
-    assert await _goodbyes() != []  # still trying: 6 unreachable tries before it ends

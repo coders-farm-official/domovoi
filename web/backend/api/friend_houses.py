@@ -612,6 +612,7 @@ async def friend_houses_leave_list(space_id: str, request: Request):
 class BlockBody(BaseModel):
     keep_messages: bool = Field(default=True, strict=True)
     new_address: bool = Field(default=True, strict=True)
+    house: str | None = Field(default=None, max_length=64)
 
 
 @router.post("/friends/{friend_id}/block", dependencies=WRITE)

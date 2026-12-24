@@ -493,7 +493,7 @@ async def test_an_early_accept_with_another_session_key_is_still_dropped(house) 
     assert forged.house_key != a.house_key
     assert await fr.on_accepted({"event": "accepted", "house": other.house_key.hex(),
                                  "statement": forged.to_bytes().hex(),
-                                 "reach_private": (b"\x44" * 32).hex()}) is True
+                                 "reach_private": (b"\x44" * 32).hex()}) is False  # not acknowledged
     assert await fr.list_friends() == []
     assert (await fr.list_requests())[0]["state"] == "unsent"
 
