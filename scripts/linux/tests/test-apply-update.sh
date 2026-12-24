@@ -101,6 +101,8 @@ write_shims() {
 echo "systemctl $*" >>"$SHIM_STATE/calls.log"
 if [ "${1-}" = show ]; then
   case "$*" in *ExecStart*) cat "$SHIM_STATE/show-execstart" 2>/dev/null ;; esac
+  # The memory slice's limits (memory-limits.sh): none, once removed.
+  case "$*" in *"-p MemoryMax "*|*"-p MemorySwapMax "*) echo infinity ;; esac
   # How the unit's last stop went: show-<unit> holds Key=Value lines.
   case "$*" in *Result*) cat "$SHIM_STATE/show-${2-}" 2>/dev/null ;; esac
   # The core unit's Restart= (reconcile_core_restart): show-restart, else
@@ -849,6 +851,8 @@ run_update() {
   gpu_env+=(DOMOVOI_MANAGE_OLLAMA_ACCESS="${MANAGE_OLLAMA_ACCESS:-0}")
   # Off unless a case asks (the fh_firewall_* cases), the same way.
   gpu_env+=(DOMOVOI_MANAGE_FH_FIREWALL="${MANAGE_FH_FIREWALL:-0}")
+  # Off unless a case asks (the memory_limits_* cases), the same way.
+  gpu_env+=(DOMOVOI_MANAGE_MEMORY_LIMITS="${MANAGE_MEMORY_LIMITS:-0}")
   # Off unless a case asks (the ollama_parallel_* cases), the same way.
   gpu_env+=(DOMOVOI_MANAGE_OLLAMA_PARALLEL="${MANAGE_OLLAMA_PARALLEL:-0}")
   # Unset, EPOCHREALTIME is an ordinary (empty) variable in that shell.
@@ -888,7 +892,7 @@ run_update() {
     -u DOMOVOI_UPSTREAM_URL -u DOMOVOI_UPSTREAM_BRANCH -u DOMOVOI_USE_LOCK -u DOMOVOI_MANAGE_OS_JOBS \
     -u DOMOVOI_MANAGE_GPU_RUNTIME -u DOMOVOI_MANAGE_WAKE_TRAINER -u DOMOVOI_WAKE_TRAINER_IMAGE \
     -u DOMOVOI_MANAGE_JOURNAL -u DOMOVOI_MANAGE_PACKAGES -u DOMOVOI_MANAGE_CACHE_TRIM \
-    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
+    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_MANAGE_MEMORY_LIMITS -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
     DOMOVOI_PROVISION_ROOT="$OSROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 \
     ${venv_env[@]+"${venv_env[@]}"} \
     ${manage_env[@]+"${manage_env[@]}"} \
@@ -2163,6 +2167,120 @@ case_starts_do_not_wait_for_the_cores_ready() {
   # The core is Type=notify: a blocking start would wait for READY=1 up to
   # its TimeoutStartSec, past the health check's own bound.
   check "start does not block" called "systemctl start domovoi-core.service domovoi-web.service --no-block"
+  end_case
+}
+
+# The memory limits (docs/LINUX_HOST.md, "Memory limits"): an update puts
+# them in once, before the services stop; an update that then fails takes
+# the ones it added out again, so the previous code starts as before.
+memory_box() {
+  mkdir -p "$OSROOT/proc" "$OSROOT/etc/systemd/system"
+  printf 'MemTotal:       16384000 kB\n' >"$OSROOT/proc/meminfo"
+}
+
+case_memory_limits_installed_once() {
+  new_case memory_limits_installed_once
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  local units=$OSROOT/etc/systemd/system
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "the slice's limit" grep -qx 'MemoryMax=13952M' "$units/domovoi.slice"
+  check "the core's drop-in" grep -qx 'Slice=domovoi.slice' "$units/domovoi-core.service.d/60-domovoi-memory.conf"
+  check "no Ollama drop-in without our Ollama" test ! -e "$units/ollama.service.d"
+  check "a step says so" grep -q '"memory-limits"' "$UPD/last-result.json"
+  check "systemd reloaded" called "systemctl daemon-reload"
+  : >"$STATE/calls.log"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "second run: status ok" eq "$(field status)" '"ok"'
+  check "nothing to do: no step" eq "$(grep -c '"memory-limits"' "$UPD/last-result.json")" 0
+  end_case
+}
+
+case_memory_limits_removed_when_an_update_fails() {
+  new_case memory_limits_removed_when_an_update_fails
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  printf 'raise SystemExit("broken")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: broken code")
+  echo "$sha_b" >"$STATE/curl-fail-when-head"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status rolled_back" eq "$(field status)" '"rolled_back"'
+  check "the new limits are out again" test ! -e "$OSROOT/etc/systemd/system/domovoi.slice"
+  check "and the drop-in" test ! -e "$OSROOT/etc/systemd/system/domovoi-core.service.d/60-domovoi-memory.conf"
+  end_case
+}
+
+# Our Ollama gets its drop-in and one restart through the updater, and
+# opting out through the updater takes all of it back.
+case_memory_limits_ollama_and_opt_out() {
+  new_case memory_limits_ollama_and_opt_out
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  local units=$OSROOT/etc/systemd/system live=$OSROOT/sys/fs/cgroup/domovoi.slice
+  printf '[Service]\nExecStart=/usr/local/bin/ollama serve\n' >"$units/ollama.service"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "Ollama's drop-in" grep -qx 'OOMScoreAdjust=800' "$units/ollama.service.d/60-domovoi-memory.conf"
+  check "Ollama restarted" called "systemctl try-restart ollama.service"
+  check "nothing left unproven" test ! -e "$UPD/memory-limits-unproven"
+  mkdir -p "$live" && echo 1000 >"$live/memory.max"
+  : >"$STATE/calls.log"
+  MANAGE_MEMORY_LIMITS=0 run_update
+  check "opted out: status ok" eq "$(field status)" '"ok"'
+  check "the slice is gone" test ! -e "$units/domovoi.slice"
+  check "and Ollama's drop-in" test ! -e "$units/ollama.service.d"
+  check "Ollama restarted out of it" called "systemctl try-restart ollama.service"
+  check "the live limit lifted" file_is "$live/memory.max" max
+  check "before the services stop" before "try-restart ollama.service" "systemctl stop"
+  end_case
+}
+
+# A plain restart has nothing to roll back to: the limits it added go, and
+# the services start without them.
+case_memory_limits_removed_when_a_plain_restart_fails() {
+  new_case memory_limits_removed_when_a_plain_restart_fails
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  echo "$SHA_A" >"$STATE/curl-fail-when-head"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status failed" eq "$(field status)" '"failed"'
+  check "the new limits are out again" test ! -e "$OSROOT/etc/systemd/system/domovoi.slice"
+  check "and the drop-in" test ! -e "$OSROOT/etc/systemd/system/domovoi-core.service.d"
+  check "services restarted without them" called "systemctl restart domovoi-core.service domovoi-web.service"
+  end_case
+}
+
+# Limits left by a run that died before a healthy core (its marker) go when
+# a later run fails.
+case_memory_limits_of_a_dead_run_go_when_a_later_one_fails() {
+  new_case memory_limits_of_a_dead_run_go_when_a_later_one_fails
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "installed" test -f "$OSROOT/etc/systemd/system/domovoi.slice"
+  : >"$UPD/memory-limits-unproven"
+  echo "$SHA_A" >"$STATE/curl-fail-when-head"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status failed" eq "$(field status)" '"failed"'
+  check "the dead run's limits are out" test ! -e "$OSROOT/etc/systemd/system/domovoi.slice"
+  check "and the marker" test ! -e "$UPD/memory-limits-unproven"
+  end_case
+}
+
+# A run that refuses leaves nothing behind.
+case_memory_limits_not_added_by_a_refused_update() {
+  new_case memory_limits_not_added_by_a_refused_update
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  commit_all "B: code" >/dev/null
+  printf 'print("local tweak")\n' >"$REPO/domovoi/app.py"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status refused" eq "$(field status)" '"refused"'
+  check "no slice" test ! -e "$OSROOT/etc/systemd/system/domovoi.slice"
+  check "no drop-in" test ! -e "$OSROOT/etc/systemd/system/domovoi-core.service.d"
+  check "no marker" test ! -e "$UPD/memory-limits-unproven"
   end_case
 }
 
@@ -6412,6 +6530,12 @@ CASES=(
   case_journal_restart_failure_is_a_warn
   case_journal_opt_out
   case_cache_trim_installed_once
+  case_memory_limits_installed_once
+  case_memory_limits_removed_when_an_update_fails
+  case_memory_limits_ollama_and_opt_out
+  case_memory_limits_removed_when_a_plain_restart_fails
+  case_memory_limits_not_added_by_a_refused_update
+  case_memory_limits_of_a_dead_run_go_when_a_later_one_fails
   case_fh_firewall_installed_once
   case_fh_firewall_start_failure_is_a_warn
   case_fh_firewall_refuses_a_folder_others_can_write

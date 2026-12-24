@@ -31,21 +31,25 @@ from domovoi.tests.conftest import requires_db
 from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F401  (autouse)
 
 MIGRATION = Path(__file__).resolve().parents[1] / "db" / "migrations" / "V119__friend_houses_close.sql"
-FULL_WORDS = ("This house has reached 150 friends, the most Domovoi supports. "
-              "Remove a friend to add another.")
+FULL_WORDS = ("This house has reached 4 friends, its limit. "
+              "Remove a friend to add another, or an admin can raise the limit on the dashboard, "
+              "under Settings → Household → Friend Houses.")
 CLOSE_WORDS = "You can have up to 8 close friends. Remove one first."
 
 
 def test_the_limits_and_their_words() -> None:
-    assert (limits.CLOSE_MAX, limits.MAX_FRIENDS) == (8, 150)
-    assert limits.FRIENDS_FULL_WORDS == FULL_WORDS
+    assert (limits.CLOSE_MAX, limits.DEFAULT_MAX_FRIENDS, limits.SECOND_WARNING_ABOVE) == (8, 42, 150)
+    assert limits.friends_full_words(4) == FULL_WORDS
+    assert limits.friends_full_words(limits.HARD_MAX_FRIENDS).endswith(
+        "the most Domovoi can hold. Remove a friend to add another.")
     assert limits.CLOSE_FULL_WORDS == CLOSE_WORDS
-    assert limits.OTHER_HOUSE_FULL_WORDS == "That house has reached the most friends Domovoi supports."
+    assert limits.OTHER_HOUSE_FULL_WORDS == "That house has reached its limit of friends."
     assert "368" in (limits.__doc__ or "") and "intro" in (limits.__doc__ or "")  # measured
 
 
 def test_the_friends_onion_keeps_tors_default_introduction_points() -> None:
-    """MAX_FRIENDS (150) is safe only while the friends' onion uses Tor's
+    """SHARD_SIZE friends per address is safe only while the friends' onion
+    uses Tor's
     default 3 introduction points: every authorized client is a line in the
     onion's descriptor, which has a size cap, and at 20 introduction points
     only about 112-128 clients fit."""
@@ -56,7 +60,7 @@ def test_the_friends_onion_keeps_tors_default_introduction_points() -> None:
             assert int(line.split()[1]) <= 3, (
                 "the friends' onion descriptor has a size cap and every friend is an auth-client line "
                 "in it: more than 3 introduction points would lower the number of friends that fit "
-                f"below MAX_FRIENDS ({limits.MAX_FRIENDS})")
+                f"below SHARD_SIZE ({limits.SHARD_SIZE_DEFAULT})")
 
 
 pytestmark = requires_db
@@ -86,7 +90,8 @@ async def house(tmp_path, monkeypatch, db_session):
                            schedule_reconcile=lambda: None, reconcile=noop, reconcile_within=noop,
                            apply_soon=noop, schedule_deliveries=lambda: None,
                            pairing_onion=lambda: bytes([7]) * 32,
-                           spawn=lambda coro, name: coro.close())
+                           spawn=lambda coro, name: coro.close(),
+                           listener_files_soon=lambda: None)
     for mod in (presence, fr, fm):
         monkeypatch.setattr(mod, "_service", lambda: fake)
 
@@ -390,7 +395,7 @@ async def test_the_friends_list_carries_close_and_the_limits(house) -> None:
     ids = await _add(3, close=True)
     await _add(2)
     out = await main.admin_friend_houses_friends()
-    assert out["close_max"] == 8 and out["friend_max"] == 150 and out["friend_count"] == 5
+    assert out["close_max"] == 8 and out["friend_max"] == 42 and out["friend_count"] == 5
     assert out["close_note"] is False
     assert {i: True for i in ids}.items() <= {f["id"]: f["close"] for f in out["friends"]}.items()
     assert sum(1 for f in out["friends"] if f["close"]) == 3
@@ -504,7 +509,7 @@ async def test_the_count_is_friends_plus_requests_sent_plus_open_files(house) ->
 
 
 async def test_at_the_cap_a_request_a_file_and_an_accept_are_refused_in_exact_words(house, monkeypatch) -> None:
-    monkeypatch.setattr(limits, "MAX_FRIENDS", 4)
+    monkeypatch.setattr(limits, "DEFAULT_MAX_FRIENDS", 4)
     await _add(2)
     made = await fr.make_invite()  # 3
     # An incoming request on that file, waiting for an admin.
@@ -534,7 +539,7 @@ async def test_at_the_cap_a_request_a_file_and_an_accept_are_refused_in_exact_wo
 
 
 async def test_accepting_does_not_count_our_own_request_to_the_same_house_twice(house, monkeypatch) -> None:
-    monkeypatch.setattr(limits, "MAX_FRIENDS", 2)
+    monkeypatch.setattr(limits, "DEFAULT_MAX_FRIENDS", 2)
     await _add(1)
     mine = fid.create(house.tmp / "p" / "house-keys.json")
     ff_text = ff.make(mine, pairing_onion=bytes([9]) * 32, invite_id=os.urandom(16),
@@ -551,7 +556,7 @@ async def test_accepting_does_not_count_our_own_request_to_the_same_house_twice(
 
 
 async def test_a_request_arriving_over_the_limit_is_dropped_and_a_held_place_is_not(house, monkeypatch) -> None:
-    monkeypatch.setattr(limits, "MAX_FRIENDS", 2)
+    monkeypatch.setattr(limits, "DEFAULT_MAX_FRIENDS", 2)
     await _add(1)
     made = await fr.make_invite()  # 2 with the file: "full", yet this file is that place
     asker = fid.create(house.tmp / "c" / "house-keys.json")
@@ -562,7 +567,7 @@ async def test_a_request_arriving_over_the_limit_is_dropped_and_a_held_place_is_
     assert len(await fr.list_requests()) == 1  # the file's own place: taken
     # Now friends + requests sent are at the limit: a request on another file is dropped.
     await fr.send_request(_file_from(house.tmp, "b"), local_name="B")
-    monkeypatch.setattr(limits, "MAX_FRIENDS", 2)
+    monkeypatch.setattr(limits, "DEFAULT_MAX_FRIENDS", 2)
     other = await _insert_open_invite()
     async with presence._db() as s:
         assert await store.is_full(s, invites=False)
@@ -586,7 +591,7 @@ async def test_a_house_already_over_the_cap_keeps_every_friend_and_refuses_more(
     from domovoi import main
 
     await _add(6)
-    monkeypatch.setattr(limits, "MAX_FRIENDS", 4)
+    monkeypatch.setattr(limits, "DEFAULT_MAX_FRIENDS", 4)
     out = await main.admin_friend_houses_friends()
     assert len(out["friends"]) == 6 and out["friend_count"] == 6 and out["friend_max"] == 4
     for call in (fr.make_invite(), fr.send_request(_file_from(house.tmp, "z"), local_name="Z")):
@@ -664,7 +669,7 @@ async def test_the_asking_house_shows_the_other_houses_limit_on_the_request(hous
         full = await store.request(s, row["id"])
     assert await fr.deliver_request(full) is False
     shown = (await fr.list_requests())[0]
-    assert shown["last_error"] == "That house has reached the most friends Domovoi supports."
+    assert shown["last_error"] == "That house has reached its limit of friends."
     assert shown["state"] == "unsent"  # still tried again later
 
 
@@ -672,7 +677,7 @@ async def test_core_tells_the_listener_when_the_house_is_full(house, monkeypatch
     from domovoi.friend_houses import listener as fl
     from domovoi.friend_houses import service
 
-    monkeypatch.setattr(limits, "MAX_FRIENDS", 2)
+    monkeypatch.setattr(limits, "DEFAULT_MAX_FRIENDS", 2)
     await _add(2)
     folder = house.tmp / "listener"
     folder.mkdir()

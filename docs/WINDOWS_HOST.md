@@ -932,6 +932,11 @@ is the one that runs when nobody is signed in. VmmemWSL counts file cache
 too, so it can look bigger than what Domovoi's programs use (the tray's
 "using" figure counts the same way).
 
+Inside that limit Domovoi's Linux side has no second, shared limit of its
+own, but each of its containers has a ceiling (database 2 GB, search 1 GB, chat
+voice mode 2 GB, each room's player 1 GB; the list is in
+[LINUX_HOST.md](LINUX_HOST.md#memory-limits)).
+
 **What a lower limit costs.** It leaves more of the PC to everything else.
 Domovoi may answer more slowly, it answers fewer requests at once (below),
 and larger AI models may not fit: under 23 GB a first Setup installs the

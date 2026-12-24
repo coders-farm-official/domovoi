@@ -378,8 +378,10 @@ them nothing.
 10 minutes so they show **Online** when their house is up. Press **Make close friend** on a friend's
 card (or **Not a close friend** to free the place). Other friends show **Last seen** from the last
 time you heard from them; opening their card checks once. They can still message and share as before.
-A house can have at most 150 friends (counting requests sent and friend files not used yet), because
-each friend's key is listed in the house's private Tor address and Tor limits that list.
+Friend Houses is for friends and family: a house takes 42 friends (counting requests sent and friend
+files not used yet). An admin can change **The most friends** under **This house**; above 64 you're asked
+to confirm (starting up and reaching friends can take longer), and above 150, the old limit, you're asked
+twice. No house anywhere near that size has been run.
 A house on Domovoi 1.5 or older can't open a friend file made by this one; it can still make a friend
 file for you to open here. Friends on 1.5 aren't told when you remove them.
 To send one a message, say "message" and its name with the message, like
@@ -978,10 +980,9 @@ see [Chat on the phone](#node:phone-chat).
   [Settings → System → Chat from away](#settings/away-chat) has a **Calls from
   away** card. It says whether phones can call rooms from away, and if not, the
   thing to fix first. No phone needs to be set up to see it.
-- **App, from away: a message that didn't get home**: the Android app keeps it
-  on the phone for 7 days, even if the app is closed or the phone restarts.
-  Chat's list says "not sent"; open it and tap **Send now**, or **Delete**. It
-  is never sent by itself after the app was closed.
+- **App: a message that couldn't reach the house** is kept on the phone for
+  up to 7 days and shows as **Not sent**, at home or away; it goes only when
+  you tap **Send now** or **Send all**.
 
 **If something's wrong**
 
@@ -2955,6 +2956,12 @@ details. Who sees the problems follows the same setting as Home's rows.
   that fixes it ("open rooms").
 - "the Domovoi server isn't answering": an admin presses **Restart the
   core** on that row. See [Restarting](#node:restart).
+- "AI was stopped because this computer ran out of memory" (or "Part of
+  Domovoi was stopped…"): it shows for a week. An admin can turn AI off in
+  [Settings → Chat & AI → Models](#settings/models), or use a computer with
+  more memory. A Linux server limits Domovoi's memory so that this happens
+  instead of the whole computer freezing.
+  [More detail](docs/FAQ.md#can-domovoi-run-my-computer-out-of-memory)
 - **Containers:** Domovoi watches the containers it runs. If one goes
   missing, stops, or is replaced from outside Domovoi, it opens an
   incident and shows a banner. A sign of tampering pauses risky changes

@@ -479,7 +479,9 @@ def test_a_file_deleted_during_a_save_is_said_to_be_gone(tmp_path, monkeypatch, 
     with pytest.raises(HTTPException) as e:
         documents._write_workbook_file(path, _snapshot("edited"), version, False)
     assert e.value.status_code == 409 and e.value.detail["gone"] is True
+    # Phones have no Keep mine button: the server names none.
     assert "moved or deleted" in e.value.detail["message"] and not list(tmp_path.iterdir())
+    assert "Keep mine" not in e.value.detail["message"]
     monkeypatch.undo()
     documents._write_workbook_file(path, _snapshot("edited"), version, True)   # "Keep mine"
     assert path.exists()

@@ -7582,6 +7582,20 @@ class Satellite(pc_engine.SpareDeviceEngine):
         )
         return claim, decision
 
+    def _drop_revoked_wake(self) -> bool:
+        """A `quiet` grant that came after the fail-open, before this
+        wake's `utterance_start`: another device owns the turn, so nothing
+        is captured. The core holds a quiet stream for this device, which
+        only `quiet_end` closes. False when the claim still stands."""
+        claim = getattr(self, "_owner_claim", None)
+        if not self._claim_book().revoked(claim):
+            return False
+        self._owner_claim = None
+        self._emit_text({"type": "quiet_end", "claim": claim, "frames": 0,
+                         "reason": wake_claim.STOPPED})
+        log.info("wake claim %s answered quiet after failing open; not capturing", claim)
+        return True
+
     def _capture_gate(self, pre_wake: list[float] | None) -> "adaptive_gate.CaptureGate | None":
         """This capture's speech gate (noisy rooms, stage 1): the pre-wake
         floor + 6 dB, then the speaker's own level - 15 dB
@@ -7708,6 +7722,11 @@ class Satellite(pc_engine.SpareDeviceEngine):
         with self._capture_lock:
             self._capture_utt = self._utt_seq
             self._end_capture.clear()
+            # A late `quiet` between `utterance_start` and here found no
+            # capture to end. Asked only now: a later one sees the capture.
+            claim = getattr(self, "_capture_claim", None)
+            if claim is not None and self._claim_book().revoked(claim):
+                self._end_capture.set()
         try:
             return self._capture(
                 prefix_frames, pre_speech_timeout_sec, wake_no_speech_sec=wake_no_speech_sec,
@@ -9433,6 +9452,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 # A mode that began during the acknowledgement takes over;
                 # this wake's capture never happens, so neither does its
                 # report of the acknowledgement.
+                self._drop_revoked_wake()
                 self._greeting_played_this_turn = False
                 self._greeting_clip_name = None
                 self._ack_before_capture = False
@@ -9442,12 +9462,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 continue
             if not woke:
                 return
-            if self._claim_book().revoked(getattr(self, "_owner_claim", None)):
+            if self._drop_revoked_wake():
                 # Failed open, then the core's answer came after all: quiet.
                 # Another device owns the turn; this one goes idle.
-                log.info("wake claim %s answered quiet after failing open; not capturing",
-                         self._owner_claim)
-                self._owner_claim = None
                 self._pre_wake_dbfs = None
                 self._wake_prefix = []
                 self._ack_report = {}

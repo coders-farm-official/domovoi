@@ -661,7 +661,7 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
       const body = e && e.detail && e.detail.detail;
       if (e && e.status === 409 && body && body.reason === 'changed') {
         meta.conflict = true;
-        meta.gone = body.gone ? body.message : null;
+        meta.gone = body.gone ? `${body.message} Keep mine saves it again here.` : null;
         busyRef.current = false;
         setSaveState('conflict');
         return false;
