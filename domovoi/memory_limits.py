@@ -154,11 +154,11 @@ def _vm_capped_by_its_host() -> bool:
 
 
 def lookup_note() -> str | None:
-    """The line for an Ollama address that couldn't be looked up when the
-    limits were set, or None."""
+    """The line for an Ollama address that couldn't be read or looked up when
+    the limits were set, or None."""
     if _ollama_kind() != "unknown":
         return None
-    return "Domovoi couldn't look up the AI's address, so it left Ollama as it is"
+    return "Domovoi couldn't tell the AI's address, so it left Ollama as it is"
 
 
 def not_limited_reason() -> str | None:

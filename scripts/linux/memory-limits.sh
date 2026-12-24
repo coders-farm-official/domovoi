@@ -27,8 +27,9 @@
 #           port): not touched; the core and dashboard get score 0, so the
 #           kernel ends the biggest (the model) and not the core.
 #   remote  another computer: no local Ollama is touched, stock unit or not.
-#   unknown the name can't be looked up and nothing was recorded before:
-#           handled as "other".
+#   unknown .env can't be read for certain, or the name can't be looked up
+#           and nothing was recorded before: Ollama's drop-in is left as it
+#           is, the core and dashboard get score 0.
 # A failed lookup never changes what was applied last. A drop-in that no
 # longer applies is taken out and Ollama restarted.
 #
@@ -109,37 +110,45 @@ EOF
 }
 
 # The one reader of OLLAMA_URL (provision.sh and apply-update.sh go through
-# it): as the service user, never sourced. The last OLLAMA_URL= line, with or
-# without "export", quotes, a "# comment" or trailing spaces. Status 1: the
-# file is there but can't be read.
+# it): as the service user, never sourced. It answers only for a file it can
+# read the way the core's parser (python-dotenv) does: blank lines, comments
+# and KEY=value lines, a quote closed on its own line. Status 1: the file is
+# there but can't be read. Status 2: any other shape, so no guess.
 read_url() {
-  local text line value="" open="" begins=$'^[^#=]*=[[:space:]]*(["\'])(.*)$' re='^[[:space:]]*(export[[:space:]]+)?OLLAMA_URL[[:space:]]*=[[:space:]]*(.*)$'
+  local LC_ALL=C text line value="" name="" k v
+  local key='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.]*)[[:space:]]*=[[:space:]]*(.*)$'
+  local dq='^"(([^"\]|\\.)*)"[[:space:]]*(#.*)?$' sq="^'(([^'\\]|\\\\.)*)'[[:space:]]*(#.*)?\$"
   local -a as=()
   [ -n "$ENV_FILE" ] && [ -e "$ENV_FILE" ] || return 0
   # A pipe or a device put there must not hold the update.
   [ -f "$ENV_FILE" ] || return 1
   if [ -n "$SVC_USER" ] && [ "$(id -u)" = 0 ]; then as=(runuser -u "$SVC_USER" --); fi
-  text=$(timeout 10 ${as[@]+"${as[@]}"} head -c 65536 -- "$ENV_FILE" 2>/dev/null) || return 1
-  shopt -s nocasematch
+  text=$(timeout -k 5 10 ${as[@]+"${as[@]}"} head -c 65001 -- "$ENV_FILE" 2>/dev/null) || return 1
+  [ "${#text}" -le 65000 ] || return 2
   while IFS= read -r line; do
     line=${line%$'\r'}
-    # Inside another key's value that runs over several lines, nothing counts.
-    if [ -n "$open" ]; then [[ $line != *"$open"* ]] || open=""; continue; fi
-    if [[ $line =~ $begins ]] && [[ ${BASH_REMATCH[2]} != *"${BASH_REMATCH[1]}"* ]]; then
-      open=${BASH_REMATCH[1]}
-      continue
-    fi
-    # A longer line is no address, and trimming one takes minutes.
-    [ "${#line}" -le 2048 ] || continue
-    [[ $line =~ $re ]] || continue
-    value=${BASH_REMATCH[2]}
-    case $value in
-      '"'*) value=${value#'"'}; value=${value%%'"'*} ;;
-      "'"*) value=${value#"'"}; value=${value%%"'"*} ;;
-      *) value=${value%%[[:space:]]#*}; value=${value%"${value##*[![:space:]]}"} ;;
+    case $line in *$'\r'*) return 2 ;; esac
+    if [[ $line =~ ^[[:space:]]*(#.*)?$ ]]; then continue; fi
+    [[ $line =~ $key ]] || return 2
+    k=${BASH_REMATCH[2]} v=${BASH_REMATCH[3]}
+    case $v in
+      '"'*) [[ $v =~ $dq ]] || return 2 ;;
+      "'"*) [[ $v =~ $sq ]] || return 2 ;;
     esac
+    [ "${k^^}" = OLLAMA_URL ] || continue
+    # One spelling only, and no longer than an address: the last line wins,
+    # and only that one is trimmed, below.
+    [ -z "$name" ] || [ "$name" = "$k" ] || return 2
+    [ "${#line}" -le 512 ] || return 2
+    name=$k value=$v
   done <<<"$text"
-  shopt -u nocasematch
+  case $value in
+    '"'*) [[ $value =~ $dq ]]; value=${BASH_REMATCH[1]} ;;
+    "'"*) [[ $value =~ $sq ]]; value=${BASH_REMATCH[1]} ;;
+    *) value=${value%%[[:space:]]#*}; value=${value%"${value##*[![:space:]]}"} ;;
+  esac
+  # An escape or a ${VAR} would be read differently by the core.
+  case $value in *\\*|*'${'*) return 2 ;; esac
   printf '%s' "$value"
 }
 
@@ -186,8 +195,11 @@ last_kind() {
 
 # Where the core's Ollama is: own, other, remote or unknown (above).
 ollama_kind() {
-  local url scheme="" host port="" here=0 kind
-  if ! url=$(read_url); then
+  local url scheme="" host port="" here=0 kind read=0
+  url=$(read_url) || read=$?
+  if [ "$read" = 2 ]; then
+    here=3
+  elif [ "$read" != 0 ]; then
     here=2
   else
     url=${url,,}
@@ -209,6 +221,7 @@ ollama_kind() {
   case $here in
     0) if [ "$port" = 11434 ]; then kind=own; else kind=other; fi ;;
     1) kind=remote ;;
+    3) kind=unknown ;;
     *) kind=$(last_kind) ;;
   esac
   if [ "$kind" = own ] && ! stock_unit; then kind=other; fi
@@ -233,6 +246,9 @@ dropin_text() {
 # score N: the core's and dashboard's score. 0 beside a local Ollama we
 # can't put ahead of them: then size decides, and the model is the biggest.
 score() { case $KIND in other|unknown) echo 0 ;; *) echo "$1" ;; esac; }
+
+# Ollama's drop-in is neither added nor taken out while it can't be told.
+left_alone() { [ "$1" = ollama.service ] && [ "$KIND" = unknown ]; }
 
 # Is UNIT ours to limit? Ollama only when it is the one Domovoi uses.
 applies() { [ "$1" != ollama.service ] || [ "$KIND" = own ]; }
@@ -299,6 +315,7 @@ do_apply() {
   record
   put "$UNITS/$SLICE" "$(slice_text)" && changed=1
   for u in "${ALL_UNITS[@]}"; do
+    if left_alone "$u"; then continue; fi
     if ! applies "$u"; then
       if drop_dropin "$u"; then changed=1; ollama=1; fi
       continue
@@ -325,6 +342,7 @@ do_check() {
   same "$STATE/ollama" "$KIND" || return 1
   same "$UNITS/$SLICE" "$(slice_text)" || return 1
   for u in "${ALL_UNITS[@]}"; do
+    if left_alone "$u"; then continue; fi
     if ! applies "$u"; then
       [ ! -e "$UNITS/$u.d/$DROPIN" ] || return 1
       continue
