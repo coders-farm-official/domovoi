@@ -7,6 +7,7 @@ import com.domovoi.app.friendhouses.FriendHousesApi
 import com.domovoi.app.friendhouses.fhProblem
 import com.domovoi.app.net.AdminSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonPrimitive
 
 // ---------------------------------------------------------------------------
 // Close friends (the dashboard's FhFriendsCard, FhCloseNote, FhPresenceCheck),
@@ -31,7 +32,12 @@ object FhCloseWords {
     fun full(max: Int) = "Up to $max close friends"
     fun note(max: Int) =
         "Domovoi now keeps an eye on up to $max close friends: the ones you heard from most recently. You can change them."
-    fun friendCap(max: Int) = "This house has reached $max friends, the most Domovoi supports. Remove a friend to add another."
+    /** For a house that sends no sentence of its own (its limit is fixed, so
+     *  no setting is promised). */
+    const val FRIENDS_FULL = "This house has reached its limit of friends. Remove a friend to add another."
+
+    /** The longest `friend_full_words` shown; a longer one is not ours. */
+    const val FULL_WORDS_MAX = 300
 }
 
 /** The friends as the screen groups them. [enabled] is false for a house
@@ -59,13 +65,21 @@ fun fhFriendGroups(roster: FhFriends): FhFriendGroups {
     return FhFriendGroups(true, max, roster.friends.filter { it.close }, roster.friends.filterNot { it.close })
 }
 
-/** The house is at the most friends it can have: show [FhCloseWords.friendCap]
- *  instead of the add controls. */
+/** The house is at its limit of friends: show [fhFriendsFullWords] instead of
+ *  the add controls. */
 fun fhFriendsFull(roster: FhFriends): Boolean {
     val max = roster.friendMax ?: return false
     val n = roster.friendCount ?: return false
     return max > 0 && n >= max
 }
+
+/** What a full house says: the server's `friend_full_words`, or
+ *  [FhCloseWords.FRIENDS_FULL] when it sends none (an older house) or one
+ *  that isn't a short line of text. */
+fun fhFriendsFullWords(roster: FhFriends): String =
+    (roster.friendFullWords as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+        ?.takeIf { s -> s.isNotEmpty() && s.length <= FhCloseWords.FULL_WORDS_MAX && s.none { it.isISOControl() } }
+        ?: FhCloseWords.FRIENDS_FULL
 
 /** The one-time note shows only to an admin, only when the server says so
  *  and the house has close friends. */
