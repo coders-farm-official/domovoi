@@ -7,6 +7,7 @@ kept, the friend tables are emptied, and this house "becomes" the other one.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from pathlib import Path
@@ -58,7 +59,7 @@ async def _friend_ids() -> list[str]:
 @pytest.fixture
 def meanwhile(monkeypatch):
     """Run something after accept's first look, before it takes any lock."""
-    real = plugin_mail.lock_friend_for_delete
+    real = plugin_mail.lock_friend_to_remove
     state: dict = {}
 
     async def hooked(s, friend_id):
@@ -67,7 +68,7 @@ def meanwhile(monkeypatch):
             await todo()
         await real(s, friend_id)
 
-    monkeypatch.setattr(plugin_mail, "lock_friend_for_delete", hooked)
+    monkeypatch.setattr(plugin_mail, "lock_friend_to_remove", hooked)
     monkeypatch.setattr(blocking, "_service", fr._service, raising=False)
     return state
 
@@ -142,27 +143,54 @@ async def test_a_block_during_a_replacing_accept_leaves_the_house_blocked(house,
         await blocking.block(old, new_address=False)
 
     meanwhile["do"] = block
-    with pytest.raises(fr.FriendingError):
+    with pytest.raises(fr.FriendingError, match="isn't waiting"):
         await fr.accept(request_id, local_name="Patels")
     assert await _friend_ids() == []
     assert await blocking.is_blocked(b.house_key)
 
 
 @requires_db
-async def test_nothing_can_take_the_old_friends_place_during_a_replace(house, meanwhile) -> None:
+async def test_a_block_list_entry_is_read_under_the_lock(house, meanwhile) -> None:
+    """The house blocked while the request's row is still there."""
+    b, old, request_id = await _half_friends(house)
+
+    async def block_entry():
+        async with fr._db() as s:
+            await s.execute(text("INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, 'B')"),
+                            {"h": b.house_key})
+
+    meanwhile["do"] = block_entry
+    with pytest.raises(fr.FriendingError, match="You blocked"):
+        await fr.accept(request_id, local_name="Patels")
+    assert await _friend_ids() == [old]
+
+
+@requires_db
+async def test_an_add_during_a_replace_waits_and_the_limit_holds(house, monkeypatch) -> None:
+    """A friend file asked for while the old friend is already deleted (not
+    committed) waits, then counts what the replace left: the new friend, and
+    the place the used friend file gave back, which is all it can take."""
     _, old, request_id = await _half_friends(house)
     async with fr._db() as s:  # one friend and one open file (the second); the limit is what there is
         await store.patch_settings(s, {"max_friends": limits.CLOSE_MAX})
         while await store.friend_count(s) < limits.CLOSE_MAX:
             await store.insert_invite(s, invite_id=os.urandom(16).hex(), label=None, days=3, created_by="t")
+    real = store.assign_shard
+    tasks: list[asyncio.Task] = []
 
-    async def add():
-        with pytest.raises(fr.FriendsFull):
-            await fr.make_invite()
+    async def assign_shard(s, **kw):
+        monkeypatch.setattr(store, "assign_shard", real)
+        tasks.append(asyncio.create_task(fr.make_invite()))
+        await asyncio.sleep(1.0)
+        assert not tasks[0].done(), "it didn't wait for the replace"
+        return await real(s, **kw)
 
-    meanwhile["do"] = add
+    monkeypatch.setattr(store, "assign_shard", assign_shard)
     result = await fr.accept(request_id, local_name="Patels")
+    await asyncio.wait_for(tasks[0], 30)
     assert await _friend_ids() == [result["friend_id"]]
+    async with fr._db() as s:
+        assert await store.friend_count(s) == limits.CLOSE_MAX
 
 
 @requires_db
@@ -190,7 +218,7 @@ async def test_a_decline_after_the_accept_takes_nothing_back(house) -> None:
 
 
 @requires_db
-@pytest.mark.parametrize("how", ["withdrawn", "expired"])
+@pytest.mark.parametrize("how", ["withdrawn", "expired and full", "expired"])
 async def test_an_accept_for_a_request_that_is_gone_makes_no_friend(house, how) -> None:
     fid.create(fid.keys_path())
     a = _other(house.tmp, "a")
@@ -205,10 +233,15 @@ async def test_an_accept_for_a_request_that_is_gone_makes_no_friend(house, how) 
     else:
         async with fr._db() as s:
             await s.execute(text("UPDATE friend_houses_requests SET expires_at = now() - interval '1 minute'"))
+            if how == "expired and full":
+                await store.patch_settings(s, {"max_friends": limits.CLOSE_MAX})
+                for _ in range(limits.CLOSE_MAX):
+                    await store.insert_invite(s, invite_id=os.urandom(16).hex(), label=None, days=3,
+                                              created_by="t")
     assert await fr.on_accepted({"event": "accepted", "house": a.house_key.hex(),
                                  "statement": a.address_statement(ONION, int(time.time())).to_bytes().hex(),
                                  "reach_private": (b"\x44" * 32).hex()}) is True
-    assert await _friend_ids() == []
+    assert len(await _friend_ids()) == (1 if how == "expired" else 0)
 
 
 # ─── removal and its notice: both or neither ─────────────────────────────
@@ -292,3 +325,33 @@ async def test_set_close_takes_the_friend_row_before_the_state_row() -> None:
     locks = [q for q in seen if "FOR " in q]
     assert "friend_houses_friends" in locks[0] and "FOR NO KEY UPDATE" in locks[0]
     assert "friend_houses_state" in locks[1]
+
+
+async def test_a_removal_takes_the_locks_in_plugin_mails_order() -> None:
+    seen: list[str] = []
+
+    class Session:
+        async def execute(self, q, params=None):
+            seen.append(str(q))
+            return []
+
+    await plugin_mail.lock_friend_to_remove(Session(), "f1")
+    tables = ["friend_houses_friends", "friend_houses_plugin_pairs", "friend_houses_plugin_sender",
+              "friend_houses_state"]
+    assert [next(t for t in tables if t in q) for q in seen] == tables
+
+
+@pytest.mark.parametrize("state, tries", [("40P01", 3), ("23505", 1)])
+async def test_only_a_deadlock_is_tried_again(state, tries) -> None:
+    ran: list[int] = []
+
+    class Boom(Exception):
+        sqlstate = state
+
+    async def run():
+        ran.append(1)
+        raise Boom()
+
+    with pytest.raises(Boom):
+        await plugin_mail.retry_transient(run)
+    assert len(ran) == tries

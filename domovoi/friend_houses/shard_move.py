@@ -81,7 +81,13 @@ async def _start_moves(s: Any, room: int) -> int:
     friend move (cycle 160, item 9a: two friends and one unused file on a
     size-1 shard moved BOTH friends and left the shard empty). The target
     (``assign_shard``) still counts every place, reservations included."""
-    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    if all(n <= limits.SHARD_SIZE for n in (await store.shard_summary(s)).values()):
+        return 0  # nothing to move: no lock taken
+    # The friend rows, then the state row (plugin_mail's lock order).
+    from domovoi.friend_houses import plugin_mail
+
+    await plugin_mail.lock_friends(s, "state = 'active'")
+    await store.lock_places(s)
     counts = await store.shard_summary(s)
     started = 0
     for shard in sorted(counts):

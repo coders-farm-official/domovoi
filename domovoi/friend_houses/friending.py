@@ -359,6 +359,8 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
     request_id = _new_id("r")
     async with _db() as s:
         await store.lock_places(s)  # before counting: see store.lock_places
+        if await blocking.blocked_in(s, f.house_key):
+            raise FriendingError("You blocked that house. Unblock it first if you want to be friends again.")
         if await store.friend_by_house(s, f.house_key):
             raise FriendingError(STILL_FRIENDS)
         if await store.request_by_house(s, "out", f.house_key):
@@ -700,51 +702,55 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
 
     # One transaction: whatever refuses it, an old friendship being replaced
     # stays exactly as it was, and so does the request.
-    pairs: list[tuple[str, str]] = []
-    async with _db() as s:
-        if replaces:
-            # The friend row first (plugin_mail's lock order); inserting the
-            # new friend takes the state row. Nothing is counted: one friend
-            # goes and one comes.
-            await plugin_mail.lock_friend_for_delete(s, old_friend.id)
-        else:
-            await store.lock_places(s)  # before counting: see store.lock_places
-        # Read again, with the request's row locked: it may have been
-        # declined, replaced or accepted since the look above.
-        await s.execute(text("SELECT 1 FROM friend_houses_requests WHERE id = :i FOR UPDATE"),
-                        {"i": request_id})
-        row = await store.request(s, request_id)
-        if row is None or row["direction"] != "in" or row["state"] != "waiting":
-            raise FriendingError("That request isn't waiting any more.")
-        if await blocking.blocked_in(s, statement.house_key):
-            raise FriendingError("You blocked that house. Unblock it first if you want to be friends again.")
-        friend = await store.friend_by_house(s, statement.house_key)
-        if (friend.id if friend else None) != (old_friend.id if replaces else None):
-            raise FriendingError("That house's friendship changed meanwhile. Look again and try once more.")
-        if replaces:
-            # The request being accepted stays: its ACCEPT is sent from it.
-            old, pairs = await _remove_friend(s, old_friend.id, keep_request=request_id)
-            await store.use_invite(s, row["invite_id"])
-        if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
-            raise FriendingError("That house's address clashes with another friend house's. "
-                                 "Ask them for a new friend file.")
-        if not replaces and await store.is_full(s, except_house=statement.house_key):
-            raise FriendsFull(await store.friend_max(s))
-        # The friend lands on the address its friend file reserved (the
-        # request's shard) while that has room, else the lowest with room.
-        shard = await store.assign_shard(s, preferred=row["shard"], except_request=request_id)
-        # Our own request to the same house is done with (R6 FH-11).
-        await store.delete_requests_for(s, statement.house_key, "out")
-        await store.insert_friend(
-            s, id=friend_id, house_key=statement.house_key, session_key=statement.session_key,
-            onion_key=statement.onion_key, statement=statement.to_bytes(),
-            statement_at=statement.issued_at, reach_public=gift.public,
-            reach_private=row["reach_private"], local_name=name, code=row["code"], added_by=by,
-            shard=shard)
-        await store.update_request(s, request_id, state="accepted", local_name=name,
-                                   reach_public=gift.public, reach_gift=gift.private)
-        if replaces:
-            await _note_removed(s, old)
+    async def add() -> tuple[Any, list[tuple[str, str]]]:
+        old: Any = None
+        pairs: list[tuple[str, str]] = []
+        async with _db() as s:
+            if replaces:
+                # plugin_mail's lock order, up to the state row. Nothing is
+                # counted: one friend goes and one comes.
+                await plugin_mail.lock_friend_to_remove(s, old_friend.id)
+            else:
+                await store.lock_places(s)  # before counting: see store.lock_places
+            # Read again, with the request's row locked: it may have been
+            # declined, replaced or accepted since the look above.
+            await s.execute(text("SELECT 1 FROM friend_houses_requests WHERE id = :i FOR UPDATE"),
+                            {"i": request_id})
+            row = await store.request(s, request_id)
+            if row is None or row["direction"] != "in" or row["state"] != "waiting":
+                raise FriendingError("That request isn't waiting any more.")
+            if await blocking.blocked_in(s, statement.house_key):
+                raise FriendingError("You blocked that house. Unblock it first if you want to be friends again.")
+            friend = await store.friend_by_house(s, statement.house_key)
+            if (friend.id if friend else None) != (old_friend.id if replaces else None):
+                raise FriendingError("That house's friendship changed meanwhile. Look again and try once more.")
+            if replaces:
+                # The request being accepted stays: its ACCEPT is sent from it.
+                old, pairs = await _remove_friend(s, old_friend.id, keep_request=request_id)
+                await store.use_invite(s, row["invite_id"])
+            if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
+                raise FriendingError("That house's address clashes with another friend house's. "
+                                     "Ask them for a new friend file.")
+            if not replaces and await store.is_full(s, except_house=statement.house_key):
+                raise FriendsFull(await store.friend_max(s))
+            # The friend lands on the address its friend file reserved (the
+            # request's shard) while that has room, else the lowest with room.
+            shard = await store.assign_shard(s, preferred=row["shard"], except_request=request_id)
+            # Our own request to the same house is done with (R6 FH-11).
+            await store.delete_requests_for(s, statement.house_key, "out")
+            await store.insert_friend(
+                s, id=friend_id, house_key=statement.house_key, session_key=statement.session_key,
+                onion_key=statement.onion_key, statement=statement.to_bytes(),
+                statement_at=statement.issued_at, reach_public=gift.public,
+                reach_private=row["reach_private"], local_name=name, code=row["code"], added_by=by,
+                shard=shard)
+            await store.update_request(s, request_id, state="accepted", local_name=name,
+                                       reach_public=gift.public, reach_gift=gift.private)
+            if replaces:
+                await _note_removed(s, old)
+        return old, pairs
+
+    old, pairs = await plugin_mail.retry_transient(add)
     if replaces:
         log.warning("Friend Houses: a friend house asked to be friends again and was accepted; its old "
                     "friendship here was removed")
@@ -882,8 +888,10 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
         if existing is not None:
             return True  # a repeat accept (our ACCEPT_OK was lost): already friends
         row = await store.request_by_house(s, "out", statement.house_key)
-        if row is not None and row["expires_at"].timestamp() <= time.time():
-            row = None  # expired: it holds no place any more (the pass drops it)
+        if (row is not None and row["expires_at"].timestamp() <= time.time()
+                and await store.is_full(s)):
+            # Expired, so it holds no place: taken only while there is room.
+            row = None
         if row is not None and row["state"] == "unsent" and row["session_key"] == statement.session_key:
             # Our own request is still being sent: the other house saw it and
             # accepted before deliver_request recorded it as sent (retest 6:
@@ -1190,27 +1198,28 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
     ``tell``: the removal notice (goodbye.py) is queued in the same
     transaction, so the other house hears of it exactly when the friend is
     gone here."""
-    from domovoi.friend_houses import goodbye, messages, shares
+    from domovoi.friend_houses import goodbye, messages, plugin_mail, shares
 
     if removed_by_them:
         await shares.before_unfriend(friend_id, tell=False)
-    queued: bool | None = False
-    async with _db() as s:
-        row, pairs, notice = None, [], None
-        if tell:
-            from domovoi.friend_houses import plugin_mail
+    async def remove() -> tuple[Any, list[tuple[str, str]], bool | None]:
+        queued: bool | None = False
+        async with _db() as s:
+            notice = None
+            if tell:
+                await plugin_mail.lock_friend_to_remove(s, friend_id)
+                notice = await goodbye.prepare(s, friend_id)  # read while it is a friend
+            row, pairs = await _remove_friend(s, friend_id)
+            if row is not None:
+                await _note_removed(s, row, *ended_tags)
+                if notice is not None:
+                    try:
+                        queued = await goodbye.store_notice(s, notice)
+                    except messages.MessageError as e:  # Friend Houses never ran: no notice can exist
+                        log.warning("Friend Houses: no removal notice could be made (%s)", e)
+        return row, pairs, queued
 
-            await plugin_mail.lock_friend_for_delete(s, friend_id)
-            notice = await goodbye.prepare(s, friend_id)  # read while it is a friend
-        row, pairs = await _remove_friend(s, friend_id)
-        if row is not None:
-            await _note_removed(s, row, *ended_tags)
-            if notice is not None:
-                # After the deletes: it takes the state row (the sequence).
-                try:
-                    queued = await goodbye.store_notice(s, notice)
-                except messages.MessageError as e:  # Friend Houses never ran: no notice can exist
-                    log.warning("Friend Houses: no removal notice could be made (%s)", e)
+    row, pairs, queued = await plugin_mail.retry_transient(remove)
     done = row is not None
     if done:
         log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")

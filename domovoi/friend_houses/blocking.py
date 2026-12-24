@@ -71,33 +71,38 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
     # Shares stop at once; a blocked house isn't told anything.
     await shares.before_unfriend(friend_id, tell=False)
 
-    async with _db() as s:
-        # plugin_mail's lock order: the friend rows first, in id order (the
-        # one deleted FOR UPDATE, the others this marks FOR NO KEY UPDATE),
-        # before any pair or mail row.
-        if new_address:
-            await plugin_mail.lock_friends(s, "state = 'active' AND id < :i", {"i": friend_id})
-        await plugin_mail.lock_friend_for_delete(s, friend_id)
-        if new_address:
-            await plugin_mail.lock_friends(s, "state = 'active' AND id > :i", {"i": friend_id})
-        friend = await store.friend(s, friend_id)
-        if friend is None:
-            raise BlockError("No such friend house.")
-        # Apps with friends (§6.9): the closure in this transaction; the
-        # friend row's delete cascades to its pairs, mail and sender.
-        pairs = await plugin_mail.close_pairs(s, friend_id=friend_id)
-        await s.execute(text(
-            "INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, :n) "
-            "ON CONFLICT (house_key) DO NOTHING"), {"h": friend.house_key, "n": friend.local_name})
-        await s.execute(text("DELETE FROM friend_houses_requests WHERE house_key = :h"),
-                        {"h": friend.house_key})
-        await store.delete_friend(s, friend_id)
-        if new_address:
-            # Only the friends on the blocked house's address learn a new one.
+    async def remove() -> tuple[Any, list[tuple[str, str]]]:
+        async with _db() as s:
+            # plugin_mail's lock order: the friend rows first, in id order (the
+            # one deleted FOR UPDATE, the others this marks FOR NO KEY UPDATE),
+            # before any pair or mail row.
+            if new_address:
+                await plugin_mail.lock_friends(s, "state = 'active' AND id < :i", {"i": friend_id})
+            await plugin_mail.lock_friend_for_delete(s, friend_id)
+            if new_address:
+                await plugin_mail.lock_friends(s, "state = 'active' AND id > :i", {"i": friend_id})
+            await plugin_mail.lock_friend_to_remove(s, friend_id)
+            friend = await store.friend(s, friend_id)
+            if friend is None:
+                raise BlockError("No such friend house.")
+            # Apps with friends (§6.9): the closure in this transaction; the
+            # friend row's delete cascades to its pairs, mail and sender.
+            pairs = await plugin_mail.close_pairs(s, friend_id=friend_id)
             await s.execute(text(
-                "UPDATE friend_houses_friends SET announce_needed = TRUE "
-                "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"),
-                {"sh": sorted({friend.shard, *([] if friend.moving_from is None else [friend.moving_from])})})
+                "INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, :n) "
+                "ON CONFLICT (house_key) DO NOTHING"), {"h": friend.house_key, "n": friend.local_name})
+            await s.execute(text("DELETE FROM friend_houses_requests WHERE house_key = :h"),
+                            {"h": friend.house_key})
+            await store.delete_friend(s, friend_id)
+            if new_address:
+                # Only the friends on the blocked house's address learn a new one.
+                await s.execute(text(
+                    "UPDATE friend_houses_friends SET announce_needed = TRUE "
+                    "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"),
+                    {"sh": sorted({friend.shard, *([] if friend.moving_from is None else [friend.moving_from])})})
+        return friend, pairs
+
+    friend, pairs = await plugin_mail.retry_transient(remove)
     await plugin_mail.after_close(pairs)
     from domovoi.friend_houses import direct_service
 
