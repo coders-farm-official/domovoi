@@ -6,15 +6,17 @@
 #   hypothesis (MPL-2.0, test-only; owner rule 2026-11-15) + sortedcontainers
 #   (Apache-2.0): the property tests (domovoi/tests/test_fuzz_parsers.py).
 #   coverage (Apache-2.0) + pytest-cov (MIT): the coverage report.
-# Python 3.12 on the Linux x86_64 runner only (the hypothesis and coverage
-# hashes are that one wheel each); pytest and pluggy come from
-# requirements.lock. Every version is at least 14 days old. To bump: take
+# CPython 3.13 and 3.14 on the Linux x86_64 runner only, the pytest shards'
+# Pythons (the hypothesis and coverage hashes are those two wheels each);
+# pytest and pluggy come from requirements.lock. Every version is at least 14 days old. To bump: take
 # the new version's sha256 from its PyPI page (Download files).
 hypothesis==6.170.14 \
-    --hash=sha256:cde7e98694a9baa1d9761c1b595b3d617467c876200c0798a40f2016a0e85304
+    --hash=sha256:8126e8208acadfc3c92d0aedb8011cf724fb59e5523ceaca3f4612dcc409e632 \
+    --hash=sha256:96f9f8a684c88ad2280129b28bc609adb6b31cd63b1b83b397b86d552391e947
 sortedcontainers==2.4.0 \
     --hash=sha256:a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0
 coverage==7.17.2 \
-    --hash=sha256:36314997533266bde3d07765289674304d61bfe49165bb1b4fa9be12cb4ba0d1
+    --hash=sha256:70daa8e4b49541b51c0baeba0d802b0d14d3214daeebc071b3db0b0c7dc84646 \
+    --hash=sha256:34e5c7a2da36804c6e6f10b368eae01ad56f5a4ac5ecce7297300a3d46fdef2a
 pytest-cov==7.1.0 \
     --hash=sha256:a0461110b7865f9a271aa1b51e516c9a95de9d696734a2f71e3e78f46e1d4678
