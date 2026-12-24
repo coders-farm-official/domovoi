@@ -4905,7 +4905,8 @@ class StreamSession:
                     spoiled = self._alarm_spoiled_clip(rec)
                     if not spoiled:
                         await self._save_wake_clip(pcm)
-                    self._count_clip(rec, spoiled)
+                    if isinstance(rec, WakeRecordingState):
+                        self._count_clip(rec, spoiled)
                 return
             # Exactly which frame was the last word, when that can be known,
             # and whether this utterance's early transcript covers it.
