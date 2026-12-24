@@ -16,8 +16,9 @@ from pathlib import Path
 
 from domovoi import doc_sandbox
 
-#: For all the jobs together.
-TIMEOUT_SEC = 180.0
+#: For all the jobs together (they take seconds; doc-sandbox.sh allows 120, and
+#: tries a few times inside the update unit's 30 minutes).
+TIMEOUT_SEC = 100.0
 WORD = "boiler"
 
 

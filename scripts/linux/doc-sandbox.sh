@@ -95,7 +95,7 @@ put() {
   have=$(cat "$UNITS/$1" 2>/dev/null) || have=""
   [ "$2" != "$have" ] || return 0
   printf '%s\n' "$2" >"$UNITS/$1.new" && chmod 0644 "$UNITS/$1.new" \
-    && mv -f "$UNITS/$1.new" "$UNITS/$1" || die "$1 could not be written"
+    && mv -f "$UNITS/$1.new" "$UNITS/$1" || { WHY="$1 could not be written"; return 1; }
   CHANGED=1
 }
 
@@ -105,11 +105,10 @@ try_units() {
   local socket_text unit_text rc=0
   socket_text=$(render "$SOCKET") && unit_text=$(render "$TEMPLATE") && [ -n "$socket_text" ] \
     && [ -n "$unit_text" ] || die "the units could not be written"
-  put "$SOCKET" "$socket_text"
-  put "$TEMPLATE" "$unit_text"
-  put "$CHECK_SOCKET" "${socket_text//\/run\/domovoi-docworker.sock/$CHECK_PATH}"
-  put "$CHECK_TEMPLATE" "$unit_text"
-  systemctl daemon-reload || die "systemd did not reload"
+  put "$SOCKET" "$socket_text" && put "$TEMPLATE" "$unit_text" || return 1
+  put "$CHECK_SOCKET" "${socket_text//\/run\/domovoi-docworker.sock/$CHECK_PATH}" \
+    && put "$CHECK_TEMPLATE" "$unit_text" || return 1
+  systemctl daemon-reload || { WHY="systemd did not reload"; return 1; }
   # Stopped for the check (a changed socket unit is only read by a socket
   # started again).
   systemctl stop "$SOCKET" "$CHECK_SOCKET" >/dev/null 2>&1 || true
@@ -119,7 +118,7 @@ try_units() {
     WHY="$CHECK_SOCKET could not be started"
     return 1
   fi
-  WHY=$(cd "$REPO" && as_svc timeout 200 env "DOMOVOI_DOCWORKER_SOCKET=$CHECK_PATH" \
+  WHY=$(cd "$REPO" && as_svc timeout 120 env "DOMOVOI_DOCWORKER_SOCKET=$CHECK_PATH" \
       "$VENV/bin/python" -m domovoi.doc_sandbox 2>/dev/null) || rc=$?
   systemctl stop "$CHECK_SOCKET" >/dev/null 2>&1 || true
   stop_instances || fighting
