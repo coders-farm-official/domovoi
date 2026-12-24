@@ -385,8 +385,8 @@ async def _finish_blocks_if_any() -> None:
     try:
         if await blocking.unfinished():
             spawn(blocking.finish_blocks(), "friend-houses-finish-blocks")
-    except Exception:  # noqa: BLE001 — looked at again at the next reconcile
-        log.warning("Friend Houses: a block's cleanup couldn't be looked at", exc_info=True)
+    except Exception as e:  # noqa: BLE001 — looked at again at the next reconcile
+        log.info("Friend Houses: a block's cleanup couldn't be looked at (%s)", type(e).__name__)
 
 
 async def reconcile(why: str = "") -> None:
@@ -403,6 +403,8 @@ async def reconcile(why: str = "") -> None:
                  why or "unnamed", began - asked)
         try:
             await _reconcile()
+            # A block whose cleanup didn't finish (it needs no friends left).
+            await _finish_blocks_if_any()
         except Exception as e:  # noqa: BLE001 — reported on the status, and retried
             _STATE["status"], _STATE["detail"] = "error", str(e)[:300]
             from domovoi.friend_houses.tor_runtime import DockerFailed
@@ -416,8 +418,6 @@ async def reconcile(why: str = "") -> None:
             _retry_reconcile_later()
         log.info("Friend Houses: reconcile done in %.1f s (%s)", time.monotonic() - began,
                  _STATE.get("last_action") or "none")
-    # A block whose cleanup didn't finish (it needs no friends left to run).
-    await _finish_blocks_if_any()
     # Fast transfer's helper follows the same switches (Friend Houses, the
     # internet answer): it reconciles itself, never under this lock.
     from domovoi.friend_houses import direct_service
