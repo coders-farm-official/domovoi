@@ -5268,14 +5268,10 @@ async def admin_friend_houses_settings(body: _FhSettingsBody) -> dict[str, Any]:
     from domovoi.friend_houses import friending
 
     try:
-        # First: a refused limit saves nothing else.
-        if body.max_friends is not None:
-            await friending.set_max_friends(body.max_friends, confirmed=body.confirm_many_friends,
-                                            untested_ok=body.accept_untested_friends)
-        if body.house_name is not None:
-            await friending.set_house_name(body.house_name)
-        if body.invite_days is not None:
-            await friending.set_invite_days_default(body.invite_days)
+        await friending.update_settings(
+            max_friends=body.max_friends, confirmed=body.confirm_many_friends,
+            untested_ok=body.accept_untested_friends,
+            house_name=body.house_name, invite_days=body.invite_days)
     except friending.FriendingError as e:
         raise _fh_error(e) from e
     return {"house_name": await friending.house_name(),

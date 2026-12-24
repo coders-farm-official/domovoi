@@ -4737,10 +4737,11 @@ yet; adding one more is refused, and a house asking to be friends is told the
 house is full. The default is 42. Only an admin can change it (Settings →
 Household → Friend Houses → This house), never below what the house already
 has. Above 64 the admin must confirm a warning (more than one hidden address,
-slower start-up and reaching friends). Above 150, the most Domovoi has been
-tested with, a second confirmation with a ticked box is needed. The code can
-make at most 1,000 addresses, so 63,936 is the most it can hold; nothing near
-that has been run. An update never removes a friend: a house with more than
+slower start-up and reaching friends). Above 150, the previous limit, a second
+confirmation with a ticked box is needed. No house that large has been run:
+what was measured is 150 friends' keys on one address (and the ceiling of 368
+on one address), not a house with 150 friends or three addresses of 64. The
+code can make at most 1,000 addresses, so 63,936 is the most it can hold. An update never removes a friend: a house with more than
 42 gets its own number as its limit, and its addresses don't change.
 
 **Several hidden addresses, 64 friends each.** To spread that limit, a house

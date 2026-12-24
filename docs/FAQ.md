@@ -440,10 +440,12 @@ or change the limit in Settings."
 * Up to 64 (**one address**): nothing changes but the number.
 * 65 to 150 (**several addresses**): you're asked to confirm. The house uses
   more than one hidden address for friends, so starting up and reaching
-  friends can take longer.
-* Above 150 (**beyond what has been tested**): you're asked twice and have to
-  tick a box. Domovoi hasn't been tested with that many and can't promise it
-  works. The most the software can hold at all is 63,936.
+  friends can take longer. This hasn't been tried with a full house.
+* Above 150 (**beyond the old limit**): you're asked twice and have to tick a
+  box. 150 was the limit before. No house with anywhere near that many friends
+  has been run, and Domovoi can't promise it works: starting up can be slower,
+  friends can be unreachable for minutes after changes, and the Tor helper can
+  run out of memory. The most the software can hold at all is 63,936.
 
 You can't set it below what the house already has, and lowering it never
 removes anyone. A house that had more than 42 when this arrived keeps every

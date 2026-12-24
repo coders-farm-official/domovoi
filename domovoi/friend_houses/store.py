@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -132,22 +132,15 @@ async def friend_count(s: AsyncSession, *, except_house: bytes | None = None,
     return int(row[0])
 
 
+async def lock_places(s: AsyncSession) -> None:
+    """The lock every count-then-add takes FIRST (held to the end of the
+    transaction): without it two adds at one below the limit both count, and
+    both succeed. :func:`assign_shard` takes the same one."""
+    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+
+
 async def is_full(s: AsyncSession, *, except_house: bytes | None = None, invites: bool = True) -> bool:
     return await friend_count(s, except_house=except_house, invites=invites) >= await friend_max(s)
-
-
-async def save_friend_max(s: AsyncSession, value: Any) -> None:
-    """The one writer of the household's friend limit."""
-    import json
-
-    await s.execute(
-        text(
-            "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
-            "ON CONFLICT (key) DO UPDATE SET value = household_settings.value || EXCLUDED.value, "
-            "updated_at = now()"
-        ),
-        {"k": SETTINGS_KEY, "v": json.dumps({"max_friends": value})},
-    )
 
 
 async def friend_max(s: AsyncSession) -> int:
@@ -187,7 +180,7 @@ async def assign_shard(s: AsyncSession, *, preferred: int | None = None,
     shard is made only when every existing one is full. Takes the state
     row's lock first, so two being made at once can't both take the last
     place (the caller's transaction then writes the row)."""
-    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    await lock_places(s)
     counts = await shard_counts(s, except_request=except_request)
     size = limits.SHARD_SIZE
     if preferred is not None and counts.get(preferred, 0) < size:
@@ -607,23 +600,43 @@ async def household_settings(s: AsyncSession) -> dict[str, Any]:
     return dict(row[0]) if row and isinstance(row[0], dict) else {}
 
 
-async def save_household_settings(s: AsyncSession, value: dict[str, Any]) -> None:
-    """Replace the settings (a key left out is removed), except
-    ``max_friends``: the stored one is always kept, so a caller writing back
-    what it read a moment ago never undoes an admin's new limit. Only
-    :func:`save_friend_max` changes it."""
+# The row has several writers that can run at once, so none of them writes it
+# back whole: each changes only its own keys, in one statement
+# (:func:`patch_settings`) or under the row's lock (:func:`update_setting`).
+# Either takes the row's lock, so a transaction writes it after its other
+# locks, never before.
+
+
+async def patch_settings(s: AsyncSession, changes: dict[str, Any] | None = None, *,
+                         drop: tuple[str, ...] = ()) -> None:
+    """Set ``changes`` and remove ``drop``, leaving every other key as it is."""
     import json
 
     await s.execute(
         text(
             "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
-            "ON CONFLICT (key) DO UPDATE SET value = (EXCLUDED.value - 'max_friends') || "
-            "CASE WHEN jsonb_exists(household_settings.value, 'max_friends') "
-            "THEN jsonb_build_object('max_friends', household_settings.value -> 'max_friends') "
-            "ELSE jsonb_build_object() END, updated_at = now()"
+            "ON CONFLICT (key) DO UPDATE SET value = (household_settings.value - CAST(:drop AS text[])) "
+            "|| EXCLUDED.value, updated_at = now()"
         ),
-        {"k": SETTINGS_KEY, "v": json.dumps(value)},
+        {"k": SETTINGS_KEY, "v": json.dumps(changes or {}), "drop": list(drop)},
     )
+
+
+async def update_setting(s: AsyncSession, key: str, change: Callable[[Any], Any]) -> Any:
+    """Read one key and write ``change(old)`` with the row locked until the
+    transaction ends, so two of these never lose each other's work. ``old``
+    is None when there is none; a result of None removes the key."""
+    await s.execute(
+        text("INSERT INTO household_settings (key, value) VALUES (:k, CAST('{}' AS jsonb)) "
+             "ON CONFLICT (key) DO NOTHING"), {"k": SETTINGS_KEY})
+    row = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k FOR UPDATE"),
+                           {"k": SETTINGS_KEY})).first()
+    new = change(row[0].get(key) if row and isinstance(row[0], dict) else None)
+    if new is None:
+        await patch_settings(s, drop=(key,))
+    else:
+        await patch_settings(s, {key: new})
+    return new
 
 
 def friend_gone(exc: BaseException) -> bool:

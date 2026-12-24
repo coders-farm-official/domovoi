@@ -37,7 +37,7 @@ CLOSE_WORDS = "You can have up to 8 close friends. Remove one first."
 
 
 def test_the_limits_and_their_words() -> None:
-    assert (limits.CLOSE_MAX, limits.DEFAULT_MAX_FRIENDS, limits.TESTED_MAX_FRIENDS) == (8, 42, 150)
+    assert (limits.CLOSE_MAX, limits.DEFAULT_MAX_FRIENDS, limits.SECOND_WARNING_ABOVE) == (8, 42, 150)
     assert limits.friends_full_words(4) == FULL_WORDS
     assert limits.friends_full_words(limits.HARD_MAX_FRIENDS).endswith(
         "the most Domovoi can hold. Remove a friend to add another.")

@@ -260,7 +260,7 @@ async def test_after_any_sequence_of_moves_no_shard_is_over_the_size_and_nobody_
         assert await store.friend_count(s) == 10
         assert all(r.moving_from is None for r in await store.active_friends(s))
     assert sum(counts.values()) == 10 and max(counts.values()) <= 3 and len(counts) == 4
-    assert limits.SHARD_SIZE * 1 <= limits.TESTED_MAX_FRIENDS
+    assert limits.SHARD_SIZE * 1 <= limits.SECOND_WARNING_ABOVE
 
 
 # ─── Tor's key folders: both addresses while moving ───────────────────────

@@ -165,15 +165,16 @@ async def note_ended(s: Any, house_key: bytes, *tags: bytes) -> None:
     """Remember the tags of a friendship with this house that just ended."""
     from domovoi.friend_houses import store
 
-    settings = await store.household_settings(s)
-    ended = dict(settings.get("fh_ended_friendships") or {})
-    keep = [t for t in ended.get(house_key.hex(), []) if isinstance(t, str)]
-    for t in tags:
-        if t.hex() not in keep:
-            keep.append(t.hex())
-    ended[house_key.hex()] = keep[-ENDED_KEEP:]
-    settings["fh_ended_friendships"] = ended
-    await store.save_household_settings(s, settings)
+    def add(old: Any) -> dict[str, list[str]]:
+        ended = dict(old or {})
+        keep = [t for t in ended.get(house_key.hex(), []) if isinstance(t, str)]
+        for t in tags:
+            if t.hex() not in keep:
+                keep.append(t.hex())
+        ended[house_key.hex()] = keep[-ENDED_KEEP:]
+        return ended
+
+    await store.update_setting(s, "fh_ended_friendships", add)
 
 
 async def _ended(s: Any, house_key: bytes) -> list[str]:

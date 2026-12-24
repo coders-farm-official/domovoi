@@ -76,7 +76,7 @@ class FriendsFull(FriendingError):
 
 
 class ConfirmManyFriends(FriendingError):
-    """A limit past one hidden address, or past what has been tested, needs
+    """A limit past one hidden address, or past the old limit, needs
     the admin to say yes to the warning first (HTTP 409)."""
 
 
@@ -157,35 +157,53 @@ async def max_friends_view() -> dict[str, Any]:
     return {"max_friends": most, "min_friends": low, "friends_hard_max": limits.HARD_MAX_FRIENDS,
             "friends_hard_max_words": limits.too_many_words(),
             "many_friends_above": limits.SHARD_SIZE, "many_friends_words": limits.many_friends_words(),
-            "untested_above": limits.TESTED_MAX_FRIENDS, "untested_words": list(limits.UNTESTED_WARNING),
+            "untested_above": limits.SECOND_WARNING_ABOVE, "untested_words": list(limits.UNTESTED_WARNING),
             "untested_ack_words": limits.UNTESTED_ACK_WORDS}
 
 
-async def set_max_friends(value: int, *, confirmed: bool = False, untested_ok: bool = False) -> int:
-    """Choose the most friends this house takes on. Lowering it removes
-    nobody (it can't go below what the house has). Raising it past one hidden
-    address needs ``confirmed``; past what has been tested it needs
-    ``untested_ok`` too. Addresses change only as new friends arrive."""
+async def update_settings(*, max_friends: int | None = None, confirmed: bool = False,
+                          untested_ok: bool = False, house_name: str | None = None,
+                          invite_days: int | None = None) -> None:
+    """Change any of the household's Friend Houses settings. Every value is
+    checked before anything is written, and they are written in one go: a
+    refused one saves nothing.
+
+    ``max_friends``: lowering it removes nobody (it can't go below what the
+    house has). Raising it past one hidden address needs ``confirmed``; past
+    :data:`limits.SECOND_WARNING_ABOVE` it needs ``untested_ok`` too.
+    Addresses change only as new friends arrive."""
+    changes: dict[str, Any] = {}
+    if house_name is not None:
+        changes["house_name"] = _local_name(house_name)[: ff.NAME_MAX_BYTES]
+    if invite_days is not None:
+        changes["invite_days"] = _days(invite_days)
     async with _db() as s:
-        # The same lock ``assign_shard`` takes: no friend is placed meanwhile.
-        await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
-        count = await store.friend_count(s)
-        low = _lowest_max(count)
-        if value > limits.HARD_MAX_FRIENDS:
-            raise FriendingError(limits.too_many_words())
-        if value < low:
-            if count > limits.CLOSE_MAX:
-                raise FriendingError(f"This house already has {count} friends, requests and friend files, "
-                                     f"so choose {low} or more.")
-            raise FriendingError(f"Choose {low} or more.")
-        if value > await store.friend_max(s):
-            if value > limits.SHARD_SIZE and not confirmed:
-                raise ConfirmManyFriends(limits.many_friends_words())
-            if value > limits.TESTED_MAX_FRIENDS and not untested_ok:
-                raise ConfirmManyFriends(limits.untested_words(value))
-        await store.save_friend_max(s, value)
-    await _service().apply_soon()  # the listener's "full" answer follows
-    log.info("Friend Houses: the most friends is now %d", value)
+        if max_friends is not None:
+            await store.lock_places(s)  # no friend is added meanwhile
+            count = await store.friend_count(s)
+            low = _lowest_max(count)
+            if max_friends > limits.HARD_MAX_FRIENDS:
+                raise FriendingError(limits.too_many_words())
+            if max_friends < low:
+                if count > limits.CLOSE_MAX:
+                    raise FriendingError(f"This house already has {count} friends, requests and friend files, "
+                                         f"so choose {low} or more.")
+                raise FriendingError(f"Choose {low} or more.")
+            if max_friends > await store.friend_max(s):
+                if max_friends > limits.SHARD_SIZE and not confirmed:
+                    raise ConfirmManyFriends(limits.many_friends_words())
+                if max_friends > limits.SECOND_WARNING_ABOVE and not untested_ok:
+                    raise ConfirmManyFriends(limits.untested_words(max_friends))
+            changes["max_friends"] = max_friends
+        if changes:
+            await store.patch_settings(s, changes)
+    if max_friends is not None:
+        await _service().apply_soon()  # the listener's "full" answer follows
+        log.info("Friend Houses: the most friends is now %d", max_friends)
+
+
+async def set_max_friends(value: int, *, confirmed: bool = False, untested_ok: bool = False) -> int:
+    await update_settings(max_friends=value, confirmed=confirmed, untested_ok=untested_ok)
     return value
 
 
@@ -200,10 +218,7 @@ async def invite_days_default() -> int:
 
 async def set_invite_days_default(days: int) -> int:
     days = _days(days)
-    async with _db() as s:
-        current = await store.household_settings(s)
-        current["invite_days"] = days
-        await store.save_household_settings(s, current)
+    await update_settings(invite_days=days)
     return days
 
 
@@ -231,6 +246,7 @@ async def make_invite(*, days: int | None = None, label: str | None = None,
     days = _days(days) if days is not None else await invite_days_default()
     label = ff.clean_name(label)[:80] if label else None
     async with _db() as s:
+        await store.lock_places(s)  # before counting: see store.lock_places
         if len(await store.open_invites(s)) >= MAX_OPEN_INVITES:
             raise FriendingError(
                 f"There are already {MAX_OPEN_INVITES} unused friend files. Cancel one first.")
@@ -300,10 +316,7 @@ async def house_name() -> str:
 
 async def set_house_name(name: str) -> str:
     cleaned = _local_name(name)[: ff.NAME_MAX_BYTES]
-    async with _db() as s:
-        current = await store.household_settings(s)
-        current["house_name"] = cleaned
-        await store.save_household_settings(s, current)
+    await update_settings(house_name=cleaned)
     return cleaned
 
 
@@ -345,6 +358,7 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
     days = max(1, int((f.expires_day * 86400 - time.time()) // 86400) + 1 + ACCEPT_GRACE_DAYS)
     request_id = _new_id("r")
     async with _db() as s:
+        await store.lock_places(s)  # before counting: see store.lock_places
         if await store.friend_by_house(s, f.house_key):
             raise FriendingError(STILL_FRIENDS)
         if await store.request_by_house(s, "out", f.house_key):
@@ -553,11 +567,13 @@ async def note_shard_onions(onions: dict[int, bytes], *, moved: Any = None) -> l
                 "move_ready_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_ready_at END, "
                 "move_loaded_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_loaded_at END "
                 "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"), {"sh": lost})
-            current["notice"] = {"kind": "shard_key_lost", "text": SHARD_KEY_LOST_NOTICE,
-                                 "at": datetime.now(timezone.utc).isoformat()}
         if known != (current.get("shard_onions") or {}) or lost:
-            current["shard_onions"] = known
-            await store.save_household_settings(s, current)
+            # Only the reconcile (one at a time) writes "shard_onions".
+            changes: dict[str, Any] = {"shard_onions": known}
+            if lost:
+                changes["notice"] = {"kind": "shard_key_lost", "text": SHARD_KEY_LOST_NOTICE,
+                                     "at": datetime.now(timezone.utc).isoformat()}
+            await store.patch_settings(s, changes)
     if lost:
         log.warning("Friend Houses: hidden address(es) %s came back with a new key; friends on them "
                     "are being told", lost)
@@ -569,14 +585,10 @@ INVITE_CLOSED_NOTICE = ("A friend file was closed after repeated failed tries. "
 
 
 async def _set_notice(s, notice: dict[str, Any] | None) -> None:
-    current = await store.household_settings(s)
-    if current.get("notice") == notice:
-        return
     if notice is None:
-        current.pop("notice", None)
+        await store.patch_settings(s, drop=("notice",))
     else:
-        current["notice"] = notice
-    await store.save_household_settings(s, current)
+        await store.patch_settings(s, {"notice": notice})
 
 
 async def notice() -> dict[str, Any] | None:
@@ -629,15 +641,15 @@ async def on_try_used(event: dict[str, Any]) -> None:
     async with _db() as s:
         if not await store.invite_open(s, invite_id):
             return
-        current = await store.household_settings(s)
-        tries = current.get(_TRIES_KEY)
-        tries = dict(tries) if isinstance(tries, dict) else {}
         # Files that are no longer open take their count with them.
         open_ids = {i["id"] for i in await store.open_invites(s)}
-        tries = {k: v for k, v in tries.items() if k in open_ids}
-        tries[invite_id] = min(int(tries.get(invite_id, 0)) + 1, fp.ABANDONED_MAX)
-        current[_TRIES_KEY] = tries
-        await store.save_household_settings(s, current)
+
+        def one_more(old: Any) -> dict[str, int]:
+            kept = {k: v for k, v in old.items() if k in open_ids} if isinstance(old, dict) else {}
+            kept[invite_id] = min(int(kept.get(invite_id, 0)) + 1, fp.ABANDONED_MAX)
+            return kept
+
+        tries = await store.update_setting(s, _TRIES_KEY, one_more)
         used_up = tries[invite_id] >= fp.ABANDONED_MAX
     if used_up:
         await on_invite_closed({"invite": invite_id})
@@ -685,6 +697,7 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
                     "friendship here was removed")
         await drop_friend(old_friend.id)
     async with _db() as s:
+        await store.lock_places(s)  # before counting: see store.lock_places
         if replaces:
             await store.use_invite(s, row["invite_id"])
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
@@ -924,10 +937,9 @@ async def announce(text: str) -> None:
 
 async def _hold(texts: list[str]) -> None:
     async with _db() as s:
-        current = await store.household_settings(s)
-        held = list(current.get("held_announcements") or []) + [t[:200] for t in texts]
-        current["held_announcements"] = held[-HELD_MAX:]
-        await store.save_household_settings(s, current)
+        await store.update_setting(
+            s, "held_announcements",
+            lambda old: (list(old or []) + [t[:200] for t in texts])[-HELD_MAX:])
 
 
 async def _speak(text: str) -> bool:
@@ -954,13 +966,16 @@ async def announce_held() -> int:
         log.exception("Friend Houses: saying held messages failed")
     if _house_quiet_now():
         return 0
+    held: list[Any] = []
+
+    def take(old: Any) -> list[Any]:
+        held.extend(old or [])
+        return []
+
     async with _db() as s:
-        current = await store.household_settings(s)
-        held = list(current.get("held_announcements") or [])
-        if not held:
+        if not (await store.household_settings(s)).get("held_announcements"):
             return 0
-        current["held_announcements"] = []
-        await store.save_household_settings(s, current)
+        await store.update_setting(s, "held_announcements", take)
     unsaid = [str(t) for t in held if not await _speak(str(t))]
     if unsaid:
         await _hold(unsaid)  # no room reached: tried again on the next pass
@@ -1112,14 +1127,6 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
         # is never an upgrade (plugin_mail's lock order).
         await plugin_mail.lock_friend_for_delete(s, friend_id)
         row = await store.friend(s, friend_id)
-        if row is not None:
-            # Its tag joins the ended ones: a late notice for it is told
-            # from one for a later friendship (goodbye.on_event).
-            from domovoi.friend_houses import goodbye, identity
-
-            keys = identity.load()
-            if keys is not None:
-                await goodbye.note_ended(s, row.house_key, goodbye.tag_for(row, keys.house_key))
         # Apps with friends (§6.9): the closure in the same transaction; the
         # friend row's delete then cascades to its pairs, mail and sender.
         pairs = await plugin_mail.close_pairs(s, friend_id=friend_id) if row is not None else []
@@ -1127,6 +1134,15 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
         if done and row is not None:
             # An accept still waiting to be delivered goes too (R6 FH-11).
             await store.delete_requests_for(s, row.house_key)
+        if row is not None:
+            # Its tag joins the ended ones: a late notice for it is told
+            # from one for a later friendship (goodbye.on_event). Last: it
+            # locks the settings row.
+            from domovoi.friend_houses import goodbye, identity
+
+            keys = identity.load()
+            if keys is not None:
+                await goodbye.note_ended(s, row.house_key, goodbye.tag_for(row, keys.house_key))
     if done:
         log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")
         await plugin_mail.after_close(pairs)

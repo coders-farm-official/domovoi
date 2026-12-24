@@ -380,8 +380,8 @@ card (or **Not a close friend** to free the place). Other friends show **Last se
 time you heard from them; opening their card checks once. They can still message and share as before.
 Friend Houses is for friends and family: a house takes 42 friends (counting requests sent and friend
 files not used yet). An admin can change **The most friends** under **This house**; above 64 you're asked
-to confirm (starting up and reaching friends can take longer), and above 150, which hasn't been tested,
-you're asked twice.
+to confirm (starting up and reaching friends can take longer), and above 150, the old limit, you're asked
+twice. No house anywhere near that size has been run.
 A house on Domovoi 1.5 or older can't open a friend file made by this one; it can still make a friend
 file for you to open here. Friends on 1.5 aren't told when you remove them.
 To send one a message, say "message" and its name with the message, like
