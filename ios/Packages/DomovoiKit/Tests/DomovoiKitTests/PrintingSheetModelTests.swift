@@ -653,10 +653,11 @@ final class PrintingSheetModelTests: XCTestCase {
         await settleUntil({ model.scan != nil }, "the scan starting")
 
         model.dismiss()
-        await settleUntil(
-            { server.asked.current.contains("/api/scan/jobs/0123456789abcdef0123456789abcdef/cancel") },
-            "the cancel on dismiss"
-        )
+        // The stub records the path in `asked` *before* it runs the handler
+        // that flips `scanState`, so "asked" is not "applied". Wait for the
+        // server-side state itself, then assert both.
+        await settleUntil({ server.scanState.current == "canceled" }, "the cancel on dismiss")
+        XCTAssertTrue(server.asked.current.contains("/api/scan/jobs/0123456789abcdef0123456789abcdef/cancel"))
         XCTAssertEqual(server.scanState.current, "canceled")
     }
 

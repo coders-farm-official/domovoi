@@ -1539,7 +1539,8 @@ Podcasts, Audiobooks, and plugged-in drives.
   keep the password.
 - **Dashboard:** **Extract here** in a zip's **⋮** menu unpacks it into a
   new folder beside it. Domovoi checks the zip first and refuses one that's
-  too big or would put files outside that folder. A zip marked **locked,
+  too big, would put files outside that folder, or uses the rarer BZip2 or
+  LZMA compression. A zip marked **locked,
   can't be checked** has a password: Extract asks for it.
 - **Dashboard:** **Send to a friend** in a row's **⋮** menu sends it to a
   friend house (see Friend Houses). A file that came from one shows
