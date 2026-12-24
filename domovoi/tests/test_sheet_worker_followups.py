@@ -256,6 +256,23 @@ def test_the_worker_works_under_the_smallest_cap(tmp_path, monkeypatch):
     assert _cells(path) == {"A1": "z"}
 
 
+def test_a_parse_error_from_running_out_of_room_is_too_big(monkeypatch):
+    from web.backend import sheet_worker
+
+    class XMLSyntaxError(Exception):
+        pass
+
+    cap = 1 << 30
+    monkeypatch.setattr(sheet_worker, "_peak_bytes", lambda: 1 << 20)
+    assert not sheet_worker._out_of_memory(XMLSyntaxError("mismatched tag"), cap)
+    assert sheet_worker._out_of_memory(XMLSyntaxError("Memory allocation failed, line 1"), cap)
+    wrapped = HTTPException(status_code=409, detail="could not be read")
+    wrapped.__cause__ = MemoryError()
+    assert sheet_worker._out_of_memory(wrapped, cap)
+    monkeypatch.setattr(sheet_worker, "_peak_bytes", lambda: cap - 1)
+    assert sheet_worker._out_of_memory(XMLSyntaxError("mismatched tag"), cap)
+
+
 # ── non-Latin text ───────────────────────────────────────────────────────
 
 

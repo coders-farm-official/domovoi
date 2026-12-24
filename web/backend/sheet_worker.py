@@ -47,6 +47,35 @@ def _do(op: str, path: Path, args: dict[str, Any], max_open_cells: int,
     raise ValueError("unknown operation")
 
 
+def _peak_bytes() -> int:
+    """The most this process has set aside: address space on Linux (what the
+    cap counts), committed memory on Windows; 0 where neither can be told."""
+    try:
+        if sys.platform.startswith("linux"):
+            for line in Path("/proc/self/status").read_text().splitlines():
+                if line.startswith("VmPeak:"):
+                    return int(line.split()[1]) * 1024
+            return 0
+        import psutil
+
+        return int(getattr(psutil.Process().memory_info(), "peak_pagefile", 0))
+    except Exception:  # noqa: BLE001 — only used to word a failure
+        return 0
+
+
+def _out_of_memory(error: BaseException, cap: int) -> bool:
+    """Whether a failure is the memory cap's doing. A refused allocation is
+    not always a MemoryError: lxml and expat report it as a parse error."""
+    seen: BaseException | None = error
+    for _ in range(8):
+        if seen is None:
+            break
+        if isinstance(seen, MemoryError) or "memory" in str(seen).lower():
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return _peak_bytes() > cap * 0.8
+
+
 def main(argv: list[str]) -> int:
     d = Path(argv[1])
     req = json.loads((d / "request.json").read_text(encoding="utf-8"))
@@ -79,19 +108,31 @@ def main(argv: list[str]) -> int:
         resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 5))
     from fastapi import HTTPException
 
+    cap = int(req["memory_bytes"])
     reserve = bytearray(16 * 1024 * 1024)    # given back to say "too big"
+
+    def too_big() -> int:
+        (d / "result.json").write_bytes(b'{"too_big": true}')
+        return 0
+
     try:
         value = _do(req["op"], Path(req["path"]), req["args"], int(req["max_open_cells"]), report)
         return done({"ok": True, "value": value})
-    except HTTPException as e:
-        return done({"status": e.status_code, "detail": e.detail})
     except MemoryError:
         del reserve
-        (d / "result.json").write_bytes(b'{"too_big": true}')
-        return 0
+        return too_big()
+    except HTTPException as e:
+        # "Could not be read" for a file that only ran out of room.
+        if e.__cause__ is not None and _out_of_memory(e, cap):
+            del reserve
+            return too_big()
+        return done({"status": e.status_code, "detail": e.detail})
     except OSError as e:
         return done({"os_error": [e.errno, e.strerror]})
     except Exception as e:  # noqa: BLE001 — a damaged workbook
+        if _out_of_memory(e, cap):
+            del reserve
+            return too_big()
         # Only the kind: the text can quote the file.
         return done({"error": type(e).__name__})
 
