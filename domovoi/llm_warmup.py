@@ -25,7 +25,7 @@ import asyncio
 import logging
 import time
 
-from domovoi import ai_features
+from domovoi import ai_features, memory_limits
 from domovoi.config import settings
 
 log = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 # up and letting the first question load the models.
 _ATTEMPTS = 3
 _RETRY_DELAY_SEC = 15.0
+_AFTER_STOP_SEC = 600.0
 
 _task: asyncio.Task | None = None
 
@@ -43,6 +44,12 @@ async def warm_up_models(reason: str) -> list[str]:
     """Load whichever voice models Ollama doesn't have ready. Returns the
     models loaded (empty when there was nothing to do or it failed)."""
     if settings.use_stubs or not settings.ollama_warmup or ai_features.turned_off():
+        return []
+    # A core restarting just after the AI ran the computer out of memory
+    # doesn't load the models again by itself.
+    event = await asyncio.to_thread(memory_limits.recent, within=_AFTER_STOP_SEC)
+    if event and event.get("ai"):
+        log.warning("LLM warm-up (%s) skipped: the AI was stopped for want of memory just now", reason)
         return []
     from domovoi.clients.ollama import get_ollama_client
     from domovoi.router import offered_tool_schemas

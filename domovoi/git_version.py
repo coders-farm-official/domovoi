@@ -1192,6 +1192,7 @@ _WARN_DETAIL_STEPS = frozenset(
         "wake-trainer",
         "core-restart",
         "doc-sandbox",
+        "memory-limits",
         "journal",
         "update-unit",
         # "HEAD ... is on none of the pinned branches ...; it is the commit
