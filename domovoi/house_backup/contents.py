@@ -59,6 +59,8 @@ HOME_SKIP: tuple[str, ...] = (
     "friend-houses/old-keys",
     # This machine's own, made again at every start (domovoi/web_hop.py).
     "web-hop-secret",
+    # Off switches not saved to .env yet: this machine's (off_switches.py).
+    "held-off.json",
 )
 
 _BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\:]")
@@ -73,6 +75,8 @@ def home_dir() -> Path:
 
 def home_skipped(rel: str) -> bool:
     """Whether ``rel`` (a POSIX path under ~/.domovoi) stays out."""
+    if rel.startswith(("held-unkept.", ".held.")):
+        return True
     for skip in HOME_SKIP:
         if rel == skip or rel.startswith(skip + "/"):
             return True

@@ -220,6 +220,16 @@ def policy() -> str:
     return value
 
 
+def stated_policy() -> str:
+    """The answer to SHOW: what the house chose, even while this process
+    holds back what it gates (not heard from the core yet)."""
+    if not off_switches.unreached():
+        return policy()
+    if off_switches.chosen(_HELD_KEY) == "never":
+        return "never"
+    return read_policy()
+
+
 def internet_allowed() -> bool:
     """False only under ``never``. Unanswered, always and sometimes all
     allow (sometimes only changes defaults)."""
@@ -311,7 +321,7 @@ def check_destination(url: str) -> str | None:
         return None
     if is_local_host(host):
         return None
-    return TURNED_OFF_REASON
+    return off_switches.UNREACHED_REASON if off_switches.unreached() else TURNED_OFF_REASON
 
 
 def require_destination(url: str) -> None:
@@ -441,6 +451,8 @@ def http_exception(what: str | None = None) -> "fastapi.HTTPException":
     internet-off``. The caller raises it."""
     from fastapi import HTTPException
 
+    if off_switches.unreached():  # not the house's choice: don't say it is
+        return HTTPException(status_code=503, detail=off_switches.UNREACHED_REASON)
     if what:
         _log_refusal(what)
     return HTTPException(

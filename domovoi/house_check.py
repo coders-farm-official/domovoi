@@ -493,6 +493,21 @@ async def check_unsaved_settings(*, admin: bool) -> Check | None:
                  problem="a settings change isn't saved")
 
 
+async def check_lost_settings(*, admin: bool) -> Check | None:
+    """Off switches that no restart kept (domovoi/off_switches.py
+    :func:`~domovoi.off_switches.lost`), until an admin dismisses the line."""
+    from domovoi import off_switches
+    from domovoi.config import settings
+
+    names = off_switches.lost(settings) if admin else []
+    if not names:
+        return None
+    text = ("These were switched off but could not be saved before a restart, and are on again: "
+            f"{off_switches.labels(names)}.")
+    return Check("lost_settings", "settings", WARN, text, say=text,
+                 problem="something you switched off is on again")
+
+
 async def _bounded(key: str, label: str, coro: Awaitable[Check | None]) -> Check | None:
     try:
         return await asyncio.wait_for(coro, CHECK_TIMEOUT_SEC)
@@ -592,6 +607,7 @@ async def gather_checks(app: Any, *, admin: bool = False) -> list[Check]:
         _bounded("docker_names", "Domovoi's Docker names", check_docker_names(admin=admin)),
         _bounded("memory_limit", "memory", check_memory(admin=admin)),
         _bounded("unsaved_settings", "settings", check_unsaved_settings(admin=admin)),
+        _bounded("lost_settings", "settings", check_lost_settings(admin=admin)),
     )
     return [c for c in results if c is not None]
 

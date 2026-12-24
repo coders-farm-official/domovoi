@@ -152,6 +152,7 @@ activemq-data/
 # Off switches not saved to .env yet (domovoi/off_switches.py)
 .held-off.json
 .held.*.tmp
+.held-unkept.*
 .envrc
 .venv
 env/

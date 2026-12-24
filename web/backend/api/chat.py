@@ -204,7 +204,7 @@ def ai_off_fields() -> dict[str, Any]:
     """What the thread list and a thread's messages say about the AI
     switch, for the apps' notice: ``ai_off`` (bool) and ``ai_off_notice``
     (:data:`CHAT_AI_OFF_TEXT` while AI is off, else null)."""
-    off = ai_features.turned_off()
+    off = not ai_features.stated_enabled()
     return {"ai_off": off, "ai_off_notice": CHAT_AI_OFF_TEXT if off else None}
 
 
@@ -2812,7 +2812,7 @@ class LookupDecision(BaseModel):
 async def chat_internet() -> dict[str, Any]:
     """What the conversation header's chip reads: the household's internet
     answer (``never`` turns lookups off) and its "Always allow internet"."""
-    policy = egress.policy() or ""
+    policy = egress.stated_policy() or ""
     return {"internet": policy, "always_allow": always_allow() and policy != "never",
             "lookups": True}
 

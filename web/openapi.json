@@ -16935,6 +16935,26 @@
         }
       }
     },
+    "/api/config/held-off/dismiss": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Dismiss Lost Settings",
+        "description": "Health's line about settings that are on again after a restart: put it\naway (the core's ``/v1/admin/held-off/dismiss``).",
+        "operationId": "dismiss_lost_settings_api_config_held_off_dismiss_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/config/version/restart": {
       "post": {
         "tags": [

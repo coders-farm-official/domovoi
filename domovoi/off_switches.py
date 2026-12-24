@@ -7,12 +7,18 @@ core tries to save it again every :data:`RETRY_SEC`.
 
 **What outlives a restart.** The core also writes what it holds to a small
 record (:func:`record_paths`): in ``/run/domovoi`` (memory, so it survives a
-restart of either service and works on a full disk) and, where the disk
-still allows it, beside ``.env`` and in the service user's ``~/.domovoi``.
-At start both processes read the newest one, so a held switch stays off
-until it is saved. A record only ever turns things off: known names, off
-values, a small regular file owned by this user. A name whose ``.env``
-line changed since it was held is dropped: somebody decided again.
+restart of either service and works on a full disk), where the disk still
+allows it beside ``.env`` and in the service user's ``~/.domovoi``, and in
+the database (``household_settings`` key ``held_off``). At start the core
+reads the newest one, so a held switch stays off until it is saved. A record
+only ever turns things off: known names, off values (and a file must be a
+small regular one owned by this user). It is stamped with ``.env`` as it was:
+one whose line, or whose file, changed since is ignored, and every write of
+``.env`` here ends the hold on what it wrote (:func:`env_written`).
+
+**When nothing durable takes it**, an empty file per setting is left where
+one can be (a full disk usually still takes a name). A later start that finds
+such a mark and no record says so until an admin dismisses it (:func:`lost`).
 
 Some settings are read from ``.env`` itself, partly by the web process (the
 internet answer: :mod:`domovoi.egress`, also as the update unit's script
@@ -90,6 +96,13 @@ _WEB_GATES: dict[str, Any] = {
 _UNKNOWN = 0
 _MAX_ENV_CHARS = 200
 
+#: What the dashboard says while it has not heard from the core since its
+#: start: it holds back what it gates, without claiming the house chose off.
+UNREACHED_REASON = "Domovoi can't reach the house right now, so this has to wait."
+_DB_KEY = "held_off"
+_DB_TIMEOUT_SEC = 5.0
+_MARK = "held-unkept."
+
 RETRY_SEC = 30.0
 _MAX_BYTES = 4096
 _RUN_DIR = "/run/domovoi"
@@ -106,6 +119,8 @@ _closed = False                   # the web: nothing heard from the core yet
 _owner = False                    # the core: this process writes the record
 _record_seq = 0
 _kept = ""                        # "all", "restart" or "" (see kept())
+_db_ok = False                    # the database holds the current record
+_db_dirty = False                 # ...or has not been told of a change
 _retry_task: "asyncio.Task[None] | None" = None
 
 
@@ -145,9 +160,9 @@ def words(name: str, value: object) -> str:
         now, stays, back = "Off now", "stays off", "comes back on"
     else:
         now, stays, back = "Changed now", "stays as chosen", "goes back"
-    if _kept == "all":
+    if kept() == "all":
         then = f"it {stays} through restarts"
-    elif _kept == "restart":
+    elif kept() == "restart":
         then = f"it {stays} if Domovoi restarts, but {back} if the computer restarts first"
     else:
         then = f"it {back} if Domovoi or the computer restarts first"
@@ -161,6 +176,16 @@ def held(name: str, default: Any = None) -> Any:
     return _HELD.get(name, default)
 
 
+def unreached() -> bool:
+    """The web process has not heard from the core since it started."""
+    return _closed
+
+
+def chosen(name: str) -> Any:
+    """What is held for ``name``, never the closed state's stand-in."""
+    return _HELD.get(name)
+
+
 def held_all() -> dict[str, Any]:
     return dict(_HELD)
 
@@ -170,8 +195,9 @@ def version() -> list[Any]:
 
 
 def _changed() -> None:
-    global _SEQ
+    global _SEQ, _db_ok, _db_dirty
     _SEQ += 1
+    _db_ok, _db_dirty = False, True
     if _owner:
         write_record()
 
@@ -192,11 +218,26 @@ def hold(name: str, value: object) -> None:
 
 def release(names: Any) -> None:
     """``names`` were saved (or decided anew): nothing is held for them."""
-    gone = [name for name in list(names) if name in _HELD]
+    names = list(names)
+    gone = [name for name in names if name in _HELD]
     for name in gone:
         del _HELD[name]
         _ENV_AT.pop(name, None)
     if gone:
+        _changed()
+    if _owner:  # decided again: nothing to tell about these any more
+        for name in names:
+            _unmark(name)
+
+
+def env_written(names: Any) -> None:
+    """domovoi/.env was just written (domovoi/config_env_writer.py) with
+    ``names``: they are saved, or decided anew, by whoever wrote them; what
+    stays held is stamped with the file as it is now."""
+    if not _owner:
+        return
+    release([str(name).lower() for name in names])
+    if _HELD:
         _changed()
 
 
@@ -279,6 +320,15 @@ def record_paths() -> list[tuple[Path, bool]]:
     return out
 
 
+def _env_mtime() -> int | None:
+    from domovoi import config_env_writer
+
+    try:
+        return os.stat(config_env_writer._ENV_FILE).st_mtime_ns
+    except OSError:
+        return None
+
+
 def _env_value(name: str) -> str | int | None:
     from domovoi import config_env_writer
 
@@ -296,30 +346,39 @@ def _decided_again(name: str, before: object) -> bool:
     return before != _UNKNOWN and now != _UNKNOWN and now != before
 
 
-def _read(path: Path) -> tuple[int, dict[str, Any]] | None:
-    """``(seq, held)`` from one record, or None: missing, not a small regular
-    file of this user's, or not what :func:`write_record` writes."""
+def _parse(data: object) -> tuple[int, dict[str, Any], int | None] | None:
+    """``(seq, held, env_mtime)`` from a record's JSON, or None."""
+    if not isinstance(data, dict):
+        return None
+    seq, entries, mtime = data.get("seq"), data.get("held"), data.get("env_mtime")
+    if type(seq) is not int or not 0 <= seq < 2**62 - 2**20 or not isinstance(entries, dict):
+        return None
+    return seq, entries, mtime if type(mtime) is int else None
+
+
+def _read(path: Path) -> tuple[int, dict[str, Any], int | None] | None:
+    """One record file, or None: missing, not a small regular file of this
+    user's, or not what :func:`write_record` writes."""
     try:
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
             return None
         if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
             return None
-        data = json.loads(path.read_bytes()[:_MAX_BYTES])
-        seq, entries = data["seq"], data["held"]
-        if type(seq) is not int or not 0 <= seq < 2**62 or not isinstance(entries, dict):
-            return None
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return _parse(json.loads(path.read_bytes()[:_MAX_BYTES]))
+    except (OSError, ValueError, TypeError, RecursionError):
         return None
-    return seq, entries
 
 
-def _newest() -> tuple[int, dict[str, Any]]:
+def _newest() -> tuple[int, dict[str, Any], int | None]:
     found = [r for path, _ in record_paths() if (r := _read(path)) is not None]
-    return max(found, key=lambda r: r[0]) if found else (0, {})
+    return max(found, key=lambda r: r[0]) if found else (0, {}, None)
 
 
-def _still_wanted(entries: Mapping[str, Any]) -> dict[str, tuple[Any, str | int | None]]:
+def _still_wanted(entries: Mapping[str, Any], mtime: int | None = None,
+                  ) -> dict[str, tuple[Any, str | int | None]]:
+    now = _env_mtime()
+    rewritten = mtime is not None and now is not None and mtime != now
     out: dict[str, tuple[Any, str | int | None]] = {}
     for name, entry in entries.items():
         if not isinstance(entry, dict) or not _safe(str(name), entry.get("value")):
@@ -327,7 +386,7 @@ def _still_wanted(entries: Mapping[str, Any]) -> dict[str, tuple[Any, str | int 
         before = entry.get("env")
         if not (before is None or isinstance(before, str)):
             before = _UNKNOWN
-        if _decided_again(str(name), before):
+        if _decided_again(str(name), before) or (rewritten and before != _UNKNOWN):
             log.info("settings: %s changed in .env since it was held; the file decides", name)
             continue
         out[str(name)] = (entry["value"], before)
@@ -336,7 +395,16 @@ def _still_wanted(entries: Mapping[str, Any]) -> dict[str, tuple[Any, str | int 
 
 def recorded() -> dict[str, Any]:
     """What the newest record holds off; reads only."""
-    return {name: value for name, (value, _) in _still_wanted(_newest()[1]).items()}
+    _, entries, mtime = _newest()
+    return {name: value for name, (value, _) in _still_wanted(entries, mtime).items()}
+
+
+def _body(seq: int) -> str:
+    return json.dumps({
+        "seq": seq,
+        "env_mtime": _env_mtime(),
+        "held": {n: {"value": v, "env": _ENV_AT.get(n)} for n, v in _HELD.items()},
+    })
 
 
 def write_record() -> None:
@@ -348,10 +416,7 @@ def write_record() -> None:
         _kept = ""
         return
     _record_seq = max(_record_seq, _newest()[0]) + 1
-    body = json.dumps({
-        "seq": _record_seq,
-        "held": {n: {"value": v, "env": _ENV_AT.get(n)} for n, v in _HELD.items()},
-    }).encode("utf-8")
+    body = _body(_record_seq).encode("utf-8")
     written: list[bool] = []
     if len(body) > _MAX_BYTES:  # couldn't be read back
         log.warning("held settings: too much to note down")
@@ -375,6 +440,121 @@ def write_record() -> None:
                 except OSError:
                     pass
     _kept = "all" if any(written) else "restart" if written else ""
+    _mark_unkept()
+
+
+# ─── The database's copy ──────────────────────────────────────────────────
+
+
+async def _db_run(sql: str, params: Mapping[str, Any]) -> Any:
+    from sqlalchemy import text
+
+    from domovoi.db import session
+
+    async with session.session_scope() as s:
+        result = await s.execute(text(sql), dict(params))
+        return result.first() if sql.startswith("SELECT") else None
+
+
+async def save_db() -> None:
+    """The core: put what is held in the database too, when it changed. A
+    database that doesn't answer is tried again at the next change or try."""
+    global _db_ok, _db_dirty
+    if not _owner or not _db_dirty:
+        return
+    try:
+        if _HELD:
+            await asyncio.wait_for(_db_run(
+                "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                {"k": _DB_KEY, "v": _body(_record_seq)}), _DB_TIMEOUT_SEC)
+        else:
+            await asyncio.wait_for(
+                _db_run("DELETE FROM household_settings WHERE key = :k", {"k": _DB_KEY}), _DB_TIMEOUT_SEC)
+    except Exception as e:  # noqa: BLE001 - the files still have it
+        log.debug("held settings: the database didn't take them: %s", e)
+        return
+    _db_ok, _db_dirty = bool(_HELD), False
+    _mark_unkept()
+
+
+async def load_db(settings: Any) -> None:
+    """The core, once the database answers: hold what its copy holds, unless
+    a file on this machine is newer."""
+    global _record_seq, _db_dirty
+    try:
+        row = await asyncio.wait_for(
+            _db_run("SELECT value FROM household_settings WHERE key = :k", {"k": _DB_KEY}), _DB_TIMEOUT_SEC)
+        value = row[0] if row else None
+        parsed = _parse(json.loads(value) if isinstance(value, str) else value)
+    except Exception as e:  # noqa: BLE001 - the files were read already
+        log.debug("held settings: the database's copy couldn't be read: %s", e)
+        return
+    if parsed is not None and parsed[0] >= _record_seq:
+        _record_seq = parsed[0]
+        for name, (off, before) in _still_wanted(parsed[1], parsed[2]).items():
+            _HELD[name] = off
+            _ENV_AT[name] = before
+            setattr(settings, name, off)
+        _changed()
+    else:
+        _db_dirty = row is not None or bool(_HELD)  # bring it up to date
+    await save_db()
+
+
+# ─── Marks: an off nothing durable took ───────────────────────────────────
+
+
+def _mark_names() -> tuple[str, ...]:
+    return (*SAFE_BOOL, *SAFER_ORDER, _INTERNET)
+
+
+def _mark_paths(name: str) -> list[Path]:
+    return [path.parent / (("." if path.name.startswith(".") else "") + _MARK + name)
+            for path, durable in record_paths() if durable]
+
+
+def _unmark(name: str) -> None:
+    if name not in _mark_names():
+        return
+    for path in _mark_paths(name):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _mark(name: str) -> None:
+    if name not in _mark_names():
+        return
+    for path in _mark_paths(name):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+        except OSError:
+            pass
+
+
+def _mark_unkept() -> None:
+    durable = kept() == "all"
+    for name in _HELD:
+        (_unmark if durable else _mark)(name)
+
+
+def lost(settings: Any) -> list[str]:
+    """Switched off, never saved and not on any record that lasted: on again."""
+    return sorted(
+        name for name in _mark_names()
+        if name not in _HELD and not _safe(name, getattr(settings, name, None))
+        and any(os.path.lexists(p) for p in _mark_paths(name))
+    )
+
+
+def dismiss_lost(settings: Any) -> list[str]:
+    names = lost(settings)
+    for name in names:
+        _unmark(name)
+    return names
 
 
 def is_owner() -> bool:
@@ -393,9 +573,9 @@ def adopt_record() -> dict[str, Any]:
 
 def how_long() -> str:
     """One sentence for the house check: what a restart does."""
-    if _kept == "all":
+    if kept() == "all":
         return "It stays that way through restarts."
-    if _kept == "restart":
+    if kept() == "restart":
         return "It goes back if the computer restarts before the disk problem is fixed."
     return "It goes back at the next restart unless the disk problem is fixed."
 
@@ -403,7 +583,7 @@ def how_long() -> str:
 def kept() -> str:
     """How long the last record lasts: ``all`` (a reboot too), ``restart``
     (the services, not the computer) or ``""`` (nothing was written)."""
-    return _kept
+    return "all" if _db_ok else _kept
 
 
 def load(settings: Any) -> dict[str, Any]:
@@ -411,11 +591,15 @@ def load(settings: Any) -> dict[str, Any]:
     it on ``settings``, and write the record from now on."""
     global _owner, _record_seq
     _owner = True
-    _record_seq, entries = _newest()
-    for name, (value, before) in _still_wanted(entries).items():
+    _record_seq, entries, mtime = _newest()
+    wanted = _still_wanted(entries, mtime)
+    for name, (value, before) in wanted.items():
         _HELD[name] = value
         _ENV_AT[name] = before
         setattr(settings, name, value)
+    # Held once, not any more: say so unless it is off all the same.
+    for name in set(entries) - set(wanted):
+        _mark(str(name))
     if entries:
         _changed()  # again in every place (/run is empty after a reboot)
     if _HELD:
@@ -438,14 +622,25 @@ def save_held(settings: Any) -> bool:
              or (name in _ENV_AT and _decided_again(name, _ENV_AT[name]))])
     if not _HELD:
         return True
+    saving = held_all()
     try:
-        config_env_writer.write_env_values(held_all())
+        config_env_writer.write_env_values(saving)
     except Exception as e:  # noqa: BLE001 - tried again later
         log.debug("settings: still not saved: %s", e)
+        if _owner and kept() != "all":
+            write_record()  # a place may take it now
         return False
-    log.info("settings: saved now: %s", ", ".join(sorted(_HELD)))
-    release(held_all())
+    log.info("settings: saved now: %s", ", ".join(sorted(saving)))
+    release(saving)
     return True
+
+
+async def before_restart(settings: Any) -> None:
+    """The core, ahead of any restart: save what is held, else note it in
+    every place that takes it."""
+    if _owner:
+        save_held(settings)
+        await save_db()
 
 
 async def _retry(lock: asyncio.Lock, settings: Any) -> None:
@@ -453,6 +648,7 @@ async def _retry(lock: asyncio.Lock, settings: Any) -> None:
         await asyncio.sleep(RETRY_SEC)
         async with lock:
             save_held(settings)
+            await save_db()
 
 
 def schedule_retry(lock: asyncio.Lock, settings: Any) -> None:
@@ -497,7 +693,7 @@ def restart_refusal(mode: str, *, anyway: bool) -> tuple[str, bool] | None:
                 "from the internet. Free up disk space first.", False)
     if anyway:
         return None
-    lasts = all(on_record.get(n) == v for n, v in _HELD.items())
+    lasts = _db_ok or all(on_record.get(n) == v for n, v in _HELD.items())
     then = ("They stay as they are through the restart." if lasts
             else "They will go back to how they were (switched-off things come back on).")
     return f"Not saved yet: {labels(_HELD)}. {then} The dashboard can restart anyway.", True

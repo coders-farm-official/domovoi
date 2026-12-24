@@ -98,7 +98,7 @@ async def get_config() -> ConfigResponse:
         # The internet answer, read the way both processes read it
         # (environment, then domovoi/.env — egress.policy), so a save in
         # Settings → Privacy → Internet shows here on the next read.
-        internet_access=egress.policy(),
+        internet_access=egress.stated_policy(),
     )
 
 
@@ -455,6 +455,14 @@ async def check_version(request: Request):
             timeout=_VERSION_GIT_TIMEOUT_SEC,
         )
     )
+
+
+@router.post("/config/held-off/dismiss", dependencies=[Depends(require_admin_security)])
+async def dismiss_lost_settings(request: Request):
+    """Health's line about settings that are on again after a restart: put it
+    away (the core's ``/v1/admin/held-off/dismiss``)."""
+    return bridge_response(
+        *await post_admin("/v1/admin/held-off/dismiss", {}, headers=auth_forward_headers(request)))
 
 
 class RestartRequest(BaseModel):

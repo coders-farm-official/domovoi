@@ -179,6 +179,14 @@ def enabled() -> bool:
     return value
 
 
+def stated_enabled() -> bool:
+    """The switch to SHOW: what the house chose, even while this process
+    holds back what it gates (not heard from the core yet)."""
+    if not off_switches.unreached():
+        return enabled()
+    return False if off_switches.chosen("ai_features") is False else read()
+
+
 def turned_off() -> bool:
     return not enabled()
 
@@ -205,6 +213,8 @@ def http_exception(what: str = "this", *, status_code: int = 409, detail: str | 
     (:data:`PLUGIN_ROUTE_REFUSAL_STATUS`)."""
     from fastapi import HTTPException
 
+    if off_switches.unreached():  # not the house's choice: don't say it is
+        return HTTPException(status_code=503, detail=off_switches.UNREACHED_REASON)
     return HTTPException(
         status_code=status_code,
         detail=TURNED_OFF_REASON if detail is None else detail,

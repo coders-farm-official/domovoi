@@ -405,6 +405,18 @@ def _load_held_off_switches() -> None:
         internet_profile.apply_answer(saved_answer, "never")
 
 
+async def _load_held_off_from_db() -> None:
+    """The database's copy of the held off switches, before the services that
+    read them start."""
+    from domovoi import egress, internet_profile, off_switches
+
+    before = settings.internet_access
+    saved_answer = egress.read_policy()
+    await off_switches.load_db(settings)
+    if settings.internet_access != before and off_switches.held("internet_access") == "never":
+        internet_profile.apply_answer(saved_answer, "never")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # A fresh start, then SIGTERM/SIGINT flip the shutdown event the moment
@@ -566,6 +578,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Serializes web-UI config saves so two concurrent PATCHes can't
     # interleave settings mutation + .env rewrite.
     app.state.config_apply_lock = asyncio.Lock()
+    await _load_held_off_from_db()
     from domovoi import off_switches as _off
 
     _off.schedule_retry(app.state.config_apply_lock, settings)
@@ -1355,7 +1368,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from domovoi import off_switches as _off_at_stop
 
         if _off_at_stop.held_all():
-            _off_at_stop.save_held(settings)  # one more try
+            await _off_at_stop.before_restart(settings)  # one more try
         _off_at_stop.stop_retry()
         from domovoi.wake_preview import shutdown as wake_preview_shutdown
         from domovoi.wake_trainer_setup import shutdown as wake_trainer_setup_shutdown
@@ -4601,6 +4614,15 @@ async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
     return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
 
 
+@app.post("/v1/admin/held-off/dismiss", dependencies=[Depends(require_admin_security)])
+async def admin_held_off_dismiss() -> dict[str, Any]:
+    """Put away the house check's line about settings that were switched off,
+    could not be saved before a restart, and are on again."""
+    from domovoi import off_switches
+
+    return {"dismissed": off_switches.dismiss_lost(settings)}
+
+
 class _RestartBody(BaseModel):
     # Yes to restarting with switched-off settings not saved yet.
     restart_anyway: bool = False
@@ -6840,6 +6862,9 @@ async def admin_wake_trainer_disable() -> dict[str, Any]:
         out = await wake_trainer_setup.turn_off()
         from domovoi import off_switches
 
+        await off_switches.save_db()
+        if out.get("not_saved"):
+            out["not_saved"] = off_switches.words("wake_word_trainer_enabled", False)
         off_switches.schedule_retry(app.state.config_apply_lock, settings)
         return out
     except wake_trainer_setup.Refused as e:
@@ -10776,6 +10801,10 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         # The disk takes writes: save what was held before, too.
         if (persist or internet_saved) and off_switches.held_all() and not off_unsaved:
             off_switches.save_held(settings)
+        await off_switches.save_db()
+        # The database may have taken what the disk didn't: say how long now.
+        for name in off_unsaved:
+            rejected[name] = off_switches.words(name, off_switches.held(name))
         off_switches.schedule_retry(app.state.config_apply_lock, settings)
 
         logged = (set(persist) | set(followed) | set(off_unsaved)

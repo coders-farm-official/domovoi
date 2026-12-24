@@ -6,6 +6,7 @@ change, still needs the write. No database."""
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,7 +16,8 @@ from domovoi import ai_features, config_env_writer as writer, egress, live_env, 
 from domovoi import reapply
 from domovoi.config import Settings, settings
 from domovoi.config_schema import FIELD_BY_NAME
-from domovoi.tests.test_internet_config_api import _post, box  # noqa: F401 (fixture)
+from domovoi.tests.test_internet_config_api import TOKEN, _core, _post, _web, box  # noqa: F401 (fixture)
+from domovoi.tests.auth_testkit import bearer
 from domovoi.tests.test_web_acoustid_key import COMPONENTS, SETTINGS, _editable, _READ, _setup
 from domovoi.tests.test_web_plugin_settings import _run
 
@@ -48,6 +50,24 @@ def house(box, monkeypatch):  # noqa: F811
     monkeypatch.setenv("DOMOVOI_HELD_OFF_RUN", str(run))
     monkeypatch.setenv("DOMOVOI_HELD_OFF_HOME", str(home))
     box["run"], box["home"] = run, home
+    # The database's copy, in memory; ``db["down"]`` makes it not answer.
+    db: dict = {"down": False}
+
+    async def db_run(sql, params):
+        if db["down"]:
+            raise OSError("no database")
+        if sql.startswith("SELECT"):
+            return (db["row"],) if "row" in db else None
+        if sql.startswith("DELETE"):
+            db.pop("row", None)
+        else:
+            db["row"] = params["v"]
+        return None
+
+    monkeypatch.setattr(off_switches, "_db_run", db_run)
+    for attr in ("_db_ok", "_db_dirty"):
+        monkeypatch.setattr(off_switches, attr, False)
+    box["db"] = db
     monkeypatch.setattr(off_switches, "RETRY_SEC", 3600.0)
     monkeypatch.setattr(reapply, "_HOOKS", {})
     real = writer.os.replace
@@ -292,7 +312,7 @@ def test_the_settings_page_says_what_is_off_but_unsaved() -> None:
 def _restart(monkeypatch) -> None:
     """A new process: nothing in memory, the files as they are."""
     for attr, value in (("_HELD", {}), ("_ENV_AT", {}), ("_record_seq", 0), ("_kept", ""),
-                        ("_owner", False), ("_seen", ("", 0))):
+                        ("_owner", False), ("_seen", ("", 0)), ("_db_ok", False), ("_db_dirty", False)):
         monkeypatch.setattr(off_switches, attr, value)
 
 
@@ -323,6 +343,7 @@ async def test_a_service_restart_keeps_it_off_and_saves_it_later(house, monkeypa
 
 @pytest.mark.asyncio
 async def test_a_reboot_keeps_it_when_a_disk_took_the_record(house, monkeypatch) -> None:
+    house["db"]["down"] = True
     await _hold_dropin(house)  # replace() fails for .env and the record alike
     assert off_switches.kept() == "restart"
     real = writer.os.replace
@@ -344,6 +365,7 @@ async def test_a_reboot_keeps_it_when_a_disk_took_the_record(house, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_with_nowhere_to_note_it_the_answer_says_so(house, monkeypatch) -> None:
+    house["db"]["down"] = True
     await _hold_dropin(house)
     off_switches.release(["dropin_enabled"])
     monkeypatch.setattr(off_switches, "record_paths", lambda: [])
@@ -575,3 +597,146 @@ async def test_the_speech_watchdog_can_still_restart(house, systemd) -> None:
 def test_the_dashboard_closes_at_its_start(monkeypatch) -> None:
     source = (Path(__file__).resolve().parents[2] / "web" / "backend" / "main.py").read_text(encoding="utf-8")
     assert "off_switches.fail_closed()" in source
+
+
+# ─── The database's copy, and saying when nothing kept it ────────────────
+
+
+def _reboot(house, monkeypatch) -> None:
+    (house["run"] / "held-off.json").unlink(missing_ok=True)
+    _restart(monkeypatch)
+    settings.dropin_enabled = True  # what .env says
+
+
+@pytest.mark.asyncio
+async def test_the_database_keeps_it_over_a_reboot(house, monkeypatch) -> None:
+    await _hold_dropin(house)
+    assert off_switches.kept() == "all" and "row" in house["db"]
+    _reboot(house, monkeypatch)
+    assert off_switches.load(settings) == {}
+    await off_switches.load_db(settings)
+    assert off_switches.held_all() == {"dropin_enabled": False} and settings.dropin_enabled is False
+    assert off_switches.lost(settings) == []
+    house["disk"]["full"] = False
+    assert off_switches.save_held(settings) is True
+    await off_switches.save_db()
+    assert "row" not in house["db"]
+
+
+@pytest.mark.asyncio
+async def test_an_off_that_nothing_kept_is_said_until_dismissed(house, monkeypatch) -> None:
+    from domovoi import house_check
+
+    house["db"]["down"] = True
+    await _hold_dropin(house)
+    assert off_switches.kept() == "restart"
+    _restart(monkeypatch)  # a service restart: /run still has it
+    off_switches.load(settings)
+    assert off_switches.lost(settings) == [] and settings.dropin_enabled is False
+    _reboot(house, monkeypatch)
+    off_switches.load(settings)
+    await off_switches.load_db(settings)
+    assert settings.dropin_enabled is True
+    check = await house_check.check_lost_settings(admin=True)
+    assert "are on again: Enable drop-in" in check.text
+    assert await house_check.check_lost_settings(admin=False) is None
+    _restart(monkeypatch)  # still said after another start
+    off_switches.load(settings)
+    async with _core() as c:
+        r = await c.post("/v1/admin/held-off/dismiss", headers=bearer(TOKEN))
+    assert r.json() == {"dismissed": ["dropin_enabled"]}
+    assert await house_check.check_lost_settings(admin=True) is None
+
+
+@pytest.mark.asyncio
+async def test_a_restart_asks_the_database_to_take_it(house, systemd) -> None:
+    from domovoi import self_restart
+
+    house["db"]["down"] = True
+    await _hold_dropin(house)
+    assert "row" not in house["db"]
+    house["db"]["down"] = False
+    await self_restart.restart(restart_anyway=True)
+    assert "row" in house["db"]
+
+
+def test_saving_it_on_by_any_path_ends_every_record(house) -> None:
+    off_switches.load(settings)
+    off_switches.hold("dropin_enabled", False)
+    writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
+    assert off_switches.held_all() == {} and off_switches.recorded() == {}
+    for path, _ in off_switches.record_paths():
+        assert not path.is_file() or b"dropin" not in path.read_bytes()
+
+
+def test_a_record_older_than_the_env_file_is_ignored(house, monkeypatch) -> None:
+    writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
+    off_switches.load(settings)
+    off_switches.hold("dropin_enabled", False)
+    _restart(monkeypatch)
+    # An older release saves it on: the same line, a newer file.
+    st = house["env"].stat()
+    os.utime(house["env"], ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    assert off_switches.recorded() == {}
+    settings.dropin_enabled = True
+    off_switches.load(settings)
+    assert off_switches.held_all() == {} and off_switches.lost(settings) == ["dropin_enabled"]
+
+
+def test_the_core_keeps_its_hold_across_its_own_other_saves(house) -> None:
+    off_switches.load(settings)
+    off_switches.hold("dropin_enabled", False)
+    writer.write_env_values({"calls_away_enabled": True}, env_path=house["env"])
+    assert off_switches.recorded() == {"dropin_enabled": False}
+
+
+@pytest.mark.parametrize("name", ["held-off.json", "held-unkept.dropin_enabled", ".held.x.tmp"])
+def test_house_backups_leave_the_records_out(name: str) -> None:
+    from domovoi.house_backup import contents
+
+    assert contents.home_skipped(name)
+
+
+# ─── What the dashboard says before it has heard from the core ───────────
+
+
+def test_closed_is_not_said_to_be_turned_off(house) -> None:
+    writer.write_env_values({"internet_access": "always", "ai_features": True}, env_path=house["env"])
+    off_switches.replace({}, None)
+    off_switches._closed = True
+    assert egress.policy() == "never" and egress.stated_policy() == "always"
+    assert ai_features.enabled() is False and ai_features.stated_enabled() is True
+    for refusal in (egress.http_exception("x"), ai_features.http_exception("x")):
+        assert refusal.status_code == 503 and refusal.detail == off_switches.UNREACHED_REASON
+        assert not refusal.headers
+    assert egress.check_destination("https://example.com/x") == off_switches.UNREACHED_REASON
+    off_switches.replace({}, ["core", 0])
+    assert egress.http_exception("x").status_code == 409
+
+
+def test_closed_still_says_what_the_house_chose(house) -> None:
+    off_switches.replace({"internet_access": "never", "ai_features": False}, None)
+    off_switches._closed = True
+    assert egress.stated_policy() == "never" and ai_features.stated_enabled() is False
+
+
+def test_health_shows_both_rows() -> None:
+    source = (Path(__file__).resolve().parents[2] / "web" / "static" / "health.jsx").read_text(encoding="utf-8")
+    assert "'unsaved_settings', 'lost_settings'" in source
+    assert "/api/config/held-off/dismiss" in source
+
+
+@pytest.mark.asyncio
+async def test_the_dashboard_forwards_the_dismiss(house, monkeypatch) -> None:
+    from web.backend.api import config as config_api
+
+    sent: list[str] = []
+
+    async def post_admin(path, body, **kw):
+        sent.append(path)
+        return 200, {"dismissed": []}
+
+    monkeypatch.setattr(config_api, "post_admin", post_admin)
+    async with _web() as c:
+        r = await c.post("/api/config/held-off/dismiss", headers=bearer(TOKEN))
+    assert r.status_code == 200 and sent == ["/v1/admin/held-off/dismiss"]
