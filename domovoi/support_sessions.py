@@ -1266,7 +1266,8 @@ async def _say(sat: Any, words: str, attempts: int = 1) -> bool:
     apart; best effort (a reply may be playing)."""
     for attempt in range(max(1, attempts)):
         try:
-            await sat.announce(words, kind="user")
+            # Heard before input reaches the shell, a call or not.
+            await sat.announce(words, kind="user", during_call=True)
             return True
         except Exception as e:  # noqa: BLE001
             log.info("support: couldn't say %r in %s: %s", words, satellite_of(sat) or "?", e)
