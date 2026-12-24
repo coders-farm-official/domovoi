@@ -176,6 +176,8 @@ final class RoomsModelTests: XCTestCase {
         /// What `announced_to` comes back with — `[]` is the dead-socket case.
         let announcedTo = Shared("[\"kitchen\"]")
         let announceAllTo = Shared("[\"kitchen\"]")
+        /// `after_call` on the per-room answer; `nil` leaves the field out.
+        let announceAfterCall = Shared<String?>(nil)
         let announceStatus = Shared(200)
 
         let timers = Shared("""
@@ -276,7 +278,8 @@ final class RoomsModelTests: XCTestCase {
                     guard announceStatus.current == 200 else {
                         return .json(#"{"detail":"that room is not connected"}"#, status: announceStatus.current)
                     }
-                    return .json(#"{"announced_to":\#(announcedTo.current)}"#)
+                    let held = announceAfterCall.current.map { #","after_call":\#($0)"# } ?? ""
+                    return .json(#"{"announced_to":\#(announcedTo.current)\#(held)}"#)
                 }
                 if path.hasSuffix("/timers") { return .json(timers.current) }
                 if path.contains("/timers/") {
@@ -655,6 +658,27 @@ final class RoomsModelTests: XCTestCase {
             "kitchen accepted the request but didn't play — connection may be dead",
             model.takeToast()
         )
+    }
+
+    func testAnAnnounceToARoomOnACallSaysItWillBeSaidAfterTheCall() async {
+        let house = House()
+        let (model, _, _, _) = rig(house: house)
+        await loaded(model)
+        let kitchen = model.rooms[0]
+        house.announcedTo.set("[\"kitchen\"]")
+        house.announceAfterCall.set("[\"kitchen\"]")
+        model.reads(for: "kitchen").announceDraft = "dinner's ready"
+        model.announce(to: kitchen)
+        await settleUntil({ model.toast != nil }, "the held announce")
+        XCTAssertEqual("kitchen is on a call. It will be said there after the call", model.takeToast())
+        XCTAssertEqual("", model.reads(for: "kitchen").announceDraft, "sent, so the field is cleared")
+
+        // An empty `after_call` is today's toast.
+        house.announceAfterCall.set("[]")
+        model.reads(for: "kitchen").announceDraft = "again"
+        model.announce(to: kitchen)
+        await settleUntil({ model.toast != nil }, "the plain announce")
+        XCTAssertEqual("announced to kitchen", model.takeToast())
     }
 
     func testAFailedAnnounceSaysTheServersOwnWords() async {

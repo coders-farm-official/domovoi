@@ -273,4 +273,52 @@ final class HomeWritesTests: XCTestCase {
         let decoded = try JSONDecoder().decode(HomeAnnounceResult.self, from: Data("{}".utf8))
         XCTAssertEqual([], decoded.announcedTo, "an older server that names nobody is not a failed read")
     }
+
+    // MARK: - after_call (rooms on a call hear it when the call ends)
+
+    func testTheAnnounceAnswerDecodesAfterCallWhenPresentAbsentOrEmpty() throws {
+        func decode(_ json: String) throws -> HomeAnnounceResult {
+            try JSONDecoder().decode(HomeAnnounceResult.self, from: Data(json.utf8))
+        }
+        let held = try decode(#"{"announced_to":["kitchen","den"],"after_call":["den"]}"#)
+        XCTAssertEqual(["kitchen", "den"], held.announcedTo)
+        XCTAssertEqual(["den"], held.afterCall)
+        XCTAssertEqual([], try decode(#"{"announced_to":["kitchen"]}"#).afterCall, "an older server")
+        XCTAssertEqual([], try decode(#"{"announced_to":["kitchen"],"after_call":[]}"#).afterCall)
+        XCTAssertEqual([], try decode("{}").afterCall)
+    }
+
+    func testAnnounceAllAnswerCarriesAfterCall() async throws {
+        StubURLProtocol.dispatch { _ in .json(#"{"announced_to":["kitchen","den"],"after_call":["den"]}"#) }
+        let answer = try await HomeApi.announceAllAnswer(client(), message: "tea")
+        XCTAssertEqual(["kitchen", "den"], answer.announcedTo)
+        XCTAssertEqual(["den"], answer.afterCall)
+    }
+
+    func testTheBroadcastToastWithRoomsOnACall() {
+        // Nothing held: exactly today's words.
+        XCTAssertEqual(
+            announceToast(delivered: ["a", "b"], onlineCount: 2),
+            announceToast(delivered: ["a", "b"], afterCall: [], onlineCount: 2)
+        )
+        // Some now, some after the call.
+        XCTAssertEqual(
+            "broadcasted to 1 room. It will be said in den after the call",
+            announceToast(delivered: ["kitchen", "den"], afterCall: ["den"], onlineCount: 2)
+        )
+        // Every room that took it is on a call.
+        XCTAssertEqual(
+            "on a call in kitchen, den. It will be said there after the call",
+            announceToast(delivered: ["kitchen", "den"], afterCall: ["kitchen", "den"], onlineCount: 2)
+        )
+        // A room on a call is not a missing room; a really missing one still is.
+        XCTAssertEqual(
+            "broadcast partial — 1/2 reached (kitchen). It will be said in den after the call",
+            announceToast(delivered: ["kitchen", "den"], afterCall: ["den"], onlineCount: 3)
+        )
+        XCTAssertEqual(
+            "den is on a call. It will be said there after the call",
+            HomeToastStrings.roomOnACall("den")
+        )
+    }
 }
