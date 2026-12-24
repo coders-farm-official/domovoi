@@ -132,8 +132,13 @@ data class FhFriends(
     @SerialName("close_max") val closeMax: Int? = null,
     /** Friends, requests sent and friend files out, counted against [friendMax]. */
     @SerialName("friend_count") val friendCount: Int? = null,
-    /** The most friends a house can have (150 today). */
+    /** This house's limit of friends (an admin's choice on a newer server,
+     *  fixed on an older one). Null: a house that sends none. */
     @SerialName("friend_max") val friendMax: Int? = null,
+    /** The server's sentence for a house at [friendMax]; absent on an older
+     *  one. Kept raw and read by [fhFriendsFullWords][com.domovoi.app.ui.screens.friendhouses.fhFriendsFullWords]:
+     *  a malformed value must never fail the friends read. */
+    @SerialName("friend_full_words") val friendFullWords: JsonElement? = null,
     /** Show the one-time note about the close friends picked on upgrade. */
     @SerialName("close_note") val closeNote: Boolean = false,
 )
@@ -470,7 +475,7 @@ fun fhStatusLine(status: FhStatus): String? = when (status.status) {
 fun fhProblem(action: String, e: Throwable): String {
     if (e is ApiException) {
         if (e.status == 403) return FH_ADMIN_ONLY
-        // 409: a limit (8 close friends, 150 friends), in the server's own sentence.
+        // 409: a limit (close friends, the house's friends), in the server's own sentence.
         if (e.status == 400 || e.status == 404 || e.status == 409) detailOf(e.body)?.let { return it }
         // core-0090: never the status.
         return "$action failed. Try again."
