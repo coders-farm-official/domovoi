@@ -698,6 +698,9 @@ final class CalendarModelTests: XCTestCase {
         // assertions run.
         await settle(for: replied, what: "the create's reply")
         _ = try? await container.client.get("/api/calendar/events", as: [CalendarEntry].self)
+        // The model's MainActor continuation can still be pending after the
+        // marker returns; the extra yields only make the check stronger.
+        await everythingLands()
         XCTAssertFalse(ranOut.current, "the park timed out, so this asserts nothing")
         XCTAssertNil(
             model.toast,
