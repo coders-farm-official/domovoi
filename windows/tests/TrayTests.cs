@@ -1101,6 +1101,12 @@ static partial class Tests
             Throws<CardWriteException>(() => CardWriter.Write(p, card, "k7tqmzr4wd", null), "an unchecked zip is never written");
             True(!Directory.Exists(Path.Combine(card, "domovoi")), "nothing on the card");
         });
+        Run("card write: a swapped zip is never read past the size that was checked", delegate
+        {
+            var s = new HashingStream(new MemoryStream(new byte[10]), 9);
+            Throws<CardWriteException>(() => s.CopyTo(new MemoryStream()), "one byte more than checked");
+            new HashingStream(new MemoryStream(new byte[10]), 10).CopyTo(new MemoryStream());
+        });
         Run("card zip order: a zip swapped between opening and checking is refused", delegate
         {
             string d = TempDir("zip-between");

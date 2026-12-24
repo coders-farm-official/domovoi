@@ -684,9 +684,10 @@ isn't listed there, a Windows program is. If one is, nothing is sent and
 nothing it says is used: the icon reads **Another program is using Domovoi's
 port**, the card helper says so, and **Open Domovoi** doesn't open the
 page. Restart the PC; if it stays, some program there is set to use that
-port. (A program inside a second Linux system on the PC, one you installed
-in WSL yourself, is not told apart from Domovoi. Nor is a browser you
-point at the address yourself.)
+port. (A program inside another Linux system on the PC, a second WSL
+distribution that you or anyone else with an account on it installed, is not
+told apart from Domovoi. Nor is a browser you point at the address
+yourself.)
 
 ### Prepare a room's SD card
 

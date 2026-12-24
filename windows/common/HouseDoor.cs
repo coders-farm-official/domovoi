@@ -16,8 +16,8 @@
 // including a table that can't be read, and nothing is sent.
 //
 // Not told apart from Domovoi by this: a program inside another Linux
-// system on this PC (another WSL distribution) holding the port while
-// Domovoi is down.
+// system on this PC (another WSL distribution, which any account can set
+// up, not only an administrator) holding the port while Domovoi is down.
 //
 // HTTP is spoken here, over the one socket that was checked: HttpWebRequest
 // picks its own connection, after the headers would already be decided.
@@ -45,7 +45,7 @@ namespace Domovoi.Windows
 
     public static class HouseDoor
     {
-        // Developer runs of the tray only (--web-url and friends: a
+        // Developer runs of the tray only (--web-url, --core-url: a
         // throwaway Domovoi that is itself a Windows program).
         public static volatile bool AllowWindowsPrograms;
 

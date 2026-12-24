@@ -157,18 +157,24 @@ namespace Domovoi.Windows.Tray
                     if (e == null || e.Length != f.Size) throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
                     string dest = Path.Combine(root, f.Dest);
                     progress("Copying " + f.Dest.Replace('\\', '/'), 5 + (int)(80 * done / all));
-                    using (Stream s = e.Open())
-                    using (var hashing = new HashingStream(s))
-                    {
-                        WriteStream(dest, hashing);
-                        hashes[f.Dest] = hashing.Hex();
-                    }
                     // What was checked against the house's signature, and
-                    // nothing swapped in since (CardZip.Check).
-                    if (hashes[f.Dest] != pkg.EntryHashes[f.Entry])
+                    // nothing swapped in since (CardZip.Check): a copy that
+                    // isn't that, or stops partway, doesn't stay on the card.
+                    bool good = false;
+                    try
                     {
-                        File.Delete(dest);
-                        throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
+                        using (Stream s = e.Open())
+                        using (var hashing = new HashingStream(s, f.Size))
+                        {
+                            WriteStream(dest, hashing);
+                            hashes[f.Dest] = hashing.Hex();
+                        }
+                        good = hashes[f.Dest] == pkg.EntryHashes[f.Entry];
+                        if (!good) throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
+                    }
+                    finally
+                    {
+                        if (!good) File.Delete(dest);
                     }
                     if (f.Entry == "domovoi/payload.tar.gz" && hashes[f.Dest] != pkg.PayloadSha256)
                         throw new CardWriteException("The room software in the zip is damaged (its SHA-256 doesn't match). Download the card files again.");
@@ -265,7 +271,9 @@ namespace Domovoi.Windows.Tray
         readonly System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create();
         byte[] digest;
 
-        public HashingStream(Stream inner) { this.inner = inner; }
+        long left;      // never more than the size that was checked
+
+        public HashingStream(Stream inner, long size) { this.inner = inner; left = size; }
 
         public string Hex()
         {
@@ -278,6 +286,8 @@ namespace Domovoi.Windows.Tray
         public override int Read(byte[] buffer, int offset, int count)
         {
             int n = inner.Read(buffer, offset, count);
+            left -= Math.Max(0, n);
+            if (left < 0) throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
             if (n > 0) sha.TransformBlock(buffer, offset, n, null, 0);
             return n;
         }
