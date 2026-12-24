@@ -684,3 +684,60 @@ def test_the_call_command_waits_for_no_reply_when_it_was_cancelled() -> None:
     src = inspect.getsource(client.Satellite._dropin_loop)
     assert "answer_coming = self._stream_capture([])" in src
     assert "answer_coming\n" in src.split("answer_coming = ")[1]
+
+
+# ─── A call that opens under a capture ────────────────────────────────────
+
+
+def _called_run(sat, loop, *, at: int, during_call: bool = False) -> tuple[bool, list]:
+    """Capture; the drop-in opens after the ``at``-th frame."""
+    sat.dropin_active = threading.Event()
+    hooked = HookedQueue(at, sat.dropin_active.set)
+    for f in [FRAME] * 20 + [SILENCE] * 40:
+        hooked.put(f)
+    sat.raw_q = hooked
+    sat._begin_utterance("wake_word")
+    sat._utt_in_call = during_call
+    if during_call:
+        sat.dropin_active.set()
+    ok = sat._stream_capture([])
+    loop.run_until_complete(asyncio.sleep(0))
+    out = []
+    while not sat.send_q.empty():
+        kind, data = sat.send_q.get_nowait()
+        out.append(json.loads(data) if kind == "text" else "audio")
+    return ok, [m for m in out if m != "audio"]
+
+
+def test_a_call_opening_mid_command_cancels_it() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop, features=frozenset({"capture_cancel"}))
+        _ready_for_begin(sat)
+        ok, texts = _called_run(sat, loop, at=8)
+    finally:
+        loop.close()
+    assert ok is False
+    assert [m["type"] for m in texts] == ["utterance_start", "capture_cancel"]
+    assert texts[-1]["reason"] == "call" and sat._leds.states[-1] == "dropin"
+
+
+@pytest.mark.parametrize("during_call,features", [
+    (True, {"capture_cancel"}),     # said during the call ("hang up")
+    (False, set()),                 # a server without the frame
+])
+def test_a_command_the_call_does_not_cancel_ends_as_ever(during_call, features) -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop, features=frozenset(features))
+        _ready_for_begin(sat)
+        ok, texts = _called_run(sat, loop, at=8, during_call=during_call)
+    finally:
+        loop.close()
+    assert ok is True and texts[-1]["type"] == "utterance_end"
+
+
+def test_the_call_s_own_loop_marks_its_command() -> None:
+    src = inspect.getsource(client.Satellite._dropin_loop)
+    assert src.index('self._begin_utterance("wake_word")') < src.index("self._utt_in_call = True") \
+        < src.index("self._stream_capture([])")

@@ -357,9 +357,11 @@ told `end_capture` `{claim}`; the device stops and may still send
 `quiet_end`.
 
 **Cancelled captures (`capture_cancel`).** A device that stops a capture it
-owns with no `utterance_end` (muted; a call, chat or wake-word recording
-took the microphone before the capture began) says so at once, when
-`ready.features` lists `"capture_cancel"`:
+owns with no `utterance_end` (muted; a call opened before or during it;
+chat or wake-word recording took the microphone before it began) says so at
+once, when `ready.features` lists `"capture_cancel"`. A command that began
+during a call (the wake word, "hang up") is not cancelled by that call, and
+neither is one the server has already ended. The frame:
 `{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"}`.
 `utt` is sent once `utterance_start` has gone, `claim` when the wake was
 claimed; either may be alone. Nothing is transcribed or answered.

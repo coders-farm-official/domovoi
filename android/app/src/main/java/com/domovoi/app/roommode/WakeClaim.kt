@@ -36,6 +36,18 @@ object WakeClaim {
     const val STOPPED = "stopped"
     /** `capture_cancel` reason. */
     const val MUTED = "muted"
+    const val CALL = "call"
+    /** The `ready.features` name for `capture_cancel`. */
+    const val CANCEL_FEATURE = "capture_cancel"
+
+    /**
+     * A call opened while a capture that began outside it was running, and
+     * the core takes `capture_cancel`: the command is not to be answered
+     * into the call. A command said during a call goes on, and so does one
+     * the core already ended (it is being answered).
+     */
+    fun cancelledByCall(inCall: Boolean, startedInCall: Boolean, serverEnded: Boolean, features: Set<String>): Boolean =
+        inCall && !startedInCall && !serverEnded && CANCEL_FEATURE in features
 
     // satellite/adaptive_gate.py `GateSettings`, the floor's part.
     private const val FLOOR_WINDOW_FRAMES = 2_000 / RoomProtocol.FRAME_MS
@@ -70,11 +82,11 @@ object WakeClaim {
      * stream waits for it. [utt]: the capture `utterance_start` went out
      * for, else null. [revoked]: [claim] was answered `quiet` late.
      */
-    fun stoppedFrame(claim: Int?, revoked: Boolean, utt: Int?): JsonObject? = when {
-        utt != null -> RoomProtocol.captureCancel(claim, utt, MUTED)
+    fun stoppedFrame(claim: Int?, revoked: Boolean, utt: Int?, reason: String = MUTED): JsonObject? = when {
+        utt != null -> RoomProtocol.captureCancel(claim, utt, reason)
         claim == null -> null
         revoked -> RoomProtocol.quietEnd(claim, 0, STOPPED)
-        else -> RoomProtocol.captureCancel(claim, null, MUTED)
+        else -> RoomProtocol.captureCancel(claim, null, reason)
     }
 
     /** Whether the phone listens on (sending nothing) after a capture ended:

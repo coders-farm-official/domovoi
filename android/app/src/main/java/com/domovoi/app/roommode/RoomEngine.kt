@@ -1273,6 +1273,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         wakeScore: Float? = null,
         wakeWord: String? = null,
         claim: Int? = null,
+        startedInCall: Boolean = false,
     ): CaptureOutcome {
         val utt = ++uttSeq
         val hints = "speech_pause" in features
@@ -1300,6 +1301,11 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             tellStopped(claim, null)
             return CaptureOutcome.CANCELLED
         }
+        if (WakeClaim.cancelledByCall(inCall, startedInCall, serverEnded = false, features)) {
+            tellStopped(claim, null, WakeClaim.CALL)
+            captureUtt = null
+            return CaptureOutcome.CANCELLED
+        }
         if (!send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))) {
             captureUtt = null
             return CaptureOutcome.DROPPED
@@ -1325,6 +1331,12 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 if (n <= 0) {
                     m.endNow(ExitReason.SHUTDOWN)
                     break
+                }
+                // A call opened mid-command: nothing more goes to the turn.
+                if (WakeClaim.cancelledByCall(inCall, startedInCall, endCaptureFor == utt, features)) {
+                    captureUtt = null
+                    tellStopped(claim, utt, WakeClaim.CALL)
+                    return CaptureOutcome.CANCELLED
                 }
                 framesThisMinute.incrementAndGet()
                 lastFrameAt = SystemClock.elapsedRealtime()
@@ -1364,8 +1376,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
 
     /** A capture stopped, or never started, with no `utterance_end`: the
      *  core is told at once ([WakeClaim.stoppedFrame]). */
-    private fun tellStopped(claim: Int?, utt: Int?) {
-        WakeClaim.stoppedFrame(claim, claim != null && claims.revoked(claim), utt)?.let { send(it) }
+    private fun tellStopped(claim: Int?, utt: Int?, reason: String = WakeClaim.MUTED) {
+        WakeClaim.stoppedFrame(claim, claim != null && claims.revoked(claim), utt, reason)?.let { send(it) }
     }
 
     /** After the core ended the capture: listen on, sending nothing, for as
@@ -1421,7 +1433,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     /** A command in the middle of a call: framed as a turn, so the core
      *  transcribes it instead of relaying it; the call goes on after. */
     private fun callCommand(mic: RoomMic, frame: ShortArray, e: Ears, heard: Heard) {
-        val outcome = capture(mic, frame, e, "wake_word", CaptureMachine.ackFields(null, false), 0, null, heard.score, heard.slug)
+        val outcome = capture(mic, frame, e, "wake_word", CaptureMachine.ackFields(null, false), 0, null, heard.score, heard.slug, startedInCall = true)
         if (outcome == CaptureOutcome.SENT) awaitReply(mic, frame)
         e.wake.reset()
         if (inCall) setPhase(Phase.CALL) else setPhase(Phase.LISTENING)

@@ -1816,6 +1816,17 @@ def _muted_under_capture(sat: Any) -> bool:
         getattr(sat, "_mute_count", 0) != getattr(sat, "_utt_mute_count", 0))
 
 
+def _call_opened_under_capture(sat: Any) -> bool:
+    """A call opened on this device while a capture that began outside it
+    was running, and the server takes `capture_cancel`: the command is not
+    to be answered into the call. A command said during a call (the wake
+    word, "hang up") goes on."""
+    call = getattr(sat, "dropin_active", None)
+    return (call is not None and call.is_set()
+            and not getattr(sat, "_utt_in_call", False)
+            and "capture_cancel" in getattr(sat, "_core_features", frozenset()))
+
+
 def _capture_stats_str(
     sent: int,
     gate_pass: int,
@@ -2860,6 +2871,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # during the greeting cancels this capture too.
         count, self._woke_mute_count = getattr(self, "_woke_mute_count", None), None
         self._utt_mute_count = getattr(self, "_mute_count", 0) if count is None else count
+        self._utt_in_call = False  # the call's own loop says otherwise
         # A wake-word training clip is recorded by its own loop.
         self._utt_start_sent = trigger == "wake_clip" or not getattr(self, "_muted", False)
         if not self._utt_start_sent:
@@ -7774,7 +7786,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
         wake (`exit_reason` "no_speech_after_wake"), with an utterance_end
         all the same so the core ends the turn and restores the music."""
         if _muted_under_capture(self):
-            return self._cancel_muted_capture(0)
+            return self._cancel_capture(0, "muted")
+        if _call_opened_under_capture(self):
+            return self._cancel_capture(0, "call")
         self._leds.set_state("listening")
         vad = webrtcvad.Vad(self.cfg.vad_aggressiveness)
         # Talking through the wake word (`_acknowledge_wake`): the frames
@@ -7898,7 +7912,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
         exit_reason = "max_record_seconds"
         while sent < max_frames and not self.shutdown_event.is_set():
             if _muted_under_capture(self) and not self._end_capture.is_set():
-                return self._cancel_muted_capture(sent)
+                return self._cancel_capture(sent, "muted")
+            if _call_opened_under_capture(self) and not self._end_capture.is_set():
+                return self._cancel_capture(sent, "call")
             if self._end_capture.is_set():
                 # The core has heard a whole command and is answering it.
                 exit_reason = "server_endpoint"
@@ -8087,7 +8103,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
         # A capture the server ended is being answered, muted or not.
         if exit_reason != "server_endpoint" and _muted_under_capture(self):
-            return self._cancel_muted_capture(sent)
+            return self._cancel_capture(sent, "muted")
         self._leds.set_state("thinking")
         # From here a response_end with no response_start is this turn's
         # (the core ends a blank capture that way).
@@ -8142,9 +8158,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._rest_ring()
         return delivered
 
-    def _cancel_muted_capture(self, sent: int) -> bool:
-        """Mute means mute: this capture is never transcribed or answered.
-        Returns False, as for any capture no reply is coming for."""
+    def _cancel_capture(self, sent: int, reason: str) -> bool:
+        """Mute, or a call that opened under it (``reason``): this capture is
+        never transcribed or answered. Returns False, as for any capture no reply is coming for."""
         self._turn_capturing = False
         self._ack_fields()
         self._greeting_played_this_turn = False
@@ -8157,7 +8173,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         msg: dict[str, Any] = {}
         if getattr(self, "_utt_start_sent", True):
             if cancels:
-                msg = {"type": "capture_cancel", "utt": self._utt_seq, "reason": "muted"}
+                msg = {"type": "capture_cancel", "utt": self._utt_seq, "reason": reason}
                 if claim is not None:
                     msg["claim"] = claim
             else:
@@ -8169,11 +8185,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
             msg = {"type": "quiet_end", "claim": claim, "frames": 0,
                    "reason": wake_claim.STOPPED}
         elif claim is not None and cancels:
-            msg = {"type": "capture_cancel", "claim": claim, "reason": "muted"}
+            msg = {"type": "capture_cancel", "claim": claim, "reason": reason}
         if msg:
             self._emit_text(msg)
-        log.info("muted from this device: the capture is cancelled")
-        self._rest_ring()
+        log.info("capture cancelled (%s)", reason)
+        if reason == "call":
+            self._leds.set_state("dropin")  # the call's solid red stays
+        else:
+            self._rest_ring()
         return False
 
     # ── The reply deadline ([listen] response_deadline_sec) ──────────────
@@ -8944,6 +8963,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 wake_detected.clear()
                 log.info("wake word during drop-in — capturing command (e.g. 'hang up')")
                 self._begin_utterance("wake_word")
+                self._utt_in_call = True
                 self.response_done.clear()
                 self.stop_playback.clear()
                 self.expect_followup.clear()

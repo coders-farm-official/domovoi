@@ -898,3 +898,26 @@ async def test_session_a_picked_stream_that_was_muted_is_not_used(monkeypatch) -
     [(pcm, kw)] = seen
     assert pcm == VOICE and "mic_satellite_id" not in kw
     assert kw["audio_room_id"] == "kitchen"
+
+
+async def test_session_a_call_that_opens_mid_capture_can_cancel_it(turns, monkeypatch) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control(TURNS["claim"])
+    await owner._on_control(TURNS["owner_utterance_start"])
+    await owner._on_audio(VOICE)
+    # What `_begin_dropin` does to a capture already open.
+    owner.dropin_peer = peer
+    owner._utterance_in_call = True
+    await owner._on_control(TURNS["capture_cancel_call"])
+    assert not owner.utterance_active and owner.audio_buf == bytearray()
+    assert not any(t.capturing for t in wake_claims.arbiter(app).turns)
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    peer.ws.send_bytes = send_bytes
+    await owner._on_audio(VOICE)
+    await _settle(owner)
+    assert heard == [VOICE] and turns == []

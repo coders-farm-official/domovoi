@@ -30,7 +30,8 @@ a way that would otherwise get reported as a bug.
   satellite", and the next app release for phones):
   * A turn is freed however its command ends, so another device can be woken
     again at once, and a device asked to listen quietly is told to stop.
-  * Muting, or a call taking the microphone, gives the turn up at once.
+  * Muting, or a call taking the microphone, gives the turn up at once; a
+    command a call cuts into isn't answered into the call.
   * A room's audio is only ever kept under that room's own recording opt-in,
     never under the opt-in of a room linked to it.
   * **Mute on a spare computer now means mute:** muting in the middle of a

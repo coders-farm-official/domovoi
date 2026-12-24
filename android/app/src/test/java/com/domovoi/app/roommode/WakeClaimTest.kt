@@ -183,6 +183,22 @@ class WakeClaimTest {
         assertTrue(RoomProtocol.maySend(f, setOf(WakeClaim.ABILITY, "capture_cancel")))
     }
 
+    @Test fun aCallOpeningMidCommandCancelsIt() {
+        val takes = setOf(WakeClaim.ABILITY, "capture_cancel")
+        assertTrue(WakeClaim.cancelledByCall(inCall = true, startedInCall = false, serverEnded = false, features = takes))
+        // No call, a command said during one, one already being answered,
+        // or a core without the frame: it goes on.
+        assertFalse(WakeClaim.cancelledByCall(false, false, false, takes))
+        assertFalse(WakeClaim.cancelledByCall(true, true, false, takes))
+        assertFalse(WakeClaim.cancelledByCall(true, false, true, takes))
+        assertFalse(WakeClaim.cancelledByCall(true, false, false, setOf(WakeClaim.ABILITY)))
+        assertEquals(turns["capture_cancel_call"], WakeClaim.stoppedFrame(7, false, 1, WakeClaim.CALL))
+        val src = engineSource()
+        val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
+        assertEquals(2, capture.split("WakeClaim.cancelledByCall(").size - 1)
+        assertTrue("startedInCall = true" in src.substringAfter("private fun callCommand("))
+    }
+
     @Test fun aRevokedTurnDoesNotListenOn() {
         assertTrue(WakeClaim.listensOn(ExitReason.SERVER, speaking = true, revoked = false))
         assertFalse(WakeClaim.listensOn(ExitReason.SERVER, speaking = true, revoked = true))
