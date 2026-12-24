@@ -231,7 +231,8 @@ internal fun decodeFace(bytes: ByteArray): ImageBitmap? {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 }
 
-private const val FACE_EDGE_MAX = 1024
+/** The server makes them 192 across: more is not a face picture. */
+private const val FACE_EDGE_MAX = 256
 
 /**
  * One face: the server's own square picture of it (held in memory only,

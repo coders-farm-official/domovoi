@@ -1,6 +1,11 @@
 package com.domovoi.app.ui.screens.photos
 
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.coroutines.launch
@@ -129,7 +134,7 @@ fun PhotosScreen() {
     val toast = LocalToast.current
     // The faces' pictures: in memory only, gone with the screen.
     val crops = remember {
-        FaceCrops(scope, app::houseKey, { id, at -> app.api.picture(facePicturePath(id), onlyTo = at)?.let(::decodeFace) })
+        FaceCrops(scope, app::houseKey, { id, at -> app.api.picture(facePicturePath(id), onlyTo = at)?.let { withContext(Dispatchers.Default) { decodeFace(it) } } })
     }
     // "Same person?" and its Undo, kept while Photos is up.
     val same = remember {
@@ -548,8 +553,10 @@ internal fun HouseNoticeCard(modifier: Modifier = Modifier) {
     val server by app.prefs.serverUrl.collectAsState()
     val notice = held?.takeIf { it.key == HouseKey(server, app.prefs.personScope.observed) } ?: return
     DomovoiCard(modifier.fillMaxWidth()) {
+        // Scrolls in its own box, so "dismiss" is never pushed off the screen.
         Text(notice.text, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())
+                .semantics { liveRegion = LiveRegionMode.Polite })
         TextButton(onClick = { app.houseNotice.value = null }) { Text("dismiss", color = Domovoi.colors.brand) }
     }
 }

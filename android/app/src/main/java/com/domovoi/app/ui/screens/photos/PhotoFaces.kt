@@ -264,6 +264,8 @@ private fun LazyGridScope.full(key: String, content: @Composable () -> Unit) {
     item(key = key, span = { GridItemSpan(maxLineSpan) }) { content() }
 }
 
+private const val WARNING_TEXT_MAX = 4000
+
 /** What the forget confirmation was opened for: the house and asker then,
  *  and the warning the dialog shows. */
 internal data class ForgetAsk(val key: HouseKey, val mine: Boolean, val name: String, val warning: String?)
@@ -401,7 +403,8 @@ internal fun PersonPage(
     askForget?.let { ask ->
         ConfirmDialog(
             title = forgetTitle(ask.mine, ask.name),
-            body = forgetBody(ask.name, serverText(ask.warning)),
+            // Never cut short: confirm_merged answers exactly this.
+            body = forgetBody(ask.name, serverText(ask.warning, max = WARNING_TEXT_MAX)),
             confirmLabel = "Forget face",
             destructive = true,
             onConfirm = {

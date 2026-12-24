@@ -205,7 +205,6 @@ internal fun PersonForget(person: Person, sessionCount: Int, turnCount: Int, onF
     val app = LocalApp.current
     val context = LocalContext.current
     val toast = LocalToast.current
-    val scope = rememberCoroutineScope()
     val api = remember(app) { PeopleAdminApi(app.api) }
     var asking by remember(person.id) { mutableStateOf(false) }
     var typed by remember(person.id) { mutableStateOf("") }
@@ -244,17 +243,20 @@ internal fun PersonForget(person: Person, sessionCount: Int, turnCount: Int, onF
             TextButton(enabled = ok && !busy, onClick = {
                 asking = false
                 busy = true
-                // The house this person was read from: nowhere else.
+                // The house this person was read from: nowhere else. On the app's
+                // scope: deleting this phone's own person rebuilds the screens.
                 val key = app.houseKey()
-                scope.launch {
+                app.scope.launch {
                     try {
                         val notice = app.admin.act { h, srv ->
                             if (ServerCredentials.normalize(srv) != ServerCredentials.normalize(key.server)) throw ServerChangedException()
                             api.forget(person.id, h, srv)
                         }
-                        if (app.houseKey() == key) {
+                        // The same house is enough here: the delete itself moves who
+                        // this phone is when the person was its owner.
+                        if (app.prefs.serverUrl.value == key.server) {
                             // The notice is said instead of "forgot …", until dismissed.
-                            if (notice != null) app.houseNotice.value = HouseNotice(key, notice)
+                            if (notice != null) app.houseNotice.value = HouseNotice(app.houseKey(), notice)
                             else toast(PeopleAdminWords.forgot(person.name))
                             onForgotten()
                         }
