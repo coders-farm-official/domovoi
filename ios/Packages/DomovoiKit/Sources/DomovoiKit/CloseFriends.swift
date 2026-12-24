@@ -35,7 +35,8 @@ public enum FhCloseWords {
     /// limit is fixed): no number and no setting is promised. Android's
     /// `FhCloseWords.FRIENDS_FULL`.
     public static let friendsFull = "This house has reached its limit of friends. Remove a friend to add another."
-    /// The longest `friend_full_words` shown; a longer one is cut here.
+    /// The longest `friend_full_words` shown; a longer one is not ours, so the
+    /// fallback is shown instead (Android's `FULL_WORDS_MAX`).
     public static let fullWordsMax = 300
     /// What another house's being full says on a request (the server's own
     /// sentence, shown as it comes in the request's `last_error`).
@@ -194,15 +195,16 @@ public func fhCloseNote(_ page: FhFriendsPage) -> String? {
 }
 
 /// What a full house says: the server's `friend_full_words` as plain text,
-/// trimmed and cut to ``FhCloseWords/fullWordsMax`` with an ellipsis; or
-/// ``FhCloseWords/friendsFull`` when the server sent none (an older house),
-/// an empty one, or one with control characters (not a line of text).
+/// trimmed; or ``FhCloseWords/friendsFull`` when the server sent none (an
+/// older house), an empty one, one over ``FhCloseWords/fullWordsMax``
+/// characters, or one with control characters (not a short line of text).
+/// The same rule as Android's `fhFriendsFullWords`.
 public func fhFriendsFullWords(_ words: String?) -> String {
     guard let text = words?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+          text.count <= FhCloseWords.fullWordsMax,
           !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
     else { return FhCloseWords.friendsFull }
-    guard text.count > FhCloseWords.fullWordsMax else { return text }
-    return String(text.prefix(FhCloseWords.fullWordsMax - 1)) + "\u{2026}"
+    return text
 }
 
 /// At `friend_max` friends: the sentence that stands where accepting a

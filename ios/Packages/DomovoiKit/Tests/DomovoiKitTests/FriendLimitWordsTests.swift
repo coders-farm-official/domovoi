@@ -28,12 +28,12 @@ final class FriendLimitWordsTests: XCTestCase {
         XCTAssertEqual(sentence, fhFriendsFullWords("  \(sentence)\n "))
     }
 
-    func testALongSentenceIsCutWithAnEllipsis() throws {
+    func testASentenceOverTheCapIsTheFallbackNotACut() {
         let exact = String(repeating: "x", count: FhCloseWords.fullWordsMax)
         XCTAssertEqual(exact, fhFriendsFullWords(exact))
-        let cut = fhFriendsFullWords(String(repeating: "x", count: 5000))
-        XCTAssertEqual(FhCloseWords.fullWordsMax, cut.count)
-        XCTAssertTrue(cut.hasSuffix("\u{2026}"))
+        XCTAssertEqual(exact, fhFriendsFullWords("  \(exact)  "))
+        XCTAssertEqual(fallback, fhFriendsFullWords(exact + "x"))
+        XCTAssertEqual(fallback, fhFriendsFullWords(String(repeating: "x", count: 5000)))
         XCTAssertEqual(300, FhCloseWords.fullWordsMax)
     }
 
