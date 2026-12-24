@@ -10,7 +10,7 @@
  * Data (admin, security tier at both hops; web/backend/api/friend_houses.py
  * proxies to the core's /v1/admin/friend-houses):
  *   GET    /api/friend-houses                       · status, this house
- *   PUT    /api/friend-houses/settings              · house name, default length
+ *   PUT    /api/friend-houses/settings              · house name, default length, most friends
  *   GET    /api/friend-houses/invites               · open friend files
  *   POST   /api/friend-houses/invites               · make one (file may be null: poll)
  *   GET    /api/friend-houses/invites/{id}          · one, with its file once ready
@@ -263,6 +263,66 @@ const FhOffCard = ({ internetNever, detail, busy, onTurnOn, status, admin }) => 
 
 /* ---- this house ----------------------------------------------------- */
 
+// "The most friends" on the This house card: the household's limit and its
+// band. Past one hidden address there is a warning to say yes to; past what
+// has been tested, a second one with a box to tick.
+const fhFriendsBand = (n, limits) => (n > limits.untested_above ? 'beyond what has been tested'
+  : n > limits.many_friends_above ? 'several addresses' : 'one address');
+
+const FhMaxFriends = ({ limits, saving, save }) => {
+  const [value, setValue] = React.useState(String(limits.max_friends));
+  const [step, setStep] = React.useState(0);        // 0 closed, 1 first warning, 2 second
+  const [ticked, setTicked] = React.useState(false);
+  React.useEffect(() => { setValue(String(limits.max_friends)); }, [limits.max_friends]);
+  const n = /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  const tooMany = n > limits.friends_hard_max;
+  const ok = n >= limits.min_friends && !tooMany;
+  const changed = value.trim() !== String(limits.max_friends);
+  const raising = n > limits.max_friends;
+  const untested = raising && n > limits.untested_above;
+  const send = (body) => { setStep(0); setTicked(false); save(body, `this house can have ${n} friends`); };
+  const submit = () => {
+    if (!ok || !changed || saving) return;
+    if (raising && n > limits.many_friends_above) { setTicked(false); setStep(1); } else send({ max_friends: n });
+  };
+  const next = () => {
+    if (untested) setStep(2); else send({ max_friends: n, confirm_many_friends: true });
+  };
+  const fill = (line) => String(line).replace('{friends}', String(n))
+    .replace('{addresses}', String(Math.ceil(n / limits.many_friends_above)));
+  return (
+    <div style={fhRow}>
+      <label htmlFor="fh-max-friends" style={{ fontSize: 13 }}><strong>The most friends</strong></label>
+      <input id="fh-max-friends" type="number" inputMode="numeric" value={value} disabled={saving}
+             min={limits.min_friends} style={{ ...fhFieldStyle, width: 90 }}
+             onChange={(e) => setValue(e.target.value)}
+             onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}/>
+      {ok && <Pill>{fhFriendsBand(n, limits)}</Pill>}
+      {changed && <Button variant="primary" disabled={saving || !ok} onClick={submit}>Save</Button>}
+      <span style={fhMuted}>
+        {!changed ? 'for friends and family; 42 unless you change it'
+          : tooMany ? String(limits.friends_hard_max_words || '')
+            : !ok ? `choose ${limits.min_friends} or more` : ''}
+      </span>
+      <DeleteConfirmDialog open={step === 1} title={`Allow up to ${n} friends?`} icon="users"
+                           confirmLabel={untested ? 'Continue' : 'Allow'}
+                           onCancel={() => setStep(0)} onConfirm={next}>
+        <div>{String(limits.many_friends_words || '')}</div>
+      </DeleteConfirmDialog>
+      <DeleteConfirmDialog open={step === 2} title="This is beyond what has been tested" icon="users"
+                           confirmLabel="Allow anyway" confirmDisabled={!ticked}
+                           onCancel={() => setStep(0)}
+                           onConfirm={() => send({ max_friends: n, confirm_many_friends: true, accept_untested_friends: true })}>
+        {(limits.untested_words || []).map((line) => <div key={line}>{fill(line)}</div>)}
+        <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', color: 'var(--fg)' }}>
+          <input type="checkbox" checked={ticked} onChange={(e) => setTicked(e.target.checked)}/>
+          <span>{String(limits.untested_ack_words || '')}</span>
+        </label>
+      </DeleteConfirmDialog>
+    </div>
+  );
+};
+
 const FhHouseCard = ({ status, fire, onSaved, onTurnOff, busy }) => {
   const [name, setName] = React.useState(status.house_name || '');
   const [saving, setSaving] = React.useState(false);
@@ -313,6 +373,7 @@ const FhHouseCard = ({ status, fire, onSaved, onTurnOff, busy }) => {
           </select>
           <span style={fhMuted}>the household default; each file can change it</span>
         </div>
+        {limits.max_friends > 0 && <FhMaxFriends limits={limits} saving={saving} save={save}/>}
       </div>
     </Card>
   );
@@ -1134,13 +1195,13 @@ const FhFriendsCard = ({ friends, status, fire, onChanged, onMessage, onShare })
   );
 };
 
-// True when this house is at the most friends Domovoi supports.
+// True when this house is at its limit of friends.
 const fhFriendsFull = (friends) => !!friends && Number(friends.friend_max) > 0
   && Number(friends.friend_count) >= Number(friends.friend_max);
 const FhFullNote = ({ friends }) => (
   <Card title="Add a friend" sub="Friend files and requests.">
     <div style={{ padding: '12px 16px' }}>
-      <FhNote>{`This house has reached ${Number(friends.friend_max)} friends, the most Domovoi supports. Remove a friend to add another.`}</FhNote>
+      <FhNote>{String(friends.friend_full_words || '')}</FhNote>
     </div>
   </Card>
 );
@@ -1824,7 +1885,7 @@ const FriendHousesPanel = ({ marks = [] }) => {
         {workable && friendsFull && <FhFullNote friends={fr.data}/>}
         {workable && !friendsFull && <FhInvitesCard status={status} invites={inv.data} fire={fire} onChanged={() => { inv.refresh(); st.refresh(); }}/>}
         {workable && !friendsFull && <FhAddCard fire={fire} onSent={() => { req.refresh(); st.refresh(); }}/>}
-        <FhHouseCard status={status} fire={fire} onSaved={st.refresh} busy={switching} onTurnOff={() => turn(false)}/>
+        <FhHouseCard status={status} fire={fire} onSaved={() => { st.refresh(); fr.refresh(); }} busy={switching} onTurnOff={() => turn(false)}/>
         <FhBlockedCard blocked={blockedHouses.data} fire={fire} onChanged={() => { blockedHouses.refresh(); }}/>
         <FhShardsDetail shards={shardsInfo.data}/>
       </FhAdminZone>

@@ -4722,25 +4722,33 @@ close friends it's back (and friends it has something waiting for), four at
 a time. A check is the same kind of call a message makes, so a friend
 learns no more than it already could by sending one.
 
-**At most 150 friends.** The house's friends-only Tor address admits only
+**42 friends unless an admin chooses more.** Friend Houses is for friends and
+family. The house's friends-only Tor address admits only
 friends: each friend's key is listed, encrypted, in the address's published
 descriptor, and Tor limits a descriptor's size. Measured on the real Tor
 network, 368 friends fit on one address with Tor's default 3 introduction
 points (fewer with more); at 369 Tor stops publishing the descriptor and no
-friend can reach the house at all. Domovoi stops well short of that: at most 150 friends,
-counting requests sent and friend files not used yet. Adding one more is
-refused with "This house has reached 150 friends, the most Domovoi supports.
-Remove a friend to add another.", and a house asking to be friends is told
-the house is full. A house that already has more keeps every friend and
-can't add another until it's below 150. A test keeps the friends' address
-at Tor's default introduction points, since more would lower the limit.
+friend can reach the house at all. So one address never holds more than 64
+friends, whatever the household's limit is. A test keeps the friends' address
+at Tor's default introduction points, since more would lower that room.
+
+The household's limit counts friends, requests sent and friend files not used
+yet; adding one more is refused, and a house asking to be friends is told the
+house is full. The default is 42. Only an admin can change it (Settings →
+Household → Friend Houses → This house), never below what the house already
+has. Above 64 the admin must confirm a warning (more than one hidden address,
+slower start-up and reaching friends). Above 150, the most Domovoi has been
+tested with, a second confirmation with a ticked box is needed. The code can
+make at most 1,000 addresses, so 63,936 is the most it can hold; nothing near
+that has been run. An update never removes a friend: a house with more than
+42 gets its own number as its limit, and its addresses don't change.
 
 **Several hidden addresses, 64 friends each.** To spread that limit, a house
 keeps its friends over several friends-only addresses of its own ("shards"),
 64 friends each, each with its own key and its own list of friends' keys. The
 first is the house's address from before; another is made only when every
-earlier one is full (and the 150 cap above stays, so a house reaches a second
-address only past 64 friends). A friend's key sits on its own address (and,
+earlier one is full (so a house reaches a second address only past 64
+friends). A friend's key sits on its own address (and,
 while it is being moved, on the one it is leaving too), and a friend is only
 ever told the address this house wants it on: no connection carries the
 signed statement of an address the friend is not meant to use, whichever

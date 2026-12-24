@@ -117,7 +117,7 @@ CLIENT_DIR = "client"
 
 _FRIEND_ID = re.compile(r"^[a-z0-9]{1,32}\Z")
 _SHARD_DIR = re.compile(r"^hs-main-([1-9][0-9]{0,2})\Z")
-SHARD_MAX = 999  # far past what 150 friends need; keeps the folder names short
+SHARD_MAX = 999  # keeps the folder names short; the friend limit stops below it (limits.HARD_MAX_FRIENDS)
 
 
 def shard_dir(shard: int) -> str:
