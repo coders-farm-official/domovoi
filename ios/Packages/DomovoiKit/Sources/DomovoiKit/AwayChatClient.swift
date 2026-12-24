@@ -17,6 +17,12 @@ public protocol ChatAwayLink: AnyObject, Sendable {
     /// Send one message (`chat.send`): the stored user turn, then the reply's
     /// events, as the home stream names them.
     func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?) async throws -> AwaySendStart
+    /// ``send(chatID:clientID:text:picture:)``, telling `writing` right before
+    /// the request goes out on a connection: from then on the house may have
+    /// the message. (A phone that is killed from here on reads the message
+    /// as "may have been sent"; one that never got a connection doesn't.)
+    func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?,
+              writing: @escaping @Sendable () -> Void) async throws -> AwaySendStart
     /// Pick up a reply still being written in `chatID` (`chat.stream`): nil
     /// when none is running.
     func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>?
@@ -34,6 +40,14 @@ public protocol ChatAwayLink: AnyObject, Sendable {
 
 extension ChatAwayLink {
     public func retryStretch(_ on: Bool) {}
+
+    /// A link that can't tell when the request is written says so at the
+    /// start of the try (the safe side: it may have been).
+    public func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?,
+                     writing: @escaping @Sendable () -> Void) async throws -> AwaySendStart {
+        writing()
+        return try await send(chatID: chatID, clientID: clientID, text: text, picture: picture)
+    }
 }
 
 /// A send the house has stored: its chat (new or not), the user turn's id,
@@ -350,7 +364,8 @@ public final class AwayChatClient: ChatAwayLink {
 
     // MARK: answers
 
-    private func answers(_ request: AwayRequest, picture: AwayPicture? = nil) async throws -> AsyncThrowingStream<AwayAnswer, Error> {
+    private func answers(_ request: AwayRequest, picture: AwayPicture? = nil,
+                         writing: (@Sendable () -> Void)? = nil) async throws -> AsyncThrowingStream<AwayAnswer, Error> {
         try await session.checkHoldOff()
         let connection = try await session.connection()
         if let picture, let max = await connection.hello?.maxPicture, picture.jpeg.count > Int(max) {
@@ -358,6 +373,7 @@ public final class AwayChatClient: ChatAwayLink {
             // isn't sent at all.
             throw AwayErr(code: "too_large", detail: "")
         }
+        writing?()
         return try await connection.request(request, picture: picture?.jpeg)
     }
 
@@ -446,10 +462,16 @@ public final class AwayChatClient: ChatAwayLink {
     }
 
     public func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?) async throws -> AwaySendStart {
+        try await send(chatID: chatID, clientID: clientID, text: text, picture: picture, writing: {})
+    }
+
+    public func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?,
+                     writing: @escaping @Sendable () -> Void) async throws -> AwaySendStart {
         let declared = picture.map { AwayPictureDeclaration(type: "jpeg", size: $0.jpeg.count, sha256: $0.sha256) }
         let (body, events) = try await noting {
             try await Self.split(try await answers(
-                .send(chatID: chatID, clientID: clientID, text: text, picture: declared, adminGrant: nil), picture: picture))
+                .send(chatID: chatID, clientID: clientID, text: text, picture: declared, adminGrant: nil),
+                picture: picture, writing: writing))
         }
         let resp = try AwayWire.houseObject(body)
         guard let chat = (resp["chat_id"] as? NSNumber)?.int64Value,

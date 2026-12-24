@@ -44,6 +44,9 @@ final class HouseholdRoot {
             // Away chat (1.5.0): its keys in the Keychain, its Tor engine
             // and Tor's folders under Application Support.
             awayKeys: AwayKeyStore.forApp(),
+            // Away messages that never reached the house, kept sealed on the
+            // phone (``AwayKeptStore``).
+            awayKept: AwayKeptStore.forApp(),
             awayTransport: HouseholdRoot.awayTransport(),
             awayDirectories: AwayTorDirectories.forApp(),
             adminGrants: SavedGrantShelf(),

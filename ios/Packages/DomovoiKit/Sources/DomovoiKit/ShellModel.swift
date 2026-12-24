@@ -1218,6 +1218,9 @@ public final class ShellModel {
     /// not a pick they made), their chat pins and the phone's audiobook
     /// places (``PersonLeftovers``). Other servers' are untouched.
     private func forgetTheOwnersLeftovers() {
+        // The phone changed hands ("not me", a claim, the house's word): the
+        // previous person's unsent away messages go, for every saved house.
+        container.awayKept.forgetAll()
         let server = container.store.serverURL
         guard !ServerCredentials.isBlank(server) else { return }
         listeners.forgetPick(for: server)

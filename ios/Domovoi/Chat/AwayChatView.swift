@@ -31,6 +31,8 @@ struct AwayChatView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var pickingPhoto = false
     @State private var preparing = false
+    /// The not-sent message the person asked to delete (asked first).
+    @State private var deleting: ChatLiveMessage?
     /// Away chat looks again by itself (``ChatModel/awayTrigger(_:headerFailed:)``)
     /// when the network comes back, the app becomes active or this screen
     /// appears. The path monitor runs only while this screen is on and the app
@@ -223,6 +225,7 @@ struct AwayChatView: View {
                 .buttonStyle(.plain)
                 .disabled(model.away.busy)
             }
+            unsentLines(chat)
             switch chat.content {
             case .waiting:
                 EmptyView()
@@ -234,6 +237,38 @@ struct AwayChatView: View {
         }
         .listStyle(.plain)
         .refreshable { chat.start() }
+    }
+
+    /// One line per chat with messages that never reached the house, kept on
+    /// this phone, and where they are and for how long. Tapping one opens
+    /// that chat; nothing is sent by that.
+    @ViewBuilder
+    private func unsentLines(_ chat: ChatModel) -> some View {
+        if !chat.unsentChats.isEmpty {
+            ForEach(chat.unsentChats) { unsent in
+                Button {
+                    chat.openUnsent(unsent)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(AwayStrings.unsentLine(count: unsent.count, title: unsent.title))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.errInk)
+                        Text(unsent.preview)
+                            .font(.caption)
+                            .foregroundStyle(Color.fgMuted)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+            }
+            Text(model.away.enrolled ? AwayStrings.unsentHint : AwayStrings.unsentNotSetUpHint)
+                .font(.caption)
+                .foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: - the conversation
@@ -256,6 +291,13 @@ struct AwayChatView: View {
                                     actions: ChatMoreRowActions(source: { _ in }, draft: { _, _ in }, report: { _ in })
                                 )
                                 if message.waiting { waiting(message, chat) }
+                                // The saved copy couldn't be made (or the picture's): said under it.
+                                if message.notSent == nil, let note = chat.awayNote(for: message) {
+                                    Text(note)
+                                        .font(.caption)
+                                        .foregroundStyle(Color.fgMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                                 if let why = message.notSent { notSent(why, message, chat) }
                             }
                             .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
@@ -279,7 +321,24 @@ struct AwayChatView: View {
                     follow(proxy)
                 }
             }
+            if chat.sendAllCount >= 2 {
+                Button(AwayStrings.sendAll(chat.sendAllCount)) { chat.sendAll() }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .disabled(!chat.canSend)
+            }
             composer(chat)
+        }
+        .confirmationDialog(AwayStrings.deleteUnsentTitle, isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible) {
+            Button(AwayStrings.deleteUnsent, role: .destructive) {
+                if let deleting { chat.deleteUnsent(deleting) }
+                deleting = nil
+            }
+            Button("Cancel", role: .cancel) { deleting = nil }
+        } message: {
+            Text(AwayStrings.deleteUnsentBody)
         }
     }
 
@@ -304,36 +363,47 @@ struct AwayChatView: View {
     }
 
     /// Directly under a message that never reached the house (core-0098):
-    /// why, and, where sending it again could work, "Not sent. Tap to
-    /// retry", which sends it again with the same `client_id`.
+    /// why, the headline ("Not sent", "May have been sent. Tap to retry", or
+    /// "May already be in the chat…"), then "Send now" (the same message again,
+    /// with the same `client_id`) and "Delete" (asked first). Nothing here is
+    /// sent but by the person's tap.
     @ViewBuilder
     private func notSent(_ why: String, _ message: ChatLiveMessage, _ chat: ChatModel) -> some View {
-        if message.notSentRetryable {
-            Button {
-                chat.retryUnsent(message)
-            } label: {
-                VStack(alignment: .trailing, spacing: 2) {
-                    if !why.isEmpty {
-                        Text(why)
-                            .font(.caption)
-                            .foregroundStyle(Color.errInk)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Label(message.mayHaveBeenSent ? AwayStrings.mayHaveBeenSent : AwayStrings.notSent,
-                          systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+        VStack(alignment: .trailing, spacing: 2) {
+            if !why.isEmpty {
+                Text(why)
+                    .font(.caption)
+                    .foregroundStyle(Color.errInk)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.plain)
-            .disabled(!chat.canSend)
-            .accessibilityElement(children: .combine)
-        } else {
-            Text(why)
-                .font(.caption)
-                .foregroundStyle(Color.errInk)
-                .fixedSize(horizontal: false, vertical: true)
+            if message.notSentRetryable {
+                Text(chat.unsentHeadline(message))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.errInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = chat.awayNote(for: message) {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 16) {
+                if message.notSentRetryable {
+                    Button {
+                        chat.retryUnsent(message)
+                    } label: {
+                        Label(AwayStrings.sendNow, systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!chat.canSend)
+                }
+                Button(AwayStrings.deleteUnsent, role: .destructive) { deleting = message }
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: 44)
+            }
         }
     }
 

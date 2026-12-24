@@ -645,6 +645,10 @@ final class AwaySendLockTests: XCTestCase {
         let m = model(link)
         XCTAssertTrue(m.send("first"))
         XCTAssertTrue(m.sending)
+        // Mid-send: the first message is saved on the phone and then tried,
+        // so wait until the house has been asked before moving on.
+        let asked = await awayEventually { link.lock.withLock { link.sent.count == 1 } }
+        XCTAssertTrue(asked)
         m.open(thread: 6, title: "another")     // cancellation: the person moved on
         XCTAssertFalse(m.sending)
         XCTAssertTrue(m.send("second"))

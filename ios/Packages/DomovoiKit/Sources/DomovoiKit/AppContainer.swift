@@ -518,6 +518,10 @@ public final class AppContainer: Sendable {
     /// the active server switches away from the one they were made at or is
     /// forgotten, and when the phone starts over at it under a new device id.
     public let awayKeys: AwayKeyStore
+    /// Away messages that never reached the house, kept on the phone so a
+    /// killed app doesn't lose them (``AwayKeptStore``). Wiped with the
+    /// house (``AwayKeyStore/houseGone``) and when the phone changes hands.
+    public let awayKept: AwayKeptStore
     /// Away chat's Tor engine (``AwayTransports/forApp()``) and its folders.
     public let awayTransport: any AwayTransport
     public let awayDirectories: AwayTorDirectories?
@@ -613,6 +617,7 @@ public final class AppContainer: Sendable {
         configuration: URLSessionConfiguration = DomovoiClient.defaultConfiguration(),
         deviceKeys: DeviceKeyStore = DeviceKeyStore(),
         awayKeys: AwayKeyStore = AwayKeyStore(),
+        awayKept: AwayKeptStore = AwayKeptStore.inMemory(),
         awayTransport: any AwayTransport = TorAwayTransport(),
         awayDirectories: AwayTorDirectories? = nil,
         log: @Sendable @escaping (String, String) -> Void = { _, _ in },
@@ -624,6 +629,14 @@ public final class AppContainer: Sendable {
         self.vault = vault
         self.deviceKeys = deviceKeys
         self.awayKeys = awayKeys
+        self.awayKept = awayKept
+        // A message is shown or sent only while the identity pinned for its
+        // house is the one it was written for.
+        awayKept.setIdentity { server in IdentityGate.pinKey(server).flatMap { store.pinFor($0) }?.fingerprint }
+        // The house is gone for away chat: what waits unsent for it goes.
+        awayKeys.houseGone = { awayKept.forget($0) }
+        // Expired messages go at launch, even if Chat is never opened.
+        awayKept.submit { $0.purge() }
         self.awayTransport = awayTransport
         self.awayDirectories = awayDirectories
         // No client-authorization key on disk at launch: Tor isn't running,
