@@ -268,7 +268,12 @@ struct PhotoFaceCropView: View {
             }
         }
         .clipped()
-        .onAppear {
+        // On appearing, and again whenever the crops were dropped
+        // (``PhotoThumbStore/faceEpoch``): SwiftUI doesn't order the old
+        // page's `onDisappear` (which drops) before the new page's
+        // appearance, so a crop asked for just before a drop is asked for
+        // again here, not left blank.
+        .task(id: thumbs.faceEpoch) {
             // The decoded copies go with the bytes (once, wherever it is asked).
             thumbs.onFacesDropped = { PhotoFaceImageCache.clear() }
             thumbs.want(path, ident: PhotosRules.faceThumbIdent(faceID))

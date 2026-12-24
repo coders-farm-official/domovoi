@@ -366,6 +366,11 @@ public struct MergeUndo: Equatable, Sendable {
 /// admin's merge of named people stays on the dashboard, as before). Nothing
 /// is said as done until the server answered 2xx.
 ///
+/// A change of asker in the middle of a merge drops that merge's answer: the
+/// merge may well have happened at the server, but nothing is claimed here
+/// (no "put together", no Undo) for an asker who did not make it. That is the
+/// honest direction.
+///
 /// **It belongs to one house and one asker.** A change of house
 /// (``AppContainer/onServerChange(_:)``) or of who is asking
 /// (``PersonScope``) bumps ``generation`` and clears the Undo and the
@@ -386,6 +391,9 @@ public final class PhotoSameModel {
     private let now: @Sendable () -> Date
     private let container: AppContainer
     private var serverSink: Int?
+    /// The house `said` and `undo` were set at: if the screen is shown again
+    /// at another, they are not shown (``start()``).
+    private var wordsHouse: String?
     /// The People tab reads again after an answer.
     public var onChanged: @MainActor () -> Void = {}
 
@@ -414,6 +422,9 @@ public final class PhotoSameModel {
 
     public func start() {
         joinTheHouse()
+        // Stopped, the house changed, shown again: what was said or offered
+        // belongs to the other house.
+        if let wordsHouse, wordsHouse != house { reset() }
         suggestions.refresh()
     }
 
@@ -450,6 +461,7 @@ public final class PhotoSameModel {
             // for this screen, and no Undo from it is offered.
             guard let self, self.generation == asked else { return }
             self.busy = false
+            self.wordsHouse = server
             switch out {
             case .success(let answer):
                 self.undo = SamePersonRules.undoID(in: answer)
@@ -468,10 +480,12 @@ public final class PhotoSameModel {
         busy = true
         let caller = caller
         let asked = generation
+        let server = house
         Task { @MainActor [weak self] in
             let out = await caller.post(SamePersonRules.notSamePath, body: body, as: .phone)
             guard let self, self.generation == asked else { return }
             self.busy = false
+            self.wordsHouse = server
             if case .failure(let refusal) = out { self.said = refusal.said }
             self.answered()
         }
@@ -485,10 +499,12 @@ public final class PhotoSameModel {
         undo = nil
         let caller = caller
         let asked = generation
+        let server = house
         Task { @MainActor [weak self] in
             let out = await caller.post(SamePersonRules.undoPath, body: SamePersonRules.undoBody(offer.id), as: .phone)
             guard let self, self.generation == asked else { return }
             self.busy = false
+            self.wordsHouse = server
             switch out {
             case .success: self.said = SamePersonRules.undone
             case .failure(let refusal): self.said = SamePersonRules.notUndone(PhotoFacesCaller.unprefixed(refusal.said))
@@ -510,6 +526,7 @@ public final class PhotoSameModel {
         generation += 1
         undo = nil
         said = nil
+        wordsHouse = nil
         busy = false
     }
 

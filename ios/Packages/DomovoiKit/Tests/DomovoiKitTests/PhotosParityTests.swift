@@ -667,4 +667,53 @@ final class PhotosParityTests: XCTestCase {
         for _ in 0..<500 { await Task.yield() }
         XCTAssertNil(same.undo)
     }
+
+    func testACropAskedForJustBeforeADropCanBeAskedForAgain() async {
+        let path = PhotosRules.faceThumbPath(42)
+        let ident = PhotosRules.faceThumbIdent(42)
+        let release = Shared<Bool>(false)
+        let calls = Shared<Int>(0)
+        let store = PhotoThumbStore(fetch: { _ in
+            calls.mutate { $0 += 1 }
+            for _ in 0..<settleYieldLimit where !release.current { await Task.yield() }
+            return Data(repeating: 5, count: 200)
+        })
+        store.want(path, ident: ident)                  // the new page asks…
+        await settle("first asked") { calls.current == 1 }
+        let before = store.faceEpoch
+        store.dropFaces()                               // …then the old page's drop runs
+        XCTAssertEqual(before + 1, store.faceEpoch, "the view sees the epoch move and asks again")
+        store.want(path, ident: ident)                  // the view's second ask loads
+        await settle("second asked") { calls.current == 2 }
+        release.set(true)
+        await settle("loaded") { if case .image? = store.thumb(path) { true } else { false } }
+        XCTAssertEqual(1, store.count)
+    }
+
+    func testWordsAndUndoFromAnotherHouseAreNotShownWhenTheScreenReturns() async {
+        let house = House()
+        let same = await mergedModel(house)
+        same.yes(same.pairs[0])
+        await settle("the merge") { same.undoOffer != nil && same.said != nil }
+        same.stop()
+        // The house changes while the screen is away (no sink is listening).
+        let other = "http://10.0.0.77:6369"
+        store?.trustServer(other)
+        XCTAssertEqual(true, store?.setServerURL(other))
+        same.start()
+        defer { same.stop() }
+        XCTAssertNil(same.said, "house A's words are not shown at house B")
+        XCTAssertNil(same.undo)
+        XCTAssertNil(same.undoOffer)
+        // At the same house, nothing is lost by a stop and a start.
+        let again = House()
+        let kept = await mergedModel(again)
+        kept.yes(kept.pairs[0])
+        await settle("merged") { kept.undoOffer != nil }
+        kept.stop()
+        kept.start()
+        defer { kept.stop() }
+        XCTAssertNotNil(kept.undoOffer)
+        XCTAssertNotNil(kept.said)
+    }
 }
