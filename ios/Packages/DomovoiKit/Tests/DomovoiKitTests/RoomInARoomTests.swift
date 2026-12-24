@@ -250,7 +250,7 @@ final class RoomInARoomTests: XCTestCase {
         XCTAssertEqual("nursery", satellite)
         XCTAssertEqual(RoomPlace(roomID: "nursery", name: "nursery", shared: false, claim: false), room)
         // A room other devices share, with its name and wake claims: the
-        // claim flag is kept, the phone does not claim yet.
+        // claim flag is kept, and the phone declares `wake_claim`.
         let turns = try XCTUnwrap(fixtures["room_turns"])
         let shared = RoomJSON.object([
             "type": .string("ready"), "satellite_id": .string("kitchen_2"), "room_id": .string("kitchen"),
@@ -259,7 +259,7 @@ final class RoomInARoomTests: XCTestCase {
         guard case let .ready(_, _, _, _, id, place) = RoomProtocol.parse(shared.serialized) else { return XCTFail() }
         XCTAssertEqual(RoomPlace(roomID: "kitchen", name: "Kitchen", shared: true, claim: true), place)
         XCTAssertEqual("kitchen_2", id)
-        XCTAssertFalse(RoomProtocol.supports(echoCanceller: true).contains(turns["hello_supports_adds"]?.stringValue ?? "wake_claim"))
+        XCTAssertTrue(RoomProtocol.supports(echoCanceller: true).contains(turns["hello_supports_adds"]?.stringValue ?? "wake_claim"))
         // An older core says neither.
         XCTAssertEqual(
             .ready(features: [], roomID: "kitchen", botName: nil, roomVoice: nil),

@@ -197,10 +197,19 @@ extension RoomEngine {
             onResponseStart(rate)
         case let .responseEnd(interrupted, followup, ignored):
             onResponseEnd(interrupted: interrupted, expectFollowup: followup, ignored: ignored)
-        case let .endCapture(utt):
-            shared.withLock { s in
-                if let utt, utt == s.captureUtt { s.endCaptureFor = utt }
+        case let .endCapture(utt, claim):
+            if let utt {
+                shared.withLock { s in
+                    if utt == s.captureUtt { s.endCaptureFor = utt }
+                }
+            } else if let claim {
+                // A quiet stream that was not picked: never an `utt`'s end.
+                claims.onEndCapture(claim)
             }
+        case let .wakeGrant(grant):
+            onWakeGrant(grant)
+        case let .captureKeep(claim):
+            claims.onKeep(claim)
         case let .setVolume(level):
             parts.gain.set(level)
             send(RoomProtocol.volumeStatus(level: parts.gain.level))
@@ -238,6 +247,7 @@ extension RoomEngine {
         }
         let outcome: RoomOneShot<String>? = shared.withLock { s in
             s.features = features
+            s.roomClaim = room?.claim == true
             s.roomVoice = roomVoice
             s.ready = true
             s.readyAt = parts.clock()
@@ -263,7 +273,17 @@ extension RoomEngine {
     func onRoom(_ place: RoomPlace?) {
         guard let place else { return }
         store.noteRoom(place)
+        shared.withLock { $0.roomClaim = place.claim }
         update { $0.place = place }
+    }
+
+    /// A grant that comes after the phone failed open and says `quiet` ends
+    /// that capture (the core drops it anyway).
+    func onWakeGrant(_ grant: RoomWakeGrant) {
+        guard let late = claims.onGrant(grant) else { return }
+        shared.withLock { s in
+            if let utt = s.captureUtt, s.captureClaim == late { s.endCaptureFor = utt }
+        }
     }
 
     func onError(reason: String?, code: String?) {
@@ -473,12 +493,15 @@ extension RoomEngine {
             s.socket = nil
             s.ready = false
             s.features = []
+            s.roomClaim = false
             s.downSince = parts.clock()
             s.acceptingAudio = false
             s.responseEndSeen = true
             s.expectFollowup = false
             return s.closed
         }
+        // A claim waiting for its grant fails open; a quiet stream stops.
+        claims.abort()
         parts.speaker.stop()
         dropin.exclusive {
             // A call still waiting for its announcement is gone with the session.

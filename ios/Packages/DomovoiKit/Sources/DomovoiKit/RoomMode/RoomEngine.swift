@@ -71,6 +71,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         var muted = false
         var captureUtt: Int?
         var endCaptureFor: Int?
+        /// One turn per wake word (``WakeClaim``): the room says `claim`
+        /// (`ready.room`, the `room` frame), and the claim the capture in
+        /// progress owns its turn by.
+        var roomClaim = false
+        var captureClaim: Int?
         var responseStarts = 0
         var captureMark = 0
         var acceptingAudio = false
@@ -120,6 +125,10 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     }
 
     let shared = RoomLock(Shared())
+
+    /// The wake claims of this session (``WakeClaim``): the listening thread
+    /// opens and awaits them, the socket's thread answers them.
+    let claims = WakeClaimBook()
 
     /// Sleeps that `stop()`, Wi-Fi and "check now" wake.
     let waiter = NSCondition()
@@ -401,9 +410,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             }
         }
         _ = wasInCall
+        claims.abort()
         shared.withLock { s in
             s.ready = false
             s.features = []
+            s.roomClaim = false
             s.pendingMusic = nil
             s.acceptingAudio = false
             s.phase = .listening
@@ -623,6 +634,10 @@ public struct RoomEngineParts: Sendable {
     /// A host name's addresses (``RoomResolver/system``): what a named
     /// plain-http server is dialled at (``RoomIdentity/dialBase(_:resolve:)``).
     public var resolve: @Sendable (String) -> [String]
+    /// How long a wake claim waits for its `wake_grant` before the phone
+    /// owns the turn (``WakeClaim/failOpenMS``, the contract's 150 ms). Only
+    /// a test sets another.
+    public var claimWaitMS: Int64
 
     public init(
         store: any RoomKeeping,
@@ -646,7 +661,8 @@ public struct RoomEngineParts: Sendable {
         clock: @escaping @Sendable () -> Int64 = RoomClock.monotonicMS,
         wall: @escaping @Sendable () -> Double = RoomClock.wallSeconds,
         healthIntervalMS: Int64 = RoomEngine.healthIntervalMS,
-        resolve: @escaping @Sendable (String) -> [String] = RoomResolver.system
+        resolve: @escaping @Sendable (String) -> [String] = RoomResolver.system,
+        claimWaitMS: Int64 = WakeClaim.failOpenMS
     ) {
         self.store = store
         self.ears = ears
@@ -670,6 +686,7 @@ public struct RoomEngineParts: Sendable {
         self.wall = wall
         self.healthIntervalMS = healthIntervalMS
         self.resolve = resolve
+        self.claimWaitMS = claimWaitMS
     }
 }
 

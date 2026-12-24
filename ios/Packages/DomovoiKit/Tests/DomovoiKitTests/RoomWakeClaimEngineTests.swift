@@ -1,0 +1,416 @@
+import Foundation
+import XCTest
+@testable import DomovoiKit
+
+/// One turn per wake word (1.5.0) on the whole room, on fakes: a core that
+/// answers `wake_claim` as the test says, a microphone that hands over one
+/// frame at a time when the test lets it (so a quiet stream's frames are
+/// counted exactly), and clips that record their chimes. The Pi's and
+/// Android's cases (`WakeClaimTest`, `RoomEngine` claim path).
+final class RoomWakeClaimEngineTests: XCTestCase {
+
+    private let core = RoomTestCore()
+    private var engines: [RoomEngine] = []
+    private let noise: Int16 = 2
+
+    override func tearDown() {
+        for e in engines { e.stop() }
+        engines = []
+        super.tearDown()
+    }
+
+    // MARK: - the rig
+
+    /// A microphone that can be held: frames are handed over only while
+    /// ``release(_:)`` has allowed them (``free()`` lifts the hold).
+    final class PacedPCMSource: RoomPCMSource, @unchecked Sendable {
+        private let state = RoomLock<(open: Bool, queue: [[Int16]], allowance: Int?)>((false, [], nil))
+
+        func hold() { state.withLock { $0.allowance = 0 } }
+        func free() { state.withLock { $0.allowance = nil } }
+        func release(_ n: Int) { state.withLock { $0.allowance = ($0.allowance ?? 0) + n } }
+
+        func queue(_ sample: Int16, frames count: Int) {
+            state.withLock { $0.queue += Array(repeating: [Int16](repeating: sample, count: RoomAudioFrame.samples), count: count) }
+        }
+
+        func start(call: Bool) throws { state.withLock { $0.open = true } }
+
+        func read(into frame: inout [Int16]) -> Int {
+            while true {
+                let next: [Int16]?? = state.withLock { s in
+                    guard s.open else { return .none }
+                    if let a = s.allowance {
+                        if a <= 0 { return .some(nil) }  // held: wait
+                        s.allowance = a - 1
+                    }
+                    return .some(s.queue.isEmpty ? [] : s.queue.removeFirst())
+                }
+                guard let next else { return -1 }
+                guard let samples = next else {
+                    Thread.sleep(forTimeInterval: 0.002)
+                    continue
+                }
+                if samples.isEmpty {
+                    // Never exact zeros (the mic would read as blocked).
+                    for i in frame.indices { frame[i] = Int16((i % 5) - 2) | 1 }
+                    Thread.sleep(forTimeInterval: 0.001)
+                } else {
+                    for i in frame.indices { frame[i] = samples[i] }
+                }
+                return frame.count
+            }
+        }
+
+        func stop() { state.withLock { $0.open = false } }
+    }
+
+    /// Records every chime (when, and whether `wake_claim` had gone out
+    /// first); the first can be held until the test lets it go.
+    final class RecordingClips: RoomClipPlaying, @unchecked Sendable {
+        private let state = RoomLock<(times: [Date], claimFirst: [Bool], holdFirst: Bool)>(([], [], false))
+        let gate = DispatchSemaphore(value: 0)
+        let probe = RoomLock<@Sendable () -> Bool>({ false })
+
+        var times: [Date] { state.withLock { $0.times } }
+        var claimFirst: [Bool] { state.withLock { $0.claimFirst } }
+        var chimes: Int { state.withLock { $0.times.count } }
+        func holdFirstChime() { state.withLock { $0.holdFirst = true } }
+
+        func play(_ file: URL, capMS: Int64) -> Bool { false }
+
+        func chime() {
+            let sent = probe.withLock { $0 }()
+            let hold = state.withLock { s -> Bool in
+                s.times.append(Date())
+                s.claimFirst.append(sent)
+                let h = s.holdFirst && s.times.count == 1
+                return h
+            }
+            if hold { _ = gate.wait(timeout: .now() + 30) }
+        }
+    }
+
+    private struct Rig {
+        let engine: RoomEngine
+        let transport: FakeRoomTransport
+        let source: PacedPCMSource
+        let music: FakeRoomMusic
+        let clips: RecordingClips
+        let directory: URL
+        var socket: FakeRoomSocket? { transport.last }
+    }
+
+    private static func ready(features: [String], room: String?) -> String {
+        let f = features.map { "\"\($0)\"" }.joined(separator: ",")
+        let r = room.map { #","room":\#($0)"# } ?? ""
+        return #"{"type":"ready","protocol_version":"0.1","room_id":"kitchen","features":[\#(f)]\#(r)}"#
+    }
+
+    private static let claimRoom = #"{"room_id":"kitchen","name":"Kitchen","shared":true,"claim":true}"#
+    private static let soloRoom = #"{"room_id":"kitchen","name":"Kitchen","shared":false,"claim":false}"#
+    private static let withClaims = ["speech_pause", "end_capture", "wake_claim"]
+
+    /// `claimWaitMS`: long, so a grant the test sends is always in time;
+    /// the cases about the 150 ms use the contract's own.
+    private func rig(ready: String, claimWaitMS: Int64 = 30_000) -> Rig {
+        let store = InMemoryRoomStore(
+            enrolment: RoomEnrolment(coreURL: "http://192.168.1.30:6370", fingerprint: core.fingerprint, roomID: "kitchen", roomLabel: "Kitchen"),
+            pairingToken: "ROOM-KEY", approvalCode: "111222"
+        )
+        let transport = FakeRoomTransport()
+        transport.onOpen.withLock { $0 = { s in s.say(ready) } }
+        let http = FakeRoomHTTP.core(core, lists: [
+            "/v1/wake-base/manifest.sig": core.envelope(channel: RoomIdentity.wakeBaseChannel, manifest: [:], serial: 1),
+            "/v1/wake-models/manifest.sig": core.envelope(channel: RoomIdentity.wakeModelsChannel, manifest: [:], serial: 1),
+            "/v1/sounds/manifest.sig": core.envelope(channel: RoomIdentity.soundsChannel, manifest: [:], serial: 1),
+        ])
+        let source = PacedPCMSource()
+        let music = FakeRoomMusic()
+        let clips = RecordingClips()
+        let dir = RoomTestKit.tempDir()
+        let engine = RoomEngine(parts: RoomEngineParts(
+            store: store, ears: FakeRoomEarsLoader(), pcm: { source }, device: FixedRoomDeviceFacts(), directory: dir,
+            acquireMic: { {} }, micRefusal: { nil },
+            http: http, transport: transport, wifi: FakeRoomWifi(),
+            speaker: RoomSpeaker(output: RoomSilentSpeakerOutput()), clips: clips, music: music,
+            echoCanceller: true, wakeWordsMax: 5, claimWaitMS: claimWaitMS
+        ))
+        engines.append(engine)
+        let r = Rig(engine: engine, transport: transport, source: source, music: music, clips: clips, directory: dir)
+        clips.probe.withLock { $0 = { [transport] in transport.last?.first("wake_claim") != nil } }
+        return r
+    }
+
+    private func waitFor(_ what: String, _ seconds: Double = 30, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(RoomTestKit.wait(seconds, condition), "never: \(what)", file: file, line: line)
+    }
+
+    /// Started, ready, the wake word loaded. `held`: the microphone is held
+    /// from the first frame, then one frame lets the listening thread load
+    /// the wake word; nothing else is read until the test releases it.
+    private func up(_ r: Rig, held: Bool) throws -> FakeRoomSocket {
+        if held { r.source.hold() }
+        r.engine.start()
+        waitFor("ready") { r.engine.status.link == .ready }
+        r.engine.useModels(RoomModelFiles(melspectrogram: r.directory, embedding: r.directory, vad: r.directory, wake: r.directory, wakeKey: "hey_jarvis"))
+        if held { r.source.release(1) }
+        waitFor("wake ready") { r.engine.status.wakeReady }
+        return try XCTUnwrap(r.socket)
+    }
+
+    private func claimFrames(_ s: FakeRoomSocket) -> [RoomJSON] { s.all("wake_claim") }
+
+    // MARK: - quiet
+
+    func testAQuietGrantStreamsItsLimitWithNoChimeNoMusicStopAndNoUtteranceStart() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        let stopsBefore = r.music.stops.withLock { $0 }
+        // 70 quiet frames (the room's floor), the wake, the command.
+        r.source.queue(noise, frames: 70)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(noise, frames: 20)
+        r.source.release(71)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        let claim = try XCTUnwrap(claimFrames(socket).first)
+        XCTAssertEqual(.string("wake_claim"), claim["type"])
+        XCTAssertEqual(.int(1), claim["claim"])
+        XCTAssertEqual(.string("hey_jarvis"), claim["word"])
+        XCTAssertEqual(.double(0.912), claim["score"])
+        XCTAssertNil(claim["barge_in"])
+        // The room's floor: the median level of the frames before the phrase.
+        let level = OnnxRoomEars.dbfs([Int16](repeating: noise, count: RoomAudioFrame.samples), count: RoomAudioFrame.samples)
+        XCTAssertEqual(.double((level * 10).rounded() / 10), claim["floor_dbfs"])
+        // Held for the grant: no chime, no greeting, no music stop, no capture.
+        XCTAssertEqual(0, r.clips.chimes)
+        XCTAssertNil(socket.first("utterance_start"))
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":90}"#)
+        r.source.release(10)
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        let end = try XCTUnwrap(socket.first("quiet_end"))
+        XCTAssertEqual(.int(1), end["claim"])
+        XCTAssertEqual(.int(3), end["frames"])
+        XCTAssertEqual(.string("limit"), end["reason"])
+        XCTAssertEqual(3, socket.binaries)
+        XCTAssertEqual(0, r.clips.chimes)
+        XCTAssertEqual(stopsBefore, r.music.stops.withLock { $0 })
+        XCTAssertNil(socket.first("utterance_start"))
+        XCTAssertNil(socket.first("utterance_end"))
+        waitFor("listening again") { r.engine.status.phase == .listening && !r.engine.status.micLive }
+    }
+
+    func testAKeptQuietStreamGoesOnToItsOwnEndOfSpeech() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(noise, frames: 10)
+        r.source.queue(1_000, frames: 5)
+        r.source.queue(noise, frames: 60)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":5000}"#)
+        r.source.release(10)
+        waitFor("ten frames streamed") { socket.binaries == 10 }
+        waitFor("the mic chip is on while it streams") { r.engine.status.micLive }
+        XCTAssertNil(socket.first("quiet_end"), "under its limit, not kept: still streaming")
+        socket.say(#"{"type":"capture_keep","claim":1,"turn":"t1"}"#)
+        waitFor("kept") { r.engine.claims.kept }
+        // 5 speech frames, then 40 silent ones (1.2 s): the phone's own end.
+        r.source.release(45)
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        let end = try XCTUnwrap(socket.first("quiet_end"))
+        XCTAssertEqual(.string("vad_silence_after_speech"), end["reason"])
+        XCTAssertEqual(.int(55), end["frames"])
+        XCTAssertEqual(55, socket.binaries)
+        XCTAssertEqual(0, r.clips.chimes)
+        XCTAssertNil(socket.first("utterance_start"))
+    }
+
+    func testEndCaptureForTheClaimStopsTheStreamAndNeverEndsAnUtterance() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":5000}"#)
+        r.source.release(10)
+        waitFor("ten frames streamed") { socket.binaries == 10 }
+        // Another claim's, then this one's.
+        socket.say(#"{"type":"end_capture","claim":99}"#)
+        socket.say(#"{"type":"end_capture","claim":1}"#)
+        waitFor("stopped") { r.engine.claims.stopped }
+        XCTAssertNil(r.engine.shared.withLock { $0.endCaptureFor }, "a claim's end_capture is not an utterance's")
+        r.source.release(1)
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        let end = try XCTUnwrap(socket.first("quiet_end"))
+        XCTAssertEqual(.string("stopped"), end["reason"])
+        XCTAssertEqual(.int(11), end["frames"])
+        XCTAssertEqual(11, socket.binaries)
+        XCTAssertFalse(r.engine.claims.stopped, "the next stream starts clean")
+        XCTAssertFalse(r.engine.claims.quietActive)
+    }
+
+    func testMuteStopsAQuietStreamAtOnceAndItSaysSo() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":5000}"#)
+        r.source.release(10)
+        waitFor("ten frames streamed") { socket.binaries == 10 }
+        waitFor("mic chip on") { r.engine.status.micLive }
+        r.engine.setMuted(true)
+        r.source.release(1)
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        let end = try XCTUnwrap(socket.first("quiet_end"))
+        XCTAssertEqual(.string("stopped"), end["reason"])
+        let frames = try XCTUnwrap(end["frames"]).intValue
+        XCTAssertTrue((10...11).contains(frames), "no more than the frame the mic had in hand: \(frames)")
+        waitFor("mic chip off") { !r.engine.status.micLive }
+        XCTAssertNil(socket.first("utterance_start"))
+    }
+
+    func testAStreamMsOfZeroStandsDownSendsNothingAndTheWakeWordWaitsASecond() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        r.source.free()
+        let stoodDown = Date()
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":0}"#)
+        // Wake words in the cooldown are ignored; the first after it claims.
+        var asked = 0
+        let deadline = Date().addingTimeInterval(30)
+        while claimFrames(socket).count < 2 && Date() < deadline {
+            asked += 1
+            r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+            RoomTestKit.wait(0.03) { self.claimFrames(socket).count >= 2 }
+        }
+        XCTAssertGreaterThanOrEqual(claimFrames(socket).count, 2, "never: a second claim")
+        let second = Date().timeIntervalSince(stoodDown)
+        XCTAssertGreaterThan(asked, 1)
+        XCTAssertGreaterThanOrEqual(second, 0.9, "the cooldown is one second")
+        XCTAssertEqual(.int(2), claimFrames(socket).last?["claim"])
+        XCTAssertNil(socket.first("quiet_end"), "a stand-down sends nothing")
+        XCTAssertNil(socket.first("utterance_start"))
+        XCTAssertEqual(0, r.clips.chimes)
+        XCTAssertEqual(0, socket.binaries)
+    }
+
+    // MARK: - owner
+
+    func testAnOwnerGrantChimesAfterTheClaimAndTheUtteranceStartCarriesIt() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        let stopsBefore = r.music.stops.withLock { $0 }
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        XCTAssertEqual(0, r.clips.chimes, "held until the answer")
+        XCTAssertEqual(stopsBefore, r.music.stops.withLock { $0 }, "the music stays until the answer")
+        r.source.free()
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"owner"}"#)
+        waitFor("utterance_start") { socket.first("utterance_start") != nil }
+        let start = try XCTUnwrap(socket.first("utterance_start"))
+        XCTAssertEqual(.int(1), start["claim"])
+        XCTAssertEqual(.string("wake_word"), start["trigger"])
+        XCTAssertEqual(.string("hey_jarvis"), start["wake_word"])
+        XCTAssertEqual(1, r.clips.chimes)
+        XCTAssertEqual([true], r.clips.claimFirst, "the claim went out before the chime")
+        XCTAssertEqual(stopsBefore + 1, r.music.stops.withLock { $0 })
+        XCTAssertNil(socket.first("quiet_end"))
+    }
+
+    func testNoGrantInTimeFailsOpenAsOwnerAfterAboutOneHundredFiftyMilliseconds() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
+        let socket = try up(r, held: false)
+        let t0 = Date()
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("utterance_start") { socket.first("utterance_start") != nil }
+        XCTAssertEqual(.int(1), socket.first("utterance_start")?["claim"])
+        XCTAssertEqual(1, r.clips.chimes)
+        let chimedAfter = try XCTUnwrap(r.clips.times.first).timeIntervalSince(t0)
+        XCTAssertGreaterThanOrEqual(chimedAfter, 0.14, "it waited for the grant")
+        XCTAssertEqual(1, claimFrames(socket).count)
+    }
+
+    // MARK: - no claim, no delay
+
+    private func wakesAsAlways(_ r: Rig, file: StaticString = #filePath, line: UInt = #line) throws {
+        let socket = try up(r, held: false)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("utterance_start", 30, { socket.first("utterance_start") != nil }, file: file, line: line)
+        XCTAssertNil(socket.first("wake_claim"), file: file, line: line)
+        XCTAssertNil(socket.first("utterance_start")?["claim"], file: file, line: line)
+        XCTAssertEqual(1, r.clips.chimes, file: file, line: line)
+    }
+
+    func testACoreThatDoesNotListTheFeatureGetsNoClaimEvenInAClaimingRoom() throws {
+        try wakesAsAlways(rig(ready: Self.ready(features: ["speech_pause", "end_capture"], room: Self.claimRoom)))
+    }
+
+    func testARoomThatSaysClaimFalseGetsNoClaim() throws {
+        try wakesAsAlways(rig(ready: Self.ready(features: Self.withClaims, room: Self.soloRoom)))
+    }
+
+    func testAnOlderCoreWithNoRoomAtAllGetsNoClaim() throws {
+        try wakesAsAlways(rig(ready: Self.ready(features: Self.withClaims, room: nil)))
+    }
+
+    func testTheRoomFrameTurnsClaimingOnAndOffAgain() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.soloRoom))
+        let socket = try up(r, held: false)
+        socket.say(#"{"type":"room","room":{"room_id":"kitchen","name":"Kitchen","shared":true,"claim":true}}"#)
+        waitFor("claim on") { r.engine.shared.withLock { $0.roomClaim } }
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"owner"}"#)
+        waitFor("utterance_start") { socket.first("utterance_start") != nil }
+        socket.say(#"{"type":"room","room":{"room_id":"kitchen","name":"Kitchen","shared":false,"claim":false}}"#)
+        waitFor("claim off") { !r.engine.shared.withLock { $0.roomClaim } }
+    }
+
+    func testTheSessionEndingFailsAWaitingClaimOpenAtOnce() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        // Dialled again after the close, it would say ready again: only once.
+        let opened = RoomLock(0)
+        let ready = Self.ready(features: Self.withClaims, room: Self.claimRoom)
+        r.transport.onOpen.withLock { $0 = { s in if opened.withLock({ $0 += 1; return $0 }) == 1 { s.say(ready) } } }
+        let socket = try up(r, held: false)
+        XCTAssertTrue(r.engine.shared.withLock { $0.roomClaim })
+        socket.serverClose()
+        waitFor("claiming off with the session") { !r.engine.shared.withLock { $0.roomClaim } }
+    }
+
+    // MARK: - a quiet answer that comes late
+
+    func testAQuietGrantAfterFailingOpenCancelsTheTurnAndClosesTheQuietStream() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
+        r.clips.holdFirstChime()
+        let socket = try up(r, held: false)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        // Failed open: it chimes (held here), as owner, with no grant.
+        waitFor("the owner's chime") { r.clips.chimes == 1 }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":2000}"#)
+        waitFor("revoked") { r.engine.claims.revoked(1) }
+        r.clips.gate.signal()
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        let end = try XCTUnwrap(socket.first("quiet_end"))
+        XCTAssertEqual(.int(1), end["claim"])
+        XCTAssertEqual(.int(0), end["frames"])
+        XCTAssertEqual(.string("stopped"), end["reason"])
+        XCTAssertNil(socket.first("utterance_start"), "another device owns the turn")
+        waitFor("listening again") { r.engine.status.phase == .listening }
+        XCTAssertNil(socket.first("utterance_start"))
+    }
+}
+
+private extension RoomJSON {
+    var intValue: Int {
+        if case .int(let n) = self { return Int(n) }
+        return -1
+    }
+}
