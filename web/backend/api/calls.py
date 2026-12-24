@@ -36,6 +36,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from domovoi import admin_auth, calls_store, chat_access, net_safety, room_ids, server_identity
+from domovoi.db.repositories import RoomsRepository
 from domovoi.admin_auth import (
     require_admin_security,
     require_device,
@@ -241,6 +242,9 @@ async def save_room(room_id: str, body: RoomAskFirstBody) -> Any:
     _check_room(room_id)
     async with session_scope() as s:
         await _need_tables(s)
+        # A setting never makes a room up (CORE-25).
+        if not await RoomsRepository(s).ensure_known(room_id):
+            raise HTTPException(status_code=404, detail=f"there is no room named {room_id!r}")
         await calls_store.set_asks_first(s, room_id, body.ask_first)
         return {"room_id": room_id, "ask_first": await calls_store.asks_first(s, room_id)}
 
