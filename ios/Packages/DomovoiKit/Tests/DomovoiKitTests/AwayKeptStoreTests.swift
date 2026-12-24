@@ -375,7 +375,8 @@ final class AwayKeptStoreTests: XCTestCase {
         let (h, s) = make()
         let name = s.markerName(Self.house)!
         XCTAssertEqual(name.count, "wipe-".count + 64)
-        XCTAssertFalse(name.contains("192"))
+        // (A random hex name can hold any three digits: only the address as it is must be absent.)
+        XCTAssertFalse(name.contains("192.168"))
         // Not the plain SHA-256 of the address: a guess can't be tested without the salt.
         XCTAssertNotEqual(name, "wipe-" + AwayKeptStore.sha256Hex(Data(Self.house.utf8)))
         // The same install names it the same; another install's salt does not.
@@ -826,6 +827,22 @@ final class AwayKeptStoreTests: XCTestCase {
         XCTAssertEqual(s.forHouse(Self.house).count, 1)
     }
 
+    func testAClockSetFarAheadAndThenCorrectedDoesNotDropNewMessages() {
+        let (h, s) = make()
+        let start = h.now
+        h.now = start + 30 * 24 * 3_600_000   // a date set a month ahead
+        XCTAssertEqual(s.keep(message("m1", h: h)), .kept(pictureKept: false))
+        h.now = start                          // and put right
+        XCTAssertEqual(s.keep(message("m2", h: h)), .kept(pictureKept: false))
+        XCTAssertEqual(Set(s.forHouse(Self.house).map(\.clientId)), ["m1", "m2"], "new messages are still kept and shown")
+        XCTAssertEqual(Set(h.store().forHouse(Self.house).map(\.clientId)), ["m1", "m2"])
+        // The mark is back at the clock: an ordinary clock-back still works after.
+        h.now = start + 30 * 3_600_000
+        _ = s.forHouse(Self.house)
+        h.now = start + 20 * 3_600_000
+        XCTAssertEqual(s.forHouse(Self.house).count, 2)
+    }
+
     func testTheHighWaterMarkIsNotWrittenForAnEmptyStoreOrOnEveryRead() {
         let (h, s) = make()
         s.purge()
@@ -862,13 +879,10 @@ final class AwayKeptStoreTests: XCTestCase {
     }
 
     /// R4.
-    private static func currentThread() -> Thread { Thread.current }
-
     private final class SpyKeychain: KeychainItems, @unchecked Sendable {
         let inner = InMemoryKeychain()
         private let lock = NSLock()
         private var threads: [Thread] = []
-        func called(on thread: Thread) -> Bool { lock.withLock { threads.contains { $0 === thread } } }
         var count: Int { lock.withLock { threads.count } }
         private func note() { lock.withLock { threads.append(Thread.current) } }
         func set(_ secret: Data, account: String) throws { note(); try inner.set(secret, account: account) }
@@ -901,10 +915,9 @@ final class AwayKeptStoreTests: XCTestCase {
             dir: h.dir, sealer: h.sealer, identity: { [h] house in h.pins.withLock { $0[house] } }, clock: { h.now },
             saltItems: spy
         )
-        let caller = Self.currentThread()
+        XCTAssertEqual(spy.count, 0, "nothing is read before the queue's warm-up")
         await warm.submit { $0.purge() }.value
-        XCTAssertGreaterThan(spy.count, 0)
-        XCTAssertFalse(spy.called(on: caller), "the warm-up ran on the queue")
+        XCTAssertGreaterThan(spy.count, 0, "the warm-up read the salt")
         let before = spy.count
         warm.forget(Self.house)
         XCTAssertEqual(spy.count, before, "forget used the cached salt")

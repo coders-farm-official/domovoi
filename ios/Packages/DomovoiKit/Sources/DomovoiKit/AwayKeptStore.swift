@@ -143,6 +143,8 @@ public final class AwayKeptStore: @unchecked Sendable {
     static let seenName = "seen"
     /// How much later than the file the high-water mark is before it is written again.
     static let seenStepMs: Int64 = 10 * 60 * 1000
+    /// The most the latest time seen may lead the clock: half the keeping time.
+    static let seenLeadCapMs: Int64 = keepMs / 2
     static let hashChars = 64
     static let folderName = "away-outbox"
     /// The salt's own Keychain service, in the class of the markers
@@ -795,8 +797,12 @@ public final class AwayKeptStore: @unchecked Sendable {
         // how long ago anything was is not known. Fail safe: what a try may
         // have written is past the house's memory of ids (never in Send all),
         // and nothing lives longer for it (the age is read from the later time).
-        let clockBack = now + Self.clockSlackMs < seenMs
-        let aged = max(now, seenMs)
+        // How far the latest time seen may lead the clock: one far-future
+        // reading must not make every new message look old (they'd all be
+        // dropped until real time caught up).
+        let lead = min(seenMs, now + Self.seenLeadCapMs)
+        let clockBack = now + Self.clockSlackMs < lead
+        let aged = max(now, lead)
         let dated = held.map { m -> KeptMessage in
             var c = m
             if m.queuedAt > now + Self.clockSlackMs { c.queuedAt = now }
@@ -825,6 +831,18 @@ public final class AwayKeptStore: @unchecked Sendable {
     /// The latest time seen, kept sealed beside the index (only while
     /// something is kept, and a step at a time).
     private func noteSeen(_ now: Int64, hasMessages: Bool) {
+        if seenMs > now + Self.seenLeadCapMs {
+            // Far ahead of the clock: a wrong date that was since corrected.
+            // Taken back to now, so it can't age new messages out.
+            seenMs = now
+            if hasMessages {
+                if writeSealed(Data(String(seenMs).utf8), to: Self.seenName) { seenOnDisk = seenMs }
+            } else {
+                remove(Self.seenName)
+                seenOnDisk = 0
+            }
+            return
+        }
         if now > seenMs { seenMs = now }
         guard hasMessages, seenMs > seenOnDisk + Self.seenStepMs else { return }
         if writeSealed(Data(String(seenMs).utf8), to: Self.seenName) { seenOnDisk = seenMs }
