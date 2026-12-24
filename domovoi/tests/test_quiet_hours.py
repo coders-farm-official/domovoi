@@ -306,7 +306,10 @@ def test_answers_never_pass_the_gate():
 
 def test_the_unprompted_ones_are_notices():
     assert _announce_kinds("domovoi/handlers/documents.py") == ["user"]   # the dictation's answer
-    for path in ("domovoi/printing/jobs.py", "domovoi/handlers/library.py",
+    # A failed print job goes through sdk.speech (checked below): a notice.
+    jobs = (REPO / "domovoi/printing/jobs.py").read_text(encoding="utf-8")
+    assert "._announce_reporting(" in jobs and ".announce(" not in jobs
+    for path in ("domovoi/handlers/library.py",
                  "domovoi/handlers/voice.py", "domovoi/room_battery.py", "domovoi/sdk/speech.py"):
         kinds = _announce_kinds(path)
         assert kinds and all(k in (None, "notice") for k in kinds), (path, kinds)

@@ -242,7 +242,7 @@ class FakeSat:
             raise satellite_abilities.NotDeclared(self.room_id, "support_shell", frame["type"])
         self.frames.append(frame)
 
-    async def announce(self, words: str, kind: str = "notice") -> None:
+    async def announce(self, words: str, kind: str = "notice", **_kw) -> None:
         self.said.append(words)
 
     def kinds(self) -> list[str]:

@@ -56,6 +56,13 @@ MAX_INPUT_BYTES = 100 * 1024 * 1024
 WATCH_FAST_SEC = 2.0
 WATCH_FAST_FOR_SEC = 600.0
 ANNOUNCE_WITHIN_SEC = 600.0
+#: A failure that couldn't be said (a call, a room speaking or listening) is
+#: tried again this often, and for this long.
+ANNOUNCE_CALL_RETRY_SEC = 5.0
+ANNOUNCE_CALL_WAIT_SEC = 30 * 60.0
+#: Jobs whose failure is being said, or waits for its room.
+_saying: set[int] = set()
+_retries: set[asyncio.Task[Any]] = set()
 
 _tasks: set[asyncio.Task] = set()
 # One process admits print jobs; this makes "check the limits, insert the
@@ -493,17 +500,70 @@ async def announce_failure(job_id: int) -> None:
         age = (dt.datetime.now(dt.timezone.utc) - created).total_seconds()
         if age > ANNOUNCE_WITHIN_SEC:
             return
-    text = job.get("error") or "Printing %s didn't work." % (job.get("title") or "that")
-    await store.update_job(job_id, announced=True)
-    from domovoi.speech_sanitize import sanitize_for_speech
-    from domovoi.sdk.speech import SpeechAPI
-
+    if job_id in _saying:
+        return
+    _saying.add(job_id)
+    handed_on = False
     try:
-        reached = await SpeechAPI("core").announce(job["room_id"], sanitize_for_speech(text))
+        if not await _say_failure(job):
+            task = asyncio.create_task(_say_failure_after_call(job), name=f"print-say-{job_id}")
+            _retries.add(task)
+            task.add_done_callback(_retries.discard)
+            handed_on = True
+    finally:
+        if not handed_on:
+            _saying.discard(job_id)
+
+
+#: Why a line wasn't said that no later try would change.
+_FINAL_MISSES = {"quiet_hours", "unsupported", "interrupted"}
+
+
+async def _say_failure(job: dict[str, Any], *, waiting: bool = False) -> bool:
+    """Say it, and mark the job ``announced``. False, and unmarked, when
+    the room was only busy (worth another try): a call, or it was speaking
+    or listening. Quiet hours and an offline room are final: it is not said
+    later. ``waiting``: a retry, where a room gone for a moment is waited
+    for."""
+    from domovoi.speech_sanitize import sanitize_for_speech
+    from domovoi.sdk import speech
+
+    text = job.get("error") or "Printing %s didn't work." % (job.get("title") or "that")
+    try:
+        reached, missed = await speech.SpeechAPI("core")._announce_reporting(
+            job["room_id"], sanitize_for_speech(text))
         if not reached:
-            log.info("printing: couldn't say the failure of job %d in %s (room offline)", job_id, job["room_id"])
+            if missed - _FINAL_MISSES or (waiting and not missed):
+                return False
+            log.info("printing: couldn't say the failure of job %d in %s (quiet or offline)",
+                     job["id"], job["room_id"])
+        await store.update_job(job["id"], announced=True)
     except Exception as e:  # noqa: BLE001
-        log.info("printing: announcing job %d failed: %s", job_id, e)
+        log.info("printing: announcing job %d failed: %s", job["id"], e)
+    return True
+
+
+async def cancel_retries() -> None:
+    """The server is stopping: the failures still waiting are never said."""
+    waiting = [t for t in _retries if not t.done()]
+    for task in waiting:
+        log.warning("printing: %s NOT said (server stopping)", task.get_name())
+        task.cancel()
+    if waiting:
+        await asyncio.wait(waiting)
+
+
+async def _say_failure_after_call(job: dict[str, Any]) -> None:
+    deadline = time.monotonic() + ANNOUNCE_CALL_WAIT_SEC
+    try:
+        while time.monotonic() < deadline:
+            await asyncio.sleep(ANNOUNCE_CALL_RETRY_SEC)
+            if await _say_failure(job, waiting=True):
+                return
+        log.warning("printing: the failure of job %d was never said in %s (busy)",
+                    job["id"], job["room_id"])
+    finally:
+        _saying.discard(job["id"])
 
 
 # ─── Test page ───────────────────────────────────────────────────────────
