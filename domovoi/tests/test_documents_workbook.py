@@ -911,13 +911,14 @@ def test_a_billion_laughs_workbook_is_not_expanded(docs_dir):
             + "".join(f'<!ENTITY lol{i} "{("&lol%s;" % (i - 1 if i > 1 else "")) * 10}">' for i in range(1, 10))
             + ']><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" '
             'uniqueCount="1"><si><t>&lol9;</t></si></sst>')
-    _splice(p, "xl/sharedStrings.xml", lambda d: bomb.encode(), extra=None)
+    # openpyxl writes no shared-strings part for this one, so it is added.
+    _splice(p, "", extra={"xl/sharedStrings.xml": bomb.encode()})
     t0 = time.perf_counter()
     with _client() as c:
         r = c.get("/api/documents/workbook/lol.xlsx")
     # The refusal comes from the sheet worker, whose start is most of this.
     assert time.perf_counter() - t0 < 30
-    assert r.status_code in (415, 422)    # refused: it declares entities
+    assert r.status_code == 422 and "entity declarations" in r.json()["detail"], r.text
     assert len(r.content) < 1_000_000
 
 
