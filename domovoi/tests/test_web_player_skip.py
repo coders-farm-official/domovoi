@@ -129,7 +129,7 @@ SCENARIOS = {
     ),
     "room_row": _provider(
         "await playing(W().__q(), 1, 0); await castTo({ kind: 'room', roomId: 'office' });"
-        "await step(); const before = times(); P().jumpTo(3); await step(); await step();"
+        "await step(); const before = times(); W().__fail.push('/api/music/now-playing'); P().jumpTo(3); await step(); await step();"
         "return { before, after: times() };",
         api=ROOM_TIMES,
     ),
@@ -202,7 +202,8 @@ def test_next_never_shows_the_last_songs_times(driven) -> None:
 def test_a_row_picked_while_casting_starts_without_the_last_songs_times(driven) -> None:
     d = driven["room_row"]
     assert d["before"] == {"title": "Track 2", "pos": 90, "dur": 321}
-    assert d["after"] == {"title": "Track 4", "pos": 0, "dur": 0}
+    # The picked song at its library length, until the room is read again.
+    assert d["after"] == {"title": "Track 4", "pos": 0, "dur": 200}
 
 
 def test_the_queue_moves_to_the_playing_row_when_it_is_out_of_view(driven) -> None:

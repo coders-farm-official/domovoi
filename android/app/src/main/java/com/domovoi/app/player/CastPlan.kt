@@ -97,8 +97,8 @@ object CastPlanner {
     ): CastPlan {
         if (target !is PlayTarget.Room) return plan(queue, index, positionSec)
         val r = remote?.takeIf { it.roomId == target.roomId }
-        val at = followRoom(queue, index, r?.title)
-        val pos = if (r != null && queue.getOrNull(at)?.title == r.title) r.elapsedSec else 0.0
+        val at = followRoom(queue, index, r?.title, r?.trackId)
+        val pos = if (r != null && isRoomSong(queue.getOrNull(at), r.title, r.trackId)) r.elapsedSec else 0.0
         return plan(queue, at, pos)
     }
 
@@ -111,19 +111,43 @@ object CastPlanner {
 
     /**
      * Where a room that is already playing this queue has got to. The phone
-     * stops following the queue once it casts (the room advances on its own
-     * and reports only a title), so a cast from one room to another starts
-     * from the first library item at or after [index] whose title is
-     * [roomTitle]. [index] itself when the title is unknown or not found.
+     * stops following the queue once it casts (the room advances on its own),
+     * so a cast from one room to another, or back to the phone, starts from
+     * the row holding the room's song ([roomRow]). [index] itself when the
+     * room's song is unknown or not in the queue.
      */
-    fun followRoom(queue: List<PlayItem>, index: Int, roomTitle: String?): Int {
-        if (roomTitle.isNullOrBlank() || queue.isEmpty()) return index
+    fun followRoom(queue: List<PlayItem>, index: Int, roomTitle: String?, roomTrackId: Long? = null): Int =
+        roomRow(queue, index, roomTitle, roomTrackId).takeIf { it >= 0 } ?: index
+
+    /**
+     * The row holding the room's song: [index] itself or the first after it,
+     * else the last before it (the room went back); -1 when no library row is
+     * it. The dashboard's _roomRow.
+     */
+    private fun roomRow(queue: List<PlayItem>, index: Int, title: String?, trackId: Long?): Int {
+        if (queue.isEmpty()) return -1
         val from = index.coerceIn(0, queue.lastIndex)
-        for (i in from..queue.lastIndex) {
-            val item = queue[i]
-            if (item.kind == PlayKind.Library && item.title == roomTitle) return i
-        }
-        return index
+        for (i in from..queue.lastIndex) if (isRoomSong(queue[i], title, trackId)) return i
+        for (i in from - 1 downTo 0) if (isRoomSong(queue[i], title, trackId)) return i
+        return -1
+    }
+
+    /** By library id; by title only for a reading that names no track. */
+    private fun isRoomSong(item: PlayItem?, title: String?, trackId: Long?): Boolean =
+        item != null && item.kind == PlayKind.Library &&
+            if (trackId != null) item.id == trackId else !title.isNullOrBlank() && item.title == title
+
+    /**
+     * The queue row to mark as playing while casting: the one holding the
+     * room's song, so the list and the title name the same one. [index]
+     * before the room has been read, and for a station the phone sent there;
+     * -1 (no row) when the room plays a song the queue does not hold.
+     */
+    fun playingRow(queue: List<PlayItem>, index: Int, remote: RemoteNowPlaying?): Int {
+        if (remote == null || (remote.title.isNullOrBlank() && remote.trackId == null)) return index
+        val here = queue.getOrNull(index)
+        if (here != null && here.kind != PlayKind.Library && remote.trackId == null) return index
+        return roomRow(queue, index, remote.title, remote.trackId)
     }
 
     /**
@@ -213,14 +237,21 @@ object CastPlanner {
      */
     fun handBack(queue: List<PlayItem>, index: Int, remote: RemoteNowPlaying?): HandBack {
         if (queue.isEmpty()) return HandBack(index, null)
-        val at = followRoom(queue, index, remote?.title)
+        val at = followRoom(queue, index, remote?.title, remote?.trackId)
         val item = queue.getOrNull(at)
-        val onIt = remote != null && item != null && item.kind == PlayKind.Library &&
-            item.title == remote.title
+        val onIt = remote != null && isRoomSong(item, remote.title, remote.trackId)
         val pos = if (onIt) remote!!.elapsedSec.takeIf { it.isFinite() }?.coerceAtLeast(0.0) else null
         return HandBack(at.coerceIn(0, queue.lastIndex), pos)
     }
 }
+
+/**
+ * Whether the seek bar's end reads "live". While casting it is the ROOM's
+ * song that counts, not the item the phone stopped on: a room with a track or
+ * a length is not live, whatever the phone holds.
+ */
+internal fun showsLive(current: PlayItem?, casting: Boolean, remote: RemoteNowPlaying?): Boolean =
+    current?.seekable == false && (!casting || (remote?.trackId == null && remote?.durationSec == null))
 
 /** See [CastPlanner.handBack]. */
 data class HandBack(val index: Int, val positionSec: Double?)
