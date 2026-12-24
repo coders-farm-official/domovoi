@@ -71,7 +71,8 @@
 #   windows  windows/ (or a file its tests read) changed: build.ps1, the C#
 #            unit tests, and the installer when Inno Setup is on the runner.
 #   ios      ios/, native/, a file the package tests read from elsewhere
-#            (the Android app's Kotlin, a few server and dashboard files) or
+#            (named Kotlin files of the Android app, a few server and
+#            dashboard files) or
 #            this job's own section of ci.yml changed: the iPhone app's
 #            package tests on macOS and the app + UI-test target compiled for
 #            the Simulator, unsigned (the Simulator UI trains stay on the
@@ -216,12 +217,15 @@ jobs:
             # The Apple jobs: their own folders, and every file outside them
             # that `swift test` opens (test_ops_ci_workflow.py holds the two
             # lists to the Swift tests' sources). The iPhone's tests compare
-            # its words and rules with the Android app's Kotlin and a few
-            # server and dashboard files; native/ holds its libraries.
-            echo "ios=$(apple ios '^(ios/|native/|android/app/src/main/java/com/domovoi/app/|android/app/src/test/resources/roommode/identity-fixture\.json$|docs/uml/(satellite-fixtures|spare-device-enrol-fixture)\.json$|domovoi/(library_playlists_import\.py|satellite_media/fetchers\.py|tests/vectors/pq_hybrid\.json)$|web/static/(manual-content\.json|components\.jsx|music\.jsx|settings\.jsx)$|\.gitattributes$)')"
-            # The Mac's tests hold it to the Windows installer's files, the
-            # Linux installer, and the server's own names and addresses.
-            echo "mac=$(apple mac '^(mac/|windows/(common/OfflineKit\.cs|installer/release-signing\.pub|tests/card-goldens\.json|tests/release-sig/)|scripts/linux/provision(\.sh|-manifest\.conf)$|scripts/release/finish_release\.py$|domovoi/(windows_side|host_kind|lan_address|lan_name/service)\.py$|web/static/assets/domovoi\.svg$|docs/LINUX_HOST\.md$|\.gitattributes$)')"
+            # sentences built at run time with the named Kotlin files and a
+            # few server and dashboard files; native/ holds its libraries.
+            # Checks that only compare text are Python tests (#206) and need
+            # no Mac.
+            echo "ios=$(apple ios '^(ios/|native/|android/app/src/main/java/com/domovoi/app/(alerts/(ContainerIncidents|FireModels|HelpDeliveries|HelpNotifier)|listens/ListeningHistory|ui/components/Format|ui/screens/(assistant/AssistantChat|people/ThisPhone|chat/(AiOffRefusal|ChatErrors|ChatHome|ChatPlace|ChatPrivacy|ChatScreen|ServerChatPlace)|home/(HealthChecks|HomeIo|HomeModels|HomeScreen|HomeSections|HomeUpdateNotice)|settings/(ChatSettingsPanel|ConnectionPanel|DeveloperOptionsSection|KeepVoiceHistoryPanel|LocalSettingsScreen|PairingScreen|PhoneBarPanel|SettingsScreen))|ui/shell/(AppShell|ContainerBanner|ForgetServer|IdentityChanged|RouteNotes|Routes|ServerPicker|ShellMode|TokenTroubleScreen))\.kt$|android/app/src/test/resources/roommode/identity-fixture\.json$|docs/uml/(satellite-fixtures|spare-device-enrol-fixture)\.json$|domovoi/(library_playlists_import\.py|tests/vectors/pq_hybrid\.json)$|web/static/(manual-content\.json|settings\.jsx)$|\.gitattributes$)')"
+            # The Mac's tests read the Windows installer's release key and
+            # card goldens, the Linux installer's model pins (ModelPins.load
+            # reads ../scripts/linux/ from mac/) and the server's LAN name.
+            echo "mac=$(apple mac '^(mac/|windows/(installer/release-signing\.pub|tests/card-goldens\.json|tests/release-sig/)|scripts/linux/provision-manifest\.conf$|domovoi/lan_name/service\.py$|\.gitattributes$)')"
             echo "native=$(has '^(native/|domovoi/tests/vectors/|\.github/workflows/)')"
             # The sources (native/, Cargo.lock and the calls submodules'
             # pointers with them), .gitmodules, the recorded hashes and build

@@ -21,14 +21,15 @@ from being accepted without asking (owner question 4).
 =============  =====================================================
 
 Zips are read through SafeZip (``domovoi.doc_extract.safe``): only their
-directory and the first bytes of each part, never unpacked.
+directory and the first bytes of each part, never unpacked. A zip with a
+BZip2, LZMA or other such part is at least ``nested`` ("can't be fully
+checked"), and ``program`` when such a part starts like one
+(``safe.read_head``).
 """
 
 from __future__ import annotations
 
-import lzma
 import zipfile
-import zlib
 from pathlib import Path, PurePosixPath
 
 #: TRANSPORT 11, FRIEND-SHARES 2.2 and the F7 additions.
@@ -52,7 +53,7 @@ _RANK = {f: i for i, f in enumerate(FLAGS)}
 FLAG_TEXT: dict[str, str] = {
     "program": "Program: only open it if you expected it",
     "locked": "Locked zip: can't be checked",
-    "nested": "Contains a zip: can't be fully checked",
+    "nested": "Can't be fully checked: only open it if you expected it",
     "old_office": "Old Office file: can't be checked",
 }
 
@@ -100,7 +101,10 @@ def _zip_flag(path: Path) -> str:
     from domovoi.doc_extract import safe
 
     try:
-        with safe.SafeZip(path, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True) as z:
+        # any_method: every part's NAME is still judged when one part is
+        # BZip2 or LZMA, so it can't hide a program's name.
+        with safe.SafeZip(path, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True,
+                          any_method=True) as z:
             flag = "locked" if z.encrypted else "none"
             for zi in z.zf.infolist():
                 if zi.is_dir():
@@ -120,10 +124,14 @@ def _zip_flag(path: Path) -> str:
                     continue                    # locked: its bytes can't be read
                 try:
                     # Only the first bytes are inflated (never the whole part).
-                    with z.zf.open(zi) as part:
-                        head = part.read(_HEAD)
-                except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, NotImplementedError,
-                        EOFError, zlib.error, lzma.LZMAError):
+                    if safe.bounded_method(zi):
+                        with z.zf.open(zi) as part:
+                            head = part.read(_HEAD)
+                    else:
+                        # Never fully checked; still a program if it starts as one.
+                        flag = worst(flag, "nested")
+                        head = safe.read_head(path, zi, _HEAD)
+                except Exception:  # noqa: BLE001 - zlib, bz2, lzma and zstd each raise their own
                     flag = worst(flag, "nested")
                     continue
                 if by_head(head) == "program":

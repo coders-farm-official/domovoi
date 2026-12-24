@@ -353,6 +353,14 @@ def validate_zip_safety(zf: zipfile.ZipFile) -> None:
         name = info.filename
         if _entry_is_symlink(info):
             raise InstallError("zip_symlink", f"symlink entry rejected: {name!r}")
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            # BZip2 and LZMA inflate a whole block before the size caps
+            # below can apply.
+            raise InstallError(
+                "zip_compression",
+                "the zip is compressed in a way Domovoi doesn't open; zip it "
+                f"again with the normal compression setting ({name!r})",
+            )
         if "\\" in name:
             raise InstallError(
                 "zip_bad_path", f"backslash in entry path: {name!r}"
