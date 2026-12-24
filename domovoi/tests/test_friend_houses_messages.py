@@ -393,7 +393,7 @@ class _Rooms:
             heard = [r for r in ([room] if room else self.rooms) if r not in self.quiet]
             self.said += [(r, said) for r in heard]
             if heard:
-                self.at.append(time.monotonic())
+                self.at.append(fm.time.monotonic())
             return heard
 
         monkeypatch.setattr(fm, "_announce", announce)
@@ -501,13 +501,43 @@ async def test_the_unread_route_is_a_count_only(house) -> None:
     assert await main.admin_friend_houses_unread() == {"unread": 0, "shares": 0}
 
 
-GAP = 1.5  # the per-friend alert gap, shortened for the tests (room for a slow CI runner)
+GAP = 60.0  # the per-friend alert gap, in the tests' own seconds (short_gap)
+
+
+class _Clock:
+    """The messages module's clock, moved by the tests alone."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time(self) -> float:
+        return time.time()
 
 
 @pytest.fixture
 def short_gap(monkeypatch):
+    """The alert gap on a clock that stands still until a gap's flush waits
+    it out, which then takes no time: on the real clock, a slow runner could
+    spend the whole gap between two messages and say the second at once."""
+    clock = _Clock()
+    real_sleep = asyncio.sleep
+
+    async def sleep(secs, *a, **kw):
+        clock.now += secs
+        await real_sleep(0)
+
+    class _Asyncio:
+        def __getattr__(self, name):
+            return sleep if name == "sleep" else getattr(asyncio, name)
+
+    monkeypatch.setattr(fm, "time", clock)
+    monkeypatch.setattr(fm, "asyncio", _Asyncio())
     monkeypatch.setattr(fm, "ANNOUNCE_GAP_SEC", GAP)
     monkeypatch.setattr(fm, "_GAP_FLUSH", set())
+    return clock
 
 
 async def _arrive(house, *bodies, start=1):
@@ -590,15 +620,6 @@ async def test_a_quiet_room_says_the_gap_batch_after_its_quiet_hours(house, monk
 async def test_one_announcement_per_gap(house, monkeypatch, short_gap) -> None:
     rooms = _Rooms(monkeypatch, ["kitchen"])
 
-    # The gap starts when the house decides to speak; the room's time is
-    # taken after the announcement's text is built, which reads the
-    # household's wake words from the DB. Under CI load that read took
-    # most of the gap (0.65 s apart for a 1.5 s gap), so it is answered
-    # at once here: the spacing measured is the gap's alone.
-    async def _phrases() -> list[str]:
-        return list(fm._STOCK_WAKE_PHRASES)
-
-    monkeypatch.setattr(fm, "wake_phrases", _phrases)
     await fm.set_alert("fthem", "sender")
     await _arrive(house, "one", "two", "three")
     await _arrive(house, "four", start=4)  # still inside the gap: the same batch
@@ -607,12 +628,8 @@ async def test_one_announcement_per_gap(house, monkeypatch, short_gap) -> None:
     await house.drain()
     assert [w for _, w in rooms.said] == ["A message from The Smiths.", "3 more messages from The Smiths.",
                                           "Another message from The Smiths."]
-    # Spaced by the gap. The gap is timed from when the house decided to
-    # speak, the room records when it spoke: on a slow runner the first
-    # announcement's own setup (its wake-phrase read) lands inside the gap
-    # (CI saw 1.04 s apart for a 1.5 s gap). Without the gap they come
-    # within milliseconds, so half the gap still proves the spacing.
-    assert all(b - a >= GAP / 2 for a, b in zip(rooms.at, rooms.at[1:])), rooms.at
+    # Spaced by the gap (the flush waits it out on the test's clock).
+    assert all(b - a >= GAP for a, b in zip(rooms.at, rooms.at[1:])), rooms.at
 
 
 @requires_db

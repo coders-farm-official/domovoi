@@ -82,6 +82,25 @@ One answer turns them all off: **No, keep everything in the house** in Settings 
 
 Full parts list and step-by-step setup: [Satellite Hardware](SATELLITE_HARDWARE.md) and the provisioning checklist in `satellite/PROVISIONING.md`.
 
+## Can Domovoi run my computer out of memory?
+
+It is much less likely to. On Linux, Domovoi's services share one memory
+limit: what the computer has, less 2 to 4 GB (a quarter on a computer with
+under 8 GB) kept for the system and the desktop. If they need more than that,
+part of Domovoi is stopped (the AI first) instead of the computer freezing,
+and Home and Settings → System → Health say so. Turning AI off, or a computer
+with more memory, fixes it.
+
+That limit does not cover everything: an Ollama installed or run another way
+(a snap or distro package, another port) is outside it; the containers
+(database, search, chat voice mode, room players) have a ceiling each instead;
+and a computer with less than about 3 GB of memory gets no shared limit.
+
+In the Windows and Mac installs Domovoi runs in a virtual machine of a fixed
+size, which already can't take the whole computer's memory; there is no shared
+limit inside it, only the containers' ceilings. The details are in
+[LINUX_HOST.md](LINUX_HOST.md#memory-limits).
+
 ## Can it run without a GPU?
 
 Yes, with tradeoffs. A server set up by the installers already runs this way: Whisper `small.en` on the processor, and the Qwen3 router sized to its memory. By hand, Whisper's device is a setting (`WHISPER_DEVICE`, choices `cuda` or `cpu` — Settings → System → Advanced → Speech-to-text). On CPU you'll want a smaller Whisper model than the by-hand default `large-v3` (e.g. `small.en` or `medium`), and Ollama will run its models on CPU too, so responses get noticeably slower. The system works; it just stops feeling instant. If you're GPU-less, also prefer the fast-path voice commands (timers, music, announcements) — those never touch the LLM at all.
@@ -418,12 +437,29 @@ told when you remove it.
 
 ## How many friends can a house have?
 
-150, counting friend requests you've sent and friend files not used yet.
-Each friend's key is listed in your house's private Tor address, and Tor
-limits how big that list can get; past the limit no friend could reach your
-house at all, so Domovoi stops well before it. At 150, adding a friend says
-"This house has reached 150 friends, the most Domovoi supports. Remove a
-friend to add another." A house that had more before 1.6.0 keeps them all.
+42, unless an admin changes it. Friend Houses is for friends and family, not a
+business's contact list. The number counts friends, friend requests you've
+sent and friend files not used yet. At the limit, adding a friend says
+"This house has reached 42 friends, its limit. Remove a friend to add another,
+or an admin can raise the limit on the dashboard, under Settings → Household →
+Friend Houses."
+
+**To change it** (admin): **Settings → Household → Friend Houses**, open
+**Friends and connections**, and set **The most friends** under **This house**.
+
+* Up to 64 (**one address**): nothing changes but the number.
+* 65 to 150 (**several addresses**): you're asked to confirm. The house uses
+  more than one hidden address for friends, so starting up and reaching
+  friends can take longer. This hasn't been tried with a full house.
+* Above 150 (**beyond the old limit**): you're asked twice and have to tick a
+  box. 150 was the limit before. No house with anywhere near that many friends
+  has been run, and Domovoi can't promise it works: starting up can be slower,
+  friends can be unreachable for minutes after changes, and the Tor helper can
+  run out of memory. The most the software can hold at all is 63,936.
+
+You can't set it below what the house already has, and lowering it never
+removes anyone. A house that had more than 42 when this arrived keeps every
+friend, with its limit set to the number it had.
 
 ## Can I send files to a friend's house?
 

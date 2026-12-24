@@ -13,13 +13,14 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import threading
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 
-from domovoi import egress, lookup, lookup_answer, lookup_web, net_safety, page_text
+from domovoi import egress, lookup, lookup_answer, lookup_web, net_safety, page_text, page_worker
 from domovoi.capabilities import CapabilityRegistry
 from domovoi.config import settings
 from domovoi.help_desk.source import DomovoiHelpSource
@@ -473,33 +474,29 @@ def test_the_pace_counts_each_caller_too() -> None:
 # ── Round 1 review: the loop, the log, a forged sources line ─────────────
 
 
-def test_a_hostile_page_never_holds_the_event_loop(net) -> None:
+def test_a_hostile_page_never_holds_the_event_loop(net, monkeypatch) -> None:
     hostile = ("<main>" + "<p>" + ("Ab cd. " * 9000) + "</p></main>").encode()
     net.pages["slow.example/p"] = (200, "text/html", hostile, {})
+    # No ticks counted or times taken (a slow runner failed both): the page's
+    # text work waits, before it starts, for the event loop to answer it. Run
+    # on the loop, or with the loop held, it never gets the answer.
+    real = page_worker.run_child
+    answered: list[bool] = []
 
-    async def run() -> tuple[int, float]:
-        ticks = 0
-        stop = False
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
 
-        async def ticker():
-            nonlocal ticks
-            while not stop:
-                ticks += 1
-                await asyncio.sleep(0.01)
+        def run_child(*args):
+            turned = threading.Event()
+            loop.call_soon_threadsafe(turned.set)
+            answered.append(turned.wait(10.0))
+            return real(*args, timeout=120.0)   # a loaded runner is slow to start one
 
-        t = asyncio.create_task(ticker())
-        import time
-
-        start = time.monotonic()
+        monkeypatch.setattr(page_worker, "run_child", run_child)
         await lookup_web.read_page("https://slow.example/p", query="red panda bamboo")
-        took = time.monotonic() - start
-        stop = True
-        await t
-        return ticks, took
 
-    ticks, took = asyncio.run(run())
-    assert took < 3.0
-    assert ticks >= max(1, int(took / 0.01) // 3)   # the loop kept turning
+    asyncio.run(run())
+    assert answered == [True]   # the loop kept turning, and the work was the child's
 
 
 def test_choosing_a_passage_is_linear_and_capped() -> None:

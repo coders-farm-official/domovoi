@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -132,8 +132,25 @@ async def friend_count(s: AsyncSession, *, except_house: bytes | None = None,
     return int(row[0])
 
 
+async def lock_places(s: AsyncSession) -> None:
+    """The lock every count-then-add takes FIRST (held to the end of the
+    transaction): without it two adds at one below the limit both count, and
+    both succeed. :func:`assign_shard` takes the same one."""
+    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+
+
 async def is_full(s: AsyncSession, *, except_house: bytes | None = None, invites: bool = True) -> bool:
-    return await friend_count(s, except_house=except_house, invites=invites) >= limits.MAX_FRIENDS
+    return await friend_count(s, except_house=except_house, invites=invites) >= await friend_max(s)
+
+
+async def friend_max(s: AsyncSession) -> int:
+    """The most friends this household takes on: what an admin chose, else
+    :data:`limits.DEFAULT_MAX_FRIENDS`. This is the total; each address still
+    holds at most :data:`limits.SHARD_SIZE` (:func:`assign_shard`)."""
+    value = (await household_settings(s)).get("max_friends")
+    if type(value) is not int:
+        return limits.DEFAULT_MAX_FRIENDS
+    return min(limits.HARD_MAX_FRIENDS, max(limits.CLOSE_MAX, value))
 
 
 # ─── shards: which hidden address a friend is on (V120) ───────────────────
@@ -163,7 +180,7 @@ async def assign_shard(s: AsyncSession, *, preferred: int | None = None,
     shard is made only when every existing one is full. Takes the state
     row's lock first, so two being made at once can't both take the last
     place (the caller's transaction then writes the row)."""
-    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    await lock_places(s)
     counts = await shard_counts(s, except_request=except_request)
     size = limits.SHARD_SIZE
     if preferred is not None and counts.get(preferred, 0) < size:
@@ -171,6 +188,12 @@ async def assign_shard(s: AsyncSession, *, preferred: int | None = None,
     n = 0
     while counts.get(n, 0) >= size:
         n += 1
+    if n >= limits.ADDRESSES_MAX:
+        # Only reachable with tens of thousands of places held: refused here,
+        # not by an address Tor's folders can't name.
+        from domovoi.friend_houses.friending import NoAddressLeft
+
+        raise NoAddressLeft()
     return n
 
 
@@ -218,10 +241,12 @@ async def clear_close_note(s: AsyncSession) -> None:
 async def set_close(s: AsyncSession, friend_id: str, close: bool) -> str:
     """Make a friend close or not. Returns "ok", "unknown" (no such active
     friend) or "full" (a 9th close friend). Any change clears the note."""
-    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    # The friend row, then the state row: the order a plugin mail send takes
+    # them in (plugin_mail's lock order), so the two can't deadlock.
     row = (await s.execute(text(
-        "SELECT close FROM friend_houses_friends WHERE id = :i AND state = 'active' FOR UPDATE"),
+        "SELECT close FROM friend_houses_friends WHERE id = :i AND state = 'active' FOR NO KEY UPDATE"),
         {"i": friend_id})).first()
+    await lock_places(s)
     if row is None:
         return "unknown"
     if close and not row[0]:
@@ -510,18 +535,27 @@ async def update_request(s: AsyncSession, request_id: str, **fields: Any) -> Non
                     {**fields, "id": request_id})
 
 
-async def delete_request(s: AsyncSession, request_id: str) -> bool:
-    res = await s.execute(text("DELETE FROM friend_houses_requests WHERE id = :i"), {"i": request_id})
+async def delete_request(s: AsyncSession, request_id: str, *, states: tuple[str, ...] = ()) -> bool:
+    """``states``: only while it is still in one of these."""
+    q = "DELETE FROM friend_houses_requests WHERE id = :i"
+    if states:
+        q += " AND state = ANY(:st)"
+    res = await s.execute(text(q), {"i": request_id, **({"st": list(states)} if states else {})})
     return bool(res.rowcount)
 
 
-async def delete_requests_for(s: AsyncSession, house_key: bytes, direction: str | None = None) -> int:
-    """Every request to or from one house (or one direction of them)."""
+async def delete_requests_for(s: AsyncSession, house_key: bytes, direction: str | None = None, *,
+                              keep: str | None = None) -> int:
+    """Every request to or from one house (or one direction of them), except
+    the one with id ``keep``."""
     q = "DELETE FROM friend_houses_requests WHERE house_key = :h"
     params: dict[str, Any] = {"h": house_key}
     if direction is not None:
         q += " AND direction = :d"
         params["d"] = direction
+    if keep is not None:
+        q += " AND id <> :keep"
+        params["keep"] = keep
     res = await s.execute(text(q), params)
     return int(res.rowcount or 0)
 
@@ -577,16 +611,49 @@ async def household_settings(s: AsyncSession) -> dict[str, Any]:
     return dict(row[0]) if row and isinstance(row[0], dict) else {}
 
 
-async def save_household_settings(s: AsyncSession, value: dict[str, Any]) -> None:
+# The row has several writers that can run at once, so none of them writes it
+# back whole: each changes only its own keys, in one statement
+# (:func:`patch_settings`) or under the row's lock (:func:`update_setting`).
+# Either takes the row's lock, so a transaction writes it after its other
+# locks, never before.
+
+
+async def patch_settings(s: AsyncSession, changes: dict[str, Any] | None = None, *,
+                         drop: tuple[str, ...] = ()) -> None:
+    """Set ``changes`` and remove ``drop``, leaving every other key as it is."""
     import json
 
     await s.execute(
         text(
             "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
-            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"
+            "ON CONFLICT (key) DO UPDATE SET value = (household_settings.value - CAST(:drop AS text[])) "
+            "|| EXCLUDED.value, updated_at = now()"
         ),
-        {"k": SETTINGS_KEY, "v": json.dumps(value)},
+        {"k": SETTINGS_KEY, "v": json.dumps(changes or {}), "drop": list(drop)},
     )
+
+
+async def lock_settings(s: AsyncSession) -> Any:
+    """Lock the settings row (made if there is none) until the transaction
+    ends; returns it. Take it before reading anything a change depends on."""
+    await s.execute(
+        text("INSERT INTO household_settings (key, value) VALUES (:k, CAST('{}' AS jsonb)) "
+             "ON CONFLICT (key) DO NOTHING"), {"k": SETTINGS_KEY})
+    return (await s.execute(text("SELECT value FROM household_settings WHERE key = :k FOR UPDATE"),
+                            {"k": SETTINGS_KEY})).first()
+
+
+async def update_setting(s: AsyncSession, key: str, change: Callable[[Any], Any]) -> Any:
+    """Read one key and write ``change(old)`` with the row locked until the
+    transaction ends, so two of these never lose each other's work. ``old``
+    is None when there is none; a result of None removes the key."""
+    row = await lock_settings(s)
+    new = change(row[0].get(key) if row and isinstance(row[0], dict) else None)
+    if new is None:
+        await patch_settings(s, drop=(key,))
+    else:
+        await patch_settings(s, {key: new})
+    return new
 
 
 def friend_gone(exc: BaseException) -> bool:
