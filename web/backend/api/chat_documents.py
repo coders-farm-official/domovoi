@@ -52,7 +52,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import ai_features, chat_access, doc_extract
+from domovoi import ai_features, chat_access, doc_extract, off_switches
 from domovoi.admin_auth import require_device, require_device_media, require_device_read
 from domovoi.chat_access import VIEWER, Action, Viewer
 from domovoi.doc_extract import runner
@@ -684,7 +684,7 @@ def _plan(docs: list[dict[str, Any]], question: str, new_docs: list[dict[str, An
                        notes=[{"code": "missing", "text": "The attached document is no longer on this Domovoi."}])
     mode = qa.choose_mode(q)
     hu_docs = heads_up_docs(loaded)
-    ai_on = not ai_turned_off()
+    ai_on = not (ai_turned_off() and not off_switches.unreached())
     if mode == "summary":
         given = qa.retrieve(loaded, q, mode="summary")
         if not given:
@@ -742,7 +742,7 @@ async def long_heads_up(plan: DocPlan, thread_id: int, prefs: HeadsUpPrefs | Non
     prefs = prefs or HeadsUpPrefs()
     shown = await shown_kinds(thread_id)
     req = headsup.Request(mode="long_summary", question=plan.question, where="server",
-                          docs=heads_up_docs(plan.docs), facts=facts, can=SERVER_CAN, ai_on=not ai_turned_off())
+                          docs=heads_up_docs(plan.docs), facts=facts, can=SERVER_CAN, ai_on=not (ai_turned_off() and not off_switches.unreached()))
     decision = headsup.decide(headsup.findings(req), shown=shown, skip=prefs.skip, off=prefs.off,
                               chosen=prefs.chosen)
     if decision.card is not None:

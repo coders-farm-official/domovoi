@@ -1801,7 +1801,8 @@ const VersionSection = () => {
       const res = await apiPatch('/api/config/editable', { changes: { update_auto_check: !!on } });
       const rejected = (res && res.rejected) || {};
       if ('update_auto_check' in rejected) {
-        fire(`not saved: ${rejected.update_auto_check}`);
+        fire(saveRefusal(res, 'update_auto_check', rejected.update_auto_check));
+        setStatus(null);
       } else {
         fire(on ? 'Domovoi looks by itself once a day now.' : 'Domovoi won’t look by itself now.');
         setStatus(null);
@@ -2733,8 +2734,11 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
   // `__persist__`: .env wasn't written, so nothing changed and every unsaved
   // field carries the same reason: said once, the edits kept.
   const notSaved = (result && result.rejected && result.rejected.__persist__) || null;
+  // Off switches that work anyway: live now, not saved (`off_unsaved`).
+  const offUnsaved = (result && result.off_unsaved) || [];
+  const fieldLabel = (name) => (fields.find((f) => f.name === name) || {}).label || name;
   const refusals = Object.entries((result && result.rejected) || {})
-    .filter(([k, v]) => k !== '__persist__' && !(notSaved && v === notSaved));
+    .filter(([k, v]) => k !== '__persist__' && !(notSaved && v === notSaved) && !offUnsaved.includes(k));
 
   return (
     <React.Fragment>
@@ -2824,7 +2828,11 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
             <div style={{ fontSize: 12, color: 'var(--err-ink)', marginBottom: 8 }}>{result.error}</div>}
           {notSaved &&
             <div role="alert" style={{ fontSize: 12, color: 'var(--err-ink)', marginBottom: 8 }}>
-              Domovoi couldn’t save the settings. Nothing changed; try again.
+              {offUnsaved.length === 0 ? 'Domovoi couldn’t save the settings. Nothing changed; try again.'
+                : 'Domovoi couldn’t save the settings. Only what is listed below changed.'}
+              {offUnsaved.map((name) => (
+                <div key={name}><strong>{fieldLabel(name)}:</strong> {result.rejected[name]}</div>
+              ))}
               <details><summary>details</summary>{notSaved}</details>
             </div>}
           {refusals.length > 0 &&
@@ -2986,7 +2994,8 @@ const InternetPanel = () => {
       setResult(res || {});
       setSaveN((n) => n + 1);
       const refused = res && res.rejected && res.rejected.internet_access;
-      if (!refused) {
+      // Unsaved "No" is off all the same: the pages follow it now.
+      if (!refused || (res.off_unsaved || []).includes('internet_access')) {
         announceInternetChange(choice);
         setChoice(null);
       }
@@ -3149,7 +3158,7 @@ const InternetPanel = () => {
           )}
           {refusedText.length > 0 && (
             <div className="internet-rejected" style={{ fontSize: 12, color: 'var(--err-ink)', marginTop: 8 }}>
-              not saved: {refusedText.map(([k, v]) => `${labelOf(k)} (${v})`).join('; ')}
+              {refusedText.map(([k, v]) => saveRefusal(result, k, `${labelOf(k)} (${v})`)).join('; ')}
             </div>
           )}
           {notes.length > 0 && (
@@ -4204,8 +4213,9 @@ const WakeTrainerCard = ({ status, error, refresh, fire }) => {
     try {
       const r = await apiPost('/api/wake-words/trainer/disable', {});
       const errs = (r && r.errors) || [];
-      fire(errs.length ? `turned off; not everything was removed: ${errs.join('; ')}`
-                       : 'wake-word training turned off; the space is free');
+      const removed = errs.length ? `turned off; not everything was removed: ${errs.join('; ')}`
+                                  : 'wake-word training turned off; the space is free';
+      fire(r && r.not_saved ? `${r.not_saved}${errs.length ? ` ${removed}` : ''}` : removed);
       setOffAsk(null);
     } catch (e) {
       fire(`couldn’t turn it off: ${apiErrorText(e, 0)}`);

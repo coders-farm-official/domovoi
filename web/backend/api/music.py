@@ -412,7 +412,7 @@ async def library_matching() -> dict[str, Any]:
             "JOIN library_tracks t ON t.id = c.track_id WHERE c.decided IS NULL"
         ))).scalar_one()
     try:
-        online_ok = bool(egress.internet_allowed())
+        online_ok = egress.stated_policy() != "never"
     except Exception:  # noqa: BLE001 — can't tell: say nothing is paused
         online_ok = True
     return {

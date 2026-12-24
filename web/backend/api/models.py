@@ -59,7 +59,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import admin_auth, ai_features, ai_memory, egress, net_safety, whisper_cache
+from domovoi import admin_auth, ai_features, ai_memory, egress, net_safety, off_switches, whisper_cache
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -685,7 +685,7 @@ async def get_ai_features(request: Request) -> dict[str, Any]:
     * An admin (the admin read tier): the Models card's whole state,
       :func:`_ai_state`. The page reads it again on sign-in."""
     if not await _ai_reader_is_admin(request):
-        return {"enabled": ai_features.enabled()}
+        return {"enabled": ai_features.stated_enabled()}
     return await _ai_state(request)
 
 
@@ -734,15 +734,15 @@ async def _ai_state(request: Request | None) -> dict[str, Any]:
         missing_gb = round((missing_gb or 0.0) + float(m["download_gb"]), 1)
     url = (by_name.get("ollama_url") or {}).get("value") or core_settings.ollama_url
     return {
-        "enabled": ai_features.enabled(),
+        "enabled": ai_features.stated_enabled(),
         "locked": ai_features.locked(),
         # Why AI can't be turned on here (too little memory), else None.
-        "memory_blocked": None if ai_features.enabled() else ai_memory.refusal(str(url)),
+        "memory_blocked": None if ai_features.stated_enabled() else ai_memory.refusal(str(url)),
         "ollama_reachable": tags is not None,
         "models": models,
         "missing": [m["model"] for m in missing],
         "missing_gb": missing_gb,
-        "internet_off": egress.internet_turned_off(),
+        "internet_off": egress.stated_policy() == "never",
     }
 
 
@@ -769,6 +769,7 @@ async def set_ai_features(body: AiFeaturesBody, request: Request):
     if status != 200 or not isinstance(payload, dict):
         return bridge_response(status, payload)
     out: dict[str, Any] = {**payload, "pulls": [], "pull_errors": {}}
+    off_switches.note_answer({"ai_features": body.enabled}, payload)
     if "ai_features" in (payload.get("rejected") or {}):
         return out
     if body.enabled and body.install:

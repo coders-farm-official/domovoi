@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
-from domovoi import config_env_writer, net_safety, off_answers
+from domovoi import config_env_writer, net_safety, off_answers, off_switches
 
 if TYPE_CHECKING:  # pragma: no cover
     import fastapi
@@ -86,6 +86,7 @@ LOCAL_NAME_SUFFIXES: tuple[str, ...] = (
 )
 
 ENV_KEY = "INTERNET_ACCESS"
+_HELD_KEY = "internet_access"
 REFUSAL_HEADER = "X-Domovoi-Refusal"
 REFUSAL_VALUE = "internet-off"
 
@@ -199,6 +200,9 @@ def policy() -> str:
     for value in reversed(_overrides):
         if value is not None:
             return value
+    # "No" that .env couldn't take, held for this run (off_switches).
+    if off_switches.held(_HELD_KEY) == "never":
+        return "never"
     raw = _environ_value(os.environ)
     path = config_env_writer._ENV_FILE
     stamp: tuple[int, int] | None
@@ -214,6 +218,16 @@ def policy() -> str:
     value = normalize_policy(raw) if raw is not None else normalize_policy(_env_file_value(Path(path)))
     _cache = (key, value)
     return value
+
+
+def stated_policy() -> str:
+    """The answer to SHOW: what the house chose, even while this process
+    holds back what it gates (not heard from the core yet)."""
+    if not off_switches.unreached():
+        return policy()
+    if off_switches.chosen(_HELD_KEY) == "never":
+        return "never"
+    return read_policy()
 
 
 def internet_allowed() -> bool:
@@ -307,7 +321,7 @@ def check_destination(url: str) -> str | None:
         return None
     if is_local_host(host):
         return None
-    return TURNED_OFF_REASON
+    return off_switches.UNREACHED_REASON if off_switches.unreached() else TURNED_OFF_REASON
 
 
 def require_destination(url: str) -> None:
@@ -437,6 +451,8 @@ def http_exception(what: str | None = None) -> "fastapi.HTTPException":
     internet-off``. The caller raises it."""
     from fastapi import HTTPException
 
+    if off_switches.unreached():  # not the house's choice: don't say it is
+        return HTTPException(status_code=503, detail=off_switches.UNREACHED_REASON)
     if what:
         _log_refusal(what)
     return HTTPException(
@@ -520,7 +536,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.print_policy:
-        print(policy())
+        # The update unit asks this way: a "no" not yet saved counts.
+        print("never" if off_switches.recorded().get(_HELD_KEY) == "never" else policy())
         return 0
     reason = check_destination(args.check)
     if reason is None:
