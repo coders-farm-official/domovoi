@@ -192,7 +192,7 @@ public final class DropInCallModel {
         } catch {
             guard mine == attempt else { return }
             freeTheMic()
-            state = .failed(note: DropInStrings.cannotReachTheServer)
+            state = .failed(note: DropInStrings.noConnect)
             return
         }
         guard mine == attempt else { return freeTheMic() }
@@ -205,11 +205,18 @@ public final class DropInCallModel {
             return
         }
 
-        guard let address = dropInSocketURL(house: house, info: info, room: room, phoneID: phoneID),
-              let upgrade = client.webSocketUpgrade(address)
-        else {
+        // Android (`DropinCallClient.kt:84-86`): no usable address is
+        // `DROPIN_NO_ADDRESS`; every other failure before the socket opens
+        // (the read, and a socket the cleartext rule refuses, which Android's
+        // interceptor refuses at connect) is `DROPIN_NO_CONNECT`.
+        guard let address = dropInSocketURL(house: house, info: info, room: room, phoneID: phoneID) else {
             freeTheMic()
-            state = .failed(note: DropInStrings.cannotReachTheServer)
+            state = .failed(note: DropInStrings.noAddress)
+            return
+        }
+        guard let upgrade = client.webSocketUpgrade(address) else {
+            freeTheMic()
+            state = .failed(note: DropInStrings.noConnect)
             return
         }
         // `mint()` immediately before the task is made, never once into a
@@ -218,7 +225,7 @@ public final class DropInCallModel {
         // phone to wait, or the identity gate is holding it.
         guard let request = upgrade.mint() else {
             freeTheMic()
-            state = .failed(note: DropInStrings.cannotReachTheServer)
+            state = .failed(note: DropInStrings.noConnect)
             return
         }
 
@@ -508,6 +515,8 @@ public func dropInSocketURL(
     let host = info.domovoiHost?.trimmingCharacters(in: .whitespacesAndNewlines)
     let target = (host?.isEmpty == false ? host! : base.host)
     let port = info.domovoiPort ?? 6370
+    // Android: a port outside 1...65535 is no address (`DropinCallClient.kt:319`).
+    guard (1...65535).contains(port) else { return nil }
     // IPv6 literals go back into the brackets `ServerURL` took off them.
     let authority = target.contains(":") ? "[\(target)]" : target
     var url = "\(scheme)://\(authority):\(port)/v1/dropin/\(dropInEsc(room))"
