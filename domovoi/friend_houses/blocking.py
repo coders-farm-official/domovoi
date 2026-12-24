@@ -28,6 +28,7 @@ address (spike S1), so messages either way wait in the outboxes meanwhile.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -69,9 +70,8 @@ async def is_blocked(house_key: bytes) -> bool:
         return await blocked_in(s, house_key)
 
 
-#: A block whose cleanup is still to do, with what the admin chose. Lost at a
-#: restart, when the cleanup keeps the messages and moves the address.
-_UNFINISHED: dict[str, tuple[bool, bool]] = {}
+#: How soon a cleanup that couldn't run is tried again.
+FINISH_AGAIN_SEC = (5.0, 15.0, 60.0, 300.0, 900.0)
 
 
 async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True) -> dict[str, Any]:
@@ -90,8 +90,10 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
                 raise BlockError("No such friend house.")
             house = bytes(row[0])
             await s.execute(text(
-                "INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, :n) "
-                "ON CONFLICT (house_key) DO NOTHING"), {"h": house, "n": row[1]})
+                "INSERT INTO friend_houses_blocked (house_key, name, keep_messages, new_address) "
+                "VALUES (:h, :n, :k, :a) ON CONFLICT (house_key) DO UPDATE SET "
+                "keep_messages = EXCLUDED.keep_messages, new_address = EXCLUDED.new_address"),
+                {"h": house, "n": row[1], "k": keep_messages, "a": new_address})
             # A statement of its own, so a row a replacing accept just made
             # for the same house is cut off too.
             await s.execute(text("UPDATE friend_houses_friends SET state = 'blocked' WHERE house_key = :h"),
@@ -108,21 +110,33 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
         share_transfer.stop(sid)
     direct_service.forget_friend(friend_id)  # an unblock and re-friend starts clean
     await _service().apply_soon()  # the listener refuses it from its next frame
-    _UNFINISHED[friend_id] = (keep_messages, new_address)
     done = await _finish(friend_id, keep_messages=keep_messages, new_address=new_address)
     if done is None:
+        _service().spawn(_finish_later(), "friend-houses-finish-blocks")
         return {"blocked": True, "new_address": False, "messages_deleted": 0, "finishing": True}
     return {"blocked": True, **done}
 
 
 async def finish_blocks() -> None:
-    """The cleanup of blocks not yet finished (run by the delivery pass)."""
+    """The cleanup of blocks not yet finished, with what the admin chose
+    (kept and moved when an unblock has taken the choice with it)."""
     async with _db() as s:
-        ids = [r[0] for r in await s.execute(text(
-            "SELECT id FROM friend_houses_friends WHERE state = 'blocked'"))]
-    for friend_id in ids:
-        keep_messages, new_address = _UNFINISHED.get(friend_id, (True, True))
-        await _finish(friend_id, keep_messages=keep_messages, new_address=new_address)
+        rows = (await s.execute(text(
+            "SELECT f.id, COALESCE(b.keep_messages, TRUE), COALESCE(b.new_address, TRUE) "
+            "FROM friend_houses_friends f LEFT JOIN friend_houses_blocked b ON b.house_key = f.house_key "
+            "WHERE f.state = 'blocked'"))).all()
+    for friend_id, keep_messages, new_address in rows:
+        await _finish(friend_id, keep_messages=bool(keep_messages), new_address=bool(new_address))
+
+
+async def _finish_later() -> None:
+    for wait in FINISH_AGAIN_SEC:
+        await asyncio.sleep(wait)
+        await finish_blocks()
+        async with _db() as s:
+            if (await s.execute(text(
+                    "SELECT 1 FROM friend_houses_friends WHERE state = 'blocked' LIMIT 1"))).first() is None:
+                return
 
 
 async def _finish(friend_id: str, *, keep_messages: bool, new_address: bool) -> dict[str, Any] | None:
@@ -171,7 +185,6 @@ async def _finish(friend_id: str, *, keep_messages: bool, new_address: bool) -> 
         log.warning("Friend Houses: a block's cleanup isn't done yet (%s); it is tried again",
                     type(e).__name__)
         return None
-    _UNFINISHED.pop(friend_id, None)
     if friend is None:
         return {"new_address": False, "messages_deleted": 0}
     shares.clear_ended(ended)

@@ -378,6 +378,15 @@ def schedule_reconcile(why: str = "scheduled") -> None:
     task.add_done_callback(_PENDING.discard)
 
 
+async def _finish_blocks() -> None:
+    from domovoi.friend_houses import blocking
+
+    try:
+        await blocking.finish_blocks()
+    except Exception:  # noqa: BLE001 — tried again at the next reconcile
+        log.warning("Friend Houses: a block's cleanup couldn't be looked at", exc_info=True)
+
+
 async def reconcile(why: str = "") -> None:
     """Make Tor, the listener and their files say what the database says.
     One at a time (``_LOCK``). Its start (who asked, how long it waited for
@@ -405,6 +414,8 @@ async def reconcile(why: str = "") -> None:
             _retry_reconcile_later()
         log.info("Friend Houses: reconcile done in %.1f s (%s)", time.monotonic() - began,
                  _STATE.get("last_action") or "none")
+    # A block whose cleanup didn't finish (it needs no friends left to run).
+    spawn(_finish_blocks(), "friend-houses-finish-blocks")
     # Fast transfer's helper follows the same switches (Friend Houses, the
     # internet answer): it reconciles itself, never under this lock.
     from domovoi.friend_houses import direct_service
@@ -2068,6 +2079,7 @@ def handle_event(event: dict) -> None:
             # finished (shard_move.py), settled with its presence.
             if socket_shard is not None:
                 presence.note_socket(house_key, socket_shard)
+            presence.note_call(house_key)
             _event(presence.saw(house_key, statement), "friend-houses-presence")
             if kind == "connected":
                 # A friend we could not reach just reached us: its route is

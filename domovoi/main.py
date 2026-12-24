@@ -5362,7 +5362,11 @@ async def admin_friend_houses_accept(request_id: str, body: _FhNameBody) -> dict
 async def admin_friend_houses_decline(request_id: str) -> dict[str, Any]:
     from domovoi.friend_houses import friending
 
-    if not await friending.decline(request_id):
+    try:
+        declined = await friending.decline(request_id)
+    except friending.FriendingError as e:
+        raise _fh_error(e) from e
+    if not declined:
         raise HTTPException(status_code=404, detail="That request isn't waiting any more.")
     return {"declined": True}
 

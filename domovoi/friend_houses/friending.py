@@ -795,16 +795,15 @@ async def decline(request_id: str) -> bool:
         row = await store.request(s, request_id)
         if row is None or row["direction"] != "in" or row["state"] != "waiting":
             return False
-        # Still waiting when the row is ours: an accept under way wins.
-        done = await store.delete_request(s, request_id, states=("waiting",))
         unconfirmed = (await s.execute(text(
             f"SELECT id FROM friend_houses_friends WHERE house_key = :h AND {_UNCONFIRMED}"),
             {"h": row["house_key"]})).scalar()
-    if done and unconfirmed is not None:
-        # They asked again, so their house doesn't have the friendship: saying
-        # no to the new request ends it here too.
-        await drop_friend(unconfirmed, tell=True)
-    return done
+        if unconfirmed is None:
+            # Still waiting when the row is ours: an accept under way wins.
+            return await store.delete_request(s, request_id, states=("waiting",))
+    # They asked again, so their house doesn't have the friendship: saying no
+    # to the new request ends it here too (the removal takes the request).
+    return await drop_friend(unconfirmed, tell=True)
 
 
 #: An accept the asking house never takes is given up, and the friendship
@@ -815,8 +814,16 @@ async def decline(request_id: str) -> bool:
 GIVE_UP_REFUSED = (3 * 86400, 50)
 GIVE_UP_UNREACHABLE = (14 * 86400, 200)
 
-#: Listed here since before, never confirmed there and never heard from.
-_UNCONFIRMED = ("state = 'active' AND unconfirmed_since IS NOT NULL AND last_seen_at IS NULL")
+#: Listed here, and nothing yet shows their house lists this one: their
+#: accept isn't delivered and they have never called here (presence.saw).
+_UNCONFIRMED = "state = 'active' AND unconfirmed_since IS NOT NULL"
+
+
+async def confirmed(house_key: bytes) -> None:
+    async with _db() as s:
+        await s.execute(text(
+            "UPDATE friend_houses_friends SET unconfirmed_since = NULL, refused_since = NULL "
+            "WHERE house_key = :h AND unconfirmed_since IS NOT NULL"), {"h": house_key})
 
 
 def not_completed_words(name: str) -> str:
@@ -833,10 +840,12 @@ async def give_up(house_key: bytes, *, tries: int | None = None, refused: bool =
     age, needed = GIVE_UP_REFUSED if refused else GIVE_UP_UNREACHABLE
     if tries is not None and tries < needed:
         return False
+    # A refusal counts from the first of an unbroken run of refusals.
+    since = "refused_since" if refused else "unconfirmed_since"
     async with _db() as s:
         row = (await s.execute(text(
             f"SELECT id, local_name FROM friend_houses_friends WHERE house_key = :h AND {_UNCONFIRMED} "
-            "AND unconfirmed_since <= now() - make_interval(secs => :a)"),
+            f"AND {since} <= now() - make_interval(secs => :a)"),
             {"h": house_key, "a": age})).first()
     if row is None:
         return False
@@ -897,14 +906,18 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
             await store.update_request(s, row["id"], attempts=row["attempts"] + 1,
                                        last_error=str(e)[:200])
         _unreached(row["id"], f"{e}; {stage}; {time.monotonic() - began:.1f} s in all", what="an accept")
-        await give_up(statement.house_key, tries=row["attempts"] + 1,
-                      refused=isinstance(e, fs.SessionRefused))
+        refused = isinstance(e, fs.SessionRefused)
+        async with _db() as s:
+            await s.execute(text(
+                "UPDATE friend_houses_friends SET refused_since = CASE WHEN :r THEN COALESCE(refused_since, now()) "
+                "END WHERE house_key = :h AND unconfirmed_since IS NOT NULL"),
+                {"h": statement.house_key, "r": refused})
+        await give_up(statement.house_key, tries=row["attempts"] + 1, refused=refused)
         return False
     _reached(row["id"])
+    await confirmed(statement.house_key)  # the friend row, then (below) the request's
     async with _db() as s:
         await store.delete_request(s, row["id"])  # the gift is gone with it
-        await s.execute(text("UPDATE friend_houses_friends SET unconfirmed_since = NULL WHERE house_key = :h"),
-                        {"h": statement.house_key})
         friend_row = await store.friend_by_house(s, statement.house_key)
     log.info("Friend Houses: the accept reached the new friend")
     if friend_row is not None:

@@ -36,6 +36,26 @@ async def _rows(sql: str, **params) -> list:
         return (await s.execute(text(sql), params)).all()
 
 
+async def _delivered() -> None:
+    """The waiting accepts get through, by the real delivery pass."""
+    class _Sess:
+        async def send(self, kind, body=b""):
+            pass
+
+        async def recv(self, timeout=60):
+            return fs.Kind.ACCEPT_OK, b""
+
+        async def close(self):
+            pass
+
+    async def open_session(*_a, **_k):
+        return _Sess()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fc, "open_session", open_session)
+        await fr.deliver_pending()
+
+
 async def _half_friends(house) -> tuple[fid.HouseKeys, str, str]:
     """Us and B are friends here; B has since removed us and asks again on a
     new friend file. Returns B's keys, the old friend's id, the request's."""
@@ -47,8 +67,7 @@ async def _half_friends(house) -> tuple[fid.HouseKeys, str, str]:
     first = await fr.make_invite()
     await fr.on_request(_request_event(first["id"], b, code="111111"))
     old = (await fr.accept((await fr.list_requests())[0]["id"], local_name="Patels"))["friend_id"]
-    async with fr._db() as s:  # the first accept was delivered
-        await store.delete_requests_for(s, b.house_key)
+    await _delivered()  # the first accept
     second = await fr.make_invite()
     await fr.on_request(_request_event(second["id"], b, code="222222"))
     request = [r for r in await fr.list_requests() if r["direction"] == "in"][0]
@@ -346,7 +365,7 @@ async def test_a_double_accept_never_deletes_the_accept_before_it_is_sent(house,
 async def test_a_repeat_request_from_a_listed_house_says_so(house) -> None:
     await _half_friends(house)
     assert [(r["again"], r["unconfirmed"]) for r in await fr.list_requests() if r["direction"] == "in"] == [
-        (True, True)]
+        (True, False)]
 
 
 # ─── this house asked (A), then took it back or let it expire ────────────
@@ -435,8 +454,10 @@ async def _accepted(house, monkeypatch, fails: type[Exception]) -> tuple[fid.Hou
 
 async def _age(days: int) -> None:
     async with fr._db() as s:
-        await s.execute(text("UPDATE friend_houses_friends SET unconfirmed_since = now() "
-                             "- make_interval(days => :d)"), {"d": days})
+        await s.execute(text(
+            "UPDATE friend_houses_friends SET unconfirmed_since = now() - make_interval(days => :d), "
+            "refused_since = CASE WHEN refused_since IS NOT NULL THEN now() - make_interval(days => :d) END "
+            "WHERE unconfirmed_since IS NOT NULL"), {"d": days})
 
 
 @requires_db
@@ -458,13 +479,38 @@ async def test_an_accept_never_taken_is_given_up_in_time(house, monkeypatch, fai
 
 
 @requires_db
-async def test_a_house_that_has_called_is_never_given_up(house, monkeypatch) -> None:
+async def test_only_a_call_from_them_confirms_a_friendship(house, monkeypatch) -> None:
+    """This house's own calls out prove nothing (a house that only asked
+    takes them too); their call here does."""
     from domovoi.friend_houses import presence
 
     a, friend = await _accepted(house, monkeypatch, fc.Unreachable)
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE", (0, 1))
+    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE", (86400, 1))
+    await presence.saw(a.house_key)  # what every call of ours records
+    assert [r[0] is None for r in await _rows("SELECT unconfirmed_since FROM friend_houses_friends")] == [False]
+    presence.note_call(a.house_key)  # what their call here does, then records
     await presence.saw(a.house_key)
     await _age(30)
+    await fr.deliver_pending()
+    assert await _friend_ids() == [friend]
+    import inspect
+
+    from domovoi.friend_houses import service as svc
+
+    assert "presence.note_call(house_key)" in inspect.getsource(svc)
+
+
+@requires_db
+async def test_one_refusal_after_a_long_silence_gives_nothing_up(house, monkeypatch) -> None:
+    _, friend = await _accepted(house, monkeypatch, fc.Unreachable)
+    monkeypatch.setattr(fr, "GIVE_UP_REFUSED", (3 * 86400, 1))
+    await fr.deliver_pending()
+    await _age(10)
+
+    async def refused(*_a, **_k):
+        raise fs.SessionRefused("no")
+
+    monkeypatch.setattr(fc, "open_session", refused)
     await fr.deliver_pending()
     assert await _friend_ids() == [friend]
 

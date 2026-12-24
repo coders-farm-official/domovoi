@@ -4659,7 +4659,7 @@ recorded and obeyed first, and the cleanup follows.
 
 **Two houses can still disagree** in these cases: the other house runs a
 Domovoi older than this (it keeps listing you; an accept it couldn't deliver
-it just drops); it is off for more than the 7 days a removal notice is kept;
+it just drops); it can't be reached in the 40 minutes or so a removal notice is tried;
 or it was blocked (blocking tells it nothing). Removing the house from the list
 puts this side right.
 
@@ -4698,7 +4698,8 @@ knows who this house is). It drops the friendship on its side and shows
 "<house> removed you as a friend"; messages, shared photos and files that
 already arrived stay at both houses, and shares still on their way end (here
 with the removal, there when the notice arrives). The
-notice is sent at once; an offline friend gets it when it comes back, for at most seven days, during
+notice is sent at once; a friend that can't be reached is tried a few times over about 40 minutes, then given up (one that
+answers but refuses can be tried for up to seven days), during
 which this house keeps only what reaching that one house takes (its keys,
 Tor's client key for its onion, how it accepts calls, and the signed
 notice), never a way for it to reach this house. Only a house that said it
