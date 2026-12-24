@@ -218,6 +218,7 @@ struct FhFriends: Decodable {
     let closeMax: Int?
     let friendCount: Int?
     let friendMax: Int?
+    let friendFullWords: String?
     let closeNote: Bool
 
     init(from decoder: any Decoder) throws {
@@ -227,6 +228,7 @@ struct FhFriends: Decodable {
         closeMax = c.fhInt64(.closeMax).map { Int(clamping: $0) }
         friendCount = c.fhInt64(.friendCount).map { Int(clamping: $0) }
         friendMax = c.fhInt64(.friendMax).map { Int(clamping: $0) }
+        friendFullWords = c.fhOptional(String.self, .friendFullWords)
         closeNote = c.fhOptional(Bool.self, .closeNote) ?? false
     }
 
@@ -236,6 +238,7 @@ struct FhFriends: Decodable {
         case closeMax = "close_max"
         case friendCount = "friend_count"
         case friendMax = "friend_max"
+        case friendFullWords = "friend_full_words"
         case closeNote = "close_note"
     }
 }
@@ -280,18 +283,22 @@ public struct FhFriendsPage: Equatable, Sendable {
     public let closeMax: Int?
     public let friendCount: Int?
     public let friendMax: Int?
+    /// The server's sentence for a house at its limit; nil from an older
+    /// house. Read through ``fhFriendsFullWords(_:)``.
+    public let friendFullWords: String?
     /// The one-time note for an admin is waiting.
     public let closeNote: Bool
 
     public init(
         friends: [FhFriend] = [], quietHours: FhQuietHours? = nil, closeMax: Int? = nil,
-        friendCount: Int? = nil, friendMax: Int? = nil, closeNote: Bool = false
+        friendCount: Int? = nil, friendMax: Int? = nil, friendFullWords: String? = nil, closeNote: Bool = false
     ) {
         self.friends = friends
         self.quietHours = quietHours
         self.closeMax = closeMax
         self.friendCount = friendCount
         self.friendMax = friendMax
+        self.friendFullWords = friendFullWords
         self.closeNote = closeNote
     }
 }
@@ -856,7 +863,8 @@ public struct FriendHousesApi: Sendable {
         let page = try await get(FhPaths.friends, server: server, as: FhFriends.self)
         return FhFriendsPage(
             friends: page.friends, quietHours: page.quietHours, closeMax: page.closeMax,
-            friendCount: page.friendCount, friendMax: page.friendMax, closeNote: page.closeNote
+            friendCount: page.friendCount, friendMax: page.friendMax,
+            friendFullWords: page.friendFullWords, closeNote: page.closeNote
         )
     }
 
