@@ -91,6 +91,15 @@ class RadioSettings(BaseSettings):
     fingerprinter_timeout_sec: float = 300.0
 
 
+# The states the FCC lists FM stations for (the Stations page's picker has
+# the same codes, with their names). "" is "not set".
+US_STATE_CODES = tuple(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO "
+    "MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY "
+    "AS GU MP PR VI".split()
+)
+
+
 # The three worker switches (sampler, ICY poller, fingerprinter) are hot:
 # the worker runtime reads a worker's enabled_setting every pass, so a save
 # stops or starts it within a tick (Testing's plugin board, 2026-12-05: they
@@ -130,9 +139,10 @@ RADIO_FIELDSPECS: list[FieldSpec] = [
         group="FM market", kind="text",
     ),
     FieldSpec(
-        name="market_state", label="Market state",
-        help="Two-letter state the FCC import loads and frequency lookups filter to.",
-        group="FM market", kind="text",
+        name="market_state", label="Your state",
+        help="For FM radio in the US: the stations Import FCC FM loads, and which one "
+             "'play 97.5 FM' means.",
+        group="FM market", kind="select", choices=("", *US_STATE_CODES),
     ),
     FieldSpec(
         name="fcc_import_on_boot", label="FCC import on boot",
