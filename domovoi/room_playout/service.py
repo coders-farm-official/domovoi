@@ -112,6 +112,7 @@ class RoomPlayout:
         self.epoch_us = clock()
         self._tasks: dict[str, asyncio.Task] = {}
         self._subs: dict[str, tuple[str, Sink]] = {}     # satellite -> (room, sink)
+        self.refused: dict[str, str] = {}                # satellite -> why its socket was refused
         self.stats: dict[str, dict[str, Any]] = {}       # satellite -> latest stats
         self.latency: dict[str, int] = {}                # satellite -> output latency sent
         self._supports: dict[str, frozenset[str]] = {}   # satellite -> hello's `supports`
@@ -255,6 +256,7 @@ class RoomPlayout:
         self.detach(satellite_id)
         self.streamer(room_id).subscribe(sink)
         self._subs[satellite_id] = (room_id, sink)
+        self.refused.pop(satellite_id, None)
         return room_id
 
     def detach(self, satellite_id: str, sink: Sink | None = None) -> None:

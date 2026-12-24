@@ -3054,6 +3054,18 @@ const SatDeviceView = ({ sat, room, roomRow, sats, fire, refresh, onBack, onClos
                         borderBottom: '1px solid var(--border-soft)' }}>
             <div className="label">satellite id</div>
             <div className="mono" style={{ userSelect: 'all' }}>{sat.satellite_id}</div>
+            {sat.music && (
+              <>
+                <div className="label">music</div>
+                <div className="sat-music-path" data-path={sat.music.path}>{sat.music.label}</div>
+              </>
+            )}
+            {sat.last_close && (
+              <>
+                <div className="label">last disconnect</div>
+                <div className="sat-last-close">{relTime(sat.last_close.at)}: {sat.last_close.label}</div>
+              </>
+            )}
             <div className="label">type</div>
             <div className="mono">
               {s.sat_type}

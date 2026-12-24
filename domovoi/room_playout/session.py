@@ -98,6 +98,10 @@ class RoomAudioSession:
     # ── the socket ─────────────────────────────────────────────────────
     async def _refuse(self, reason: str) -> None:
         log.warning("room-audio: refused %s (%s)", self.satellite_id, reason)
+        # For the room drawer (domovoi/link_history.py), and only for a
+        # device the house knows: an unknown id can't grow this.
+        if self.playout.registry.room_of(self.satellite_id) is not None:
+            self.playout.refused[self.satellite_id] = reason
         try:
             await self.ws.send_text(P.encode_msg(P.error_msg(reason)))
             await self.ws.close(code=1008)
