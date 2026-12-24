@@ -807,7 +807,13 @@ const AiFeaturesCard = ({ ai, internetOff, onSet }) => {
             ? <Pill tone="idle">set on the server</Pill>
             : on
               ? <Button icon="power" disabled={busy} onClick={() => run({ enabled: false })}>turn off</Button>
-              : <Button variant="primary" icon="power" disabled={busy || asking} onClick={turnOn}>turn on</Button>}>
+              : <Button variant="primary" icon="power" disabled={busy || asking || !!ai.memory_blocked}
+                        title={ai.memory_blocked || undefined} onClick={turnOn}>turn on</Button>}>
+      {!on && !ai.locked && ai.memory_blocked && (
+        <div className="models-ai-memory" style={{ padding: '10px 14px', fontSize: 12, color: 'var(--fg-muted)' }}>
+          {ai.memory_blocked} After adding memory, turn AI on here.
+        </div>
+      )}
       {ai.locked && (
         <div style={{ padding: '10px 14px', fontSize: 12, color: 'var(--fg-muted)' }}>
           The server{'’'}s environment sets AI_FEATURES, so it can{'’'}t be changed here.
@@ -825,7 +831,7 @@ const AiFeaturesCard = ({ ai, internetOff, onSet }) => {
           </div>
         </div>
       )}
-      {asking && (
+      {asking && !ai.memory_blocked && (
         <div style={{ padding: '12px 14px', fontSize: 13, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div>Turning AI on downloads {size} of AI models:</div>
           <AiDownloadList ai={ai}/>
