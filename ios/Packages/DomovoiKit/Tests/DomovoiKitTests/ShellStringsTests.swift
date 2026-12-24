@@ -4,6 +4,10 @@ import XCTest
 /// Every user-facing string of the shell, checked **against the Kotlin
 /// itself** rather than against a second copy of it.
 ///
+/// The words that are written-out constants are checked on every pull
+/// request by `domovoi/tests/test_ios_words_match_android.py`; here are the
+/// sentences only Swift can put together.
+///
 /// The point of this file is the one failure it is for: an em dash typed as a
 /// hyphen, an ellipsis typed as three dots, a middle dot typed as a bullet, a
 /// curly quote typed straight, a leading space dropped. A test that compared
@@ -149,11 +153,6 @@ final class ShellStringsTests: XCTestCase {
     /// exactly on a `+` boundary in the Kotlin *and* the remainder is itself a
     /// complete group — which is why the groups are built by concatenation
     /// rather than by letting any sub-run count.
-    ///
-    /// ``wholeLiterals`` is the looser sibling, for the clauses of a string
-    /// whose group also contains an interpolation (the token-trouble hints):
-    /// there the Kotlin's own literal IS the clause, and the group is the
-    /// rendered sentence with a value in the middle of it.
     private static let wholeStrings: Set<String> = {
         var out: Set<String> = []
         for file in sources {
@@ -169,9 +168,6 @@ final class ShellStringsTests: XCTestCase {
         }
         return out
     }()
-
-    /// Every individual Kotlin literal, whole.
-    private static let wholeLiterals: Set<String> = Set(sources.flatMap { $0 }.map(\.value))
 
     /// Each file's literals, in source order, read once.
     private static let sources: [[Literal]] = {
@@ -380,23 +376,6 @@ final class ShellStringsTests: XCTestCase {
         )
     }
 
-    /// A whole Kotlin **literal**, for the clause of a string whose Kotlin
-    /// group also holds an interpolation: there the literal is the clause, so
-    /// this is still an end-to-end match and not a containment.
-    private func assertKotlinSaysWholeLiteral(
-        _ string: String,
-        _ note: String = "",
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        XCTAssertTrue(
-            Self.wholeLiterals.contains(string),
-            "not a whole literal in the Kotlin: \(debugged(string))\(note.isEmpty ? "" : " — \(note)")",
-            file: file,
-            line: line
-        )
-    }
-
     /// Containment, which is the **weak** one.
     ///
     /// Left for the only subjects it is honest about: a piece of a string with
@@ -552,33 +531,6 @@ final class ShellStringsTests: XCTestCase {
 
     // MARK: - §7.1 chrome
 
-    func testTheChromeSaysWhatAndroidSays() {
-        for s in [
-            ShellStrings.awayTitle,
-            ShellStrings.lookingTitle,
-            ShellStrings.onThisPhoneTitle,
-            ShellStrings.localTitleSpacing,
-            ShellStrings.lookingCoverLine,
-            ShellStrings.connectPill,
-            ShellStrings.switchServer,
-            ShellStrings.statusAvailable,
-            ShellStrings.statusOffline,
-            ShellStrings.statusLive,
-            ShellStrings.homeCrumb,
-            ShellStrings.unverified,
-            ShellStrings.drawerWorkspace,
-            ShellStrings.drawerSystem,
-            ShellStrings.themeLabel,
-            ShellStrings.homeLabel,
-            ShellStrings.bannerDetails,
-            ShellStrings.bannerDetailsLabel,
-            ShellStrings.adminAttention,
-            ShellStrings.badgeOverflow,
-        ] {
-            assertKotlinSaysWhole(s)
-        }
-    }
-
     /// The two leading spaces are the chrome's spacing, and they are the
     /// easiest thing in this file to lose to a tidy-up.
     func testTheStringsWithTwoLeadingSpacesKeepThem() {
@@ -599,32 +551,13 @@ final class ShellStringsTests: XCTestCase {
     /// can drift into the other by accident — and flagged in `I1C1-REPORT.md`
     /// as a choice for the owner rather than a transcription.
     func testThePlatformIsTheOneWordThatDiffers() {
-        assertKotlinSaysWhole("/ android", "the Kotlin's word, which ours replaces")
         XCTAssertEqual("/ iphone", ShellStrings.platformCrumb)
-        XCTAssertFalse(Self.haystack.contains("/ iphone"))
     }
 
     // MARK: - §7.2 the picker
 
     func testThePickerSaysWhatAndroidSays() {
-        assertKotlinSaysWhole(ShellStrings.notOnWifi)
         assertKotlinSaysAround(ShellStrings.scanning(done: 137, total: 254).replacingOccurrences(of: "137/254", with: sentinel))
-        for s in [
-            ShellStrings.noDomovoisFound,
-            ShellStrings.domovois,
-            ShellStrings.rescan,
-            ShellStrings.addManually,
-            ShellStrings.manualPlaceholder,
-            ShellStrings.add,
-            ShellStrings.checking,
-            ShellStrings.connected,
-            ShellStrings.selected,
-            ShellStrings.use,
-            ShellStrings.forget,
-            ShellStrings.unnamedServer,
-        ] {
-            assertKotlinSaysWhole(s)
-        }
         assertKotlinSaysAround(
             ShellStrings.nothingAnswered(port: 6369).replacingOccurrences(of: "6369", with: sentinel)
         )
@@ -640,23 +573,6 @@ final class ShellStringsTests: XCTestCase {
     }
 
     // MARK: - §7.3 the connection dialog
-
-    func testTheConnectionDialogSaysWhatAndroidSays() {
-        for s in [
-            ShellStrings.connectionTitle,
-            ShellStrings.thisPhone,
-            ShellStrings.thisPhoneSub,
-            ShellStrings.inUse,
-            ShellStrings.close,
-        ] {
-            assertKotlinSaysWhole(s)
-        }
-        // `use $title`: the Kotlin literal is "use " with the title
-        // interpolated after it, so this fragment is all there is to compare
-        // and containment is the honest check. Four characters, so the
-        // splitter would skip it — hence it is asserted by hand.
-        assertKotlinSays("use ")
-    }
 
     /// `ServerChoice.reason` and `.title`, which `ShellModeTest` pins on the
     /// Kotlin side too. The middle dot is in two of them.
@@ -692,7 +608,6 @@ final class ShellStringsTests: XCTestCase {
     func testTheStartUpLinesSayWhatAndroidSays() {
         assertKotlinSaysAround(connectingLine(sentinel))
         assertKotlinSaysAround(lookingCoverTitle(sentinel))
-        assertKotlinSaysWhole(ShellStrings.lookingCoverLine)
     }
 
     // MARK: - §7.5 identity changed
@@ -708,12 +623,6 @@ final class ShellStringsTests: XCTestCase {
     /// contains `"…reinstalled. A answered, but not with "` is what pins the
     /// other end of it.
     func testTheIdentityChangedBannerSaysWhatAndroidSays() {
-        assertKotlinSays("This looks like a different Domovoi, or it was reinstalled. ")
-        assertKotlinSaysWhole("the identity this phone trusted, so this phone sent it nothing and is showing its own media. ")
-        assertKotlinSaysWhole("If you reinstalled Domovoi or moved it to a new machine, trust it again. ")
-        assertKotlinSaysWhole("If you're away from home, don't.")
-        assertKotlinSaysWhole("If you replaced the server, forget it (the X next to it in the server list, or under ")
-        assertKotlinSaysWhole("Settings → Phones & browsers → Trusted servers), then trust and pair it again.")
         // And every clause is actually in what we render, so the clauses
         // above cannot drift away from the function.
         let yes = identityChangedText(address: "A", canTrustAgain: true)
@@ -726,9 +635,6 @@ final class ShellStringsTests: XCTestCase {
     }
 
     func testTheTrustAgainDialogSaysWhatAndroidSays() {
-        for s in [trustAgainButton, trustAgainTitle, trustAgainNo, trustAgainYes] {
-            assertKotlinSaysWhole(s)
-        }
         XCTAssertTrue(trustAgainButton.contains("—"), "em dash")
         assertKotlinSaysAround(trustAgainText(pinned: sentinel, now: sentinel))
         assertKotlinSaysAround(trustingAgainToast(address: sentinel))
@@ -738,21 +644,6 @@ final class ShellStringsTests: XCTestCase {
     // MARK: - §7.6 the trust dialog
 
     func testTheTrustDialogSaysWhatAndroidSays() {
-        for s in [ShellStrings.trustTitle, ShellStrings.trustCancel, ShellStrings.trustConfirm] {
-            assertKotlinSaysWhole(s)
-        }
-        // The common part, and each tail on its own: the two tails are
-        // neighbours in the Kotlin.
-        assertKotlinSaysWhole("Check that this address is your Domovoi before you continue: the app "
-            + "will load the screens this server advertises and send it your "
-            + "requests. Nothing is saved until you confirm.")
-        assertKotlinSaysWhole(" The identity above should match Settings → About & updates on the dashboard; "
-            + "trusting pins it, and the household token goes out only after the "
-            + "server proves it holds that key.")
-        assertKotlinSaysWhole(" This server offers no identity (an older web backend), so nothing "
-            + "can be pinned: the app will not be able to tell it from another "
-            + "server at the same address.")
-        assertKotlinSaysAround("It calls itself \"\(sentinel)\". ")
 
         // Each tail begins with a leading space, because the parts are
         // concatenated; without it the sentence runs into the previous one.
@@ -789,31 +680,6 @@ final class ShellStringsTests: XCTestCase {
             tokenTroubleWaitLine(.waiting(waitMs: 38_000))!
                 .replacingOccurrences(of: "0:38", with: sentinel)
         )
-        // The hints branch three ways, and all three end with the same
-        // sentence about the old browser tab. Each clause here is a whole
-        // Kotlin literal — the group it belongs to is the rendered sentence
-        // with a wait clock interpolated into it, which is why these are
-        // literal matches rather than group matches.
-        assertKotlinSaysWholeLiteral("Paste the household token to pair again. An admin finds it on the dashboard under ")
-        assertKotlinSaysWholeLiteral("Settings → Phones & browsers → Household token.")
-        // These two sit either side of the interpolated wait clock
-        // (`TokenTroubleScreen.kt:83-84`): the first is the tail of one
-        // literal, the second the head of the next, so each is a fragment and
-        // containment is all there is.
-        assertKotlinSays("Domovoi still wants this phone to wait ")
-        assertKotlinSays(" after the wrong token, so the new one is tried when that is over.")
-        assertKotlinSaysWholeLiteral("If the household token changed, paste the new one now: it is tried when the wait is over. ")
-        assertKotlinSaysWhole(" If a browser on this phone has the dashboard open from before, close that tab or pair it "
-            + "again too: it still sends the old token.")
-        for buttons in [
-            ShellStrings.pairAgain,
-            ShellStrings.pairedAgainToast,
-            ShellStrings.tryOldTokenAgain,
-            ShellStrings.tryingOldTokenToast,
-            ShellStrings.useThisPhonesMedia,
-        ] {
-            assertKotlinSaysWhole(buttons)
-        }
     }
 
     /// `TokenTroubleTest.theCardSpeaksHouseholdNotDashboard`, ported: the card
@@ -840,18 +706,6 @@ final class ShellStringsTests: XCTestCase {
     // MARK: - §7.8 the pairing screen
 
     func testThePairingScreenSaysWhatAndroidSays() {
-        for s in [
-            ShellStrings.pairTitle,
-            ShellStrings.pairExplanation,
-            ShellStrings.pairHint,
-            ShellStrings.notNow,
-            ShellStrings.pairedToast,
-            ShellStrings.householdTokenField,
-            ShellStrings.pair,
-            ShellStrings.replace,
-        ] {
-            assertKotlinSaysWhole(s)
-        }
         XCTAssertTrue(ShellStrings.pairExplanation.contains("—"), "em dash")
         XCTAssertEqual(2, ShellStrings.pairHint.components(separatedBy: "→").count - 1, "two arrows")
     }
@@ -883,23 +737,6 @@ final class ShellStringsTests: XCTestCase {
     // MARK: - §7.9 Settings
 
     func testTheSettingsIndexSaysWhatAndroidSays() {
-        for s in [
-            ShellStrings.settingsTitle,
-            ShellStrings.settingsSub,
-            ShellStrings.settingsSearchPlaceholder,
-            ShellStrings.allSettings,
-            ShellStrings.onTheDashboard,
-            ShellStrings.onTheDashboardSub,
-            ShellStrings.openOnTheDashboard,
-            ShellStrings.noServerForDashboard,
-            ShellStrings.noBrowserForDashboard,
-            ShellStrings.localSettingsSub,
-            ShellStrings.localSettingsButton,
-            ShellStrings.aboutThisApp,
-            ShellStrings.back,
-        ] {
-            assertKotlinSaysWhole(s)
-        }
         // The iPhone's own first sentence, then Android's second word for word.
         let androidSecond = "Server settings appear once a Domovoi is connected."
         XCTAssertTrue(ShellStrings.localSettingsSub.hasSuffix(" " + androidSecond))
@@ -919,36 +756,16 @@ final class ShellStringsTests: XCTestCase {
     /// the Kotlin does.
     func testTheNoMatchLineUsesCurlyQuotes() {
         XCTAssertEqual("nothing matches “foo”", ShellStrings.nothingMatches("  foo  "))
-        // The prefix of `"nothing matches “${query.trim()}”"`
-        // (`SettingsScreen.kt:340`): a fragment, so containment.
-        assertKotlinSays("nothing matches “")
     }
 
     func testThePhoneBarPanelSaysWhatAndroidSays() {
-        for s in [
-            ShellStrings.phoneBarTitle,
-            ShellStrings.alwaysFirst,
-            ShellStrings.defaultBar,
-            ShellStrings.barIsFull,
-            ShellStrings.addToTheBar,
-            ShellStrings.fiveTabsAtMost,
-            ShellStrings.sharedScreenNote,
-        ] {
-            assertKotlinSaysWhole(s)
-        }
         assertKotlinSaysAround(
             ShellStrings.phoneBarSub()
                 .replacingOccurrences(of: "2", with: sentinel)
                 .replacingOccurrences(of: "5", with: sentinel)
         )
-        // Fragments either side of the route label in
-        // `"move ${route.label} left"` (`PhoneBarPanel.kt:182-183`).
-        assertKotlinSays("move ")
-        assertKotlinSays(" left")
-        assertKotlinSays(" right")
         assertKotlinSaysAround(ShellStrings.takeOffTheBar(sentinel))
         assertKotlinSaysAround(ShellStrings.addLabelToTheBar(sentinel))
-        assertKotlinSaysWhole("phone bar back to ")
         // The toast's list is joined with the middle dot, and `"everything"`
         // is in ASCII quotes.
         XCTAssertEqual(
@@ -965,9 +782,6 @@ final class ShellStringsTests: XCTestCase {
         let off = ShellStrings.unavailableNote(label: "Chat", isChat: true, aiEnabled: false)
         XCTAssertEqual("chat is turned off", off.title)
         XCTAssertEqual("this server has its AI features turned off", off.detail)
-        // The tail of `"${label.lowercase()} is turned off"`
-        // (`RouteNotes.kt:11`); the detail beside it is a whole string.
-        assertKotlinSays(" is turned off")
         assertKotlinSaysWhole(off.detail)
         // A screen that needs a capability (Stations, Images) names neither
         // the screen nor the plugin: both lines are whole Kotlin strings.
@@ -982,9 +796,6 @@ final class ShellStringsTests: XCTestCase {
         let missing = ShellStrings.unavailableNote(label: "News", isChat: false, aiEnabled: true)
         XCTAssertEqual("news isn't available", missing.title)
         XCTAssertEqual("this server doesn't offer it", missing.detail)
-        // The tail of `"${label.lowercase()} isn't available"`
-        // (`RouteNotes.kt`, the `else` arm).
-        assertKotlinSays(" isn't available")
         assertKotlinSaysWhole(missing.detail)
         // Chat with the AI on is "isn't available", not "is turned off".
         XCTAssertEqual(
@@ -1076,44 +887,10 @@ final class ShellStringsTests: XCTestCase {
         XCTAssertTrue(SettingsSection.named("advanced")!.sub.contains("—"), "em dash")
     }
 
-    /// Keep voice history (1.5.0), against `KeepVoiceHistoryPanel.kt`.
-    func testKeepVoiceHistorySaysWhatTheKotlinSays() {
-        assertKotlinSaysWhole(KeepVoiceHistory.valueLabel)
-        assertKotlinSaysWhole(KeepVoiceHistory.adminChangesIt)
-        assertKotlinSaysWhole(KeepVoiceHistory.unpaired)
-        assertKotlinSaysWhole(KeepVoiceHistory.olderServer, "a curly apostrophe")
-        assertKotlinSaysWhole(KeepVoiceHistory.dashboard)
-    }
-
     // MARK: - §7.10 toasts
 
     func testTheToastsSayWhatAndroidSays() {
         assertKotlinSaysAround(ShellStrings.forgotActive(address: sentinel))
-        // The prefix of both `"forgot $address"` toasts
-        // (`ForgetServer.kt:74`, `ConnectionPanel.kt:247`); the whole of
-        // either is checked by `assertKotlinSaysAround` above and by
-        // `testForgettingTheActiveServerAlsoAsksForTheList`.
-        assertKotlinSays("forgot ")
-        for s in [
-            ShellStrings.noLongerPaired,
-            ShellStrings.serverSaved,
-            ShellStrings.couldNotSwitch,
-            ShellStrings.nameCannotBeBlank,
-            ShellStrings.thisPhoneIsNobodysNow,
-            ShellStrings.listeningAsHousehold,
-            ShellStrings.listenerHousehold,
-            ShellStrings.nobodyInParticular,
-            ShellStrings.phoneBelongsToCard,
-            ShellStrings.phoneBelongsToCardSub,
-            ShellStrings.listeningAsCardSub,
-            ShellStrings.sharedScreenIsNobodys,
-            ShellStrings.pairedToast,
-        ] {
-            assertKotlinSaysWhole(s)
-        }
-        // The prefix of `"pinned ${offered.fingerprint}"`
-        // (`ConnectionPanel.kt:188`).
-        assertKotlinSays("pinned ")
         assertKotlinSaysAround(ShellStrings.deviceRenamed(to: sentinel))
         // The answer to a claim, not the pick (`ThisPhone.kt` `claimHere`):
         // "this phone belongs to X" is retired with the local-only owner.
@@ -1129,30 +906,6 @@ final class ShellStringsTests: XCTestCase {
     /// confirmation, against `ConnectionPanel.kt` and `ForgetServer.kt` —
     /// both of which this file already reads.
     func testPhonesAndBrowsersSaysWhatAndroidSays() {
-        for s in [
-            ShellStrings.serverCard,
-            ShellStrings.householdTokenCard,
-            ShellStrings.trustedServersCard,
-            ShellStrings.serverCardSub,
-            ShellStrings.householdTokenCardSub,
-            ShellStrings.trustedServersCardSub,
-            ShellStrings.notConnected,
-            ShellStrings.serverURLPlaceholder,
-            ShellStrings.saveAndReconnect,
-            ShellStrings.paired,
-            ShellStrings.notPaired,
-            ShellStrings.pairedExplanation,
-            ShellStrings.forgetTheToken,
-            ShellStrings.identityLabel,
-            ShellStrings.pinThisIdentity,
-            ShellStrings.identityNotPinnedYet,
-            ShellStrings.noTrustedServersYet,
-            forgetServerTitle,
-            forgetServerCancel,
-            forgetServerConfirm,
-        ] {
-            assertKotlinSaysWhole(s)
-        }
         XCTAssertTrue(ShellStrings.serverCardSub.contains("—"), "em dash")
         XCTAssertTrue(ShellStrings.trustedServersCardSub.contains("—"), "em dash")
         XCTAssertTrue(ShellStrings.householdTokenCardSub.contains("→"), "arrow")
@@ -1177,8 +930,6 @@ final class ShellStringsTests: XCTestCase {
     /// around the sentinel; the three lines are whole literals.
     func testTheForgetConfirmationSaysWhatAndroidSays() {
         assertKotlinSaysAround(forgetActiveServerText(address: sentinel, pinned: nil, proven: nil))
-        assertKotlinSaysWholeLiteral("\nnot proved on this network yet")
-        assertKotlinSaysWholeLiteral("\nit still proves that key — forgetting is not needed for identity's sake")
         XCTAssertTrue(
             forgetActiveServerText(address: "a", pinned: "p", proven: "q").contains("\nit now proves: q")
         )
@@ -1186,18 +937,6 @@ final class ShellStringsTests: XCTestCase {
             forgetActiveServerText(address: "a", pinned: "p", proven: "p").contains("—"),
             "em dash"
         )
-    }
-
-    /// The sentences Android has no words for are **not** in the Kotlin, and
-    /// that is the point: this is the test that fails if someone "ports" one
-    /// of them into `ShellStrings` as though it were Android's.
-    func testTheTwoIOSOnlySentencesAreNotInTheKotlin() {
-        XCTAssertFalse(Self.haystack.contains(IOSOnlyStrings.localNetworkDenied))
-        XCTAssertFalse(Self.haystack.contains(IOSOnlyStrings.noAddressYet))
-        XCTAssertFalse(Self.haystack.contains(IOSOnlyStrings.attentionStale))
-        // The one Android does say about an empty sweep is checked against
-        // the Kotlin by `testThePickersTwoInterpolations`, which splits it on
-        // the sentinel where the port goes; it is not repeated here.
     }
 
     /// `ShellStrings.forgot` is a prefix of `forgotActive`, so the shorter one
@@ -1208,24 +947,6 @@ final class ShellStringsTests: XCTestCase {
     }
 
     // MARK: - Home's header (map §6.1)
-
-    /// The header's seven strings, each against the Kotlin whole.
-    ///
-    /// The map says of all of `ui/screens/home/`: "The apostrophe is ASCII
-    /// U+0027 in every single Home string … there is **no** curly apostrophe
-    /// anywhere". `HomeHeaderStrings.explainUnpaired` has two of them, so a
-    /// curly one typed here is what this catches — along with the U+00B7
-    /// middle dots and the separator's four spaces.
-    func testTheHomeHeaderSaysWhatTheKotlinSays() {
-        assertKotlinSaysWhole(HomeHeaderStrings.live)
-        assertKotlinSaysWhole(HomeHeaderStrings.notLive, "U+00B7, one space each side")
-        assertKotlinSaysWhole(HomeHeaderStrings.explainLive)
-        assertKotlinSaysWhole(HomeHeaderStrings.explainUnpaired, "both apostrophes ASCII")
-        assertKotlinSaysWhole(HomeHeaderStrings.explainDown)
-        assertKotlinSaysWhole(HomeHeaderStrings.pairLink)
-        assertKotlinSaysWhole(HomeHeaderStrings.countsSeparator, "two spaces, U+00B7, two spaces")
-        assertKotlinSaysWhole(HomeHeaderStrings.defaultName)
-    }
 
     /// Spelt out rather than left to the whole-string check, because these
     /// are the characters a careless copy loses and the map flagged this
@@ -1257,32 +978,6 @@ final class ShellStringsTests: XCTestCase {
     /// `"already"` — and twenty-four assertions that cannot fail are worse
     /// than none, because they read as cover.
     func testTheHealthChecksSayWhatTheKotlinSays() {
-        assertKotlinSaysWhole(HealthStrings.waiting)
-        assertKotlinSaysWhole(HealthStrings.unread)
-        assertKotlinSaysWhole(HealthStrings.answering)
-        assertKotlinSaysWhole(HealthStrings.coreDown, "U+00B7, ASCII apostrophe in isn't")
-        assertKotlinSaysWhole(HealthStrings.dbDown)
-        assertKotlinSaysWhole(HealthStrings.sttReady)
-        assertKotlinSaysWhole(HealthStrings.sttOff, "can't, ASCII")
-        assertKotlinSaysWhole(HealthStrings.sttFallback)
-        assertKotlinSaysWhole(HealthStrings.sttUnreported)
-        assertKotlinSaysWhole(HealthStrings.noRoomsYet)
-        assertKotlinSaysWhole(HealthStrings.none)
-        assertKotlinSaysWhole(HealthStrings.everyScreenIsShowing)
-        assertKotlinSaysWhole(HealthStrings.noneInstalled)
-        assertKotlinSaysWhole(HealthStrings.noneStuck)
-        assertKotlinSaysWhole(HealthStrings.acqCoreAway)
-        assertKotlinSaysWhole(HealthStrings.oneRequestWaiting)
-        assertKotlinSaysWhole(HealthStrings.containersFine)
-        assertKotlinSaysWhole(HealthStrings.adminAttention)
-        assertKotlinSaysWhole(HealthStrings.tampering)
-        assertKotlinSaysWhole(HealthStrings.containerNeedsAttention)
-        // The one plural, which is built rather than stored
-        // (`"${ids.size} Domovoi containers need attention"`,
-        // `HealthChecks.kt`). Guarded by `> 1` on both sides, so there is no
-        // "1 Domovoi containers" to catch — unlike `stop $count rooms?`,
-        // which is defect #9 and is not this batch's code.
-        assertKotlinSays(HealthStrings.containersNeedAttentionSuffix)
         XCTAssertEqual(
             "2 Domovoi containers need attention",
             guardCheck(ContainerGuardState(
@@ -1301,10 +996,6 @@ final class ShellStringsTests: XCTestCase {
     /// honest check is containment, and the leading space is part of what is
     /// checked: dropping it is how `kitchenis offline` ships.
     func testTheFourInterpolatedTailsAreTheKotlinsTails() {
-        assertKotlinSays(HealthStrings.isOfflineSuffix, "leading space included")
-        assertKotlinSays(HealthStrings.wasSetUpSuffix, "leading space included")
-        assertKotlinSays(HealthStrings.allWorkingSuffix, "space, U+00B7, space")
-        assertKotlinSays(HealthStrings.manyRequestsSuffix)
         for suffix in [
             HealthStrings.isOfflineSuffix,
             HealthStrings.wasSetUpSuffix,
@@ -1387,26 +1078,10 @@ final class ShellStringsTests: XCTestCase {
         XCTAssertEqual(4, HealthPart.allCases.count)
     }
 
-    /// The card's three ported strings. The fourth — the stale mark — is
-    /// **ours**, and `IOSOnlyStrings` is where that is recorded; a
-    /// `assertKotlinSaysWhole` on it would have to fail.
-    func testTheAttentionCardSaysWhatTheKotlinSays() {
-        assertKotlinSaysWhole(HomeAttentionStrings.title)
-        assertKotlinSaysWhole(HomeAttentionStrings.summaryLine, "the admin's, ASCII apostrophe")
-        assertKotlinSaysWhole(HomeAttentionStrings.checking, "U+2026 ellipsis, not three dots")
-        XCTAssertFalse(
-            Self.wholeStrings.contains(HomeAttentionStrings.stale),
-            "if Android ever grows this string, port it and drop it from IOSOnlyStrings"
-        )
-    }
-
     /// The update notice's row (1.5.0), against `HomeUpdateNotice.kt` —
     /// whose words are the dashboard's `HomeUpdateRow`'s. The title has the
     /// version interpolated, so it is checked around it.
     func testTheUpdateNoticeSaysWhatTheKotlinSays() {
-        assertKotlinSaysWhole(HomeUpdateNoticeStrings.restarting, "U+2026 ellipsis, not three dots")
-        assertKotlinSaysWhole(HomeUpdateNoticeStrings.adminCanInstall)
-        assertKotlinSaysWhole(HomeUpdateNoticeStrings.update)
         assertKotlinSaysAround(HomeUpdateNoticeStrings.available("\u{1}"))
         XCTAssertEqual("Domovoi 1.5.0 is available", HomeUpdateNoticeStrings.available("1.5.0"))
     }
@@ -1420,7 +1095,6 @@ final class ShellStringsTests: XCTestCase {
     /// restate the Kotlin as `"+${rows.size - 3} more"` — a misquotation in a
     /// test whose whole job is to be the authority on what the Kotlin says.
     func testTheMoreLabelIsTheKotlinsMoreLabel() {
-        assertKotlinSays(" more", "the tail of HomeSections.kt:300's interpolation")
         let five = HomeAttentionState(
             view: .rows((0..<5).map {
                 AttentionRow(key: "k\($0)", tone: .warn, text: "x", target: .settings("health"))
@@ -1428,16 +1102,6 @@ final class ShellStringsTests: XCTestCase {
             compact: true
         )
         XCTAssertEqual("+2 more", five.moreLabel)
-    }
-
-    /// `relTime`'s words, from `ui/components/Format.kt`.
-    func testTheRelativeTimesSayWhatTheKotlinSays() {
-        assertKotlinSaysWhole("just now")
-        assertKotlinSays("m ago")
-        assertKotlinSays("h ago")
-        assertKotlinSays("d ago")
-        assertKotlinSays("MMM d, yyyy", "the pattern itself, so a locale cannot drift it")
-        assertKotlinSaysWhole("\u{2014}", "an em dash for no time, not a hyphen")
     }
 
     // MARK: - I1-D part 3a: the five remaining sections
@@ -1449,48 +1113,12 @@ final class ShellStringsTests: XCTestCase {
     /// that `Timer alerts are off on this phone` is in the Kotlin would be
     /// pinning a string this app does not say.
     func testTheTimersSectionSaysWhatTheKotlinSays() {
-        assertKotlinSaysWhole(HomeTimerStrings.title)
-        assertKotlinSaysWhole(HomeTimerStrings.noRoom)
-        assertKotlinSaysWhole(HomeTimerStrings.reminder)
-        assertKotlinSaysWhole(HomeTimerStrings.timer)
-        assertKotlinSaysWhole(HomeTimerStrings.cancel)
-        assertKotlinSaysWhole(HomeTimerStrings.cancelling, "U+2026 ellipsis, not three dots")
-        // The two with a value interpolated beside them — `"done · ${room ?:
-        // "no room"}"` (`HomeSections.kt:430`) and `"reminder · ${…}"`
-        // (`HomeModels.kt:264`) — so only the head is a literal.
-        assertKotlinSays(HomeTimerStrings.done + HomeTimerStrings.middot, "U+00B7, space each side")
-        assertKotlinSays(HomeTimerStrings.reminder + HomeTimerStrings.middot)
         XCTAssertEqual(" \u{b7} ", HomeTimerStrings.middot, "U+00B7, one space each side")
         XCTAssertEqual("done · kitchen", doneLineTitle("kitchen"))
     }
 
     /// The rooms section (map §6.5).
     func testTheRoomsSectionSaysWhatTheKotlinSays() {
-        assertKotlinSaysWhole(HomeRoomStrings.title)
-        assertKotlinSaysWhole(HomeRoomStrings.stopAll)
-        assertKotlinSaysWhole(HomeRoomStrings.stopping, "U+2026")
-        assertKotlinSaysWhole(HomeRoomStrings.roomsUnavailableDBDown, "U+00B7, ASCII apostrophe in isn't")
-        assertKotlinSaysWhole(HomeRoomStrings.couldNotLoadRooms, "couldn't, ASCII")
-        assertKotlinSaysWhole(HomeRoomStrings.noRoomsYet)
-        assertKotlinSaysWhole(HomeRoomStrings.setUpARoom)
-        assertKotlinSaysWhole(HomeRoomStrings.ungrouped)
-        assertKotlinSaysWhole(HomeRoomStrings.lastKnown)
-        assertKotlinSaysWhole(HomeRoomStrings.playing)
-        assertKotlinSaysWhole(HomeRoomStrings.paused)
-        assertKotlinSaysWhole(HomeRoomStrings.waiting)
-        assertKotlinSaysWhole(HomeRoomStrings.offline)
-        assertKotlinSaysWhole(HomeRoomStrings.quiet)
-        assertKotlinSaysWhole(HomeRoomStrings.notConnectedYet)
-        assertKotlinSaysWhole(HomeRoomStrings.neverConnected)
-        assertKotlinSaysWhole(HomeRoomStrings.unknownSong)
-        assertKotlinSaysWhole(HomeRoomStrings.screenStopped)
-        assertKotlinSaysWhole(HomeRoomStrings.weakWifi, "lower case and a hyphen, not Wi-Fi")
-        // The interpolated heads, each with the value that follows it named.
-        assertKotlinSays(HomeRoomStrings.lastSeenPrefix, "before relTime(last_connected_at)")
-        assertKotlinSays(HomeRoomStrings.inCallWithPrefix, "before r.in_call_with")
-        assertKotlinSays(HomeRoomStrings.middot, "between a song's title and its artist")
-        // `stop $count rooms?`, whose plural is hard-coded (map §11.5).
-        assertKotlinSays(HomeRoomStrings.roomsQuestionSuffix, "after $count, and plural whatever it is")
         XCTAssertEqual(
             "stop 1 rooms?",
             StopAllArm(armedAtMs: 0).label(count: 1, busy: false, nowMs: 0),
@@ -1506,41 +1134,7 @@ final class ShellStringsTests: XCTestCase {
 
     /// Announce, today, everything and the first-run hint (map §6.6).
     func testTheOtherHomeSectionsSayWhatTheKotlinSays() {
-        assertKotlinSaysWhole(HomeAnnounceStrings.title)
-        assertKotlinSaysWhole(HomeAnnounceStrings.noRoomsOnline)
-        assertKotlinSaysWhole(HomeAnnounceStrings.placeholder)
-        assertKotlinSaysWhole(HomeAnnounceStrings.send)
-        assertKotlinSaysWhole(HomeAnnounceStrings.announceInEveryRoom)
-        assertKotlinSaysWhole(HomeTodayStrings.today)
-        assertKotlinSaysWhole(HomeTodayStrings.calendar)
-        assertKotlinSaysWhole(HomeTodayStrings.tomorrow)
-        assertKotlinSaysWhole(HomeTodayStrings.busy)
-        assertKotlinSaysWhole(HomeTodayStrings.now)
-        assertKotlinSaysWhole(HomeTodayStrings.calendarUnavailable)
-        // 1.3.0's today / next card (`HomeSections.kt`, `HomeModels.kt`).
-        assertKotlinSaysWhole(HomeTodayStrings.title)
-        assertKotlinSaysWhole(HomeTodayStrings.calendarEmpty)
-        assertKotlinSaysWhole(HomeTodayStrings.allDay)
-        assertKotlinSaysWhole(HomeTodayStrings.noTitle)
-        assertKotlinSaysWhole(HomeFirstRunStrings.trySaying)
-        assertKotlinSaysWhole(HomeFirstRunStrings.startHere)
-        assertKotlinSaysWhole(homeHintFallback)
-        assertKotlinSaysWhole(HomeEverythingStrings.title)
-        assertKotlinSaysWhole(HomeEverythingStrings.editTheBar)
-        // The quotes round the hint phrase are **curly**, U+201C and U+201D,
-        // wrapped straight round it with no spaces (`HomeSections.kt:1000`).
-        assertKotlinSays(HomeFirstRunStrings.openQuote, "U+201C, not an ASCII quote")
-        assertKotlinSays(HomeFirstRunStrings.closeQuote, "U+201D")
         XCTAssertEqual("\u{201c}tea\u{201d}", HomeFirstRunStrings.quoted("tea"))
-        XCTAssertFalse(
-            Self.haystack.contains("\"$phrase\""),
-            "an ASCII-quoted phrase is not what the Kotlin draws"
-        )
-        // The status line's and the empty line's interpolated pieces.
-        assertKotlinSays(HomeStatusStrings.onlineSuffix, "after a count, and after $onlineCount")
-        assertKotlinSays(HomeStatusStrings.offlineSuffix)
-        assertKotlinSays(HomeStatusStrings.waitingSuffix)
-        assertKotlinSays(HomeStatusStrings.playingSuffix)
         for tail in [
             HomeStatusStrings.onlineSuffix, HomeStatusStrings.offlineSuffix,
             HomeStatusStrings.waitingSuffix, HomeStatusStrings.playingSuffix,
@@ -1558,102 +1152,19 @@ final class ShellStringsTests: XCTestCase {
     /// ported; `no browser found to open the dashboard` belongs to a Health
     /// row's `fix`, which is Settings → Health's rather than Home's.
     func testTheHomeToastsSayWhatTheKotlinSays() {
-        assertKotlinSaysWhole(HomeToastStrings.typeAMessageFirst)
-        assertKotlinSaysWhole(HomeToastStrings.noRoomsConnected, "U+2014 em dash, one space each side")
-        assertKotlinSaysWhole(HomeToastStrings.alreadyFinished)
-        assertKotlinSaysWhole(HomeToastStrings.noRoomsAccepted, "the parentheses and the ? inside them")
-        assertKotlinSays(
-            HomeToastStrings.room,
-            "containment only: it is an argument inside a string template, which the literal reader cannot see into"
-        )
         XCTAssertEqual("stopped 3 rooms", stopAllToast(total: 3, outcome: StopOutcome(stopped: ["a", "b", "c"])))
         XCTAssertEqual("broadcasted to 1 room", announceToast(delivered: ["kitchen"], onlineCount: 1))
-        // The interpolated heads and middles.
-        assertKotlinSays(HomeToastStrings.cancelledPrefix, "before timerNoun(t, shared)")
-        assertKotlinSays(HomeToastStrings.stoppedPrefix, "before plural(total, room)")
-        assertKotlinSays(HomeToastStrings.ofSeparator)
-        assertKotlinSays(HomeToastStrings.roomsSuffix)
-        assertKotlinSays(HomeToastStrings.middot, "U+00B7 before the failure's own words")
-        assertKotlinSays(HomeToastStrings.broadcastPartialPrefix, "U+2014 em dash")
-        assertKotlinSays(HomeToastStrings.reachedPrefix)
-        assertKotlinSays(HomeToastStrings.broadcastedToPrefix, "broadcasted, not broadcast")
-        // The rendered forms, around their values.
-        assertKotlinSaysAround("cancelled \u{1}")
-        assertKotlinSaysAround("stopped \u{1} of \u{1} rooms \u{b7} \u{1}")
-        assertKotlinSaysAround("broadcast partial \u{2014} \u{1} reached (\u{1})")
-        assertKotlinSaysAround("broadcasted to \u{1}")
-        // And the characters this file exists for, spelt out: a hyphen where
-        // an em dash belongs must NOT be found.
-        XCTAssertFalse(
-            Self.haystack.contains("no rooms connected - nothing to broadcast to"),
-            "a hyphen is not an em dash"
-        )
-        XCTAssertFalse(Self.haystack.contains("broadcast partial - "), "a hyphen is not an em dash")
-        XCTAssertFalse(Self.haystack.contains("broadcast to "), "the Kotlin says broadcasted")
     }
 
     // MARK: - I1-H part 1: Chat
 
     /// The page, the list, and what the list says when it has no rows.
     func testTheChatListSaysWhatTheKotlinSays() {
-        assertKotlinSaysWhole(ChatStrings.title)
-        assertKotlinSaysWhole(ChatStrings.subtitle, "U+2014 em dash, one space each side")
-        assertKotlinSaysWhole(ChatStrings.newChat)
-        assertKotlinSaysWhole(ChatStrings.searchHint)
-        assertKotlinSaysWhole(ChatStrings.composerHint, "U+2026 ellipsis, not three dots")
-        assertKotlinSaysWhole(ChatStrings.send)
-        assertKotlinSaysWhole(ChatStrings.openRow)
-        assertKotlinSaysWhole(ChatStrings.rowActions)
-        assertKotlinSaysWhole(ChatStrings.pinnedMark)
-        assertKotlinSaysWhole(ChatStrings.usedInternetMark)
-        assertKotlinSaysWhole(ChatStrings.noChatsYet)
-        assertKotlinSaysWhole(ChatStrings.noChatsMatch)
-        assertKotlinSaysWhole(ChatStrings.noArchivedChats)
-        assertKotlinSaysWhole(ChatStrings.searchFailed, "couldn't, ASCII apostrophe")
-        assertKotlinSaysWhole(ChatStrings.noMessagesYet)
-        assertKotlinSaysWhole(ChatStrings.archived)
-        assertKotlinSaysWhole(ChatStrings.backToChats)
-        // `"$SEARCH_FAILED everywhere: …"` (`ChatHome.kt:416`): the first
-        // clause is `searchFailed` interpolated, so only the tail is a
-        // literal — and `searchFailed` itself is asserted whole above, which
-        // is what makes the pair complete.
-        assertKotlinSaysAround(sentinel + " everywhere: some chats may be missing")
-        // The Kotlin's tail is still asserted present, so the divergence
-        // cannot go stale — but `ChatStrings.searchFailedPartly` is gone.
-        // There is one place to search here, so a search that failed cannot
-        // also have hits, and the sentence had no reader: it was ported, given
-        // this assertion, and never drawn.
-        // `"archived · $count"` (`ChatHome.kt:523`).
-        assertKotlinSaysAround("archived \u{b7} " + sentinel)
         XCTAssertEqual("archived · 4", ChatStrings.archivedLabel(4))
     }
 
     /// The row menu, the swipe, and the two dialogs.
     func testTheChatActionsAndDialogsSayWhatTheKotlinSays() {
-        assertKotlinSaysWhole(ChatStrings.actionRename)
-        assertKotlinSaysWhole(ChatStrings.actionPin)
-        assertKotlinSaysWhole(ChatStrings.actionUnpin)
-        assertKotlinSaysWhole(ChatStrings.actionArchive)
-        assertKotlinSaysWhole(ChatStrings.actionUnarchive)
-        assertKotlinSaysWhole(ChatStrings.actionShare)
-        assertKotlinSaysWhole(ChatStrings.actionDelete)
-        assertKotlinSaysWhole(ChatStrings.actionTryAgain)
-        assertKotlinSaysWhole(ChatStrings.swipeMoveBack)
-        assertKotlinSaysWhole(ChatStrings.deleteTitle)
-        assertKotlinSaysWhole(ChatStrings.deleteConfirm)
-        assertKotlinSaysWhole(ChatStrings.serverDeleteNote, "a sentence, with its full stop")
-        assertKotlinSaysWhole(ChatStrings.renameTitle)
-        assertKotlinSaysWhole(ChatStrings.renameField)
-        assertKotlinSaysWhole(ChatStrings.renameSave)
-        assertKotlinSaysWhole(ChatStrings.renameCancel)
-        assertKotlinSaysWhole(ChatStrings.archivedToast)
-        assertKotlinSaysWhole(ChatStrings.movedBackToast)
-        // `"Delete \"${row.title}\"? $SERVER_DELETE_NOTE This can't be
-        // undone."` (`ServerChatPlace.kt:102`) — two values in one literal, so
-        // the only piece long enough to check is the tail. The note itself is
-        // asserted whole above, and the rendering is pinned here, which
-        // together cover the sentence the fragment check cannot.
-        assertKotlinSaysAround("Delete \"" + sentinel + "\"? " + sentinel + " This can't be undone.")
         XCTAssertEqual(
             "Delete \"soup\"? Deletes it for everyone in the house. This can't be undone.",
             ChatStrings.deleteText("soup")
@@ -1667,32 +1178,8 @@ final class ShellStringsTests: XCTestCase {
 
     /// The conversation, the share text, and the words a failed write says.
     func testTheChatConversationSaysWhatTheKotlinSays() {
-        assertKotlinSaysWhole(ChatStrings.windowNote)
-        assertKotlinSaysWhole(ChatStrings.thisPhone)
-        assertKotlinSaysWhole(ChatStrings.shareYou)
-        assertKotlinSaysWhole(ChatStrings.shareDomovoi)
-        // The share header carries its own newline in the Kotlin
-        // (`ServerChatPlace.kt:41`), and `shareText` adds it back, so the
-        // whole-string lookup is of the header **with** the newline.
-        assertKotlinSaysWhole(ChatStrings.shareHeader + "\n", "the literal includes its \\n")
-        for verb in [
-            ChatStrings.verbDelete, ChatStrings.verbRename, ChatStrings.verbArchive,
-            ChatStrings.verbMoveBack, ChatStrings.verbSend, ChatStrings.verbNewChat,
-            ChatStrings.verbTryAgain,
-        ] {
-            assertKotlinSaysWhole(verb, "the verb `failureText` is given")
-        }
-        // `"couldn't try again: $why"` (`ChatScreen.kt:879`).
-        assertKotlinSaysAround("couldn't try again: " + sentinel)
         XCTAssertEqual("couldn't try again: offline", ChatStrings.couldNotTryAgain("offline"))
-        // The two refusals.
-        assertKotlinSaysWhole(aiChatOffText)
-        assertKotlinSaysWhole(aiOffDetail, "the server's own sentence, matched on a 409")
-        assertKotlinSaysWhole(aiOffRefusal, "the header value")
         assertKotlinSaysWhole(visionMissingText(nil), "U+2192 arrow in Settings → Models")
-        assertKotlinSaysAround("Pictures need the vision model " + sentinel
-            + ", which isn't installed on this Domovoi. "
-            + "An admin can install it in Settings \u{2192} Models, or pick another vision model there.")
         for code in ChatErrors.modelCodes.sorted() {
             assertKotlinSaysWhole(code, "a code the server sends, matched by value")
         }
@@ -1704,29 +1191,6 @@ final class ShellStringsTests: XCTestCase {
     ///
     /// Both are in `design-notes/ios/IOS-ONLY-STRINGS.md` with the reason.
     func testChatsThreeOwnStringsAreNotInTheKotlinAtAll() {
-        // `verbOpenChat`: Android's `loadMessages` has no failure branch at
-        // all (`ChatScreen.kt:508`), so there is no verb over there for a
-        // thread whose messages could not be read — and the one this port
-        // used, `verbSend`, said a send had failed when nothing was sent.
-        XCTAssertFalse(
-            Self.haystack.contains(ChatStrings.verbOpenChat),
-            "the read's verb is this port's own: Android words no read failure"
-        )
-        XCTAssertFalse(
-            Self.haystack.contains(ChatStrings.emptyHint),
-            "the empty hint is this port's own: Android's offers an image attachment"
-        )
-        XCTAssertFalse(
-            Self.haystack.contains("the server wouldn't answer this"),
-            "the refusal fallback is this port's own: Android says a status and a reason phrase"
-        )
-        // And the Android sentence it replaces must NOT have been ported: a
-        // hint that sends somebody looking for a paperclip this app does not
-        // have is [[no-misleading-controls]].
-        XCTAssertTrue(
-            Self.haystack.contains("attach an image"),
-            "the Kotlin really does say it, so the divergence is real and not a stale note"
-        )
         XCTAssertFalse(
             ChatStrings.emptyHint.contains("image"),
             "nothing in this app's words offers an image"

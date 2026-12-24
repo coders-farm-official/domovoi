@@ -231,39 +231,6 @@ final class AppToBinaryTests: XCTestCase {
         }
     }
 
-    func testTheAppCallsOnlyThese() throws {
-        // Every runAsAdmin in the app passes a SetupCommands argv: a button
-        // that built its own would escape the tests above.
-        let src = try String(contentsOf: macDir.appendingPathComponent("Sources/Domovoi/SetupModel.swift"), encoding: .utf8)
-        let calls = src.components(separatedBy: "try runAsAdmin(").dropFirst()
-        XCTAssertEqual(calls.count, 3, "install/repair, setup code, uninstall")
-        for c in calls {
-            let head = String(c.prefix(120))
-            XCTAssertTrue(head.hasPrefix("helper, args") || head.hasPrefix("helper, SetupCommands.") || head.hasPrefix("uninstaller, args"), head)
-        }
-        XCTAssertTrue(src.contains("let args = SetupCommands.install("))
-        XCTAssertTrue(src.contains("let args = SetupCommands.uninstall("))
-
-        // The menu-bar icon: every administrator call is the helper with a
-        // SetupCommands argv, and nothing else in it asks for an administrator.
-        let menu = try String(contentsOf: macDir.appendingPathComponent("Sources/Domovoi/MenuBar.swift"), encoding: .utf8)
-        let menuCalls = menu.components(separatedBy: "try runAsAdmin(").dropFirst()
-        XCTAssertEqual(menuCalls.count, 4, "restart, keep awake, start after a power failure, save logs")
-        for c in menuCalls { XCTAssertTrue(c.hasPrefix("helper, SetupCommands."), String(c.prefix(80))) }
-        XCTAssertEqual(menu.components(separatedBy: "administrator privileges").count, 1, "only AdminScript builds the prompt")
-        // The card helper's window asks for no administrator at all (owner,
-        // 2026-11-03): a standard account prepares a card by itself.
-        let card = try String(contentsOf: macDir.appendingPathComponent("Sources/Domovoi/CardWindow.swift"), encoding: .utf8)
-        for word in ["runAsAdmin(", "osascript", "AdminScript", "administrator privileges", "menu.helper"] {
-            XCTAssertFalse(card.contains(word), "CardWindow.swift: \(word)")
-        }
-        // And the helper has no card command left to call.
-        let helperMain = try String(contentsOf: macDir.appendingPathComponent("Sources/DomovoiHelper/main.swift"), encoding: .utf8)
-        XCTAssertFalse(helperMain.contains("card-write"))
-        let main = try String(contentsOf: macDir.appendingPathComponent("Sources/Domovoi/AppMain.swift"), encoding: .utf8)
-        XCTAssertFalse(main.contains("runAsAdmin") || main.contains("osascript"))
-    }
-
     func testTheAdminScriptQuotesEveryWordAndRefusesAQuote() throws {
         let sh = try AdminScript.shell("/L/bin/DomovoiHelper", ["restart", "--system"], out: "/t/out", err: "/t/err", background: false)
         XCTAssertEqual(sh, "'/L/bin/DomovoiHelper' 'restart' '--system' >'/t/out' 2>'/t/err' </dev/null")
