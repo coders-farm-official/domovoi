@@ -862,7 +862,7 @@ async def test_a_chain_is_taken_apart_back_to_the_person(fh) -> None:  # noqa: F
 
 
 @requires_db
-@pytest.mark.parametrize("change", ["corrected", "split"])
+@pytest.mark.parametrize("change", ["corrected", "split", "stays"])
 async def test_changed_since_says_so_and_deletes_nothing_extra(fh, change) -> None:  # noqa: F811
     from sqlalchemy import text
 
@@ -871,6 +871,9 @@ async def test_changed_since_says_so_and_deletes_nothing_extra(fh, change) -> No
 
     ga, gb, _alice, bob, _a, b = await _alice_and_bob(fh)
     bobs = sorted(await _ids_of(gb))
+    if change == "corrected":      # nothing of Bob's but the guess stays behind
+        async with session_scope() as s:
+            await s.execute(text("DELETE FROM media_faces WHERE id = :f"), {"f": bobs[0]})
     # One of "Bob's" is only a guess (in truth Carol's face).
     async with session_scope() as s:
         await s.execute(text("UPDATE media_faces SET confirmed = false WHERE id = :f"), {"f": bobs[1]})
@@ -878,11 +881,15 @@ async def test_changed_since_says_so_and_deletes_nothing_extra(fh, change) -> No
     if change == "corrected":
         carol = await _person("FT Carol")
         await _act(F.confirm_face, bobs[1], carol)
-    else:
+    elif change == "split":
         await _act(F.split_faces, bobs)
+    else:       # one corrected, the other still under Alice
+        await _act(F.confirm_face, bobs[1], await _person("FT Carol"))
     before = await _states()
     out = await _act(F.forget_person, bob)
-    assert "FT Bob" in out["notice"] and "FT Alice" in out["notice"] and "split them first" in out["notice"]
+    assert "FT Bob" in out["notice"] and "FT Alice" in out["notice"]
+    # Where to go depends on whether the faces are still with Alice.
+    assert ("split them first" if change == "stays" else "name it FT Bob") in out["notice"]
     assert out["faces"] == 0 and await _states() == before and await _denied_count() == 0
 
 

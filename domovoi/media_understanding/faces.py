@@ -1110,6 +1110,15 @@ async def _left_together(s: Any, chain: list[dict[str, Any]], person_id: int, fo
 
     if holder != person_id:
         them, keeper = await name(person_id), await name(holder)
+        # Only for the words: where the faces that were theirs are now.
+        moved = [int(f[0]) for m in chain for f in m["faces"] if f[2] == person_id]
+        with_holder = (await s.execute(text(
+            "SELECT 1 FROM media_faces WHERE id = ANY(:f) AND person_id = :p LIMIT 1"),
+            {"f": moved, "p": holder})).first() is not None
+        if not with_holder:            # split off or moved already
+            return (f"Some of {them}\u2019s faces were moved after being put together with {keeper}\u2019s, "
+                    f"so they weren\u2019t forgotten. If they are in an unnamed group now, name it {them} "
+                    "and forget again.") if forgetting else None
         return (f"Some of {them}\u2019s faces were put together with {keeper}\u2019s and have changed since, "
                 f"so they weren\u2019t {'forgotten' if forgetting else 'taken out'}. "
                 f"Open {keeper} and split them first.")
