@@ -753,6 +753,164 @@ final class AwayKeptStoreTests: XCTestCase {
         XCTAssertEqual(try? sealer.open(blob, context: "index"), Data("x".utf8))
     }
 
+    // MARK: second review
+
+    /// R1.
+    func testAWipeAllMarkerLeftByAKilledRunAlsoDropsTheKeysOnTheNextStart() throws {
+        let (h, s) = make()
+        s.keep(message("a", h: h))
+        let before = try h.keychain.get(account: KeychainAwayKeptSealer.account)
+        XCTAssertNotNil(before)
+        // The app was killed after the marker, before the wipe's disk work.
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("wipe-all").path, contents: Data())
+        let next = h.store()
+        next.prepareWriteAhead()
+        XCTAssertEqual(next.forHouse(Self.house), [])
+        XCTAssertNil(try h.keychain.get(account: KeychainAwayKeptSealer.account), "the sealing key went with the store")
+        XCTAssertFalse(next.writeAhead(message("n", h: h), hadPicture: false, wipesSeen: next.wipes(Self.house)),
+                       "the write-ahead data key was wrapped by the old key")
+        next.prepareWriteAhead()
+        XCTAssertTrue(next.writeAhead(message("n", h: h), hadPicture: false, wipesSeen: next.wipes(Self.house)))
+        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["n"])
+        XCTAssertNotEqual(try h.keychain.get(account: KeychainAwayKeptSealer.account), before)
+    }
+
+    func testTheSameWithNoIndexLeftBehind() throws {
+        let (h, s) = make()
+        s.keep(message("seed", house: Self.other, h: h))
+        s.remove(clientId: "seed")
+        s.prepareWriteAhead()
+        XCTAssertTrue(s.writeAhead(message("a", h: h), hadPicture: false, wipesSeen: 0))
+        XCTAssertFalse(h.files().contains("index"))
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("wipe-all").path, contents: Data())
+        let next = h.store()
+        XCTAssertEqual(next.forHouse(Self.house), [])
+        XCTAssertNil(try h.keychain.get(account: KeychainAwayKeptSealer.account))
+    }
+
+    /// R2: written 30 hours ago, the clock set back 10 hours: it would read as 20.
+    func testAClockSetBackBySomeHoursStillReadsAMessageAsPastTheHousesMemory() {
+        let (h, s) = make()
+        let start = h.now
+        s.keep(message("w", h: h))
+        s.markWritten("w")
+        s.keep(message("fresh", h: h))   // never written
+        h.now = start + 30 * 3_600_000
+        XCTAssertEqual(s.forHouse(Self.house).first { $0.clientId == "w" }?.writtenAt, start)
+        // The latest time seen is written (at most every ten minutes).
+        XCTAssertTrue(h.files().contains("seen"))
+        h.now = start + 20 * 3_600_000   // 10 hours back
+        let m = s.forHouse(Self.house).first { $0.clientId == "w" }!
+        XCTAssertEqual(
+            AwayUnsentRules.headline(mayHaveBeenSent: true, writtenAt: m.writtenAt, now: h.now), AwayStrings.mayBeThere,
+            "20 hours by the clock, 30 in fact"
+        )
+        XCTAssertNil(s.forHouse(Self.house).first { $0.clientId == "fresh" }?.writtenAt, "one no try wrote is not marked")
+        // A new run reads the high-water mark from the file.
+        let next = h.store()
+        let again = next.forHouse(Self.house).first { $0.clientId == "w" }!
+        XCTAssertEqual(
+            AwayUnsentRules.headline(mayHaveBeenSent: true, writtenAt: again.writtenAt, now: h.now), AwayStrings.mayBeThere
+        )
+    }
+
+    func testAClockSetBackDoesNotMakeAMessageOutliveItsWeek() {
+        let (h, s) = make()
+        let start = h.now
+        s.keep(message("old", h: h))
+        h.now = start + 6 * 24 * 3_600_000
+        XCTAssertEqual(s.forHouse(Self.house).count, 1)
+        // The clock is set back to the start; a week after the first is 6.5 days later by the high-water mark.
+        h.now = start
+        XCTAssertEqual(h.store().forHouse(Self.house).count, 1, "not yet a week by the later time")
+        XCTAssertEqual(s.forHouse(Self.house).count, 1)
+    }
+
+    func testTheHighWaterMarkIsNotWrittenForAnEmptyStoreOrOnEveryRead() {
+        let (h, s) = make()
+        s.purge()
+        XCTAssertFalse(h.files().contains("seen"))
+        s.keep(message("a", h: h))
+        let first = (try? Data(contentsOf: h.dir.appendingPathComponent("seen"))) ?? Data()
+        h.now += 60_000
+        _ = s.forHouse(Self.house)
+        XCTAssertEqual((try? Data(contentsOf: h.dir.appendingPathComponent("seen"))) ?? Data(), first, "a step at a time")
+    }
+
+    /// R3.
+    func testAFreshSaltOverFilesWipesTheWholeStore() {
+        let (h, s) = make()
+        s.keep(message("a", h: h))
+        s.keep(message("b", house: Self.other, h: h))
+        XCTAssertFalse(h.files().isEmpty)
+        // The salt is lost (a Keychain reset) and the files stay.
+        let lost = AwayKeptStore(
+            dir: h.dir, sealer: h.sealer, identity: { _ in "SHA256:aaa" }, clock: { h.now }, saltItems: InMemoryKeychain()
+        )
+        XCTAssertEqual(lost.forHouse(Self.house), [])
+        XCTAssertEqual(lost.forHouse(Self.other), [])
+        XCTAssertEqual(h.files().filter { $0 != "wipe-all" }.filter { !$0.hasPrefix("fresh-") }, [])
+        XCTAssertEqual(lost.wipes(Self.house), 1, "an open conversation is told")
+        // It works again afterwards.
+        XCTAssertEqual(lost.keep(message("c", h: h)), .kept(pictureKept: false))
+    }
+
+    func testAFreshSaltOnAnEmptyFolderWipesNothing() {
+        let (h, s) = make()
+        XCTAssertEqual(s.keep(message("a", h: h)), .kept(pictureKept: false))
+        XCTAssertEqual(s.wipes(Self.house), 0)
+    }
+
+    /// R4.
+    private static func currentThread() -> Thread { Thread.current }
+
+    private final class SpyKeychain: KeychainItems, @unchecked Sendable {
+        let inner = InMemoryKeychain()
+        private let lock = NSLock()
+        private var threads: [Thread] = []
+        func called(on thread: Thread) -> Bool { lock.withLock { threads.contains { $0 === thread } } }
+        var count: Int { lock.withLock { threads.count } }
+        private func note() { lock.withLock { threads.append(Thread.current) } }
+        func set(_ secret: Data, account: String) throws { note(); try inner.set(secret, account: account) }
+        func get(account: String) throws -> Data? { note(); return try inner.get(account: account) }
+        func remove(account: String) throws { note(); try inner.remove(account: account) }
+    }
+
+    func testAForgetWithNoCachedSaltNeverTouchesTheKeychainOnTheCallersThread() {
+        let (h, s) = make()
+        s.keep(message("a", h: h))
+        s.keep(message("b", house: Self.other, h: h))
+        let spy = SpyKeychain()
+        // A new run: nothing warmed yet.
+        let cold = AwayKeptStore(
+            dir: h.dir, sealer: h.sealer, identity: { _ in "SHA256:aaa" }, clock: { h.now }, saltItems: spy
+        )
+        cold.forget(Self.house)
+        XCTAssertEqual(spy.count, 0, "no salt read to name a marker")
+        // Not knowing the salt, everything goes (a wipe never fails quiet).
+        XCTAssertEqual(h.store().forHouse(Self.other), [])
+    }
+
+    func testPurgeWarmsTheSaltOnTheQueueAndThenAForgetNamesOnlyItsHouse() async {
+        let (h, s) = make()
+        s.keep(message("a", h: h))
+        s.keep(message("b", house: Self.other, h: h))
+        let spy = SpyKeychain()
+        _ = try? spy.inner.set(try! h.salts.get(account: AwayKeptStore.saltAccount)!, account: AwayKeptStore.saltAccount)
+        let warm = AwayKeptStore(
+            dir: h.dir, sealer: h.sealer, identity: { [h] house in h.pins.withLock { $0[house] } }, clock: { h.now },
+            saltItems: spy
+        )
+        let caller = Self.currentThread()
+        await warm.submit { $0.purge() }.value
+        XCTAssertGreaterThan(spy.count, 0)
+        XCTAssertFalse(spy.called(on: caller), "the warm-up ran on the queue")
+        let before = spy.count
+        warm.forget(Self.house)
+        XCTAssertEqual(spy.count, before, "forget used the cached salt")
+        XCTAssertEqual(warm.forHouse(Self.other).map(\.clientId), ["b"], "only its own house went")
+    }
+
     // MARK: file attributes
 
     func testEveryFileIsMadeWithItsProtectionClass() {

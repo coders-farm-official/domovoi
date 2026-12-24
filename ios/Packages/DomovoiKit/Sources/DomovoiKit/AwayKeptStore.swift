@@ -140,6 +140,9 @@ public final class AwayKeptStore: @unchecked Sendable {
     static let aheadPrefix = "ahead-"
     static let freshPrefix = "fresh-"
     static let picPrefix = "pic-"
+    static let seenName = "seen"
+    /// How much later than the file the high-water mark is before it is written again.
+    static let seenStepMs: Int64 = 10 * 60 * 1000
     static let hashChars = 64
     static let folderName = "away-outbox"
     /// The salt's own Keychain service, in the class of the markers
@@ -157,7 +160,15 @@ public final class AwayKeptStore: @unchecked Sendable {
     private let background: Bool
     /// Where the per-install salt of the file names is kept (see ``salt()``).
     private let saltItems: any KeychainItems
+    /// The salt once known: never held across Keychain work.
     private let saltBox = Mutex<Data?>(nil)
+    /// Held across the Keychain work that makes or reads the salt.
+    private let saltMaking = NSLock()
+    /// The latest time seen on the clock (the "seen" file): a clock set back
+    /// is told by `now` being earlier than it. Under ``lock``.
+    private var seenMs: Int64 = 0
+    private var seenOnDisk: Int64 = 0
+    private var seenLoaded = false
     /// How a file is made (a test spies on the attributes it is given).
     private let createFile: @Sendable (String, Data, [FileAttributeKey: Any]) -> Bool
     /// Messages the house has, or the person deleted, in this run: a
@@ -300,6 +311,7 @@ public final class AwayKeptStore: @unchecked Sendable {
 
     /// Make the data key ``writeAhead`` uses (a Keychain call: on the queue).
     public func prepareWriteAhead() {
+        _ = salt()   // the write-ahead queue only ever uses the cached one
         if dataKeyBox.withLock({ $0 != nil }) { return }
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { return }
@@ -332,9 +344,12 @@ public final class AwayKeptStore: @unchecked Sendable {
         record.chatTitle = m.chatTitle.map { String($0.prefix(Self.maxTitle)) }
         record.picture = false
         record.pictureDropped = hadPicture
+        // The cached salt only: this queue never waits on the Keychain. Not
+        // cached yet: the queued ``keep`` is the only save.
+        guard let name = cachedHash(house).map({ Self.aheadPrefix + $0 + "-" + m.clientId }) else { return false }
         return markerLock.withLock {
             guard wipes(house) == wipesSeen else { return false }
-            guard let name = aheadName(house, m.clientId), !exists(goneName(m.clientId)) else { return false }
+            guard !exists(goneName(m.clientId)) else { return false }
             do {
                 ensureDir()
                 // Says no try has written it to the house (``load``).
@@ -391,7 +406,7 @@ public final class AwayKeptStore: @unchecked Sendable {
                 let box = try AES.GCM.SealedBox(combined: bytes.subdata(in: (4 + size)..<bytes.count))
                 let plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: Self.aheadAAD(name))
                 let m = try JSONDecoder().decode(KeptMessage.self, from: plain)
-                let wanted = Self.idOK(m.clientId) && name == aheadName(m.house, m.clientId)
+                let wanted = Self.idOK(m.clientId) && name == hashOf(m.house).map({ Self.aheadPrefix + $0 + "-" + m.clientId })
                     && !isWiped(m.house, markers) && !exists(goneName(m.clientId))
                     && !out.contains(where: { $0.clientId == m.clientId }) && out.count < Self.maxMessages
                     && m.text.utf16.count <= Self.maxTextUnits
@@ -436,6 +451,7 @@ public final class AwayKeptStore: @unchecked Sendable {
     /// Drop what has expired (at app start, so it goes even if Chat is never
     /// opened again).
     public func purge() {
+        _ = salt()   // warmed here, on the queue, so a wipe never waits for it
         lock.withLock { _ = read() }
     }
 
@@ -653,11 +669,15 @@ public final class AwayKeptStore: @unchecked Sendable {
             return Array(w.observers.values)
         }
         for f in observers { f() }
-        guard let marker = markerName(clean), let aheadPrefix = aheadPrefixFor(clean) else {
-            // The salt can't be read, so the files can't be named: everything goes.
+        // The cached salt only: never Keychain work on the caller's thread.
+        guard let hash = cachedHash(clean) else {
+            // The salt isn't known yet (or can't be read), so the files can't
+            // be named: everything goes.
             markEverything()
             return
         }
+        let marker = Self.wipePrefix + hash
+        let aheadPrefix = Self.aheadPrefix + hash + "-"
         // The marker FIRST, then the written-ahead files: a kill in between
         // leaves a marker over files, never files without one.
         markerLock.withLock {
@@ -695,14 +715,22 @@ public final class AwayKeptStore: @unchecked Sendable {
     private func applyWipeAll() {
         lock.withLock {
             markerLock.withLock { _ = pending.remove(Self.wipePrefix + "all") }
-            // The key goes with the store once it is clean ("not me", an owner
-            // change): the next message is sealed under a fresh one, and the
-            // write-ahead data key (wrapped by the old one) is made anew.
-            if wipeAll() {
-                sealer.dropKey()
-                dataKeyBox.withLock { $0 = nil }
-            }
+            finishWipeAll()
         }
+    }
+
+    /// A whole-store wipe, and, once it is clean ("not me", an owner change,
+    /// or one a killed run left a marker for): the key goes with the store, so
+    /// the next message is sealed under a fresh one, and the write-ahead data
+    /// key (wrapped by the old one) is made anew.
+    @discardableResult
+    private func finishWipeAll() -> Bool {
+        let clean = wipeAll()
+        if clean {
+            sealer.dropKey()
+            dataKeyBox.withLock { $0 = nil }
+        }
+        return clean
     }
 
     private func applyWipe(_ clean: String) {
@@ -763,17 +791,23 @@ public final class AwayKeptStore: @unchecked Sendable {
     private func read() -> [KeptMessage]? {
         guard let held = cache ?? load() else { return nil }
         let now = clock()
-        // A clock set back must not keep a message for ever.
+        // The clock is behind the latest time it showed: it was set back, and
+        // how long ago anything was is not known. Fail safe: what a try may
+        // have written is past the house's memory of ids (never in Send all),
+        // and nothing lives longer for it (the age is read from the later time).
+        let clockBack = now + Self.clockSlackMs < seenMs
+        let aged = max(now, seenMs)
         let dated = held.map { m -> KeptMessage in
             var c = m
             if m.queuedAt > now + Self.clockSlackMs { c.queuedAt = now }
-            // Written "in the future": the clock was set back, so how long ago
-            // it was is not known, and it is past the house's memory of ids.
-            if let w = m.writtenAt, w > now + Self.clockSlackMs { c.writtenAt = now - Self.dedupSafeMs - 1 }
+            if let w = m.writtenAt, clockBack || w > now + Self.clockSlackMs,
+               now - w <= Self.dedupSafeMs || w > now {
+                c.writtenAt = now - Self.dedupSafeMs - 1
+            }
             return c
         }
         let live = dated.filter {
-            now - $0.queuedAt < Self.keepMs && !removed.contains($0.clientId) && $0.pin != nil
+            aged - $0.queuedAt < Self.keepMs && !removed.contains($0.clientId) && $0.pin != nil
                 && $0.pin == identityOf($0.house)
         }
         cache = live
@@ -784,17 +818,46 @@ public final class AwayKeptStore: @unchecked Sendable {
             // An earlier write failed: again, without announcing a change.
             _ = write(live)
         }
+        noteSeen(now, hasMessages: !live.isEmpty)
         return live
+    }
+
+    /// The latest time seen, kept sealed beside the index (only while
+    /// something is kept, and a step at a time).
+    private func noteSeen(_ now: Int64, hasMessages: Bool) {
+        if now > seenMs { seenMs = now }
+        guard hasMessages, seenMs > seenOnDisk + Self.seenStepMs else { return }
+        if writeSealed(Data(String(seenMs).utf8), to: Self.seenName) { seenOnDisk = seenMs }
+    }
+
+    /// False when the file is there and can't be opened just now.
+    private func loadSeen() -> Bool {
+        guard !seenLoaded else { return true }
+        guard exists(Self.seenName) else { seenLoaded = true; return true }
+        do {
+            let plain = try sealer.open(try Data(contentsOf: url(Self.seenName)), context: Self.seenName)
+            if let t = Int64(String(decoding: plain, as: UTF8.self)) {
+                seenMs = max(seenMs, t)
+                seenOnDisk = t
+            }
+            seenLoaded = true
+        } catch AwayKeptSealError.unavailable {
+            return false
+        } catch {
+            seenLoaded = true
+        }
+        return true
     }
 
     private func load() -> [KeptMessage]? {
         let indexURL = url(Self.indexName)
         // The names of the files need the salt: without it nothing is read.
         guard salt() != nil else { return nil }
+        guard loadSeen() else { return nil }
         if !exists(Self.indexName) {
             let markers = Set(names().filter { $0.hasPrefix(Self.wipePrefix) })
             if markers.contains(Self.wipePrefix + "all") {
-                wipeAll()
+                finishWipeAll()
                 return cache ?? []
             }
             // A wipe the last process didn't finish: what it left written
@@ -817,7 +880,7 @@ public final class AwayKeptStore: @unchecked Sendable {
             // A wipe the last process didn't finish writing.
             let markers = Set(names().filter { $0.hasPrefix(Self.wipePrefix) })
             if markers.contains(Self.wipePrefix + "all") {
-                wipeAll()
+                finishWipeAll()
                 return cache ?? []
             }
             // Nor a delete it didn't finish writing.
@@ -867,6 +930,7 @@ public final class AwayKeptStore: @unchecked Sendable {
             var wanted = Set(kept.filter(\.picture).map { Self.picPrefix + $0.clientId })
             wanted.formUnion(kept.map { freshName($0.clientId) })
             wanted.insert(Self.indexName)
+            wanted.insert(Self.seenName)
             // One written ahead and not read yet keeps its marker.
             for name in names() where name.hasPrefix(Self.aheadPrefix) && !name.hasSuffix(".tmp") {
                 wanted.insert(freshName(String(name.dropFirst(Self.aheadPrefix.count + Self.hashChars + 1))))
@@ -893,6 +957,7 @@ public final class AwayKeptStore: @unchecked Sendable {
     private func save(_ next: [KeptMessage]) -> Bool {
         cache = next
         let ok = write(next)
+        noteSeen(clock(), hasMessages: !next.isEmpty)
         changed()
         return ok
     }
@@ -987,16 +1052,20 @@ public final class AwayKeptStore: @unchecked Sendable {
     /// Named by a salted hash: a file name says no address, and no one
     /// without the salt can test a guess against it. Nil without the salt.
     func markerName(_ house: String) -> String? { hashOf(house).map { Self.wipePrefix + $0 } }
-    private func aheadPrefixFor(_ house: String) -> String? { hashOf(house).map { Self.aheadPrefix + $0 + "-" } }
-    private func aheadName(_ house: String, _ id: String) -> String? { aheadPrefixFor(house).map { $0 + id } }
-    private func isWiped(_ house: String, _ markers: Set<String>) -> Bool {
+        private func isWiped(_ house: String, _ markers: Set<String>) -> Bool {
         markerName(house).map { markers.contains($0) } ?? false
     }
 
-    /// HMAC-SHA256 of the house's address under the install's salt.
-    func hashOf(_ house: String) -> String? {
-        guard let salt = salt() else { return nil }
-        return HMAC<SHA256>.authenticationCode(for: Data(house.utf8), using: SymmetricKey(data: salt))
+    /// HMAC-SHA256 of the house's address under the install's salt (made or
+    /// read from the Keychain if need be: on the queue).
+    func hashOf(_ house: String) -> String? { salt().map { Self.hmacHex(house, $0) } }
+
+    /// The same under the salt already known: never touches the Keychain, so
+    /// it is safe on any thread. Nil when the salt isn't known yet.
+    func cachedHash(_ house: String) -> String? { saltBox.withLock { $0 }.map { Self.hmacHex(house, $0) } }
+
+    private static func hmacHex(_ house: String, _ salt: Data) -> String {
+        HMAC<SHA256>.authenticationCode(for: Data(house.utf8), using: SymmetricKey(data: salt))
             .map { String(format: "%02x", $0) }.joined()
     }
 
@@ -1006,24 +1075,37 @@ public final class AwayKeptStore: @unchecked Sendable {
     /// background of a locked phone has to name the files it deletes, and it
     /// is no secret that matters once the phone has been unlocked once. Made
     /// on first use; nil when the Keychain can't be read (a phone not yet
-    /// unlocked since it started).
+    /// unlocked since it started). Keychain work: on the queue (``purge()``
+    /// warms it at launch); a wipe uses ``cachedHash(_:)``.
+    ///
+    /// A salt made NEW while the folder already holds files means the old one
+    /// is lost (a Keychain reset): the names of those files can't be told from
+    /// any house's, so an unfinished wipe of one could not be found. The whole
+    /// store goes then.
     private func salt() -> Data? {
-        saltBox.withLock { held in
-            if let held { return held }
+        if let known = saltBox.withLock({ $0 }) { return known }
+        saltMaking.lock()
+        var madeNew = false
+        let result: Data? = {
+            if let known = saltBox.withLock({ $0 }) { return known }
             do {
                 if let stored = try saltItems.get(account: Self.saltAccount), stored.count == 32 {
-                    held = stored
+                    saltBox.withLock { $0 = stored }
                     return stored
                 }
                 var bytes = [UInt8](repeating: 0, count: 32)
                 guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { return nil }
                 try saltItems.set(Data(bytes), account: Self.saltAccount)
-                held = Data(bytes)
-                return held
+                saltBox.withLock { $0 = Data(bytes) }
+                madeNew = true
+                return Data(bytes)
             } catch {
                 return nil
             }
-        }
+        }()
+        saltMaking.unlock()
+        if madeNew, !names().isEmpty { forgetAll() }
+        return result
     }
 
     static func sha256Hex(_ data: Data) -> String {
