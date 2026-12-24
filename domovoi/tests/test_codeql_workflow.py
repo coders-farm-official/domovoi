@@ -59,14 +59,8 @@ def test_vendored_code_is_excluded():
     assert "web/static/vendor" in ignored and "android/native" in ignored
 
 
-def test_ci_extras_are_exact_and_hashed():
-    req = (REPO / ".github" / "ci-extra-requirements.txt").read_text(encoding="utf-8")
-    body = req.replace("\\\n", " ")
-    body = "\n".join(ln for ln in body.splitlines() if not ln.startswith("#"))
-    pins = [ln for ln in body.splitlines() if ln.strip()]
-    assert {ln.split("==")[0] for ln in pins} == {"scipy", "feedparser", "sgmllib3k"}
-    for ln in pins:
-        assert re.match(r"^\w+==\d+(\.\d+)*\s+--hash=sha256:[0-9a-f]{64}", ln), ln
+def test_ci_installs_the_shards_packages_hash_checked():
+    """The shipped lock, hash-checked, and nothing by bare name."""
     ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "--require-hashes -r .github/ci-extra-requirements.txt" in ci
+    assert re.search(r"--require-hashes --no-build-isolation \\\n\s*-r requirements-linux-py314\.lock ", ci)
     assert not re.search(r'pip install "', ci)
