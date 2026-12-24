@@ -352,10 +352,28 @@ class SpareDeviceEngine:
 
     def _mute_quiet_claim(self) -> None:
         last, self._last_quiet = getattr(self, "_last_quiet", None), None
-        if (last is None or time.monotonic() - last[1] > QUIET_CLAIM_MUTABLE_SEC
-                or "capture_cancel" not in getattr(self, "_core_features", frozenset())):
+        now = time.monotonic()
+        if last is None or now - last[1] > QUIET_CLAIM_MUTABLE_SEC:
             return
-        self._emit_text({"type": "capture_cancel", "claim": last[0], "reason": "muted"})
+        # Kept until the next `ready` too: offline, or on a socket that is
+        # already dead, the first send goes nowhere.
+        self._pending_mute = (last[0], now)
+        self._say_pending_mute()
+
+    def _say_pending_mute(self) -> None:
+        pending = getattr(self, "_pending_mute", None)
+        if pending is None or "capture_cancel" not in getattr(self, "_core_features", frozenset()):
+            return
+        self._emit_text({"type": "capture_cancel", "claim": pending[0], "reason": "muted"})
+
+    def _resend_pending_mute(self) -> None:
+        """Right after a `ready`: a late mute from the last
+        QUIET_CLAIM_MUTABLE_SEC goes once more (the server ignores a
+        repeat)."""
+        pending = getattr(self, "_pending_mute", None)
+        if pending is not None and time.monotonic() - pending[1] <= QUIET_CLAIM_MUTABLE_SEC:
+            self._say_pending_mute()
+        self._pending_mute = None
 
     # ── the control channel (satellite/control.py EngineApi) ──────────
 

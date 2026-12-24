@@ -935,3 +935,29 @@ def test_a_mute_while_the_watcher_is_scoring_wakes_nothing(monkeypatch) -> None:
     finally:
         loop.close()
     assert not detected.is_set()
+
+
+def test_the_call_s_wake_watcher_hears_a_second_command(monkeypatch) -> None:
+    """One command, then "hang up": the watcher stopped after its first hit."""
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop)
+        monkeypatch.setattr(client, "_reset_wake_model", lambda oww: None)
+        sat._wake_hit = lambda pred: "hey_jarvis"
+        wake_q: queue.Queue = queue.Queue()
+        detected, stop = threading.Event(), threading.Event()
+        oww = types.SimpleNamespace(predict=lambda chunk: {})
+        t = threading.Thread(target=sat._dropin_wake_watch,
+                             args=(oww, wake_q, detected, stop), daemon=True)
+        t.start()
+        heard = []
+        for _ in range(2):
+            for _ in range(4):
+                wake_q.put(FRAME)
+            heard.append(detected.wait(2))
+            detected.clear()
+        stop.set()
+        t.join(timeout=2)
+    finally:
+        loop.close()
+    assert heard == [True, True] and not t.is_alive()

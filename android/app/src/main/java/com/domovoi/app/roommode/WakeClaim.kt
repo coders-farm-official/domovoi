@@ -97,6 +97,38 @@ object WakeClaim {
      *  longest a turn can go on capturing). */
     const val QUIET_CLAIM_MUTABLE_MS = 60_000L
 
+    /** `quiet_end`'s reason once a quiet stream is over: a call or a mute
+     *  says none of it is to be used. */
+    fun quietReason(inCall: Boolean, reason: String): String = if (inCall) CALL else reason
+
+    /**
+     * A late mute not yet known to have reached the core: sent when the mute
+     * happens and once more right after the next `ready`, within
+     * [QUIET_CLAIM_MUTABLE_MS] of the mute. Times are the caller's clock.
+     */
+    class LateMute {
+        private var pending: Pair<Int, Long>? = null
+
+        /** Mute, [sinceMs] after the quiet stream of [claim] began. */
+        @Synchronized
+        fun mute(claim: Int?, sinceMs: Long, now: Long): JsonObject? {
+            val frame = muteQuietFrame(claim, sinceMs) ?: return null
+            pending = claim!! to now
+            return frame
+        }
+
+        @Synchronized
+        fun onReady(now: Long): JsonObject? {
+            val p = pending ?: return null
+            pending = null
+            return if (now - p.second <= QUIET_CLAIM_MUTABLE_MS) {
+                RoomProtocol.captureCancel(p.first, null, MUTED)
+            } else {
+                null
+            }
+        }
+    }
+
     /** What a mute tells the core about a quiet stream already over, so the
      *  turn still running uses none of it. */
     fun muteQuietFrame(claim: Int?, sinceMs: Long): JsonObject? =
