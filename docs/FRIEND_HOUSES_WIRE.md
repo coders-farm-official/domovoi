@@ -303,11 +303,13 @@ a new key, after which those friends friend this house again.
 
 ## Accepts nobody is waiting for
 
-A house that took its request back, or whose request expired while its house
-was full, still takes the `ACCEPT` for it (for 31 days; the asked house
+A house that took its request back, or whose request expired, still takes the `ACCEPT` for it (for 31 days; the asked house
 stays in the listener's list as asked, so it may deliver that and nothing
-else). It makes no friendship: it is acknowledged and answered with a removal
-notice, below, whose tag is the friendship the accepting house believes in.
+else). A request that only expired still makes the friend while there is room. Otherwise
+(taken back, or the house is full) it makes no friendship: it is acknowledged and
+answered with a removal notice, below, whose tag is the friendship the accepting
+house believes in. Importing the same friend file again takes the request back
+up with the same keys.
 Nothing new on the wire.
 
 ## Lock order (core's database, not the wire)

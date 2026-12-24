@@ -764,6 +764,19 @@ def _transient(exc: BaseException) -> bool:
     return False
 
 
+async def retry_transient(run):
+    """``await run()``, a whole transaction, tried again when the database
+    rolled it back for a deadlock or a serialization failure. ``run`` must do
+    nothing outside the database."""
+    for attempt in range(1, STORE_TRIES + 1):
+        try:
+            return await run()
+        except Exception as exc:  # noqa: BLE001 — anything else is raised as it was
+            if attempt >= STORE_TRIES or not _transient(exc):
+                raise
+            log.info("Friend Houses: the database asked to try again")
+
+
 async def _store_or_unavailable(event: dict) -> str | tuple[str, int] | None:
     """:func:`store_mail`, tried again at once on a transient database error;
     any failure left is ``unavailable`` (a NACK: the sender keeps the mail

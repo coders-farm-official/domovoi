@@ -42,6 +42,10 @@ class BlockError(Exception):
     """Something a person can fix; the message says how."""
 
 
+class BlockBusy(BlockError):
+    """Nothing was changed; the same press works in a moment (HTTP 409)."""
+
+
 def _db():
     from domovoi.db.session import session_scope
 
@@ -68,7 +72,7 @@ async def is_blocked(house_key: bytes) -> bool:
 async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True) -> dict[str, Any]:
     from domovoi.friend_houses import messages, plugin_mail, shares, store
 
-    async def remove() -> tuple[Any, list[tuple[str, str]]]:
+    async def remove() -> tuple[Any, list[tuple[str, str]], list[bytes]]:
         async with _db() as s:
             await store.close_gate(s)  # the lock order (store.py)
             # plugin_mail's lock order: the friend rows first, in id order (the
@@ -87,7 +91,7 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
             # friend row's delete cascades to its pairs, mail and sender.
             pairs = await plugin_mail.close_pairs(s, friend_id=friend_id)
             # Shares stop with the friendship; a blocked house isn't told.
-            await shares.end_for_removal(s, friend_id)
+            ended = await shares.end_for_removal(s, friend_id)
             await store.forget_withdrawn(s, friend.house_key)
             await s.execute(text(
                 "INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, :n) "
@@ -101,12 +105,13 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
                     "UPDATE friend_houses_friends SET announce_needed = TRUE "
                     "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"),
                     {"sh": sorted({friend.shard, *([] if friend.moving_from is None else [friend.moving_from])})})
-        return friend, pairs
+        return friend, pairs, ended
 
     try:
-        friend, pairs = await remove()
+        friend, pairs, ended = await plugin_mail.retry_transient(remove)
     except store.GateBusy as e:
-        raise BlockError(f"{e} Nothing was changed; try again in a moment.") from e
+        raise BlockBusy(f"{e} Nothing was changed; try again in a moment.") from e
+    shares.clear_ended(ended)
     await plugin_mail.after_close(pairs)
     from domovoi.friend_houses import direct_service
 

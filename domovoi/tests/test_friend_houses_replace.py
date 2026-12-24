@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from domovoi.friend_houses import blocking
 from domovoi.friend_houses import connect as fc
+from domovoi.friend_houses import friend_file as ff
 from domovoi.friend_houses import friending as fr
 from domovoi.friend_houses import goodbye, limits, plugin_mail, store
 from domovoi.friend_houses import identity as fid
@@ -510,3 +511,53 @@ def test_every_writer_of_a_friends_rows_takes_the_gate() -> None:
         src = path.read_text(encoding="utf-8")
         if path.name != "store.py" and "store.delete_friend(" in src:
             assert "store.close_gate(s)" in src, path.name
+
+
+@requires_db
+async def test_the_same_file_again_takes_the_request_back_up_with_its_keys(house) -> None:
+    fid.create(fid.keys_path())
+    async with fr._db() as s:
+        await store.set_epoch(s, b"\x01" * 8, "marker")
+    b = _other(house.tmp, "b")
+    file_text = ff.make(b, pairing_onion=bytes([9]) * 32, invite_id=os.urandom(16),
+                        expires_day=int(time.time() // 86400) + 5, name="B").to_text()
+    first = (await fr.send_request(file_text, local_name="B"))["id"]
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_requests SET state = 'sent', code = '222222'"))
+    keys = "SELECT reach_public, reach_gift, state, code FROM friend_houses_requests"
+    before = (await _rows(keys))[0]
+    assert await fr.withdraw(first) is True
+    again = await fr.send_request(file_text, local_name="B")
+    assert again["state"] == "sent"
+    assert [tuple(r) for r in await _rows(keys)] == [tuple(before)]
+    assert await fr.on_accepted(_their_accept(b)) is True
+    assert [f["name"] for f in await fr.list_friends()] == ["B"]
+
+
+@requires_db
+async def test_an_accept_for_an_expired_request_with_room_is_honoured_after_the_sweep(house) -> None:
+    _, b = await _ask(house)
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_requests SET expires_at = now() - interval '1 minute'"))
+        assert await store.drop_expired(s) == 1
+    assert await fr.on_accepted(_their_accept(b)) is True
+    assert [f["name"] for f in await fr.list_friends()] == ["B"]
+    assert await _rows("SELECT 1 FROM friend_houses_goodbyes") == []
+    async with fr._db() as s:
+        assert await store.withdrawn(s) == []
+
+
+@requires_db
+async def test_the_sweep_never_drops_an_accept_not_yet_sent(house) -> None:
+    fid.create(fid.keys_path())
+    async with fr._db() as s:
+        await store.set_epoch(s, b"\x01" * 8, "marker")
+    b = _other(house.tmp, "b")
+    made = await fr.make_invite()
+    await fr.on_request(_request_event(made["id"], b, code="111111"))
+    request_id = (await fr.list_requests())[0]["id"]
+    async with fr._db() as s:  # accepted on its last day
+        await s.execute(text("UPDATE friend_houses_requests SET expires_at = now() + interval '1 minute'"))
+    await fr.accept(request_id, local_name="Patels")
+    rows = await _rows("SELECT expires_at > now() + interval '61 days' FROM friend_houses_requests")
+    assert [r[0] for r in rows] == [True]

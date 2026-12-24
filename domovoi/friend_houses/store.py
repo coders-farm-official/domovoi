@@ -666,17 +666,34 @@ WITHDRAWN_DAYS = 31
 WITHDRAWN_MAX = 16
 
 
+#: An accept not yet delivered is kept this long: the asking house may still
+#: have its request (31 days) or answer a late accept (31 more).
+ACCEPT_KEEP_DAYS = 62
+
+
+async def keep_accept(s: AsyncSession, request_id: str) -> None:
+    """The request just accepted stays until its ACCEPT arrives: the sweep
+    must not drop it while this house already lists them."""
+    await s.execute(text(
+        "UPDATE friend_houses_requests SET expires_at = GREATEST(expires_at, now() + make_interval(days => :d)) "
+        "WHERE id = :i"), {"i": request_id, "d": ACCEPT_KEEP_DAYS})
+
+
 async def remember_withdrawn(s: AsyncSession, request_id: str | None = None) -> None:
     """Keep what answering a late accept takes, for this house's own request
     ``request_id`` (being taken back), or for every expired one (None)."""
     which = "id = :i" if request_id is not None else "expires_at <= now()"
     await s.execute(text(
-        "INSERT INTO friend_houses_withdrawn (house_key, session_key, reach_public, code, shard, name, until) "
-        "SELECT house_key, session_key, reach_public, code, shard, COALESCE(local_name, their_name), "
+        "INSERT INTO friend_houses_withdrawn (house_key, session_key, reach_public, reach_gift, invite_id, "
+        "state, expired, code, shard, name, until) "
+        "SELECT house_key, session_key, reach_public, reach_gift, invite_id, state, "
+        f"{'FALSE' if request_id is not None else 'TRUE'}, code, shard, COALESCE(local_name, their_name), "
         "now() + make_interval(days => :d) FROM friend_houses_requests "
         f"WHERE direction = 'out' AND state IN ('unsent', 'sent') AND reach_public IS NOT NULL AND {which} "
         "ON CONFLICT (house_key) DO UPDATE SET session_key = EXCLUDED.session_key, "
-        "reach_public = EXCLUDED.reach_public, code = EXCLUDED.code, shard = EXCLUDED.shard, "
+        "reach_public = EXCLUDED.reach_public, reach_gift = EXCLUDED.reach_gift, "
+        "invite_id = EXCLUDED.invite_id, state = EXCLUDED.state, expired = EXCLUDED.expired, "
+        "code = EXCLUDED.code, shard = EXCLUDED.shard, "
         "name = EXCLUDED.name, until = EXCLUDED.until"),
         {"d": WITHDRAWN_DAYS, **({"i": request_id} if request_id is not None else {})})
     await s.execute(text(
@@ -687,10 +704,11 @@ async def remember_withdrawn(s: AsyncSession, request_id: str | None = None) -> 
 
 async def withdrawn(s: AsyncSession) -> list[dict[str, Any]]:
     rows = await s.execute(text(
-        "SELECT house_key, session_key, reach_public, code, shard, name FROM friend_houses_withdrawn "
-        "WHERE until > now() ORDER BY house_key"))
+        "SELECT house_key, session_key, reach_public, reach_gift, invite_id, state, expired, code, shard, name "
+        "FROM friend_houses_withdrawn WHERE until > now() ORDER BY house_key"))
     return [{**dict(r), "house_key": bytes(r["house_key"]), "session_key": bytes(r["session_key"]),
-             "reach_public": bytes(r["reach_public"])} for r in rows.mappings()]
+             "reach_public": bytes(r["reach_public"]), "reach_gift": _b(r["reach_gift"])}
+            for r in rows.mappings()]
 
 
 async def forget_withdrawn(s: AsyncSession, house_key: bytes) -> None:

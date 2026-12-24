@@ -1412,18 +1412,23 @@ async def retry(actor: Actor, share_hex: str) -> dict[str, Any]:
     return {"id": share_hex, "state": row[1]}
 
 
-async def _end(s: Any, sid: bytes, state: str, *, reason: str | None, by: str | None) -> bool:
+async def _end(s: Any, sid: bytes, state: str, *, reason: str | None, by: str | None,
+               files: bool = True) -> bool:
+    """``files`` False: only the database; the caller's transaction may still
+    roll back, so it calls :func:`clear_ended` once it has committed."""
     cols = {"declined": "declined", "cancelled": "cancelled"}.get(state)
     extra = f", {cols}_by = :by, {cols}_at = now()" if cols else ""
     r = await s.execute(text(
         f"UPDATE friend_shares SET state = :st, reason = :r, finished_at = now(), updated_at = now(){extra} "
         "WHERE id = :i AND state <> ALL(:ended)"),
         {"st": state, "r": reason, "by": (by or "")[:60], "i": sid, "ended": list(ENDED)})
-    await _clean_staging(s, sid)
+    if files:
+        _drop_staging(sid)
+    await s.execute(text("DELETE FROM friend_share_have WHERE share_id = :i"), {"i": sid})
     return bool(r.rowcount)
 
 
-async def _clean_staging(s: Any, sid: bytes) -> None:
+def _drop_staging(sid: bytes) -> None:
     """Partial data and the sender's prepared copies go when a share ends
     (photos that already arrived stay)."""
     for d in (_outbox(), _inbox()):
@@ -1432,7 +1437,14 @@ async def _clean_staging(s: Any, sid: bytes) -> None:
                 p.unlink(missing_ok=True)
         except OSError:
             pass
-    await s.execute(text("DELETE FROM friend_share_have WHERE share_id = :i"), {"i": sid})
+
+
+def clear_ended(sids: list[bytes]) -> None:
+    """After a removal committed: its shares' transfers stop and their
+    partial and prepared files go."""
+    for sid in sids:
+        _stop_transfer(sid)
+        _drop_staging(sid)
 
 
 async def _set_state(sid: bytes, state: str, *, reason: str | None = None) -> None:
@@ -1915,25 +1927,24 @@ async def expire() -> int:
     return len(rows)
 
 
-async def end_for_removal(s: Any, friend_id: str) -> int:
+async def end_for_removal(s: Any, friend_id: str) -> list[bytes]:
     """A friendship is ending (FRIEND-SHARES 3.5, owner question 9; Testing
     r17 step 8: the transfer went on to "Sent" / "Arrived"), in the removal's
     own transaction, so a removal that fails changes no share. Every live
-    share with that friend ends as cancelled and its transfer stops (the
-    partial data goes); albums shared either way become ordinary albums here.
+    share with that friend ends as cancelled; albums shared either way become
+    ordinary albums here. Returns the ended shares: once the removal has
+    committed, :func:`clear_ended` stops their transfers and drops their files.
     The other house does the same when the removal notice reaches it. What
     already arrived stays at both houses."""
     live = [bytes(r[0]) for r in await s.execute(text(
         "SELECT id FROM friend_shares WHERE friend_id = :f AND state = ANY(:live)"),
         {"f": friend_id, "live": list(LIVE)})]
     for sid in live:
-        await _end(s, sid, "cancelled", reason="cancelled", by=FRIENDSHIP_ENDED)
-        # Were the removal rolled back after this, the next pass starts it again.
-        _stop_transfer(sid)
+        await _end(s, sid, "cancelled", reason="cancelled", by=FRIENDSHIP_ENDED, files=False)
     await s.execute(text(
         "UPDATE friend_houses_spaces SET state = 'left', local_album_id = NULL "
         "WHERE friend_id = :f AND kind = 'album' AND state <> 'left'"), {"f": friend_id})
-    return len(live)
+    return live
 
 
 async def stop_for_gone_friends() -> int:

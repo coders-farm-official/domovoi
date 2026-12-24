@@ -5776,7 +5776,8 @@ async def admin_friend_houses_block(friend_id: str, body: _FhBlockBody) -> dict[
         return await blocking.block(friend_id, keep_messages=body.keep_messages,
                                     new_address=body.new_address)
     except blocking.BlockError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
+        status = 409 if isinstance(e, blocking.BlockBusy) else 404
+        raise HTTPException(status_code=status, detail=str(e)) from e
 
 
 @app.get("/v1/admin/friend-houses/blocked", dependencies=_FH_READ)
