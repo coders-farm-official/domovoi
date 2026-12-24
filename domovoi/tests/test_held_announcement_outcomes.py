@@ -329,3 +329,8 @@ async def test_the_boot_read_finds_only_fresh_unsaid_voice_failures(db_session):
                 {"t": title})
     got = await print_jobs.store.unsaid_voice_failures(1800, 600)
     assert [j["title"] for j in got] == ["fresh"]
+
+
+def test_a_run_whose_held_line_was_said_still_says_it_stopped():
+    steps = [{"n": 1, "status": "ok"}, {"n": 2, "status": "not_run"}]
+    assert runner.summarise(steps) == ("partial", "The routine stopped before its last steps ran.")

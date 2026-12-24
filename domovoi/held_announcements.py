@@ -73,6 +73,11 @@ class Record:
 
 
 _tasks: set["asyncio.Task[Any]"] = set()
+#: Rows still being written, by ref: :func:`status` waits for them.
+_saving: dict[str, "asyncio.Task[Any]"] = {}
+#: How often an outcome is tried before it is given up on.
+FINISH_TRIES = 3
+FINISH_RETRY_SEC = 1.0
 
 
 def _spawn(coro: Any, name: str) -> "asyncio.Task[Any]":
@@ -87,6 +92,8 @@ def open_record(origin: Origin, room_id: str, ttl_sec: float) -> Record:
     holding a line never waits on the database."""
     record = Record(secrets.token_urlsafe(12), room_id, origin)
     record.saved = _spawn(_insert(record, ttl_sec), f"held-save-{room_id}")
+    _saving[record.ref] = record.saved
+    record.saved.add_done_callback(lambda _t: _saving.pop(record.ref, None))
     origin.records.append(record)
     return record
 
@@ -133,16 +140,20 @@ _COLS = "ref, room_id, source, ask_room, thread_id, routine_run_id, routine_step
 async def _finish(app: Any, record: Record, reason: str | None) -> None:
     if record.saved is not None:
         await asyncio.wait({record.saved})
-    try:
-        async with session_scope() as s:
-            row = (await s.execute(text(
-                "UPDATE held_announcements SET outcome = :o, reason = :r, ended_at = now() "
-                f"WHERE ref = :ref AND outcome IS NULL RETURNING {_COLS}"),
-                {"o": "said" if reason is None else "dropped", "r": reason, "ref": record.ref})
-            ).mappings().first()
-    except Exception as e:  # noqa: BLE001
-        log.warning("intercom: held announcement outcome not recorded: %s", type(e).__name__)
-        return
+    for attempt in range(FINISH_TRIES):
+        try:
+            async with session_scope() as s:
+                row = (await s.execute(text(
+                    "UPDATE held_announcements SET outcome = :o, reason = :r, ended_at = now() "
+                    f"WHERE ref = :ref AND outcome IS NULL RETURNING {_COLS}"),
+                    {"o": "said" if reason is None else "dropped", "r": reason, "ref": record.ref})
+                ).mappings().first()
+            break
+        except Exception as e:  # noqa: BLE001
+            if attempt + 1 == FINISH_TRIES:
+                log.warning("intercom: held announcement outcome not recorded: %s", type(e).__name__)
+                return
+            await asyncio.sleep(FINISH_RETRY_SEC)
     if row is not None:
         await _act(app, dict(row))
 
@@ -199,20 +210,28 @@ async def status(refs: list[str]) -> list[dict[str, Any]]:
     ``unknown`` (pruned, or never recorded)."""
     refs = [r for r in refs if r][:STATUS_MAX_REFS]
     found: dict[str, Any] = {}
+    unreadable = False
+    saving = {t for r, t in _saving.items() if r in refs}
+    if saving:
+        await asyncio.wait(saving, timeout=2.0)
     if refs:
         try:
             async with session_scope() as s:
                 rows = (await s.execute(text(
-                    f"SELECT {_COLS} FROM held_announcements WHERE ref = ANY(:refs)"),
+                    f"SELECT {_COLS}, outcome IS NULL AND expires_at < now() - interval '2 minutes' AS stale "
+                    "FROM held_announcements WHERE ref = ANY(:refs)"),
                     {"refs": refs})).mappings().all()
             found = {r["ref"]: r for r in rows}
         except Exception as e:  # noqa: BLE001
+            unreadable = True
             log.debug("held announcements: status unreadable: %s", type(e).__name__)
     out = []
     for ref in refs:
         row = found.get(ref)
-        if row is None:
-            out.append({"ref": ref, "room_id": None, "state": "unknown", "notice": None})
+        if row is None or row["stale"]:
+            # Unreadable now: still waiting, so the caller asks again.
+            state = "waiting" if unreadable else "unknown"
+            out.append({"ref": ref, "room_id": None, "state": state, "notice": None})
             continue
         state = {None: "waiting", "said": "said", "dropped": "not_said"}[row["outcome"]]
         out.append({
@@ -265,7 +284,11 @@ async def _tell_room(app: Any, row: dict[str, Any], words: str) -> bool:
     except Exception as e:  # noqa: BLE001
         if type(e).__name__ == "AnnounceInterrupted":
             return True
-        return getattr(e, "reason", None) in ("unsupported", "quiet_hours")
+        reason = getattr(e, "reason", None)
+        if reason not in ("unsupported", "quiet_hours"):
+            return False
+        log.warning("intercom: room=%s can't be told a held announcement was not said: %s",
+                    row["ask_room"], reason)
     return True
 
 

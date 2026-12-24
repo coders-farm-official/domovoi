@@ -9477,6 +9477,9 @@ class StreamSession:
             if muted is not None:
                 muted._call_mic_muted_until = float("inf")
 
+            self._announce_audio_at = 0.0
+            self._announce_audio_sec = 0.0
+            self._announce_all_sent = False
             task = asyncio.create_task(
                 self._send_announcement(
                     text, sentences, first_pcm, sr, a_engine, a_voice,
@@ -9571,8 +9574,10 @@ class StreamSession:
                 _say_held_announcements(self.ws.app, self.room_id),
                 name=f"announce-held-{self.room_id}")
         person = extra["kind"] == "user"
-        alike = [i for i in queue if (i["extra"]["kind"] == "user") is person]
-        if len(alike) >= (HELD_ANNOUNCE_MAX if person else HELD_NOTICE_MAX):
+        # Never the one being said right now.
+        alike = [i for i in queue
+                 if (i["extra"]["kind"] == "user") is person and not i.get("saying")]
+        if alike and len(alike) >= (HELD_ANNOUNCE_MAX if person else HELD_NOTICE_MAX):
             queue.remove(alike[0])
             _held_dropped(self.ws.app, self.room_id, alike[0], "too many waiting", "too_many")
         item = {"text": text, "extra": extra, "at": time.monotonic()}
@@ -9697,9 +9702,6 @@ class StreamSession:
         shutdown lands here: uvicorn closes every satellite socket before
         the teardown, often while a first sentence is synthesizing."""
         tts = get_tts_client()
-        self._announce_audio_at = 0.0
-        self._announce_audio_sec = 0.0
-        self._announce_all_sent = False
         # 1.5.0: a timer, an alarm or an announcement in a room with several
         # devices plays from every speaker, on the synced playout. Never
         # while the room is on a call: the satellite in it would get it too.
@@ -11331,6 +11333,7 @@ async def _say_held_announcements(app: Any, room_id: str) -> None:
             sess = (getattr(app.state, "active_sessions", None) or {}).get(room_id)
             if sess is None or sess.announce_block() is not None:
                 continue
+            item["saying"] = True
             try:
                 await sess.announce(item["text"], defer_to_capture=True, **item["extra"])
             except AnnounceNotStarted as e:
@@ -11354,7 +11357,9 @@ async def _say_held_announcements(app: Any, room_id: str) -> None:
                             room_id, type(e).__name__)
                 await asyncio.sleep(HELD_ANNOUNCE_RETRY_SEC)
                 continue
-            # The cap may have dropped it from the front meanwhile.
+            finally:
+                item.pop("saying", None)
+            # Another may be at the front by now.
             if queue and queue[0] is item:
                 queue.popleft()
             if item.get("record") is not None:

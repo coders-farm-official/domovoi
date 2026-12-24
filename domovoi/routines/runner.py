@@ -256,17 +256,23 @@ async def _run_steps(
         steps.append(entry)
         if not step_ok and step.get("stop_on_fail"):
             stopped = True
-    result, detail = summarise(steps)
+    result, detail = summarise(steps, stopped)
     return RunOutcome(result, detail, steps, reply, held)
 
 
-def summarise(steps: list[dict[str, Any]]) -> tuple[str, str]:
+def summarise(steps: list[dict[str, Any]], stopped: bool | None = None) -> tuple[str, str]:
     """A run's ``result`` and ``detail``, from its steps' outcomes."""
     worked = sum(1 for s in steps if s.get("status") == "ok")
     failed = sum(1 for s in steps if s.get("status") == "failed")
-    stopped = any(s.get("status") == "not_run" for s in steps)
+    not_run = any(s.get("status") == "not_run" for s in steps)
+    if stopped is None:
+        stopped = not_run
     ran = worked + failed
-    if failed == 0:
+    if failed == 0 and not_run:
+        # Its held line was said after all, but the routine had stopped.
+        result = "partial"
+        detail = "The routine stopped before its last steps ran."
+    elif failed == 0:
         result = "ok"
         detail = "" if ran else "Every step's condition said to skip it."
     elif worked == 0 or stopped:
