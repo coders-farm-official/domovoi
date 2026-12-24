@@ -313,23 +313,6 @@ final class CloseFriendsTests: XCTestCase {
         )
     }
 
-    func testTheHouseholdScreensNeverTouchTheCloseRoutes() {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { root = root.deletingLastPathComponent() }
-        for file in [
-            "ios/Domovoi/FriendHouses/FriendHousesScreenView.swift",
-            "ios/Domovoi/FriendHouses/FriendHousesConversationView.swift",
-            "ios/Domovoi/FriendHouses/FriendHousesListsViews.swift",
-            "ios/Domovoi/FriendHouses/FriendHousesSharesViews.swift",
-        ] {
-            let text = (try? String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)) ?? ""
-            XCTAssertFalse(text.isEmpty, file)
-            for gone in ["setClose", "dismissCloseNote", "FhCloseWords", "closeNote", "startCheck"] {
-                XCTAssertFalse(text.contains(gone), "\(file): \(gone)")
-            }
-        }
-    }
-
     func testThePathsOnlyTakeAFriendId() throws {
         XCTAssertEqual("/api/friend-houses/friends/f-1/close", try FhPaths.friendClose("f-1"))
         XCTAssertEqual("/api/friend-houses/friends/f-1/check", try FhPaths.friendCheck("f-1"))

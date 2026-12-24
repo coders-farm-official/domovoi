@@ -353,6 +353,66 @@ const PluginAiOffNotice = () => {
   return <ToastNotice text={text} tone="warn" onDismiss={() => setText(null)}/>;
 };
 
+/* Announcements held for a room's call: the announce answer's `held` refs
+ * are kept in this browser until the server says how each ended, and one
+ * never said stays on screen ("Your announcement for the kitchen wasn't
+ * said: the call ran too long.") until dismissed. A closed tab hears it
+ * the next time the dashboard opens (within a day). */
+const HELD_ANNOUNCE_KEY = 'domovoi-held-announcements';
+const HELD_ANNOUNCE_EVENT = 'domovoi:held-announcements';
+const HELD_ANNOUNCE_POLL_MS = 15 * 1000;
+const readHeldAnnouncements = () => {
+  try {
+    const v = JSON.parse(localStorage.getItem(HELD_ANNOUNCE_KEY) || '[]');
+    return Array.isArray(v) ? v.filter((r) => typeof r === 'string') : [];
+  } catch { return []; }
+};
+const writeHeldAnnouncements = (refs) => {
+  try { localStorage.setItem(HELD_ANNOUNCE_KEY, JSON.stringify(refs.slice(-20))); } catch { /* private window */ }
+};
+const watchHeldAnnouncements = (held) => {
+  const refs = Object.values(held || {}).filter((r) => typeof r === 'string');
+  if (!refs.length) return;
+  writeHeldAnnouncements([...readHeldAnnouncements(), ...refs]);
+  window.dispatchEvent(new CustomEvent(HELD_ANNOUNCE_EVENT));
+};
+const HeldAnnouncementNotices = () => {
+  const [notices, setNotices] = React.useState([]);
+  React.useEffect(() => {
+    let timer = null;
+    let gone = false;
+    let busy = false;
+    const check = async () => {
+      clearTimeout(timer);
+      const refs = readHeldAnnouncements();
+      if (gone || busy || !refs.length) return;
+      busy = true;
+      try {
+        const q = refs.map((r) => `ref=${encodeURIComponent(r)}`).join('&');
+        const got = await apiGet(`/api/satellites/announcements/held?${q}`, { quiet: true });
+        const ended = (got?.announcements || []).filter((a) => a.state !== 'waiting');
+        const done = new Set(ended.map((a) => a.ref));
+        writeHeldAnnouncements(readHeldAnnouncements().filter((r) => !done.has(r)));
+        const unsaid = ended.filter((a) => a.state === 'not_said' && a.notice);
+        if (!gone && unsaid.length) setNotices((cur) => [...cur, ...unsaid]);
+      } catch { /* signed out or unreachable: asked again */ }
+      busy = false;
+      if (!gone && readHeldAnnouncements().length) timer = setTimeout(check, HELD_ANNOUNCE_POLL_MS);
+    };
+    check();
+    window.addEventListener(HELD_ANNOUNCE_EVENT, check);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      window.removeEventListener(HELD_ANNOUNCE_EVENT, check);
+    };
+  }, []);
+  return notices.map((n) => (
+    <ToastNotice key={n.ref} text={n.notice} tone="warn"
+                 onDismiss={() => setNotices((cur) => cur.filter((x) => x.ref !== n.ref))}/>
+  ));
+};
+
 /* ---- the internet answer (INTERNET_ACCESS, Settings → Privacy → Internet) ----
  * The household says once whether this box has internet: '' (not
  * answered yet — today's behaviour), 'always', 'sometimes' or 'never'.
@@ -557,6 +617,25 @@ const readRouteTab = (route, page, tabs, fallback) => {
  * entry; Back, Forward and a link to another tab of this page move the tab
  * here; `rest` holds the markers after the tab (['setup']). An address for
  * another page leaves the tab alone (the page is on its way out). */
+/* A choice this browser remembers (a list's sort): React state kept in
+ * localStorage under `key`. Only a value in `allowed` is ever returned, so
+ * an old or hand-edited one is the default again; a browser that keeps
+ * nothing (private window) just doesn't remember. */
+const usePersistedState = (key, fallback, allowed) => {
+  const [value, setValue] = React.useState(() => {
+    try {
+      const v = localStorage.getItem(key);
+      if (v != null && allowed.includes(v)) return v;
+    } catch { /* not kept */ }
+    return fallback;
+  });
+  const set = React.useCallback((v) => {
+    setValue(v);
+    try { localStorage.setItem(key, v); } catch { /* not kept */ }
+  }, [key]);
+  return [value, set];
+};
+
 const useRouteTab = (page, tabs, fallback) => {
   const tabsRef = React.useRef(tabs);
   tabsRef.current = tabs;
@@ -5787,7 +5866,7 @@ Object.assign(window, {
   SHARED_SCREEN_HIDDEN, useSharedScreen,
   PHONE_BAR_DEFAULT, PHONE_BAR_MAX, PHONE_BAR_MIN, PhoneBarStore, usePhoneBar, phoneBarRoutes, phoneBarEdit,
   SETTINGS_TAB_ROUTES, PAGE_ROUTE_MOVES, settingsTabRoute, resolveRoute, routeParts, routePage, currentRoute,
-  readRouteTab, useRouteTab, tabSlug, settingsTabHref, openSettingsTab, SETUP_ROUTE, ACOUSTID_KEY_ROUTE,
+  readRouteTab, useRouteTab, usePersistedState, tabSlug, settingsTabHref, openSettingsTab, SETUP_ROUTE, ACOUSTID_KEY_ROUTE,
   SetupCodeWhere, useHostKind,
   relTime, fmtDur, webHref, LoginModal, PairModal, AuthModalHost,
   FirstRun, welcomeShows, FirstRunWelcome, FirstRunAllSet, copyToClipboard,
@@ -5799,6 +5878,8 @@ Object.assign(window, {
   DeleteConfirmDialog, useDeleteConfirm, askConfirm, askPrompt, TrustServerPrompt, WriteBlockedNotice,
   CaptureChip, useAdminSignedIn, adminReloadState, useAdminReloadState, AdminSignedOutNotice,
   PluginAiOffNotice,
+  HeldAnnouncementNotices,
+  watchHeldAnnouncements,
   TimerFireAlerts,
   CoverArt, libraryCoverUrl, coverMisses, coverVersions, creditedWith,
   coverBucket, coverUrlAtSize, coverMissKey, coverMissed,

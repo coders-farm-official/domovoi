@@ -42,6 +42,14 @@ def _one(path: str, pattern: str) -> str:
     return found[0]
 
 
+def test_the_mac_ollama_is_the_linux_one() -> None:
+    """mac-installer PLAN 4.3: "Mac and Linux keep one Ollama version, bumped
+    together"."""
+    linux = _one("docs/LINUX_HOST.md", r"^OLLAMA_VERSION=([0-9.]+)$")
+    assert _one("mac/installer/pins.conf", r"^OLLAMA_VERSION=(.*)$") == linux
+    assert f"/v{linux}/ollama-darwin.tgz" in _one("mac/installer/pins.conf", r"^OLLAMA_URL=(.*)$")
+
+
 def test_the_server_copies_match_pyproject() -> None:
     version = _pyproject_version()
     copies = {

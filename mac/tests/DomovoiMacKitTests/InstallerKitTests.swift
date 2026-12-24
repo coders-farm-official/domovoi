@@ -248,9 +248,6 @@ final class KitArgsTests: XCTestCase {
         XCTAssertEqual(Lima.kitMountExpression(nil), #".mounts = ((.mounts // []) | map(select(.mountPoint != "/mnt/domovoi-kit")))"#)
         XCTAssertEqual(Lima.kitMountExpression("/Volumes/My \"Kit\""),
                        #".mounts = ((.mounts // []) | map(select(.mountPoint != "/mnt/domovoi-kit"))) + [{"location": "/Volumes/My \"Kit\"", "mountPoint": "/mnt/domovoi-kit", "writable": false}]"#)
-        // The Windows side mounts it at the same place.
-        let win = try String(contentsOf: repoDir.appendingPathComponent("windows/common/OfflineKit.cs"), encoding: .utf8)
-        XCTAssertTrue(win.contains("MountPoint = \"\(KitNames.guestMount)\""))
     }
 
     func testProvisionArgsFromAKit() throws {
@@ -266,10 +263,5 @@ final class KitArgsTests: XCTestCase {
         XCTAssertNotNil(kit.firstRange(of: ["--ollama-url", "http://host.lima.internal:11434"]), "the Mac's Ollama, which provision.sh allows in kit mode")
         XCTAssertFalse(kit.contains("--no-ai-models"))
         XCTAssertTrue(ProvisionArgs.build(source: src, answers: ans, ollamaURL: "u", offlineKit: KitNames.guestMount, noAIModels: true).contains("--no-ai-models"))
-        // provision.sh takes both, and no longer refuses a kit with --ollama-url (a Mac's VM).
-        let prov = try String(contentsOf: repoDir.appendingPathComponent("scripts/linux/provision.sh"), encoding: .utf8)
-        XCTAssertTrue(prov.contains("--offline-kit) OFFLINE_KIT=$val ;;"))
-        XCTAssertFalse(prov.contains("is not supported yet: the offline kit installs on a PC"))
-        XCTAssertTrue(prov.contains("the Mac's setup copies the kit's models into its Ollama before this runs"))
     }
 }

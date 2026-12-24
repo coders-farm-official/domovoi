@@ -491,7 +491,7 @@ struct ShellScrollAwayChrome: ViewModifier {
     /// here and in ``WorkspaceView/stack``: review 2's sabotage took the
     /// branch off this body and the size gate off that `if` together, and no
     /// check that runs on Windows read either. Both bodies are read as source
-    /// now, by `ShellFoldViewBodyTests` — a nil title here is "the header is
+    /// now, by `domovoi/tests/test_ios_source_rules.py` — a nil title here is "the header is
     /// not in the bar", which this body has to say to the bar **out loud**
     /// rather than by falling silent (see ``body(content:)``).
     ///
@@ -578,7 +578,7 @@ struct ShellScrollAwayChrome: ViewModifier {
     /// state does not survive the boundary either. It is left alone here
     /// deliberately: removing that branch means a `NavigationStack`, and so a
     /// navigation bar, on every tab of the unpaired shell at every size, which
-    /// `ShellFoldViewBodyTests.testTheLocalShellWrapsATabOnlyWhenTheHeaderGoesInside`
+    /// `domovoi/tests/test_ios_source_rules.py`
     /// pins on purpose. It is recorded in this batch's integration notes
     /// rather than fixed in the same change.
     func body(content: Content) -> some View {
@@ -673,14 +673,14 @@ struct ShellScrollAwayChrome: ViewModifier {
                     // N2). With the branch gone the clause is the only thing
                     // left saying "the fold put the header in the bar", and
                     // without it this draws a pill beside `ShellTopBar`'s own
-                    // on every screen at every size. `ShellFoldViewBodyTests`
+                    // on every screen at every size. `domovoi/tests/test_ios_source_rules.py`
                     // was widened to require it rather than ban it, and says
                     // so where it reads this gate.
                     if title != nil, let pill {
                         HStack(spacing: 0) {
                             ShellPillToolbarButton(pill: pill, onTap: onPill)
                             // After the pill, so the pill's own gate stays the
-                            // `if` nearest it (`ShellFoldViewBodyTests`).
+                            // `if` nearest it (`domovoi/tests/test_ios_source_rules.py`).
                             if let admin {
                                 AdminBadgeButton(badge: admin, onTap: onAdmin)
                             }

@@ -802,7 +802,10 @@ Settings → System → Health → **This PC** sets):
   2; inside WSL, never more than the VM's processors);
 - on a GPU box whose voice models sit on the card (`/api/ps`), the card's
   free memory instead (`nvidia-smi`); 4 there is kept where the installer
-  gave it. A check that finds the voice models unloaded can't tell card
+  gave it. A voice model that isn't loaded there must still fit beside the
+  loaded one (its weights and its windows), or the number comes down:
+  otherwise the two swap in and out on every turn (a 12 GB card can't keep
+  both at 4). A check that finds the voice models unloaded can't tell card
   from processor and never lowers the number.
 
 A new number must come out the same on two checks in a row. Going down,
@@ -865,6 +868,11 @@ cards). Setup, a repair and a Mac update each write it into Ollama's job.
 ## What about the integrated GPU?
 
 Tempting, and mostly not worth it yet.
+
+If a Linux server has AMD or Intel graphics and no NVIDIA card, the Models
+page and the wake-word training card say so: speech recognition and
+wake-word training can't use it. (On Windows and macOS, Domovoi's Linux
+system can't see which card the computer has, so nothing is said there.)
 
 - **Whisper / faster-whisper** goes through CTranslate2, which supports
   CUDA and CPU. Not ROCm, not Vulkan, not Intel Arc. Your iGPU cannot run

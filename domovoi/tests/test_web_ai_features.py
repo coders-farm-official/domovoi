@@ -381,6 +381,18 @@ SCENARIOS: dict[str, dict] = {
         "setup": "const __LS = {};\n" + _SANDBOX,
         "script": "h.render(); await h.settle(); return { text: h.text().join(' ') };",
     },
+    "models_card_short_of_memory": {
+        "files": [COMPONENTS, "web/static/models.jsx"], "component": "AiFeaturesCard",
+        "props": {"ai": dict(_AI_OFF, memory_blocked="AI needs a computer with at least 16 GB of memory.")},
+        "fnProps": ["onSet"],
+        "setup": "const __LS = {};\n" + _SANDBOX,
+        "script": """
+          h.render(); await h.settle();
+          const text = h.text().join(' ');
+          const on = h.findAll({ type: 'button', text: 'turn on' });
+          return { text, disabled: on.map((b) => !!b.props.disabled) };
+        """,
+    },
     "models_card_all_missing_on": {
         "files": [COMPONENTS, "web/static/models.jsx"], "component": "AiFeaturesCard",
         "props": {"ai": dict(_AI_OFF, enabled=True)},
@@ -501,6 +513,12 @@ def test_the_models_card_says_what_off_means_and_what_on_downloads(driven) -> No
     assert "about 2.0 GB" in out["asking"] and "about 1.9 GB" in out["asking"]
     assert "download about 6.4 GB and turn on" in out["asking"]
     assert [c["name"] for c in out["sets"]] == ["onSet"]
+
+
+def test_a_computer_short_of_memory_says_why_beside_a_disabled_button(driven) -> None:
+    out = driven["models_card_short_of_memory"]
+    assert "at least 16 GB of memory. After adding memory, turn AI on here." in out["text"]
+    assert out["disabled"] == [True]
 
 
 def test_turning_it_off_is_one_press(driven) -> None:

@@ -159,6 +159,14 @@ namespace Domovoi.Windows.Tray
                         WriteStream(dest, hashing);
                         hashes[f.Dest] = hashing.Hex();
                     }
+                    // What was checked against the house's signature, and
+                    // nothing swapped in since (CardZip.Check).
+                    string signed;
+                    if (pkg.EntryHashes.TryGetValue(f.Entry, out signed) && hashes[f.Dest] != signed)
+                    {
+                        File.Delete(dest);
+                        throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
+                    }
                     if (f.Entry == "domovoi/payload.tar.gz" && hashes[f.Dest] != pkg.PayloadSha256)
                         throw new CardWriteException("The room software in the zip is damaged (its SHA-256 doesn't match). Download the card files again.");
                     result.Written.Add(f.Dest.Replace('\\', '/'));

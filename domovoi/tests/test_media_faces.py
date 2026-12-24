@@ -588,7 +588,10 @@ async def fh(house, monkeypatch):
     F.set_engine(eng)
     monkeypatch.setattr(M, "ready", lambda base=None: True)
     async with session_scope() as s:
-        await s.execute(text("DELETE FROM household_settings WHERE key = :k"), {"k": F.STATE_KEY})
+        # The merge records and "no" answers too: ids restart after the
+        # truncate below, so an earlier test's would name this one's faces.
+        await s.execute(text("DELETE FROM household_settings WHERE key = ANY(:k)"),
+                        {"k": [F.STATE_KEY, F.MERGES_KEY, F.NOT_SAME_KEY]})
         sw = await switches.read(s)
         await switches.write(s, {**sw, "faces": True})
     R.register(F.FaceAnalyser())

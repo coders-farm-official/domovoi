@@ -596,22 +596,33 @@ async def test_a_slow_turn_tells_the_satellite_it_is_still_working(
     monkeypatch, fast_limits, no_identify, db_session,
 ) -> None:
     monkeypatch.setattr(streaming, "WORKING_EVERY_SEC", 0.1)
-    monkeypatch.setattr(turn_watchdog, "routing_cap", lambda: 5.0)
+    # fast_limits' caps are for the tests that want a timeout: here a slow
+    # runner must not stall the turn before (or in) routing.
+    monkeypatch.setattr(settings, "voice_stt_timeout_min_sec", 20.0)
+    monkeypatch.setattr(settings, "voice_stt_timeout_max_sec", 20.0)
+    monkeypatch.setattr(settings, "voice_reply_timeout_sec", 30.0)
+    monkeypatch.setattr(turn_watchdog, "routing_cap", lambda: 30.0)
     monkeypatch.setattr(streaming, "get_whisper_client", lambda: _Whisper("how far is the moon"))
+    ws = _FakeWS()
+
+    def beats() -> list[dict]:
+        return [f for f in ws.sent_text if f.get("type") == "working"]
 
     async def _route(intent, ctx, session):
-        await asyncio.sleep(0.45)
+        # As slow as it takes for two beats sent from routing (not a fixed
+        # sleep, which a loaded runner's timers outlast).
+        async with asyncio.timeout(20):
+            while sum(f["stage"] == STAGE_REPLY for f in beats()) < 2:
+                await asyncio.sleep(0.01)
         raise RuntimeError("stop here")
 
     monkeypatch.setattr(streaming, "route", _route)
-    ws = _FakeWS()
     sess = StreamSession(ws, "wd-beat")  # type: ignore[arg-type]
-    await asyncio.wait_for(sess._process_utterance(PCM_1S, trigger="wake_word"), 10)
-    beats = [f for f in ws.sent_text if f.get("type") == "working"]
-    assert len(beats) >= 2 and beats[-1]["stage"] == STAGE_REPLY
-    n = len(beats)
+    await asyncio.wait_for(sess._process_utterance(PCM_1S, trigger="wake_word"), 30)
+    assert len(beats()) >= 2 and beats()[-1]["stage"] == STAGE_REPLY
+    n = len(beats())
     await asyncio.sleep(0.3)
-    assert len([f for f in ws.sent_text if f.get("type") == "working"]) == n, "the beat stops with the turn"
+    assert len(beats()) == n, "the beat stops with the turn"
 
 
 @requires_db

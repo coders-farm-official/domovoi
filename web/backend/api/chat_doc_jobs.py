@@ -888,8 +888,8 @@ def _drop(job: Job) -> None:
 
 
 #: Temporary folders a document read leaves while it runs (runner.extract,
-#: /documents/extract): removed at boot and by the sweep when older than this.
-TEMP_PREFIXES = ("domovoi-docread-", "domovoi-docx-")
+#: /documents/extract, the sheet editor's worker): removed at boot and by the sweep when older than this.
+TEMP_PREFIXES = ("domovoi-docread-", "domovoi-docx-", "domovoi-sheet-")
 TEMP_MAX_AGE_SEC = 600
 
 

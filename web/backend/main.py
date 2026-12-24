@@ -24,7 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from domovoi import admin_auth
+from domovoi import admin_auth, host_kind, server_identity, web_hop
 from domovoi.config import settings
 from domovoi.transport_guard import (
     # Aliased: WEB-4 ships a SECOND body limiter
@@ -317,13 +317,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The poster and thumbnail worker (web/backend/api/media_thumbs.py):
     # "ready" goes out on the state socket; the failure marks written
     # before the worker are cleared once. Never fatal.
-    from web.backend.api import media_thumbs
+    from web.backend.api import media_thumbs, thumb_prefetch
 
     media_thumbs.WORKER.on_ready = broadcaster.broadcast
     try:
         await media_thumbs.boot()
     except Exception as e:  # noqa: BLE001 — a cache folder must not stop boot
         log.warning("media thumbs boot hook raised: %s", e)
+
+    # The newest photos' thumbnails, made ahead of anyone asking
+    # (web/backend/api/thumb_prefetch.py). Not under stubs.
+    if not settings.use_stubs:
+        thumb_prefetch.start()
 
     # ── Plugin host boot (design §5.1) ───────────────────────────────
     # 1. Install the web-process import guard: after this point, no NEW
@@ -390,6 +395,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         smart_memory.set_mode_reader(None)
         await short_address.SERVICE.stop()
         await chat_doc_jobs.shutdown()
+        await thumb_prefetch.stop()
         await chat_api.stop_unsent_sweeper()
         await claim_requests_api.stop_sweeper()
         # Co-editing rooms: last edits to Postgres, a version kept, sockets
@@ -494,6 +500,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Outside everything that reads the request: on a WSL host only, the scheme
+# an HTTPS proxy on the PC names (domovoi/web_hop.py).
+app.add_middleware(web_hop.ForwardedProtoMiddleware)
 
 
 # ─── Response headers (WEB-8) ─────────────────────────────────────────────
@@ -793,6 +803,8 @@ async def health(challenge: str | None = None) -> HealthResponse:
                     identity = core_identity_block(doc.get("identity"))
     except Exception:
         pass
+    if identity is not None and host_kind.is_wsl():
+        identity = own_identity_block(identity)
     # Not healthy: is its loop running at all? Any answer on /v1/alive says
     # it is (incident 2026-10-14: running but sick, or frozen, are two
     # different pages for the household).
@@ -826,6 +838,21 @@ def core_identity_block(raw: object) -> dict[str, str] | None:
         return None
     block = {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
     return block or None
+
+
+def own_identity_block(block: dict[str, str]) -> dict[str, str] | None:
+    """``block`` when it carries this house's key, else this house's own key
+    and fingerprint alone, read from the identity file beside the dashboard
+    (None without one). On a WSL host the Windows tray checks card zips with
+    this key, and whatever holds the core's loopback port while the core is
+    down must not get to choose it."""
+    own = server_identity.load_existing()
+    if own is None:
+        return None
+    mine = own.public_document()
+    if block.get("public_key") == mine["public_key"] and block.get("fingerprint") == mine["fingerprint"]:
+        return block
+    return mine
 
 
 # ─── WebSocket ────────────────────────────────────────────────────────────
@@ -1060,6 +1087,9 @@ def main() -> None:
         workers=1,
         # CORE-7: the same connection ceiling the core runs with.
         limit_concurrency=settings.max_concurrent_connections,
+        # Off on a WSL host, where loopback is every program on the Windows
+        # PC (domovoi/web_hop.py). Nothing relays to the dashboard there.
+        proxy_headers=web_hop.proxy_headers_enabled(),
     )
 
 

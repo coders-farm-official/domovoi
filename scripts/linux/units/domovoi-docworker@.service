@@ -1,0 +1,76 @@
+[Unit]
+# One document: read or drawn as a throwaway user with no network and no
+# view of the household's files or settings (domovoi/doc_sandbox/serve.py).
+Description=Domovoi document worker (one document)
+Documentation=file:///opt/domovoi/docs/LINUX_HOST.md
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+WorkingDirectory=/opt/domovoi
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 HOME=/tmp
+# numpy (loaded to read a spreadsheet) would start a thread per processor
+# and run into TasksMax= on a large machine.
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+ExecStart=/opt/domovoi/.venv/bin/python -m domovoi.doc_sandbox.serve
+# A user made for the run and gone with it: not the service user, not in the
+# docker group, no login. The service group only lets it read the code, which
+# the core writes 0640 (its UMask=0027); settings files are 0600.
+DynamicUser=yes
+SupplementaryGroups=domovoi
+UMask=0077
+# No network at all.
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+# Of the checkout, only the code, the venv and the icon printed pages carry,
+# with the settings file hidden; no homes, media, data or logs. An empty /run:
+# a socket there is a way out that PrivateNetwork= doesn't close (the name
+# resolver's would send DNS), and Docker's is there too.
+ProtectSystem=strict
+ProtectHome=tmpfs
+TemporaryFileSystem=/opt/domovoi:ro
+BindReadOnlyPaths=/opt/domovoi/domovoi /opt/domovoi/.venv
+BindReadOnlyPaths=-/opt/domovoi/web/static/assets/icon-192.png
+TemporaryFileSystem=/run:ro
+InaccessiblePaths=-/opt/domovoi/domovoi/.env
+InaccessiblePaths=-/srv -/mnt -/media -/run/media -/root
+InaccessiblePaths=-/var/lib -/var/log -/var/backups -/var/cache -/var/spool -/var/snap
+InaccessiblePaths=-/etc/domovoi -/etc/default/domovoi-update
+InaccessiblePaths=-/dev/shm
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+# Jobs running at once must not reach each other: each in its own process
+# numbers on systemd 257+ (older systemd ignores the line, and there
+# doc-sandbox.sh gives each instance a user of its own instead).
+PrivatePIDs=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+# Limits: the worker caps itself too (domovoi/doc_extract/limits.py).
+MemoryMax=3G
+TasksMax=64
+LimitFSIZE=4G
+RuntimeMaxSec=20min
+TimeoutStopSec=5
+KillMode=control-group
+# A worker that runs out of memory is ended alone, and the job answered.
+OOMPolicy=continue

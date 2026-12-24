@@ -34,7 +34,15 @@ Routes:
 * ``GET  /api/faces/people``: named people with faces, and unnamed groups
   (``?more=true`` adds the small ones).
 * ``GET  /api/faces/hidden`` (admin): hidden groups.
+* ``GET  /api/faces/suggestions``: pairs of groups to ask "same person?"
+  about (with a named person in one: admins only, who can merge those).
+* ``POST /api/faces/not-same``: ``{"faces": [a, b]}``, "no, two people"
+  (a named person's face: admin).
 * ``GET  /api/faces/groups/{group_id}``: a group's faces (a hidden one: admin).
+* ``GET  /api/faces/face/{face_id}/thumb``: the small square picture of one
+  face, for an ``<img>`` (``require_device_media``), made by the paced
+  thumbnail worker (204 until it is, like ``/api/images/thumb``). A hidden
+  group's: an admin, or with the ``k`` an admin-only listing gave.
 * ``GET  /api/faces/people/{person_id}/items``: photos and videos a person
   is in, with video moments (the search hook); paged by ``offset`` or
   ``cursor``, ``has_more`` / ``next_cursor`` say where it sits.
@@ -44,7 +52,10 @@ Routes:
 * ``POST /api/faces/face/{face_id}/not-this-person``: on a face confirmed
   for a named person, an admin or that person's own long-claimed device
   (R7-ROUTE-9).
-* ``POST /api/faces/merge``: ``{"into": group_id, "groups": [ids]}``.
+* ``POST /api/faces/merge``: ``{"into": group_id, "groups": [ids]}``; the
+  faces become confirmed, and the answer's ``undo`` puts it back.
+* ``POST /api/faces/merge/undo``: ``{"undo": id}`` (admin where the merge
+  touched a named or hidden group).
 * ``POST /api/faces/split``: ``{"face_ids": [ids]}``.
 * ``POST /api/faces/people/{person_id}/forget``: an admin, or the
   person's own device whose claim is older than their oldest confirmed
@@ -59,16 +70,27 @@ someone else.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
 import logging
+import os
+import secrets
+import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Path as PathParam, Query, Request
 from sqlalchemy import text
 
-from domovoi.admin_auth import require_device, require_device_read
+from domovoi import executors, image_safety
+from domovoi.admin_auth import require_device, require_device_media, require_device_read
+from domovoi.friend_houses import received_files
 from domovoi.media_understanding import face_models, faces, switches
 from web.backend.api import devices as devices_api
+from web.backend.api import images as images_api
+from web.backend.api import media_thumbs
 from web.backend.db import session_scope
 
 log = logging.getLogger(__name__)
@@ -97,6 +119,20 @@ async def refuse_shared_screen(request: Request) -> None:
 
 READ = [Depends(require_device_read), Depends(refuse_shared_screen)]
 WRITE = [Depends(require_device), Depends(refuse_shared_screen)]
+MEDIA = [Depends(require_device_media), Depends(refuse_shared_screen)]
+
+#: The face picture: square, this many pixels at most, the face box widened
+#: by this share of its longer side on each side.
+CROP_EDGE = 192
+CROP_PAD = 0.35
+
+#: A hidden group's face pictures are an admin's, and an ``<img>`` can't
+#: show an admin sign-in: the admin-only listings hand out ``k`` with each.
+_CROP_SECRET = secrets.token_bytes(32)
+
+
+def _hidden_key(face_id: int) -> str:
+    return hmac.new(_CROP_SECRET, str(int(face_id)).encode(), hashlib.sha256).hexdigest()[:32]
 
 
 async def _require_on(s: Any) -> None:
@@ -155,6 +191,10 @@ async def people(more: bool = Query(False)) -> dict[str, Any]:
     async with session_scope() as s:
         await _require_on(s)
         named = await faces.people_with_faces(s)
+        warnings = await faces.holder_warnings(s)
+        for p in named:
+            if p["id"] in warnings:
+                p["merged_warning"] = warnings[p["id"]]
         groups = await faces.unnamed_groups(s, more=more)
     return {"people": named, "groups": groups, "shown_min_faces": faces.SHOWN_MIN_FACES}
 
@@ -164,7 +204,19 @@ async def hidden_groups(request: Request) -> dict[str, Any]:
     await _require_admin(request, "see hidden groups")
     async with session_scope() as s:
         await _require_on(s)
-        return {"groups": await faces.unnamed_groups(s, hidden=True)}
+        groups = await faces.unnamed_groups(s, hidden=True)
+    for g in groups:
+        if g.get("cover"):
+            g["cover"]["k"] = _hidden_key(g["cover"]["face_id"])
+    return {"groups": groups}
+
+
+@router.get("/suggestions", dependencies=READ)
+async def suggestions(request: Request) -> dict[str, Any]:
+    admin = await devices_api.caller_is_admin(request)
+    async with session_scope() as s:
+        await _require_on(s)
+        return {"suggestions": await faces.suggestions(s, named=admin)}
 
 
 @router.get("/groups/{group_id}", dependencies=READ)
@@ -178,6 +230,8 @@ async def group(group_id: int, request: Request, limit: int = Query(200, ge=1, l
             raise _http(e) from None
     if out["hidden"]:
         await _require_admin(request, "see a hidden group")
+        for f in out["faces"]:
+            f["k"] = _hidden_key(f["face_id"])
     return out
 
 
@@ -200,6 +254,101 @@ async def person_items(person_id: int, confirmed: bool = Query(False),
     items = items[:limit]
     return {"person_id": person_id, "items": items, "has_more": more,
             "next_cursor": str(offset + len(items)) if more else None}
+
+
+# ─── one face's small picture ────────────────────────────────────────────
+
+
+def _crop(src: Path, dest: Path, box: list[float]) -> media_thumbs.Outcome:
+    """The square around one face (``box``: fractions of the upright
+    picture) as a WebP at ``dest``. A JPEG is decoded only as large as the
+    face needs."""
+    try:
+        from PIL import ImageOps
+    except ImportError:
+        return "retry"
+    tmp = dest.with_name(f"{dest.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        x, y, w, h = box
+        with image_safety.open_image(src, image_safety.LIBRARY_FORMATS) as im:
+            if im.format == "JPEG":
+                # The long edge the whole picture needs for the face's
+                # square to come out CROP_EDGE across; square, so it holds
+                # however the picture is turned.
+                need = int(CROP_EDGE / max(min(1.0, max(w, h) * (1 + 2 * CROP_PAD)), 0.01))
+                im.draft(None, (need, need))
+            up = ImageOps.exif_transpose(im)
+            W, H = up.size
+            side = min(max(w * W, h * H) * (1 + 2 * CROP_PAD), W, H)
+            left = min(max((x + w / 2) * W - side / 2, 0), W - side)
+            top = min(max((y + h / 2) * H - side / 2, 0), H - side)
+            face = up.resize((CROP_EDGE, CROP_EDGE) if side > CROP_EDGE else (max(int(side), 1),) * 2,
+                             box=(left, top, left + side, top + side))
+            if face.mode not in ("RGB", "RGBA"):
+                face = face.convert("RGB")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            face.save(tmp, "WEBP", quality=82)
+        os.replace(tmp, dest)
+        return "ok"
+    except image_safety.PictureRefused:
+        return "failed"
+    except OSError as e:
+        return "retry" if e.errno is not None else "failed"
+    except Exception as e:  # noqa: BLE001 — any other decode failure ⇒ sentinel
+        log.debug("faces: crop failed: %s", type(e).__name__)
+        return "failed"
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@router.get("/face/{face_id}/thumb", dependencies=MEDIA)
+async def face_thumb(request: Request, face_id: int = PathParam(..., ge=1, le=2**62),
+                     k: str | None = Query(None, max_length=64)):
+    """``204`` with ``no-store`` until the picture is made
+    (``media_thumbs.ready`` then names ``{"kind": "face", "path": "<id>"}``).
+    Never kept for good: the browser asks each time (``304`` while it is
+    the same), so a forgotten face or faces off stops being shown.
+
+    Only the database and the server's own cache folder are touched here:
+    the photo's drive is read by the job, off the event loop."""
+    async with session_scope() as s:
+        await _require_on(s)
+        row = (await s.execute(text(
+            "SELECT i.library_id, i.rel_path, i.size_bytes, i.mtime, f.box, COALESCE(g.hidden, false) "
+            "FROM media_faces f JOIN media_items i ON i.id = f.item_id "
+            "LEFT JOIN face_groups g ON g.id = f.group_id "
+            "WHERE f.id = :f AND i.kind = 'image' AND i.missing_since IS NULL"), {"f": face_id})).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such face")
+    library_id, rel, size_bytes, mtime, box, hidden = row
+    if hidden and not (k is not None and hmac.compare_digest(k.encode(), _hidden_key(face_id).encode())):
+        await _require_admin(request, "see a hidden group")
+    box = [float(x) for x in box]
+    key = faces.crop_key(library_id, rel, size_bytes, mtime, box)
+    out = faces.crops_dir() / f"{key}.webp"
+
+    async def make() -> media_thumbs.Outcome:
+        # The queue may run this after the face was forgotten.
+        async with session_scope() as s:
+            still = (await switches.read(s))["faces"] and (await s.execute(
+                text("SELECT 1 FROM media_faces WHERE id = :f"), {"f": face_id})).first() is not None
+        if not still:
+            return "retry"
+        try:
+            lib = await images_api._resolve_library(library_id)
+            target = await asyncio.to_thread(images_api._resolve_image, lib, rel)
+        except (HTTPException, OSError):
+            return "retry"
+        # A picture received from a friend house is never opened here (F2).
+        return await received_files.unless_received(
+            lib.id, lib.root_path, target, lambda: executors.run("pictures", _crop, target, out, box))
+
+    return media_thumbs.answer(
+        key=key, kind="face", out=out, sentinel=out.with_suffix(".none"), media_type="image/webp",
+        request_v=None, if_none_match=request.headers.get("if-none-match"), make=make,
+        ident={"kind": "face", "library_id": "", "path": str(face_id)},
+        est_bytes=min(int(size_bytes), media_thumbs.THUMB_READ_CAP),
+    )
 
 
 # ─── training ────────────────────────────────────────────────────────────
@@ -330,6 +479,21 @@ async def merge(request: Request, body: dict[str, Any] = Body(...)) -> dict[str,
             raise _http(e) from None
 
 
+@router.post("/merge/undo", dependencies=WRITE)
+async def undo_merge(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    undo = body.get("undo")
+    if not isinstance(undo, str) or not 1 <= len(undo) <= 64:
+        raise HTTPException(status_code=422, detail="send the undo from the merge")
+    async with session_scope() as s:
+        await _require_on(s)
+        try:
+            if await faces.merge_needs_admin(s, undo):
+                await _require_admin(request, "undo this merge")
+            return await faces.undo_merge(s, undo)
+        except faces.Refused as e:
+            raise _http(e) from None
+
+
 @router.post("/split", dependencies=WRITE)
 async def split(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     ids = _ids(body.get("face_ids"), "face_ids")
@@ -351,15 +515,42 @@ async def split(request: Request, body: dict[str, Any] = Body(...)) -> dict[str,
             raise _http(e) from None
 
 
+@router.post("/not-same", dependencies=WRITE)
+async def not_same(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    ids = _ids(body.get("faces"), "faces", most=2)
+    if len(set(ids)) != 2:
+        raise HTTPException(status_code=422, detail="faces must be two different faces")
+    async with session_scope() as s:
+        await _require_on(s)
+        rows = (await s.execute(text(
+            "SELECT COALESCE(f.person_id, g.person_id) FROM media_faces f "
+            "LEFT JOIN face_groups g ON g.id = f.group_id WHERE f.id = ANY(:ids)"), {"ids": ids})).all()
+        if len(rows) != 2:
+            raise HTTPException(status_code=404, detail="no such face")
+        if any(r[0] is not None for r in rows):
+            await _require_admin(request, "answer about a named person's faces")
+        # Only what could be asked: no hidden group, no friend's faces.
+        named = await devices_api.caller_is_admin(request)
+        if not await faces.is_askable(s, ids[0], ids[1], named=named):
+            raise HTTPException(status_code=409, detail="that isn't being asked any more")
+        try:
+            return await faces.not_same(s, ids[0], ids[1])
+        except faces.Refused as e:
+            raise _http(e) from None
+
+
 # ─── forget my face ──────────────────────────────────────────────────────
 
 
 @router.post("/people/{person_id}/forget", dependencies=WRITE)
-async def forget(person_id: int, request: Request) -> dict[str, Any]:
+async def forget(person_id: int, request: Request,
+                 body: dict[str, Any] | None = Body(None)) -> dict[str, Any]:
     """Forget one person's face: an admin, or that person's own claimed
     phone or browser (claim key, not a shared screen, claimed over 10
     minutes ago). Works with faces on or off (off, there is nothing left
-    but the denylist entry it adds when it can)."""
+    but the denylist entry it adds when it can). Where their faces include
+    another named person's, merged in within the day, it answers 409 with
+    that warning until sent ``{"confirm_merged": true}``."""
     from web.backend.api.music_listens import FRESH_CLAIM
 
     admin = await devices_api.caller_is_admin(request)
@@ -384,12 +575,18 @@ async def forget(person_id: int, request: Request) -> dict[str, Any]:
             # phone that claimed a person after their faces were confirmed
             # (or a person with none confirmed) needs an admin, so a
             # household token can't claim someone and erase them for good.
+            # Faces a merge moved are still theirs for this check.
             oldest = (await s.execute(text(
-                "SELECT min(created_at) FROM media_faces WHERE person_id = :p AND confirmed"),
-                {"p": person_id})).scalar()
+                "SELECT min(created_at) FROM media_faces WHERE (person_id = :p AND confirmed) OR id = ANY(:f)"),
+                {"p": person_id, "f": await faces.former_faces(s, person_id)})).scalar()
             if oldest is None or claimed >= oldest:
                 raise HTTPException(status_code=403, detail=NOT_LONG_CLAIMED_DETAIL.format(name=name))
+        warning = (await faces.holder_warnings(s)).get(person_id)
+        if warning and not (body and body.get("confirm_merged") is True):
+            raise HTTPException(status_code=409, detail=warning)
         out = await faces.forget_person(s, person_id)
+    # Again, now it is committed: a picture asked for meanwhile saw the face.
+    faces.drop_crops()
     log.info("faces: person %s forgotten (%s)", person_id, "admin" if admin else "their device")
     return {"person_id": person_id, **out}
 

@@ -15,7 +15,7 @@ import SwiftUI
 ///
 /// Every `Text` in this folder is `Text(verbatim:)`, the app's own words
 /// included, so the rule is one a source scan can hold the folder to
-/// (`FriendHousesPlainTextTests` in DomovoiKit), with no exceptions to argue
+/// (`domovoi/tests/test_ios_source_rules.py`), with no exceptions to argue
 /// about. Android's twin is `FhPlain` (`FriendHousesScreen.kt`).
 struct FhPlainText: View {
 

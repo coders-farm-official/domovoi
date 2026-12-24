@@ -430,6 +430,8 @@ If you see all three, the Pi is provisioned. Say the wake word once: the LED tur
 
 If you see the WebSocket connect immediately drop, or never see `server ready`, the Domovoi server isn't reachable from the Pi — check the server's firewall (port 6370 inbound from LAN) and `ping <server-ip-or-hostname>` from the Pi.
 
+If the server takes the connection but never gets to `server ready`, the satellite gives that connection up after `[health] ready_deadline_sec` (120 s), shows the no-server light and tries again. After three in a row it restarts itself, at most once an hour. The server's log says what it was doing.
+
 ### 6.7 Sudoers entry for the WiFi self-heal
 
 The satellite's WiFi watcher recovers the link when the satellite has lost the server AND nothing on the network answers: not the server's machine (a connection **refused** by it counts as an answer — that is the server restarting, and since 2026-10-12 it never makes a satellite rejoin the Wi-Fi), and not the router. It never touches a link carrying a live session. The recovery needs root, so we add a single sudoers entry — no password prompt, exactly that one command, no other arguments.

@@ -620,6 +620,7 @@ HOUSEHOLD_STATE_READS: dict[tuple[str, str], str] = {
     ("web", "/api/faces/status"): "whether faces are on, and how many faces and people",
     ("web", "/api/faces/people"): "the people with faces, and the unnamed groups",
     ("web", "/api/faces/hidden"): "the hidden (strangers') groups; admin inside",
+    ("web", "/api/faces/suggestions"): "which face groups look alike, with their faces",
     ("web", "/api/faces/groups/{group_id}"): "one group's faces: which photos, where in them",
     ("web", "/api/faces/people/{person_id}/items"): "every photo and video a person is in",
     ("web", "/api/faces/denylist"): "the forgotten faces' ids and dates; admin inside",
@@ -640,6 +641,8 @@ FACES_DEVICE_WRITES = [
     ("POST", "/api/faces/face/{face_id}/not-this-person"),
     ("POST", "/api/faces/merge"),
     ("POST", "/api/faces/split"),
+    ("POST", "/api/faces/not-same"),
+    ("POST", "/api/faces/merge/undo"),                      # admin inside
     ("POST", "/api/faces/people/{person_id}/forget"),
     ("DELETE", "/api/faces/denylist/{entry_id}"),           # admin inside
 ]
@@ -657,10 +660,16 @@ def test_faces_writes_are_the_device_tier_and_refuse_shared_screens(method, path
     assert faces_api.refuse_shared_screen in calls
 
 
+#: The face pictures an <img> loads: the media gate (test_media_cookie.py),
+#: which is the household read plus the dashboard's cookie.
+FACES_MEDIA_READS = {"/api/faces/face/{face_id}/thumb"}
+
+
 def test_every_faces_route_is_on_a_faces_list() -> None:
     from web.backend.api import faces as faces_api
 
     reads = {p for (a, p) in HOUSEHOLD_STATE_READS if p.startswith("/api/faces")}
+    reads |= FACES_MEDIA_READS
     writes = {p for _m, p in FACES_DEVICE_WRITES}
     for app_label, method, path, dep in ROUTES:
         if app_label != "web" or not path.startswith("/api/faces"):
@@ -1031,9 +1040,31 @@ def test_every_radio_mutation_sits_on_its_declared_tier() -> None:
     assert not wrong, f"(found, declared) tier mismatch: {wrong}"
 
 
+def test_radio_reads_of_what_the_house_listens_to_are_device_tier() -> None:
+    """The rest of radio's reads stay open: the stream a player loads by URL
+    (like the other audio streams), the sidebar's count, tuner state and the
+    import's progress (docs/SECURITY_PRIVACY.md)."""
+    import sys
+    from pathlib import Path
+
+    radio_dir = Path(__file__).resolve().parents[2] / "plugins" / "radio"
+    if str(radio_dir) not in sys.path:
+        sys.path.insert(0, str(radio_dir))
+    from domovoi.webkit import endpoint_tier, iter_plugin_routes
+    from domovoi_plugin_radio import web as radio_web
+
+    class _Ctx:
+        db_session_scope = None
+        core = None
+
+    device = {r.path for r in iter_plugin_routes([radio_web.build_router(_Ctx())])
+              if "GET" in (r.methods or set()) and endpoint_tier(r.endpoint) == "device"}
+    assert device == {"/search", "/stations", "/stations/{station_id}", "/recent", "/detections"}
+
+
 def test_radio_opens_nothing_to_the_whole_lan() -> None:
-    """The device tier is the floor for radio: no route answers a caller
-    who holds no credential at all."""
+    """The device tier is the floor for radio: no route that changes anything
+    answers a caller who holds no credential at all."""
     from domovoi.webkit import is_open_endpoint
 
     opened = [k for k, fn in _radio_mutations().items() if is_open_endpoint(fn)]

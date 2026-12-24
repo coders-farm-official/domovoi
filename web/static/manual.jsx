@@ -521,10 +521,13 @@ const umRing = (n, W, H, d) => {
   });
 };
 
-const umStageHeight = (W) => {
+// Tall enough for the `n` nodes round the middle one: umRing puts the
+// larger half of its rows above, and the middle is the stage's middle.
+const umStageHeight = (W, n) => {
   const d = umDims(W);
   if (!d.phone) return 560;
-  return 4 * (d.NH + 18) + d.NH + 32;   // seven nodes: two rows above, two below
+  const up = Math.max(1, Math.ceil(Math.ceil(n / 2) / 2));
+  return 2 * up * (d.NH + 18) + d.NH + 32;
 };
 
 /* ── the map ─────────────────────────────────────────────────────── */
@@ -547,10 +550,12 @@ const UmMap = ({ doc, visiblePieces, focus, away, onGo, nodeRefs }) => {
     return () => ro.disconnect();
   }, [away]);
 
-  const H = umStageHeight(W || 800);
   const d = umDims(W || 800);
   const centreTopic = doc.centre.opens;
   const ringTopics = doc.topics.filter((t) => t.id !== centreTopic);
+  const zoomed = focus ? doc.topics.find((t) => t.id === focus) : null;
+  const H = umStageHeight(W || 800, zoomed
+    ? zoomed.pieces.filter((p) => visiblePieces.has(p)).length : ringTopics.length);
 
   // World positions: the centre, the topics, every cluster's hub and pieces.
   const geo = React.useMemo(() => {

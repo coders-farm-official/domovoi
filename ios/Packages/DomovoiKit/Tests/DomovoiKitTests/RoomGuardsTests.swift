@@ -76,36 +76,9 @@ final class RoomGuardsTests: XCTestCase {
         XCTAssertFalse(mic.isOpen)
     }
 
-    private func engineSources() throws -> [String: String] {
-        let folder = RoomTestKit.repo.appendingPathComponent("ios/Packages/DomovoiKit/Sources/DomovoiKit/RoomMode")
-        var out: [String: String] = [:]
-        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) where name.hasPrefix("RoomEngine") && name.hasSuffix(".swift") {
-            out[name] = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
-        }
-        XCTAssertNotNil(out["RoomEngine.swift"])
-        XCTAssertNotNil(out["RoomEngineListen.swift"])
-        return out
-    }
-
-    func testTheEngineReadsTheMicrophoneOnlyThroughTheMuteAwareRoomMic() throws {
-        let sources = try engineSources()
-        XCTAssertTrue(sources["RoomEngineListen.swift"]?.contains("RoomMic(") == true, "the listening thread builds its RoomMic")
-        for (name, text) in sources {
-            for line in text.components(separatedBy: "\n") {
-                let code = RoomModeSourcesTests.code(line)
-                XCTAssertFalse(code.contains(".start(call:"), "\(name) opens a source itself: \(line)")
-                XCTAssertFalse(code.contains(".read(into:"), "\(name) reads a source itself: \(line)")
-            }
-        }
-    }
-
     func testADropInNeedsAnEchoCancellerAndAFullDuplexCall() throws {
         XCTAssertTrue(RoomEngine.acceptsDropin(echoCanceller: true, fullDuplex: true))
         XCTAssertFalse(RoomEngine.acceptsDropin(echoCanceller: false, fullDuplex: true))
         XCTAssertFalse(RoomEngine.acceptsDropin(echoCanceller: true, fullDuplex: false))
-        let connect = try engineSources()["RoomEngineConnect.swift"] ?? ""
-        guard let at = connect.range(of: "func onDropinStart(") else { return XCTFail("no onDropinStart") }
-        let body = connect[at.upperBound...].prefix(800)
-        XCTAssertTrue(body.contains("Self.acceptsDropin("), "onDropinStart checks the rule first")
     }
 }

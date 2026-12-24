@@ -389,6 +389,8 @@ async def stream(
     download: bool = Query(False),
 ):
     """Range/206 playback (or attachment with ``?download=1``) of one video."""
+    # Someone is watching: work ahead of time waits (thumb_prefetch).
+    media_thumbs.WORKER.note_streaming()
     lib = await _resolve_library(library_id)
     target = _resolve_video(lib, path)
     name = safe_download_name(target.name, fallback="video") if download else None

@@ -143,6 +143,8 @@ async def patch_editable_config(body: ConfigUpdateRequest, request: Request):
     payload: dict = {"changes": body.changes}
     if body.follow_internet:
         payload["follow_internet"] = body.follow_internet
+    if body.plugin:
+        payload["plugin"] = body.plugin
     status, answer = await post_admin(
         "/v1/admin/config",
         payload,
