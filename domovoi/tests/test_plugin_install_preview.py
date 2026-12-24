@@ -364,7 +364,8 @@ def test_bundled_radio_opts_nothing_out() -> None:
 
 def test_bundled_radio_lists_its_device_tier_routes() -> None:
     """What the trust screen would show for radio: the everyday mutations
-    on the device tier, the FCC import absent (admin default)."""
+    and the reads of what the house listens to on the device tier, the FCC
+    import absent (admin default)."""
     found = {
         (e["process"], e["method"], e["path"])
         for e in scan_device_endpoints(REPO_ROOT / "plugins" / "radio" / "domovoi_plugin_radio")
@@ -378,6 +379,11 @@ def test_bundled_radio_lists_its_device_tier_routes() -> None:
         ("core", "POST", "/stations/{station_id}/resolve-simulcast"),
         ("web", "POST", "/stations/{station_id}/play-in-room"),
         ("core", "POST", "/stations/{station_id}/play-in-room"),
+        ("web", "GET", "/search"),
+        ("web", "GET", "/stations"),
+        ("web", "GET", "/stations/{station_id}"),
+        ("web", "GET", "/recent"),
+        ("web", "GET", "/detections"),
     }
 
 

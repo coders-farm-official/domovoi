@@ -10,12 +10,6 @@ final class PinsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(OllamaVersion(p.ollamaVersion)!, p.ollamaMinimum)
     }
 
-    func testTheOllamaPinIsTheLinuxOne() throws {
-        let p = try Pins.load(macDir.appendingPathComponent("installer/pins.conf"))
-        let doc = try String(contentsOf: repoDir.appendingPathComponent("docs/LINUX_HOST.md"), encoding: .utf8)
-        XCTAssertTrue(doc.contains("\nOLLAMA_VERSION=\(p.ollamaVersion)\n"), "docs/LINUX_HOST.md pins another Ollama")
-    }
-
     let good = """
     LIMA_VERSION=2.2.1
     LIMA_URL=https://example.org/v2.2.1/lima.tar.gz

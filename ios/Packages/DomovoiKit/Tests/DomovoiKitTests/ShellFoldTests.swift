@@ -7,7 +7,7 @@ import XCTest
 /// inline-fallback guard.
 ///
 /// The three view *bodies* that draw answer 29's answer are read separately,
-/// by `ShellFoldViewBodyTests` — this file reads the rule, and a rule with a
+/// by `domovoi/tests/test_ios_source_rules.py` — this file reads the rule, and a rule with a
 /// reading and two call sites without one is what review 3 caught.
 ///
 /// ### Why this file exists at all
@@ -302,7 +302,7 @@ final class ShellFoldTests: XCTestCase {
     ///
     /// It is only half the reading, and review 3 proved it: re-applying
     /// review 2's own sabotage — the two **view bodies**, rule untouched —
-    /// left this file 18 of 18 green. `ShellFoldViewBodyTests` is the other
+    /// left this file 18 of 18 green. `domovoi/tests/test_ios_source_rules.py` is the other
     /// half; it reads the three bodies as source text and fails on that
     /// sabotage. A train is still what reads the real screens.
     func testTheHeaderIsABarBelowTheAccessibilitySizesAndATitleAbove() {

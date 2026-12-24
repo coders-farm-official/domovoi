@@ -2157,6 +2157,11 @@ const VersionSection = () => {
         </div>
       )}
       {lastUpdate && <LastUpdateWarnings lastUpdate={lastUpdate}/>}
+      {core && core.document_worker_trouble && (
+        <div className="version-document-trouble" style={{ padding: '0 16px 12px', fontSize: 12, color: 'var(--warn-ink)' }}>
+          {core.document_worker_trouble}
+        </div>
+      )}
       {notInstalled && mode !== 'busy' && (
         // R7F-UPDATE-1: the update was refused, and the checkout is a
         // commit the update unit never installed. The offer is an admin's;
@@ -3227,6 +3232,19 @@ const InternetPanel = () => {
 
 const WAKE_MIN_CLIPS = 15;   // mirrors settings.wake_word_min_clips (default)
 
+/* A refused wake-word action as one sentence, never the raw reply. null when
+ * the sign-in prompt already says it. */
+const wakeErrorText = (e) => {
+  if (isInternetOffError(e)) return INTERNET_OFF_MESSAGE;
+  if (e && (e.deviceBlocked || e.authCancelled)) return mutationErrorText(e, 'Save', { kept: false });
+  if (isAuthFailure(e)) return null;
+  const d = e && e.detail && e.detail.detail;
+  if (typeof d === 'string' && d) return d;
+  if (Array.isArray(d)) return "Check the name and the words to say: use letters, numbers, spaces and , . ' - only.";
+  if (e && e.status) return `Domovoi couldn’t do that (error ${e.status}). Try again in a moment.`;
+  return 'Couldn’t reach Domovoi. Check the connection and try again.';
+};
+
 const _wakeFieldStyle = {
   font: 'inherit', fontSize: 13, padding: '7px 10px', borderRadius: 'var(--r-sm)',
   border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--fg)',
@@ -3370,7 +3388,7 @@ const WakeClipGrid = ({ wid, wname, canScore, canDeleteAll = true, fire }) => {
   const act = async (fn, okMsg) => {
     setBusy(true);
     try { await fn(); if (okMsg) fire(okMsg); await refresh(); }
-    catch (e) { fire(`failed: ${e.message || e}`); }
+    catch (e) { const why = wakeErrorText(e); if (why) fire(why); }
     finally { setBusy(false); }
   };
   const toggle = (c, selected) =>
@@ -3575,7 +3593,7 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 14px',
                   borderBottom: '1px solid var(--border-soft)' }}>
       {/* Top line — name, phrase, status, clip count, threshold */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         {editing ? (
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus
                  onKeyDown={(e) => e.key === 'Enter' && saveName()}
@@ -3869,24 +3887,34 @@ const AddWakeWord = ({ onAdd, preview, fire, trainable = true }) => {
   const [name, setName] = React.useState('');
   const [phrase, setPhrase] = React.useState('');
   const [synthetic, setSynthetic] = React.useState(false);
-  const submit = (e) => {
+  const [problem, setProblem] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const submit = async (e) => {
     e?.preventDefault?.();
     const n = name.trim(); const p = phrase.trim();
-    if (!n || !p) return;
-    onAdd(n, p, synthetic);
-    setName(''); setPhrase(''); setSynthetic(false);
+    if (!n || !p || busy) return;
+    setBusy(true); setProblem('');
+    // null: created. Otherwise why not, and what was typed stays.
+    const why = await onAdd(n, p, synthetic);
+    setBusy(false);
+    if (why !== null) { setProblem(why); return; }
+    setName((v) => (v.trim() === n ? '' : v));
+    setPhrase((v) => (v.trim() === p ? '' : v));
+    setSynthetic(false);
   };
   return (
     <form onSubmit={submit}
           style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 14px' }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (e.g. Hey Domovoi)"
+        <input value={name} onChange={(e) => { setName(e.target.value); setProblem(''); }}
+               placeholder="Name (e.g. Hey Domovoi)"
                style={{ ..._wakeFieldStyle, width: 200 }}/>
-        <input value={phrase} onChange={(e) => setPhrase(e.target.value)}
+        <input value={phrase} onChange={(e) => { setPhrase(e.target.value); setProblem(''); }}
                placeholder="Spoken phrase (e.g. hey domovoi)" aria-label="spoken phrase"
                style={{ ..._wakeFieldStyle, flex: 1, minWidth: 220 }}/>
-        <Button variant="primary" icon="plus" type="submit">Create</Button>
+        <Button variant="primary" icon="plus" type="submit" disabled={busy}>Create</Button>
       </div>
+      {problem && <div role="alert" style={{ fontSize: 13, color: 'var(--err-ink)' }}>{problem}</div>}
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         {/* A synthetic-only word is never recorded, only trained: not on a
             server that can't train (an ARM one, a Mac). */}
@@ -4614,14 +4642,25 @@ const WakeWordsPanel = () => {
       if (okMsg) fire(okMsg);
       await refresh();
     } catch (e) {
-      fire(isInternetOffError(e) ? INTERNET_OFF_MESSAGE : `failed: ${e.message || e}`);
+      const why = wakeErrorText(e);
+      if (why) fire(why);
     }
   };
 
   // "Hear the training voices": one preview at a time for the server.
   const preview = useWakePreview();
-  const add = (name, phrase, synthetic_only = false) =>
-    guard(() => apiPost('/api/wake-words', { name, phrase, synthetic_only }), 'wake word created');
+  // Answers null when created, else why not (the form shows it and keeps
+  // what was typed).
+  const add = async (name, phrase, synthetic_only = false) => {
+    try {
+      await apiPost('/api/wake-words', { name, phrase, synthetic_only });
+    } catch (e) {
+      return wakeErrorText(e) || 'Not created. Sign in, then try again.';
+    }
+    fire('wake word created');
+    await refresh();
+    return null;
+  };
   const sayAs = (w, phrase) =>
     guard(() => apiPatch(`/api/wake-words/${w.id}`, { phrase }),
       `“${w.name}”: the next training speaks it as “${phrase}”`);

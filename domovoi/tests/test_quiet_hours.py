@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -270,7 +271,7 @@ def test_intercom_and_say_this_in_the_kitchen_are_never_held_back():
     # say_in_room's reply carries announce_to_rooms; both fan-outs say it as "user".
     assert _announce_kinds("domovoi/phone_voice.py") == ["user"]
     src = (REPO / "domovoi/streaming.py").read_text(encoding="utf-8")
-    assert "await target.announce(response.announce_text, kind=\"user\")" in src
+    assert re.search(r'await target\.announce\(\s*response\.announce_text, kind="user",', src)
     # The intercom handler ("tell the kitchen dinner's ready") is what
     # carries a room's words to another; room_commands.say_in_room words
     # the asking room's own reply, which is an answer (never announced).
@@ -283,7 +284,8 @@ def test_intercom_and_say_this_in_the_kitchen_are_never_held_back():
 def test_the_dashboards_broadcast_and_a_picked_voice_are_never_held_back():
     from domovoi import main
 
-    assert "await sess.announce(body.message, kind=\"user\")" in inspect.getsource(main.admin_announce)
+    assert "await sess.announce(body.message, kind=\"user\", origin=origin)" in inspect.getsource(
+        main.admin_announce)
     assert set(_announce_kinds("domovoi/room_voice.py")) == {"user"}
 
 
@@ -306,7 +308,10 @@ def test_answers_never_pass_the_gate():
 
 def test_the_unprompted_ones_are_notices():
     assert _announce_kinds("domovoi/handlers/documents.py") == ["user"]   # the dictation's answer
-    for path in ("domovoi/printing/jobs.py", "domovoi/handlers/library.py",
+    # A failed print job goes through sdk.speech (checked below): a notice.
+    jobs = (REPO / "domovoi/printing/jobs.py").read_text(encoding="utf-8")
+    assert "._announce_reporting(" in jobs and ".announce(" not in jobs
+    for path in ("domovoi/handlers/library.py",
                  "domovoi/handlers/voice.py", "domovoi/room_battery.py", "domovoi/sdk/speech.py"):
         kinds = _announce_kinds(path)
         assert kinds and all(k in (None, "notice") for k in kinds), (path, kinds)

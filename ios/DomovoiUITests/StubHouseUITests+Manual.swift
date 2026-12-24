@@ -1140,7 +1140,7 @@ extension StubHouseUITests {
     /// `testManual_AnUnopenableRouteLinkIsNotALink` is the same tap at the
     /// ordinary size. The two layouts are two branches of
     /// ``ManualView/ready(_:cached:_:)`` and both draw the level inside the
-    /// view that installs the link action (`ManualLinkHostTests` reads that
+    /// view that installs the link action (`domovoi/tests/test_ios_source_rules.py` reads that
     /// off the source); this is the runtime half for the branch I005's
     /// verifier said had no case.
     @MainActor

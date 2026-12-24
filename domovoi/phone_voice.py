@@ -100,7 +100,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from domovoi import chat_access, typed_chat
+from domovoi import chat_access, held_announcements, typed_chat
 from domovoi.admin_auth import SlidingWindowLimiter
 from domovoi.chat_titles import first_words_title
 from domovoi.clients.tts import get_tts_client
@@ -554,7 +554,7 @@ async def announce_source(request: Any) -> str:
     return f"addr:{request_source(request)}"
 
 
-def _fan_out(app: Any, response: Response, room: str) -> None:
+def _fan_out(app: Any, response: Response, room: str, thread_id: int | None = None) -> None:
     """Intercom ("tell the kitchen dinner's ready") works from a phone as
     from any room: the announcement goes to each target room's satellite,
     in the background so the phone hears its confirmation at once."""
@@ -566,7 +566,9 @@ def _fan_out(app: Any, response: Response, room: str) -> None:
 
     async def _announce(target: Any, target_room: str) -> None:
         try:
-            await target.announce(message, kind="user")
+            await target.announce(
+                message, kind="user",
+                origin=held_announcements.Origin("chat", ask_room=room, thread_id=thread_id))
         except Exception as e:  # noqa: BLE001
             log.warning("phone voice: intercom from %s to %s failed: %s", room, target_room, e)
 
@@ -1167,7 +1169,7 @@ async def _answer(
     actions = list(getattr(response, "device_actions", None) or []) if response is not None else []
     expect_followup = bool(response is not None and response.expect_followup)
     if response is not None:
-        _fan_out(app, response, room)
+        _fan_out(app, response, room, thread_id)
 
     score = _speaker_score(ident)
     stats = _turn_stats(stages, started, "voice", response, error)
@@ -1420,7 +1422,7 @@ async def _answer_text(
         reply, actions, notes = CHAT_ANNOUNCE_PACE_TEXT, [], {"fixed_reply": "announce_pace"}
         expect_followup = False
     elif response is not None:
-        _fan_out(app, response, room)
+        _fan_out(app, response, room, thread_id)
     stats = {**_turn_stats(stages, started, "action", response, error), **notes}
     messages = await _write_turn(
         thread_id=thread_id,

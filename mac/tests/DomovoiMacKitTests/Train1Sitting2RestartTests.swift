@@ -15,13 +15,6 @@ final class RestartResultWordsTests: XCTestCase {
         XCTAssertTrue(ResultRoute.settingsNote.contains("System Settings > Notifications"))
     }
 
-    func testTheMenuSaysRestartsResultThroughTheRoute() throws {
-        let menu = try String(contentsOf: macDir.appendingPathComponent("Sources/Domovoi/MenuBar.swift"), encoding: .utf8)
-        XCTAssertFalse(menu.contains("self.notify(RestartResult.backPrefix"), "a back result never goes only to a notification")
-        XCTAssertEqual(menu.components(separatedBy: "self.sayResult(RestartResult.backPrefix").count - 1, 2, "both restart paths")
-        XCTAssertTrue(menu.contains("ResultRoute.decide("))
-    }
-
     // S2-5: "Domovoi was restarted less than two minutes ago. Wait 111
     // seconds, then try again." Not "Domovoi didn't restart: Domovoi was
     // restarted ...: wait ...".

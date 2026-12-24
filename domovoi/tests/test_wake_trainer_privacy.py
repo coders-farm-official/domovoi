@@ -99,14 +99,22 @@ def test_sigterm_to_a_running_entrypoint_removes_its_copies(tmp_path):
         ep.install_stop_handlers()
         try:
             print("augmenting", flush=True)
-            time.sleep(600)
+            # Short sleeps, not one long one: a signal landing after the
+            # print and before the sleep has started does not interrupt it,
+            # and its handler then waits for the sleep to end.
+            for _ in range(6000):
+                time.sleep(0.1)
         finally:
             ep.drop_real_copies(Path({str(pos.parent)!r}))
     """), encoding="utf-8")
     proc = subprocess.Popen([sys.executable, str(child)], stdout=subprocess.PIPE, text=True)
-    assert proc.stdout.readline().strip() == "augmenting"
-    proc.send_signal(signal.SIGTERM)
-    assert proc.wait(30) == 128 + signal.SIGTERM
+    try:
+        assert proc.stdout.readline().strip() == "augmenting"
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(60) == 128 + signal.SIGTERM
+    finally:
+        proc.kill()
+        proc.wait(30)
     assert not list(pos.glob("real_*.wav")) and (pos / "synth_0001.wav").is_file()
 
 

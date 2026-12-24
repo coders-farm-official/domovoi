@@ -57,7 +57,7 @@ namespace Domovoi.Windows.Tray
 
             string downloads = opt.Downloads ?? Folders.Downloads();
             var drives = new WindowsDrives(opt.FakeCards, false);
-            using (var w = new CardWizard(opt.WebUrl, new WindowsDrives(null, false), Path.Combine(dir, "no-such-folder"), delegate { }, delegate { return Probe.ServerFingerprint(opt.WebUrl); }))
+            using (var w = new CardWizard(opt.WebUrl, new WindowsDrives(null, false), Path.Combine(dir, "no-such-folder"), delegate { }, delegate { return Probe.ServerIdentity(opt.WebUrl); }))
             {
                 FormShot(w, "card-1-build.png");
                 w.GoTo(CardStep.Zip);
@@ -69,15 +69,19 @@ namespace Domovoi.Windows.Tray
                 if (CardZip.Newest(downloads) != null)
                 {
                     w.SetZip(CardZip.Newest(downloads));
-                    w.GoTo(CardStep.Card);
-                    FormShot(w, "card-3-card-none.png");
+                    if (w.ZipAccepted)
+                    {
+                        w.GoTo(CardStep.Card);
+                        FormShot(w, "card-3-card-none.png");
+                    }
                 }
             }
             if (CardZip.Newest(downloads) == null) { log.Write("no zip in " + downloads + ": the card steps after the zip are not pictured"); return 0; }
-            using (var w = new CardWizard(opt.WebUrl, drives, downloads, delegate { }, delegate { return Probe.ServerFingerprint(opt.WebUrl); }))
+            using (var w = new CardWizard(opt.WebUrl, drives, downloads, delegate { }, delegate { return Probe.ServerIdentity(opt.WebUrl); }))
             {
                 w.GoTo(CardStep.Zip);
                 FormShot(w, "card-2-zip.png");
+                if (!w.ZipAccepted) { log.Write("the zip in " + downloads + " was not accepted: the card steps after it are not pictured"); return 0; }
                 w.GoTo(CardStep.Card);
                 FormShot(w, "card-3-card.png");
                 w.SelectCard(0);

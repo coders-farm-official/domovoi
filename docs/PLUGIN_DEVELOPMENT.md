@@ -36,7 +36,7 @@ extend every plane of the system:
 | **HTTP (core)** | a FastAPI router mounted at `/v1/plugins/<slug>/...`, admin-gated for mutations by default | core process |
 | **Web dashboard** | a second entry module, `web.py`, with its own router at `/api/plugins/<slug>/...`, zero-build JSX pages, sidebar nav entries, badges, and browser-player sources | **separate** web process (`:6369`) |
 | **Realtime** | manifest-declared Postgres NOTIFY channels mapped to dashboard websocket channels, with snapshot functions | both |
-| **Config** | a pydantic `BaseSettings` model + `FieldSpec` rows that the core's settings API lists and saves (values persist to `~/.domovoi/plugins/<slug>.env`); the dashboard has no screen for them yet, so a person edits that file and restarts | core process |
+| **Config** | a pydantic `BaseSettings` model + `FieldSpec` rows that the core's settings API lists and saves (values persist to `~/.domovoi/plugins/<slug>.env`); an admin edits them in the plugin's card on the Plugins page | core process |
 | **Capabilities** | `provides` / `consumes` declarations — the seam that lets plugins offer services to core (and to each other) without imports | core process |
 | **Events** | subscribe to the `core.*` event catalog; emit your own under `plugin.<slug>.*` | core process |
 | **Sounds & assets** | canned TTS clips rendered in the household's voice and mirrored to satellites; static web assets served from `web/static/` | core + web |
@@ -1966,7 +1966,10 @@ field's own name with why (`"must be one of: mp3, m4a, opus"`, `"must be
 between 1 and 65535"`). Secrets are masked in every read and
 redacted from validation errors. FieldSpecs may not target satellite config
 fields. Values persist to `~/.domovoi/plugins/<slug>.env`; **OS environment
-variables shadow the file**.
+variables shadow the file**. A save writes the file first: if that fails, nothing
+changes and the admin is told. Values are quoted so your model reads back
+exactly what was typed (read the file with python-dotenv, not by splitting
+lines); control characters are refused.
 
 `sdk.core_config` is a read-only whitelist of core facts: `bot_name`,
 `music_dir`, `podcasts_dir`, `audiobooks_dir`, `mpd_host`,

@@ -60,8 +60,9 @@ _NOW: dict[str, Any] = {"task": None, "again": False}
 
 async def _listener_now() -> None:
     """The listener's gate first, before any reconcile: its phone list
-    rewritten now (``write_listener_files`` has its own lock and reads the
-    database fresh), then told to check its connections, so a phone removed
+    rewritten now (``write_phones_now`` has its own lock, never the friend
+    files', and reads the database fresh), then told to check its
+    connections, so a phone removed
     or away chat turned off is refused and hears its BYE at once, even
     while a reconcile is busy (retest 9, item 3a: 26 s of a phone still
     admitted). Tor follows in the reconcile. Goes once more if words came
@@ -75,7 +76,7 @@ async def _listener_now() -> None:
         _NOW["again"] = False
         began = time.monotonic()
         try:
-            await service.write_listener_files()
+            await service.write_phones_now()
             wrote = time.monotonic() - began
             await asyncio.wait_for(service.send_listener_line("away-check"), LISTENER_NOW_SEC)
             if time.monotonic() - began > SLOW_WORD_SEC:

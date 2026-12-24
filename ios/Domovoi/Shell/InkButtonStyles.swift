@@ -134,7 +134,7 @@ struct InkOutlineButtonLabel: View {
 /// it, 5.65:1 light and **1.91:1** dark. Disabled,
 /// that style also swaps the amber for its own grey fill and dims the label
 /// on it — grey on grey, **1.47:1** on Images' `generate` (S004–S006) and the
-/// shape Apple's audit failed in train S005. `FilledButtonLabelTests` in the
+/// shape Apple's audit failed in train S005. `domovoi/tests/test_ios_source_rules.py` in the
 /// kit now fails on any `.borderedProminent` in `ios/Domovoi`, and a filled
 /// button takes one of these two styles. (Calendar's selected-view capsule,
 /// a `.plain` button that draws ``Color/brandFg`` on ``Color/brand`` inside its

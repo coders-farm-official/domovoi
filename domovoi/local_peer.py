@@ -9,12 +9,12 @@ on the server's own PC" (the satellite card's one-time pass,
 ``web/backend/api/satellite_media.py``; the Windows update's state and
 results, ``domovoi/windows_side.py``) answers a loopback TCP peer only.
 
-uvicorn rewrites the peer from ``X-Forwarded-For`` when a loopback peer
-sends one (its ``--forwarded-allow-ips`` default), and the web process
-itself forwards each dashboard caller's address that way, so with any
-forwarding header present the peer can't be taken at its word (round 4's
-WIN-7: loopback XFF trust on WSL): such a request is never "this PC". The
-tray talks to these routes directly and sends none.
+The peer is rewritten from ``X-Forwarded-For`` when a loopback peer sends
+one: by uvicorn on a Linux server, and on a WSL host only for the
+dashboard, which proves itself (domovoi/web_hop.py, WIN-7). The web process
+forwards each dashboard caller's address that way, so with any forwarding
+header present the peer can't be taken at its word: such a request is never
+"this PC". The tray talks to these routes directly and sends none.
 
 Every Windows account on the PC shares that loopback: the shared-PC trust
 boundary in docs/WINDOWS_HOST.md. A route that relies on this check alone

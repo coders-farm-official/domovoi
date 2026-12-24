@@ -43,7 +43,13 @@ const PHOTOS_ORG_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June
 // What photos.jsx's PhotosPage asks of the Timeline. Photos only: the
 // first argument (photos.jsx's old kind) is ignored.
 const PHOTOS_ORG_TIMELINE = {
-  path: (_kind, month) => `/api/photos/timeline${month ? `?month=${month}` : ''}`,
+  path: (_kind, month, sort) => {
+    const q = new URLSearchParams();
+    if (month) q.set('month', month);
+    if (sort === 'oldest') q.set('sort', sort);
+    const s = q.toString();
+    return `/api/photos/timeline${s ? `?${s}` : ''}`;
+  },
 };
 
 // "1 photo", "3 photos" (and the paged list's noun, by its total).

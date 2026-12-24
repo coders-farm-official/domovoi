@@ -27,7 +27,6 @@ final class HostFilesTests: XCTestCase {
     }
 
     func testSideJSONIsWhatTheVersionCardReads() throws {
-        let side = try String(contentsOf: repoDir.appendingPathComponent("domovoi/windows_side.py"), encoding: .utf8)
         let o = try obj(HostFiles.sideJSON(version: Names.macSideVersion, commit: String(repeating: "a", count: 40), at: when))
         XCTAssertEqual(o["schema"] as? Int, 1)
         XCTAssertEqual(o["kind"] as? String, "mac")
@@ -39,15 +38,11 @@ final class HostFilesTests: XCTestCase {
         XCTAssertNil(short["updates"])
         let upd = try obj(HostFiles.sideJSON(version: "1.2.0", commit: nil, at: when, updates: true))
         XCTAssertEqual(upd["updates"] as? Int, 1)
-        XCTAssertTrue(side.contains("updates == 1"), "the core reads the number 1")
         // The menu-bar card helper: the number 1 (host_kind.mac_card_helper), only when asked.
         XCTAssertNil(short["card_helper"])
         XCTAssertNil(upd["card_helper"])
         let card = try obj(HostFiles.sideJSON(version: "1.2.0", commit: nil, at: when, cardHelper: true))
         XCTAssertEqual(card["card_helper"] as? Int, 1)
-        let hostKind = try String(contentsOf: repoDir.appendingPathComponent("domovoi/host_kind.py"), encoding: .utf8)
-        XCTAssertTrue(hostKind.contains("doc.get(\"card_helper\")") && hostKind.contains("v == 1"), "the key and the number the core reads")
-        XCTAssertTrue(side.contains("doc.get(\"build_commit\")"), "the key the core reads")
         // windows_side._VERSION_RE: MAJOR.MINOR.PATCH with an optional -suffix.
         XCTAssertNotNil(Names.macSideVersion.range(of: #"^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(-[0-9A-Za-z.]{1,40})?$"#, options: .regularExpression))
     }
@@ -55,13 +50,6 @@ final class HostFilesTests: XCTestCase {
     func testTheGuestWriteIsRootsAtomicAndMode0644() {
         let s = HostFiles.guestWriteScript(path: HostFiles.lanFile)
         XCTAssertEqual(s, "set -e; install -d -o root -g root -m 0755 '/var/lib/domovoi-mac'; umask 022; cat > '/var/lib/domovoi-mac/.lan.json.tmp'; chown root:root '/var/lib/domovoi-mac/.lan.json.tmp'; chmod 0644 '/var/lib/domovoi-mac/.lan.json.tmp'; mv -f '/var/lib/domovoi-mac/.lan.json.tmp' '/var/lib/domovoi-mac/lan.json'")
-    }
-
-    func testThePathsAreTheCoresOwn() throws {
-        let lan = try String(contentsOf: repoDir.appendingPathComponent("domovoi/lan_address.py"), encoding: .utf8)
-        XCTAssertTrue(lan.contains("HOST_LAN_FILE = \"\(HostFiles.lanFile)\""))
-        let side = try String(contentsOf: repoDir.appendingPathComponent("domovoi/windows_side.py"), encoding: .utf8)
-        XCTAssertTrue(side.contains("HOST_SIDE_FILE = \"\(HostFiles.sideFile)\""))
     }
 
     func testProvisionArgs() {

@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import text
@@ -190,6 +191,19 @@ async def list_battery_warnings() -> RoomBatteryWarnings:
         log.debug("battery warnings unavailable: %s", e)
         return RoomBatteryWarnings()
     return RoomBatteryWarnings(warnings=[RoomBatteryWarning(**room_battery.warning_json(r)) for r in rows])
+
+
+@router.get("/announcements/held", dependencies=[Depends(require_device)])
+async def held_announcements(
+    request: Request, ref: list[str] = Query(default=[], max_length=50),
+):
+    """What became of announcements that waited for a room's call: the refs
+    the announce routes gave in ``held``. ``state`` is waiting, said,
+    not_said (``notice`` is the sentence to show) or unknown."""
+    query = urlencode([("ref", r) for r in ref])
+    status, payload = await get_admin(
+        f"/v1/admin/announce/held?{query}", headers=auth_forward_headers(request))
+    return bridge_response(status, payload)
 
 
 # ─── USB adoption (declared BEFORE /{room_id} so "pending" is never

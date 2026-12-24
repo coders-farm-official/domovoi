@@ -4,6 +4,60 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## Unreleased
+
+* **Printing a spreadsheet (.xlsx) works again.** It was refused with
+  "couldn't be drawn for printing".
+
+* **Documents are read in a locked-down account** (Linux, Windows and Mac
+  houses). Chat documents, Word copies, print previews and scans are now
+  handled by a throwaway system user with no network and no view of your
+  files or settings. The update sets it up itself. If it can't on your
+  system, everything keeps working as before and the update card says so.
+* **The Linux installer shows the setup code** at the end when you run it at
+  a terminal: the address to open, the code and its QR, on the terminal only
+  (never in the output, journal or logs). Unattended runs, and the Windows
+  and Mac installers, are unchanged.
+* **AI needs a computer with at least 16 GB of memory.** The Linux installer
+  still asks "Include AI chat and questions?" on a smaller one, says why, and
+  installs without AI; `--ai-models` there stops the run. **Turn AI on** in
+  Settings is refused with the same reason. A home that already has AI on
+  keeps it. Models on another computer are not affected, and
+  `--ai-any-memory` overrides. The Windows and Mac installers already refuse
+  a computer under 16 GB.
+* **Announcements that wait for a call now report back.** If one is never
+  said (the call ran past 30 minutes, too many were waiting, quiet hours, a
+  restart), the sender is told when it was sent from the dashboard, by voice
+  or intercom, in chat, or by a routine: the dashboard shows a notice, a room
+  or phone that asked by voice or chat hears or reads "Your message for the
+  kitchen wasn't said: …", and a routine's run log is updated. The Announce
+  button in the phone apps does not report back yet: it says "announced" for
+  a room that is on a call; that comes with the next app releases. Needs the
+  V127 migration. The words of the announcement are not stored, so a restart
+  drops it (you are told).
+* **A reverse proxy under a public name** that rewrites the `Host` header
+  must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
+  pages that carry the household token are answered `401`.
+* **A satellite can restart itself when the server never finishes its
+  connection.** After `[health] ready_deadline_sec` (120 s) without `ready`
+  it drops the connection and shows the no-server light; after three in a
+  row it restarts, at most once an hour.
+* **Two new rows for each satellite in a room's drawer:** how it gets the
+  room's music (and why not in step), and when and why it last disconnected.
+* **Existing satellites need "Upgrade satellite"** to get the new recovery.
+* **Card zips built before this update must be built again.** The Windows
+  card helper now takes only zips the Domovoi on the PC signed.
+* **Windows installs: a proxy or tunnel on the server PC** no longer gets a
+  caller's address believed. Everyone who comes through one shares one
+  sign-in throttle. For calls and kids' room listen-in, one that labels its
+  callers (`X-Forwarded-For`) can't make an outside caller look at home; one
+  that adds no header behaves as before this update.
+* **Plugin settings are in each plugin's card** on the Plugins page, for an
+  admin. Radio (1.5.5) picks your state from a list, and Import FCC FM asks
+  for it.
+* **Radio's SDR listener address** refuses every spelling of "all
+  interfaces" (`0.0.0.0`, `::0`, ...).
+
 ## 2026-12-19 — 1.6.1
 
 Version 1.6.1: the Android app 1.6.1, released with the server's version

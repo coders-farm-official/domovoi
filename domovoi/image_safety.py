@@ -64,13 +64,18 @@ def _available(formats: Iterable[str]) -> list[str]:
 
 
 def open_image(src: str | os.PathLike[str] | IO[bytes], formats: Iterable[str],
-               *, max_pixels: int | None = None) -> Any:
+               *, max_pixels: int | None = None,
+               ceiling: int = MAX_IMAGE_PIXELS) -> Any:
     """``PIL.Image.open(src)``, trying only ``formats`` (those this Pillow
     has), refused past :data:`MAX_IMAGE_PIXELS` (or the smaller
     ``max_pixels``) before decoding. The image is lazy, as Pillow's always
     is: close it (``with``) when done. (A plugin's decode-only container
     runs this file too, with a cap sized to the container:
     ``domovoi/plugins_runtime/isolated_helper.py``.)
+
+    ``ceiling`` raises the limit for a caller that runs in its own
+    memory-capped process (the print worker); Pillow still refuses past
+    twice :data:`MAX_IMAGE_PIXELS`.
 
     Raises :class:`PictureRefused` for a file that isn't one of
     ``formats`` (whatever its name says), is broken in its header, or is
@@ -97,7 +102,7 @@ def open_image(src: str | os.PathLike[str] | IO[bytes], formats: Iterable[str],
     except (SyntaxError, ValueError, EOFError) as e:
         raise PictureRefused(f"a broken picture ({type(e).__name__})") from e
     width, height = im.size
-    cap = MAX_IMAGE_PIXELS if max_pixels is None else min(max_pixels, MAX_IMAGE_PIXELS)
+    cap = ceiling if max_pixels is None else min(max_pixels, ceiling)
     if width * height > cap:
         im.close()
         raise PictureRefused(

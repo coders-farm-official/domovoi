@@ -57,7 +57,7 @@ from typing import Any, Awaitable, Callable, Protocol
 
 from sqlalchemy import text
 
-from domovoi import ai_features
+from domovoi import ai_features, doc_sandbox
 from domovoi.config import settings
 from domovoi.db.session import session_scope
 from domovoi.scan_reader import ocr, pages, store
@@ -67,6 +67,12 @@ log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 IDLE_POLL_SEC = 2.0
+#: How long a read waits after the locked-down worker could not draw.
+SANDBOX_RETRY_SEC = 60.0
+#: After this many in a row one read is set aside, so the others go on, and
+#: taken up again after this long (or at the next start).
+SANDBOX_TRIES = 3
+SANDBOX_SET_ASIDE_SEC = 1800.0
 #: The longest a read may run, counted from its first start (a 500-page
 #: scan read by OCR takes about an hour on a small server).
 MAX_READ_SEC = 4 * 3600
@@ -352,6 +358,14 @@ class Runner(VoiceFirst):
         self.vision = vision or default_vision()
         self.ocr_fn = ocr_fn or ocr.read_page
         self.current: str | None = None
+        self._sandbox_fails: dict[str, int] = {}
+        self._set_aside: dict[str, float] = {}
+
+    def set_aside(self) -> list[str]:
+        """The reads left alone for now (:data:`SANDBOX_TRIES`)."""
+        now = time.monotonic()
+        self._set_aside = {k: t for k, t in self._set_aside.items() if t > now}
+        return list(self._set_aside)
 
     async def _mark_waiting(self, job: Job, waiting: bool) -> None:
         await _update(job.id, waiting_for_voice=waiting)
@@ -405,7 +419,9 @@ class Runner(VoiceFirst):
                 f"UPDATE scan_reads SET state = 'running', attempts = attempts + 1, "
                 f"started_at = COALESCE(started_at, now()), waiting_for_voice = false, updated_at = now() "
                 f"WHERE id = (SELECT id FROM scan_reads WHERE state IN ('queued', 'running') "
-                f"ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING {store.COLS}"))).mappings().first()
+                f"AND NOT (CAST(id AS text) = ANY(:aside)) "
+                f"ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING {store.COLS}"),
+                {"aside": self.set_aside()})).mappings().first()
             if row is not None:
                 await s.execute(text("SELECT pg_notify('scan_read_changed', :id)"), {"id": row["id"]})
         if row is None:
@@ -432,6 +448,20 @@ class Runner(VoiceFirst):
             if await self._stop_requested(job):
                 raise _Cancelled()
             await self._end(job, "done")
+            self._sandbox_fails.pop(job.id, None)
+        except doc_sandbox.SandboxDown:
+            # Not the scan's fault: nothing about its pages is saved, and the
+            # read waits for the worker (a restart checks it again).
+            fails = self._sandbox_fails.get(job.id, 0) + 1
+            if fails >= SANDBOX_TRIES:
+                self._sandbox_fails.pop(job.id, None)
+                self._set_aside[job.id] = time.monotonic() + SANDBOX_SET_ASIDE_SEC
+            else:
+                self._sandbox_fails[job.id] = fails
+                await asyncio.sleep(SANDBOX_RETRY_SEC)
+            # Waiting is not reading: neither an attempt nor its time limit.
+            await _update(job.id, state="queued", waiting_for_voice=False,
+                          attempts=max(0, job.attempts - 1), started_at=None)
         except _Cancelled:
             await self._end(job, "cancelled")
         except _Gone:
@@ -559,7 +589,7 @@ async def read_now(read_id: str, *, budget_sec: float = 20.0, runner: Runner | N
             await _update(job.id, state="done", waiting_for_voice=False)
             async with session_scope() as s:
                 await s.execute(text("UPDATE scan_reads SET finished_at = now() WHERE id = :id"), {"id": job.id})
-    except (ReadFailed, _Gone):
+    except (ReadFailed, _Gone, doc_sandbox.SandboxDown):
         return
     finally:
         shutil.rmtree(work, ignore_errors=True)

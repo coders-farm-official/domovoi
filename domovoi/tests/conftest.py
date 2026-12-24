@@ -17,6 +17,10 @@ _home_isolation.isolate()
 # the test suite shouldn't require.
 os.environ.setdefault("USE_STUBS", "true")
 
+# No test hands a document to a locked-down worker unit installed on the
+# machine running it (domovoi/doc_sandbox): tests use stand-in workers.
+os.environ["DOMOVOI_DOCWORKER_SOCKET"] = ""
+
 # The suite never reaches a live service on the machine running it. A
 # Domovoi installed on the same PC answers at the defaults (its core on
 # :6370, Ollama on :11434, SearXNG on :6888), and tests that made the web
@@ -327,6 +331,8 @@ TABLES_TO_TRUNCATE = [
     "shared_queues",
     # Listen along (V089): the phones listening to a room's music.
     "music_listeners",
+    # Announcements held for a call (V127).
+    "held_announcements",
     # Routines (V097) and their run log.
     "routine_runs",
     "routines",
@@ -473,6 +479,16 @@ def _friend_houses_quick_retries_off(monkeypatch):
     monkeypatch.setattr(friending, "QUICK_RETRY_SEC", ())
     monkeypatch.setattr(friending, "_QUICK_FAILS", {})
     monkeypatch.setattr(friending, "_QUICK", {})
+
+
+@pytest.fixture(autouse=True)
+def _ai_memory_unknown(tmp_path, monkeypatch):
+    """A test machine's own memory never decides whether AI can be turned
+    on (domovoi/ai_memory.py; CI's runners have 16 GB, under the line). A
+    test that wants an answer points MEMINFO at its own file."""
+    from domovoi import ai_memory
+
+    monkeypatch.setattr(ai_memory, "MEMINFO", tmp_path / "no-meminfo")
 
 
 @pytest.fixture(autouse=True)
