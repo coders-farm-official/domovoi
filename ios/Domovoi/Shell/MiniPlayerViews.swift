@@ -80,7 +80,7 @@ struct MiniPlayerDock: View {
             current: queue.current,
             castingTo: queue.castingTo,
             remote: queue.engine?.remote,
-            isPlaying: queue.engine?.isPlaying ?? false,
+            isPlaying: queue.engine?.showsPause ?? false,
             positionSec: queue.positionSec
         )
     }
@@ -119,7 +119,7 @@ private struct MiniPlayerBar: View {
                 Button(action: onOpen) {
                     HStack(spacing: 10) {
                         if let trackID = face.coverTrackID, let covers {
-                            MusicCoverView(trackID: trackID, size: 36, corner: 6, covers: covers)
+                            MusicCoverView(trackID: trackID, size: 36, corner: 6, covers: covers, holdLast: true)
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(face.title)

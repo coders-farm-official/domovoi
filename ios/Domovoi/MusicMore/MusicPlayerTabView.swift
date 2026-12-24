@@ -53,15 +53,21 @@ struct MusicPlayerTabView: View {
     /// house isn't answering (``MusicPlayOn/rooms(_:failed:)``).
     let rooms: [String]
 
-    /// The panel tab picked **for one song** — its key
-    /// (``MusicPlayerPanel/songKey(castingTo:lyricsTrackID:currentUID:)``)
-    /// and the tab. The session's pick is ``MusicPlayerPanelMemory``.
-    @State private var pickedHere: PanelPick?
+    /// The panel tab this open player has settled on. It moves only when the
+    /// person taps a tab, never with a change of song
+    /// (``MusicPlayerPanelState``). The session's pick, for where a player
+    /// opens, is ``MusicPlayerPanelMemory``.
+    @State private var panelState = MusicPlayerPanelState()
 
-    private struct PanelPick: Equatable {
-        let song: String
-        let tab: MusicPlayerPanelTab
-    }
+    /// The height the lyrics and queue panels keep from song to song, so a
+    /// skip never grows or shrinks the page under the person's thumb.
+    @ScaledMetric(relativeTo: .body) private var panelHeight: CGFloat = 300
+
+    /// The last cover drawn in the head, held until the next one has loaded.
+    @State private var heldCover: MusicCover?
+
+    /// The queue's search box has focus: the queue holds still.
+    @State private var searchFocused = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -95,11 +101,24 @@ struct MusicPlayerTabView: View {
     private var panel: some View {
         let tab = panelTab
         tabStrip(selected: tab)
+            // What was drawn is the answer once the lyrics have said whether
+            // there are any (``MusicPlayerPanel/settled(shown:tab:lyricsLoading:)``).
+            .onChange(of: PanelDrawn(tab: tab, lyricsLoading: lyricsLoading), initial: true) { _, drawn in
+                panelState.settle(on: drawn.tab, lyricsLoading: drawn.lyricsLoading)
+            }
         if let lyrics {
             MusicLyricsPanelView(lyrics: lyrics, open: true, titled: false, shown: tab == .lyrics)
+                .frame(minHeight: tab == .lyrics ? panelHeight : nil, alignment: .top)
         }
         if tab == .queue { queue }
     }
+
+    private struct PanelDrawn: Equatable {
+        let tab: MusicPlayerPanelTab
+        let lyricsLoading: Bool
+    }
+
+    private var lyricsLoading: Bool { lyrics != nil && lyrics?.result == nil }
 
     /// Whether this song can have a lyrics tab: a library track (the model
     /// has a track), whose words the house did not refuse this viewer.
@@ -108,21 +127,12 @@ struct MusicPlayerTabView: View {
         return lyrics.trackID != nil && lyrics.result != .hidden
     }
 
-    private var songKey: String {
-        MusicPlayerPanel.songKey(
-            castingTo: player.castingTo,
-            lyricsTrackID: player.lyricsTrackID,
-            currentUID: player.current?.uid
-        )
-    }
-
     private var panelTab: MusicPlayerPanelTab {
-        MusicPlayerPanel.choose(
-            here: pickedHere.flatMap { $0.song == songKey ? $0.tab : nil },
+        panelState.tab(
             picked: MusicPlayerPanelMemory.picked,
             lyricsTab: lyricsTab,
             lyricsFound: MusicPlayerPanel.lyricsFound(lyrics?.state),
-            lyricsLoading: lyrics != nil && lyrics?.result == nil
+            lyricsLoading: lyricsLoading
         )
     }
 
@@ -131,7 +141,7 @@ struct MusicPlayerTabView: View {
             HStack(spacing: 4) {
                 ForEach(MusicPlayerPanel.tabs(lyricsTab: lyricsTab), id: \.self) { one in
                     chipButton(one.label, chosen: one == selected) {
-                        pickedHere = PanelPick(song: songKey, tab: one)
+                        panelState.pick(one)
                         MusicPlayerPanelMemory.picked = one
                     }
                     .accessibilityIdentifier(one.identifier)
@@ -173,7 +183,7 @@ struct MusicPlayerTabView: View {
                 // whatever it last had queued rather than what the room is
                 // playing.
                 if !player.isRemote, let trackID = player.current?.coverTrackID {
-                    MusicCoverView(trackID: trackID, size: 112, corner: 10, covers: covers)
+                    MusicCoverView(trackID: trackID, size: 112, corner: 10, covers: covers, holdLast: true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(player.current?.title ?? MusicStrings.unknownTitle)
@@ -270,8 +280,8 @@ struct MusicPlayerTabView: View {
             }
         }
         control(
-            player.engine?.isPlaying == true ? "pause.fill" : "play.fill",
-            player.engine?.isPlaying == true
+            player.engine?.showsPause == true ? "pause.fill" : "play.fill",
+            player.engine?.showsPause == true
                 ? MusicTransportAction.pause.label
                 : MusicTransportAction.resume.label
         ) {
@@ -400,22 +410,10 @@ struct MusicPlayerTabView: View {
             // playlist" under it for the library songs queued here.
             QueueAddBox(
                 target: .following(castsTo: player.castingTo),
-                saveIDs: player.maySaveAsPlaylist ? player.libraryIDsToSave : nil
+                saveIDs: player.maySaveAsPlaylist ? player.libraryIDsToSave : nil,
+                searchFocus: $searchFocused
             )
-            LazyVStack(alignment: .leading, spacing: 4) {
-                // Keyed by place as well as uid: a track can be queued twice,
-                // and an Up next pick can be a song already queued.
-                ForEach(Array(rows.enumerated()), id: \.element) { k, index in
-                    if player.queue.indices.contains(index) {
-                        MusicPlayerQueueRow(
-                            player: player, item: player.queue[index], index: index,
-                            up: k > 0 ? rows[k - 1] : nil,
-                            down: k + 1 < rows.count ? rows[k + 1] : nil
-                        )
-                        .id(MusicPlayerMath.queueKey(index: index, item: player.queue[index]))
-                    }
-                }
-            }
+            MusicPlayerQueueRows(player: player, rows: rows, height: panelHeight, holdStill: searchFocused)
             if player.upNextShown {
                 PhoneUpNextSection(player: player)
             }
@@ -567,5 +565,75 @@ struct MusicPlayerQueueRow: View {
         .buttonStyle(.plain)
         .foregroundStyle(tint)
         .accessibilityLabel("\(label) \(item.title)")
+    }
+}
+
+/// The queue's rows: a list of a fixed height that scrolls on its own and
+/// follows the song playing (`PlayerQueueSheet.kt`, #244), so a skip moves
+/// the list and not the page.
+///
+/// Made again each time the Queue tab is shown, which is when following
+/// resumes after a scroll by hand (``MusicQueueFollow``).
+private struct MusicPlayerQueueRows: View {
+
+    let player: MusicLocalQueueModel
+    let rows: [Int]
+    let height: CGFloat
+    /// The search box above has focus. (There is no drag-reorder here: rows
+    /// move with their up/down buttons.)
+    var holdStill = false
+
+    @State private var follow = MusicQueueFollow()
+    /// The real indices of the rows fully on screen.
+    @State private var visible: Set<Int> = []
+
+    private struct Moved: Equatable {
+        let index: Int
+        let uid: String?
+    }
+
+    private var moved: Moved {
+        Moved(index: player.index, uid: player.current?.uid)
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    // Keyed by place as well as uid: a track can be queued
+                    // twice, and an Up next pick can be a song already queued.
+                    ForEach(Array(rows.enumerated()), id: \.element) { k, index in
+                        if player.queue.indices.contains(index) {
+                            MusicPlayerQueueRow(
+                                player: player, item: player.queue[index], index: index,
+                                up: k > 0 ? rows[k - 1] : nil,
+                                down: k + 1 < rows.count ? rows[k + 1] : nil
+                            )
+                            .id(MusicPlayerMath.queueKey(index: index, item: player.queue[index]))
+                            .onScrollVisibilityChange(threshold: 0.99) { shown in
+                                if shown { visible.insert(index) } else { visible.remove(index) }
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(height: height)
+            // A scroll by hand stops the following; `.animating` is this
+            // list's own move and is not the person's.
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting || phase == .decelerating { follow.userScrolled(at: .now) }
+            }
+            .onAppear { follow.shownAgain() }
+            .onChange(of: moved, initial: true) { _, _ in followPlaying(proxy) }
+        }
+    }
+
+    private func followPlaying(_ proxy: ScrollViewProxy) {
+        guard let playing = MusicQueueFollow.playingRow(rows: rows, index: player.index),
+              follow.follows(inView: visible.contains(player.index), blocked: holdStill, at: .now)
+        else { return }
+        let top = rows[MusicQueueFollow.scrollRow(playingRow: playing)]
+        guard player.queue.indices.contains(top) else { return }
+        proxy.scrollTo(MusicPlayerMath.queueKey(index: top, item: player.queue[top]), anchor: .top)
     }
 }

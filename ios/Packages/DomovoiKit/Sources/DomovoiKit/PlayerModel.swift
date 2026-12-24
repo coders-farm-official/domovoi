@@ -177,7 +177,17 @@ public final class PlayerModel {
 
     public private(set) var queue: [PlayerItem] = []
     public private(set) var index = 0
-    public private(set) var isPlaying = false
+    /// Whether sound is coming out of the phone. What the listens, the lyrics
+    /// and the saved places follow; a button follows ``showsPause``, which is
+    /// also true while a song is loading.
+    public private(set) var isPlaying = false {
+        didSet { syncShowsPause() }
+    }
+    /// What a play/pause button shows: Pause while the phone plays **or is
+    /// about to**, including the second or two a skipped-to song takes to load
+    /// — when ``isPlaying`` is false, because no sound is coming out yet.
+    /// Following ``isPlaying`` flashed Play on every Next (2026-12-24).
+    public private(set) var showsPause = false
     /// Seconds into the current item. For a folder book this is the position
     /// from the **book's** start when the timeline is whole
     /// (``PlayerBookTimeline``), and the part's own otherwise.
@@ -294,6 +304,13 @@ public final class PlayerModel {
               engine.currentIndex == index - engineBase
         else { return nil }
         return engine.durationSec
+    }
+
+    /// Whether the engine's current source is the model's current item (nil
+    /// from the engine: nothing loaded, which has no other song's time).
+    private var engineIsOnCurrentItem: Bool {
+        guard let at = engine.currentIndex else { return true }
+        return at == index - engineBase
     }
 
     /// Which part of a folder book the engine is on.
@@ -559,6 +576,7 @@ public final class PlayerModel {
         queue = window.items
         index = window.index
         partIndex = 0
+        placeKnown = true // started at the place it was left at
         if let newSpeed { speed = newSpeed }
         activateSession()
         rebuildEngine(offsetSec: resumeSec)
@@ -605,6 +623,7 @@ public final class PlayerModel {
         if i != index { listens?.skip() }
         index = i
         partIndex = 0
+        placeKnown = false
         activateSession()
         rebuildEngine(offsetSec: 0)
         engine.setRate(speed)
@@ -624,7 +643,8 @@ public final class PlayerModel {
         if i < index { index -= 1 }
         if index >= queue.count { index = max(queue.count - 1, 0) }
         if wasCurrent { partIndex = 0 }
-        rebuildEngine(offsetSec: wasCurrent ? 0 : engine.currentTimeSec, keepPlaying: isPlaying)
+        if wasCurrent { placeKnown = false }
+        rebuildEngine(offsetSec: wasCurrent ? 0 : engine.currentTimeSec, keepPlaying: true)
         refreshNowPlaying()
         // An Up next pick taken out: the session hears it (best-effort).
         if gone.queueOrigin == .auto { upNext?.removed(gone) }
@@ -649,7 +669,7 @@ public final class PlayerModel {
             if to <= index { index += 1 }
             index = min(max(index, 0), max(queue.count - 1, 0))
         }
-        rebuildEngine(offsetSec: engine.currentTimeSec, keepPlaying: isPlaying)
+        rebuildEngine(offsetSec: engine.currentTimeSec, keepPlaying: true)
         refreshNowPlaying()
         upNext?.check()
     }
@@ -692,7 +712,7 @@ public final class PlayerModel {
             roomAction(roomReading?.isPlaying == true ? "pause" : "resume", room)
             return
         }
-        if isPlaying { pause() } else { resume() }
+        if showsPause { pause() } else { resume() }
     }
 
     public func resume() {
@@ -799,6 +819,7 @@ public final class PlayerModel {
     public func seek(to sec: Double) {
         guard !target.isCasting, let item = current, item.seekable else { return }
         let want = max(sec, 0)
+        placeKnown = true // the person put it here
         guard item.parts.count > 1 else {
             engine.seek(toSec: want)
             positionSec = want
@@ -820,7 +841,7 @@ public final class PlayerModel {
             engine.seek(toSec: landing.within)
         } else {
             partIndex = landing.index
-            rebuildEngine(offsetSec: landing.within, keepPlaying: isPlaying)
+            rebuildEngine(offsetSec: landing.within, keepPlaying: true)
         }
         positionSec = want
         refreshNowPlaying()
@@ -932,6 +953,10 @@ public final class PlayerModel {
         // mixes songs with speech, so it is set on every rebuild rather than
         // once for the engine's life (``PlayerAudioEngine/spokenAudio``).
         engine.spokenAudio = item.isSpoken
+        // Read before the sources are replaced: a song still loading is not
+        // `isPlaying` yet, but it is wanted, and a skip in a skip must not
+        // turn that into a pause.
+        let wantsPlay = isPlaying || engine.wantsToPlay
         let urls: [URL]
         if item.parts.count > 1 {
             urls = item.parts[min(partIndex, item.parts.count - 1)...]
@@ -942,9 +967,21 @@ public final class PlayerModel {
         engine.setItems(urls, startingAt: 0, offsetSec: offsetSec)
         engineBase = index
         engine.setRate(speed)
-        if keepPlaying && isPlaying { engine.play() }
+        if keepPlaying && wantsPlay { engine.play() }
         updatePosition()
+        syncShowsPause()
     }
+
+    private func syncShowsPause() {
+        let now = isPlaying || (!target.isCasting && engine.wantsToPlay)
+        if showsPause != now { showsPause = now }
+    }
+
+    /// Whether the position says where the person is in the current item. False
+    /// from the moment a skip moves to another item until sound starts (or the
+    /// person moves the position): a pause, a backgrounding or a close then
+    /// would save 0 over the place a podcast or a book had been left at.
+    private var placeKnown = true
 
     /// A server-relative path resolves against the active server; a phone
     /// song's own URL passes through (`PlayerController.kt:266`).
@@ -983,7 +1020,8 @@ public final class PlayerModel {
         guard index < queue.count - 1 else { return }
         index += 1
         partIndex = 0
-        rebuildEngine(offsetSec: 0, keepPlaying: isPlaying)
+        placeKnown = false
+        rebuildEngine(offsetSec: 0, keepPlaying: true)
         refreshNowPlaying()
         upNext?.check()
     }
@@ -992,7 +1030,8 @@ public final class PlayerModel {
         guard index > 0 else { seek(to: 0); return }
         index -= 1
         partIndex = 0
-        rebuildEngine(offsetSec: 0, keepPlaying: isPlaying)
+        placeKnown = false
+        rebuildEngine(offsetSec: 0, keepPlaying: true)
         refreshNowPlaying()
         upNext?.check()
     }
@@ -1023,7 +1062,7 @@ public final class PlayerModel {
         let wasNarrowed = (current?.parts.count ?? 0) > 1
         if let item = current, item.parts.count > 1, partIndex < item.parts.count - 1 {
             partIndex += 1
-            rebuildEngine(offsetSec: 0, keepPlaying: isPlaying)
+            rebuildEngine(offsetSec: 0, keepPlaying: true)
             refreshNowPlaying()
             return
         }
@@ -1031,11 +1070,12 @@ public final class PlayerModel {
         if index < queue.count - 1 {
             index += 1
             partIndex = 0
+            placeKnown = false
             // Conditional: in the plain case `AVQueuePlayer` has already
             // advanced itself, and an unconditional rebuild would restart the
             // new item from zero.
             if wasNarrowed {
-                rebuildEngine(offsetSec: 0, keepPlaying: isPlaying)
+                rebuildEngine(offsetSec: 0, keepPlaying: true)
             } else {
                 updatePosition()
             }
@@ -1052,9 +1092,16 @@ public final class PlayerModel {
     /// The 500 ms ticker's job (`PlayerController.kt:218-237`): the position,
     /// the duration, the ten-second position save, and the lock screen.
     private func tick() {
-        updatePosition()
+        // `AVQueuePlayer` moves to the next source by itself, and the model
+        // hears of it a moment later (``itemFinished()``). In that moment the
+        // engine's time and length are the NEXT song's: drawn under this
+        // song's title they are the wrong time under the right name.
+        if engineIsOnCurrentItem { updatePosition() }
         isPlaying = engine.status == .playing
+        syncShowsPause()
         if isPlaying {
+            // Sound has started: the position is the song's own from here.
+            placeKnown = true
             tenSecondCounter += 1
             if tenSecondCounter >= 20 {
                 tenSecondCounter = 0
@@ -1264,6 +1311,9 @@ public final class PlayerModel {
     /// pause, on a speed change and on `clear()` (`PlayerController.kt:605`).
     private func flushSpokenPosition() {
         guard let item = current, item.isSpoken else { return }
+        // An item just skipped to, with nothing played of it yet, has no place
+        // of its own to keep: saving 0 would wipe the one it was left at.
+        guard placeKnown else { return }
         if let store = positions, store.owns(item) {
             let server = item.origin ?? activeServer
             let pos = positionSec

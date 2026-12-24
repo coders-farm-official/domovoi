@@ -35,7 +35,11 @@ struct QueueAddBox: View {
 
     let target: QueueTarget
     var saveIDs: [Int64]?
+    /// Told whether the search box has focus, for a queue that holds still
+    /// while the person is typing in it (``MusicQueueFollow``).
+    var searchFocus: Binding<Bool>?
 
+    @FocusState private var searchFocused: Bool
     @Environment(\.queueTools) private var tools
     @State private var search: QueueSearchModel?
 
@@ -86,6 +90,9 @@ struct QueueAddBox: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(.search)
+            .focused($searchFocused)
+            .onChange(of: searchFocused) { _, now in searchFocus?.wrappedValue = now }
+            .onDisappear { searchFocus?.wrappedValue = false }
             .accessibilityLabel(QueueStrings.searchLabel)
             if !search.text.isEmpty {
                 Button { search.clear() } label: {

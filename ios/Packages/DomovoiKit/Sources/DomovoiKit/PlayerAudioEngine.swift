@@ -59,6 +59,13 @@ public protocol PlayerAudioEngine: AnyObject {
     /// Nil until the asset has loaded one, and for a live stream.
     var durationSec: Double? { get }
     var status: PlayerEngineStatus { get }
+
+    /// Whether play has been asked for and nothing has stopped it: sound is
+    /// coming out, **or** the source is still loading or stalled and will
+    /// play when it can. ``status`` says `.playing` only for the first;
+    /// `isPlaying` follows it, so a button that followed `isPlaying` showed
+    /// Play for the second or two a skipped-to song takes to load.
+    var wantsToPlay: Bool { get }
     /// How many sources it is holding; what the model compares its queue
     /// against before asking for an index that is not there.
     var itemCount: Int { get }
@@ -235,6 +242,13 @@ public final class AVQueueAudioEngine: PlayerAudioEngine {
         default:
             return .idle
         }
+    }
+
+    public var wantsToPlay: Bool {
+        guard let item = player.currentItem else { return false }
+        if case .failed = status { return false }
+        if item.status == .failed { return false }
+        return player.rate != 0 || player.timeControlStatus != .paused
     }
 
     public var itemCount: Int { player.items().count }
