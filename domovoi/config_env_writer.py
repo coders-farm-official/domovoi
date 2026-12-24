@@ -198,6 +198,16 @@ def write_env_values(
     content = "\n".join(out) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     _replace_file(path, content)
+    _written(path, changes)
+
+
+def _written(path: Path, names: Iterable[str]) -> None:
+    """The core's .env took ``names``: any unsaved off switch on them is over
+    (domovoi/off_switches.py)."""
+    if path == _ENV_FILE:
+        from domovoi import off_switches
+
+        off_switches.env_written(names)
 
 
 def _replace_file(path: Path, content: str) -> None:
@@ -300,6 +310,7 @@ def remove_env_keys(names: Iterable[str], env_path: Path | None = None) -> list[
     if not removed:
         return []
     _replace_file(path, "".join(out))
+    _written(path, removed)
     return removed
 
 

@@ -957,12 +957,12 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "int", section="advanced", tier="hot", min=1, max=90, unit="days",
     ),
 
-    # ─── Workers (restart to apply) ────────────────────────────────────
+    # ─── Workers (restart to apply, but the extractor's switch) ────────
     FieldSpec(
         "memory_extractor_enabled", "Memory extractor worker", "Workers",
         "Enable the worker that mines conversations for long-term memories. "
-        "Off = no new memories are inferred. Takes effect after a restart.",
-        "bool", tier="restart",
+        "Off = no new memories are inferred. Applies immediately.",
+        "bool",
     ),
     FieldSpec(
         "news_enabled", "News worker", "Workers",

@@ -877,12 +877,17 @@ async def linux_update() -> dict:
     disk, the restart that starts the update unit (backup, sync, migrate,
     health check, roll back). ``{ok, started, nothing_new, error, from_sha,
     to_sha}``; never raises."""
-    from domovoi import egress, git_version, self_restart
+    from domovoi import egress, git_version, off_switches, self_restart
     from domovoi.container_guard import freeze as container_freeze
 
     def no(error: str) -> dict:
         return {"ok": False, "started": False, "nothing_new": False, "error": error}
 
+    # This is a process of its own: what the core holds but couldn't save.
+    unsaved = off_switches.adopt_record()
+    if unsaved:
+        return no(f"not saved yet: {off_switches.labels(unsaved) or 'a setting'}. Free up disk space, "
+                  "or update from the dashboard")
     if egress.internet_turned_off():
         return no(egress.TURNED_OFF_REASON)
     try:

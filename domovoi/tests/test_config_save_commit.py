@@ -1,5 +1,5 @@
 """Core settings: ``domovoi/.env`` is the commit point of a save. Nothing
-is applied, listed as needing a restart or logged when the file can't be
+(but an off switch, test_off_switches.py) is applied, listed as needing a restart or logged when the file can't be
 written; the answer names every unsaved field. Setting text is capped.
 No database (the internet-config box: fake auth, ``.env`` in tmp)."""
 
@@ -56,7 +56,7 @@ async def test_a_failed_write_changes_nothing(box, ran, monkeypatch) -> None:  #
 
     monkeypatch.setattr(writer.os, "replace", fail)
     body = await _post({
-        "changes": {**CHANGES, "internet_access": "never", "log_level": "DEBUG"},
+        "changes": {**CHANGES, "internet_access": "always", "log_level": "DEBUG"},
         "follow_internet": ["news_enabled"],
     })
     assert body["applied"] == body["restart_required"] == body["followed"] == []
