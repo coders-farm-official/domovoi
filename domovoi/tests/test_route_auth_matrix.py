@@ -642,6 +642,7 @@ FACES_DEVICE_WRITES = [
     ("POST", "/api/faces/merge"),
     ("POST", "/api/faces/split"),
     ("POST", "/api/faces/not-same"),
+    ("POST", "/api/faces/merge/undo"),                      # admin inside
     ("POST", "/api/faces/people/{person_id}/forget"),
     ("DELETE", "/api/faces/denylist/{entry_id}"),           # admin inside
 ]

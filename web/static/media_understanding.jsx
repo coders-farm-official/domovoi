@@ -225,6 +225,16 @@ const MediaUnderstandingPanel = () => {
                                          { quiet: true, eventTypes: ['media_understanding.changed'] });
   // Photos organizing (1.6.0): "Show 'On this day' on Home", off by default.
   const photosHome = useApiObject('/api/photos/settings', { quiet: true });
+  // Small pictures being prepared: nothing pushes their count, so it is
+  // read again while there are some.
+  const small = data && data.small_pictures;
+  const smallLeft = !!(small && (small.paused || small.done < small.total));
+  // Paused stays on screen: it is where Resume is.
+  React.useEffect(() => {
+    if (!smallLeft || (small && small.paused)) return undefined;
+    const t = setInterval(() => refresh(), 15000);
+    return () => clearInterval(t);
+  }, [smallLeft, small && small.paused]);
   const [busy, setBusy] = React.useState(false);
   const [cap, setCap] = React.useState('');
   const [newLib, setNewLib] = React.useState('');
@@ -336,6 +346,22 @@ const MediaUnderstandingPanel = () => {
           <div role="status" style={{ fontSize: 13, lineHeight: 1.5 }}>{muStatusLine(data, admin)}</div>
           <MuProgressRow label="Photos" p={p.photos}/>
           <MuProgressRow label="Videos" p={p.videos}/>
+          {smallLeft && (
+            <div role="status" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+              <span style={{ flex: '1 1 220px', minWidth: 0 }}>
+                {small.paused ? 'Preparing small pictures is paused.'
+                  : `Preparing small pictures: ${muCount(small.done)} of ${muCount(small.total)}`}
+                <span style={{ color: 'var(--fg-muted)' }}> So Photos opens quickly. It waits while the house is busy.</span>
+              </span>
+              {admin && (
+                <button type="button" className="btn" disabled={busy}
+                        onClick={() => call(() => apiPost('/api/media-understanding/small-pictures', { paused: !small.paused }),
+                                            small.paused ? 'carrying on' : 'paused')}>
+                  {small.paused ? 'Resume pictures' : 'Pause pictures'}
+                </button>
+              )}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {admin && s.enabled && (s.paused
               ? <button type="button" className="btn" disabled={busy}

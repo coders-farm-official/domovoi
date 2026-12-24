@@ -4996,6 +4996,52 @@
         }
       }
     },
+    "/api/media-understanding/small-pictures": {
+      "post": {
+        "tags": [
+          "media-understanding"
+        ],
+        "summary": "Small Pictures",
+        "description": "Pause or resume making the newest photos' small pictures ahead.",
+        "operationId": "small_pictures_api_media_understanding_small_pictures_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Small Pictures Api Media Understanding Small Pictures Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/media-understanding/pause": {
       "post": {
         "tags": [
@@ -5830,7 +5876,7 @@
           "faces"
         ],
         "summary": "Face Thumb",
-        "description": "``204`` with ``no-store`` until the picture is made\n(``media_thumbs.ready`` then names ``{\"kind\": \"face\", \"path\": \"<id>\"}``).\nNever kept for good: the browser asks each time (``304`` while it is\nthe same), so a forgotten face or faces off stops being shown.",
+        "description": "``204`` with ``no-store`` until the picture is made\n(``media_thumbs.ready`` then names ``{\"kind\": \"face\", \"path\": \"<id>\"}``).\nNever kept for good: the browser asks each time (``304`` while it is\nthe same), so a forgotten face or faces off stops being shown.\n\nOnly the database and the server's own cache folder are touched here:\nthe photo's drive is read by the job, off the event loop.",
         "operationId": "face_thumb_api_faces_face__face_id__thumb_get",
         "parameters": [
           {
@@ -5842,6 +5888,23 @@
               "maximum": 4611686018427387904,
               "minimum": 1,
               "title": "Face Id"
+            }
+          },
+          {
+            "name": "k",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "K"
             }
           }
         ],
@@ -6115,6 +6178,51 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Merge Api Faces Merge Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/faces/merge/undo": {
+      "post": {
+        "tags": [
+          "faces"
+        ],
+        "summary": "Undo Merge",
+        "operationId": "undo_merge_api_faces_merge_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Undo Merge Api Faces Merge Undo Post"
                 }
               }
             }

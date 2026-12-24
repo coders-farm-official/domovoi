@@ -3931,10 +3931,20 @@ and videos → Recognize faces). The code is
   photo thumbnails, on the server only; a house backup leaves thumbnails
   out). A square of the photo around one face, made when the People page
   shows it, served to the household tier only and never to a shared
-  screen, and re-checked by the browser every time. All of them are deleted
-  when a face is forgotten or faces are turned off; one whose face is gone
-  for any other reason (a photo deleted, excluded or looked at again) goes
-  within a quarter of an hour.
+  screen, and re-checked by the browser every time. A household device can
+  ask for the picture of any face by its number (it may already open the
+  photo the face is in), except a hidden group's: those are an admin's.
+  All of them are deleted when a face is forgotten or faces are turned off;
+  one whose face is gone for any other reason (a photo deleted, excluded or
+  looked at again) is deleted within a quarter of an hour of Domovoi
+  noticing, while the server is running.
+* **Merges that can be undone** (`household_settings`,
+  `media_faces_merges`): for a day, at most the last ten, which faces and
+  groups a merge changed, by number only. Cleared with faces off.
+* **A browser keeps grid thumbnails.** The small pictures in the Photos grid
+  are cached by the browser for up to a year, so on a shared computer one can
+  stay in that browser's cache after the photo is deleted; clearing the
+  browser's cache removes it.
 
 ## Photo locations
 

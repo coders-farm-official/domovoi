@@ -53,6 +53,7 @@ from domovoi.admin_auth import require_admin_mutation, require_device_read
 from domovoi.media_understanding import catalog, geocode, switches
 from domovoi.media_understanding import faces as face_data
 from domovoi.media_understanding.runner import estimate, progress
+from web.backend.api import thumb_prefetch
 from web.backend.db import session_scope
 
 router = APIRouter(tags=["media-understanding"])
@@ -132,6 +133,7 @@ async def get_state() -> dict[str, Any]:
                    "fetch_error": places_state.get("fetch_error")},
         "libraries": libraries,
         "excluded": [dict(r) for r in excluded],
+        "small_pictures": await thumb_prefetch.progress(),
     }
 
 
@@ -175,7 +177,21 @@ async def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             # Turned on: the runner fetches the town list (only now), then
             # reads where each photo was taken.
             await geocode.write_state(s, requeued=False, fetch_error=None)
+    if current["faces"] and not new["faces"]:
+        # Again, now it is committed: a face picture asked for meanwhile
+        # still saw faces on.
+        face_data.drop_crops()
     return {"settings": saved}
+
+
+@router.post("/api/media-understanding/small-pictures", dependencies=[Depends(require_admin_mutation)])
+async def small_pictures(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Pause or resume making the newest photos' small pictures ahead."""
+    paused = body.get("paused")
+    if not isinstance(paused, bool):
+        raise HTTPException(status_code=422, detail="paused must be true or false")
+    await thumb_prefetch.set_paused(paused)
+    return {"paused": paused}
 
 
 @router.post("/api/media-understanding/pause", dependencies=[Depends(require_admin_mutation)])

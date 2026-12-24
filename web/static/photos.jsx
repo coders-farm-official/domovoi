@@ -655,7 +655,9 @@ const PhotosPage = () => {
 /* ── People (the faces) ──────────────────────────────────────────────── */
 
 /* The server's small square picture of one face in a photo. */
-const facesCropUrl = (face) => withDeviceToken(`${API_BASE}/api/faces/face/${face.face_id}/thumb`);
+// `k`: an admin-only listing's pass for a hidden group's face.
+const facesCropUrl = (face) => withDeviceToken(
+  `${API_BASE}/api/faces/face/${face.face_id}/thumb${face.k ? `?k=${encodeURIComponent(face.k)}` : ''}`);
 
 /* Loads when it scrolls near; a picture not made yet (204) loads when the
  * worker says it is saved. */
@@ -737,6 +739,22 @@ const FacesFaceGrid = ({ faces, actions, selectable, selected, onToggle }) => (
   </div>
 );
 
+/* Put groups together and offer to undo it: the toast stays until it is
+ * dismissed, or Undo is pressed. `after` re-reads what is on screen. */
+const facesMerge = async (fire, into, groups, after) => {
+  const r = await apiPost('/api/faces/merge', { into, groups });
+  const undo = async () => {
+    try {
+      await apiPost('/api/faces/merge/undo', { undo: r.undo });
+      fire('undone', { tone: 'ok' });
+    } catch (e) { fire(`not undone: ${facesErr(e)}`, { tone: 'warn' }); }
+    if (after) after();
+  };
+  fire('put together', r && r.undo
+    ? { tone: 'ok', stay: true, help: false, actions: [{ label: 'Undo', onClick: undo }] }
+    : { tone: 'ok' });
+};
+
 /* Name a group: an existing person (the same people voice ID knows) or a
  * new name. */
 const FacesNameForm = ({ label, busy, onName }) => {
@@ -791,12 +809,11 @@ const FacesSameCard = ({ fire, onDone }) => {
   const [busy, setBusy] = React.useState(false);
   const list = (data && data.suggestions) || [];
   if (!list.length) return null;
-  const answer = async (fn, said) => {
+  const answer = async (fn) => {
     if (busy) return;
     setBusy(true);
     try {
       await fn();
-      if (said) fire(said, { tone: 'ok' });
     } catch (e) { fire(`not done: ${facesErr(e)}`, { tone: 'warn' }); }
     finally { setBusy(false); refresh(); onDone(); }
   };
@@ -812,7 +829,7 @@ const FacesSameCard = ({ fire, onDone }) => {
             {into.name && <span className="photos-wrap">Is this {into.name}?</span>}
             <div className="faces-face-acts">
               <Button variant="primary" icon="check" disabled={busy}
-                      onClick={() => answer(() => apiPost('/api/faces/merge', { into: into.group_id, groups: [other.group_id] }), 'put together')}>
+                      onClick={() => answer(() => facesMerge(fire, into.group_id, [other.group_id], () => { refresh(); onDone(); }))}>
                 Yes, same person
               </Button>
               <Button icon="x" disabled={busy || !into.cover || !other.cover}
@@ -985,7 +1002,7 @@ const FacesGroup = ({ id, admin, go, fire }) => {
           </div>
           {admin && (
             <FacesMergeForm into={id} overview={overview} busy={busy}
-                            onMerge={(other) => call(() => apiPost('/api/faces/merge', { into: id, groups: [other] }), 'merged')}/>
+                            onMerge={(other) => call(() => facesMerge(fire, id, [other], () => refresh()))}/>
           )}
         </div>
       </Card>
@@ -1077,7 +1094,7 @@ const FacesPerson = ({ id, admin, go, fire }) => {
         <Card title="admin" sub="these change whose faces are whose">
           <div className="faces-col">
             <FacesMergeForm into={gid} overview={overview} busy={busy}
-                            onMerge={(other) => call(() => apiPost('/api/faces/merge', { into: gid, groups: [other] }), 'merged')}/>
+                            onMerge={(other) => call(() => facesMerge(fire, gid, [other], () => refresh()))}/>
             {moving
               ? <FacesNameForm label="move faces" busy={busy}
                                onName={(body) => call(() => apiPost(`/api/faces/groups/${gid}/name`, body), 'faces moved',

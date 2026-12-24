@@ -244,6 +244,11 @@ def driven(tmp_path_factory) -> dict:
         "faces_home_admin": _sc("PhotosPage", FACES_API, _snap(), hash_="photos/people"),
         "same_person": _sc("PhotosPage", SAME_API, _snap(
             "await h.click({ type: 'button', text: 'Yes, same person' });"), admin=False, hash_="photos/people"),
+        "undo_merge": _sc("PhotosPage", {**SAME_API,
+            "POST /api/faces/merge": {"group_id": 12, "person_id": None, "merged": 1, "undo": "u1"},
+            "POST /api/faces/merge/undo": {"group_id": 12, "groups": [12, 13]}}, _snap(
+            "await h.click({ type: 'button', text: 'Yes, same person' }); h.rerender(); await h.settle();"
+            " await h.click({ type: 'button', text: 'Undo' });"), admin=False, hash_="photos/people"),
         "not_same": _sc("PhotosPage", SAME_API, _snap(
             "await h.click({ type: 'button', text: 'No' });"), admin=False, hash_="photos/people"),
         "person_household": _sc("PhotosPage", FACES_API, _snap(
@@ -564,3 +569,8 @@ def test_same_person_is_answered_in_one_tap(driven) -> None:
         assert [c["body"] for c in o["calls"] if c["path"] == path] == [body], name
     # Nothing to ask, no card.
     assert "same person?" not in driven["faces_home"]["blob"]
+
+
+def test_a_merge_can_be_undone_from_its_message(driven) -> None:
+    calls = driven["undo_merge"]["calls"]
+    assert [c["body"] for c in calls if c["path"] == "/api/faces/merge/undo"] == [{"undo": "u1"}]

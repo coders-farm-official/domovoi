@@ -41,8 +41,8 @@ Routes:
 * ``GET  /api/faces/groups/{group_id}``: a group's faces (a hidden one: admin).
 * ``GET  /api/faces/face/{face_id}/thumb``: the small square picture of one
   face, for an ``<img>`` (``require_device_media``), made by the paced
-  thumbnail worker (204 until it is, like ``/api/images/thumb``). Not
-  gated by "hidden": it is a piece of a photo the caller may open anyway.
+  thumbnail worker (204 until it is, like ``/api/images/thumb``). A hidden
+  group's: an admin, or with the ``k`` an admin-only listing gave.
 * ``GET  /api/faces/people/{person_id}/items``: photos and videos a person
   is in, with video moments (the search hook); paged by ``offset`` or
   ``cursor``, ``has_more`` / ``next_cursor`` say where it sits.
@@ -52,7 +52,10 @@ Routes:
 * ``POST /api/faces/face/{face_id}/not-this-person``: on a face confirmed
   for a named person, an admin or that person's own long-claimed device
   (R7-ROUTE-9).
-* ``POST /api/faces/merge``: ``{"into": group_id, "groups": [ids]}``.
+* ``POST /api/faces/merge``: ``{"into": group_id, "groups": [ids]}``; the
+  faces become confirmed, and the answer's ``undo`` puts it back.
+* ``POST /api/faces/merge/undo``: ``{"undo": id}`` (admin where the merge
+  touched a named or hidden group).
 * ``POST /api/faces/split``: ``{"face_ids": [ids]}``.
 * ``POST /api/faces/people/{person_id}/forget``: an admin, or the
   person's own device whose claim is older than their oldest confirmed
@@ -67,8 +70,12 @@ someone else.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
 import logging
 import os
+import secrets
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,6 +125,14 @@ MEDIA = [Depends(require_device_media), Depends(refuse_shared_screen)]
 #: by this share of its longer side on each side.
 CROP_EDGE = 192
 CROP_PAD = 0.35
+
+#: A hidden group's face pictures are an admin's, and an ``<img>`` can't
+#: show an admin sign-in: the admin-only listings hand out ``k`` with each.
+_CROP_SECRET = secrets.token_bytes(32)
+
+
+def _hidden_key(face_id: int) -> str:
+    return hmac.new(_CROP_SECRET, str(int(face_id)).encode(), hashlib.sha256).hexdigest()[:32]
 
 
 async def _require_on(s: Any) -> None:
@@ -185,7 +200,11 @@ async def hidden_groups(request: Request) -> dict[str, Any]:
     await _require_admin(request, "see hidden groups")
     async with session_scope() as s:
         await _require_on(s)
-        return {"groups": await faces.unnamed_groups(s, hidden=True)}
+        groups = await faces.unnamed_groups(s, hidden=True)
+    for g in groups:
+        if g.get("cover"):
+            g["cover"]["k"] = _hidden_key(g["cover"]["face_id"])
+    return {"groups": groups}
 
 
 @router.get("/suggestions", dependencies=READ)
@@ -207,6 +226,8 @@ async def group(group_id: int, request: Request, limit: int = Query(200, ge=1, l
             raise _http(e) from None
     if out["hidden"]:
         await _require_admin(request, "see a hidden group")
+        for f in out["faces"]:
+            f["k"] = _hidden_key(f["face_id"])
     return out
 
 
@@ -277,23 +298,28 @@ def _crop(src: Path, dest: Path, box: list[float]) -> media_thumbs.Outcome:
 
 
 @router.get("/face/{face_id}/thumb", dependencies=MEDIA)
-async def face_thumb(request: Request, face_id: int = PathParam(..., ge=1, le=2**62)):
+async def face_thumb(request: Request, face_id: int = PathParam(..., ge=1, le=2**62),
+                     k: str | None = Query(None, max_length=64)):
     """``204`` with ``no-store`` until the picture is made
     (``media_thumbs.ready`` then names ``{"kind": "face", "path": "<id>"}``).
     Never kept for good: the browser asks each time (``304`` while it is
-    the same), so a forgotten face or faces off stops being shown."""
+    the same), so a forgotten face or faces off stops being shown.
+
+    Only the database and the server's own cache folder are touched here:
+    the photo's drive is read by the job, off the event loop."""
     async with session_scope() as s:
         await _require_on(s)
         row = (await s.execute(text(
-            "SELECT i.library_id, i.rel_path, i.size_bytes, i.mtime, f.box FROM media_faces f "
-            "JOIN media_items i ON i.id = f.item_id WHERE f.id = :f AND i.kind = 'image' "
-            "AND i.missing_since IS NULL"), {"f": face_id})).first()
+            "SELECT i.library_id, i.rel_path, i.size_bytes, i.mtime, f.box, COALESCE(g.hidden, false) "
+            "FROM media_faces f JOIN media_items i ON i.id = f.item_id "
+            "LEFT JOIN face_groups g ON g.id = f.group_id "
+            "WHERE f.id = :f AND i.kind = 'image' AND i.missing_since IS NULL"), {"f": face_id})).first()
     if row is None:
         raise HTTPException(status_code=404, detail="no such face")
-    library_id, rel, size_bytes, mtime, box = row
+    library_id, rel, size_bytes, mtime, box, hidden = row
+    if hidden and not (k is not None and hmac.compare_digest(k.encode(), _hidden_key(face_id).encode())):
+        await _require_admin(request, "see a hidden group")
     box = [float(x) for x in box]
-    lib = await images_api._resolve_library(library_id)
-    target = images_api._resolve_image(lib, rel)
     key = faces.crop_key(library_id, rel, size_bytes, mtime, box)
     out = faces.crops_dir() / f"{key}.webp"
 
@@ -303,6 +329,11 @@ async def face_thumb(request: Request, face_id: int = PathParam(..., ge=1, le=2*
             still = (await switches.read(s))["faces"] and (await s.execute(
                 text("SELECT 1 FROM media_faces WHERE id = :f"), {"f": face_id})).first() is not None
         if not still:
+            return "retry"
+        try:
+            lib = await images_api._resolve_library(library_id)
+            target = await asyncio.to_thread(images_api._resolve_image, lib, rel)
+        except (HTTPException, OSError):
             return "retry"
         # A picture received from a friend house is never opened here (F2).
         return await received_files.unless_received(
@@ -444,6 +475,21 @@ async def merge(request: Request, body: dict[str, Any] = Body(...)) -> dict[str,
             raise _http(e) from None
 
 
+@router.post("/merge/undo", dependencies=WRITE)
+async def undo_merge(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    undo = body.get("undo")
+    if not isinstance(undo, str) or not 1 <= len(undo) <= 64:
+        raise HTTPException(status_code=422, detail="send the undo from the merge")
+    async with session_scope() as s:
+        await _require_on(s)
+        try:
+            if await faces.merge_needs_admin(s, undo):
+                await _require_admin(request, "undo this merge")
+            return await faces.undo_merge(s, undo)
+        except faces.Refused as e:
+            raise _http(e) from None
+
+
 @router.post("/split", dependencies=WRITE)
 async def split(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     ids = _ids(body.get("face_ids"), "face_ids")
@@ -479,7 +525,14 @@ async def not_same(request: Request, body: dict[str, Any] = Body(...)) -> dict[s
             raise HTTPException(status_code=404, detail="no such face")
         if any(r[0] is not None for r in rows):
             await _require_admin(request, "answer about a named person's faces")
-        return await faces.not_same(s, ids[0], ids[1])
+        # Only what could be asked: no hidden group, no friend's faces.
+        named = await devices_api.caller_is_admin(request)
+        if not await faces.is_askable(s, ids[0], ids[1], named=named):
+            raise HTTPException(status_code=409, detail="that isn't being asked any more")
+        try:
+            return await faces.not_same(s, ids[0], ids[1])
+        except faces.Refused as e:
+            raise _http(e) from None
 
 
 # ─── forget my face ──────────────────────────────────────────────────────
@@ -521,6 +574,8 @@ async def forget(person_id: int, request: Request) -> dict[str, Any]:
             if oldest is None or claimed >= oldest:
                 raise HTTPException(status_code=403, detail=NOT_LONG_CLAIMED_DETAIL.format(name=name))
         out = await faces.forget_person(s, person_id)
+    # Again, now it is committed: a picture asked for meanwhile saw the face.
+    faces.drop_crops()
     log.info("faces: person %s forgotten (%s)", person_id, "admin" if admin else "their device")
     return {"person_id": person_id, **out}
 

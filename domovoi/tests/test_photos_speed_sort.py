@@ -65,6 +65,10 @@ def worker(monkeypatch, tmp_path):
     media_thumbs.KNOWN.clear()
 
 
+async def _no() -> bool:
+    return False
+
+
 def _jpeg(path: Path, size: tuple[int, int], orientation: int | None = None) -> Path:
     from PIL import Image
 
@@ -180,8 +184,10 @@ def test_the_newest_photos_are_made_ahead_once(tmp_path, monkeypatch, worker) ->
         waits.append(s)
         await worker.drain()
 
-    p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates)
+    calm = {"busy": _no, "paused": _no}
+    p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates, **calm)
     assert asyncio.run(p.pass_once()) == 2
+    assert (p.done, p.total) == (len(rows), len(rows))
     made = sorted((tmp_path / "thumbs" / "m").glob("*.webp"))
     assert len(made) == 2
     # Paced by what each one read.
@@ -189,9 +195,11 @@ def test_the_newest_photos_are_made_ahead_once(tmp_path, monkeypatch, worker) ->
                for w in waits)
     # Nothing again, until a file changes.
     assert asyncio.run(p.pass_once()) == 0
-    assert asyncio.run(thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates).pass_once()) == 0
-    # A library that isn't there is looked at again next time.
-    assert ("core:nowhere", "a.jpg", 1, 6.0) not in p.seen and rows[0] in p.seen
+    assert asyncio.run(thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates, **calm).pass_once()) == 0
+    # What was made is settled; a missing file or drive is looked at again.
+    assert rows[0] in p.seen and rows[1] in p.seen
+    assert rows[2] not in p.seen and rows[5] not in p.seen
+    assert (p.done, p.total) == (len(rows), len(rows))
     # The thumbnail made ahead is the one a tile is given.
 
     async def resolve(_library_id):
@@ -217,7 +225,7 @@ def test_nothing_is_made_ahead_while_a_page_is_asking(worker, monkeypatch) -> No
         order.append("wait")
         now[0] += s
 
-    p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates)
+    p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates, busy=_no, paused=_no)
 
     async def offer(_l, _r):
         order.append("offer")
@@ -226,6 +234,87 @@ def test_nothing_is_made_ahead_while_a_page_is_asking(worker, monkeypatch) -> No
     p.offer = offer  # type: ignore[method-assign]
     asyncio.run(p.pass_once())
     assert order.index("offer") >= 4 and now[0] >= 50.0 + thumb_prefetch.QUIET_SEC
+
+
+def test_it_waits_while_paused_or_the_house_is_busy(worker) -> None:
+    state = {"paused": 2, "busy": 2}
+    order: list[str] = []
+
+    async def paused():
+        state["paused"] -= 1
+        return state["paused"] >= 0
+
+    async def busy():
+        state["busy"] -= 1
+        return state["busy"] >= 0
+
+    async def candidates():
+        return [("l", "a.jpg", 1, 1.0)]
+
+    async def sleep(_s):
+        order.append("wait")
+
+    p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates, busy=busy, paused=paused)
+
+    async def offer(_l, _r):
+        order.append("offer")
+        return 0
+
+    p.offer = offer  # type: ignore[method-assign]
+    asyncio.run(p.pass_once())
+    assert order.index("offer") == 4
+
+
+def test_a_read_that_failed_is_tried_again(tmp_path, monkeypatch, worker) -> None:
+    root = tmp_path / "Pictures"
+    _jpeg(root / "a.jpg", (640, 480))
+
+    async def libs(_build):
+        return {"core:pictures": _lib(root)}
+
+    monkeypatch.setattr(media_thumbs, "libraries", libs)
+    outcomes = ["retry", "ok"]
+    real = images_api._write_thumb
+
+    def write(src, dest, edge):
+        return "retry" if outcomes.pop(0) == "retry" else real(src, dest, edge)
+
+    monkeypatch.setattr(images_api, "_write_thumb", write)
+    now = [0.0]
+    monkeypatch.setattr(worker, "clock", lambda: now[0])
+
+    async def candidates():
+        return [("core:pictures", "a.jpg", 1, 1.0)]
+
+    async def sleep(_s):
+        await worker.drain()
+
+    p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates, busy=_no, paused=_no)
+    assert asyncio.run(p.pass_once()) == 1 and not p.seen
+    now[0] += 3600          # past the worker's back-off
+    assert asyncio.run(p.pass_once()) == 1
+    assert asyncio.run(p.pass_once()) == 0 and p.seen
+    assert len(list((tmp_path / "thumbs" / "m").glob("*.webp"))) == 1
+
+
+async def test_what_counts_as_busy(monkeypatch, worker) -> None:
+    async def yes():
+        return True
+
+    async def broken():
+        raise OSError("core away")
+
+    for name in ("_voice", "_models", "_playing"):
+        monkeypatch.setattr(thumb_prefetch, name, _no)
+    assert not await thumb_prefetch.house_busy()
+    for name in ("_voice", "_models", "_playing"):
+        monkeypatch.setattr(thumb_prefetch, name, yes)
+        assert await thumb_prefetch.house_busy(), name
+        monkeypatch.setattr(thumb_prefetch, name, broken)
+        assert not await thumb_prefetch.house_busy(), name
+        monkeypatch.setattr(thumb_prefetch, name, _no)
+    worker.note_streaming()
+    assert await thumb_prefetch.house_busy()
 
 
 # ─── face tiles ──────────────────────────────────────────────────────────
@@ -424,3 +513,104 @@ async def test_two_faces_in_one_picture_are_never_asked_about(fh) -> None:  # no
     async with session_scope() as s:
         assert len(await F.unnamed_groups(s)) == 2
         assert await F.suggestions(s, named=True) == []
+
+
+@requires_db
+async def test_yes_sticks_through_the_nightly_regroup_and_can_be_undone(fh, monkeypatch) -> None:  # noqa: F811
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+    from domovoi.tests.auth_testkit import HEADER, bearer, install_fake_db, web_client
+
+    install_fake_db(monkeypatch, admin=True, sessions={"adm"}, device_token="household")
+    a = _face_base()
+    b = _lean(a, 0.35)
+    await _photos(fh, {f"a{i}.png": [a] for i in range(4)} | {f"b{i}.png": [b] for i in range(3)})
+    h = {HEADER: "household", "X-Requested-With": "t"}
+    admin = {**bearer("adm"), "X-Requested-With": "t"}
+
+    async def shape():
+        async with session_scope() as s:
+            faces_ = sorted(tuple(r) for r in (await s.execute(text(
+                "SELECT id, group_id, person_id, confirmed FROM media_faces"))).all())
+            groups = sorted(tuple(r) for r in (await s.execute(text(
+                "SELECT id, person_id, hidden FROM face_groups"))).all())
+        return faces_, groups
+
+    async def nightly():
+        async with session_scope() as s:
+            await F.regroup(s, pause=None)
+
+    async with web_client(headers={}) as c:
+        async def merge(into, other, who):
+            r = await c.post("/api/faces/merge", headers=who, json={"into": into, "groups": [other]})
+            assert r.status_code == 200, r.text
+            return r.json()["undo"]
+
+        # Two unnamed groups.
+        [q] = (await c.get("/api/faces/suggestions", headers=h)).json()["suggestions"]
+        into, other = q["into"]["group_id"], q["other"]["group_id"]
+        before = await shape()
+        undo = await merge(into, other, h)
+        await nightly()
+        faces_, groups = await shape()
+        assert len(groups) == 1 and {f[1] for f in faces_} == {into}
+        r = await c.post("/api/faces/merge/undo", headers=h, json={"undo": undo})
+        assert r.status_code == 200, r.text
+        assert await shape() == before
+        assert (await c.post("/api/faces/merge/undo", headers=h, json={"undo": undo})).status_code == 409
+
+        # Into a named person: theirs, through the night, and back again.
+        assert (await c.post(f"/api/faces/groups/{into}/name", headers=h,
+                             json={"name": "FT Sam"})).status_code == 200
+        [q] = (await c.get("/api/faces/suggestions", headers=admin)).json()["suggestions"]
+        into, other = q["into"]["group_id"], q["other"]["group_id"]
+        person = q["into"]["person_id"]
+        before = await shape()
+        undo = await merge(into, other, admin)
+        await nightly()
+        faces_, groups = await shape()
+        assert len(groups) == 1 and {(f[1], f[2], f[3]) for f in faces_} == {(into, person, True)}
+        assert (await c.post("/api/faces/merge/undo", headers=h, json={"undo": undo})).status_code == 403
+        assert (await c.post("/api/faces/merge/undo", headers=admin, json={"undo": undo})).status_code == 200
+        assert await shape() == before
+
+        # Changed since: refused, nothing moved.
+        undo = await merge(into, other, admin)
+        async with session_scope() as s:
+            await s.execute(text("UPDATE media_faces SET confirmed = false WHERE group_id = :g"), {"g": into})
+        changed = await shape()
+        r = await c.post("/api/faces/merge/undo", headers=admin, json={"undo": undo})
+        assert r.status_code == 409 and await shape() == changed
+
+
+@requires_db
+async def test_split_halves_are_not_asked_about_and_no_only_answers_a_question(fh, monkeypatch) -> None:  # noqa: F811
+    from domovoi.db.session import session_scope
+    from domovoi.tests.auth_testkit import HEADER, install_fake_db, web_client
+
+    install_fake_db(monkeypatch, admin=True, device_token="household")
+    a, far = _face_base(), _face_base()
+    await _photos(fh, {f"a{i}.png": [a] for i in range(6)} | {f"f{i}.png": [far] for i in range(3)})
+    async with session_scope() as s:
+        big, small = await F.unnamed_groups(s)
+        ids = [f["face_id"] for f in (await F.group_faces(s, big["group_id"]))["faces"]]
+    async with session_scope() as s:
+        await F.split_faces(s, ids[:3])
+    async with session_scope() as s:
+        assert await F.suggestions(s, named=True) == []
+    async with web_client(headers={}) as c:
+        # Two groups nobody would be asked about: no answer is taken.
+        r = await c.post("/api/faces/not-same", headers={HEADER: "household", "X-Requested-With": "t"},
+                         json={"faces": [ids[3], small["cover"]["face_id"]]})
+        assert r.status_code == 409, r.text
+    # A hidden group's picture is an admin's, or comes with the listing's pass.
+    async with session_scope() as s:
+        await F.hide_group(s, small["group_id"], True)
+    async with web_client(headers={}) as c:
+        url = f"/api/faces/face/{small['cover']['face_id']}/thumb"
+        h = {HEADER: "household"}
+        assert (await c.get(url, headers=h)).status_code == 403
+        assert (await c.get(url + "?k=nope", headers=h)).status_code == 403
+        assert (await c.get(url + "?k=" + faces_api._hidden_key(small["cover"]["face_id"]),
+                            headers=h)).status_code == 204

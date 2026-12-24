@@ -166,6 +166,8 @@ class ThumbWorker:
         self._back = 0
         #: When a page last asked for a picture (:meth:`quiet_for`).
         self._asked = float("-inf")
+        #: When a video was last streamed from here (:meth:`streamed_within`).
+        self._streamed = float("-inf")
         self._retry: dict[str, tuple[int, float]] = {}
         self._task: Optional[asyncio.Task[None]] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -191,6 +193,7 @@ class ThumbWorker:
             self._task = None
             self._loop = None
             self._asked = float("-inf")
+            self._streamed = float("-inf")
         self.budget = ReadBudget()
         self.reset_stats()
 
@@ -204,6 +207,12 @@ class ThumbWorker:
         with self._lock:
             return (not self._pending and not self.stats["running"]
                     and self.clock() - self._asked >= seconds)
+
+    def note_streaming(self) -> None:
+        self._streamed = self.clock()
+
+    def streamed_within(self, seconds: float) -> bool:
+        return self.clock() - self._streamed < seconds
 
     def enqueue(self, job: Job, *, background: bool = False) -> bool:
         """Queue ``job`` (or move a queued one with its key to the front).

@@ -49,7 +49,9 @@ Descriptions, places and people (in a photo's details) and search by what
 is in them fill in as it goes. The small pictures of the newest 2,000 photos
 are made ahead of time, one at a time and only while nobody is waiting for
 a picture, so the page opens quickly; older ones are made as you scroll to
-them. While a
+them. Settings → Chat & AI → Photos and videos says how far that is and can
+pause it; it also waits while someone is talking to Domovoi, music is
+playing in a room, a video is being watched or the AI models are working. While a
 backlog is left, Home shows a small chip, "Understanding your photos: 3,210
 of 20,000", that opens the same card.
 
@@ -192,7 +194,9 @@ and video already looked at.
 **Same person?** Before anyone is named, one person can end up as several
 groups. People shows pairs that look alike, but not alike enough for
 Domovoi to join them itself: **Yes, same person** puts them together,
-**No** stops it asking about that pair. A pair with a named person in it
+**No** stops it asking about that pair. After a merge the message offers
+**Undo**. Faces you put together stay together when Domovoi regroups at
+night. A pair with a named person in it
 is shown to an admin only. Two faces in the same picture are never asked
 about.
 

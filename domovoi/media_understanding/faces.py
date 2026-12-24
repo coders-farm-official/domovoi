@@ -66,6 +66,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import shutil
 import time
 from collections import Counter
@@ -930,9 +931,23 @@ async def merge_groups(s: Any, target: int, sources: list[int]) -> dict[str, Any
     if t["person_id"] is None and len(persons) > 1:
         raise Refused("merge into one of the named people, not into an unnamed group")
     hidden = bool(t["hidden"]) and all(g["hidden"] for g in srcs)
+    everyone = [target, *sources]
+    groups_before = [dict(g) for g in (await s.execute(text(
+        "SELECT id, person_id, hidden, encode(from_house, 'hex') AS house FROM face_groups "
+        "WHERE id = ANY(:g)"), {"g": everyone})).mappings().all()]
+    faces_before = await _face_states(s, "group_id = ANY(:v)", everyone)
     rows = (await s.execute(text(
         "SELECT id, rejected_person_ids FROM media_faces WHERE group_id = ANY(:g)"), {"g": sources})).all()
     leave = [int(r[0]) for r in rows if pid is not None and pid in (r[1] or [])]
+    # Someone said these are one person: that is a confirmation, so the
+    # nightly re-group (which moves every face nobody confirmed, and would
+    # undo a merge below its own thresholds) leaves them together. A named
+    # target's own unchecked suggestions were not part of the question,
+    # unless it has nothing confirmed to hold the group together.
+    pinned = [int(r[0]) for r in rows if int(r[0]) not in set(leave)]
+    if (t["person_id"] is None
+            or not any(f[2] for f in faces_before.values() if f[0] == target)):
+        pinned += [fid for fid, f in faces_before.items() if f[0] == target]
     await s.execute(text(
         "UPDATE media_faces SET group_id = :t, person_id = :p WHERE group_id = ANY(:g) AND NOT (id = ANY(:l))"),
         {"t": target, "p": pid, "g": sources, "l": leave})
@@ -943,12 +958,108 @@ async def merge_groups(s: Any, target: int, sources: list[int]) -> dict[str, Any
         await s.execute(text(
             "UPDATE media_faces SET group_id = NULL, person_id = NULL, confirmed = false WHERE id = ANY(:ids)"),
             {"ids": leave})
+    await s.execute(text("UPDATE media_faces SET confirmed = true WHERE id = ANY(:ids)"), {"ids": pinned})
     await s.execute(text("UPDATE face_groups SET person_id = :p, hidden = :h WHERE id = :t"),
                     {"p": pid, "h": hidden, "t": target})
     await s.execute(text("DELETE FROM face_groups WHERE id = ANY(:g)"), {"g": sources})
     await refresh(s, [target])
     await _assign_loose(s, leave)
-    return {"group_id": target, "person_id": pid, "merged": len(sources)}
+    after = await _face_states(s, "id = ANY(:v)", list(faces_before))
+    undo = await _remember_merge(s, {
+        "admin": any(g["person_id"] is not None or g["hidden"] for g in groups_before),
+        "target": target, "groups": groups_before,
+        "faces": [[fid, *was, *after[fid]] for fid, was in faces_before.items() if fid in after]})
+    return {"group_id": target, "person_id": pid, "merged": len(sources), "undo": undo}
+
+
+#: The merges that can still be undone: how many, and for how long.
+MERGES_KEY = "media_faces_merges"
+MERGES_MAX = 10
+MERGE_UNDO_SEC = 24 * 3600
+MERGE_CHANGED = ("these faces have changed since they were put together, so that can't be undone "
+                 "any more; open the group and split the faces off instead")
+
+
+async def _face_states(s: Any, where: str, value: Any) -> dict[int, tuple[int | None, int | None, bool]]:
+    """``{face id: (group, person, confirmed)}`` (``where`` is this
+    module's own SQL, never a caller's)."""
+    rows = (await s.execute(text(
+        f"SELECT id, group_id, person_id, confirmed FROM media_faces WHERE {where}"), {"v": value})).all()
+    return {int(r[0]): (r[1], r[2], bool(r[3])) for r in rows}
+
+
+async def _lock(s: Any, key: str) -> None:
+    """One writer at a time for a settings list, until the transaction ends."""
+    await s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
+
+
+async def _setting_list(s: Any, key: str, field: str) -> list[Any]:
+    v = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"), {"k": key})).scalar()
+    if isinstance(v, str):
+        v = json.loads(v)
+    out = v.get(field) if isinstance(v, dict) else None
+    return out if isinstance(out, list) else []
+
+
+async def _save_setting_list(s: Any, key: str, field: str, value: list[Any]) -> None:
+    await s.execute(text(
+        "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"), {"k": key, "v": json.dumps({field: value})})
+
+
+async def _merges(s: Any) -> list[dict[str, Any]]:
+    cut = time.time() - MERGE_UNDO_SEC
+    return [m for m in await _setting_list(s, MERGES_KEY, "merges") if m.get("at", 0) >= cut]
+
+
+async def _remember_merge(s: Any, record: dict[str, Any]) -> str:
+    """Keep what a merge changed (ids only, no face data) so it can be undone."""
+    await _lock(s, MERGES_KEY)
+    record = {**record, "id": secrets.token_hex(8), "at": time.time()}
+    await _save_setting_list(s, MERGES_KEY, "merges", [*await _merges(s), record][-MERGES_MAX:])
+    return record["id"]
+
+
+async def merge_needs_admin(s: Any, undo: str) -> bool:
+    record = next((m for m in await _merges(s) if m["id"] == undo), None)
+    if record is None:
+        raise Refused(MERGE_CHANGED)
+    return bool(record["admin"])
+
+
+async def undo_merge(s: Any, undo: str) -> dict[str, Any]:
+    """Put the groups of one merge back exactly as they were, confirmed
+    flags and all. Refused once any of its faces has been changed since."""
+    await _lock(s, MERGES_KEY)
+    records = await _merges(s)
+    record = next((m for m in records if m["id"] == undo), None)
+    if record is None:
+        raise Refused(MERGE_CHANGED)
+    faces = {int(f[0]): ((f[1], f[2], bool(f[3])), (f[4], f[5], bool(f[6]))) for f in record["faces"]}
+    now = await _face_states(s, "id = ANY(:v)", list(faces))
+    if len(now) != len(faces) or any(now[fid] != after for fid, (_was, after) in faces.items()):
+        raise Refused(MERGE_CHANGED)
+    for g in record["groups"]:
+        if g["person_id"] is not None and not await _person_exists(s, g["person_id"]):
+            raise Refused(MERGE_CHANGED)
+        there = (await s.execute(text("SELECT 1 FROM face_groups WHERE id = :g FOR UPDATE"),
+                                 {"g": g["id"]})).first() is not None
+        if there != (g["id"] == record["target"]):
+            raise Refused(MERGE_CHANGED)
+        values = {"g": g["id"], "p": g["person_id"], "h": g["hidden"], "m": MODEL,
+                  "f": bytes.fromhex(g["house"]) if g["house"] else None}
+        if there:
+            await s.execute(text("UPDATE face_groups SET person_id = :p, hidden = :h WHERE id = :g"),
+                            {k: values[k] for k in ("p", "h", "g")})
+        else:
+            await s.execute(text(
+                "INSERT INTO face_groups (id, person_id, hidden, from_house, model) "
+                "VALUES (:g, :p, :h, :f, :m)"), values)
+    await s.execute(text("UPDATE media_faces SET group_id = :g, person_id = :p, confirmed = :c WHERE id = :f"),
+                    [{"f": fid, "g": was[0], "p": was[1], "c": was[2]} for fid, (was, _a) in faces.items()])
+    await refresh(s, [g["id"] for g in record["groups"]] + [after[0] for _was, after in faces.values()])
+    await _save_setting_list(s, MERGES_KEY, "merges", [m for m in records if m["id"] != undo])
+    return {"group_id": record["target"], "groups": [g["id"] for g in record["groups"]]}
 
 
 async def split_faces(s: Any, face_ids: list[int]) -> dict[str, Any]:
@@ -985,6 +1096,15 @@ async def split_faces(s: Any, face_ids: list[int]) -> dict[str, Any]:
             "UPDATE media_faces SET group_id = :g, person_id = NULL, confirmed = true, "
             "rejected_person_ids = :r WHERE id = :f"), {"g": new, "r": rej, "f": int(r[0])})
     await refresh(s, [new, src["id"]])
+    if pid is None:
+        # Just told apart by a person: don't ask whether they are one.
+        other = (await s.execute(text("SELECT id FROM media_faces WHERE group_id = :g LIMIT 1"),
+                                 {"g": src["id"]})).scalar()
+        if other is not None:
+            try:
+                await not_same(s, int(rows[0][0]), int(other))
+            except Refused as e:
+                log.warning("faces: the split halves may be asked about: %s", e)
     return {"group_id": new, "from_group_id": src["id"], "faces": len(ids)}
 
 
@@ -1060,7 +1180,7 @@ async def delete_all(s: Any) -> dict[str, int]:
     g = int((await s.execute(text("DELETE FROM face_groups"))).rowcount or 0)
     await s.execute(text(f"DELETE FROM media_item_stages WHERE analyser = '{ANALYSER}'"))
     await s.execute(text("DELETE FROM household_settings WHERE key = ANY(:k)"),
-                    {"k": [STATE_KEY, NOT_SAME_KEY]})
+                    {"k": [STATE_KEY, NOT_SAME_KEY, MERGES_KEY]})
     await strip_chat_results(s)
     drop_crops()
     return {"faces": n, "groups": g}
@@ -1128,49 +1248,59 @@ NOT_SAME_MAX = 2000
 
 
 async def _not_same(s: Any) -> list[list[int]]:
-    v = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"),
-                         {"k": NOT_SAME_KEY})).scalar()
-    if isinstance(v, str):
-        v = json.loads(v)
-    pairs = v.get("pairs") if isinstance(v, dict) else None
-    return pairs if isinstance(pairs, list) else []
+    return await _setting_list(s, NOT_SAME_KEY, "pairs")
+
+
+async def _groups_of(s: Any, face_ids: Iterable[int]) -> dict[int, int]:
+    rows = (await s.execute(text(
+        "SELECT id, group_id FROM media_faces WHERE id = ANY(:f) AND group_id IS NOT NULL"),
+        {"f": sorted({int(x) for x in face_ids})})).all()
+    return {int(f): int(g) for f, g in rows}
 
 
 async def not_same(s: Any, face_a: int, face_b: int) -> dict[str, Any]:
     """Remember "no, two different people" by a face of each: faces keep
-    their ids when the nightly pass regroups them, groups may not."""
-    old = [p for p in await _not_same(s) if sorted(p) != sorted((face_a, face_b))]
-    kept = (old + [[face_a, face_b]])[-NOT_SAME_MAX:]
-    await s.execute(text(
-        "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
-        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"), {"k": NOT_SAME_KEY, "v": json.dumps({"pairs": kept})})
+    their ids when the nightly pass regroups them, groups may not. One
+    answer a pair of groups. Nothing kept is ever pushed out: when the list
+    is full of answers that still mean something, the new one is refused."""
+    await _lock(s, NOT_SAME_KEY)
+    said = await _not_same(s)
+    where = await _groups_of(s, [face_a, face_b, *(x for p in said for x in p)])
+    mine = {where.get(face_a), where.get(face_b)}
+    if any({where.get(a), where.get(b)} == mine for a, b in said):
+        return {"faces": [face_a, face_b]}
+    if len(said) >= NOT_SAME_MAX:
+        said = [[a, b] for a, b in said if a in where and b in where and where[a] != where[b]]
+    if len(said) >= NOT_SAME_MAX:
+        raise Refused("Domovoi can't remember any more of these answers", 409)
+    await _save_setting_list(s, NOT_SAME_KEY, "pairs", [*said, [face_a, face_b]])
     return {"faces": [face_a, face_b]}
 
 
-async def suggestions(s: Any, *, named: bool) -> list[dict[str, Any]]:
-    """Pairs of groups to ask "same person?" about, likest first: two
-    unnamed groups People shows, or one and a named person (``named``:
-    only an admin may merge those). Never two named people, a hidden
-    group, received faces, two groups that are together in one picture
-    (two people), a person a face was said not to be, or a pair answered
-    "no" before. Each unnamed group is in one question at most."""
+async def _askable(s: Any, named: bool) -> tuple[list[Any], list[tuple[float, int, int]]]:
+    """The groups a "same person?" may be about and every pair of them it
+    may be asked about, as ``(likeness, i, j)``."""
     rows = (await s.execute(text(
         "SELECT g.id, g.person_id, g.centroid, count(f.id) AS faces, p.name FROM face_groups g "
-        "JOIN media_faces f ON f.group_id = g.id LEFT JOIN people p ON p.id = g.person_id "
+        "JOIN media_faces f ON f.group_id = g.id JOIN media_items i ON i.id = f.item_id "
+        "LEFT JOIN people p ON p.id = g.person_id "
         "WHERE g.model = :m AND g.centroid IS NOT NULL AND NOT g.hidden AND g.from_house IS NULL "
-        "GROUP BY g.id, p.name HAVING g.person_id IS NOT NULL OR count(f.id) >= :min "
+        "GROUP BY g.id, p.name HAVING (g.person_id IS NOT NULL OR count(f.id) >= :min) "
+        # A face in a video has no picture of its own to show.
+        "AND count(*) FILTER (WHERE i.kind = 'image' AND i.missing_since IS NULL) > 0 "
         "ORDER BY (g.person_id IS NULL), count(f.id) DESC, g.id LIMIT :l"),
         {"m": MODEL, "min": SHOWN_MIN_FACES, "l": SUGGEST_GROUPS_MAX})).all()
     groups = [(int(r[0]), r[1], v, int(r[3]), r[4]) for r in rows
               if (v := from_bytes(r[2])) is not None and (named or r[1] is None)]
     if len(groups) < 2:
-        return []
+        return groups, []
     E = np.stack([unit(g[2]) for g in groups])
     sims = E @ E.T
-    pairs = [(float(sims[i, j]), i, j) for i, j in zip(*np.nonzero(np.triu(sims >= SUGGEST_MATCH, 1)))
+    pairs = [(float(sims[i, j]), int(i), int(j))
+             for i, j in zip(*np.nonzero(np.triu(sims >= SUGGEST_MATCH, 1)))
              if groups[i][1] is None or groups[j][1] is None]
     if not pairs:
-        return []
+        return groups, []
     ids = [g[0] for g in groups]
     together = {(int(a), int(b)) for a, b in (await s.execute(text(
         "SELECT DISTINCT a.group_id, b.group_id FROM media_faces a JOIN media_faces b "
@@ -1181,29 +1311,50 @@ async def suggestions(s: Any, *, named: bool) -> list[dict[str, Any]]:
         {"g": ids})).all()}
     said = await _not_same(s)
     if said:
-        where = {int(f): int(g) for f, g in (await s.execute(text(
-            "SELECT id, group_id FROM media_faces WHERE id = ANY(:f) AND group_id IS NOT NULL"),
-            {"f": [int(x) for p in said for x in p]})).all()}
+        where = await _groups_of(s, [x for p in said for x in p])
         for a, b in said:
             if a in where and b in where:
                 together.add((where[a], where[b]))
+
+    def may(i: int, j: int) -> bool:
+        a, b = groups[i], groups[j]
+        if (a[0], b[0]) in together or (b[0], a[0]) in together:
+            return False
+        return not any(x[1] is not None and (y[0], int(x[1])) in rejected for x, y in ((a, b), (b, a)))
+
+    return groups, [p for p in pairs if may(p[1], p[2])]
+
+
+async def is_askable(s: Any, face_a: int, face_b: int, *, named: bool) -> bool:
+    """Whether "same person?" may be asked about these two faces' groups:
+    never a hidden group, a friend's faces, or a group People doesn't show."""
+    where = await _groups_of(s, [face_a, face_b])
+    want = {where.get(face_a), where.get(face_b)}
+    groups, pairs = await _askable(s, named)
+    return any({groups[i][0], groups[j][0]} == want for _sim, i, j in pairs)
+
+
+async def suggestions(s: Any, *, named: bool) -> list[dict[str, Any]]:
+    """Pairs of groups to ask "same person?" about, likest first: two
+    unnamed groups People shows, or one and a named person (``named``:
+    only an admin may merge those). Never two named people, a hidden
+    group, received faces, two groups that are together in one picture
+    (two people), a person a face was said not to be, or a pair answered
+    "no" before. Each unnamed group is in one question at most."""
+    groups, pairs = await _askable(s, named)
     used: set[int] = set()
     chosen: list[tuple[int, int]] = []
     for _sim, i, j in sorted(pairs, key=lambda p: -p[0]):
         a, b = groups[i], groups[j]
         # The named one, else the bigger, is what the other joins.
         if b[1] is not None or (a[1] is None and b[3] > a[3]):
-            a, b = b, a
-        if (a[0], b[0]) in together or (b[0], a[0]) in together or b[0] in used:
-            continue
-        if a[1] is None and a[0] in used:
-            continue
-        if a[1] is not None and (b[0], int(a[1])) in rejected:
+            i, j, a, b = j, i, b, a
+        if b[0] in used or (a[1] is None and a[0] in used):
             continue
         used.add(b[0])
         if a[1] is None:
             used.add(a[0])
-        chosen.append((i, j) if groups[i][0] == a[0] else (j, i))
+        chosen.append((i, j))
         if len(chosen) >= SUGGEST_MOST:
             break
     covers = await best_faces(s, [groups[k][0] for pair in chosen for k in pair])
@@ -1242,13 +1393,15 @@ def crop_key(library_id: str, rel: str, size_bytes: Any, mtime: Any, box: Iterab
 
 
 async def best_faces(s: Any, group_ids: list[int]) -> dict[int, dict[str, Any]]:
-    """Each group's best face (confirmed first, then quality): the People
-    page's tiles, in one query instead of one request a tile."""
+    """Each group's best face (one in a photo first, which has a picture of
+    its own; then confirmed, then quality): the People page's tiles, in one
+    query instead of one request a tile."""
     if not group_ids:
         return {}
     rows = (await s.execute(text(
         f"SELECT DISTINCT ON (f.group_id) {FACE_COLUMNS} FROM media_faces f JOIN media_items i ON i.id = f.item_id "
-        "WHERE f.group_id = ANY(:g) ORDER BY f.group_id, f.confirmed DESC, f.quality DESC NULLS LAST, f.id"),
+        "WHERE f.group_id = ANY(:g) ORDER BY f.group_id, (i.kind <> 'image' OR i.missing_since IS NOT NULL), "
+        "f.confirmed DESC, f.quality DESC NULLS LAST, f.id"),
         {"g": [int(g) for g in group_ids]})).mappings().all()
     return {int(r["group_id"]): _face_row(r) for r in rows}
 
@@ -1284,7 +1437,7 @@ async def sweep_crops(s: Any) -> int:
     if (await switches.read(s))["faces"]:
         rows = (await s.execute(text(
             "SELECT i.library_id, i.rel_path, i.size_bytes, i.mtime, f.box FROM media_faces f "
-            "JOIN media_items i ON i.id = f.item_id WHERE i.kind = 'image'"))).all()
+            "JOIN media_items i ON i.id = f.item_id WHERE i.kind = 'image' AND i.missing_since IS NULL"))).all()
         live = {crop_key(*r) for r in rows}
 
     def sweep() -> int:
