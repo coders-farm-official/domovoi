@@ -685,6 +685,10 @@ case $url in
       || { echo "curl: (7)" >&2; exit 7; } ;;
   http://127.0.0.1:6369/api/health)
     active domovoi-web.service || { echo "curl: (7)" >&2; exit 7; } ;;
+  http://127.0.0.1:6369/api/auth/status)
+    active domovoi-web.service || { echo "curl: (7)" >&2; exit 7; }
+    if [ -f "$SHIM_STATE/setup-complete" ]; then echo '{"setup_complete":true}'
+    else echo '{"setup_complete":false}'; fi ;;
   *) echo "curl shim: unexpected URL $url" >&2; exit 6 ;;
 esac
 exit 0
@@ -1247,6 +1251,9 @@ if [ "${1-}" = -c ]; then
   tag=$(printf '%s\n' "$2" | head -n 1)
   case $tag in
     "#provision:import-check") [ ! -f "$SHIM_STATE/import-fail" ] || { echo "import failures: torch"; exit 1; }; echo "imports OK"; exit 0 ;;
+    "#provision:setup-qr")
+      printf '\033[30;47m \342\226\210\342\226\200 \033[0m\n'
+      printf '\033]52;c;eA==\007NOT-THE-SQUARE\n'; exit 0 ;;
     "#provision:env-read")
       # The last KEY= line of each name asked for, quotes stripped.
       for k in $PROVISION_ENV_NAMES; do
@@ -1682,6 +1689,64 @@ case_dry_run_changes_nothing() {
   end_case
 }
 
+# The setup code goes to a person's terminal ($ROOT/dev/tty here) and to
+# nothing that is kept: not the output, the progress lines, result.json or
+# anything handed to a command.
+THE_CODE=amber-basil-cedar-delta-ember-fable-grove-hazel
+with_a_code() {
+  mkdir -p "$ROOT/home/domovoi/.domovoi" "$ROOT/dev"
+  echo "$THE_CODE" >"$ROOT/home/domovoi/.domovoi/setup-code.txt"
+  : >"$ROOT/dev/tty"
+}
+code_nowhere_kept() {
+  check "not in the output" not_said "$THE_CODE"
+  check "not in the progress lines" eq "$(grep -cF "$THE_CODE" "$CASE/progress.jsonl")" 0
+  check "not in any command" eq "$(grep -cF "$THE_CODE" "$STATE/calls.log")" 0
+  check "not in the state folder" eq "$(grep -rlF "$THE_CODE" "$ROOT/var" | wc -l | tr -d ' ')" 0
+}
+case_setup_code_shown_on_the_terminal_only() {
+  new_case setup_code_shown_on_the_terminal_only --bare
+  with_a_code
+  PROV_TTY=1 run_prov "${wsl_args[@]}" --skip-models --no-ai-models --lan-ip 192.168.1.20
+  check "exit 0" eq "$RC" 0
+  check "on the terminal: the code" grep -qF "$THE_CODE" "$ROOT/dev/tty"
+  check "on the terminal: the address" grep -qF "http://192.168.1.20:6369" "$ROOT/dev/tty"
+  check "on the terminal: the warning" grep -qF "can become the admin until it is used" "$ROOT/dev/tty"
+  check "on the terminal: the QR" grep -qF "Or scan this with a phone" "$ROOT/dev/tty"
+  check "and nothing else the checkout printed" eq "$(grep -cF "NOT-THE-SQUARE" "$ROOT/dev/tty")" 0
+  check "says it was shown" said "shown on this terminal only, and not written to this log"
+  code_nowhere_kept
+  end_case
+}
+case_setup_code_not_shown_without_a_person() {
+  new_case setup_code_not_shown_without_a_person --bare
+  with_a_code
+  run_prov "${wsl_args[@]}" --skip-models --no-ai-models
+  check "exit 0" eq "$RC" 0
+  check "nothing on the terminal" eq "$(wc -c <"$ROOT/dev/tty" | tr -d ' ')" 0
+  check "today's line" said "the setup code is in /home/domovoi/.domovoi/setup-code.txt"
+  check "the status never asked" not_called "/api/auth/status"
+  code_nowhere_kept
+  end_case
+}
+case_setup_code_not_shown_once_claimed_or_odd() {
+  new_case setup_code_not_shown_once_claimed_or_odd --bare
+  with_a_code
+  : >"$STATE/setup-complete"
+  PROV_TTY=1 run_prov "${wsl_args[@]}" --skip-models --no-ai-models
+  check "claimed: exit 0" eq "$RC" 0
+  check "claimed: nothing on the terminal" eq "$(wc -c <"$ROOT/dev/tty" | tr -d ' ')" 0
+  check "claimed: says so" said "the admin account is already set up"
+  code_nowhere_kept
+  # A file that doesn't hold a code (an escape sequence) is never put on a terminal.
+  rm -f "$STATE/setup-complete"
+  printf '\033]0;x\007 not-a-code\n' >"$ROOT/home/domovoi/.domovoi/setup-code.txt"
+  no_wait_sleep
+  PROV_TTY=1 run_prov "${wsl_args[@]}" --skip-models --no-ai-models
+  check "odd file: exit 0" eq "$RC" 0
+  check "odd file: nothing on the terminal" eq "$(wc -c <"$ROOT/dev/tty" | tr -d ' ')" 0
+  end_case
+}
 case_full_run_wsl() {
   new_case full_run_wsl
   # As if the core had written its setup code: it must never be printed.
@@ -6637,6 +6702,9 @@ CASES=(
   case_not_root_refuses
   case_dry_run_changes_nothing
   case_full_run_wsl
+  case_setup_code_shown_on_the_terminal_only
+  case_setup_code_not_shown_without_a_person
+  case_setup_code_not_shown_once_claimed_or_odd
   case_ollama_foreign_listener_on_wsl
   case_ollama_foreign_listener_names_the_process
   case_ollama_own_unit_wrong_version

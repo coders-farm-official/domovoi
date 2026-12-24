@@ -1999,6 +1999,20 @@ reason, so a new route cannot quietly ship open.
   that window re-uses the same code rather than invalidating the one you
   already wrote down; a restart after it writes a fresh one. The code file
   is deleted the moment setup completes.
+- **The Linux installer at a terminal.** When `provision.sh` finishes and a
+  person is there (it was started at a terminal, and `/dev/tty` opens), it
+  writes the address, the setup code and the QR code to **`/dev/tty` only**:
+  not to stdout or stderr (which the Windows and Mac installers, the journal
+  and logs read), not through its log, and never as a command's argument. It
+  reads the file as the service user and shows only text shaped like a code,
+  and of the service user's QR output only the square's own lines.
+  Nothing is shown from cron, a service, a redirected run or a remote command
+  without a terminal, or once the admin is set up. What remains is the
+  screen itself: the code stays in the terminal's scrollback, and anyone
+  watching or recording the screen or session (screen sharing, `script`,
+  `tlog`, sudo's `log_output`, an automation tool that opens its own
+  terminal) sees it.
+  Anyone with the code can become the admin until it is used or expires.
 - **The setup-code QR (1.5.0).** Where the code is already on a screen,
   a QR code of it is shown next to it, which a phone's camera opens:
   `http://<server's LAN address>:6369/#setup-code=<code>`. The places are

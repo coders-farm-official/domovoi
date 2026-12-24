@@ -6,6 +6,10 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **The Linux installer shows the setup code** at the end when you run it at
+  a terminal: the address to open, the code and its QR, on the terminal only
+  (never in the output, journal or logs). Unattended runs, and the Windows
+  and Mac installers, are unchanged.
 * **AI needs a computer with at least 16 GB of memory.** The Linux installer
   still asks "Include AI chat and questions?" on a smaller one, says why, and
   installs without AI; `--ai-models` there stops the run. **Turn AI on** in
