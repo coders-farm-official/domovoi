@@ -31,13 +31,16 @@ public enum FhCloseWords {
     /// The accessibility label of a presence line that can be pressed.
     public static func checkNow(_ name: String) -> String { "\(name): check now" }
 
-    /// The 150-friend cap, as the server words its 409.
-    public static func friendCap(_ max: Int) -> String {
-        "This house has reached \(max) friends, the most Domovoi supports. Remove a friend to add another."
-    }
-    /// What a request to a full house says in its status (the server's own
-    /// sentence, shown as it comes).
-    public static let requestToFullHouse = "That house has reached the most friends Domovoi supports."
+    /// For a house that sends no sentence of its own (an older one, whose
+    /// limit is fixed): no number and no setting is promised. Android's
+    /// `FhCloseWords.FRIENDS_FULL`.
+    public static let friendsFull = "This house has reached its limit of friends. Remove a friend to add another."
+    /// The longest `friend_full_words` shown; a longer one is not ours, so the
+    /// fallback is shown instead (Android's `FULL_WORDS_MAX`).
+    public static let fullWordsMax = 300
+    /// What another house's being full says on a request (the server's own
+    /// sentence, shown as it comes in the request's `last_error`).
+    public static let requestToFullHouse = "That house has reached its limit of friends."
 }
 
 public extension FhPaths {
@@ -191,11 +194,24 @@ public func fhCloseNote(_ page: FhFriendsPage) -> String? {
     return FhCloseWords.note(max)
 }
 
+/// What a full house says: the server's `friend_full_words` as plain text,
+/// trimmed; or ``FhCloseWords/friendsFull`` when the server sent none (an
+/// older house), an empty one, one over ``FhCloseWords/fullWordsMax``
+/// characters, or one with control characters (not a short line of text).
+/// The same rule as Android's `fhFriendsFullWords`.
+public func fhFriendsFullWords(_ words: String?) -> String {
+    guard let text = words?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+          text.count <= FhCloseWords.fullWordsMax,
+          !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+    else { return FhCloseWords.friendsFull }
+    return text
+}
+
 /// At `friend_max` friends: the sentence that stands where accepting a
-/// friend would be. Nil on a house that doesn't say, or below the cap.
+/// friend would be. Nil on a house that doesn't say, or below the limit.
 public func fhFriendCapSentence(_ page: FhFriendsPage) -> String? {
     guard let max = page.friendMax, max > 0, let count = page.friendCount, count >= max else { return nil }
-    return FhCloseWords.friendCap(max)
+    return fhFriendsFullWords(page.friendFullWords)
 }
 
 /// A friend's presence line: "Checking…" while a check runs, the checked
