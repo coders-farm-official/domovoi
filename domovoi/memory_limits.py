@@ -26,11 +26,13 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 #: How long the house check says that something was stopped.
 SHOW_FOR_SEC = 7 * 24 * 3600
@@ -67,9 +69,33 @@ def _counter(path: Path, key: str) -> int | None:
     return None
 
 
+def _ollama_is_here() -> bool:
+    """Is the core's ``OLLAMA_URL`` this computer? As memory-limits.sh
+    decides it: a loopback, or a name or address that is one of its own (only
+    those can be bound to). Never raises."""
+    from domovoi.config import settings
+
+    url = str(settings.ollama_url or "")
+    try:
+        host = (urlsplit(url if "://" in url else f"//{url}").hostname or "").lower()
+        if not host or host == "localhost" or host.endswith(".localhost"):
+            return True
+        for family, _, _, _, address in socket.getaddrinfo(host, 0, type=socket.SOCK_DGRAM):
+            try:
+                with socket.socket(family, socket.SOCK_DGRAM) as s:
+                    s.bind((address[0], 0))
+                return True
+            except OSError:
+                continue
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def _ollama_events() -> Path:
     inside = CGROUP_ROOT / SLICE / "ollama.service" / "memory.events"
-    if inside.is_file():
+    # An Ollama on another computer: a local one is somebody else's.
+    if inside.is_file() or not _ollama_is_here():
         return inside
     return CGROUP_ROOT / "system.slice" / "ollama.service" / "memory.events"
 
@@ -156,11 +182,15 @@ def not_limited_reason() -> str | None:
         return None
     if _vm_capped_by_its_host():
         return None
-    cannot = "This computer can't limit Domovoi's memory use; Domovoi works as before"
-    if not (CGROUP_ROOT / "cgroup.controllers").is_file():
-        return cannot
     if f"/{SLICE}/" not in mine:
         return "Domovoi's memory use isn't limited on this computer"
-    wanted = "\nMemoryMax=" in (_read(UNIT_DIR / SLICE) or "")
-    limit = (_read(CGROUP_ROOT / SLICE / "memory.max") or "max").strip()
-    return cannot if wanted and limit == "max" else None
+    if "\nMemoryMax=" not in (_read(UNIT_DIR / SLICE) or ""):
+        return None
+    # systemd applies MemoryMax= on the old cgroup layout (v1) too.
+    if (CGROUP_ROOT / "cgroup.controllers").is_file():
+        limit = (_read(CGROUP_ROOT / SLICE / "memory.max") or "max").strip()
+        limited = limit != "max"
+    else:
+        old = (_read(CGROUP_ROOT / "memory" / SLICE / "memory.limit_in_bytes") or "").strip()
+        limited = old.isdigit() and int(old) < 2**60
+    return None if limited else "This computer can't limit Domovoi's memory use; Domovoi works as before"

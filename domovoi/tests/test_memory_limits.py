@@ -8,6 +8,7 @@ ends the right process needs a real small computer.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -40,8 +41,9 @@ def _box(tmp_path: Path, mem_mib: int, *, release: str = "6.8.0-45-generic",
     return units, proc
 
 
-def _run(action: str, units: Path, proc: Path) -> str:
-    out = subprocess.run([BASH, SCRIPT.as_posix(), action, "--units", units.as_posix(), "--proc", proc.as_posix()],
+def _run(action: str, units: Path, proc: Path, url: str = "") -> str:
+    out = subprocess.run([BASH, SCRIPT.as_posix(), action, "--units", units.as_posix(), "--proc", proc.as_posix(),
+                          "--cgroup", (units.parent / "cgroup").as_posix(), "--ollama-url", url],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stdout + out.stderr
     return out.stdout
@@ -72,20 +74,133 @@ def test_a_vm_its_host_caps_gets_no_tighter_limit(tmp_path, release):
     assert "MemoryMax=" not in text and "OOMScoreAdjust=800" in text
 
 
+# No limit from a size too small or unreadable to set one from.
 @requires_bash
-def test_ollama_is_ended_first_and_only_domovois_own(tmp_path):
-    units, proc = _box(tmp_path, 15900, ollama=False)
+@pytest.mark.parametrize(("meminfo", "limit"), [
+    (None, None),
+    ("", None),
+    ("MemTotal: lots\n", None),
+    ("MemTotal:       0 kB\n", None),
+    (f"MemTotal:       {2999 * 1024} kB\n", None),
+    (f"MemTotal:       {3000 * 1024} kB\n", "MemoryMax=2250M"),
+    (f"MemTotal:       {3800 * 1024} kB\n", "MemoryMax=2850M"),
+])
+def test_odd_memory_sizes(tmp_path, meminfo, limit):
+    units, proc = _box(tmp_path, 8000)
+    if meminfo is None:
+        (proc / "meminfo").unlink()
+    else:
+        (proc / "meminfo").write_text(meminfo, newline="\n")
     text = _run("render", units, proc)
-    assert "ollama.service.d" not in text
+    if limit is None:
+        assert "MemoryMax=" not in text and "Slice=domovoi.slice" in text
+    else:
+        assert f"\n{limit}\n" in text
+
+
+def _scores(text: str) -> dict[str, int]:
     scores: dict[str, int] = {}
     name = ""
     for line in text.splitlines():
-        if line.startswith("# domovoi-"):
+        if line.startswith(("# domovoi-", "# ollama")):
             name = line[2:].split(".")[0]
         elif line.startswith("OOMScoreAdjust="):
             scores[name] = int(line.split("=")[1])
-    core, web = scores["domovoi-core"], scores["domovoi-web"]
-    assert 0 < web < core < 800
+    return scores
+
+
+@requires_bash
+@pytest.mark.parametrize("url", ["", "http://localhost:11434", "http://127.0.0.1:11434/", "http://[::1]:11434",
+                                 "127.0.0.1", "HTTP://LocalHost:11434"])
+def test_the_ollama_domovoi_uses_is_ended_first(tmp_path, url):
+    units, proc = _box(tmp_path, 15900)
+    scores = _scores(_run("render", units, proc, url))
+    assert 0 < scores["domovoi-web"] < scores["domovoi-core"] < scores["ollama"]
+
+
+@requires_bash
+@pytest.mark.parametrize("url", ["http://192.0.2.7:11434", "https://[2001:db8::2]"])
+def test_an_ollama_on_another_computer_leaves_the_local_one_alone(tmp_path, url):
+    units, proc = _box(tmp_path, 15900)
+    text = _run("render", units, proc, url)
+    assert "ollama.service.d" not in text and _scores(text)["domovoi-core"] == 300
+
+
+@requires_bash
+@pytest.mark.parametrize(("unit", "url"), [
+    (False, ""),                              # run some other way, no such unit
+    (True, "http://localhost:11500"),         # another instance, another port
+    (True, "http://localhost"),               # port 80
+])
+def test_beside_an_ollama_it_cannot_rank_the_core_is_not_first(tmp_path, unit, url):
+    units, proc = _box(tmp_path, 15900, ollama=unit)
+    text = _run("render", units, proc, url)
+    scores = _scores(text)
+    assert "ollama.service.d" not in text and scores["domovoi-core"] == 0 and scores["domovoi-web"] == 0
+
+
+# A name is looked up (house.lan can be this computer).
+@requires_bash
+@pytest.mark.parametrize(("address", "ours", "core"), [
+    ("127.0.1.1", True, 300),      # this computer under another name
+    ("192.0.2.7", False, 300),     # another computer
+    (None, False, 0),              # doesn't resolve: the core is not first
+])
+def test_a_named_ollama(tmp_path, monkeypatch, address, ours, core):
+    units, proc = _box(tmp_path, 15900)
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    answer = f'echo "{address} STREAM house.lan"' if address else "exit 2"
+    (shims / "getent").write_text(f"#!/bin/sh\n{answer}\n", newline="\n")
+    (shims / "getent").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
+    text = _run("render", units, proc, "http://house.lan:11434")
+    assert ("ollama.service.d" in text) is ours and _scores(text)["domovoi-core"] == core
+
+
+@requires_bash
+def test_a_distro_ollama_unit_is_not_touched(tmp_path):
+    units, proc = _box(tmp_path, 15900, ollama=False)
+    (units / "ollama.service").write_text("[Service]\nExecStart=/usr/bin/ollama serve\n", newline="\n")
+    text = _run("render", units, proc)
+    assert "ollama.service.d" not in text and _scores(text)["domovoi-core"] == 0
+
+
+@requires_bash
+def test_apply_and_remove_take_full_effect(tmp_path, monkeypatch):
+    units, proc = _box(tmp_path, 15900)
+    live = tmp_path / "cgroup" / "domovoi.slice"
+    live.mkdir(parents=True)
+    for name in ("memory.max", "memory.swap.max"):
+        (live / name).write_text("1000\n", newline="\n")
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    log = tmp_path / "systemctl.log"
+    (shims / "systemctl").write_text(f'#!/bin/sh\necho "$*" >>"{log.as_posix()}"\n', newline="\n")
+    (shims / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
+    # An empty slice file (a power cut) is written again.
+    (units / "domovoi.slice").write_text("", newline="\n")
+    assert _run("apply", units, proc).strip() == "installed"
+    assert "MemoryMax=" in (units / "domovoi.slice").read_text()
+    assert _run("apply", units, proc).strip() == "in place"
+    # The address moves to another computer: the drop-in goes, Ollama restarts.
+    log.write_text("")
+    assert _run("apply", units, proc, "http://192.0.2.7:11434").strip() == "installed"
+    assert not (units / "ollama.service.d").exists()
+    assert "try-restart ollama.service" in log.read_text()
+    _run("apply", units, proc)
+    log.write_text("")
+    assert _run("remove", units, proc).strip() == "removed"
+    assert "daemon-reload" in log.read_text() and "try-restart ollama.service" in log.read_text()
+    assert (live / "memory.max").read_text() == "max\n" and (live / "memory.swap.max").read_text() == "max\n"
+    # The household's own limit on the slice is left in force.
+    _run("apply", units, proc)
+    (units / "domovoi.slice.d").mkdir()
+    (units / "domovoi.slice.d" / "90-local.conf").write_text("[Slice]\nMemoryMax=12G\n", newline="\n")
+    (live / "memory.max").write_text("1000\n", newline="\n")
+    _run("remove", units, proc)
+    assert (live / "memory.max").read_text() == "1000\n"
 
 
 # ─── What the house says ──────────────────────────────────────────────────
@@ -137,6 +252,20 @@ def test_a_unit_made_again_counts_from_zero(cgroups):
     assert memory_limits.observe(now=NOW + 5) == {"at": NOW + 5, "ai": True}
 
 
+def test_another_computers_ai_ignores_the_local_ollama(cgroups, monkeypatch):
+    from domovoi.config import settings
+
+    root = memory_limits.CGROUP_ROOT
+    (root / "domovoi.slice" / "ollama.service" / "memory.events").unlink()
+    (root / "system.slice" / "ollama.service").mkdir(parents=True)
+    (root / "system.slice" / "ollama.service" / "memory.events").write_text("oom_kill 1\n")
+    for url in ("http://192.0.2.7:11434", "http://[::1"):    # elsewhere, or garbled
+        monkeypatch.setattr(settings, "ollama_url", url)
+        assert memory_limits.observe(now=NOW) is None
+    monkeypatch.setattr(settings, "ollama_url", "http://localhost:11434")
+    assert memory_limits.observe(now=NOW) == {"at": NOW, "ai": True}
+
+
 def test_nothing_to_read_is_nothing_to_say(tmp_path, monkeypatch):
     monkeypatch.setattr(memory_limits, "CGROUP_ROOT", tmp_path / "none")
     monkeypatch.setattr(memory_limits, "state_path", lambda: tmp_path / "s.json")
@@ -164,12 +293,16 @@ def test_a_house_that_cannot_be_limited_says_so(cgroups, monkeypatch, tmp_path):
     root, proc, etc = memory_limits.CGROUP_ROOT, memory_limits.PROC, memory_limits.UNIT_DIR
     (proc / "self").mkdir()
     (proc / "self" / "cgroup").write_text("1:name=systemd:/system.slice/domovoi-core.service\n")
-    assert "can't limit" in memory_limits.not_limited_reason()      # cgroup v1
-    (root / "cgroup.controllers").write_text("memory\n")
     (proc / "self" / "cgroup").write_text("0::/system.slice/domovoi-core.service\n")
     assert "isn't limited" in memory_limits.not_limited_reason()
     (proc / "self" / "cgroup").write_text("0::/domovoi.slice/domovoi-core.service\n")
     (etc / "domovoi.slice").write_text("[Slice]\nMemoryMax=5000M\n")
+    # The old layout (v1): its own file.
+    assert "can't limit" in memory_limits.not_limited_reason()
+    (root / "memory" / "domovoi.slice").mkdir(parents=True)
+    (root / "memory" / "domovoi.slice" / "memory.limit_in_bytes").write_text("5242880000\n")
+    assert memory_limits.not_limited_reason() is None
+    (root / "cgroup.controllers").write_text("memory\n")
     (root / "domovoi.slice" / "memory.max").write_text("max\n")
     assert "can't limit" in memory_limits.not_limited_reason()
     (root / "domovoi.slice" / "memory.max").write_text("5242880000\n")
