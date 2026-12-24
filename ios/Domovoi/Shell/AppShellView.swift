@@ -62,6 +62,25 @@ struct AppShellView: View {
                         .id(toast.id)
                 }
             }
+            // A held announcement the house never said: the server's own
+            // sentence, which stays until it is tapped away
+            // (``HeldAnnouncements``).
+            .overlay(alignment: .top) {
+                VStack(spacing: 8) {
+                    ForEach(model.container.heldAnnouncements.notices) { notice in
+                        Text(notice.text)
+                            .font(.footnote)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 14))
+                            .onTapGesture { model.container.heldAnnouncements.dismiss(notice.id) }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHint("Dismiss")
+                    }
+                }
+                .padding(.top, 8)
+                .padding(.horizontal, 16)
+            }
             // Both sheets are owned HERE, above both shells, and that is not
             // stylistic (map §10.4): picking a side, or the server dropping
             // out of reach, swaps the shell underneath it, and a dialog owned
