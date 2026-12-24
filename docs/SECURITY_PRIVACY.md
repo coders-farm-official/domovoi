@@ -2780,7 +2780,12 @@ the other:
   short-lived worker process with a memory cap and a time limit
   (`web/backend/sheet_runner.py`): a few kilobytes of valid XML can cost
   gigabytes to build, so past the cap that one file is refused and the web
-  process is untouched. "Also open" presence (`POST
+  process is untouched. That worker is memory- and time-capped but is not
+  inside the document sandbox: it runs as the web server's user, because it
+  writes the file. A save looks at the file again just before replacing it,
+  and is refused (409) if anything else wrote it meanwhile. Each device has
+  one spreadsheet job at a time and one waiting; past that, or a short total
+  queue, the answer is that the house is busy (429). "Also open" presence (`POST
   /api/documents/presence/…`) is kept in memory only, names the other
   devices that have the sheet open, and is capped per sheet and in all.
 - **Rendered markdown is sanitised before it reaches the page.** Chat

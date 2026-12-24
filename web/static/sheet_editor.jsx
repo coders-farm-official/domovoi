@@ -584,6 +584,9 @@ const sheetSnapshotForSave = (fWorkbook, origins) => {
   return out;
 };
 
+// How long after a "busy with other spreadsheets" answer to save again.
+const SHEET_BUSY_RETRY_MS = 15000;
+
 const sheetIsDark = () => document.documentElement.getAttribute('data-theme') === 'dark';
 
 /* `inApp`: opened by the phone app (sheet.html in a WebView), which has
@@ -661,6 +664,12 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
       const msg = mutationErrorText(e);
       if (msg && fire) fire(msg);
       setSaveState('error');
+      // Busy with other sheets: nothing else would try again until the
+      // next edit, and closing before then would lose this one.
+      if (e && e.status === 429) {
+        clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => onSaveRef.current(), SHEET_BUSY_RETRY_MS);
+      }
       return false;
     } finally {
       savingRef.current = false;
@@ -715,7 +724,11 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
           if (!cancelled) setState({ status: 'unsupported' });
           return;
         }
-        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+        if (!r.ok) {
+          // The server's sentence (busy, too big, took too long), if it sent one.
+          const why = await r.json().then((b) => b && b.detail, () => null);
+          throw new Error(typeof why === 'string' && why ? why : `${r.status} ${r.statusText}`);
+        }
         const j = await r.json();
         if (cancelled || !holderRef.current) return;
         await sheetEnsureFonts(sheetFamiliesIn(j.workbook));

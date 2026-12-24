@@ -4,7 +4,9 @@ Started by :mod:`web.backend.sheet_runner`. It caps itself first
 (:mod:`domovoi.doc_extract.limits`), reads ``DIR/request.json``, does one
 openpyxl operation on the named workbook and writes ``DIR/result.json``:
 ``{"ok": true, "value": …}``, an HTTP refusal ``{"status", "detail"}``,
-``{"too_big": true}``, or ``{"error": kind}``. The web process has already
+``{"too_big": true}``, or ``{"error": kind}``; a save also writes
+``DIR/renaming.json`` just before its file takes the target's name. The web
+process has already
 checked who may, and the zip itself (``safe.check_for_library``).
 """
 
@@ -13,10 +15,11 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
-def _do(op: str, path: Path, args: dict[str, Any], max_open_cells: int) -> Any:
+def _do(op: str, path: Path, args: dict[str, Any], max_open_cells: int,
+        report: Callable[[Path, str], None]) -> Any:
     from fastapi import HTTPException
 
     from domovoi.doc_extract import safe
@@ -38,9 +41,9 @@ def _do(op: str, path: Path, args: dict[str, Any], max_open_cells: int) -> Any:
         return documents._xlsx_grid(path)
     if op == "save_grid":
         rows = [[documents.SheetCell(**c) if c else None for c in r] for r in args["rows"]]
-        return documents._apply_grid(path, rows)
+        return documents._apply_grid(path, rows, expect=args["expect"], report=report)
     if op == "save_workbook":
-        return documents._apply_snapshot(path, args["snapshot"])
+        return documents._apply_snapshot(path, args["snapshot"], expect=args["expect"], report=report)
     raise ValueError("unknown operation")
 
 
@@ -50,11 +53,19 @@ def main(argv: list[str]) -> int:
     from domovoi.doc_extract import limits
 
     def done(result: dict[str, Any]) -> int:
-        text = json.dumps(result)             # ASCII: its length is its size
-        if len(text) > int(req["max_result_bytes"]):
-            text = json.dumps({"too_big": True})
-        (d / "result.json").write_text(text, encoding="utf-8")
+        # UTF-8, measured as written: escaping would make each Japanese or
+        # Cyrillic character six bytes of the answer's cap.
+        data = json.dumps(result, ensure_ascii=False).encode("utf-8", "surrogatepass")
+        if len(data) > int(req["max_result_bytes"]):
+            data = json.dumps({"too_big": True}).encode("ascii")
+        (d / "result.json").write_bytes(data)
         return 0
+
+    def report(tmp: Path, version: str) -> None:
+        # Written before the swap; the parent reads it if this process is
+        # stopped after (sheet_runner._saved_version).
+        note = {"tmp": str(tmp), "target": req["path"], "version": version}
+        (d / "renaming.json").write_text(json.dumps(note), encoding="utf-8")
 
     try:
         limits.apply(int(req["memory_bytes"]), int(req["cpu_seconds"]))
@@ -68,13 +79,16 @@ def main(argv: list[str]) -> int:
         resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 5))
     from fastapi import HTTPException
 
+    reserve = bytearray(16 * 1024 * 1024)    # given back to say "too big"
     try:
-        value = _do(req["op"], Path(req["path"]), req["args"], int(req["max_open_cells"]))
+        value = _do(req["op"], Path(req["path"]), req["args"], int(req["max_open_cells"]), report)
         return done({"ok": True, "value": value})
     except HTTPException as e:
         return done({"status": e.status_code, "detail": e.detail})
     except MemoryError:
-        return done({"too_big": True})
+        del reserve
+        (d / "result.json").write_bytes(b'{"too_big": true}')
+        return 0
     except OSError as e:
         return done({"os_error": [e.errno, e.strerror]})
     except Exception as e:  # noqa: BLE001 — a damaged workbook

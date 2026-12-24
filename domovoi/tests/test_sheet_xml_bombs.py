@@ -201,7 +201,7 @@ def test_the_measure_sees_the_element_flood(tmp_path):
 def test_the_element_flood_stays_in_the_worker_and_is_stopped(tmp_path, monkeypatch, call):
     path = _flooded_styles(tmp_path / "x.xlsx", 4)        # about 1.8 GiB to open
     before = path.read_bytes()
-    monkeypatch.setattr(sheet_runner, "memory_bytes", lambda: 700 * MIB)
+    monkeypatch.setattr(sheet_runner, "memory_bytes", lambda: 300 * MIB)
     biggest = [0]
     real = sheet_runner._tree_rss
 
@@ -212,9 +212,10 @@ def test_the_element_flood_stays_in_the_worker_and_is_stopped(tmp_path, monkeypa
     monkeypatch.setattr(sheet_runner, "_tree_rss", seen)
     with grown() as peak, pytest.raises(HTTPException) as e:
         call(path)
-    assert e.value.status_code == 413 and "more memory or time" in e.value.detail
+    assert e.value.status_code == 413, e.value.detail
+    assert "more memory" in e.value.detail or "Too big to save" in e.value.detail, e.value.detail
     assert peak[0] < 100 * MIB, peak[0] // MIB            # the web process
-    assert biggest[0] < 900 * MIB, biggest[0] // MIB      # the worker
+    assert biggest[0] < 500 * MIB, biggest[0] // MIB      # the worker
     assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["x.xlsx"]
 
 
@@ -240,7 +241,7 @@ def test_a_worker_over_time_or_dead_leaves_no_temporary_file(tmp_path, monkeypat
         _stand_in(monkeypatch, code)
         with pytest.raises(HTTPException) as e:
             sheet_runner.run("save_grid", tmp_path / "x[1].xlsx", rows=[])
-        assert e.value.status_code == 413 and not left.exists()
+        assert e.value.status_code == (503 if timeout == 1.0 else 422) and not left.exists()
 
 
 def test_an_answer_too_big_to_read_back_is_refused(tmp_path, monkeypatch):
