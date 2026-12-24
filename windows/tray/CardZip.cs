@@ -12,7 +12,12 @@
 //
 // Refused: anything that isn't a zip of that shape, a payload whose
 // SHA-256 isn't the one payload.sha256 names, a board this helper doesn't
-// know, and any name that could land outside the card's folder.
+// know, and any name that could land outside the card's folder. And, before
+// a card is written (CardZip.Check, WIN-6): a zip the Domovoi on this PC did
+// not sign. domovoi/card-manifest.json lists every file in the zip with its
+// SHA-256 and domovoi/card-manifest.sig is the house's Ed25519 signature
+// over it (domovoi/satellite_media/overlay.py, sign_card_zip); neither goes
+// on the card.
 
 using System;
 using System.Collections.Generic;
@@ -53,6 +58,11 @@ namespace Domovoi.Windows.Tray
         public string PayloadSha256;
         public string ServerFingerprint;   // domovoi/server-identity.json, or null
         public CardClaim Claim;            // domovoi/claim.json, or null (a USB card, an older zip)
+        public byte[] Manifest;            // domovoi/card-manifest.json as it is in the zip, or null
+        public byte[] Signature;           // domovoi/card-manifest.sig decoded, or null
+        // SHA-256 of every file the manifest has to list, by its name in the
+        // zip: filled only for a zip that carries a manifest and a signature.
+        public Dictionary<string, string> EntryHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         public List<CardFile> Files = new List<CardFile>();
 
         public bool IsPortal { get { return SetupTransport == "portal"; } }
@@ -88,12 +98,39 @@ namespace Domovoi.Windows.Tray
         }
     }
 
+    // The Domovoi on this PC, as its dashboard's /api/health says: its
+    // fingerprint, and whether a signature over some bytes is its own.
+    public sealed class ServerKey
+    {
+        public string Fingerprint;
+        public Func<byte[], byte[], bool> Signed;   // (message, signature)
+
+        // From /api/health's "identity" object, or null without a key.
+        public static ServerKey From(Dictionary<string, object> identity)
+        {
+            string fingerprint = Json.Str(identity, "fingerprint");
+            string key = Json.Str(identity, "public_key");
+            if (string.IsNullOrEmpty(fingerprint) || string.IsNullOrEmpty(key)) return null;
+            byte[] pub;
+            try { pub = Convert.FromBase64String(key); }
+            catch (FormatException) { return null; }
+            if (pub.Length != Ed25519.PublicKeyBytes) return null;
+            return new ServerKey { Fingerprint = fingerprint, Signed = delegate (byte[] message, byte[] sig) { return Ed25519.Verify(pub, message, sig); } };
+        }
+    }
+
     public static class CardZip
     {
         public const string NamePattern = "domovoi-satellite-overlay*.zip";
         public const string Readme = "README.txt";
         public const string ApJson = "domovoi/ap.json";
         public const string ClaimJson = "domovoi/claim.json";
+        public const string ManifestJson = "domovoi/card-manifest.json";
+        public const string ManifestSig = "domovoi/card-manifest.sig";
+        // server_identity.py CARD_ZIP_CONTEXT, and the newline after it.
+        public const string SignContext = "domovoi-card-zip-v1\n";
+        // Far past any card's worth of room software.
+        const long SignedMax = 4L * 1024 * 1024 * 1024;
         static readonly Regex ClaimSecret = new Regex(@"^[A-Za-z0-9_-]{32,200}\z");
 
         // The boards the server prepares cards for (boards.py, BOARDS with
@@ -141,6 +178,7 @@ namespace Domovoi.Windows.Tray
         public static string DestFor(string entry)
         {
             if (entry == Readme || entry == "config.txt" || entry == "cmdline.txt") return null;
+            if (entry == ManifestJson || entry == ManifestSig) return null;
             if (entry == "userconf.txt") return "userconf.txt";
             if (entry.StartsWith("domovoi/", StringComparison.Ordinal))
             {
@@ -164,17 +202,39 @@ namespace Domovoi.Windows.Tray
             catch (OutOfMemoryException) { throw new CardZipException("That zip is far too big to be Domovoi's."); }
         }
 
-        // Whether the card files were built by the Domovoi on this PC: the
-        // server identity they carry against the one the dashboard's open
-        // /api/health reports. It stops files that came from anywhere else
-        // (a download a web page pushed, say); the fingerprint is public,
-        // so it is not a signature.
-        public enum Origin { ThisServer, OtherServer, Unknown }
+        // Whether the card files are the ones the Domovoi on this PC built.
+        // Only ThisServer may be written to a card. Unknown: it isn't
+        // answering, so nothing can be checked. The public key is the one it
+        // reports, never one out of the zip.
+        public enum Origin { ThisServer, OtherServer, Unsigned, Altered, Unknown }
 
-        public static Origin FromThisServer(string zipFingerprint, string serverFingerprint)
+        public static Origin Check(CardPackage p, ServerKey server)
         {
-            if (string.IsNullOrEmpty(zipFingerprint) || string.IsNullOrEmpty(serverFingerprint)) return Origin.Unknown;
-            return zipFingerprint == serverFingerprint ? Origin.ThisServer : Origin.OtherServer;
+            if (server == null) return Origin.Unknown;
+            bool other = !string.IsNullOrEmpty(p.ServerFingerprint) && p.ServerFingerprint != server.Fingerprint;
+            if (p.Manifest == null || p.Signature == null) return other ? Origin.OtherServer : Origin.Unsigned;
+            byte[] context = Encoding.ASCII.GetBytes(SignContext);
+            var message = new byte[context.Length + p.Manifest.Length];
+            Buffer.BlockCopy(context, 0, message, 0, context.Length);
+            Buffer.BlockCopy(p.Manifest, 0, message, context.Length, p.Manifest.Length);
+            if (!server.Signed(message, p.Signature)) return other ? Origin.OtherServer : Origin.Altered;
+            return ListsExactly(p.Manifest, p.EntryHashes) ? Origin.ThisServer : Origin.Altered;
+        }
+
+        // The signed manifest names every file the zip holds, and no other,
+        // each with the SHA-256 it has.
+        static bool ListsExactly(byte[] manifest, Dictionary<string, string> hashes)
+        {
+            Dictionary<string, object> doc;
+            try { doc = Json.ParseObject(new UTF8Encoding(false, true).GetString(manifest)); }
+            catch (FormatException) { return false; }
+            catch (ArgumentException) { return false; }      // DecoderFallbackException too
+            catch (InvalidOperationException) { return false; }
+            Dictionary<string, object> files = Json.Obj(doc, "files");
+            if (Json.Long(doc, "schema") != 1 || files == null || files.Count != hashes.Count) return false;
+            foreach (KeyValuePair<string, string> kv in hashes)
+                if (Json.Str(files, kv.Key) != kv.Value) return false;
+            return true;
         }
 
         static CardPackage OpenChecked(string path)
@@ -252,7 +312,52 @@ namespace Domovoi.Windows.Tray
                 ZipArchiveEntry claimEntry;
                 if (pkg.IsPortal && entries.TryGetValue(ClaimJson, out claimEntry))
                     pkg.Claim = ReadClaim(ReadJson(claimEntry, "claim.json"));
+                ReadSignature(entries, pkg);
                 return pkg;
+            }
+        }
+
+        // The manifest, its signature, and what every file it has to list
+        // hashes to now. A zip without both keeps them null (Check refuses
+        // it). CardWriter holds each copied file to these hashes, so a zip
+        // swapped after the check is caught.
+        static void ReadSignature(Dictionary<string, ZipArchiveEntry> entries, CardPackage pkg)
+        {
+            ZipArchiveEntry manifest, sig;
+            if (!entries.TryGetValue(ManifestJson, out manifest) || !entries.TryGetValue(ManifestSig, out sig)) return;
+            byte[] signature;
+            try { signature = Convert.FromBase64String(ReadText(sig, "card-manifest.sig").Trim()); }
+            catch (FormatException) { return; }
+            long total = 0;
+            foreach (KeyValuePair<string, ZipArchiveEntry> kv in entries)
+            {
+                if (kv.Key == Readme || kv.Key == ManifestJson || kv.Key == ManifestSig) continue;
+                if (kv.Value.Length > SignedMax - total) throw new CardZipException("That zip is far too big to be Domovoi's.");
+                total += kv.Value.Length;
+                pkg.EntryHashes[kv.Key] = HashEntry(kv.Value);
+            }
+            pkg.Manifest = ReadBytes(manifest, "card-manifest.json");
+            pkg.Signature = signature;
+        }
+
+        // An entry can inflate past the size it declares: read no further
+        // than that.
+        static string HashEntry(ZipArchiveEntry e)
+        {
+            using (SHA256 h = SHA256.Create())
+            using (Stream s = e.Open())
+            {
+                var buf = new byte[65536];
+                long read = 0;
+                int n;
+                while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                {
+                    read += n;
+                    if (read > e.Length) throw new CardZipException("Part of that zip is damaged. Download the card files again from the dashboard.");
+                    h.TransformBlock(buf, 0, n, null, 0);
+                }
+                h.TransformFinalBlock(buf, 0, 0);
+                return Hex(h.Hash);
             }
         }
 
@@ -278,6 +383,13 @@ namespace Domovoi.Windows.Tray
         // declare a smaller size than it inflates to).
         static string ReadText(ZipArchiveEntry e, string what)
         {
+            byte[] b = ReadBytes(e, what);
+            try { return new UTF8Encoding(false, true).GetString(b); }
+            catch (DecoderFallbackException) { throw new CardZipException("This zip's " + what + " isn't text."); }
+        }
+
+        static byte[] ReadBytes(ZipArchiveEntry e, string what)
+        {
             if (e.Length > TextMax) throw new CardZipException("This zip's " + what + " is far too big to be Domovoi's.");
             using (Stream s = e.Open())
             using (var ms = new MemoryStream())
@@ -289,9 +401,7 @@ namespace Domovoi.Windows.Tray
                     if (ms.Length + n > TextMax) throw new CardZipException("This zip's " + what + " is far too big to be Domovoi's.");
                     ms.Write(buf, 0, n);
                 }
-                byte[] b = ms.ToArray();
-                try { return new UTF8Encoding(false, true).GetString(b); }
-                catch (DecoderFallbackException) { throw new CardZipException("This zip's " + what + " isn't text."); }
+                return ms.ToArray();
             }
         }
 
@@ -305,13 +415,14 @@ namespace Domovoi.Windows.Tray
 
         public static string Sha256Hex(Stream s)
         {
-            using (SHA256 h = SHA256.Create())
-            {
-                byte[] d = h.ComputeHash(s);
-                var sb = new StringBuilder(64);
-                foreach (byte x in d) sb.Append(x.ToString("x2", CultureInfo.InvariantCulture));
-                return sb.ToString();
-            }
+            using (SHA256 h = SHA256.Create()) return Hex(h.ComputeHash(s));
+        }
+
+        static string Hex(byte[] d)
+        {
+            var sb = new StringBuilder(64);
+            foreach (byte x in d) sb.Append(x.ToString("x2", CultureInfo.InvariantCulture));
+            return sb.ToString();
         }
 
         public static string Sha256Hex(byte[] b)

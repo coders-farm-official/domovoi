@@ -19,12 +19,15 @@ prepared card.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import subprocess
 import time
 from pathlib import Path
+
+from domovoi import server_identity as house_identity
 
 _MARKER = "# --- domovoi satellite (media-prep) ---"
 _END_MARKER = "# --- end domovoi satellite ---"
@@ -570,6 +573,33 @@ def write_overlay(
     dest_tar.write_bytes(payload_tar.read_bytes())
     written.append("domovoi/payload.tar.gz")
     return written
+
+
+# What a card zip carries beyond the card's own files: the list of every file
+# in it with its SHA-256, and the house's signature over that list.
+CARD_MANIFEST_PATH = "domovoi/card-manifest.json"
+CARD_SIGNATURE_PATH = "domovoi/card-manifest.sig"
+#: Not listed: the card helper reads neither into a card.
+UNSIGNED_ZIP_FILES = ("README.txt", CARD_MANIFEST_PATH, CARD_SIGNATURE_PATH)
+
+
+def sign_card_zip(staging: Path, identity) -> None:
+    """Write the manifest and its signature into ``staging``, the folder
+    about to be zipped. Call it after every other file is in place: the card
+    helper refuses a zip holding a file the manifest doesn't list.
+    ``identity`` is the :class:`domovoi.server_identity.ServerIdentity`."""
+    files = {}
+    for f in sorted(staging.rglob("*")):
+        name = f.relative_to(staging).as_posix()
+        if f.is_file() and name not in UNSIGNED_ZIP_FILES:
+            with f.open("rb") as fh:
+                files[name] = hashlib.file_digest(fh, "sha256").hexdigest()
+    body = house_identity.canonical_json({"schema": 1, "files": files})
+    (staging / CARD_MANIFEST_PATH).write_bytes(body)
+    signature = identity.sign(house_identity.card_zip_message(body))
+    (staging / CARD_SIGNATURE_PATH).write_text(
+        house_identity.b64(signature) + "\n", encoding="ascii", newline="\n"
+    )
 
 
 def looks_like_pi_boot(mount: Path, marker: str) -> bool:

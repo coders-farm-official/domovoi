@@ -1250,12 +1250,12 @@ Around that:
   key on the request's source address. That holds on a LAN where each
   phone has its own address and the web hop forwards it from loopback. It
   does not hold behind anything that puts many callers on one address — a
-  reverse proxy, a NAT in front of the server, or the Windows installer's
-  WSL2 distro in NAT mode, where traffic can reach the core from the
-  loopback-trusted side: there every guest shares one bucket (and one
-  address ban), and a caller that reaches the core from a trusted proxy
-  address can choose its own `X-Forwarded-For`. Not an issue on a Linux
-  server on the LAN.
+  reverse proxy, a NAT in front of the server, or a WSL2 distro in NAT
+  mode: there every guest shares one bucket (and one address ban), and on a
+  Linux server a caller that reaches the core from a trusted proxy address
+  can choose its own `X-Forwarded-For`. On a WSL host loopback is not
+  trusted that way (the dashboard proves itself with a secret). Not an
+  issue on a Linux server on the LAN.
 
 **Guest bans — household policy, not a security boundary.** Guests never
 register (an unpaired browser can't), so the core records each guest
@@ -2066,7 +2066,9 @@ reason, so a new route cannot quietly ship open.
   accepted: argon2id keeps offline guessing expensive, and the setup code is
   single-use). Dashboard callers are throttled by their own address: the
   core trusts `X-Forwarded-For` only from loopback, where the web process
-  runs. Behind the per-address backoff sits a **house-wide ceiling**: 50
+  runs. On a Windows (WSL) install loopback is every program on the PC, so
+  there it takes the address only with the dashboard's own secret
+  ([WINDOWS_HOST.md](WINDOWS_HOST.md#the-trust-boundary-on-a-shared-pc)). Behind the per-address backoff sits a **house-wide ceiling**: 50
   failed attempts from any addresses within 5 minutes refuse every
   sign-in (`429`) until the oldest of them is 5 minutes old, so spreading
   guesses over many addresses buys nothing. **Residual:** the ceiling
@@ -2776,7 +2778,11 @@ the other:
   (charts, pictures, pivot tables, slicers, embedded objects, …) opens
   read-only and both sheet save routes refuse it, so a save never strips
   them. A save from a stale copy is refused (409) unless the person
-  chooses to keep theirs. "Also open" presence (`POST
+  chooses to keep theirs. openpyxl opens and saves a workbook only in a
+  short-lived worker process with a memory cap and a time limit
+  (`web/backend/sheet_runner.py`): a few kilobytes of valid XML can cost
+  gigabytes to build, so past the cap that one file is refused and the web
+  process is untouched. "Also open" presence (`POST
   /api/documents/presence/…`) is kept in memory only, names the other
   devices that have the sheet open, and is capped per sheet and in all.
 - **Rendered markdown is sanitised before it reaches the page.** Chat
@@ -5713,7 +5719,8 @@ friend-file check reads such a zip's names, and only the first few bytes of
 those parts (with a capped decompressor), and marks it "can't be fully
 checked", or as a program when a part starts like one. Before a zip goes to
 openpyxl, which reads parts whole, no part may declare over 128 MB, all of
-them over 256 MB, or inflate over 200 times past 1 MB. A part whose name climbs out of the folder (`..`, an absolute
+them over 256 MB, or inflate over 200 times past 1 MB, and no part may hold
+a DOCTYPE or an entity declaration. A part whose name climbs out of the folder (`..`, an absolute
 path, a drive letter) refuses the whole zip; links, devices and pipes are
 never created; secret-shaped names (`.ssh`, `.env`, keys) and names the
 server can't store are left out and listed. The unpacked size plus 512 MB
