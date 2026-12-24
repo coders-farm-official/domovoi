@@ -641,6 +641,7 @@ final class CalendarModelTests: XCTestCase {
         let arrived = Shared<Bool>(false)
         let release = Shared<Bool>(false)
         let ranOut = Shared<Bool>(false)
+        let replied = Shared<Bool>(false)
         StubURLProtocol.dispatch { request in
             guard let parts = request.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })
             else { return .json("{}", status: 404) }
@@ -650,11 +651,15 @@ final class CalendarModelTests: XCTestCase {
             }
             guard request.httpMethod == "POST" else { return .json("[]") }
             arrived.set(true)
-            for step in 0..<400 {
+            // A ceiling only: the test releases the POST as soon as the house
+            // has moved. A loaded machine can starve the test thread for
+            // far longer than the old 0.8 s park.
+            for step in 0..<10_000 {
                 if release.current { break }
-                if step == 399 { ranOut.set(true) }
+                if step == 9_999 { ranOut.set(true) }
                 Thread.sleep(forTimeInterval: 0.002)
             }
+            replied.set(true)
             return .json(House.row(77, "dinner with mom", "2026-11-05T18:00:00-06:00"), status: 201)
         }
         let store = InMemoryShellStore(serverURL: server, token: "household-abc")
@@ -664,7 +669,7 @@ final class CalendarModelTests: XCTestCase {
             vault: TokenVault(items: InMemoryKeychain()),
             lock: HouseholdLock(),
             clock: { 0 },
-            configuration: StubURLProtocol.session(timeout: 1)
+            configuration: StubURLProtocol.session(timeout: 60)
         )
         let model = CalendarModel(
             container: container,
@@ -686,7 +691,13 @@ final class CalendarModelTests: XCTestCase {
         model.serverChanged()
 
         release.set(true)
-        await everythingLands()
+        // Explicit synchronization, not a yield count: first wait until the
+        // server has actually answered the POST, then round-trip a marker
+        // read through the same client and wait for *it* to land, so the
+        // POST's reply has been delivered to the model's task before the
+        // assertions run.
+        await settle(for: replied, what: "the create's reply")
+        _ = try? await container.client.get("/api/calendar/events", as: [CalendarEntry].self)
         XCTAssertFalse(ranOut.current, "the park timed out, so this asserts nothing")
         XCTAssertNil(
             model.toast,
