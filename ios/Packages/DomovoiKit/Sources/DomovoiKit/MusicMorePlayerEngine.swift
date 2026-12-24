@@ -210,6 +210,10 @@ public protocol MusicMorePlayerEngine: AnyObject {
 
     var positionSec: Double { get }
     var isPlaying: Bool { get }
+    /// What a play/pause button shows: Pause while the phone plays or is
+    /// about to — a song still loading is not ``isPlaying`` yet. A room's
+    /// reading has no such gap, so the default is ``isPlaying``.
+    var showsPause: Bool { get }
     /// Playback rate: 1.0 is normal. Local only — a room plays at its own.
     var speed: Double { get }
     /// Seconds left on the sleep timer, or nil when none is set.
@@ -449,6 +453,8 @@ public final class PlayerModelMusicEngine: MusicMorePlayerEngine {
 
     public var isPlaying: Bool { player.isPlaying }
 
+    public var showsPause: Bool { player.showsPause }
+
     /// `Double`, from the player's `Float`.
     ///
     /// The tab's vocabulary is `Double` and the player's is `Float` because
@@ -636,4 +642,8 @@ public final class PlayerModelMusicEngine: MusicMorePlayerEngine {
             return .refused(note: note)
         }
     }
+}
+
+public extension MusicMorePlayerEngine {
+    var showsPause: Bool { isPlaying }
 }
