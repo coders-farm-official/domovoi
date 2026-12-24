@@ -41,13 +41,16 @@ final class HeldAnnouncementsTests: XCTestCase {
 
     /// `allowance` sleeps return at once; after that a sleep waits until the
     /// loop is cancelled, so a test decides how many reads the loop makes.
-    private func rig(allowance: Int = 0) -> Rig {
-        let h = House()
-        let now = Shared<Int64>(1_000_000)
+    private func rig(
+        allowance: Int = 0,
+        house h: House = House(),
+        now: Shared<Int64> = Shared<Int64>(1_000_000),
+        server: Shared<String>? = nil
+    ) -> Rig {
         let waits = Shared<[Int64]>([])
         let allow = Shared(allowance)
         let scope = PersonScope()
-        let server = Shared(house)
+        let server = server ?? Shared(house)
         let model = HeldAnnouncements(
             fetch: { try h.read($0) },
             server: { server.current },
@@ -262,5 +265,136 @@ final class HeldAnnouncementsTests: XCTestCase {
         await r.model.readOnce(0)
         XCTAssertTrue(r.model.entries.isEmpty)
         XCTAssertTrue(r.house.requests.isEmpty)
+    }
+
+    // MARK: - kept for a day, across a relaunch
+
+    private func relaunch(_ r: Rig, allowance: Int = 0) -> Rig {
+        rig(allowance: allowance, house: r.house, now: r.now, server: r.server)
+    }
+
+    func testRefsSurviveARelaunchAndTheLastReadStillShowsALateNotice() async throws {
+        let place = SavedStateBox()
+        let first = rig()
+        first.model.keep(in: place)
+        first.model.track(["den": "n", "hall": "w"])
+        let written = String(decoding: try XCTUnwrap(place.saved), as: UTF8.self)
+        XCTAssertTrue(written.contains("\"ref\":\"n\"") && written.contains("\"room\":\"den\""))
+        XCTAssertTrue(written.contains("keptAt"))
+        XCTAssertFalse(written.contains("message"), "refs are opaque: no words are kept")
+
+        // The app is quit; the call ends and the house drops the line; 40
+        // minutes later the app is opened again (past the 35-minute bound).
+        first.house.answer(HeldAnnouncementItem(ref: "n", roomID: "den", state: "not_said", notice: "Your announcement for the den wasn't said: the call ran too long."))
+        first.now.advance(40 * 60 * 1000)
+        let second = relaunch(first, allowance: 0)
+        second.model.keep(in: place)
+        await settleOnWall({ !second.model.notices.isEmpty }, "the last read after the relaunch")
+        XCTAssertEqual(["Your announcement for the den wasn't said: the call ran too long."], second.model.notices.map(\.text))
+        XCTAssertTrue(second.model.entries.isEmpty, "both are past the bound and were read once")
+        let left = try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved))
+        XCTAssertTrue(left.isEmpty, "and the disk copy followed")
+    }
+
+    func testARefStillInsideTheBoundKeepsBeingAskedAfterARelaunch() async {
+        let place = SavedStateBox()
+        let first = rig()
+        first.model.keep(in: place)
+        first.model.track(["den": "w"])
+        first.now.advance(5 * 60 * 1000)
+        let second = relaunch(first, allowance: 0)
+        second.model.keep(in: place)
+        await settleOnWall({ second.house.requests.count >= 1 }, "the read on launch")
+        XCTAssertEqual(["w"], second.model.entries.map(\.ref))
+        XCTAssertEqual(["den"], second.model.entries.map(\.room))
+        second.model.pause()
+    }
+
+    func testARefADayOldIsDroppedUnreadAndOffTheDisk() async throws {
+        let place = SavedStateBox()
+        let first = rig()
+        first.model.keep(in: place)
+        first.model.track(["den": "old"])
+        first.now.advance(HeldAnnouncements.keepMs)
+        let second = relaunch(first)
+        second.model.keep(in: place)
+        XCTAssertTrue(second.model.entries.isEmpty)
+        XCTAssertTrue(second.house.requests.isEmpty, "no read for a day-old ref")
+        let left = try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved))
+        XCTAssertTrue(left.isEmpty)
+        XCTAssertEqual(24 * 60 * 60 * 1000, HeldAnnouncements.keepMs)
+    }
+
+    func testAChangeOfHouseOrASignOutWipesTheDiskCopyToo() async throws {
+        for next in [identity("http://other.test:6369"), PersonIdentity(server: house, token: nil, deviceID: "d", personID: nil)] {
+            let place = SavedStateBox()
+            let r = rig()
+            XCTAssertTrue(r.scope.update(identity(house)))
+            r.model.keep(in: place)
+            r.model.track(["den": "w"])
+            XCTAssertEqual(1, try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved)).count)
+            XCTAssertTrue(r.scope.update(next))
+            XCTAssertTrue(try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved)).isEmpty)
+            let again = relaunch(r)
+            again.model.keep(in: place)
+            XCTAssertTrue(again.model.entries.isEmpty, "and a relaunch finds nothing")
+        }
+    }
+
+    func testTheFirstIdentityALaunchLearnsDoesNotWipeWhatWasKept() async {
+        let place = SavedStateBox()
+        let first = rig()
+        first.model.keep(in: place)
+        first.model.track(["den": "w"])
+        let second = relaunch(first)
+        second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house)), "the phone learns who it is")
+        XCTAssertEqual(["w"], second.model.entries.map(\.ref))
+        XCTAssertTrue(second.scope.update(identity(house, person: nil)), "a real move after that")
+        XCTAssertTrue(second.model.entries.isEmpty)
+        second.model.pause()
+    }
+
+    func testADismissedNoticeDoesNotComeBackAfterARelaunch() async {
+        let place = SavedStateBox()
+        let first = rig()
+        first.model.keep(in: place)
+        first.model.track(["den": "n"])
+        first.house.answer(HeldAnnouncementItem(ref: "n", roomID: "den", state: "not_said", notice: "x"))
+        await first.model.readOnce(0)
+        XCTAssertEqual(["x"], first.model.notices.map(\.text))
+        first.model.dismiss("n")
+        let before = first.house.requests.count
+        let second = relaunch(first)
+        second.model.keep(in: place)
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertTrue(second.model.notices.isEmpty)
+        XCTAssertTrue(second.model.entries.isEmpty)
+        XCTAssertEqual(before, second.house.requests.count, "the ref was final, so it is not asked about again")
+    }
+
+    func testARefKeptUnderAnotherServerIsIgnoredAfterARelaunch() async {
+        let place = SavedStateBox()
+        let first = rig()
+        first.model.keep(in: place)
+        first.model.track(["den": "w"])
+        first.server.set("http://other.test:6369/")
+        let second = relaunch(first)
+        second.model.keep(in: place)
+        XCTAssertTrue(second.model.entries.isEmpty)
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertTrue(second.house.requests.isEmpty, "never asked of the other house")
+    }
+
+    func testTheSpellingOfTheServerIsNotAHouseChange() async {
+        let place = SavedStateBox()
+        let first = rig()
+        first.model.keep(in: place)
+        first.model.track(["den": "w"])
+        first.server.set(house + "/")
+        let second = relaunch(first)
+        second.model.keep(in: place)
+        XCTAssertEqual(["w"], second.model.entries.map(\.ref))
+        second.model.pause()
     }
 }

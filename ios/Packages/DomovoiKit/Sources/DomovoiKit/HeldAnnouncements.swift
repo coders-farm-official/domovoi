@@ -19,8 +19,14 @@ import Observation
 /// - Backgrounding pauses the polling and keeps the refs; coming back asks at
 ///   once. A change of house, person or sign-in drops every ref and notice
 ///   (``PersonScope``), because the answer is about somebody else's send.
-/// - Refs are kept in memory only: a quit app does not ask again (the web keeps
-///   them for a day in the browser).
+/// - Refs are kept on the phone for a day (``keepMs``), as the dashboard keeps
+///   them in the browser, so a notice still shows after the app was quit.
+///   What is written is `{ref, room, server, keptAt}` per ref and never the
+///   words of an announcement: a ref is opaque. It lives in `UserDefaults`
+///   under ``key``, the app's established place for small non-secret state
+///   (``SavedState``, as ``WhoSnoozeBook`` does). A ref is dropped from disk
+///   once its state is final, so a notice dismissed does not come back, and
+///   every house, person or sign-in change wipes the disk copy as well.
 @MainActor
 @Observable
 public final class HeldAnnouncements {
@@ -39,15 +45,22 @@ public final class HeldAnnouncements {
     /// A ref is given up on this long after it was kept: the hold lasts 30
     /// minutes, and one last read after that finds the outcome.
     nonisolated public static let giveUpMs: Int64 = 35 * 60 * 1000
+    /// A kept ref is dropped, unread, once it is this old: the server answers
+    /// `unknown` after a day anyway.
+    nonisolated public static let keepMs: Int64 = 24 * 60 * 60 * 1000
+    /// Where the refs are kept (``SavedState``), in `UserDefaults`.
+    nonisolated public static let key = "domovoi.held-announcements"
     /// The server reads at most this many refs in one request.
     nonisolated public static let maxRefsPerRequest = 50
 
     public private(set) var notices: [Notice] = []
 
-    struct Entry: Equatable {
+    struct Entry: Equatable, Codable {
         let ref: String
+        let room: String
+        /// ``ServerCredentials/normalize(_:)``d.
         let server: String
-        let deadline: Int64
+        let keptAt: Int64
     }
 
     /// The refs still being watched.
@@ -59,12 +72,14 @@ public final class HeldAnnouncements {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var joinedScope = false
+    @ObservationIgnored private var lastIdentity: PersonIdentity = .nobody
 
     private let fetch: @Sendable ([String]) async throws -> HeldAnnouncementsAnswer
     private let server: @Sendable () -> String
     private let now: @Sendable () -> Int64
     private let sleep: @Sendable (Int64) async throws -> Void
     private let scope: PersonScope
+    @ObservationIgnored private var place: (any SavedState)?
 
     nonisolated public init(
         client: DomovoiClient,
@@ -102,21 +117,59 @@ public final class HeldAnnouncements {
     /// Keep the refs an announce answer gave in `held` (room → ref). Nothing
     /// to keep (`held` absent or empty) changes nothing.
     public func track(_ held: [String: String]) {
-        let refs = Set(held.values.filter { !$0.isEmpty })
-        guard !refs.isEmpty else { return }
-        if !joinedScope {
-            joinedScope = true
-            scope.observe(self, on: .person) { $0.dropEverything() }
-        }
-        let house = server()
-        let deadline = now() + Self.giveUpMs
-        for ref in refs.sorted() where !entries.contains(where: { $0.ref == ref }) {
-            entries.append(Entry(ref: ref, server: house, deadline: deadline))
+        guard held.values.contains(where: { !$0.isEmpty }) else { return }
+        joinScope()
+        let house = ServerCredentials.normalize(server())
+        let at = now()
+        for (room, ref) in held.sorted(by: { $0.value < $1.value }) where !ref.isEmpty
+            && !entries.contains(where: { $0.ref == ref }) {
+            entries.append(Entry(ref: ref, room: room, server: house, keptAt: at))
         }
         if entries.count > Self.maxRefsPerRequest {
             entries.removeFirst(entries.count - Self.maxRefsPerRequest)
         }
+        save()
         startLoop(immediately: false)
+    }
+
+    /// Keep refs in `place` from now on, and read back what an earlier launch
+    /// kept. Anything a day old, or kept under another house, is dropped
+    /// without a read; what is left is asked about at once, so a notice that
+    /// came due while the app was quit still shows (the last read happens even
+    /// past ``giveUpMs``).
+    public func keep(in place: any SavedState) {
+        self.place = place
+        joinScope()
+        let house = ServerCredentials.normalize(server())
+        let t = now()
+        let kept = place.read().flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+        let fresh = kept.filter { $0.server == house && t - $0.keptAt < Self.keepMs }
+        for entry in fresh where !entries.contains(where: { $0.ref == entry.ref }) { entries.append(entry) }
+        if entries.count > Self.maxRefsPerRequest {
+            entries.removeFirst(entries.count - Self.maxRefsPerRequest)
+        }
+        if fresh.count != kept.count || !entries.isEmpty { save() }
+        startLoop(immediately: true)
+    }
+
+    private func joinScope() {
+        guard !joinedScope else { return }
+        joinedScope = true
+        lastIdentity = scope.current
+        scope.observe(self, on: .person) { held in
+            // The first identity a launch learns (from "nobody") is the phone
+            // finding out who it already was, not a change: the refs it kept
+            // survive that, and only a real move wipes them.
+            let before = held.lastIdentity
+            held.lastIdentity = held.scope.current
+            if before == .nobody { return }
+            held.dropEverything()
+        }
+    }
+
+    private func save() {
+        guard let place else { return }
+        place.write((try? JSONEncoder().encode(entries)) ?? Data("[]".utf8))
     }
 
     public func dismiss(_ id: String) {
@@ -144,6 +197,7 @@ public final class HeldAnnouncements {
         entries = []
         notices = []
         failures = 0
+        save()
     }
 
     // MARK: - the loop
@@ -185,7 +239,9 @@ public final class HeldAnnouncements {
     func readOnce(_ mine: Int) async {
         let house = server()
         // Refs kept under another house are not this house's to ask about.
-        entries.removeAll { $0.server != house }
+        let before = entries.count
+        entries.removeAll { $0.server != ServerCredentials.normalize(house) }
+        if entries.count != before { save() }
         let asked = entries
         guard !asked.isEmpty else { return }
         let refs = asked.map(\.ref)
@@ -215,11 +271,14 @@ public final class HeldAnnouncements {
             }
         }
         dropExpired()
+        save()
     }
 
     private func dropExpired() {
         let t = now()
-        entries.removeAll { $0.deadline <= t }
+        let before = entries.count
+        entries.removeAll { $0.keptAt + Self.giveUpMs <= t }
+        if entries.count != before { save() }
     }
 }
 

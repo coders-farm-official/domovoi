@@ -102,6 +102,9 @@ final class HouseholdRoot {
         // phone signed in as admin and hasn't signed out, per server.
         model.claimWaitingPlace = UserDefaultsSavedState(key: ClaimWaitingBook.key)
         model.claimNotifications = AlertsSystemNotificationCentre()
+        // Announcements held for a call: their refs kept for a day, so a
+        // notice still shows after the app was quit (``HeldAnnouncements``).
+        container.heldAnnouncements.keep(in: UserDefaultsSavedState(key: HeldAnnouncements.key))
         // **Subscribed before the socket is opened**, in this order and not
         // in a view's `.task`, which runs later: a connect that landed in
         // between would be a connect whose capability refresh and device
