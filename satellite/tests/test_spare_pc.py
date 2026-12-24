@@ -707,3 +707,15 @@ def test_a_pi_whose_config_does_not_load_still_raises_as_before(tmp_path, monkey
     with pytest.raises(ValueError, match="sat_type"):
         client.main(["--config", str(cfg_path)])
     assert not_started.read() is None
+
+
+def test_mute_drops_what_was_heard_and_not_yet_sent():
+    sat = pc_sat()
+    sat._input_stream = Stream()
+    sat._voice_input_started = True
+    sat.raw_q.put(b"heard")
+    sat._wake_prefix = [b"heard"]
+    sat._barge_prefix = [b"heard"]
+    sat._set_muted(True)
+    assert sat.raw_q.empty() and sat._wake_prefix == [] and sat._barge_prefix == []
+    assert sat._mute_count == 1

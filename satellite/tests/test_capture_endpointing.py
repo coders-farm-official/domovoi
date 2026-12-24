@@ -582,3 +582,80 @@ def test_the_setting_is_reported_and_editable_from_the_dashboard() -> None:
     sat.cfg.early_commit = False
     assert sat._config_report()["listen.early_commit"] is False
     assert FIELD_BY_NAME["listen.early_commit"].type == "bool"
+
+
+# ─── Mute from the device (a spare computer): mute means mute ─────────────
+
+
+def _mute(sat) -> None:
+    """What `pc_engine._set_muted(True)` does to a running capture."""
+    sat._muted = True
+    sat._mute_count = getattr(sat, "_mute_count", 0) + 1
+
+
+def _muted_run(sat, loop, *, at: int, unmute: bool = False) -> list:
+    """Capture; Mute lands after the ``at``-th frame."""
+    def arrive() -> None:
+        _mute(sat)
+        if unmute:
+            sat._muted = False
+
+    hooked = HookedQueue(at, arrive)
+    for f in [FRAME] * 20 + [SILENCE] * 40:
+        hooked.put(f)
+    sat.raw_q = hooked
+    assert sat._begin_utterance("wake_word") is True
+    assert sat._stream_capture([]) is False
+    loop.run_until_complete(asyncio.sleep(0))
+    out = []
+    while not sat.send_q.empty():
+        kind, data = sat.send_q.get_nowait()
+        out.append(json.loads(data) if kind == "text" else "audio")
+    return out
+
+
+def _ready_for_begin(sat) -> None:
+    sat._utt_seq = 0
+    sat._woke_at = sat._wake_score = sat._wake_fired = None
+
+
+@pytest.mark.parametrize("unmute", [False, True])
+def test_mute_mid_command_cancels_the_capture(unmute) -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop, features=frozenset({"speech_pause", "capture_cancel"}))
+        _ready_for_begin(sat)
+        out = _muted_run(sat, loop, at=8, unmute=unmute)
+    finally:
+        loop.close()
+    texts = [m for m in out if m != "audio"]
+    assert [m["type"] for m in texts] == ["utterance_start", "capture_cancel"]
+    assert texts[-1]["utt"] == texts[0]["utt"] and texts[-1]["reason"] == "muted"
+    assert out[-1] == texts[-1] and out.count("audio") <= 8
+
+
+def test_mute_against_a_server_without_the_cancel_ends_it_unheard() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop)
+        _ready_for_begin(sat)
+        out = _muted_run(sat, loop, at=8)
+    finally:
+        loop.close()
+    end = out[-1]
+    assert (end["type"], end["exit_reason"]) == ("utterance_end", "no_speech_after_wake")
+
+
+def test_a_muted_device_opens_no_capture_and_sends_no_audio() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop, features=frozenset({"capture_cancel"}))
+        _ready_for_begin(sat)
+        _mute(sat)
+        assert sat._begin_utterance("followup") is False
+        assert sat._stream_capture([FRAME] * 4) is False
+        assert sat._emit_audio(FRAME) is False
+        loop.run_until_complete(asyncio.sleep(0))
+        assert sat.send_q.empty()
+    finally:
+        loop.close()

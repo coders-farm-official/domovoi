@@ -319,12 +319,16 @@ class SpareDeviceEngine:
             already = bool(getattr(self, "_muted", False))
             self._muted = muted
             if muted and not already:
-                # A capture in progress ends with what it has; a call or a
-                # chat goes on without this side's audio.
-                end = getattr(self, "_end_capture", None)
-                if end is not None:
-                    end.set()
+                # A capture in progress is cancelled, never answered (the
+                # mic thread sees the count change, also after a quick
+                # unmute); a call or a chat goes on without this side's
+                # audio. What was heard and not yet sent is dropped.
+                self._mute_count = getattr(self, "_mute_count", 0) + 1
                 self._stop_mic()
+                if getattr(self, "raw_q", None) is not None:
+                    self._drain_mic()
+                self._wake_prefix = []
+                self._barge_prefix = []
             elif not muted and already:
                 if (self._voice_input_started and not self._voice_gate_closed
                         and self._input_stream is None):

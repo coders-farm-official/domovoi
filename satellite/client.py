@@ -1809,6 +1809,13 @@ def _percentile_dbfs(samples: list[float], pct: float) -> float | None:
     return finite[idx]
 
 
+def _muted_under_capture(sat: Any) -> bool:
+    """Muted from the device now, or at any point since this capture opened
+    (a spare computer's Mute; a Pi has none)."""
+    return bool(getattr(sat, "_muted", False)) or (
+        getattr(sat, "_mute_count", 0) != getattr(sat, "_utt_mute_count", 0))
+
+
 def _capture_stats_str(
     sent: int,
     gate_pass: int,
@@ -2849,6 +2856,11 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # turn on the core. An older core ignores the field.
             if score is not None:
                 msg["wake_score"] = round(float(score), 3)
+        self._utt_mute_count = getattr(self, "_mute_count", 0)
+        # A wake-word training clip is recorded by its own loop.
+        self._utt_start_sent = trigger == "wake_clip" or not getattr(self, "_muted", False)
+        if not self._utt_start_sent:
+            return False
         return self._emit_text(msg)
 
     def _mic_backlog_ms(self) -> int:
@@ -2885,6 +2897,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         )
 
     def _emit_audio(self, frame: bytes) -> bool:
+        if getattr(self, "_muted", False):
+            return False  # muted from this device: no frame leaves it
         loop, q = self.loop, self.send_q
         if loop is None or q is None:
             self._note_offline_drop()
@@ -7571,7 +7585,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         reason = wake_claim.LIMIT
         try:
             while True:
-                if self.shutdown_event.is_set() or book.stopped:
+                if (self.shutdown_event.is_set() or book.stopped
+                        or getattr(self, "_muted", False)):
                     reason = wake_claim.STOPPED
                     break
                 kept = book.kept
@@ -7748,6 +7763,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         speech at all within that many seconds ends the capture as a false
         wake (`exit_reason` "no_speech_after_wake"), with an utterance_end
         all the same so the core ends the turn and restores the music."""
+        if _muted_under_capture(self):
+            return self._cancel_muted_capture(0)
         self._leds.set_state("listening")
         vad = webrtcvad.Vad(self.cfg.vad_aggressiveness)
         # Talking through the wake word (`_acknowledge_wake`): the frames
@@ -7870,6 +7887,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # going false (max_frames or shutdown_event without speech).
         exit_reason = "max_record_seconds"
         while sent < max_frames and not self.shutdown_event.is_set():
+            if _muted_under_capture(self):
+                return self._cancel_muted_capture(sent)
             if self._end_capture.is_set():
                 # The core has heard a whole command and is answering it.
                 exit_reason = "server_endpoint"
@@ -8027,6 +8046,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # is meant for.
         if (
             exit_reason != "server_endpoint"
+            and not _muted_under_capture(self)
             and self.cfg.noise_gate_auto_calibrate
             and len(capture_dbfs) >= 30  # ~1 s, otherwise too small a sample
         ):
@@ -8055,6 +8075,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                         self._reply_wait_since = None
                     return sent_noisy
 
+        if _muted_under_capture(self):
+            return self._cancel_muted_capture(sent)
         self._leds.set_state("thinking")
         # From here a response_end with no response_start is this turn's
         # (the core ends a blank capture that way).
@@ -8108,6 +8130,40 @@ class Satellite(pc_engine.SpareDeviceEngine):
             )
             self._rest_ring()
         return delivered
+
+    def _cancel_muted_capture(self, sent: int) -> bool:
+        """Mute means mute: this capture is never transcribed or answered.
+        Returns False, as for any capture no reply is coming for."""
+        self._turn_capturing = False
+        self._ack_fields()
+        self._greeting_played_this_turn = False
+        self._greeting_clip_name = None
+        self._ack_before_capture = False
+        self._wake_prefix, self._ack_report = [], {}
+        self._pre_wake_dbfs = None
+        claim = getattr(self, "_capture_claim", None)
+        cancels = "capture_cancel" in getattr(self, "_core_features", frozenset())
+        msg: dict[str, Any] = {}
+        if getattr(self, "_utt_start_sent", True):
+            if cancels:
+                msg = {"type": "capture_cancel", "utt": self._utt_seq, "reason": "muted"}
+                if claim is not None:
+                    msg["claim"] = claim
+            else:
+                # A server without the frame: this ending makes it drop the
+                # capture unheard (a false wake).
+                msg = {"type": "utterance_end", "utt": self._utt_seq, "frames": sent,
+                       "greeting_played": False, "exit_reason": "no_speech_after_wake"}
+        elif claim is not None and self._claim_book().revoked(claim):
+            msg = {"type": "quiet_end", "claim": claim, "frames": 0,
+                   "reason": wake_claim.STOPPED}
+        elif claim is not None and cancels:
+            msg = {"type": "capture_cancel", "claim": claim, "reason": "muted"}
+        if msg:
+            self._emit_text(msg)
+        log.info("muted from this device: the capture is cancelled")
+        self._rest_ring()
+        return False
 
     # ── The reply deadline ([listen] response_deadline_sec) ──────────────
 
@@ -8750,6 +8806,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
             prefix: list[bytes] = []
             pre_speech_timeout: float | None = self.cfg.followup_pre_speech_timeout
             while self.chat_active.is_set() and not self.shutdown_event.is_set():
+                if getattr(self, "_muted", False):
+                    self.shutdown_event.wait(0.2)
+                    continue
                 self.response_done.clear()
                 self.playback_active.clear()
                 self.stop_playback.clear()
@@ -9021,6 +9080,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     and self.wake_recording.is_set()
                     and not self.shutdown_event.is_set()
                 ):
+                    if getattr(self, "_muted", False):
+                        buf.clear()  # never send a clip mute cut into
+                        self.shutdown_event.wait(0.1)
+                        continue
                     try:
                         frame = self.raw_q.get(timeout=0.1)
                     except queue.Empty:
