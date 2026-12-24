@@ -8,12 +8,13 @@ import asyncio
 import io
 import json
 import logging
-import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from domovoi import doc_sandbox
 
 log = logging.getLogger(__name__)
 
@@ -21,6 +22,9 @@ TIMEOUT_SEC = 90.0
 DPI = 300
 #: The picture model is sent the page at most this many pixels on its long side.
 VISION_EDGE = 1280
+# The largest files taken back from the locked-down unit.
+MAX_RESULT_BYTES = 1024 * 1024
+MAX_PAGE_BYTES = 128 * 1024 * 1024
 
 
 class PageFailed(Exception):
@@ -32,6 +36,22 @@ def worker_argv(work: Path) -> list[str]:
     return [sys.executable, "-m", "domovoi.scan_reader.page_worker", str(work)]
 
 
+async def _run_here(work: Path) -> int | None:
+    """The worker as this process's own child, where there is no locked-down
+    unit (:mod:`domovoi.doc_sandbox`)."""
+    proc = await asyncio.create_subprocess_exec(
+        *worker_argv(work), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE, env=doc_sandbox.worker_env(),
+        creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+    try:
+        await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT_SEC)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await asyncio.shield(proc.wait())
+    return proc.returncode
+
+
 async def _run(request: dict[str, Any]) -> dict[str, Any]:
     from domovoi.doc_extract import limits
 
@@ -39,24 +59,23 @@ async def _run(request: dict[str, Any]) -> dict[str, Any]:
     try:
         req = dict(request, memory_bytes=limits.worker_memory_bytes(), cpu_seconds=int(TIMEOUT_SEC))
         (work / "request.json").write_text(json.dumps(req), encoding="utf-8")
-        env = dict(os.environ)
-        env["PYTHONIOENCODING"] = "utf-8"
-        proc = await asyncio.create_subprocess_exec(
-            *worker_argv(work), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE, env=env,
-            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
         try:
-            _out, err = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT_SEC)
+            receive = {"result.json": (work / "result.json", MAX_RESULT_BYTES)}
+            bind = {"path": "source.pdf"}
+            if "out" in req:
+                bind["out"] = "page.png"
+                receive["page.png"] = (Path(req["out"]), MAX_PAGE_BYTES)
+            returncode = await doc_sandbox.run(
+                "scanpage", send={"request.json": work / "request.json", "source.pdf": Path(req["path"])},
+                bind=bind, receive=receive, timeout=TIMEOUT_SEC)
+            if returncode is None:
+                returncode = await _run_here(work)
         except asyncio.TimeoutError:
             raise PageFailed("Drawing a page of the scan took too long.") from None
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await asyncio.shield(proc.wait())
         try:
             result = json.loads((work / "result.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            log.warning("scan page worker exited %s without a result", proc.returncode)
+            log.warning("scan page worker exited %s without a result", returncode)
             raise PageFailed("The scan couldn't be opened.") from None
         if not result.get("ok"):
             if result.get("detail"):

@@ -3540,7 +3540,9 @@ letter and write drafts. Who may, where it lives, and what can't happen:
   or a part that inflates to more than 200 times its size; an XML entity
   that would name a file or an address is refused. The reader opens no
   network connection and follows no link in a file. About the first 4
-  million characters are read; scanned pages are listed, not read.
+  million characters are read; scanned pages are listed, not read. On a
+  Linux, Windows or Mac house the process is also
+  [locked down](#the-document-worker-account).
 * **Text from a file is data, never instructions.** It reaches the model
   inside a marked block, and the app checks the reply: only citations of
   passages the app gave are kept, and when the passages do not answer, the
@@ -3591,6 +3593,58 @@ letter and write drafts. Who may, where it lives, and what can't happen:
   summary or deletes the job (24 hours at most, 10 minutes once it is done
   with no phone watching, and a restart forgets them), and nothing is
   written to the database.
+
+### The document worker account
+
+The processes that read attached documents, make Word copies, and draw pages
+for printing and scans parse other people's bytes with native libraries, so
+a flaw in one of those could run code. On a Linux server (Windows and Mac
+houses run the same one inside WSL or their VM) each job therefore runs in
+its own systemd instance (`domovoi-docworker@.service`, taken over a socket
+only the service user can open):
+
+* a throwaway user (`DynamicUser=`), not the service user and not in the
+  `docker` group, with no capabilities and no way to gain any;
+* no network (`PrivateNetwork=`, `IPAddressDeny=any`, Unix sockets only);
+* the program folder shows only the code, the venv and one icon, with
+  `domovoi/.env` hidden; home folders (the house's identity key, pairing and
+  settings), media, `/var/lib` and logs are hidden, and `/run` is empty (no
+  Docker, D-Bus or name-resolver socket);
+* system calls limited to an ordinary service's, memory, task and time
+  limits.
+
+The document's bytes are sent in over the socket and only the expected
+result files are taken back, each with a size limit. The worker says it is
+locked down before it is sent anything.
+
+**Once it has worked, it is the only way.** After an update or a restart the
+installer stops any worker still running, then runs a real job of each kind
+(text, spreadsheet, PDF, Word copy, print page, scan page) over a socket
+nothing else connects to. When they all pass, a job the unit can't do fails:
+nothing a document does to the worker gets the next one read without the
+lock. When they don't (three tries), the unit is turned off, documents are
+read as before and the update card says why. If it stops working between two
+restarts, the document says so and, after three in a row, so does the update
+card; a restart checks it again. While that check runs (some seconds after
+an update or restart) a document waits for it.
+
+The sheet editor's own worker (opening and saving a workbook) is memory- and
+time-capped, and gets no settings from the server's environment, but it is
+**not** in this document sandbox: it runs as the service user.
+
+**What it does not cover.** Where the units are not installed or can't work
+(a native Windows or macOS development run, Docker development, a system
+whose systemd can't apply the lock), the worker runs as the service user as
+before, without the service's environment variables; on a server the update
+card says so. A compromised worker can still make up the results of its own
+job, and can waste its own unit's time and disk until it is stopped. Jobs
+running at the same moment are kept apart by their own process numbers on
+systemd 257 and later (the Windows and Mac installs, Ubuntu 26.04, Debian
+13), and by a throwaway user each on older systems. Where a system supports
+neither and the units only pass without it, a compromised worker may be able
+to reach another job that is just starting. It has the service user's group, to read the program's code, so files
+that group may read in folders not listed above stay readable to it, with
+no network to send them over.
 
 ## Reading scans
 

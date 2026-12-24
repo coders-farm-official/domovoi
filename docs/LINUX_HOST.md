@@ -1727,6 +1727,49 @@ it, fence the network yourself before turning Friend Houses on, and set
 `DOMOVOI_MANAGE_FH_FIREWALL=0` in the core's environment too: without the
 state file the core otherwise refuses to start Tor.
 
+### The document worker
+
+Documents people attach, and pages drawn for printing and scans, are files
+from anywhere. They are read by short-lived worker processes, and
+`domovoi-docworker.socket` runs each one in its own
+`domovoi-docworker@` instance, locked down:
+
+* a user systemd makes for the run (`DynamicUser=`), not the service user
+  and not in the `docker` group;
+* no network at all;
+* of the program folder only the code, the venv and one icon, with
+  `domovoi/.env` hidden; no home folders, media folders, data, logs, and an
+  empty `/run` (so no Docker or other sockets).
+
+The core and the dashboard send the document's bytes over the socket and get
+the results back. `provision.sh` installs the two units, and so does the
+first update on an older install: there is nothing to do by hand.
+
+Once the units have worked, a document they can't take fails rather than
+being read without the lock: it says documents can't be opened right now.
+Restart Domovoi from Settings. The restart runs a real job of each kind
+again, and if they no longer work it goes back to reading documents as
+before and says so on the update card. If only some documents fail and the
+restart's check still passes, an update is how a fix arrives. The last
+resort, for someone with a terminal, is `DOMOVOI_MANAGE_DOC_SANDBOX=0`
+(below) followed by a restart. The marker is
+`/etc/domovoi/doc-sandbox.required`.
+
+Where the units can't work (a system whose systemd can't apply the lock),
+documents and printing carry on as before, read by the service user with a
+minimal environment, and the update card in Settings says so. To see why:
+
+```bash
+journalctl -u 'domovoi-docworker*' -n 50
+```
+
+A folder of your own media outside `/srv`, `/mnt`, `/media` and the home
+folders that everyone on the box can read is not hidden from the worker. It
+still has no network to send anything with.
+
+`DOMOVOI_MANAGE_DOC_SANDBOX=0` in `/etc/default/domovoi-update` removes the
+units at the next update and keeps them off.
+
 ### Internet or not
 
 The internet answer needs nothing from the units. Saving it in Settings →

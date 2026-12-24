@@ -13,13 +13,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
+from domovoi import doc_sandbox
 from domovoi.doc_extract import limits
 
 log = logging.getLogger(__name__)
@@ -82,6 +82,29 @@ async def extract(path: Path, kind: str, *, timeout: float | None = None,
         return await _extract_now(path, kind, timeout, single_pass)
 
 
+async def _run_here(work: Path, timeout: float) -> tuple[int | None, bytes]:
+    """The worker as this process's own child, where there is no locked-down
+    unit (:mod:`domovoi.doc_sandbox`)."""
+    env = doc_sandbox.worker_env()
+    # One thread: numpy's OpenBLAS (openpyxl brings it) sets aside memory per
+    # processor, more than a small cap holds on a many-core box.
+    env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
+               NUMEXPR_NUM_THREADS="1")
+    proc = await asyncio.create_subprocess_exec(
+        *worker_argv(work),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE, env=env,
+    )
+    try:
+        _out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    finally:
+        # Timed out, or the read was cancelled: the worker never outlives it.
+        if proc.returncode is None:
+            proc.kill()
+            await asyncio.shield(proc.wait())
+    return proc.returncode, err
+
+
 async def _extract_now(path: Path, kind: str, timeout: float, single_pass: int | None) -> dict[str, Any]:
     work = Path(tempfile.mkdtemp(prefix="domovoi-docread-"))
     try:
@@ -92,28 +115,21 @@ async def _extract_now(path: Path, kind: str, timeout: float, single_pass: int |
             if scan:
                 request["scan_text"] = {str(k): v for k, v in scan.items()}
         (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
-        env = dict(os.environ)
-        env["PYTHONIOENCODING"] = "utf-8"
-        # openpyxl brings numpy, whose OpenBLAS sets aside memory per processor:
-        # more than a small cap holds on a many-core box.
-        env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
-                   NUMEXPR_NUM_THREADS="1")
-        proc = await asyncio.create_subprocess_exec(
-            *worker_argv(work),
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE, env=env,
-        )
+        out = work / "result.json"
+        suffix = Path(path).suffix.lower()
+        source = "source" + (suffix if 1 < len(suffix) <= 12 and suffix.isascii() and suffix[1:].isalnum() else "")
         try:
-            _out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            returncode, err = await doc_sandbox.run(
+                "read", send={"request.json": work / "request.json", source: Path(request["path"])},
+                bind={"path": source}, receive={"result.json": (out, 2 * MAX_RESULT_BYTES)},
+                timeout=timeout), b""
+            if returncode is None:
+                returncode, err = await _run_here(work, timeout)
+        except doc_sandbox.SandboxDown as e:
+            raise ExtractFailed(str(e)) from None
         except asyncio.TimeoutError:
             log.warning("document read of %s took over %.0f s; stopped", Path(path).name, timeout)
             raise ExtractFailed("Reading that document took too long, so Domovoi stopped.")
-        finally:
-            # Timed out, or the read was cancelled: the worker never outlives it.
-            if proc.returncode is None:
-                proc.kill()
-                await asyncio.shield(proc.wait())
-        out = work / "result.json"
         try:
             if out.stat().st_size > MAX_RESULT_BYTES:
                 raise ExtractFailed("That document has more text than Domovoi keeps for a chat.")
@@ -121,7 +137,7 @@ async def _extract_now(path: Path, kind: str, timeout: float, single_pass: int |
         except (OSError, ValueError):
             # The exit code only: the worker's stderr could quote the file.
             log.warning("document read worker exited %s without a result (%d bytes on stderr)",
-                        proc.returncode, len(err or b""))
+                        returncode, len(err or b""))
             raise ExtractFailed("That document couldn't be read.")
         if not isinstance(result, dict) or not result.get("ok"):
             if isinstance(result, dict) and result.get("detail"):
