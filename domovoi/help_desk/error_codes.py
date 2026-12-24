@@ -562,6 +562,8 @@ ERROR_CODES: dict[str, ErrorHelp] = {
                          "plugins"),
     "zip_bad_path": _e("The zip has an unsafe path", "A file inside points outside the plugin." + _PLUGIN_ZIP,
                        "plugins"),
+    "zip_compression": _e("The zip is compressed in a way Domovoi doesn't open",
+                          "Zip it again with the normal compression setting." + _PLUGIN_ZIP, "plugins"),
     "zip_case_collision": _e("The zip has two files that differ only in capitals",
                              "They would overwrite each other on Windows." + _PLUGIN_ZIP, "plugins"),
     "zip_invalid": _e("That isn't a zip file Domovoi can read", "The file is damaged or not a zip." + _PLUGIN_ZIP,

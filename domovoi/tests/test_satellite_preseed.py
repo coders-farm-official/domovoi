@@ -24,6 +24,7 @@ from sqlalchemy import text
 
 from domovoi import admin_auth
 from domovoi.config import settings
+from domovoi.db.repositories import RoomsRepository, SatellitesRepository
 from domovoi.db.session import engine, session_scope
 from domovoi.main import app as core_app
 from domovoi.streaming import StreamSession
@@ -208,6 +209,8 @@ async def test_delete_satellite_and_provisioned_guard() -> None:
 
 @pytest.mark.asyncio
 async def test_room_label_set_and_clear() -> None:
+    async with session_scope() as s:
+        await RoomsRepository(s).create("kitchen")
     transport = ASGITransport(app=core_app)
     async with core_app.router.lifespan_context(core_app):
         async with AsyncClient(
@@ -230,3 +233,24 @@ async def test_room_label_set_and_clear() -> None:
             )
         ).first()
     assert row is not None and row[0] is None
+
+
+@pytest.mark.asyncio
+async def test_the_household_token_cannot_label_a_room_into_being() -> None:
+    """CORE-25, at the route a household device reaches."""
+    await _admin_headers()   # claim the box, so the device tier asks
+    async with session_scope() as s:
+        token = await admin_auth.ensure_device_token_row(s)
+    transport = ASGITransport(app=core_app)
+    async with core_app.router.lifespan_context(core_app):
+        async with AsyncClient(
+            transport=transport, base_url="http://test",
+            headers={admin_auth.DEVICE_TOKEN_HEADER: token},
+        ) as client:
+            r = await client.post(
+                "/v1/admin/satellites/ballroom/label", json={"room_label": "Ballroom"}
+            )
+            assert r.status_code == 404, r.text
+            assert "no room" in r.json()["detail"]
+    async with session_scope() as s:
+        assert not await SatellitesRepository(s).room_is_known("ballroom")

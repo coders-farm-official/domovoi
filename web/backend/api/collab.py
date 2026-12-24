@@ -221,7 +221,8 @@ async def socket_access(ws: WebSocket, token: Optional[str]) -> Access:
         if result != "pre-setup":
             query = (ws.query_params.get(admin_auth.DEVICE_TOKEN_QUERY) or "").strip()
             if query:
-                r3 = await admin_auth.check_device_credential(ws, query)
+                r3 = await admin_auth.check_device_credential(
+                    ws, query, ledger=admin_auth.query_token_ledger(ws))
                 if r3 in ("ok", "admin"):
                     return "read"
                 if r3 == "throttled":

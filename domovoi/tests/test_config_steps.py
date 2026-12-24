@@ -18,8 +18,9 @@ so the dashboard, Android and iOS read the same number.
   out-of-range one is refused with the server's own wording (the dashboard
   shows the same words under the field and holds Save; see
   test_web_config_steps.py);
-* the plugin config bridge's rows never reach ConfigField (no dashboard
-  code reads ``plugin_fields``) and carry no range, so they have no step.
+* the plugin config bridge's rows never reach ConfigField (they have
+  ``kind``, not ``type``; the Plugins page draws them), and their number
+  rows carry a range and a step of their own.
 
 No DB.
 """
@@ -246,11 +247,26 @@ async def test_the_satellite_config_read_sends_step_and_widget(monkeypatch) -> N
 # ─── The plugin bridge ───────────────────────────────────────────────────
 
 
-def test_plugin_config_rows_never_reach_the_dashboard_editor() -> None:
-    """The bridge's rows ride along as ``plugin_fields`` in the config read,
-    but no dashboard script renders them (they have ``kind``, not ``type``,
-    and no range), so there is no ConfigField step to give them. If a page
-    starts reading them, give the bridge a range and a step first."""
-    static = REPO_ROOT / "web" / "static"
-    for path in list(static.glob("*.jsx")) + list(static.glob("*.js")):
-        assert "plugin_fields" not in path.read_text(encoding="utf-8"), path.name
+def test_plugin_number_rows_carry_a_range_and_a_step(tmp_path) -> None:
+    """The bridge's rows ride along as ``plugin_fields`` and the Plugins page
+    draws them (their ``kind``, not ConfigField's ``type``)."""
+    from pydantic_settings import BaseSettings
+
+    from domovoi.plugins_runtime.config_bridge import FieldSpec, PluginConfigRegistry
+
+    class Numbers(BaseSettings):
+        count: int = 5
+        gap: float = 0.5
+        name: str = ""
+
+    specs = [
+        FieldSpec(name="count", label="c", help="h", group="g", kind="int", min=0, max=100),
+        FieldSpec(name="gap", label="g", help="h", group="g", kind="float"),
+        FieldSpec(name="name", label="n", help="h", group="g"),
+    ]
+    registry = PluginConfigRegistry()
+    registry.register("numbers", Numbers, specs, env_file=tmp_path / "n.env")
+    rows = {r["name"]: r for r in registry.dashboard_group("numbers")}
+    assert rows["count"]["step"] == auto_step(0, 100, integer=True)
+    assert (rows["gap"]["min"], rows["gap"]["step"]) == (0.0, None)
+    assert rows["name"]["step"] is None

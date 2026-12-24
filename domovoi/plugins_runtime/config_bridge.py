@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -77,6 +78,44 @@ def number_range(spec: "FieldSpec") -> tuple[float | None, float | None]:
 
 def _fmt(n: float) -> str:
     return str(int(n)) if float(n).is_integer() else str(n)
+
+
+def _step(kind: str, low: float | None, high: float | None) -> float | int | None:
+    if kind not in ("int", "float"):
+        return None
+    if low is None or high is None:
+        return 1 if kind == "int" else None
+    from domovoi.config_schema import auto_step
+
+    return auto_step(low, high, integer=kind == "int")
+
+
+def _plain(value: Any) -> Any:
+    """A pydantic ``SecretStr``'s real value: the env file must hold what
+    was typed, not the asterisks ``str()`` gives."""
+    reveal = getattr(value, "get_secret_value", None)
+    return reveal() if callable(reveal) else value
+
+
+def _rejection_summary(error: Exception, secrets: set[str]) -> str:
+    """Which field a model refused and why, never quoting what it was
+    given. ``str()`` of a pydantic error quotes the input, shortened in the
+    middle when long, so replacing the typed secret in it can miss; a
+    model-wide check may quote any value. The dashboard shows this."""
+    errors = getattr(error, "errors", None)
+    if not callable(errors):
+        return "the settings aren't valid"
+    parts = []
+    for item in errors():
+        loc = item.get("loc") or ()
+        name = str(loc[0]) if loc else ""
+        if not name:
+            parts.append("the settings don't fit together")
+        elif name in secrets:
+            parts.append(f"{name}: isn't valid")
+        else:
+            parts.append(f"{name}: {item.get('msg')}")
+    return "; ".join(parts)
 
 
 class ConfigFieldRejected(ValueError):
@@ -203,10 +242,13 @@ class PluginConfigRegistry:
         if cfg is None:
             return []
         rows: list[dict[str, Any]] = []
+        prefix = self._env_prefix(cfg)
+        environ_keys = {k.upper() for k in os.environ}
         for spec in cfg.fieldspecs:
             value = getattr(cfg.instance, spec.name, None)
             if spec.kind == "secret":
                 value = "•••• set" if value else "not set"
+            low, high = number_range(spec)
             rows.append(
                 {
                     "name": spec.name,
@@ -216,10 +258,16 @@ class PluginConfigRegistry:
                     "tier": spec.tier,
                     "kind": spec.kind,
                     "choices": list(spec.choices),
-                    "min": number_range(spec)[0],
-                    "max": number_range(spec)[1],
+                    "min": low,
+                    "max": high,
+                    # How far an arrow press moves a number, decided as for
+                    # a core setting (config_schema.effective_step).
+                    "step": _step(spec.kind, low, high),
                     "value": value,
                     "plugin": slug,
+                    # A real environment variable beats the env file on the
+                    # next start, so a save here would not last.
+                    "set_in_environment": f"{prefix}{spec.name}".upper() in environ_keys,
                 }
             )
         return rows
@@ -257,9 +305,10 @@ class PluginConfigRegistry:
         try:
             new_instance = cfg.model_cls.model_validate(merged)
         except Exception as e:
-            msg = str(e)
+            secrets = {n for n, s in spec_by_name.items() if s.kind == "secret"}
+            msg = _rejection_summary(e, secrets)
             for name, value in changes.items():
-                if spec_by_name[name].kind == "secret" and value:
+                if name in secrets and value:
                     msg = msg.replace(str(value), "••••")
             raise ValueError(f"plugin {slug!r}: config rejected: {msg}") from None
 
@@ -287,7 +336,7 @@ class PluginConfigRegistry:
         # A .env value never holds a control character (the writer refuses
         # it): refuse before anything is applied live.
         for name in changes:
-            if control_character(getattr(new_instance, name)) is not None:
+            if control_character(_plain(getattr(new_instance, name))) is not None:
                 raise ValueError(f"plugin {slug!r}: {name} can't hold a newline or "
                                  "another control character")
 
@@ -299,7 +348,7 @@ class PluginConfigRegistry:
         prefix = self._env_prefix(cfg)
         cfg.env_file.parent.mkdir(parents=True, exist_ok=True)
         write_env_values(
-            {f"{prefix}{name}".upper(): getattr(new_instance, name) for name in changes},
+            {f"{prefix}{name}".upper(): _plain(getattr(new_instance, name)) for name in changes},
             env_path=cfg.env_file,
         )
 

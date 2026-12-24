@@ -955,10 +955,165 @@ const PluginUpdatePanel = ({ p, u, onUpdate, onCheck, checking = false, internet
   );
 };
 
+/* ---- A plugin's own settings (its FieldSpec rows) -------------- */
+/* GET /api/config/editable carries them as `plugin_fields` (admin read);
+ * a save is the same PATCH the Settings page makes, with `plugin` named,
+ * so the core validates them through the plugin's own model and writes
+ * the plugin's env file, never core's. A secret is never read back: the
+ * row only says whether one is saved. */
+const PluginSettingInput = ({ f, value, disabled, onChange }) => {
+  const style = { font: 'inherit', fontSize: 13, minHeight: 30, padding: '0 10px', maxWidth: '100%',
+                  borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
+                  background: 'var(--card)', color: 'var(--fg)', boxSizing: 'border-box' };
+  if (f.kind === 'bool') {
+    return (
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+        <input type="checkbox" checked={!!value} disabled={disabled} aria-label={f.label}
+               onChange={(e) => onChange(e.target.checked)}/>
+        {value ? 'on' : 'off'}
+      </label>
+    );
+  }
+  if (f.kind === 'select') {
+    const choices = (f.choices || []).map(String);
+    const current = String(value ?? '');
+    // A value set by hand that isn't on the list still shows.
+    const all = choices.includes(current) ? choices : [current, ...choices];
+    return (
+      <select value={current} disabled={disabled} aria-label={f.label} style={style}
+              onChange={(e) => onChange(e.target.value)}>
+        {all.map((c) => <option key={c} value={c}>{c === '' ? 'not set' : c}</option>)}
+      </select>
+    );
+  }
+  const number = f.kind === 'int' || f.kind === 'float';
+  return (
+    <input type={number ? 'number' : f.kind === 'secret' ? 'password' : 'text'}
+           value={value ?? ''} disabled={disabled} aria-label={f.label}
+           min={number && f.min != null ? f.min : undefined}
+           max={number && f.max != null ? f.max : undefined}
+           step={number ? (f.step ?? 'any') : undefined}
+           autoComplete={f.kind === 'secret' ? 'new-password' : 'off'}
+           placeholder={f.kind === 'secret' ? (f.value === 'not set' ? 'type it here' : 'type a new one to replace it') : undefined}
+           onChange={(e) => onChange(e.target.value)}
+           style={{ ...style, width: number ? 120 : 320 }}/>
+  );
+};
+
+const PluginSettings = ({ slug, rows, fire, onSaved }) => {
+  // Only what the person changed: name → value.
+  const [edits, setEdits] = React.useState({});
+  const [errors, setErrors] = React.useState({});
+  const [failed, setFailed] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [restart, setRestart] = React.useState(null);   // {n, words}
+  if (!rows || rows.length === 0) return null;
+  const groups = [];
+  rows.forEach((f) => {
+    let g = groups.find((x) => x.name === f.group);
+    if (!g) { g = { name: f.group, rows: [] }; groups.push(g); }
+    g.rows.push(f);
+  });
+  const set = (name, v) => {
+    setEdits((prev) => ({ ...prev, [name]: v }));
+    setErrors((prev) => { const next = { ...prev }; delete next[name]; return next; });
+  };
+  const drop = (name) => setEdits((prev) => { const next = { ...prev }; delete next[name]; return next; });
+  const dirty = Object.keys(edits).length > 0;
+  const save = async (changes) => {
+    const bad = {};
+    Object.keys(changes).forEach((name) => {
+      const f = rows.find((x) => x.name === name);
+      if (f && (f.kind === 'int' || f.kind === 'float') && String(changes[name]).trim() === '') {
+        bad[name] = 'type a number';
+      }
+    });
+    setErrors(bad);
+    setFailed(null);
+    if (Object.keys(bad).length) return;
+    setBusy(true);
+    try {
+      const res = await apiPatch('/api/config/editable', { plugin: slug, changes });
+      const rejected = (res && res.rejected) || {};
+      const refused = {};
+      Object.keys(rejected).forEach((k) => { if (k !== '__plugin__') refused[k] = rejected[k]; });
+      setErrors(refused);
+      if (rejected.__plugin__) { setFailed(rejected.__plugin__); return; }
+      // Keep what was refused, and what was typed while this was in flight.
+      setEdits((prev) => {
+        const next = { ...prev };
+        Object.keys(changes).forEach((k) => { if (!(k in refused) && next[k] === changes[k]) delete next[k]; });
+        return next;
+      });
+      const later = (res && res.restart_required) || [];
+      if (later.length) {
+        setRestart((r) => ({ n: (r ? r.n : 0) + 1,
+                             words: later.map((n) => (rows.find((x) => x.name === n) || {}).label || n) }));
+      } else if (Object.keys(refused).length === 0) {
+        fire('settings saved');
+      }
+      if (onSaved) onSaved();
+    } catch (e) {
+      reportMutationFailure(fire, 'save', e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="plugin-settings">
+      <div className="label">settings</div>
+      {groups.map((g) => (
+        <div key={g.name} className="plugin-settings-group">
+          <div className="eyebrow">{g.name}</div>
+          {g.rows.map((f) => {
+            const locked = !!f.set_in_environment;
+            const value = f.name in edits ? edits[f.name] : f.kind === 'secret' ? '' : f.value;
+            return (
+              <div key={f.name} className="plugin-setting" data-plugin-field={f.name}>
+                <div className="plugin-setting-text">
+                  <div style={{ fontSize: 13, fontWeight: 500 }}>{f.label}</div>
+                  <div className="meta">{f.help}</div>
+                  {f.tier === 'restart' && <div className="meta">takes effect after a restart</div>}
+                  {locked && <div className="meta">set in the server's environment; change it there</div>}
+                </div>
+                <div className="plugin-setting-control">
+                  <PluginSettingInput f={f} value={value} disabled={busy || locked}
+                                      onChange={(v) => (f.kind === 'secret' && v === '' ? drop(f.name) : set(f.name, v))}/>
+                  {f.kind === 'secret' && (
+                    <span className="meta">{f.value === 'not set' ? 'none saved' : 'one is saved'}</span>
+                  )}
+                  {f.kind === 'secret' && f.value !== 'not set' && !locked && (
+                    <Button variant="ghost" disabled={busy} onClick={() => save({ [f.name]: '' })}>remove</Button>
+                  )}
+                  {errors[f.name] && <div className="err" role="alert">{errors[f.name]}</div>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+      {failed && (
+        <div className="err" role="alert">
+          Those settings weren't saved: one of the values isn't valid.
+          <details><summary>details</summary><div className="mono" style={{ overflowWrap: 'anywhere' }}>{failed}</div></details>
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <Button variant="primary" icon="check" disabled={!dirty || busy} onClick={() => save(edits)}>
+          {busy ? 'saving…' : 'save settings'}
+        </Button>
+        {dirty && <Button variant="ghost" disabled={busy}
+                          onClick={() => { setEdits({}); setErrors({}); setFailed(null); }}>cancel</Button>}
+      </div>
+      {restart && <RestartAfterSave key={restart.n} words={restart.words} fire={fire}/>}
+    </div>
+  );
+};
+
 /* ---- One installed-plugin row --------------------------------- */
 const PluginRow = ({ p, restartPending, onEnable, onDisable, onUninstall, onUpgradeZip, onUpgradeUrl, internetOff = false,
                      focused = false, update = null, onCheckUpdate, onUpdateRelease, checking = false,
-                     onCheckSource }) => {
+                     onCheckSource, settings = [], fire, onSettingsSaved }) => {
   // `focused`: the address named this plugin (#plugins/<slug>, the plugin
   // frame's "manage" link): its row opens and scrolls into view.
   const [open, setOpen] = React.useState(focused);
@@ -975,11 +1130,10 @@ const PluginRow = ({ p, restartPending, onEnable, onDisable, onUninstall, onUpgr
   return (
     <div ref={rowRef} id={`plugin-${p.slug}`} className={focused ? 'plugin-row focused' : 'plugin-row'}
          style={{ borderBottom: '1px solid var(--border-soft)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', cursor: 'pointer' }}
-           onClick={() => setOpen(!open)}>
+      <div className="plugin-row-head" onClick={() => setOpen(!open)}>
         <Icon name={open ? 'chevron-down' : 'chevron-right'} size={14}/>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div className="plugin-row-text">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span style={{ fontWeight: 600, fontSize: 14 }}>{p.name}</span>
             <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>v{p.version}</span>
             {p.bundled && <Pill tone="idle">bundled</Pill>}
@@ -1025,7 +1179,10 @@ const PluginRow = ({ p, restartPending, onEnable, onDisable, onUninstall, onUpgr
             </div>
           ))}
         </div>
-        <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+        <div className="plugin-row-actions" onClick={(e) => e.stopPropagation()}>
+          {settings.length > 0 && (
+            <Button icon="settings" onClick={() => setOpen(true)}>settings</Button>
+          )}
           {p.status === 'uninstalled' ? (
             <Button icon="rotate-ccw" onClick={() => onEnable(p)}>reinstall</Button>
           ) : p.enabled ? (
@@ -1039,9 +1196,10 @@ const PluginRow = ({ p, restartPending, onEnable, onDisable, onUninstall, onUpgr
         </div>
       </div>
       {open && (
-        <div style={{ padding: '0 16px 14px 42px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="plugin-row-body">
           {p.description && <div style={{ fontSize: 12, color: 'var(--fg-muted)', maxWidth: 640 }}>{p.description}</div>}
-          <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', rowGap: 4, fontSize: 12 }}>
+          <PluginSettings slug={p.slug} rows={settings} fire={fire} onSaved={onSettingsSaved}/>
+          <div className="plugin-row-facts">
             <div className="label">slug</div><div className="mono">{p.slug}</div>
             <div className="label">installed from</div>
             <div className="mono">{p.install_source}{p.source_ref ? ` · ${p.source_ref}` : ''}</div>
@@ -1125,6 +1283,12 @@ const PluginsPage = () => {
   // page, never one per row.
   const internetCfg = useApiObject('/api/config', { quiet: true });
   const internetOff = !!(internetCfg.data && internetCfg.data.internet_access === 'never');
+  // Each plugin's own settings, for an admin (the read is refused otherwise).
+  const admin = useAdminSignedIn();
+  const { data: editable, refresh: refreshSettings } = useApiObject(
+    admin ? '/api/config/editable' : null,
+    { eventTypes: ['plugins.changed'], quiet: true, refetchOnAuth: true });
+  const pluginFields = (admin && editable && editable.plugin_fields) || [];
   const [uninstalling, setUninstalling] = React.useState(null);
   // #plugins/<slug>: the plugin a page's frame sent us here for.
   const [focusSlug, setFocusSlug] = React.useState(() => routeParts(currentRoute())[1] || null);
@@ -1245,7 +1409,9 @@ const PluginsPage = () => {
                          onCheckUpdate={onCheckUpdates}
                          onCheckSource={onCheckSources}
                          onUpdateRelease={(slug, url) => flow.stageGithub(url, slug, { release_asset: true })}
-                         checking={checking === p.slug}/>
+                         checking={checking === p.slug}
+                         settings={pluginFields.filter((f) => f.plugin === p.slug)}
+                         fire={fire} onSettingsSaved={refreshSettings}/>
             ))}
           </div>
         )}

@@ -26,7 +26,12 @@
  * display.html with `device_token=junk`, and storing that unchecked would
  * unpair it. So a DIFFERENT token is tried on one credentialed read (that
  * token alone, no cookie) and stored only if the server accepts it — which
- * still lets a kiosk whose URL carries a rotated token re-pair itself.
+ * still lets a kiosk whose URL carries a rotated token re-pair itself. The
+ * same rule holds for a browser with nothing stored.
+ *
+ * The try sends the token as `?device_token=`, never as the header: the
+ * server counts wrong query tokens apart, so a page that keeps opening this
+ * one with junk can't make this address's own requests wait (CORE-27).
  *
  * An unpaired kiosk shows what was playing when the page loaded, with the
  * room id for a name and the clock for idle, and then does NOT update:
@@ -41,40 +46,56 @@ const DP_ROOM = (dpParams.get('room') || '').trim();
 if (dpParams.get('theme') === 'light') {
   document.documentElement.dataset.theme = 'light';
 }
-// Whether the server accepts `candidate` as the household token: one read
-// on the device tier carrying that token ALONE (`credentials: 'omit'`, so
-// the dashboard cookie cannot vouch for it). Anything but an answer past
-// the gate — a refusal, a throttle, a server error, no answer at all —
-// is "no", and the token already stored stays.
-const dpTokenAccepted = async (candidate) => {
-  const headers = {};
-  headers[(typeof Auth !== 'undefined' && Auth.DEVICE_TOKEN_HEADER) || 'X-Device-Token'] = candidate;
-  const where = DP_ROOM ? `/api/satellites/${encodeURIComponent(DP_ROOM)}` : '/api/satellites';
+// The server's answer to `candidate` as the household token: the status of
+// one read on the device tier carrying that token ALONE, in the query
+// (`credentials: 'omit'`, so the dashboard cookie cannot vouch for it), or
+// 0 when there was no answer in time. The path is fixed: nothing from this
+// page's address goes into it, or a link could aim the try at a URL that
+// answers without judging the token.
+const DP_TRY_TIMEOUT_MS = 8000;
+const DP_TRY_AGAIN_MS = 30000;
+const DP_TRIES = 20;
+const dpTryToken = async (candidate) => {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), DP_TRY_TIMEOUT_MS);
   try {
-    const r = await fetch(`${API_BASE}${where}`, { credentials: 'omit', cache: 'no-store', headers });
-    return r.ok || r.status === 404;   // 404: past the gate, the room is just unknown
-  } catch { return false; }
+    const r = await fetch(`${API_BASE}/api/satellites?device_token=${encodeURIComponent(candidate)}`,
+      { credentials: 'omit', cache: 'no-store', signal: stop.signal });
+    return r.status;
+  } catch { return 0; } finally { clearTimeout(timer); }
 };
 
-// Store the URL's token. With nothing stored yet there is nothing to lose:
-// store it at once, BEFORE anything renders, so the first read and the
-// /ws/state handshake already carry it (the state bus connects on first
-// subscribe). A different token than the one stored is checked first.
+// Store the URL's token, and only once the server has accepted it. No
+// answer, a server error or a throttle is not a refusal: ask again for a
+// while (about ten minutes), so a kiosk that boots before its server is
+// ready still pairs. Resolves after the first answer.
+const dpTryAndStore = (candidate, triesLeft) => dpTryToken(candidate).then((status) => {
+  if (status >= 200 && status < 300) { try { Auth.pair(candidate); } catch {} return; }
+  const later = status === 0 || status === 429 || status >= 500;
+  if (later && triesLeft > 1) {
+    setTimeout(() => dpTryAndStore(candidate, triesLeft - 1), DP_TRY_AGAIN_MS);
+    return;
+  }
+  console.warn('the device_token in this address was not accepted');
+});
+
+// Resolves when the page may render, or null to render at once. With a
+// token already stored (refused and waiting ones count) the screen starts
+// with it; with nothing stored it waits for the first answer, so the first
+// read and the /ws/state handshake carry the token.
 const dpAdoptUrlToken = (candidate) => {
-  if (!candidate || typeof Auth === 'undefined' || !Auth.pair) return;
+  if (!candidate || typeof Auth === 'undefined' || !Auth.pair) return null;
   let stored = null;
-  try { stored = Auth.deviceToken ? Auth.deviceToken() : null; } catch {}
-  if (!stored) { try { Auth.pair(candidate); } catch {} return; }
-  if (stored === candidate) return;
-  dpTokenAccepted(candidate).then((ok) => {
-    if (!ok) { console.warn('the device_token in this address was refused; keeping the stored one'); return; }
-    try { Auth.pair(candidate); } catch {}
-  });
+  try { stored = Auth.storedDeviceToken ? Auth.storedDeviceToken() : null; } catch {}
+  if (stored === candidate) return null;
+  const tried = dpTryAndStore(candidate, DP_TRIES);
+  return stored ? null : tried;
 };
 
+let dpReady = null;
 if (dpParams.has('device_token')) {
   const dpToken = (dpParams.get('device_token') || '').trim();
-  try { dpAdoptUrlToken(dpToken); } catch {}
+  try { dpReady = dpAdoptUrlToken(dpToken); } catch {}
   dpParams.delete('device_token');
   try {
     const rest = dpParams.toString();
@@ -590,4 +611,5 @@ const DisplayApp = () => {
   );
 };
 
-ReactDOM.createRoot(document.getElementById('root')).render(<DisplayApp/>);
+const dpRender = () => ReactDOM.createRoot(document.getElementById('root')).render(<DisplayApp/>);
+if (dpReady) dpReady.then(dpRender); else dpRender();
