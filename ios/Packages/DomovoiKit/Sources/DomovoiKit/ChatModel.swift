@@ -110,6 +110,34 @@ public final class ChatModel {
     /// ``awayStartedMs`` were written for: a session of another house never
     /// shows or sends them.
     @ObservationIgnored private var awayOutboxServer: String?
+
+    // MARK: the away outbox on the phone (``AwayKeptStore``)
+
+    /// When a try first started writing each message (``nowMs``), by
+    /// `client_id`: past 23 hours the line says it may already be in the chat.
+    @ObservationIgnored private var awayWrittenAt: [String: Int64] = [:]
+    /// Each new message's save, started at the tap, on the store's queue.
+    /// The first try waits for it; nothing is sent from a screen that was wiped.
+    @ObservationIgnored private var awayKeepJobs: [String: AwayJob<AwayKeepResult>] = [:]
+    /// The `client_id`s on this conversation's screen, so a read of what the
+    /// phone keeps shows each once.
+    @ObservationIgnored private var awayShown: Set<String> = []
+    /// Deleted on this screen: a read still on its way must not bring them back.
+    @ObservationIgnored private var awayDeletedHere: Set<String> = []
+    /// The `client_id` behind each message on screen, by ordinal.
+    @ObservationIgnored private var awayOrdinalID: [Int: String] = [:]
+    /// What was true when this conversation opened (read before anything is
+    /// restored): a wipe or a changed pin since keeps nothing of this screen.
+    @ObservationIgnored private var outboxSeen: (house: String, wipes: Int, pin: String?)?
+    @ObservationIgnored private let wipeWatch = AwayWipeWatch()
+
+    /// A line under a message about its saved copy (by `client_id`): the
+    /// phone couldn't keep one, or kept the words without the picture.
+    public private(set) var awayNotes: [String: String] = [:]
+
+    /// The chats with messages that never reached the house, kept on the
+    /// phone: the list's "not sent" lines (empty on a shared screen).
+    public private(set) var unsentChats: [AwayUnsentChat] = []
     /// The decision whether a trigger may make a request (spacing).
     @ObservationIgnored private var awayRecheck = AwayRecheck()
     private static let awayLog = Logger(subsystem: "org.codersfarm.domovoi", category: "away")
@@ -371,6 +399,11 @@ public final class ChatModel {
         // Last, because it captures `self`: who asks moved, and nothing read
         // as the last asker may be drawn again.
         container.personScope.observe(self, on: .person) { chat in chat.identityChanged() }
+        wipeWatch.start(
+            container.awayKept,
+            wiped: { [weak self] in Task { @MainActor in self?.outboxWiped() } },
+            changed: { [weak self] in Task { @MainActor in self?.refreshUnsentChats() } }
+        )
     }
 
     // MARK: - the house, and this phone's own address for it
@@ -676,6 +709,7 @@ public final class ChatModel {
     private func refreshLists() {
         threads.refresh()
         archivedThreads.refresh()
+        refreshUnsentChats()
     }
 
     // MARK: - sharing a chat
@@ -732,6 +766,7 @@ public final class ChatModel {
         unsharing = false
         resetAwayCards()
         transcript.clear()
+        beginOutboxConversation()
         // Away, a reply still being written for this phone is picked up once
         // the rows are in (`chat.stream`).
         loadMessages(id, resume: awayBox.link != nil)
@@ -751,6 +786,7 @@ public final class ChatModel {
         unsharing = false
         resetAwayCards()
         transcript.clear()
+        beginOutboxConversation()
     }
 
     public func closeChat() {
@@ -762,6 +798,7 @@ public final class ChatModel {
         privateNoteUp = false
         resetAwayCards()
         transcript.clear()
+        endOutboxConversation()
         refreshLists()
     }
 
@@ -921,8 +958,18 @@ public final class ChatModel {
                 toast = AwayStrings.tooLong
                 return false
             }
+            // Wiped (or the house's identity replaced) since this opened: it
+            // can't be saved, so it isn't sent, and that is said.
+            guard !outboxStale() else {
+                toast = AwayStrings.notSavedNotSent
+                closeChat()
+                return false
+            }
             let draft = AwayUnsent(clientID: AwayRequest.newClientID(), content: content, picture: picture,
-                                   chatID: openThread)
+                                   chatID: openThread, forNewChat: false, chatTitle: openThread == nil ? nil : storedTitle)
+            // Saved on the phone before the first try, so a killed app keeps it.
+            // Never sent from there without a tap.
+            keepAtTap(draft, isNew: true)
             if awayReconnecting { enqueueAway(draft) } else { sendAway(draft, link: away) }
             return true
         }
@@ -1378,6 +1425,7 @@ public final class ChatModel {
         newChat = false
         storedTitle = nil
         transcript.clear()
+        endOutboxConversation()
         filter = ""
         hits = nil
         hitsBase = nil
@@ -1451,6 +1499,33 @@ struct AwayUnsent: Sendable {
     let content: String
     let picture: AwayPicture?
     var chatID: Int64?
+    /// Written for "a new chat" and restored from the phone: it moves into a
+    /// chat only when the person sends it, never because another message
+    /// made that chat.
+    var forNewChat = false
+    /// The chat's name when it was written (for the list's "not sent" line).
+    var chatTitle: String?
+    /// When a try first started writing it to the house, if one did.
+    var writtenAt: Int64?
+}
+
+/// Tells the chat when the outbox on the phone is wiped or changes; stops
+/// when the chat is gone.
+final class AwayWipeWatch: @unchecked Sendable {
+    private var store: AwayKeptStore?
+    private var ids: [UUID] = []
+    private var changeID: UUID?
+
+    func start(_ store: AwayKeptStore, wiped: @escaping @Sendable () -> Void, changed: @escaping @Sendable () -> Void) {
+        self.store = store
+        ids = [store.observeWipes(wiped)]
+        changeID = store.observeChanges(changed)
+    }
+
+    deinit {
+        for id in ids { store?.stopObservingWipes(id) }
+        if let changeID { store?.stopObservingChanges(changeID) }
+    }
 }
 
 /// The away link, readable from the reads `init` builds (any thread).
@@ -1517,6 +1592,8 @@ extension ChatModel {
             awayWritten = []
             awayStartedMs = [:]
             awayOutboxServer = nil
+            awayShown = []
+            awayOrdinalID = [:]
         }
         resetAwayCards()
         refreshLists()
@@ -1531,6 +1608,8 @@ extension ChatModel {
             Self.awayLog.notice("away retry: pending send (new session)")
             sendAway(carried.head.draft, link: link, existing: carried.head.ordinal, waited: waited)
         }
+        // What the phone kept for the open chat is shown again (only shown).
+        if link != nil { restoreKept() }
     }
 
     /// The message waiting at the head, when it is still inside its window.
@@ -1717,12 +1796,22 @@ extension ChatModel {
         let epoch = houseEpoch
         let chatID = draft.chatID
         let wait = self.wait
+        awayOrdinalID[ordinal] = draft.clientID
+        awayShown.insert(draft.clientID)
         awayOutboxServer = server
         if awayStartedMs[draft.clientID] == nil {
             awayStartedMs[draft.clientID] = nowMs() - Int64(carriedWait * 1000)
         }
         stream = Task { @MainActor [weak self] in
             guard let self else { return }
+            // The first try waits for the message's save on the phone (a
+            // killed app keeps what was said), in the order of the taps.
+            if let job = self.awayKeepJobs[draft.clientID] {
+                let saved = await job.value
+                self.awayKeepJobs[draft.clientID] = nil
+                guard self.stillHome(epoch), !Task.isCancelled else { return }
+                guard self.saveAllowsSend(saved, draft: draft, hadPicture: picture != nil) else { return }
+            }
             let start: AwaySendStart
             var tries = 0
             var waited = carriedWait
@@ -1735,9 +1824,22 @@ extension ChatModel {
                 let writtenBefore = self.awayWritten.contains(draft.clientID)
                 do {
                     self.awayWritten.insert(draft.clientID)
-                    start = try await link.send(chatID: chatID, clientID: draft.clientID, text: draft.content, picture: picture)
+                    // The link says when the request is about to go out on a
+                    // connection: the phone then notes that the house may have
+                    // it (not before: a house that couldn't be reached has
+                    // nothing). The marker goes first, then the index.
+                    let id = draft.clientID
+                    let kept = self.container.awayKept
+                    start = try await link.send(chatID: chatID, clientID: draft.clientID, text: draft.content,
+                                                picture: picture, writing: { [weak self] in
+                        kept.noteWriting(id)
+                        kept.submit { $0.markWritten(id) }
+                        Task { @MainActor in self?.noteWrittenAt(id) }
+                    })
                     if !Task.isCancelled { self.awayWritten.remove(draft.clientID) }
                     self.awayStartedMs[draft.clientID] = nil
+                    // The house has it: the kept copy goes.
+                    self.forgetKept(draft.clientID)
                     break
                 } catch {
                     guard self.stillHome(epoch), !Task.isCancelled else { return }
@@ -1802,8 +1904,11 @@ extension ChatModel {
                     self.awayStartedMs[draft.clientID] = nil
                     let err = error as? AwayErr
                     if err?.code == "not_found" {
+                        // Saved for a new chat instead of being lost with this one.
+                        self.moveUnsentToNewChat(including: draft)
                         self.endStream()
                         self.gone()
+                        self.toast = AwayStrings.chatMoved
                         return
                     }
                     if suspended {
@@ -1811,6 +1916,8 @@ extension ChatModel {
                         self.awayHead = nil
                     }
                     if err?.code == "ai_off" {
+                        // The house answered: nothing is waiting.
+                        self.forgetKept(draft.clientID)
                         self.awayAiOff = true
                         // The newest word, over an earlier read's `ai_off: false`.
                         self.threadAiOff = (true, self.threadAiOff?.notice)
@@ -1826,6 +1933,8 @@ extension ChatModel {
                     let why = error as? AwayTransportError == .stopped ? "" : awayFailureLine(error, hadPicture: picture != nil)
                     // An earlier try (before this send's) may have written it.
                     let maybe = writtenBefore && self.awayWritten.contains(draft.clientID)
+                    // A refusal that can never succeed: Delete only, kept so too.
+                    if error is AwayErr, !retryable, !maybe { self.setKeptRetryable(draft.clientID, false) }
                     if suspended {
                         self.failWaitingItem(ordinal, draft, why, retryable: retryable,
                                              markedLine: error is AwayErr ? why : "")
@@ -1859,6 +1968,7 @@ extension ChatModel {
                 guard self.newChat, self.openThread == nil else { return }
                 self.openThread = start.chatID
                 self.newChat = false
+                self.chatCreated(start.chatID, by: draft.clientID)
             } else if self.openThread != chatID {
                 return
             }
@@ -1884,6 +1994,8 @@ extension ChatModel {
     private func enqueueAway(_ draft: AwayUnsent) {
         let ordinal = transcript.appendWaiting(content: draft.content, atISO: nowISO(),
                                                pictures: draft.picture == nil ? 0 : 1)
+        awayOrdinalID[ordinal] = draft.clientID
+        awayShown.insert(draft.clientID)
         awayQueue.append((ordinal, draft))
     }
 
@@ -1965,6 +2077,7 @@ extension ChatModel {
                 failWaitingItem(ordinal, item.draft, "", retryable: true)
                 return true
             }
+            deleteKept(item.draft.clientID)
             return transcript.removeWaiting(ordinal)
         }
         guard let head = awayHead, head.ordinal == ordinal, let link = awayBox.link else { return false }
@@ -1979,7 +2092,8 @@ extension ChatModel {
             // marked, with the way to send it again under the same `client_id`.
             failWaitingItem(ordinal, head.draft, "", retryable: true)
         } else {
-            // Nothing was written: it is simply not sent.
+            // Nothing was written: it is simply not sent, and not kept.
+            deleteKept(head.draft.clientID)
             transcript.removeWaiting(ordinal)
         }
         // Whatever waits behind it carries on in the same stretch.
@@ -2101,9 +2215,19 @@ extension ChatModel {
     /// connection dropped is answered once and not stored twice.
     @discardableResult
     public func retryUnsent(_ message: ChatLiveMessage) -> Bool {
-        guard let link = awayBox.link, canSend, let draft = unsentAway[message.ordinal],
-              transcript.takeUnsent(message.ordinal) != nil else { return false }
+        guard let link = awayBox.link, canSend, let draft = unsentAway[message.ordinal] else { return false }
+        // Wiped, or the house's identity replaced, since this opened: nothing is sent.
+        guard !outboxStale() else {
+            toast = AwayStrings.notSavedNotSent
+            closeChat()
+            return false
+        }
+        guard transcript.takeUnsent(message.ordinal) != nil else { return false }
         unsentAway[message.ordinal] = nil
+        awayOrdinalID[message.ordinal] = nil
+        // The same message again, under its own client id (kept again, so a
+        // copy that couldn't be saved before has another try).
+        keepAtTap(draft, isNew: false)
         if awayReconnecting { enqueueAway(draft) } else { sendAway(draft, link: link) }
         return true
     }
@@ -2127,6 +2251,309 @@ extension ChatModel {
             awayReplyDropped = true
             transcript.failLive(awayFailureLine(error, hadPicture: hadPicture))
             return false
+        }
+    }
+}
+
+// MARK: - the away outbox on the phone
+
+extension ChatModel {
+
+    /// A conversation opened (a chat, or a new one): what was true of the
+    /// house is read now, before anything is restored, and what the phone
+    /// kept for this chat is shown.
+    fileprivate func beginOutboxConversation() {
+        awayShown = []
+        awayDeletedHere = []
+        awayOrdinalID = [:]
+        awayNotes = [:]
+        unsentAway = [:]
+        let house = server
+        let store = container.awayKept
+        outboxSeen = house.isEmpty ? nil : (house, store.wipes(house), store.identityOf(house))
+        // The key for the written-ahead copy is made on the queue, not on a tap.
+        store.submit { $0.prepareWriteAhead() }
+        if awayBox.link != nil { restoreKept() }
+    }
+
+    /// The conversation closed or the house changed: nothing of it is kept in
+    /// memory (what the phone keeps is the store's).
+    fileprivate func endOutboxConversation() {
+        awayShown = []
+        awayDeletedHere = []
+        awayOrdinalID = [:]
+        awayNotes = [:]
+        awayKeepJobs = [:]
+        unsentAway = [:]
+        outboxSeen = nil
+    }
+
+    /// Wiped, or the house's pinned identity replaced, since this conversation
+    /// opened. Never blocks.
+    fileprivate func outboxStale() -> Bool {
+        guard let seen = outboxSeen else { return false }
+        let store = container.awayKept
+        return store.wipes(seen.house) != seen.wipes || (seen.pin != nil && store.identityOf(seen.house) != seen.pin)
+    }
+
+    /// A wipe happened (any house): an open conversation that it touched goes
+    /// back to the list, built anew, and keeps nothing.
+    fileprivate func outboxWiped() {
+        refreshUnsentChats()
+        guard conversationOpen, outboxStale() else { return }
+        closeChat()
+    }
+
+    /// Save a message the person just sent (or sends again) on the phone,
+    /// on the store's queue: the words first on their own small queue (so a
+    /// kill right after the tap keeps them), then the index. Never refused
+    /// for a full phone by throwing old messages out.
+    fileprivate func keepAtTap(_ draft: AwayUnsent, isNew: Bool) {
+        let house = server
+        let store = container.awayKept
+        let wipesSeen = outboxSeen?.wipes ?? store.wipes(house)
+        let record = KeptMessage(
+            house: house, clientId: draft.clientID, text: draft.content, queuedAt: nowMs(),
+            chatId: draft.chatID, chatTitle: draft.chatTitle, writtenAt: draft.writtenAt ?? awayWrittenAt[draft.clientID]
+        )
+        let jpeg = draft.picture?.jpeg
+        let hadPicture = jpeg != nil
+        if isNew {
+            store.submitAhead { $0.writeAhead(record, hadPicture: hadPicture, wipesSeen: wipesSeen) }
+        }
+        awayKeepJobs[draft.clientID] = store.submit { $0.keep(record, jpeg: jpeg, wipesSeen: wipesSeen) }
+    }
+
+    /// What the save of a message came to, before its first try. False when
+    /// it must not be sent (the house was wiped since this opened): the
+    /// message is dropped from the screen and that is said.
+    fileprivate func saveAllowsSend(_ saved: AwayKeepResult, draft: AwayUnsent, hadPicture: Bool) -> Bool {
+        switch saved {
+        case .wiped:
+            if let gone = transcript.abandonSend() { awayOrdinalID[gone] = nil }
+            awayShown.remove(draft.clientID)
+            sending = false
+            toast = AwayStrings.notSavedNotSent
+            closeChat()
+            return false
+        case .failed, .full:
+            awayNotes[draft.clientID] = AwayStrings.notKept
+        case .kept(let pictureKept):
+            awayNotes[draft.clientID] = hadPicture && !pictureKept ? AwayStrings.pictureNotSaved : nil
+        }
+        return true
+    }
+
+    /// A try wrote `id` to a connection: it may be there now (the headline
+    /// past 23 hours reads this).
+    fileprivate func noteWrittenAt(_ id: String) {
+        if awayWrittenAt[id] == nil { awayWrittenAt[id] = nowMs() }
+    }
+
+    /// The house has it: the kept copy goes (written again on the next read
+    /// if that can't be done now).
+    fileprivate func forgetKept(_ id: String) {
+        awayNotes[id] = nil
+        awayWrittenAt[id] = nil
+        awayKeepJobs[id] = nil
+        container.awayKept.submit { $0.remove(clientId: id) }
+    }
+
+    /// The person deleted it: the empty marker is made at once (so a kill
+    /// can't bring it back), the removal follows on the queue, and a delete
+    /// that couldn't be saved is said.
+    fileprivate func deleteKept(_ id: String) {
+        awayDeletedHere.insert(id)
+        awayNotes[id] = nil
+        awayWrittenAt[id] = nil
+        awayKeepJobs[id] = nil
+        let store = container.awayKept
+        store.submitAhead { $0.markDeleted(id) }
+        let removing = store.submit { $0.remove(clientId: id) }
+        Task { @MainActor [weak self] in
+            if await !removing.value { self?.toast = AwayStrings.deleteNotSaved }
+        }
+    }
+
+    fileprivate func setKeptRetryable(_ id: String, _ on: Bool) {
+        container.awayKept.submit { $0.setRetryable(id, on) }
+    }
+
+    /// This chat is gone at the house: what waits for it (this message, what
+    /// is on screen unsent, what is queued) waits for a new chat instead.
+    fileprivate func moveUnsentToNewChat(including draft: AwayUnsent) {
+        var ids = Set<String>([draft.clientID])
+        ids.formUnion(unsentAway.values.map(\.clientID))
+        ids.formUnion(awayQueue.map(\.draft.clientID))
+        let moving = ids
+        container.awayKept.submit { $0.move(moving, to: nil) }
+    }
+
+    /// A new chat got its id from `creator`: the other messages typed in this
+    /// conversation are its now; what was restored "for a new chat" leaves the
+    /// screen and waits under a new chat again.
+    fileprivate func chatCreated(_ id: Int64, by creator: String) {
+        let others = unsentAway.filter { $0.value.forNewChat && $0.value.clientID != creator }
+        for (ordinal, draft) in others {
+            transcript.removeUnsent(ordinal)
+            unsentAway[ordinal] = nil
+            awayOrdinalID[ordinal] = nil
+            awayShown.remove(draft.clientID)
+        }
+        if !others.isEmpty { toast = AwayStrings.othersKeptForNew }
+        var ids = Set(awayQueue.map(\.draft.clientID))
+        ids.formUnion(unsentAway.values.filter { !$0.forNewChat }.map(\.clientID))
+        ids.insert(creator)
+        let moving = ids
+        container.awayKept.submit { $0.move(moving, to: id) }
+    }
+
+    // MARK: restoring
+
+    /// Show what the phone kept for the open chat, as "Not sent" (or "May have
+    /// been sent"). ONLY shown: nothing goes to the outbox, nothing is sent
+    /// until the person taps. Read on the store's queue; a read that lands
+    /// after a wipe, a close or a delete shows nothing of it.
+    fileprivate func restoreKept() {
+        guard conversationOpen, awayBox.link != nil, !outboxStale() else { return }
+        let house = server
+        let chat = openThread
+        let epoch = houseEpoch
+        let job = container.awayKept.submit { $0.forChatWithPictures(house, chat) }
+        Task { @MainActor [weak self] in
+            let records = await job.value
+            guard let self, self.stillHome(epoch), self.conversationOpen, self.openThread == chat,
+                  self.awayBox.link != nil, !self.outboxStale() else { return }
+            self.showKept(records, newChat: chat == nil)
+        }
+    }
+
+    private func showKept(_ records: [(KeptMessage, Data?)], newChat: Bool) {
+        for (m, jpeg) in records where !awayShown.contains(m.clientId) && !awayDeletedHere.contains(m.clientId) {
+            let picture = jpeg.map { AwayPicture(jpeg: $0, sha256: AwayPicture.hex($0), width: 0, height: 0) }
+            let lost = (m.picture || m.pictureDropped) && picture == nil
+            let empty = Self.isBlankText(m.text) && picture == nil
+            let line: String
+            if empty { line = AwayStrings.pictureLost }
+            else if !m.retryable { line = AwayStrings.cantSendAsIs }
+            else if lost { line = AwayStrings.pictureNotKept }
+            else { line = "" }
+            let retryable = m.retryable && !empty
+            let written = m.writtenAt != nil
+            let ordinal = transcript.appendUnsent(
+                content: m.text, atISO: Self.iso(m.queuedAt), pictures: picture == nil ? 0 : 1, line: line,
+                retryable: retryable, mayHaveBeenSent: written
+            )
+            let draft = AwayUnsent(clientID: m.clientId, content: m.text, picture: picture, chatID: m.chatId,
+                                   forNewChat: newChat, chatTitle: m.chatTitle, writtenAt: m.writtenAt)
+            // Shown for a tap; a restored message that may have been written
+            // keeps its mark, so it is never said to be taken back.
+            unsentAway[ordinal] = draft
+            awayOrdinalID[ordinal] = m.clientId
+            awayShown.insert(m.clientId)
+            if let at = m.writtenAt {
+                awayWritten.insert(m.clientId)
+                awayWrittenAt[m.clientId] = at
+            }
+        }
+    }
+
+    private static func isBlankText(_ s: String) -> Bool { s.allSatisfy(\.isWhitespace) }
+
+    private static func iso(_ ms: Int64) -> String {
+        ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+    }
+
+    // MARK: what the screens ask
+
+    /// The headline under a message that didn't go: "Not sent", "May have
+    /// been sent. Tap to retry", or, past the house's 24-hour memory of
+    /// client ids, "May already be in the chat. Check before sending it again".
+    public func unsentHeadline(_ message: ChatLiveMessage) -> String {
+        let written = awayOrdinalID[message.ordinal].flatMap { awayWrittenAt[$0] }
+        return AwayUnsentRules.headline(mayHaveBeenSent: message.mayHaveBeenSent, writtenAt: written, now: nowMs())
+    }
+
+    /// The line about the saved copy under this message, if there is one.
+    public func awayNote(for message: ChatLiveMessage) -> String? {
+        awayOrdinalID[message.ordinal].flatMap { awayNotes[$0] }
+    }
+
+    /// The not-sent messages a tap on "Send all" would send, oldest first:
+    /// retryable, not "may already be in the chat", and, in a chat that
+    /// exists, not what was written for a new one.
+    private func sendableUnsent() -> [(ordinal: Int, draft: AwayUnsent)] {
+        let now = nowMs()
+        return transcript.messages.compactMap { m -> (Int, AwayUnsent)? in
+            guard m.notSent != nil, m.notSentRetryable, let draft = unsentAway[m.ordinal] else { return nil }
+            if openThread != nil, draft.forNewChat { return nil }
+            let headline = AwayUnsentRules.headline(
+                mayHaveBeenSent: m.mayHaveBeenSent, writtenAt: awayWrittenAt[draft.clientID], now: now)
+            return headline == AwayStrings.mayBeThere ? nil : (m.ordinal, draft)
+        }
+    }
+
+    /// How many messages "Send all" would send (it is offered from two).
+    public var sendAllCount: Int { onAway ? sendableUnsent().count : 0 }
+
+    /// "Send all (n)": every sendable message, oldest first, each with its
+    /// own client id; one goes now and the rest wait their turn behind it.
+    @discardableResult
+    public func sendAll() -> Bool {
+        guard let link = awayBox.link, canSend else { return false }
+        guard !outboxStale() else {
+            toast = AwayStrings.notSavedNotSent
+            closeChat()
+            return false
+        }
+        let all = sendableUnsent()
+        guard !all.isEmpty else { return false }
+        // All are taken off the screen first (a send's pending reply would
+        // stop the next from being taken), then they go in order.
+        var drafts: [AwayUnsent] = []
+        for item in all where transcript.takeUnsent(item.ordinal) != nil {
+            unsentAway[item.ordinal] = nil
+            awayOrdinalID[item.ordinal] = nil
+            keepAtTap(item.draft, isNew: false)
+            drafts.append(item.draft)
+        }
+        for (i, draft) in drafts.enumerated() {
+            if i == 0 && !awayReconnecting { sendAway(draft, link: link) } else { enqueueAway(draft) }
+        }
+        return true
+    }
+
+    /// Delete a message that was not sent (the screen has asked first). It is
+    /// removed from the phone; if that can't be saved, that is said.
+    @discardableResult
+    public func deleteUnsent(_ message: ChatLiveMessage) -> Bool {
+        guard let draft = unsentAway[message.ordinal], transcript.removeUnsent(message.ordinal) else { return false }
+        unsentAway[message.ordinal] = nil
+        awayOrdinalID[message.ordinal] = nil
+        awayShown.remove(draft.clientID)
+        deleteKept(draft.clientID)
+        return true
+    }
+
+    /// Open one of the list's "not sent" lines: its chat, or a new chat.
+    public func openUnsent(_ chat: AwayUnsentChat) {
+        if let id = chat.chatID { open(thread: id, title: chat.title) } else { startNewChat() }
+    }
+
+    /// Read what the phone keeps for this house, for the list's lines.
+    func refreshUnsentChats() {
+        let house = server
+        guard !house.isEmpty, !sharedScreenNow() else {
+            if !unsentChats.isEmpty { unsentChats = [] }
+            return
+        }
+        let epoch = houseEpoch
+        let job = container.awayKept.submit { $0.forHouse(house) }
+        Task { @MainActor [weak self] in
+            let kept = await job.value
+            guard let self, self.stillHome(epoch), self.server == house else { return }
+            let next = AwayUnsentChat.chats(of: kept, newChatTitle: ChatStrings.newChat)
+            if next != self.unsentChats { self.unsentChats = next }
         }
     }
 }

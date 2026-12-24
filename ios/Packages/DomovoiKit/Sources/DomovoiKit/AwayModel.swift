@@ -365,6 +365,9 @@ public final class AwayChatController {
         default:
             break
         }
+        // The house said this phone was revoked: what waits unsent for it
+        // goes (only when the phone hears it; `away_off` is not this).
+        if why == .bye("revoked") { keys.houseGone?(ServerCredentials.normalize(server)) }
         // Only the live session's far-side close breaks the pin: one from a
         // session since stopped or overtaken by a newer dial never does.
         guard sessionToken == token, session != nil else { return }
@@ -879,7 +882,8 @@ public final class AwayModel {
             // house has dropped the impostor's.
             return
         }
-        keys.wipe(server: at)
+        // The keys are made again at once: what waits unsent stays.
+        keys.wipe(server: at, keepMessages: true)
         keysMoved()
         guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at), atHome else { return }
         if await enrol(at: at) { line = AwayStrings.setUpAgainForPhone }
