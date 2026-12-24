@@ -6,6 +6,44 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Accepting a friend request from a house you were already half-friends
+  with now reaches the other house.** If they had removed you without your
+  house hearing of it and then asked again, accepting showed them as a friend
+  here while their house kept waiting. Removing a friend also no longer stops
+  working after a few hundred houses have been removed.
+
+* **A settings save that can't be written changes nothing.** Domovoi used to
+  apply the new values at once and lose them at the next restart; now it says
+  they weren't saved. A setting's text is limited to 4096 characters.
+* **Two satellites in one room:** one whose answer to the wake word arrived
+  late no longer leaves the server waiting on it. Existing satellites need
+  "Upgrade satellite".
+* **Friend Houses is for friends and family: the default limit is now 42
+  friends** (it was 150). An admin can change it in Settings → Household →
+  Friend Houses, under This house. Above 64 you're asked to confirm (more than
+  one hidden address, so starting up and reaching friends can take longer);
+  above 150, the old limit, you're asked twice (no house anywhere near that
+  size has been run). A house that
+  already has more than 42 keeps every friend and gets its current number as
+  its limit; nothing about its addresses changes.
+
+* **Domovoi's memory use is now limited, so it is much less likely to freeze
+  the computer** (Linux). The next update puts its services (the server, the
+  dashboard, document jobs and the AI the installer set up) under one memory
+  limit sized from the computer (it keeps back 2 to 4 GB, or a quarter on a
+  computer with under 8 GB, for the system and the desktop); out of memory, the
+  AI is stopped first and Home and Settings → System → Health say why. **Not
+  under that limit:** an Ollama installed or run another way (a snap or distro
+  package, another port); the containers, which each get a ceiling of their own
+  instead (database, search, chat voice mode); and every service on a computer
+  with less than about 3 GB, which gets no shared limit. A service that keeps
+  failing waits longer between restarts. Ollama restarts once during that
+  update. On Windows and Mac installs, whose virtual machine already has a
+  fixed size, there is no shared limit, but the containers do get their new
+  ceilings. A small computer with AI on (8 GB, say) that used to answer very
+  slowly may now have the AI stopped instead.
+  `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in `/etc/default/domovoi-update` leaves the
+  shared limit out; the containers' ceilings stay.
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with
   "couldn't be drawn for printing".
 

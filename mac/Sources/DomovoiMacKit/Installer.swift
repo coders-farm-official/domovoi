@@ -1122,7 +1122,7 @@ public final class Installer {
         // counts only if lan_address believes it.
         if options.provision != nil {
             let py = "from domovoi import lan_address; print(lan_address.host_lan_ipv4())"
-            let r = try lima.shell(Names.instance, ["sudo", "-u", "domovoi", "sh", "-c", "cd /opt/domovoi && set -a && . domovoi/.env && set +a && .venv/bin/python -c '\(py)'"])
+            let r = try lima.shell(Names.instance, ["sudo", "-u", "domovoi", "sh", "-c", "cd /opt/domovoi && .venv/bin/python -c '\(py)'"])
             let seen = r.stdout.split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces)
             guard r.ok, seen == lan.ipv4 else {
                 throw HelperError("the core doesn't take lan.json's address (it read \(seen ?? "nothing")): \(r.tail)")

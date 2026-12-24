@@ -1174,7 +1174,8 @@ const HealthRecentProblems = () => {
  * recent freezes, an update waiting, Friend Houses and the last backup.
  * The server follows "Who sees problems" itself; this card only shows on
  * the page's full view (an admin, or "everyone"). */
-const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup', 'docker_names'];
+const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup', 'docker_names',
+  'memory_limit'];
 const healthHouseRows = (doc) => {
   const checks = doc && Array.isArray(doc.checks) ? doc.checks : [];
   return checks.filter((c) => c && HEALTH_HOUSE_ONLY.includes(c.key)).map((c) => ({

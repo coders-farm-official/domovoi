@@ -380,8 +380,20 @@ async def test_core_routes_need_the_household(monkeypatch):
 @pytest.mark.asyncio
 async def test_core_import_refusals(monkeypatch, web):
     install_fake_db(monkeypatch, admin=True, sessions={ADMIN_TOKEN}, device_token=DEVICE_TOKEN)
-    from domovoi.recipes import routes
+    from domovoi.db import session as db_session_module
+    from domovoi.recipes import routes, store
 
+    # No database here: an import asks it "saved already?" before anything
+    # else, and that was a 500 wherever there is none.
+    @asynccontextmanager
+    async def no_db():
+        yield None
+
+    async def not_saved(_s, _url):
+        return None
+
+    monkeypatch.setattr(db_session_module, "session_scope", no_db)
+    monkeypatch.setattr(store, "find_by_source", not_saved)
     routes.IMPORT_LIMITER.reset()
     async with _core(DEVICE) as c:
         r = await c.post("/v1/recipes/import", json={"url": "ftp://x.example/"})
