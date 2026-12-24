@@ -96,6 +96,45 @@ def test_the_secret_is_made_once_and_replaced_only_when_damaged(secret_dir):
     assert [p.name for p in secret_dir.iterdir()] == [web_hop.SECRET_NAME]
 
 
+def test_the_core_makes_a_new_secret_at_each_start(secret_dir, monkeypatch):
+    _host(monkeypatch, "wsl")
+    captured = web_hop.hop_headers("http://localhost:6370")
+    web_hop.renew()
+    assert _who({**FORWARDED, **captured})["source"] == "127.0.0.1"
+    assert _who({**FORWARDED, **web_hop.hop_headers("http://localhost:6370")})["source"] == "192.168.1.77"
+    before = web_hop.load_or_create()
+    _host(monkeypatch, "linux")
+    web_hop.renew()
+    assert web_hop.load_or_create() == before
+
+
+def test_what_a_proxy_on_the_pc_says_only_ever_takes_away(secret_dir, monkeypatch):
+    from domovoi import local_peer
+
+    relayed = SimpleNamespace(headers={"x-forwarded-for": "203.0.113.9"},
+                              client=SimpleNamespace(host="127.0.0.1"))
+    _host(monkeypatch, "wsl")
+    assert web_hop.claimed_address(relayed) == "203.0.113.9"
+    hop = {"X-Forwarded-For": web_hop.forwarded_for(relayed),
+           **web_hop.hop_headers("http://localhost:6370")}
+    # The core keys on this PC, and never takes it for someone at this PC.
+    assert _who(hop)["source"] == "127.0.0.1"
+    assert not local_peer.relayed_from_this_pc(SimpleNamespace(
+        headers={"x-forwarded-for": web_hop.forwarded_for(relayed)},
+        client=SimpleNamespace(host="127.0.0.1")))
+    lan = SimpleNamespace(headers={"x-forwarded-for": "10.0.0.1"},
+                          client=SimpleNamespace(host="192.168.1.77"))
+    assert web_hop.claimed_address(lan) is None and web_hop.forwarded_for(lan) == "192.168.1.77"
+    _host(monkeypatch, "linux")
+    assert web_hop.claimed_address(relayed) is None
+
+
+def test_the_secret_is_not_in_a_house_backup():
+    from domovoi.house_backup import contents
+
+    assert contents.home_skipped(web_hop.SECRET_NAME)
+
+
 def test_the_secret_never_goes_to_another_machine(secret_dir, monkeypatch):
     _host(monkeypatch, "wsl")
     assert web_hop.hop_headers("http://192.168.1.20:6370") == {}

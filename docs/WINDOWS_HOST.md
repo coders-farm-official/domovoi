@@ -1160,7 +1160,9 @@ on your network: an `X-Forwarded-For` from `127.0.0.1` is ignored, so it
 can't pose as other addresses to get around the sign-in throttle. The
 dashboard proves its own requests to the core with a secret it keeps in
 the service account's `~/.domovoi/web-hop-secret`, made by itself the
-first time it's needed; there is nothing to set up.
+first time it's needed; there is nothing to set up. A proxy or tunnel you
+run on this PC in front of the dashboard isn't told apart from the PC
+itself: everyone who comes through it shares one sign-in throttle.
 
 Ollama, MPD and web search are **still open to every account** (planned:
 move them to an address Windows can't reach). So treat every account on

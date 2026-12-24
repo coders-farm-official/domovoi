@@ -112,6 +112,53 @@ def _loopback(host: str | None) -> bool:
     return ip.is_loopback
 
 
+def renew() -> None:
+    """A new secret, written by the core each time it starts on WSL: one
+    that something else on the PC read off the loopback port while the core
+    was down is no use once the core is back. The dashboard reads the file
+    for every hop, so it follows by itself."""
+    if not _wsl():
+        return
+    path = secret_path()
+    tmp = path.with_name(f".{SECRET_NAME}.{os.getpid()}.{secrets.token_hex(4)}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, secrets.token_hex(32).encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError as e:
+        log.warning("could not renew the dashboard's hop secret %s: %s", path, e)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def claimed_address(conn: Any) -> str | None:
+    """On WSL, what a loopback caller of the DASHBOARD says it relays for (a
+    proxy or tunnel on the PC, such as a tailnet's), or None. Nothing proves
+    it, so it must only ever take something away from the caller: use it for
+    "is this the home network", never as who to trust or to throttle."""
+    client = getattr(conn, "client", None)
+    if client is None or not _wsl() or not _loopback(client.host):
+        return None
+    forwarded = (conn.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+    return forwarded[:64] or None
+
+
+def forwarded_for(conn: Any) -> str:
+    """The ``X-Forwarded-For`` the dashboard sends the core for ``conn``.
+    The caller's address comes last, which is the one the core takes; an
+    unproven :func:`claimed_address` rides ahead of it, so the core never
+    takes such a request for one made at this PC."""
+    claimed = claimed_address(conn)
+    return f"{claimed}, {conn.client.host}" if claimed else conn.client.host
+
+
 def hop_headers(core_url: str) -> dict[str, str]:
     """What the dashboard adds to a request for ``core_url`` that carries
     ``X-Forwarded-For``. Empty off WSL, and for a core on another machine:

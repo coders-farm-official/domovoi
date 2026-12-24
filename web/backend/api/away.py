@@ -45,7 +45,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import admin_auth, chat_access, server_identity
+from domovoi import admin_auth, chat_access, server_identity, web_hop
 from domovoi.admin_auth import (
     require_admin_read,
     require_admin_security,
@@ -91,7 +91,8 @@ def lan_caller(request: Request) -> bool:
     loopback address (the transport peer, or the forwarded client of a
     trusted proxy: ``admin_auth.request_source``)."""
     try:
-        addr = ipaddress.ip_address(admin_auth.request_source(request).strip("[]"))
+        addr = ipaddress.ip_address(
+            (web_hop.claimed_address(request) or admin_auth.request_source(request)).strip("[]"))
     except ValueError:
         return False
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:

@@ -332,8 +332,8 @@ namespace Domovoi.Windows.Tray
             foreach (KeyValuePair<string, ZipArchiveEntry> kv in entries)
             {
                 if (kv.Key == Readme || kv.Key == ManifestJson || kv.Key == ManifestSig) continue;
+                if (kv.Value.Length > SignedMax - total) throw new CardZipException("That zip is far too big to be Domovoi's.");
                 total += kv.Value.Length;
-                if (total > SignedMax) throw new CardZipException("That zip is far too big to be Domovoi's.");
                 pkg.EntryHashes[kv.Key] = HashEntry(kv.Value);
             }
             pkg.Manifest = ReadBytes(manifest, "card-manifest.json");

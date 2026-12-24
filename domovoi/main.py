@@ -12351,6 +12351,9 @@ def main() -> None:
 
     loop_watchdog.install(settings)
 
+    # WSL only: this run's secret for the dashboard's hop (domovoi/web_hop.py).
+    web_hop.renew()
+
     # From a SIGTERM on, the process gets shutdown_deadline_sec to be gone,
     # whatever hangs (domovoi/lifecycle.py) — below the unit's
     # TimeoutStopSec, so the journal gets the stacks, not a bare SIGKILL.

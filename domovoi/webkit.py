@@ -663,7 +663,7 @@ class CoreClient:
             headers[DEVICE_TOKEN_HEADER] = device_token
         client = getattr(request, "client", None)
         if client is not None and getattr(client, "host", None):
-            headers["X-Forwarded-For"] = client.host
+            headers["X-Forwarded-For"] = web_hop.forwarded_for(request)
             headers.update(web_hop.hop_headers(core_url()))
         return headers
 

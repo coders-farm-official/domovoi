@@ -35,7 +35,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
-from domovoi import admin_auth, calls_store, chat_access, net_safety, room_ids, server_identity
+from domovoi import admin_auth, calls_store, chat_access, net_safety, room_ids, server_identity, web_hop
 from domovoi.admin_auth import (
     require_admin_security,
     require_device,
@@ -111,7 +111,8 @@ async def register_ring_key(body: RingKeyBody, request: Request) -> Any:
     with (it must match the one the phone pinned)."""
     # The core's rule for "home network" (net_safety.is_home_peer): fails
     # closed on an address it can't read; 100.64/10 (a tailnet) is home.
-    if not net_safety.is_home_peer(admin_auth.request_source(request)):
+    if not net_safety.is_home_peer(
+            web_hop.claimed_address(request) or admin_auth.request_source(request)):
         return _refused(403, "lan_only", "calls are set up on the home network only")
     if calls_store.valid_ring_key(body.pub) is None:
         return _refused(400, "bad_key", "a ring key is 32 bytes of unpadded base64url (43 characters)")
