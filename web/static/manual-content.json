@@ -3698,7 +3698,7 @@
        "only": "dashboard"
       },
       {
-       "text": "**Extract here** in a zip's **⋮** menu unpacks it into a new folder beside it. Domovoi checks the zip first and refuses one that's too big or would put files outside that folder. A zip marked **locked, can't be checked** has a password: Extract asks for it.",
+       "text": "**Extract here** in a zip's **⋮** menu unpacks it into a new folder beside it. Domovoi checks the zip first and refuses one that's too big, would put files outside that folder, or uses the rarer BZip2 or LZMA compression. A zip marked **locked, can't be checked** has a password: Extract asks for it.",
        "only": "dashboard"
       },
       {

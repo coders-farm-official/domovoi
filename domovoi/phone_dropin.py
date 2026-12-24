@@ -92,6 +92,15 @@ def phone_dropin_feasibility(app: Any, phone_id: str, target_room: str) -> str:
     return OK
 
 
+def _control(msg: dict[str, Any]) -> dict[str, Any]:
+    """A phone's text frame as a JSON object; anything else is ``{}``."""
+    try:
+        ctrl = json.loads(msg.get("text") or "{}")
+    except (ValueError, RecursionError):
+        return {}
+    return ctrl if isinstance(ctrl, dict) else {}
+
+
 def _log_unavailable_frame() -> dict[str, Any]:
     from domovoi import dropin_common
 
@@ -163,20 +172,19 @@ class PhoneDropinSession:
 
         A phone is a duck-typed peer, not a session that can drive
         pairing, so the room's ``StreamSession`` does the work and this
-        only corrects the initiator flags afterwards — the phone placed
+        only says who placed it (``places_call``) — the phone placed
         the call, whatever order the pairing ran in. Present so a ringing
         room's accept turn can pair with a phone exactly as it would with
         another room (``_handle_dropin_action``).
         """
-        refusal = await peer._begin_dropin(
-            self, rooms=rooms, still_wanted=still_wanted, voice_from=voice_from)
-        if self.dropin_peer is not peer:
-            return refusal
-        active = self.ws.app.state.active_dropins
-        if self.room_id in active and peer.room_id in active:
-            active[self.room_id]["initiator"] = True
-            active[peer.room_id]["initiator"] = False
-        return refusal
+        # Read at the pairing itself, so the flags are right however the
+        # turn that paired them ends.
+        self.places_call = True
+        try:
+            return await peer._begin_dropin(
+                self, rooms=rooms, still_wanted=still_wanted, voice_from=voice_from)
+        finally:
+            self.places_call = False
 
     async def _await_accept(self, timeout: float) -> bool | str:
         """Wait for a rung room to say yes — i.e. for its accept turn to
@@ -232,10 +240,7 @@ class PhoneDropinSession:
         msg = read.result()
         if msg.get("type") == "websocket.disconnect":
             return True
-        try:
-            return bool(msg.get("text")) and json.loads(msg["text"]).get("type") == "dropin_end"
-        except ValueError:
-            return False
+        return _control(msg).get("type") == "dropin_end"
 
     def _still_wanted_from_now(self, mark: dict[str, int]) -> Callable[[], bool]:
         """A ``still_wanted`` for pairing this phone: a read is left open
@@ -270,9 +275,7 @@ class PhoneDropinSession:
             msg = read.result()
             if msg.get("type") == "websocket.disconnect":
                 return True
-            return bool(msg.get("text")) and json.loads(msg["text"]).get("type") == "dropin_end"
-        except ValueError:
-            return False
+            return _control(msg).get("type") == "dropin_end"
         except Exception:  # noqa: BLE001 - the socket is gone
             return True
 
@@ -434,13 +437,8 @@ class PhoneDropinSession:
             if data:
                 await self._relay(data)
                 continue
-            text = msg.get("text")
-            if text:
-                try:
-                    ctrl = json.loads(text)
-                except ValueError:
-                    continue
-                if ctrl.get("type") == "dropin_end":
+            if msg.get("text"):
+                if _control(msg).get("type") == "dropin_end":
                     await self._end_dropin(ended_by=self.room_id, status="ended")
                     return
 
