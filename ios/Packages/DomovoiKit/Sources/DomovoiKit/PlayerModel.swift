@@ -306,6 +306,13 @@ public final class PlayerModel {
         return engine.durationSec
     }
 
+    /// Whether the engine's current source is the model's current item (nil
+    /// from the engine: nothing loaded, which has no other song's time).
+    private var engineIsOnCurrentItem: Bool {
+        guard let at = engine.currentIndex else { return true }
+        return at == index - engineBase
+    }
+
     /// Which part of a folder book the engine is on.
     private var partIndex = 0
 
@@ -1085,7 +1092,11 @@ public final class PlayerModel {
     /// The 500 ms ticker's job (`PlayerController.kt:218-237`): the position,
     /// the duration, the ten-second position save, and the lock screen.
     private func tick() {
-        updatePosition()
+        // `AVQueuePlayer` moves to the next source by itself, and the model
+        // hears of it a moment later (``itemFinished()``). In that moment the
+        // engine's time and length are the NEXT song's: drawn under this
+        // song's title they are the wrong time under the right name.
+        if engineIsOnCurrentItem { updatePosition() }
         isPlaying = engine.status == .playing
         syncShowsPause()
         if isPlaying {

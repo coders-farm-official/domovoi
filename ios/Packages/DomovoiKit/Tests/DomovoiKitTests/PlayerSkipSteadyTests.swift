@@ -136,6 +136,23 @@ final class PlayerSkipSteadyTests: XCTestCase {
         XCTAssertEqual(h.model.durationSec, 390)
     }
 
+    func testATickBetweenTheEnginesAdvanceAndTheFinishNoticeKeepsTheSongsOwnTime() {
+        let h = playingHarness()
+        h.engine.slowLoads = false
+        XCTAssertEqual(h.model.positionSec, 14)
+        h.engine.advanceOnItsOwn()
+        h.model.tickForTests()
+        XCTAssertEqual(h.model.current?.title, "Transmission", "the model has not heard yet")
+        XCTAssertEqual(h.model.positionSec, 14, "the next song's 0:00 under the old title")
+        XCTAssertEqual(h.model.durationSec, 210)
+        h.engine.notifyFinished()
+        XCTAssertEqual(h.model.current?.title, "Atmosphere")
+        XCTAssertEqual(h.model.positionSec, 0)
+        XCTAssertEqual(h.model.durationSec, 390)
+        h.model.tickForTests()
+        XCTAssertEqual(h.model.durationSec, 390, "and ticks go on as before")
+    }
+
     func testPreviousNeverCarriesTheOldTimeEither() {
         let h = playingHarness()
         h.model.next()

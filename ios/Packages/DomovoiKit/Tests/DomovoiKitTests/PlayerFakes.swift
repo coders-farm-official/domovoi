@@ -55,7 +55,25 @@ final class FakePlayerEngine: PlayerAudioEngine {
     private(set) var held: [String] = []
 
     var itemCount: Int { held.count }
-    var currentIndex: Int? { held.isEmpty ? nil : 0 }
+    /// Sources the engine has moved past by itself since the last `setItems`.
+    private(set) var advanced = 0
+    var currentIndex: Int? {
+        if held.isEmpty { return nil }
+        return realisticSources ? advanced : 0
+    }
+
+    /// The engine moving to its next source on its own, as `AVQueuePlayer`
+    /// does at the end of one: its time and length are the new source's at
+    /// once, and **nobody has been told yet** (see ``notifyFinished()``).
+    func advanceOnItsOwn() {
+        if !held.isEmpty { held.removeFirst() }
+        advanced += 1
+        currentTimeSec = 0
+        durationSec = nil
+    }
+
+    /// The end-of-item notification, which arrives after the engine moved.
+    func notifyFinished() { didFinishItem?() }
 
     /// The last list the engine was handed, as paths — what a case compares
     /// against the model's queue.
@@ -89,6 +107,7 @@ final class FakePlayerEngine: PlayerAudioEngine {
 
     func setItems(_ urls: [URL], startingAt: Int, offsetSec: Double) {
         held = urls.map(\.absoluteString)
+        advanced = 0
         calls.append(.setItems(urls: held, startingAt: startingAt, offsetSec: offsetSec))
         currentTimeSec = offsetSec
         // The real engine has no length for a source it has not loaded.
@@ -110,6 +129,7 @@ final class FakePlayerEngine: PlayerAudioEngine {
         // The queue player is on the next source at once, at its start, and
         // knows no length for it until it has loaded.
         if realisticSources {
+            advanced += 1
             currentTimeSec = 0
             durationSec = nil
         }
