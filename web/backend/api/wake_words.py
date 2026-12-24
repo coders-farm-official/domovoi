@@ -13,7 +13,7 @@ there, from any room, until the household trains; a trained word can keep
 recording and train again. "Delete all clips" is the explicit way to start
 over.
 
-The load-bearing identifier is the ``slug`` (= ``wake_slug(name)``): the
+The load-bearing identifier is the ``slug`` (= ``household_slug(name)``): the
 served ``<slug>.onnx`` filename, the Pi's effective wake word, the
 openWakeWord prediction-dict key, and the model file stem all equal it.
 We derive it once on create so they never disagree — a mismatch and the
@@ -61,7 +61,6 @@ from domovoi.admin_auth import (
 from domovoi import wake_clip_quality as wq
 from domovoi import wake_default, wake_model_card
 from web.backend.api.files_security import os_error_detail
-from domovoi.canned_sounds import wake_slug
 from domovoi.config import settings
 from domovoi.db.repositories import WakeWordsRepository
 from domovoi.models import MAX_WAKE_PHRASE_CHARS, WAKE_PHRASE_PATTERN
@@ -386,19 +385,20 @@ async def list_wake_words() -> list[WakeWord]:
 )
 async def create_wake_word(payload: WakeWordCreate) -> WakeWord:
     """Register a new wake word in the ``recording`` status. The slug is
-    derived from the name (``wake_slug``: ``voice_slug``, never a Windows
+    derived from the name (``household_slug``: ``wake_slug``, never a Windows
     device name, which no satellite would sync) and is the load-bearing
     runtime identifier; a name OR slug collision raises ``IntegrityError`` →
     409."""
     name = payload.name.strip()
     phrase = payload.phrase.strip()
-    slug = wake_slug(name)
+    slug = wake_default.household_slug(name)
     if wake_default.is_reserved_slug(slug):
         # A room would load the stock or published model for this slug,
         # never the word trained under it.
         raise HTTPException(
             status_code=409,
-            detail=f"“{name}” is the name of a wake word rooms already have; pick another name",
+            detail=f"“{name}” is already in the list of wake words rooms can use; pick it there, "
+                   "or pick another name.",
         )
     threshold = payload.threshold if payload.threshold is not None else 0.7
     try:
@@ -417,7 +417,8 @@ async def create_wake_word(payload: WakeWordCreate) -> WakeWord:
     except IntegrityError as e:
         raise HTTPException(
             status_code=409,
-            detail="a wake word with that name (or slug) already exists",
+            detail="You already have a wake word with that name or one very like it; "
+                   "pick another name.",
         ) from e
     return _to_model(row or {
         "id": new_id, "name": name, "slug": slug, "phrase": phrase,

@@ -6518,7 +6518,8 @@ async def _wake_name_problem(repo, name: str, slug: str) -> str | None:
     from domovoi import wake_default, wake_model_card
 
     if wake_default.is_reserved_slug(slug):
-        return f"“{name}” is the name of a wake word rooms already have; pick another name."
+        return (f"“{name}” is already in the list of wake words rooms can use; pick it there, "
+                "or pick another name.")
     if await repo.get_by_slug(slug) or await repo.get_by_name(name):
         return f"You already have a wake word called “{name}”; pick another name."
     folder = wake_model_card.models_dir()
@@ -6536,14 +6537,14 @@ async def admin_wake_import_check(request: Request) -> dict[str, Any]:
     ``422`` with one sentence for a file that isn't a plain wake word, ``413``
     for one too big."""
     from domovoi import wake_import
-    from domovoi.canned_sounds import wake_slug
     from domovoi.db.repositories import WakeWordsRepository
+    from domovoi.wake_default import household_slug
 
     bundle = await _read_wake_zip(request)
     phrase = wake_import.suggested_phrase(bundle)
     name = (phrase or bundle.stem.replace("_", " "))[:80].strip().title()
     async with session_scope() as s:
-        problem = await _wake_name_problem(WakeWordsRepository(s), name, wake_slug(name))
+        problem = await _wake_name_problem(WakeWordsRepository(s), name, household_slug(name))
     return {
         "name": name,
         "phrase": phrase,
@@ -6576,8 +6577,8 @@ async def admin_wake_import(
     import re
 
     from domovoi import wake_model_card
-    from domovoi.canned_sounds import wake_slug
     from domovoi.db.repositories import WakeWordsRepository
+    from domovoi.wake_default import household_slug
 
     name, phrase = name.strip(), phrase.strip()
     if not name or not name.isprintable():
@@ -6588,7 +6589,7 @@ async def admin_wake_import(
             detail="Write what people say using letters, numbers, spaces and , . ' - only.",
         )
     bundle = await _read_wake_zip(request)
-    slug = wake_slug(name)
+    slug = household_slug(name)
     mdir = wake_model_card.models_dir()
     files = [(mdir / f"{slug}.onnx", bundle.model)]
     if bundle.config is not None:
@@ -11081,9 +11082,11 @@ async def admin_hardware() -> dict[str, Any]:
     ``--vm-guard``; then ``{loaded, unit}``, and Health flags a fence that
     isn't loaded (``domovoi/vm_guard.py``).
     """
-    from domovoi.handlers.homelab import _query_gpus
+    from domovoi.handlers.homelab import _query_gpus, other_gpu_note, other_gpu_vendors
 
     gpus_raw = await _query_gpus()
+    # A card nvidia-smi can't see (AMD, Intel): said, not silently "no GPU".
+    other_gpu = "" if gpus_raw else other_gpu_note(await asyncio.to_thread(other_gpu_vendors))
     gpus = [
         {
             "name": g.name,
@@ -11140,7 +11143,8 @@ async def admin_hardware() -> dict[str, Any]:
     # ``host_kind`` (domovoi/host_kind.py): on "mac" the page says the
     # readout is the Mac installer's VM, not the Mac (Train 1 finding 13).
     return {"gpus": gpus, "cpu": cpu, "ram": ram, "disk": disk, "stt": stt_status(),
-            "vm_guard": await asyncio.to_thread(vm_guard.status), "host_kind": host_kind()}
+            "vm_guard": await asyncio.to_thread(vm_guard.status), "host_kind": host_kind(),
+            "other_gpu_note": other_gpu or None}
 
 
 class _AdminPlayPlaylistBody(BaseModel):

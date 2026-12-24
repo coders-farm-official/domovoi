@@ -3227,6 +3227,19 @@ const InternetPanel = () => {
 
 const WAKE_MIN_CLIPS = 15;   // mirrors settings.wake_word_min_clips (default)
 
+/* A refused wake-word action as one sentence, never the raw reply. null when
+ * the sign-in prompt already says it. */
+const wakeErrorText = (e) => {
+  if (isInternetOffError(e)) return INTERNET_OFF_MESSAGE;
+  if (e && (e.deviceBlocked || e.authCancelled)) return mutationErrorText(e, 'Save', { kept: false });
+  if (isAuthFailure(e)) return null;
+  const d = e && e.detail && e.detail.detail;
+  if (typeof d === 'string' && d) return d;
+  if (Array.isArray(d)) return "Check the name and the words to say: use letters, numbers, spaces and , . ' - only.";
+  if (e && e.status) return `Domovoi couldn’t do that (error ${e.status}). Try again in a moment.`;
+  return 'Couldn’t reach Domovoi. Check the connection and try again.';
+};
+
 const _wakeFieldStyle = {
   font: 'inherit', fontSize: 13, padding: '7px 10px', borderRadius: 'var(--r-sm)',
   border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--fg)',
@@ -3370,7 +3383,7 @@ const WakeClipGrid = ({ wid, wname, canScore, canDeleteAll = true, fire }) => {
   const act = async (fn, okMsg) => {
     setBusy(true);
     try { await fn(); if (okMsg) fire(okMsg); await refresh(); }
-    catch (e) { fire(`failed: ${e.message || e}`); }
+    catch (e) { const why = wakeErrorText(e); if (why) fire(why); }
     finally { setBusy(false); }
   };
   const toggle = (c, selected) =>
@@ -4614,7 +4627,8 @@ const WakeWordsPanel = () => {
       if (okMsg) fire(okMsg);
       await refresh();
     } catch (e) {
-      fire(isInternetOffError(e) ? INTERNET_OFF_MESSAGE : `failed: ${e.message || e}`);
+      const why = wakeErrorText(e);
+      if (why) fire(why);
     }
   };
 

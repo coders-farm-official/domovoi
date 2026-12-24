@@ -4421,17 +4421,18 @@ the rooms' players reach stations through the core's own relay, §2.8):
 | `POST /v1/plugins/radio/stations/{station_id}/play-in-room` | Device (`@device_endpoint`) | `{"room_id": "kitchen"}`: play a saved station in a room of the house, the same play a voice request makes (egress and outbound-URL checks, the FM tuner), then tell the room's satellite. `200 {ok, room_id, station: {id, name}, text}`. `404` an unknown station, or a room the house doesn't have (a name never creates a room); `409` a station that can't play now (internet set to No, no FM tuner, no stream address; `detail` says which in words); `502` the room's music player refused it; `503` the room couldn't be looked up. |
 | `GET /v1/plugins/radio/state` | Open | Live tuner state: `{sdr_available, sdr_frequency_mhz, fcc_import}`. (Named `/state` because the core reserves `/status`.) |
 
-Web router → mounted at `/api/plugins/radio` (slug-enable gate; GETs open
-for the dashboard's daily-use radio pages; the everyday mutations are
+Web router → mounted at `/api/plugins/radio` (slug-enable gate; the reads of
+what the house listens to and searches for are device tier, the other GETs
+open; the everyday mutations are
 device tier — a paired phone plays and favorites without the admin
 password — and the FCC import keeps the admin default; no write is `@open_endpoint`):
 
 | Method & path | Auth | Request | Purpose |
 |---|---|---|---|
-| `GET /api/plugins/radio/search` | Open | `?q=&country_code=&tag=&language=&limit=30&offset=0` | Station-directory search; hits already saved locally carry their row id + favorited flag. `409` under `never`. |
-| `GET /api/plugins/radio/stations` | Open | `?favorited_only=&source=online\|fm&q=&frequency_mhz=&limit=200&offset=0` | Saved stations. |
-| `GET /api/plugins/radio/stations/{station_id}` | Open | — | One station. |
-| `GET /api/plugins/radio/recent` | Open | — | The ten most recently played stations. |
+| `GET /api/plugins/radio/search` | Device (`@device_endpoint`) | `?q=&country_code=&tag=&language=&limit=30&offset=0` | Station-directory search; hits already saved locally carry their row id + favorited flag. `409` under `never`. |
+| `GET /api/plugins/radio/stations` | Device (`@device_endpoint`) | `?favorited_only=&source=online\|fm&q=&frequency_mhz=&limit=200&offset=0` | Saved stations. |
+| `GET /api/plugins/radio/stations/{station_id}` | Device (`@device_endpoint`) | — | One station. |
+| `GET /api/plugins/radio/recent` | Device (`@device_endpoint`) | — | The ten most recently played stations. |
 | `POST /api/plugins/radio/play` | Device (`@device_endpoint`) | `{source, external_id?, station_id?, ...}` | Stamp a station as played (resolve-or-create, not a favorite) and return the row to stream. A new `stream_url` passes the outbound-URL check before it becomes a row. Under `never` an internet station (`source: "online"` with a stream outside the house network) is `409` before anything is written; FM plays. |
 | `POST /api/plugins/radio/stations` | Device (`@device_endpoint`) | station body | Save (favorite) a station. `201`. Idempotent on `external_id`. `422` for a null `name` / `source` / `tags` / `sample_interval_sec` or a `frequency_mhz` outside 0-9999.9 (the column is `NUMERIC(5,1)`). |
 | `PATCH /api/plugins/radio/stations/{station_id}` | Device (`@device_endpoint`) | `{name?, stream_url?, favorited?, sample_interval_sec?, tags?}` | Edit / favorite / unfavorite. A `stream_url` passes the outbound-URL check before it is stored. An explicit `null` clears `stream_url` or `tags`; for `name`, `favorited` or `sample_interval_sec` (NOT NULL columns) it is a `422` naming the field, and nothing is written. |
@@ -4440,7 +4441,7 @@ password — and the FCC import keeps the admin default; no write is `@open_endp
 | `POST /api/plugins/radio/stations/{station_id}/resolve-simulcast` | Device (`@device_endpoint`) | — | Simulcast resolution from the dashboard; the caller's household token (or Bearer) is forwarded to the core's own device-tier gate. `409` under `never`, before the core is asked. |
 | `POST /api/plugins/radio/fcc-import` | Admin (default mutation gate) | `?state=` | Start the FCC import (Bearer forwarded to the core). `409` under `never`. |
 | `GET /api/plugins/radio/fcc-import` | Open | — | Poll the FCC import. |
-| `GET /api/plugins/radio/detections` | Open | filters | Passive song-detection history. |
+| `GET /api/plugins/radio/detections` | Device (`@device_endpoint`) | filters | Passive song-detection history. |
 | `GET /api/plugins/radio/badge` | Open | — | `{favorites: N}` — the sidebar badge count. |
 | `GET /api/plugins/radio/stations/{station_id}/stream` | Open | — | Proxy a station's audio through the web backend for the browser player (dodges CORS/mixed-content). FM/SDR stations return `409` — those play only through a satellite room. Under `never` an internet stream is `409` with the turned-off reason (§1.4) before any lookup. |
 

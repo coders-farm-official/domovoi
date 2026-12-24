@@ -17,7 +17,8 @@ from __future__ import annotations
 
 # The badge on an upgraded friend's card, and its one line.
 PROTECTED_LABEL = "Future-proof"
-PROTECTED_LINE = "Messages between your houses stay private, even against computers that don't exist yet."
+PROTECTED_LINE = ("Messages between your houses recorded today are protected against being unlocked "
+                  "later by far more powerful computers.")
 
 # One tap away from the badge.
 EXPLAINER_LINK = "What does this mean?"
