@@ -524,14 +524,22 @@ def test_check_shows_the_card_and_adds_nothing(dirs, clean_words):
 
 
 @requires_db
-@pytest.mark.parametrize("name", ["Alexa", "Hey Jarvis", "Domovoi V1", "Domovoi V1 Tuned", "timer",
-                                  "Melspectrogram", "Embedding model", "Silero vad"])
+@pytest.mark.parametrize("name", ["Hey Jarvis", "Domovoi V1", "Domovoi V1 Tuned"])
 def test_reserved_names_are_refused_and_another_name_works(dirs, clean_words, name):
     with pytest.raises(HTTPException) as e:
         _import(_zip(), name)
     assert e.value.status_code == 409 and "pick another name" in e.value.detail
     assert asyncio.run(_words()) == [] and list(dirs.iterdir()) == []
     assert _import(_zip(), f"My {name}")["slug"].startswith("my_")
+
+
+@requires_db
+@pytest.mark.parametrize("name,slug", [("Alexa", "alexa_house"), ("timer", "timer_house"),
+                                       ("Silero vad", "silero_vad_house")])
+def test_a_stock_models_name_is_the_households_to_use(dirs, clean_words, name, slug):
+    out = _import(_zip(), name)
+    assert (out["name"], out["slug"]) == (name, slug)
+    assert (dirs / f"{slug}.onnx").is_file()
 
 
 @requires_db
