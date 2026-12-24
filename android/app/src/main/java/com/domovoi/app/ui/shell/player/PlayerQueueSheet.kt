@@ -1,5 +1,6 @@
 package com.domovoi.app.ui.shell.player
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
@@ -229,10 +230,17 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
             // ── The queue follows the playing song ────────────────────────
             val list = rememberLazyListState()
             // A drag of the list by hand stops the following until the tab
-            // is shown again.
-            var userScrolled by remember(tab) { mutableStateOf(false) }
+            // is shown again, or the list has been left alone for a while.
+            var touchedAt by remember(tab) { mutableStateOf<Long?>(null) }
+            var listHeld by remember(tab) { mutableStateOf(false) }
+            var searching by remember(tab) { mutableStateOf(false) }
             LaunchedEffect(tab) {
-                list.interactionSource.interactions.collect { if (it is DragInteraction.Start) userScrolled = true }
+                list.interactionSource.interactions.collect {
+                    if (it is DragInteraction) {
+                        listHeld = it is DragInteraction.Start
+                        touchedAt = SystemClock.elapsedRealtime()
+                    }
+                }
             }
             // The playing row among the rows, and the list item the rows start at.
             val playingRow: Int
@@ -258,7 +266,14 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
                     it.index == item && it.offset >= info.viewportStartOffset &&
                         it.offset + it.size <= info.viewportEndOffset
                 }
-                if (queueFollows(inView, userScrolled, dragging = phoneDrag.from != null || roomQueue?.sel?.drag?.from != null)) {
+                val follows = queueFollows(
+                    inView,
+                    touchedAtMs = touchedAt,
+                    nowMs = SystemClock.elapsedRealtime(),
+                    dragging = listHeld || phoneDrag.from != null || roomQueue?.sel?.drag?.from != null,
+                    searching = searching,
+                )
+                if (follows) {
                     list.scrollToItem(queueScrollTarget(rowsStart, playingRow))
                 }
             }
@@ -288,7 +303,7 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
                     if (tab != SheetTab.Queue) {
                         // Lyrics or Hide: no queue rows.
                     } else if (roomQueue != null) {
-                        queueTab(listOf(roomQueue.sel.room.orEmpty()), roomQueue, picker = false)
+                        queueTab(listOf(roomQueue.sel.room.orEmpty()), roomQueue, picker = false) { searching = it }
                     } else {
                         item(key = "sheet-queue-head") {
                             Row(
@@ -313,7 +328,12 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
                             }
                         }
                         item(key = "sheet-queue-add") {
-                            QueueAddBox(QueueTarget.Phone, saveIds = savableTrackIds(queue), modifier = Modifier.padding(bottom = 4.dp))
+                            QueueAddBox(
+                                QueueTarget.Phone,
+                                saveIds = savableTrackIds(queue),
+                                modifier = Modifier.padding(bottom = 4.dp),
+                                onSearchFocus = { searching = it },
+                            )
                         }
                         if (queue.isEmpty()) {
                             item(key = "sheet-queue-empty") {
