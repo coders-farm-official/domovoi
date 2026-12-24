@@ -27,7 +27,7 @@ namespace Domovoi.Windows.Tray
         readonly string webUrl;
         readonly IDriveSource drives;
         readonly Action<string> openUrl;
-        readonly Func<string> serverFingerprint;
+        readonly Func<ServerKey> serverKey;
         readonly ICardKeys keys;
         readonly Func<IWin32Window, string> askAdminPassword;
         readonly Label title = new Label(), lead = new Label();
@@ -48,6 +48,8 @@ namespace Domovoi.Windows.Tray
         // Zip page
         readonly TextBox zipPath = new TextBox();
         readonly Label zipResult = new Label();
+        // Shown when this PC's Domovoi didn't answer: ask it again.
+        readonly Button checkAgain = new Button { Text = "Check again" };
         // Card page
         readonly ListView cardList = new ListView();
         readonly Label cardNote = new Label();
@@ -69,16 +71,16 @@ namespace Domovoi.Windows.Tray
 
         public CardStep Step { get { return step; } }
 
-        // serverFingerprint: this PC's Domovoi's identity (Probe.ServerFingerprint), null when it doesn't answer.
-        public CardWizard(string webUrl, IDriveSource drives, string downloads, Action<string> openUrl, Func<string> serverFingerprint)
-            : this(webUrl, drives, downloads, openUrl, serverFingerprint, new HttpCardKeys(webUrl), AdminPrompt.Ask)
+        // serverKey: this PC's Domovoi's identity (Probe.ServerIdentity), null when it doesn't answer.
+        public CardWizard(string webUrl, IDriveSource drives, string downloads, Action<string> openUrl, Func<ServerKey> serverKey)
+            : this(webUrl, drives, downloads, openUrl, serverKey, new HttpCardKeys(webUrl), AdminPrompt.Ask)
         {
         }
 
         // keys: where the setup network's password comes from (the tests
         // answer for the server); askAdminPassword: the admin sign-in
         // prompt, null when the person cancels it.
-        public CardWizard(string webUrl, IDriveSource drives, string downloads, Action<string> openUrl, Func<string> serverFingerprint,
+        public CardWizard(string webUrl, IDriveSource drives, string downloads, Action<string> openUrl, Func<ServerKey> serverKey,
             ICardKeys keys, Func<IWin32Window, string> askAdminPassword)
         {
             this.keys = keys;
@@ -86,7 +88,7 @@ namespace Domovoi.Windows.Tray
             this.webUrl = webUrl.TrimEnd('/');
             this.drives = drives;
             this.openUrl = openUrl;
-            this.serverFingerprint = serverFingerprint;
+            this.serverKey = serverKey;
             Text = "Prepare a room's SD card";
             Icon = Icons.App(32);
             Font = SystemFonts.MessageBoxFont;
@@ -178,7 +180,10 @@ namespace Domovoi.Windows.Tray
                 }
             };
             zipResult.SetBounds(0, 80, 560, 120);
-            p.Controls.AddRange(new Control[] { zipPath, browse, zipResult });
+            checkAgain.SetBounds(0, 210, 120, 28);
+            checkAgain.Visible = false;
+            checkAgain.Click += delegate { SetZip(zipPath.Text); };
+            p.Controls.AddRange(new Control[] { zipPath, browse, zipResult, checkAgain });
             string newest = CardZip.Newest(downloads);
             if (newest != null) SetZip(newest);
             else Note(zipResult, "No card files in " + (downloads ?? "your Downloads folder") + " yet. Build them in the dashboard (step 1), or Browse to where you saved them.", WarnColor);
@@ -376,6 +381,7 @@ namespace Domovoi.Windows.Tray
         public void SetZip(string path)
         {
             zipPath.Text = path;
+            checkAgain.Visible = false;
             package = null;
             key = null;
             try
@@ -383,18 +389,25 @@ namespace Domovoi.Windows.Tray
                 Cursor = Cursors.WaitCursor;
                 CardPackage p = CardZip.Open(path);
                 string where = "\n" + Path.GetFileName(path) + ", saved " + File.GetLastWriteTime(path).ToString("d MMM yyyy, HH:mm") + ".";
-                switch (CardZip.FromThisServer(p.ServerFingerprint, serverFingerprint()))
+                CardZip.Origin origin = CardZip.Check(p, serverKey());
+                checkAgain.Visible = origin == CardZip.Origin.Unknown;
+                switch (origin)
                 {
+                    case CardZip.Origin.ThisServer:
+                        package = p;
+                        Note(zipResult, package.Summary() + " Built by the Domovoi on this PC." + where, OkColor);
+                        break;
                     case CardZip.Origin.OtherServer:
                         Note(zipResult, "These card files were built by a different Domovoi server, not the one on this PC, so a room made from them would never pair with it. Build them in this PC's dashboard (step 1)." + where, ErrorColor);
                         break;
                     case CardZip.Origin.Unknown:
-                        package = p;
-                        Note(zipResult, package.Summary() + where + "\nDomovoi on this PC isn't answering, so the helper can't check these files came from it. Use them only if you downloaded them from its dashboard.", WarnColor);
+                        Note(zipResult, "Domovoi on this PC isn't answering, so these card files can't be checked. Wait until Domovoi is running, then click Check again." + where, WarnColor);
+                        break;
+                    case CardZip.Origin.Unsigned:
+                        Note(zipResult, "These card files aren't signed by the Domovoi on this PC, so they won't be written to a card. Build them again in its dashboard (step 1). If that doesn't help, update Domovoi first: its icon by the clock > Update Domovoi." + where, ErrorColor);
                         break;
                     default:
-                        package = p;
-                        Note(zipResult, package.Summary() + " Built by the Domovoi on this PC." + where, OkColor);
+                        Note(zipResult, "These card files were changed after Domovoi built them, so they won't be written to a card. Build them again in this PC's dashboard (step 1)." + where, ErrorColor);
                         break;
                 }
             }
@@ -466,6 +479,7 @@ namespace Domovoi.Windows.Tray
         }
 
         public int CardCount { get { return targets.Count; } }
+        public bool ZipAccepted { get { return package != null; } }
 
         public void SetPassword(string text) { pskBox.Text = text; }
 

@@ -413,7 +413,8 @@ async def build(
     # root-owned by first boot and compared on every connect for the rest
     # of the device's life: it is what tells this household's core from
     # anything else that answers on 6370.
-    identity = server_identity.load_or_create().public_document()
+    house = server_identity.load_or_create()
+    identity = house.public_document()
     info = overlay.build_info(
         board=board.id,
         mic_profile=mic_profile,
@@ -512,6 +513,9 @@ async def build(
                        mac_card_helper=mac_card_helper()),
             encoding="utf-8",
         )
+        # Signed last, over everything above: the card helper refuses a zip
+        # this house did not sign (WIN-6).
+        overlay.sign_card_zip(staging, house)
         artifact = workspace / "domovoi-satellite-overlay.zip"
         with zipfile.ZipFile(artifact, "w", zipfile.ZIP_DEFLATED) as zf:
             for f in sorted(staging.rglob("*")):

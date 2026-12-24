@@ -16,6 +16,13 @@ a way that would otherwise get reported as a bug.
 * **Two new rows for each satellite in a room's drawer:** how it gets the
   room's music (and why not in step), and when and why it last disconnected.
 * **Existing satellites need "Upgrade satellite"** to get the new recovery.
+* **Card zips built before this update must be built again.** The Windows
+  card helper now takes only zips the Domovoi on the PC signed.
+* **Windows installs: a proxy or tunnel on the server PC** no longer gets a
+  caller's address believed. Everyone who comes through one shares one
+  sign-in throttle. For calls and kids' room listen-in, one that labels its
+  callers (`X-Forwarded-For`) can't make an outside caller look at home; one
+  that adds no header behaves as before this update.
 
 ## 2026-12-19 — 1.6.1
 
