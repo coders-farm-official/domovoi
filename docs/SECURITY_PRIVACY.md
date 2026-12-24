@@ -146,11 +146,29 @@ household-wide 429 that any host on the LAN could trigger would be a worse
 failure than the guessing it prevents. Every transport goes through the
 same throttle, including the WebSocket subprotocol.
 
+**Another site's page can't use up your allowance.** A page on the internet
+can make your browser send this server a wrong token from your own address.
+On a socket or a cross-origin call the browser names the page (`Origin`): a
+token from a page that is not on the home network is refused without being
+looked at or counted. (A reverse proxy under a public name has to be listed
+in `TRUSTED_HOSTS`, or its pages count as that.) A picture or video loaded by
+URL names no page, so wrong `?device_token=` values are counted apart from
+the header's, and those a browser marks `Sec-Fetch-Site: cross-site` (it does
+on https and localhost) apart again: they can make query reads wait, never
+the address's header requests or sockets. The kiosk and document pages try a
+token from their address the same way, as a query, so junk a page sends over
+plain http from the same address can make pairing from a link wait (up to
+five minutes at a time; the kiosk asks again by itself). The price is that a
+guesser that is not a browser can set those headers itself and gets three
+per-address allowances instead of one. A page served by another device or
+port on the home network is not covered.
+
 **What that means for a token you chose.** The backoff is the *only* thing
 standing behind it. A generated phrase is 64 bits and no guesser reaches it;
 a memorable one may be in the first million a wordlist tries, and while the
-per-source ladder caps one address at roughly a dozen tries an hour, it
-caps a /24 at about three thousand and nothing raises an alert. The 12
+per-source ladders cap one address at roughly three dozen tries an hour (a
+dozen on each of the three allowances above), they cap a /24 at about nine
+thousand and nothing raises an alert. The 12
 character floor does not fix that — it is a floor, not a strength test. Pick
 something a wordlist has not seen, and know that this is a choice Domovoi
 lets you make rather than one it checks.

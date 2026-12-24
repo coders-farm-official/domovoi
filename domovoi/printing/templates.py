@@ -49,6 +49,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from domovoi import image_safety
 from domovoi.drafts.blocks import strip_links
 
 MARGIN = 0.75 * inch
@@ -412,10 +413,19 @@ def table_document(out: Path, rows: list[list[str]], *, title: str, paper: tuple
 # ─── Images ──────────────────────────────────────────────────────────────
 
 
+#: What a printed picture may be: the picture libraries' formats and TIFF
+#: (scans). Never EPS or anything else that runs a program (CORE-26).
+PRINT_PICTURE_FORMATS = image_safety.LIBRARY_FORMATS + ("TIFF",)
+#: More than the usual picture limit, so a 50-megapixel phone photo still
+#: prints: this decode runs in the memory-capped drawing process.
+MAX_PRINT_PICTURE_PIXELS = 2 * image_safety.MAX_IMAGE_PIXELS
+
+
 def image_document(out: Path, image_path: Path, *, paper: tuple[int, int]) -> None:
     from PIL import Image, ImageOps
 
-    with Image.open(image_path) as im:
+    with image_safety.open_image(image_path, PRINT_PICTURE_FORMATS,
+                                 ceiling=MAX_PRINT_PICTURE_PIXELS) as im:
         im.seek(0)
         im = ImageOps.exif_transpose(im)
         if im.mode not in ("RGB", "L"):
