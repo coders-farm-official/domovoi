@@ -66,6 +66,9 @@ struct MusicPlayerTabView: View {
     /// The last cover drawn in the head, held until the next one has loaded.
     @State private var heldCover: MusicCover?
 
+    /// The queue's search box has focus: the queue holds still.
+    @State private var searchFocused = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if player.isEmpty {
@@ -407,9 +410,10 @@ struct MusicPlayerTabView: View {
             // playlist" under it for the library songs queued here.
             QueueAddBox(
                 target: .following(castsTo: player.castingTo),
-                saveIDs: player.maySaveAsPlaylist ? player.libraryIDsToSave : nil
+                saveIDs: player.maySaveAsPlaylist ? player.libraryIDsToSave : nil,
+                searchFocus: $searchFocused
             )
-            MusicPlayerQueueRows(player: player, rows: rows, height: panelHeight)
+            MusicPlayerQueueRows(player: player, rows: rows, height: panelHeight, holdStill: searchFocused)
             if player.upNextShown {
                 PhoneUpNextSection(player: player)
             }
@@ -575,6 +579,9 @@ private struct MusicPlayerQueueRows: View {
     let player: MusicLocalQueueModel
     let rows: [Int]
     let height: CGFloat
+    /// The search box above has focus. (There is no drag-reorder here: rows
+    /// move with their up/down buttons.)
+    var holdStill = false
 
     @State private var follow = MusicQueueFollow()
     /// The real indices of the rows fully on screen.
@@ -583,11 +590,10 @@ private struct MusicPlayerQueueRows: View {
     private struct Moved: Equatable {
         let index: Int
         let uid: String?
-        let count: Int
     }
 
     private var moved: Moved {
-        Moved(index: player.index, uid: player.current?.uid, count: rows.count)
+        Moved(index: player.index, uid: player.current?.uid)
     }
 
     var body: some View {
@@ -624,7 +630,7 @@ private struct MusicPlayerQueueRows: View {
 
     private func followPlaying(_ proxy: ScrollViewProxy) {
         guard let playing = MusicQueueFollow.playingRow(rows: rows, index: player.index),
-              follow.follows(inView: visible.contains(player.index), at: .now)
+              follow.follows(inView: visible.contains(player.index), blocked: holdStill, at: .now)
         else { return }
         let top = rows[MusicQueueFollow.scrollRow(playingRow: playing)]
         guard player.queue.indices.contains(top) else { return }

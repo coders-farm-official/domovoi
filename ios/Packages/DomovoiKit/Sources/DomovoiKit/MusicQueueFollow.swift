@@ -29,10 +29,16 @@ public struct MusicQueueFollow: Equatable, Sendable {
     /// The queue came back on screen (its tab shown again): following resumes.
     public mutating func shownAgain() { touchedAt = nil }
 
-    /// Whether the list moves to the playing row now: it is not already in
-    /// full view, and the person has not scrolled it lately.
-    public func follows(inView: Bool, at now: Date) -> Bool {
-        guard !inView else { return false }
+    /// Whether the list may move to the playing row now: it is not already in
+    /// full view, the person has not scrolled it lately, and nothing is
+    /// holding it still (`blocked`: a row being dragged, or the queue's
+    /// search box in focus — the shared rule of #246).
+    ///
+    /// This only says **eligible**. It is asked at a song change and never
+    /// from a timer, so 20 s untouched makes the list eligible and the next
+    /// song change is what moves it.
+    public func follows(inView: Bool, blocked: Bool = false, at now: Date) -> Bool {
+        guard !inView, !blocked else { return false }
         guard let touchedAt else { return true }
         return now.timeIntervalSince(touchedAt) >= Self.pauseSec
     }

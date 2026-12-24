@@ -117,6 +117,25 @@ final class MusicPlayerSteadyTests: XCTestCase {
         XCTAssertFalse(follow.follows(inView: false, at: t0.addingTimeInterval(30)))
     }
 
+    func testASearchBoxInFocusOrADragHoldsTheListStillEvenAfterThePause() {
+        var follow = MusicQueueFollow()
+        XCTAssertFalse(follow.follows(inView: false, blocked: true, at: t0))
+        follow.userScrolled(at: t0)
+        let later = t0.addingTimeInterval(MusicQueueFollow.pauseSec + 60)
+        XCTAssertFalse(follow.follows(inView: false, blocked: true, at: later))
+        XCTAssertTrue(follow.follows(inView: false, blocked: false, at: later), "and it follows once released")
+    }
+
+    func testTheResumeIsEligibilityNotATimer() {
+        // Nothing in the type acts by itself: it answers when asked, and the
+        // view asks only at a song change.
+        var follow = MusicQueueFollow()
+        follow.userScrolled(at: t0)
+        let pause = MusicQueueFollow.pauseSec
+        XCTAssertFalse(follow.follows(inView: false, at: t0.addingTimeInterval(pause - 0.1)))
+        XCTAssertTrue(follow.follows(inView: false, at: t0.addingTimeInterval(pause + 0.1)))
+    }
+
     func testTheScrollTargetKeepsOneRowAboveAndTheTopNearTheTop() {
         XCTAssertEqual(MusicQueueFollow.scrollRow(playingRow: 0), 0)
         XCTAssertEqual(MusicQueueFollow.scrollRow(playingRow: 2), 0)
