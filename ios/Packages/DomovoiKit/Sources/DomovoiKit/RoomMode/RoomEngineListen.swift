@@ -282,7 +282,13 @@ extension RoomEngine {
     /// sent. Mute stops it within a frame (``RoomMic/mutedRead``), and the
     /// mic chip is on while it streams.
     func quietListen(_ l: RoomListening, _ ears: any RoomEars, claim: Int, decision: WakeClaim.Decision) throws {
-        guard decision.role == .quiet else { return }
+        // A stand-down streams nothing; the book's quiet stream (opened by the
+        // grant) is closed, so a later `capture_keep` or `end_capture` for
+        // the claim is a stale one and ignored.
+        guard decision.role == .quiet else {
+            claims.endQuiet()
+            return
+        }
         let rules = CaptureRules()
         var stream = QuietStream(limit: decision.streamFrames, maxFrames: rules.maxFrames, silenceLimit: rules.silenceLimit)
         var reason = WakeClaim.stopped
@@ -417,6 +423,7 @@ extension RoomEngine {
             s.captureMark = s.responseStarts
             s.captureUtt = utt
             s.captureClaim = claim
+            s.captureRevoked = false
             s.endCaptureFor = nil
             s.responseEndSeen = false
             s.expectFollowup = false
@@ -425,11 +432,7 @@ extension RoomEngine {
         // another device owns the turn, so nothing is captured. The core
         // holds a quiet stream for this phone, which is closed here. Asked
         // only now: a grant from this line on sees the capture above.
-        if let claim, claims.revoked(claim) {
-            shared.withLock { $0.captureUtt = nil }
-            send(RoomProtocol.quietEnd(claim: claim, frames: 0, reason: WakeClaim.stopped))
-            return .cancelled
-        }
+        if let claim, claims.revoked(claim) { return cancelRevoked(claim) }
         ears.resetVoice()
         if muted {
             shared.withLock { $0.captureUtt = nil }
@@ -444,11 +447,14 @@ extension RoomEngine {
         update { $0.micLive = true }
         defer { update { $0.micLive = false } }
         while isRunning(l.run) {
+            if shared.withLock({ $0.captureRevoked }) { return cancelRevoked(claim) }
             if shared.withLock({ $0.endCaptureFor }) == utt {
                 m.endNow(.server)
                 break
             }
             let n = l.mic.read(&l.frame)
+            // A revoke that landed while the frame was read: not sent.
+            if shared.withLock({ $0.captureRevoked }) { return cancelRevoked(claim) }
             if n == RoomMic.mutedRead {
                 // Muted mid-command: the turn is CANCELLED, never sent for
                 // transcription (no utterance_end). The core drops the

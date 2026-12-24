@@ -294,6 +294,14 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         XCTAssertGreaterThan(asked, 1)
         XCTAssertGreaterThanOrEqual(second, 0.9, "the cooldown is one second")
         XCTAssertEqual(.int(2), claimFrames(socket).last?["claim"])
+        // The stand-down closed its quiet stream: its keep and end are stale.
+        socket.say(#"{"type":"capture_keep","claim":1,"turn":"t1"}"#)
+        socket.say(#"{"type":"end_capture","claim":1}"#)
+        socket.say(#"{"type":"room","room":{"room_id":"kitchen","name":"Kitchen","shared":false,"claim":false}}"#)
+        waitFor("the frames behind it were handled") { !r.engine.shared.withLock { $0.roomClaim } }
+        XCTAssertFalse(r.engine.claims.kept)
+        XCTAssertFalse(r.engine.claims.stopped)
+        XCTAssertFalse(r.engine.claims.quietActive)
         XCTAssertNil(socket.first("quiet_end"), "a stand-down sends nothing")
         XCTAssertNil(socket.first("utterance_start"))
         XCTAssertEqual(0, r.clips.chimes)
@@ -386,6 +394,29 @@ final class RoomWakeClaimEngineTests: XCTestCase {
     }
 
     // MARK: - a quiet answer that comes late
+
+    func testAQuietGrantDuringTheCaptureStopsTheAudioAndSendsOneQuietEnd() throws {
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
+        let socket = try up(r, held: false)
+        // A long command, so the capture is still running when the answer comes.
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 3_000)
+        waitFor("utterance_start") { socket.first("utterance_start") != nil }
+        waitFor("audio on its way") { socket.binaries >= 3 }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":2000}"#)
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        waitFor("listening again") { r.engine.status.phase == .listening && !r.engine.status.micLive }
+        let sent = socket.binaries
+        let end = try XCTUnwrap(socket.first("quiet_end"))
+        XCTAssertEqual(.int(1), end["claim"])
+        XCTAssertEqual(.int(0), end["frames"])
+        XCTAssertEqual(.string("stopped"), end["reason"])
+        XCTAssertEqual(1, socket.all("quiet_end").count, "exactly once")
+        XCTAssertNil(socket.first("utterance_end"), "the turn is cancelled, not sent for transcription")
+        // Nothing goes out after it: the audio stopped with the revoke.
+        XCTAssertEqual(sent, socket.binaries)
+        XCTAssertEqual(1, socket.all("quiet_end").count)
+    }
 
     func testAQuietGrantAfterFailingOpenCancelsTheTurnAndClosesTheQuietStream() throws {
         let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)

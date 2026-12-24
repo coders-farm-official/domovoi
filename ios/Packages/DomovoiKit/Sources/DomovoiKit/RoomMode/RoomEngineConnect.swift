@@ -277,13 +277,38 @@ extension RoomEngine {
         update { $0.place = place }
     }
 
-    /// A grant that comes after the phone failed open and says `quiet` ends
-    /// that capture (the core drops it anyway).
+    /// A grant that comes after the phone failed open and says `quiet`
+    /// revokes the turn: another device owns it. A capture in progress stops
+    /// at its next frame, sends no more audio and closes the core's quiet
+    /// stream for this phone with `quiet_end` (``RoomEngine/cancelRevoked(_:)``,
+    /// from the listening thread). Android ends it as a server end and sends
+    /// no `quiet_end` there; the iPhone sends it, once, because the core holds
+    /// a quiet stream for this phone until it hears it (the core ignores a
+    /// `quiet_end` it has no stream for). Before the capture starts,
+    /// ``WakeClaimBook/revoked(_:)`` is asked instead.
     func onWakeGrant(_ grant: RoomWakeGrant) {
         guard let late = claims.onGrant(grant) else { return }
         shared.withLock { s in
-            if let utt = s.captureUtt, s.captureClaim == late { s.endCaptureFor = utt }
+            if s.captureUtt != nil, s.captureClaim == late { s.captureRevoked = true }
         }
+    }
+
+    /// The revoked capture is over: no `utterance_end` (the core drops the
+    /// half-heard audio at the next `utterance_start`, as after Mute), and
+    /// the one `quiet_end` for the claim, whichever path saw the revoke
+    /// first. Music: the chime and the music stop have already happened when
+    /// a late revoke is seen; as Android does, the music is NOT resumed (the
+    /// core's own `music_start` brings it back when it wants it).
+    func cancelRevoked(_ claim: Int?) -> RoomCaptureOutcome {
+        let once: Bool = shared.withLock { s in
+            s.captureUtt = nil
+            s.captureRevoked = false
+            guard let claim, s.quietEndSentFor != claim else { return false }
+            s.quietEndSentFor = claim
+            return true
+        }
+        if once, let claim { send(RoomProtocol.quietEnd(claim: claim, frames: 0, reason: WakeClaim.stopped)) }
+        return .cancelled
     }
 
     func onError(reason: String?, code: String?) {
