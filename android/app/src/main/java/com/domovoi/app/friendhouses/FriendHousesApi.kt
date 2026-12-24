@@ -75,6 +75,9 @@ data class FhStatus(
      *  file closed after failed tries, a friend house that removed this one
      *  (`unfriended`). Raw, likewise. */
     val notice: JsonElement? = null,
+    /** Every notice not yet dismissed, newest first, each like [notice]
+     *  ([fhNotices]); absent on an older server. Raw, likewise. */
+    val notices: JsonElement? = null,
 )
 
 /** One of the week's trust changes: `kind` is `friend` (a new friend
@@ -118,7 +121,15 @@ data class FhFriend(
     /** A close friend: Domovoi keeps an eye on whether their house is on.
      *  False from a house that has no close friends at all. */
     val close: Boolean = false,
+    /** Accepted here, an accept still being sent, and their house hasn't
+     *  confirmed it ([fhTrue]); absent on an older server. */
+    val unconfirmed: JsonElement? = null,
 )
+
+/** A server flag: true only for the JSON boolean `true`. Absent (an older
+ *  house), null or any other value is false, and never fails the read. */
+fun fhTrue(value: JsonElement?): Boolean =
+    (value as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
 
 @Serializable
 data class FhFriends(
@@ -310,6 +321,9 @@ object FhPaths {
     /** POST (household): one on-demand "is this house on?". */
     fun checkFriend(id: String): String = "${friend(id)}/check"
 
+    /** DELETE (admin): dismiss every notice. */
+    const val NOTICE = "$STATUS/notice"
+
     /** POST (admin): clear the one-time close-friends note. */
     const val CLOSE_NOTE_DISMISS = "$STATUS/close-note/dismiss"
 
@@ -339,6 +353,11 @@ data class FhRequest(
     val code: String? = null,
     val trying: Boolean? = null,
     @SerialName("last_error") val lastError: String? = null,
+    /** Incoming and waiting, from a house already in the friends: their
+     *  house doesn't have the friendship yet ([fhTrue]). */
+    val again: JsonElement? = null,
+    /** Declining it also removes them from the friends ([fhTrue]). */
+    val unconfirmed: JsonElement? = null,
 )
 
 @Serializable
@@ -353,6 +372,10 @@ data class FhBlockedHouse(
 
 @Serializable
 data class FhBlockedList(val blocked: List<FhBlockedHouse> = emptyList())
+
+/** A block's 2xx: the house is blocked. [moving]: this house is moving to
+ *  a new address; [finishing]: the server is still cleaning up. */
+data class FhBlockResult(val moving: Boolean, val finishing: Boolean)
 
 /**
  * The admin routes the phone uses (accept or decline a request, remove,
@@ -378,14 +401,28 @@ class FriendHousesAdminApi(private val api: ApiClient) {
         api.delete(FhPaths.friend(friendId), null, headers, onlyTo = onlyTo)
     }
 
-    /** Block: returns whether the house is moving to a new address. */
-    suspend fun block(friendId: String, keepMessages: Boolean, newAddress: Boolean, headers: Map<String, String>, onlyTo: String): Boolean {
+    /** Block. [house] (their key) lets a newer server block it even when
+     *  the friend's row has just gone; an older one ignores it. */
+    suspend fun block(
+        friendId: String,
+        keepMessages: Boolean,
+        newAddress: Boolean,
+        headers: Map<String, String>,
+        onlyTo: String,
+        house: String? = null,
+    ): FhBlockResult {
         val body = buildJsonObject {
             put("keep_messages", keepMessages)
             put("new_address", newAddress)
+            if (FhPaths.isHouseKey(house)) put("house", house)
         }
         val r = api.post(FhPaths.blockFriend(friendId), body, headers, onlyTo = onlyTo) as? JsonObject
-        return (r?.get("new_address") as? JsonPrimitive)?.content == "true"
+        return FhBlockResult(moving = fhTrue(r?.get("new_address")), finishing = fhTrue(r?.get("finishing")))
+    }
+
+    /** Dismiss every notice (all of them, not only the one shown). */
+    suspend fun dismissNotices(headers: Map<String, String>, onlyTo: String) {
+        api.delete(FhPaths.NOTICE, null, headers, onlyTo = onlyTo)
     }
 
     suspend fun unblock(house: String, headers: Map<String, String>, onlyTo: String) {
