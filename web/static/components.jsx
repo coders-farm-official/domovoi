@@ -509,14 +509,18 @@ const announceInternetChange = (access) => {
 /* ── The player's queue follows the song playing ────────────────────────
  * The same rule as the Android app (PlayerSheetLayout.queueFollows): when
  * the song changes and its row is out of view, the list moves to it, one
- * row kept above. Never once the person has scrolled the list themselves
- * (until the list is shown again), nor while they hold a row. Only the
+ * row kept above. Never while they hold a row or are in the search box,
+ * nor after they scrolled the list themselves until it is shown again or
+ * has been left alone for QUEUE_FOLLOW_PAUSE_MS. Only the
  * list's own box scrolls: scrollIntoView would move the whole player and
  * push the buttons off a phone's screen. */
 const QUEUE_SCROLL_BOXES = '.q-panel-body, .q-panel .q-room-view, .mp-panel';
 const _QUEUE_SCROLL_KEYS = ['PageUp', 'PageDown', 'Home', 'End'];
+/* How long a scrolled list stays put after the person's last touch (the
+ * phone apps wait as long). */
+const QUEUE_FOLLOW_PAUSE_MS = 20000;
 const useQueueFollow = (rowRef, playingKey, playingRow, dragFrom) => {
-  const scrolled = React.useRef(false);
+  const touchedAt = React.useRef(null);   // the last scroll by hand
   const watched = React.useRef(null);   // { box, off }
   React.useEffect(() => () => { if (watched.current) watched.current.off(); }, []);
   React.useEffect(() => {
@@ -526,15 +530,22 @@ const useQueueFollow = (rowRef, playingKey, playingRow, dragFrom) => {
     if (!box) return;
     if (!watched.current || watched.current.box !== box) {
       if (watched.current) watched.current.off();
-      const mark = () => { scrolled.current = true; };
+      const mark = () => { touchedAt.current = Date.now(); };
       // A press on the box itself is a press on its scrollbar.
       const press = (e) => { if (e.target === box) mark(); };
       const key = (e) => { if (_QUEUE_SCROLL_KEYS.includes(e.key)) mark(); };
-      const on = [['wheel', mark], ['touchmove', mark], ['pointerdown', press], ['keydown', key]];
+      // The 20 s run from the finger lifting; a tap on an unscrolled list is
+      // not a scroll.
+      const lift = () => { if (touchedAt.current != null) mark(); };
+      const on = [['wheel', mark], ['touchmove', mark], ['touchend', lift], ['pointerdown', press],
+        ['pointerup', press], ['keydown', key]];
       on.forEach(([type, fn]) => box.addEventListener(type, fn, { passive: true }));
       watched.current = { box, off: () => on.forEach(([type, fn]) => box.removeEventListener(type, fn)) };
     }
-    if (scrolled.current || dragFrom.current != null) return;
+    if (dragFrom.current != null) return;
+    if (touchedAt.current != null && Date.now() - touchedAt.current < QUEUE_FOLLOW_PAUSE_MS) return;
+    const at = typeof document !== 'undefined' ? document.activeElement : null;
+    if (at && at.classList && at.classList.contains('mp-q-search')) return;
     const b = box.getBoundingClientRect();
     const r = row.getBoundingClientRect();
     if (r.top >= b.top && r.bottom <= b.bottom) return;

@@ -5,7 +5,8 @@
   (web/static/player.jsx PlaybackProvider).
 * The player's queue follows the song playing, as the Android app's does
   (components.jsx useQueueFollow): only when its row is out of view, never
-  once the person has scrolled the list or while they hold a row.
+  while the person holds a row or is in the search box, and not for 20 s
+  after they scrolled the list.
 
 Driven through domovoi/tests/jsx_interact_harness.js, with the audio and
 data stubs of test_web_player_cast. No DB; needs ``node``.
@@ -69,6 +70,9 @@ window.__box = {
   addEventListener: (t, fn) => { window.__listeners[t] = fn; },
   removeEventListener: (t) => { delete window.__listeners[t]; },
 };
+window.__now = 1000000;
+Date.now = () => window.__now;
+document.activeElement = null;
 window.__row = {
   closest: () => window.__box,
   getBoundingClientRect: () => ({ top: window.__rowTop, bottom: window.__rowTop + 48, height: 48 }),
@@ -141,6 +145,25 @@ SCENARIOS = {
         "W().__listeners.pointerdown?.({ target: {} }); const onARow = song(6);"
         "W().__listeners.pointerdown?.({ target: box() }); return { onARow, onTheBar: song(7) };"
     ),
+    "left_alone": _rows(
+        "W().__listeners.wheel?.({}); W().__now += 19999; const early = song(6);"
+        "W().__now += 1; return { early, after: song(7) };"
+    ),
+    "each_scroll_counts_anew": _rows(
+        "W().__listeners.wheel?.({}); W().__now += 15000; W().__listeners.touchmove?.({});"
+        "W().__now += 15000; return { at30: song(6) };"
+    ),
+    "held_or_searching_after_the_wait": _rows(
+        "W().__listeners.wheel?.({}); W().__now += 60000;"
+        "rows()[0].props.onDragStart?.(); const held = song(6); rows()[0].props.onDragEnd?.();"
+        "h.global('document').activeElement = { classList: { contains: (c) => c === 'mp-q-search' } };"
+        "const searching = song(7); h.global('document').activeElement = null;"
+        "return { held, searching, neither: song(8) };"
+    ),
+    "searching_without_a_scroll": _rows(
+        "h.global('document').activeElement = { classList: { contains: (c) => c === 'mp-q-search' } };"
+        "return { searching: song(6) };"
+    ),
     "holding_a_row": _rows(
         "rows()[0].props.onDragStart?.(); const held = song(6);"
         "rows()[0].props.onDragEnd?.(); return { held, letGo: song(7) };"
@@ -190,6 +213,16 @@ def test_the_queue_moves_to_the_playing_row_when_it_is_out_of_view(driven) -> No
 def test_a_list_scrolled_by_hand_is_left_alone(driven) -> None:
     assert driven["scrolled_by_hand"] == {"next": 0, "after": 0}
     assert driven["scrollbar"] == {"onARow": 352, "onTheBar": 0}
+
+
+def test_a_scrolled_list_is_followed_again_after_20_seconds_alone(driven) -> None:
+    assert driven["left_alone"] == {"early": 0, "after": 352}
+    assert driven["each_scroll_counts_anew"] == {"at30": 0}
+
+
+def test_no_following_under_a_held_row_or_a_search(driven) -> None:
+    assert driven["held_or_searching_after_the_wait"] == {"held": 0, "searching": 0, "neither": 352}
+    assert driven["searching_without_a_scroll"] == {"searching": 0}
 
 
 def test_the_queue_stays_while_a_row_is_held(driven) -> None:
