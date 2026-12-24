@@ -1209,13 +1209,6 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             setPhase(Phase.LISTENING)
             return
         }
-        // Failed open, then the answer came after all, and it is quiet:
-        // another device owns the turn, so this one goes idle.
-        if (claims.revoked(claim)) {
-            e.wake.reset()
-            setPhase(Phase.LISTENING)
-            return
-        }
         val ack = CaptureMachine.ackFields(greeting?.name, ackBeforeCapture = true)
         var trigger = firstTrigger
         var preSpeech: Int? = null
@@ -1286,6 +1279,15 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         captureClaim = claim
         captureUtt = utt
         endCaptureFor = null
+        // Failed open, then the answer came after all, and it is quiet:
+        // another device owns the turn, so nothing is captured. The core
+        // holds a quiet stream for this phone, which is closed here. Asked
+        // only now: a grant from this line on sees the capture above.
+        if (claim != null && claims.revoked(claim)) {
+            captureUtt = null
+            send(RoomProtocol.quietEnd(claim, 0, WakeClaim.STOPPED))
+            return CaptureOutcome.CANCELLED
+        }
         responseEndSeen = false
         expectFollowup = false
         e.vad.reset()

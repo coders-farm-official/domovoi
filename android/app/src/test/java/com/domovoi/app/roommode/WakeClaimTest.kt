@@ -162,5 +162,13 @@ class WakeClaimTest {
         assertTrue(turn.indexOf("claimWake(") in 0 until turn.indexOf("turnAfterWake("))
         assertFalse("music.stop()" in turn)
         assertTrue("ready && roomClaim && WakeClaim.ABILITY in features" in src)
+        // A late `quiet` is looked for after the capture is there to be
+        // ended, and before `utterance_start`; the core's quiet stream is
+        // closed then.
+        val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
+        val asked = capture.indexOf("claims.revoked(claim)")
+        assertTrue(asked > capture.indexOf("endCaptureFor = null"))
+        assertTrue(asked < capture.indexOf("utteranceStart("))
+        assertTrue("send(RoomProtocol.quietEnd(claim, 0, WakeClaim.STOPPED))" in capture)
     }
 }
