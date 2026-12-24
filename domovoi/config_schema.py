@@ -1455,7 +1455,7 @@ def coerce_and_validate(spec: FieldSpec, value: object) -> object:
     if t == "bool":
         if isinstance(value, bool):
             return value
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float)) and math.isfinite(value):
             return bool(value)
         if isinstance(value, str):
             v = value.strip().lower()

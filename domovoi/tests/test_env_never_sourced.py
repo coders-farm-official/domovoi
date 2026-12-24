@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[2]
 # A file whose name is, or ends in, ".env"; or a variable that names one.
 _FILE = r"""["']?(?:[^\s"';&|`)]*\.env(?![\w.-])|\$\{?\w*(?i:env_?file)\w*\}?)"""
 # Where a shell command can start.
-_START = r"""(?:^\s*(?:\$\s+|-\s+)?|&&\s*|\|\|\s*|[;({`]\s*|-l?c\s+["']|\b(?:then|do|RUN)\s+)"""
+_START = r"""(?:^\s*(?:\$\s+|-\s+)?|&&\s*|\|\|\s*|[;({`]\s*|-l?c\s+["']|[=,(\[]\s*["']|\b(?:then|do|RUN)\s+)"""
 _SOURCES = re.compile(
     rf"""{_START}(?:source|\.)\s+{_FILE}"""
     r"""|\beval\b.*\.env(?![\w.-])"""
@@ -42,6 +42,8 @@ def sources_env(line: str) -> bool:
     "export $(grep -v '^#' domovoi/.env | xargs)",
     'eval "$(cat domovoi/.env)"',
     "run `source .env` first",
+    'let script = ". domovoi/.env; exec x"',
+    '["sh", "-c", ". domovoi/.env"]',
 ])
 def test_the_check_sees_a_shell_reading_the_file(line: str) -> None:
     assert sources_env(line)

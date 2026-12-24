@@ -122,6 +122,13 @@ def test_numbers_that_are_not_finite_are_refused(bad: str) -> None:
             coerce_and_validate(spec, bad)
 
 
+def test_nan_is_not_true() -> None:
+    spec = next(s for s in FIELD_BY_NAME.values() if s.type == "bool")
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="true or false"):
+            coerce_and_validate(spec, bad)
+
+
 class _Demo(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="DEMO_")
     name: str = "a"
