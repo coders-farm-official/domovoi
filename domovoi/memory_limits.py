@@ -68,8 +68,11 @@ def _counter(path: Path, key: str) -> int | None:
 
 
 def _ollama_events() -> Path:
+    from domovoi.model_slots import ollama_is_local
+
     inside = CGROUP_ROOT / SLICE / "ollama.service" / "memory.events"
-    if inside.is_file():
+    # An Ollama on another computer: a local one is somebody else's.
+    if inside.is_file() or not ollama_is_local():
         return inside
     return CGROUP_ROOT / "system.slice" / "ollama.service" / "memory.events"
 
@@ -156,11 +159,15 @@ def not_limited_reason() -> str | None:
         return None
     if _vm_capped_by_its_host():
         return None
-    cannot = "This computer can't limit Domovoi's memory use; Domovoi works as before"
-    if not (CGROUP_ROOT / "cgroup.controllers").is_file():
-        return cannot
     if f"/{SLICE}/" not in mine:
         return "Domovoi's memory use isn't limited on this computer"
-    wanted = "\nMemoryMax=" in (_read(UNIT_DIR / SLICE) or "")
-    limit = (_read(CGROUP_ROOT / SLICE / "memory.max") or "max").strip()
-    return cannot if wanted and limit == "max" else None
+    if "\nMemoryMax=" not in (_read(UNIT_DIR / SLICE) or ""):
+        return None
+    # systemd applies MemoryMax= on the old cgroup layout (v1) too.
+    if (CGROUP_ROOT / "cgroup.controllers").is_file():
+        limit = (_read(CGROUP_ROOT / SLICE / "memory.max") or "max").strip()
+        limited = limit != "max"
+    else:
+        old = (_read(CGROUP_ROOT / "memory" / SLICE / "memory.limit_in_bytes") or "").strip()
+        limited = old.isdigit() and int(old) < 2**60
+    return None if limited else "This computer can't limit Domovoi's memory use; Domovoi works as before"

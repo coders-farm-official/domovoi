@@ -1586,11 +1586,35 @@ runs out (`OOMScoreAdjust`, higher goes first):
 | `domovoi-core.service` | 300 | With what it runs (ffmpeg, printing). The wait between restarts grows to 30 seconds. |
 | `domovoi-web.service` | 100 | The dashboard goes last, so it can say what happened. |
 
-`sshd` and the desktop's programs score lower than all of these. The
-containers are outside the slice and have their own ceilings: the database
+**Which Ollama.** The address the core uses (`OLLAMA_URL`) decides:
+
+- this computer, port 11434, and `ollama.service` runs
+  `/usr/local/bin/ollama serve` (the installer's unit, and the same unit
+  ollama.com's script writes): the row above;
+- this computer, but run another way (a distro or snap package, another
+  port, started by hand): Domovoi doesn't touch it. The core and dashboard
+  score 0 instead, so the kernel goes by size and ends the model, not the
+  core. That Ollama is outside the slice, so the limit doesn't cover it;
+- another computer: no Ollama here is touched.
+
+A change of address takes effect at the next update or restart from the
+dashboard.
+
+**What ranks where.** `sshd` is never picked. The desktop's programs are not
+all below Domovoi: Ubuntu's desktop gives apps and browser tabs scores of
+about 100 to 300, so when the whole computer runs out, one of them can be
+ended before the dashboard or about when the core would be. The AI and
+document jobs rank above them. The house's own limit ends only what is in
+the slice.
+
+The containers are outside the slice and have their own ceilings: the database
 2 GB, the search helper 1 GB, chat voice mode's Letta 2 GB, each room's
 player 1 GB, Friend Houses' 192 to 256 MB; wake-word training already
-limits itself to what the computer can spare.
+limits itself to what the computer can spare. A process ended inside a
+container is not reported by the message below.
+
+The restart waits grow with each automatic restart, and as far as we know
+only a restart by hand (or an update, or a reboot) starts the count again.
 
 **When the limit bites**, the house says so for a week, on Home and in
 Settings → System → Health: "AI was stopped because this computer ran out of
@@ -1606,8 +1630,12 @@ tighter than before; only the order and the restart delays apply.
 `/etc/systemd/system/domovoi.slice.d/90-local.conf` with `[Slice]` and
 `MemoryMax=12G`, then `sudo systemctl daemon-reload`; updates leave it alone.
 `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in `/etc/default/domovoi-update` takes the
-limits out at the next update. On a system that can't apply a memory limit
-(cgroup version 1), Domovoi runs as before and Health says so.
+limits out at the next update or restart from the dashboard, which restarts
+the core, the dashboard and, if it had Domovoi's settings, Ollama; no reboot
+is needed. The containers' ceilings stay. On a system that doesn't apply the
+limit, Domovoi runs as before and Health says so. On the old cgroup layout
+(version 1) systemd applies the limit, but the house can't tell why something
+stopped.
 
 `systemctl status domovoi.slice` shows what the house uses now;
 `cat /sys/fs/cgroup/domovoi.slice/memory.events` what the kernel has done.
