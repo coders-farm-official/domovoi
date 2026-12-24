@@ -12,12 +12,6 @@ import XCTest
 @MainActor
 final class MusicCoverVersionTests: XCTestCase {
 
-    static let repositoryRoot: URL = {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { url = url.deletingLastPathComponent() }
-        return url
-    }()
-
     private let server = "http://10.0.0.42:6369"
 
     override func setUp() {
@@ -104,13 +98,6 @@ final class MusicCoverVersionTests: XCTestCase {
         XCTAssertEqual("with C", MusicCredits.with(artist: "Main feat. Guest", artists: ["Main", "GUEST", "C"]))
         XCTAssertEqual("A · with B, C", MusicCredits.artistLine("A", credits: "with B, C"))
         XCTAssertEqual("A", MusicCredits.artistLine("A", credits: ""))
-
-        let jsx = try String(
-            contentsOf: Self.repositoryRoot.appendingPathComponent("web/static/components.jsx"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(jsx.contains("`\(MusicCredits.lead)${extra.join('\(MusicCredits.joiner)')}`"))
-        XCTAssertTrue(jsx.contains("!shown.includes(n.trim().toLowerCase())"))
     }
 
     // MARK: - the versions heard

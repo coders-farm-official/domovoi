@@ -78,13 +78,4 @@ final class UninstallFinalPageTests: XCTestCase {
         XCTAssertEqual(args(LaunchdJobState(state: "not running", pid: 999, lastExit: nil), ownPid: 999), [], "never this very process")
         XCTAssertEqual(args(LaunchdJobState(state: nil, pid: nil, lastExit: nil)), [], "an answer it can't read: left alone")
     }
-
-    /// The app sends what the tests above parse (not a copy of it).
-    func testTheAppSendsItsOwnAccount() throws {
-        let src = try String(contentsOf: macDir.appendingPathComponent("Sources/Domovoi/SetupModel.swift"), encoding: .utf8)
-        XCTAssertTrue(src.contains("SetupCommands.uninstall(removeEverything: removeEverything, forUID: getuid())"))
-        let menu = try String(contentsOf: macDir.appendingPathComponent("Sources/Domovoi/MenuBar.swift"), encoding: .utf8)
-        XCTAssertTrue(menu.contains("MenuBarQuit.shouldQuit(setupWindowOpen: app?.setupWindow != nil, setupBusy: app?.setupModel.busy == true"))
-        XCTAssertFalse(menu.contains("static func uninstalled("), "the one quit rule is MenuBarQuit's")
-    }
 }

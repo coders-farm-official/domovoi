@@ -6,7 +6,7 @@ import Foundation
 /// (ROOMMODE-MAP §6.0): the owner may later ship it in a low-floor package so
 /// iPhone 6s-X phones can be rooms, and `Synchronization.Mutex` is iOS 18.
 /// `NSLock` is on every iOS; its own `withLock` is iOS 16, so this calls
-/// `lock()` / `unlock()` itself. `RoomModeSourcesTests` keeps `Mutex` out of
+/// `lock()` / `unlock()` itself. `domovoi/tests/test_ios_source_rules.py` keeps `Mutex` out of
 /// this folder.
 public final class RoomLock<Value>: @unchecked Sendable {
     private let lock = NSLock()

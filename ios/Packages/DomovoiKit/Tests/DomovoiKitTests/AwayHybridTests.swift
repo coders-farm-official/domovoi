@@ -239,110 +239,11 @@ final class AwayHybridTests: XCTestCase {
         phoneSide.wipe()
         secret.wipe()
     }
-
-    // MARK: no key material in the public API
-
-    func testNoKeyMaterialIsPublicAPI() throws {
-        // The hybrid file declares nothing public at all.
-        let hybrid = try String(contentsOf: Self.repo.appendingPathComponent(
-            "ios/Packages/DomovoiKit/Sources/DomovoiKit/AwayHybrid.swift"), encoding: .utf8)
-        let publicLines = hybrid.split(separator: "\n").filter {
-            $0.trimmingCharacters(in: .whitespaces).hasPrefix("public ")
-        }
-        XCTAssertEqual(publicLines, [], "AwayHybrid.swift has no public declaration")
-        // Noise's public surface adds only flags and counters, no bytes: the
-        // new members are internal.
-        let noise = try String(contentsOf: Self.repo.appendingPathComponent(
-            "ios/Packages/DomovoiKit/Sources/DomovoiKit/AwayNoise.swift"), encoding: .utf8)
-        for line in noise.split(separator: "\n") where line.contains("hybridTransport") || line.contains("rekey")
-            || line.contains("chainingKey") {
-            XCTAssertFalse(line.trimmingCharacters(in: .whitespaces).hasPrefix("public "), String(line))
-        }
-    }
 }
 
-/// The two DEBUG-only test hooks (DAC2): `DOMOVOI_TEST_NO_PQ` and
-/// `AwayPrefaceTestPolicy.classicOnly`. Release compiles out both, only the
-/// files below may mention them, and nothing outside tests can set them.
+/// The DEBUG-only `DOMOVOI_TEST_NO_PQ` hook's gate. Where the two test hooks
+/// may be named in the source is `domovoi/tests/test_ios_source_rules.py`.
 final class AwayPolicyScanTests: XCTestCase {
-    /// Every `.swift` file of the app's own code (not tests, not build output).
-    private func appSources() throws -> [(path: String, text: String)] {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { url = url.deletingLastPathComponent() }   // .../ios
-        var out: [(String, String)] = []
-        let walker = try XCTUnwrap(FileManager.default.enumerator(atPath: url.path))
-        for case let rel as String in walker where rel.hasSuffix(".swift") {
-            let parts = rel.split(separator: "/").map(String.init)
-            if parts.contains(where: { $0.hasPrefix(".dd") || $0 == ".build" || $0 == "Tests" || $0.hasSuffix("Tests") }) { continue }
-            out.append((rel, try String(contentsOf: url.appendingPathComponent(rel), encoding: .utf8)))
-        }
-        XCTAssertTrue(out.contains { $0.0.hasSuffix("Sources/DomovoiKit/AwayChatClient.swift") }, "the scan found the sources")
-        return out
-    }
-
-    /// The code lines of `text` that contain `needle`, with whether each sits
-    /// inside an active `#if DEBUG` (a stack, so other `#if`s nest correctly;
-    /// `#else` of a DEBUG block is not DEBUG). Comments are skipped.
-    private func uses(of needle: String, in text: String) -> [(line: String, debug: Bool)] {
-        var stack: [Bool] = []
-        var found: [(String, Bool)] = []
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let t = raw.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("#if") { stack.append(t == "#if DEBUG") }
-            else if t.hasPrefix("#else") || t.hasPrefix("#elseif") { if !stack.isEmpty { stack[stack.count - 1] = false } }
-            else if t.hasPrefix("#endif") { if !stack.isEmpty { stack.removeLast() } }
-            else if t.contains(needle), !t.hasPrefix("//") { found.append((t, stack.contains(true))) }
-        }
-        return found
-    }
-
-    func testClassicOnlySwitchIsDebugOnlyAndOnlyInTheSession() throws {
-        var files: [String] = []
-        for (path, text) in try appSources() {
-            let hits = uses(of: "AwayPrefaceTestPolicy", in: text)
-            if !hits.isEmpty { files.append((path as NSString).lastPathComponent) }
-            for h in hits { XCTAssertTrue(h.debug, "outside #if DEBUG: \(h.line)") }
-        }
-        XCTAssertEqual(files, ["AwayChatClient.swift"])
-    }
-
-    func testClassicOnlyIsNeverSetInTheAppSources() throws {
-        // Reads are fine (the session reads it). A write is `classicOnly =`
-        // (not `==`), and the only one allowed is the property's own setter.
-        let write = try NSRegularExpression(pattern: #"classicOnly\s*=(?!=)"#)
-        for (path, text) in try appSources() {
-            for h in uses(of: "classicOnly", in: text) {
-                let r = NSRange(h.line.startIndex..., in: h.line)
-                guard write.firstMatch(in: h.line, range: r) != nil else { continue }
-                let isOwnStorage = h.line.contains("_classicOnly")   // the enum's backing store and setter
-                XCTAssertTrue(isOwnStorage && path.hasSuffix("AwayChatClient.swift"), "\(path): \(h.line)")
-            }
-            // Nothing outside the enum's own file even names the storage.
-            if !path.hasSuffix("AwayChatClient.swift") {
-                XCTAssertTrue(uses(of: "classicOnly", in: text).isEmpty, path)
-            }
-        }
-    }
-
-    func testNoPqEnvHookIsReadOnlyInAwayHybridInsideDebug() throws {
-        var files: [String] = []
-        for (path, text) in try appSources() {
-            let hits = uses(of: "DOMOVOI_TEST_NO_PQ", in: text)
-            if !hits.isEmpty { files.append((path as NSString).lastPathComponent) }
-            for h in hits { XCTAssertTrue(h.debug, "outside #if DEBUG: \(h.line)") }
-        }
-        XCTAssertEqual(files, ["AwayHybrid.swift"])
-    }
-
-    func testTheEnvHookIsGatedByTheTestBundleCheck() throws {
-        let text = try XCTUnwrap(appSources().first { $0.path.hasSuffix("AwayHybrid.swift") }).text
-        // The read goes through the factored gate, which needs XCTestCase loaded.
-        XCTAssertTrue(text.contains("testNoPqHookActive(environment:"))
-        XCTAssertTrue(text.contains(#"NSClassFromString("XCTestCase") != nil"#))
-        XCTAssertFalse(text.contains(#"environment["DOMOVOI_TEST_NO_PQ"] == "1" { return false }"#),
-                       "no ungated read")
-    }
-
     func testTheGateNeedsBothTheVariableAndATestBundle() {
         let on = ["DOMOVOI_TEST_NO_PQ": "1"]
         XCTAssertTrue(AwayPq.testNoPqHookActive(environment: on, underXCTest: true))
