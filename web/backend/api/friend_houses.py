@@ -111,6 +111,9 @@ async def _body(request: Request, model: type[BaseModel]) -> dict[str, Any]:
 class SettingsBody(BaseModel):
     house_name: str | None = None
     invite_days: int | None = None
+    max_friends: int | None = None
+    confirm_many_friends: bool | None = None
+    accept_untested_friends: bool | None = None
 
 
 class InviteBody(BaseModel):

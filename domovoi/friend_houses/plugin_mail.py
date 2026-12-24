@@ -316,6 +316,19 @@ async def lock_friend_for_delete(s, friend_id: str) -> None:
                     {"i": friend_id})
 
 
+async def lock_friend_to_remove(s, friend_id: str) -> None:
+    """For a transaction that removes a friend and also needs the house's
+    state row (a removal with its notice, a replacing accept, a block): every
+    level of the lock order up to that row, taken before anything else is
+    touched: the friend ``FOR UPDATE``, its pairs, its sender row, the state
+    row."""
+    await lock_friend_for_delete(s, friend_id)
+    await lock_pairs(s, "friend_id = :i", {"i": friend_id})
+    await s.execute(text("SELECT 1 FROM friend_houses_plugin_sender WHERE friend_id = :i FOR UPDATE"),
+                    {"i": friend_id})
+    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+
+
 async def lock_pairs(s, where: str, params: dict[str, Any] | None = None) -> list[tuple[str, str]]:
     """Lock the pair rows matching ``where`` ``FOR NO KEY UPDATE``, in
     ``(friend_id, slug)`` order (lock order level 2); their keys."""
@@ -749,6 +762,19 @@ def _transient(exc: BaseException) -> bool:
         if e is not None and (getattr(e, "sqlstate", None) or getattr(e, "pgcode", None)) in _TRANSIENT_SQLSTATES:
             return True
     return False
+
+
+async def retry_transient(run):
+    """``await run()``, a whole transaction, tried again when the database
+    rolled it back for a deadlock or a serialization failure. ``run`` must do
+    nothing outside the database."""
+    for attempt in range(1, STORE_TRIES + 1):
+        try:
+            return await run()
+        except Exception as exc:  # noqa: BLE001 — anything else is raised as it was
+            if attempt >= STORE_TRIES or not _transient(exc):
+                raise
+            log.info("Friend Houses: the database asked to try again")
 
 
 async def _store_or_unavailable(event: dict) -> str | tuple[str, int] | None:

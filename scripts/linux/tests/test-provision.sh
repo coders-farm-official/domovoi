@@ -220,6 +220,7 @@ build_origin() {
   cp "$REAL_REPO/scripts/linux/cache-trim.py" "$o/scripts/linux/cache-trim.py"
   cp "$REAL_REPO/scripts/linux/ollama-parallel.py" "$o/scripts/linux/ollama-parallel.py"
   cp "$REAL_REPO/scripts/linux/fh-firewall.sh" "$o/scripts/linux/fh-firewall.sh"
+  cp "$REAL_REPO/scripts/linux/memory-limits.sh" "$o/scripts/linux/memory-limits.sh"
   # The real helpers: provision.sh runs them from the checkout, under the
   # same harness root.
   cp "$REAL_REPO/scripts/linux/os-jobs.sh" "$o/scripts/linux/os-jobs.sh"
@@ -3761,6 +3762,53 @@ case_cache_trim_installed() {
   end_case
 }
 
+# The memory limits (docs/LINUX_HOST.md, "Memory limits"): the units step
+# writes domovoi.slice (sized from MemTotal: the fixture's 64000 MiB less
+# 4096) and a drop-in each for Ollama, the core, the dashboard and the
+# document workers; a second run skips it; DOMOVOI_MANAGE_MEMORY_LIMITS=0
+# takes them out; a WSL distro gets no limit of its own, only the order.
+case_memory_limits_installed() {
+  new_case memory_limits_installed --bare
+  local units=$ROOT/etc/systemd/system
+  run_prov --internet always --timezone Etc/UTC --skip-models
+  check "exit 0" eq "$RC" 0
+  check "the slice's limit" has_line "$units/domovoi.slice" "MemoryMax=59904M"
+  check "its swap limit" has_line "$units/domovoi.slice" "MemorySwapMax=4096M"
+  check "the core is in it" has_line "$units/domovoi-core.service.d/60-domovoi-memory.conf" "Slice=domovoi.slice"
+  check "Ollama goes first" has_line "$units/ollama.service.d/60-domovoi-memory.conf" "OOMScoreAdjust=800"
+  check "a killed model does not stop Ollama" has_line "$units/ollama.service.d/60-domovoi-memory.conf" "OOMPolicy=continue"
+  check "Ollama restarted into it" called "systemctl try-restart ollama.service"
+  check "the record Health reads" has_line "$ROOT/var/lib/domovoi-memory-limits/ollama" "own"
+  run_prov --internet always --timezone Etc/UTC --skip-models
+  check "second run: units skipped" eq "$(state_of units)" skip
+  mkdir -p "$ROOT/etc/default"
+  printf 'DOMOVOI_MANAGE_MEMORY_LIMITS=0\n' >"$ROOT/etc/default/domovoi-update"
+  run_prov --internet always --timezone Etc/UTC --skip-models
+  check "opted out: removed" absent "$units/domovoi.slice"
+  check "and the drop-in" absent "$units/ollama.service.d/60-domovoi-memory.conf"
+  end_case
+}
+
+# The address .env holds is what decides (here: another computer).
+case_memory_limits_go_by_the_env_address() {
+  new_case memory_limits_go_by_the_env_address
+  run_prov "${wsl_args[@]}" --ollama-url http://192.0.2.7:11434 --skip-models
+  check "exit 0" eq "$RC" 0
+  check "recorded as another computer's" has_line "$ROOT/var/lib/domovoi-memory-limits/ollama" "remote"
+  check "no Ollama drop-in" absent "$ROOT/etc/systemd/system/ollama.service.d/60-domovoi-memory.conf"
+  end_case
+}
+
+case_memory_limits_wsl_has_no_cap() {
+  new_case memory_limits_wsl_has_no_cap
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  check "the slice is there" test -f "$ROOT/etc/systemd/system/domovoi.slice"
+  check "with no limit" eq "$(grep -c '^MemoryMax=' "$ROOT/etc/systemd/system/domovoi.slice")" 0
+  check "the order still set" has_line "$ROOT/etc/systemd/system/domovoi-web.service.d/60-domovoi-memory.conf" "OOMScoreAdjust=100"
+  end_case
+}
+
 # Friend Houses' firewall (2026-11-17, threat-model finding 22): the units
 # step installs root's copy of the script and its unit, enables and starts
 # it, once; an edited copy is put back; DOMOVOI_MANAGE_FH_FIREWALL=0 leaves
@@ -6843,6 +6891,9 @@ CASES=(
   case_ollama_parallel_installed
   case_ollama_parallel_owned_by_the_core
   case_ollama_parallel_opt_out
+  case_memory_limits_installed
+  case_memory_limits_go_by_the_env_address
+  case_memory_limits_wsl_has_no_cap
   case_fh_firewall_installed
   case_fh_firewall_opt_out
   case_starts_do_not_block_on_ready

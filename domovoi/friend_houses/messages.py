@@ -133,6 +133,10 @@ async def send(friend_id: str, body: str) -> dict[str, Any]:
     if keys is None:
         raise MessageError("Friend Houses isn't set up on this house yet.")
     async with _db() as s:
+        # Held before the state row (_next_seq): the insert below needs it
+        # anyway, and a removal under way holds it while it asks for that row.
+        await s.execute(text("SELECT 1 FROM friend_houses_friends WHERE id = :i FOR KEY SHARE"),
+                        {"i": friend_id})
         friend = await store.friend(s, friend_id)
         if friend is None or friend.state != "active":
             raise MessageError("That house isn't a friend any more.")

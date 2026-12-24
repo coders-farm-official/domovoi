@@ -395,8 +395,37 @@ def test_a_late_quiet_answer_before_the_capture_skips_it(monkeypatch):
         # No capture was running: nothing to end, the mic loop checks it.
         assert not sat._end_capture.is_set()
         assert sat._claims.revoked(sat._owner_claim)
+        _sent(sat, loop)   # the claim itself
+        # ...and closes the quiet stream the core holds for this device.
+        assert sat._drop_revoked_wake() is True
+        assert _sent(sat, loop) == [
+            {"type": "quiet_end", "claim": 1, "frames": 0, "reason": "stopped"}]
+        assert sat._owner_claim is None
+        assert sat._drop_revoked_wake() is False
+        assert _sent(sat, loop) == []
     finally:
         loop.close()
+
+
+def test_a_late_quiet_answer_between_the_start_and_the_capture_ends_it(monkeypatch):
+    sat, loop = _claiming(monkeypatch, [*W, USER], [None])
+    try:
+        assert sat._wait_for_wake(_Oww()) is True
+        sat._begin_utterance("wake_word")
+        sat._handle_text_frame({**RT["grant_quiet"], "claim": 1})
+        ended: list[bool] = []
+        sat._capture = lambda *a, **k: ended.append(sat._end_capture.is_set()) or True
+        assert sat._stream_capture([]) is True
+        assert ended == [True]
+    finally:
+        loop.close()
+
+
+def test_the_mic_loop_closes_the_core_stream_for_a_revoked_wake():
+    # The loop itself needs a microphone: its two ways out of a wake.
+    source = Path(client.__file__).read_text(encoding="utf-8")
+    loop = source.split("woke = self._wait_for_wake(oww)", 1)[1].split("self._begin_utterance(", 1)[0]
+    assert loop.count("self._drop_revoked_wake()") == 2
 
 
 def test_a_wake_while_this_device_plays_the_answer_says_barge_in(monkeypatch):

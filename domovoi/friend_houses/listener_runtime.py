@@ -290,6 +290,11 @@ async def _note_built(image_id: str) -> None:
         log.warning("the listener image wasn't recorded for the container guard: %s", e)
 
 
+# Past this many addresses (16,384 friends) the listener gets more memory and
+# open files; every other house runs exactly as before.
+MANY_SOCKETS = 256
+
+
 def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, uid: int, gid: int,
              away_key: Path | None = None, shards: int = 1) -> list[str]:
     """The ``docker run`` arguments, listener arguments included. A pure
@@ -297,6 +302,9 @@ def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, ui
     is off, so only away chat's socket is served (``away_key`` given)."""
     if keys is None and away_key is None:
         raise ValueError("the listener needs the house keys, the away key, or both")
+    # A house that chose a very large friend limit serves hundreds of
+    # sockets and reads a friend list of many megabytes: more room for it.
+    memory, extra = ("192m", []) if shards <= MANY_SOCKETS else ("768m", ["--ulimit", "nofile=4096:4096"])
     mounts: list[str] = []
     listener: list[str] = ["--folder", FILES_MOUNT]
     if keys is not None:
@@ -314,7 +322,7 @@ def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, ui
         "--network", "none",
         "--user", f"{uid}:{gid}",
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--memory", "192m", "--pids-limit", "32", "--cpus", "0.5",
+        "--memory", memory, "--pids-limit", "32", "--cpus", "0.5", *extra,
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=1m",
         "--log-driver", "none",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-houses-listener",

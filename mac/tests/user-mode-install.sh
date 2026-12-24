@@ -99,7 +99,7 @@ if [ "$rc" = 0 ]; then
   result mac_listeners "$(lsof -nP -a -p "${pg:-$pids}" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1{print $1, $9}' | sort -u | tr '\n' ';')"
   L() { env LIMA_HOME="$PREFIX/lima" HOME="$PREFIX/Library/Application Support/Domovoi/home" "$PREFIX/Library/Application Support/Domovoi/bin/lima/bin/limactl" "$@"; }
   result guest_lan_json "$(L shell --workdir / domovoi sudo stat -c '%U:%G %a' /var/lib/domovoi-mac /var/lib/domovoi-mac/lan.json /var/lib/domovoi-mac/side.json | tr '\n' ' ') $(L shell --workdir / domovoi sudo cat /var/lib/domovoi-mac/lan.json)"
-  result guest_side_read "$(L shell --workdir / domovoi sudo -u domovoi sh -c 'cd /opt/domovoi && set -a && . domovoi/.env && set +a && .venv/bin/python -c "from domovoi import windows_side as w; print(w.read_host_side())"' 2>&1 | tail -n 1 | cut -c1-300)"
+  result guest_side_read "$(L shell --workdir / domovoi sudo -u domovoi sh -c 'cd /opt/domovoi && .venv/bin/python -c "from domovoi import windows_side as w; print(w.read_host_side())"' 2>&1 | tail -n 1 | cut -c1-300)"
   result guest_units "$(L shell --workdir / domovoi systemctl is-active domovoi-db domovoi-core domovoi-web domovoi-vm-guard | tr '\n' ' ')"
   result provision_final "$(grep '"final":true' "$PREFIX/Library/Logs/Domovoi/provision.log" | tail -n 1 | cut -c1-400)"
 

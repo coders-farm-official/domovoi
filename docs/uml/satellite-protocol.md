@@ -312,7 +312,9 @@ claim, **zero added delay**.
 
 **Fail open.** No `wake_grant` within 150 ms: the device acts as owner. A
 `quiet` grant that arrives after that: the device stops capturing and goes
-idle; the core drops that capture anyway (as for older devices, below).
+idle; the core drops that capture anyway (as for older devices, below). A device that
+hasn't sent its `utterance_start` yet sends `quiet_end` (`frames: 0`), which
+lets the core's quiet stream go.
 
 ```mermaid
 sequenceDiagram
