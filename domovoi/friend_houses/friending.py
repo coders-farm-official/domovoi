@@ -700,13 +700,15 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
         await drop_friend(old_friend.id)
     async with _db() as s:
         await store.lock_places(s)  # before counting: see store.lock_places
-        # Read again, with the row locked: it may have been declined or
-        # accepted since the look above.
-        await s.execute(text("SELECT 1 FROM friend_houses_requests WHERE id = :i FOR UPDATE"),
-                        {"i": request_id})
-        current = await store.request(s, request_id)
-        if current is None or current["state"] != "waiting":
-            raise FriendingError("That request isn't waiting any more.")
+        if not replaces:
+            # Read again, with the row locked: it may have been declined or
+            # accepted since the look above. (Replacing an old friendship
+            # has just removed the request's row itself, with that friend.)
+            await s.execute(text("SELECT 1 FROM friend_houses_requests WHERE id = :i FOR UPDATE"),
+                            {"i": request_id})
+            current = await store.request(s, request_id)
+            if current is None or current["state"] != "waiting":
+                raise FriendingError("That request isn't waiting any more.")
         if replaces:
             await store.use_invite(s, row["invite_id"])
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):

@@ -32,7 +32,8 @@ from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F4
 
 MIGRATION = Path(__file__).resolve().parents[1] / "db" / "migrations" / "V119__friend_houses_close.sql"
 FULL_WORDS = ("This house has reached 4 friends, its limit. "
-              "Remove a friend to add another, or change the limit in Settings.")
+              "Remove a friend to add another, or an admin can raise the limit on the dashboard, "
+              "under Settings → Household → Friend Houses.")
 CLOSE_WORDS = "You can have up to 8 close friends. Remove one first."
 
 

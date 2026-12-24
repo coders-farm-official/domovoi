@@ -432,7 +432,8 @@ told when you remove it.
 business's contact list. The number counts friends, friend requests you've
 sent and friend files not used yet. At the limit, adding a friend says
 "This house has reached 42 friends, its limit. Remove a friend to add another,
-or change the limit in Settings."
+or an admin can raise the limit on the dashboard, under Settings → Household →
+Friend Houses."
 
 **To change it** (admin): **Settings → Household → Friend Houses**, open
 **Friends and connections**, and set **The most friends** under **This house**.

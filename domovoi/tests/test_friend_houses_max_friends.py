@@ -37,7 +37,11 @@ def test_the_default_the_bounds_and_the_words() -> None:
     assert limits.ADDRESSES_MAX == tc.SHARD_MAX + 1
     assert limits.friends_full_words(42) == (
         "This house has reached 42 friends, its limit. "
-        "Remove a friend to add another, or change the limit in Settings.")
+        "Remove a friend to add another, or an admin can raise the limit on the dashboard, "
+        "under Settings → Household → Friend Houses.")
+    for most in (8, 42, limits.HARD_MAX_FRIENDS - 1, limits.HARD_MAX_FRIENDS):
+        said = limits.friends_full_words(most)
+        assert len(said) < 300 and "\n" not in said, said
     assert "meant for friends and family" in limits.many_friends_words()
     words = limits.untested_words(1000)
     for part in ("1000 friends is more than the 150 Domovoi was built around", "has been run", "about 16 hidden addresses",

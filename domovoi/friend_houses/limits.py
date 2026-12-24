@@ -135,12 +135,15 @@ OTHER_HOUSE_FULL_WORDS = "That house has reached its limit of friends."
 
 
 def friends_full_words(most: int) -> str:
-    """What the admin reads when this house is at its limit of ``most``."""
+    """What the admin reads when this house is at its limit of ``most``. The
+    phone apps show it too, where "Settings" alone would mean the phone's: it
+    names the dashboard. One line under 300 characters, or they use their own."""
     if most >= HARD_MAX_FRIENDS:
         return (f"This house has reached {most} friends, the most Domovoi can hold. "
                 "Remove a friend to add another.")
     return (f"This house has reached {most} friends, its limit. "
-            "Remove a friend to add another, or change the limit in Settings.")
+            "Remove a friend to add another, or an admin can raise the limit on the dashboard, "
+            "under Settings → Household → Friend Houses.")
 
 
 def too_many_words() -> str:
