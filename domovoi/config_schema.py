@@ -1436,6 +1436,12 @@ def widget_payload(spec: FieldSpec) -> dict[str, object]:
     }
 
 
+#: The longest text a setting takes, core or plugin: room for any path or
+#: address, and nothing that bloats domovoi/.env.
+MAX_SETTING_CHARS = 4096
+TOO_LONG = f"is too long ({MAX_SETTING_CHARS} characters at most)"
+
+
 def coerce_and_validate(spec: FieldSpec, value: object) -> object:
     """Coerce a raw (JSON) value to the field's type and validate it
     against the spec's bounds/choices. Returns the coerced value, or
@@ -1449,7 +1455,7 @@ def coerce_and_validate(spec: FieldSpec, value: object) -> object:
     if t == "bool":
         if isinstance(value, bool):
             return value
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float)) and math.isfinite(value):
             return bool(value)
         if isinstance(value, str):
             v = value.strip().lower()
@@ -1462,15 +1468,18 @@ def coerce_and_validate(spec: FieldSpec, value: object) -> object:
     if t == "int":
         try:
             fv = float(value)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ValueError("expected a whole number")
-        if fv != int(fv):
+        if not math.isfinite(fv) or fv != int(fv):
             raise ValueError("expected a whole number")
         coerced: object = int(fv)
     elif t == "float":
         try:
             coerced = float(value)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("expected a number")
+        # NaN passes every range comparison below.
+        if not math.isfinite(coerced):
             raise ValueError("expected a number")
     elif t in ("str", "choice"):
         coerced = str(value)
@@ -1478,6 +1487,8 @@ def coerce_and_validate(spec: FieldSpec, value: object) -> object:
             # A pasted key arrives with a stray space or newline more
             # often than not, and nobody can see it to fix it afterwards.
             coerced = coerced.strip()
+        if len(coerced) > MAX_SETTING_CHARS:
+            raise ValueError(TOO_LONG)
         # A newline would end the .env line early: the text after it reads
         # as a setting of its own to every line-based reader (review of
         # 2026-10-13). No setting needs a control character.
