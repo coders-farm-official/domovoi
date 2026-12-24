@@ -241,10 +241,12 @@ async def clear_close_note(s: AsyncSession) -> None:
 async def set_close(s: AsyncSession, friend_id: str, close: bool) -> str:
     """Make a friend close or not. Returns "ok", "unknown" (no such active
     friend) or "full" (a 9th close friend). Any change clears the note."""
-    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    # The friend row, then the state row: the order a plugin mail send takes
+    # them in (plugin_mail's lock order), so the two can't deadlock.
     row = (await s.execute(text(
-        "SELECT close FROM friend_houses_friends WHERE id = :i AND state = 'active' FOR UPDATE"),
+        "SELECT close FROM friend_houses_friends WHERE id = :i AND state = 'active' FOR NO KEY UPDATE"),
         {"i": friend_id})).first()
+    await lock_places(s)
     if row is None:
         return "unknown"
     if close and not row[0]:
@@ -533,18 +535,27 @@ async def update_request(s: AsyncSession, request_id: str, **fields: Any) -> Non
                     {**fields, "id": request_id})
 
 
-async def delete_request(s: AsyncSession, request_id: str) -> bool:
-    res = await s.execute(text("DELETE FROM friend_houses_requests WHERE id = :i"), {"i": request_id})
+async def delete_request(s: AsyncSession, request_id: str, *, states: tuple[str, ...] = ()) -> bool:
+    """``states``: only while it is still in one of these."""
+    q = "DELETE FROM friend_houses_requests WHERE id = :i"
+    if states:
+        q += " AND state = ANY(:st)"
+    res = await s.execute(text(q), {"i": request_id, **({"st": list(states)} if states else {})})
     return bool(res.rowcount)
 
 
-async def delete_requests_for(s: AsyncSession, house_key: bytes, direction: str | None = None) -> int:
-    """Every request to or from one house (or one direction of them)."""
+async def delete_requests_for(s: AsyncSession, house_key: bytes, direction: str | None = None, *,
+                              keep: str | None = None) -> int:
+    """Every request to or from one house (or one direction of them), except
+    the one with id ``keep``."""
     q = "DELETE FROM friend_houses_requests WHERE house_key = :h"
     params: dict[str, Any] = {"h": house_key}
     if direction is not None:
         q += " AND direction = :d"
         params["d"] = direction
+    if keep is not None:
+        q += " AND id <> :keep"
+        params["keep"] = keep
     res = await s.execute(text(q), params)
     return int(res.rowcount or 0)
 

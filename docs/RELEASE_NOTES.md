@@ -6,6 +6,12 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Accepting a friend request from a house you were already half-friends
+  with now reaches the other house.** If they had removed you without your
+  house hearing of it and then asked again, accepting showed them as a friend
+  here while their house kept waiting. Removing a friend also no longer stops
+  working after a few hundred houses have been removed.
+
 * **A settings save that can't be written changes nothing.** Domovoi used to
   apply the new values at once and lose them at the next restart; now it says
   they weren't saved. A setting's text is limited to 4096 characters.

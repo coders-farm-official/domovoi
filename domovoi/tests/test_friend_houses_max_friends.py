@@ -283,7 +283,7 @@ async def test_settings_written_at_once_never_lose_each_other(house) -> None:
     assert (kept["house_name"], kept["invite_days"], kept["max_friends"]) == ("After", 3, 50)
     assert kept["invite_tries"] == {made["id"]: 1}
     assert sorted(kept["held_announcements"]) == ["one", "two"]
-    assert kept["fh_ended_friendships"] == {("05" * 32): ["06" * 16]}
+    assert "fh_ended_friendships" not in kept  # its own table (V129)
     assert kept["notice"]["kind"] == "x"
     await fr.dismiss_notice()
     async with presence._db() as s:

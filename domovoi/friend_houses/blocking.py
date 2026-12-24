@@ -54,10 +54,15 @@ def _service():
     return service
 
 
+async def blocked_in(s: Any, house_key: bytes) -> bool:
+    """:func:`is_blocked` inside the caller's transaction."""
+    return bool((await s.execute(text(
+        "SELECT 1 FROM friend_houses_blocked WHERE house_key = :h"), {"h": house_key})).first())
+
+
 async def is_blocked(house_key: bytes) -> bool:
     async with _db() as s:
-        return bool((await s.execute(text(
-            "SELECT 1 FROM friend_houses_blocked WHERE house_key = :h"), {"h": house_key})).first())
+        return await blocked_in(s, house_key)
 
 
 async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True) -> dict[str, Any]:

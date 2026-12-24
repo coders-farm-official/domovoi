@@ -670,6 +670,8 @@ STILL_FRIENDS = ("That house is still one of your friend houses here. If it remo
 
 
 async def accept(request_id: str, *, local_name: str, by: str | None = None) -> dict[str, Any]:
+    from domovoi.friend_houses import blocking
+
     _require_on()
     name = _local_name(local_name)
     gift = tc.ReachKey.generate()
@@ -694,27 +696,39 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
             await store.delete_request(s, request_id)
     if already:
         raise FriendingError(STILL_FRIENDS)
-    if replaces:
-        log.warning("Friend Houses: a friend house asked to be friends again and was accepted; its old "
-                    "friendship here was removed")
-        await drop_friend(old_friend.id)
+    from domovoi.friend_houses import plugin_mail
+
+    # One transaction: whatever refuses it, an old friendship being replaced
+    # stays exactly as it was, and so does the request.
+    pairs: list[tuple[str, str]] = []
     async with _db() as s:
-        await store.lock_places(s)  # before counting: see store.lock_places
-        if not replaces:
-            # Read again, with the row locked: it may have been declined or
-            # accepted since the look above. (Replacing an old friendship
-            # has just removed the request's row itself, with that friend.)
-            await s.execute(text("SELECT 1 FROM friend_houses_requests WHERE id = :i FOR UPDATE"),
-                            {"i": request_id})
-            current = await store.request(s, request_id)
-            if current is None or current["state"] != "waiting":
-                raise FriendingError("That request isn't waiting any more.")
         if replaces:
+            # The friend row first (plugin_mail's lock order); inserting the
+            # new friend takes the state row. Nothing is counted: one friend
+            # goes and one comes.
+            await plugin_mail.lock_friend_for_delete(s, old_friend.id)
+        else:
+            await store.lock_places(s)  # before counting: see store.lock_places
+        # Read again, with the request's row locked: it may have been
+        # declined, replaced or accepted since the look above.
+        await s.execute(text("SELECT 1 FROM friend_houses_requests WHERE id = :i FOR UPDATE"),
+                        {"i": request_id})
+        row = await store.request(s, request_id)
+        if row is None or row["direction"] != "in" or row["state"] != "waiting":
+            raise FriendingError("That request isn't waiting any more.")
+        if await blocking.blocked_in(s, statement.house_key):
+            raise FriendingError("You blocked that house. Unblock it first if you want to be friends again.")
+        friend = await store.friend_by_house(s, statement.house_key)
+        if (friend.id if friend else None) != (old_friend.id if replaces else None):
+            raise FriendingError("That house's friendship changed meanwhile. Look again and try once more.")
+        if replaces:
+            # The request being accepted stays: its ACCEPT is sent from it.
+            old, pairs = await _remove_friend(s, old_friend.id, keep_request=request_id)
             await store.use_invite(s, row["invite_id"])
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
             raise FriendingError("That house's address clashes with another friend house's. "
                                  "Ask them for a new friend file.")
-        if await store.is_full(s, except_house=statement.house_key):
+        if not replaces and await store.is_full(s, except_house=statement.house_key):
             raise FriendsFull(await store.friend_max(s))
         # The friend lands on the address its friend file reserved (the
         # request's shard) while that has room, else the lowest with room.
@@ -729,6 +743,12 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
             shard=shard)
         await store.update_request(s, request_id, state="accepted", local_name=name,
                                    reach_public=gift.public, reach_gift=gift.private)
+        if replaces:
+            await _note_removed(s, old)
+    if replaces:
+        log.warning("Friend Houses: a friend house asked to be friends again and was accepted; its old "
+                    "friendship here was removed")
+        await _after_removed(old_friend.id, old, pairs)
     await _new_friend(name)
     from domovoi.friend_houses import back_lookup
 
@@ -746,7 +766,7 @@ async def withdraw(request_id: str) -> bool:
         row = await store.request(s, request_id)
         if row is None or row["direction"] != "out" or row["state"] not in ("unsent", "sent"):
             return False
-        done = await store.delete_request(s, request_id)
+        done = await store.delete_request(s, request_id, states=("unsent", "sent"))
     if done:
         await _service().apply_soon()  # their reach key leaves Tor in the background
     return done
@@ -758,7 +778,8 @@ async def decline(request_id: str) -> bool:
         row = await store.request(s, request_id)
         if row is None or row["direction"] != "in" or row["state"] != "waiting":
             return False
-        return await store.delete_request(s, request_id)
+        # Still waiting when the row is ours: an accept under way wins.
+        return await store.delete_request(s, request_id, states=("waiting",))
 
 
 async def deliver_accept(row: dict[str, Any]) -> bool:
@@ -852,10 +873,17 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
         log.info("Friend Houses: an accept from a blocked house was dropped")
         return True
     async with _db() as s:
+        # The state row, then our request's row (accept's order): a request
+        # taken back meanwhile makes no friend.
+        await store.lock_places(s)
+        await s.execute(text("SELECT 1 FROM friend_houses_requests WHERE direction = 'out' "
+                             "AND house_key = :h FOR UPDATE"), {"h": statement.house_key})
         existing = await store.friend_by_house(s, statement.house_key)
         if existing is not None:
             return True  # a repeat accept (our ACCEPT_OK was lost): already friends
         row = await store.request_by_house(s, "out", statement.house_key)
+        if row is not None and row["expires_at"].timestamp() <= time.time():
+            row = None  # expired: it holds no place any more (the pass drops it)
         if row is not None and row["state"] == "unsent" and row["session_key"] == statement.session_key:
             # Our own request is still being sent: the other house saw it and
             # accepted before deliver_request recorded it as sent (retest 6:
@@ -1102,68 +1130,91 @@ async def unfriend(friend_id: str) -> bool:
     its keys are still here (and waits up to a week if it's offline). Then
     the friend is dropped as before: the listener refuses it from the next
     connection; Tor's key is withdrawn at the next (batched) reload."""
-    from domovoi.friend_houses import goodbye, shares
+    from domovoi.friend_houses import shares
 
     # Photos and files on the way stop now, and the friend hears it while it
     # is still a friend (FRIEND-SHARES 3.5).
     await shares.before_unfriend(friend_id)
-    async with _db() as s:
-        row = await store.friend(s, friend_id)
-    try:
-        queued = await goodbye.queue(friend_id) if row is not None else False
-    except Exception as e:  # noqa: BLE001 — a removal never fails for its notice
-        log.warning("Friend Houses: the removal notice couldn't be queued (%s)", type(e).__name__)
-        queued = False
-    done = await drop_friend(friend_id)
-    # The notice (or, removed before its CAPS came, this house's CAPS so it
-    # answers with its word) goes in the background: the removal returns at
-    # once (Testing r21: ~2 minutes for an unreachable friend). Its keys
-    # stay with the queued notice, so it can still be reached.
-    if queued:
-        _service().spawn(goodbye.send_now(row.house_key), "friend-houses-goodbye-send")
-    elif queued is None:
-        _service().spawn(goodbye.say_caps(row.house_key), "friend-houses-goodbye-caps")
-    return done
+    return await drop_friend(friend_id, tell=True)
 
 
-async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcile_after: float = 0.0) -> bool:
+async def _remove_friend(s: Any, friend_id: str, *,
+                         keep_request: str | None = None) -> tuple[Any, list[tuple[str, str]]]:
+    """In the caller's transaction: the friend and what hangs on it go (its
+    row locked first). ``keep_request``: a request of that house to keep, the
+    one being accepted in its place. Returns the friend's row (None: there is
+    no such friend) and the closed plugin pairs."""
+    from domovoi.friend_houses import plugin_mail
+
+    # The row is deleted below: lock it FOR UPDATE first, so the delete is
+    # never an upgrade (plugin_mail's lock order).
+    await plugin_mail.lock_friend_for_delete(s, friend_id)
+    row = await store.friend(s, friend_id)
+    if row is None:
+        return None, []
+    # Apps with friends (§6.9): the closure in the same transaction; the
+    # friend row's delete then cascades to its pairs, mail and sender.
+    pairs = await plugin_mail.close_pairs(s, friend_id=friend_id)
+    if not await store.delete_friend(s, friend_id):
+        return None, pairs
+    # An accept still waiting to be delivered goes too (R6 FH-11).
+    await store.delete_requests_for(s, row.house_key, keep=keep_request)
+    return row, pairs
+
+
+async def _note_removed(s: Any, row: Any, *tags: bytes) -> None:
+    """The ended friendship's tag is remembered, so a late notice for it is
+    told from one for a later friendship (goodbye.on_event)."""
+    from domovoi.friend_houses import goodbye, identity
+
+    keys = identity.load()
+    if keys is not None:
+        await goodbye.note_ended(s, row.house_key, goodbye.tag_for(row, keys.house_key), *tags)
+
+
+async def _after_removed(friend_id: str, row: Any, pairs: list[tuple[str, str]]) -> None:
+    """What follows a removal that committed."""
+    from domovoi.friend_houses import direct_service, messages, plugin_mail
+
+    await plugin_mail.after_close(pairs)
+    # Fast transfer's and the outbox's memory of this friendship go with it,
+    # so a re-friend starts clean (Testing r24).
+    direct_service.forget_friend(friend_id)
+    messages.forget_house(row.house_key)
+
+
+async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcile_after: float = 0.0,
+                      tell: bool = False, ended_tags: tuple[bytes, ...] = ()) -> bool:
     """The friend goes from this house (a removal here, or the friend's own
-    notice that it removed this house). What already arrived stays."""
-    from domovoi.friend_houses import plugin_mail, shares
+    notice that it removed this house). What already arrived stays.
+    ``tell``: the removal notice (goodbye.py) is queued in the same
+    transaction, so the other house hears of it exactly when the friend is
+    gone here."""
+    from domovoi.friend_houses import goodbye, messages, shares
 
     if removed_by_them:
         await shares.before_unfriend(friend_id, tell=False)
+    queued: bool | None = False
     async with _db() as s:
-        # The row is deleted below: lock it FOR UPDATE first, so the delete
-        # is never an upgrade (plugin_mail's lock order).
-        await plugin_mail.lock_friend_for_delete(s, friend_id)
-        row = await store.friend(s, friend_id)
-        # Apps with friends (§6.9): the closure in the same transaction; the
-        # friend row's delete then cascades to its pairs, mail and sender.
-        pairs = await plugin_mail.close_pairs(s, friend_id=friend_id) if row is not None else []
-        done = await store.delete_friend(s, friend_id)
-        if done and row is not None:
-            # An accept still waiting to be delivered goes too (R6 FH-11).
-            await store.delete_requests_for(s, row.house_key)
-        if row is not None:
-            # Its tag joins the ended ones: a late notice for it is told
-            # from one for a later friendship (goodbye.on_event). Last: it
-            # locks the settings row.
-            from domovoi.friend_houses import goodbye, identity
+        row, pairs, notice = None, [], None
+        if tell:
+            from domovoi.friend_houses import plugin_mail
 
-            keys = identity.load()
-            if keys is not None:
-                await goodbye.note_ended(s, row.house_key, goodbye.tag_for(row, keys.house_key))
+            await plugin_mail.lock_friend_for_delete(s, friend_id)
+            notice = await goodbye.prepare(s, friend_id)  # read while it is a friend
+        row, pairs = await _remove_friend(s, friend_id)
+        if row is not None:
+            await _note_removed(s, row, *ended_tags)
+            if notice is not None:
+                # After the deletes: it takes the state row (the sequence).
+                try:
+                    queued = await goodbye.store_notice(s, notice)
+                except messages.MessageError as e:  # Friend Houses never ran: no notice can exist
+                    log.warning("Friend Houses: no removal notice could be made (%s)", e)
+    done = row is not None
     if done:
         log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")
-        await plugin_mail.after_close(pairs)
-        from domovoi.friend_houses import direct_service, messages
-
-        # Fast transfer's and the outbox's memory of this friendship go
-        # with it, so a re-friend starts clean (Testing r24).
-        direct_service.forget_friend(friend_id)
-        if row is not None:
-            messages.forget_house(row.house_key)
+        await _after_removed(friend_id, row, pairs)
         # The listener's files were rewritten just above (it refuses the
         # friend from its next frame); Tor's key goes with a reconcile in the
         # background. A removal never waits on one (Testing r22: a reconcile
@@ -1176,6 +1227,14 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
             await _service().reconcile()
 
         _service().spawn(later(), "friend-houses-reconcile-after-removal")
+    # The notice (or, removed before its CAPS came, this house's CAPS so it
+    # answers with its word) goes in the background: the removal returns at
+    # once (Testing r21: ~2 minutes for an unreachable friend). Its keys
+    # stay with the queued notice, so it can still be reached.
+    if queued:
+        _service().spawn(goodbye.send_now(row.house_key), "friend-houses-goodbye-send")
+    elif queued is None:
+        _service().spawn(goodbye.say_caps(row.house_key), "friend-houses-goodbye-caps")
     return done
 
 

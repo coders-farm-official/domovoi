@@ -119,6 +119,11 @@ _TAG_CONTEXT = b"domovoi-fh-friendship-v2"
 #: Ended friendships remembered per house (their tags), so a late notice
 #: for one of them is told from a notice for this one.
 ENDED_KEEP = 8
+#: ...and for this long. A notice is sent for at most :data:`KEEP_DAYS` (7)
+#: after it is queued, so a late one for an ended friendship comes within
+#: days of its end; 30 leaves room for a house restored from a backup or
+#: with a clock that was wrong.
+ENDED_DAYS = 30
 
 
 def friendship_tag(house_a: bytes, house_b: bytes, reach_publics: tuple[bytes, bytes] | None,
@@ -162,25 +167,25 @@ def _short(b: bytes | str | None) -> str:
 
 
 async def note_ended(s: Any, house_key: bytes, *tags: bytes) -> None:
-    """Remember the tags of a friendship with this house that just ended."""
-    from domovoi.friend_houses import store
-
-    def add(old: Any) -> dict[str, list[str]]:
-        ended = dict(old or {})
-        keep = [t for t in ended.get(house_key.hex(), []) if isinstance(t, str)]
-        for t in tags:
-            if t.hex() not in keep:
-                keep.append(t.hex())
-        ended[house_key.hex()] = keep[-ENDED_KEEP:]
-        return ended
-
-    await store.update_setting(s, "fh_ended_friendships", add)
+    """Remember the tags of a friendship with this house that just ended
+    (table ``friend_houses_ended``). Old ones go: see :data:`ENDED_DAYS`."""
+    for t in tags:
+        await s.execute(text(
+            "INSERT INTO friend_houses_ended (house_key, tag) VALUES (:h, :t) "
+            "ON CONFLICT (house_key, tag) DO UPDATE SET ended_at = now()"), {"h": house_key, "t": t})
+    await s.execute(text("DELETE FROM friend_houses_ended WHERE ended_at < now() - make_interval(days => :d)"),
+                    {"d": ENDED_DAYS})
+    await s.execute(text(
+        "DELETE FROM friend_houses_ended WHERE house_key = :h AND tag NOT IN "
+        "(SELECT tag FROM friend_houses_ended WHERE house_key = :h ORDER BY ended_at DESC, tag LIMIT :n)"),
+        {"h": house_key, "n": ENDED_KEEP})
 
 
 async def _ended(s: Any, house_key: bytes) -> list[str]:
-    from domovoi.friend_houses import store
-
-    return list(((await store.household_settings(s)).get("fh_ended_friendships") or {}).get(house_key.hex(), []))
+    rows = await s.execute(text(
+        "SELECT tag FROM friend_houses_ended WHERE house_key = :h "
+        "AND ended_at >= now() - make_interval(days => :d)"), {"h": house_key, "d": ENDED_DAYS})
+    return [bytes(r[0]).hex() for r in rows]
 
 
 def _db():
@@ -201,58 +206,75 @@ def notice_envelope(keys: fid.HouseKeys, *, to: bytes, epoch: bytes, seq: int, t
 
 
 async def queue(friend_id: str) -> bool | None:
-    """Before a removal: the notice for this friend, queued with what
-    reaching it takes. True: queued, the friend reads it; None: queued,
-    waiting for the friend's word (its CAPS hasn't come yet); False:
-    nothing queued (an older house, or no keys here)."""
-    from domovoi.friend_houses import hybrid, messages, store
+    """The notice for this friend, queued with what reaching it takes, in a
+    transaction of its own (a removal queues it in the removal's:
+    :func:`prepare`, :func:`store_notice`). True: queued, the friend reads
+    it; None: queued, waiting for the friend's word (its CAPS hasn't come
+    yet); False: nothing queued (an older house, or no keys here)."""
+    async with _db() as s:
+        notice = await prepare(s, friend_id)
+        return False if notice is None else await store_notice(s, notice)
+
+
+async def prepare(s: Any, friend_id: str) -> tuple[Any, ...] | None:
+    """What the notice needs, read while the house is still a friend; None:
+    no notice is due."""
+    from domovoi.friend_houses import hybrid, store
 
     keys = fid.load()
     if keys is None:
-        return False
-    async with _db() as s:
-        row = await store.friend(s, friend_id)
-        if row is None or row.state != "active":
-            return False
-        from domovoi.friend_houses import plugin_wire
+        return None
+    row = await store.friend(s, friend_id)
+    if row is None or row.state != "active":
+        return None
+    from domovoi.friend_houses import plugin_wire
 
-        peer = (await s.execute(text(
-            "SELECT peer_proto, peer_caps, peer_caps_at FROM friend_houses_friends WHERE id = :i"),
-            {"i": friend_id})).first()
-        if peer is None or (peer[0] is not None and peer[0] < 2):
-            return False  # older than 1.5.0: today's behaviour, no frame it would refuse
-        word = plugin_wire.knows(peer[1], plugin_wire.FEATURE_UNFRIEND)
-        if not word and peer[2] is not None:
-            return False  # its CAPS came without the word: an older house, nothing sent, no error
-        pq = await hybrid.friend_pq(s, row.house_key)
-        if not word and pq is not None and (pq.pinned or pq.statement_version >= fid.STATEMENT_V2):
-            # No CAPS from it yet, but it speaks the hybrid handshake (a v2
-            # statement): every released Domovoi that does reads this notice
-            # (1.6.0). Sent now, not left waiting for a CAPS that may never
-            # come (Testing r22: removed in a friendship's first seconds,
-            # the notice waited and the other house kept the friendship).
-            word = True
-        epoch, seq = await messages._next_seq(s)
-        env = notice_envelope(keys, to=row.house_key, epoch=epoch, seq=seq,
-                              tag=tag_for(row, keys.house_key))
-        await s.execute(text(
-            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, reach_private, "
-            "pq_pinned, pq_commit, v2_seen, msg_id, envelope, expires_at, word_known, reach_public, shard) "
-            "VALUES (:h, :n, :sk, :ok, :rp, :pin, :pc, :v2, :m, :e, "
-            "now() + CASE WHEN :w THEN make_interval(days => :d) ELSE make_interval(hours => :wh) END, :w, :rpub, :sh) "
-            "ON CONFLICT (house_key) DO UPDATE SET "
-            "session_key = EXCLUDED.session_key, onion_key = EXCLUDED.onion_key, "
-            "reach_private = EXCLUDED.reach_private, pq_pinned = EXCLUDED.pq_pinned, "
-            "pq_commit = EXCLUDED.pq_commit, v2_seen = EXCLUDED.v2_seen, msg_id = EXCLUDED.msg_id, "
-            "envelope = EXCLUDED.envelope, attempts = 0, last_error = NULL, expires_at = EXCLUDED.expires_at, "
-            "word_known = EXCLUDED.word_known, reach_public = EXCLUDED.reach_public, sent_once = FALSE, "
-            "shard = EXCLUDED.shard, next_at = now()"),
-            {"h": row.house_key, "n": row.local_name[:60], "sk": row.session_key, "ok": row.onion_key,
-             "rp": row.reach_private, "pin": bool(pq.pinned) if pq else False,
-             "pc": pq.pq_commit if pq else None,
-             "v2": bool(pq and pq.statement_version >= fid.STATEMENT_V2), "m": env.msg_id,
-             "e": env.to_bytes(), "d": KEEP_DAYS, "w": word, "wh": WORD_WAIT_HOURS,
-             "rpub": None if word else row.reach_public, "sh": row.known_shard})
+    peer = (await s.execute(text(
+        "SELECT peer_proto, peer_caps, peer_caps_at FROM friend_houses_friends WHERE id = :i"),
+        {"i": friend_id})).first()
+    if peer is None or (peer[0] is not None and peer[0] < 2):
+        return None  # older than 1.5.0: today's behaviour, no frame it would refuse
+    word = plugin_wire.knows(peer[1], plugin_wire.FEATURE_UNFRIEND)
+    if not word and peer[2] is not None:
+        return None  # its CAPS came without the word: an older house, nothing sent, no error
+    pq = await hybrid.friend_pq(s, row.house_key)
+    if not word and pq is not None and (pq.pinned or pq.statement_version >= fid.STATEMENT_V2):
+        # No CAPS from it yet, but it speaks the hybrid handshake (a v2
+        # statement): every released Domovoi that does reads this notice
+        # (1.6.0). Sent now, not left waiting for a CAPS that may never
+        # come (Testing r22: removed in a friendship's first seconds,
+        # the notice waited and the other house kept the friendship).
+        word = True
+    return keys, row, pq, word
+
+
+async def store_notice(s: Any, notice: tuple[Any, ...]) -> bool | None:
+    """Queue the notice :func:`prepare` read (it takes the state row, for the
+    sequence). True or None as :func:`queue` says."""
+    from domovoi.friend_houses import messages
+
+    keys, row, pq, word = notice
+    epoch, seq = await messages._next_seq(s)
+    env = notice_envelope(keys, to=row.house_key, epoch=epoch, seq=seq,
+                          tag=tag_for(row, keys.house_key))
+    await s.execute(text(
+        "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, reach_private, "
+        "pq_pinned, pq_commit, v2_seen, msg_id, envelope, expires_at, word_known, reach_public, shard) "
+        "VALUES (:h, :n, :sk, :ok, :rp, :pin, :pc, :v2, :m, :e, "
+        "now() + CASE WHEN :w THEN make_interval(days => :d) ELSE make_interval(hours => :wh) END, :w, :rpub, :sh) "
+        "ON CONFLICT (house_key) DO UPDATE SET "
+        "session_key = EXCLUDED.session_key, onion_key = EXCLUDED.onion_key, "
+        "reach_private = EXCLUDED.reach_private, pq_pinned = EXCLUDED.pq_pinned, "
+        "pq_commit = EXCLUDED.pq_commit, v2_seen = EXCLUDED.v2_seen, msg_id = EXCLUDED.msg_id, "
+        "envelope = EXCLUDED.envelope, attempts = 0, last_error = NULL, expires_at = EXCLUDED.expires_at, "
+        "word_known = EXCLUDED.word_known, reach_public = EXCLUDED.reach_public, sent_once = FALSE, "
+        "shard = EXCLUDED.shard, next_at = now()"),
+        {"h": row.house_key, "n": row.local_name[:60], "sk": row.session_key, "ok": row.onion_key,
+         "rp": row.reach_private, "pin": bool(pq.pinned) if pq else False,
+         "pc": pq.pq_commit if pq else None,
+         "v2": bool(pq and pq.statement_version >= fid.STATEMENT_V2), "m": env.msg_id,
+         "e": env.to_bytes(), "d": KEEP_DAYS, "w": word, "wh": WORD_WAIT_HOURS,
+         "rpub": None if word else row.reach_public, "sh": row.known_shard})
     return True if word else None
 
 
@@ -534,9 +556,10 @@ async def on_event(event: dict[str, Any]) -> bool:
         # different codes; ignoring it left a one-sided friendship).
         log.warning("Friend Houses: a removal notice's tag differs from this friendship's (its %s, ours %s, "
                     "code %s); applied", _short(theirs), _short(ours), _short(friend.code))
-    async with _db() as s:
-        await note_ended(s, house, ours, theirs)
-    await friending.drop_friend(friend.id, removed_by_them=True, reconcile_after=APPLY_AFTER_SEC)
+    # Their tag is remembered in the removal's own transaction: noted before
+    # it, a removal that failed would have ignored the notice's next try.
+    await friending.drop_friend(friend.id, removed_by_them=True, reconcile_after=APPLY_AFTER_SEC,
+                                ended_tags=(theirs,))
     async with _db() as s:
         await friending._set_notice(s, {"kind": "unfriended", "text": NOTICE_TEXT.format(name=friend.local_name),
                                         "at": datetime.now(timezone.utc).isoformat()})
