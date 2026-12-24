@@ -218,7 +218,9 @@ async def _finish(friend_id: str, *, keep_messages: bool, new_address: bool) -> 
             ended = await shares.end_for_removal(s, friend_id)
             await store.delete_friend(s, friend_id)
             if new_address:
-                moved_from = sorted({friend.shard, *([] if friend.moving_from is None else [friend.moving_from])})
+                # The address it is on first, then the one it was being moved off.
+                moved_from = list(dict.fromkeys(
+                    [friend.shard, *([] if friend.moving_from is None else [friend.moving_from])]))
                 # Kept until the move has been handed over (:func:`_move`).
                 await s.execute(text("UPDATE friend_houses_blocked SET move_shards = :sh WHERE house_key = :h"),
                                 {"sh": moved_from, "h": friend.house_key})
