@@ -458,13 +458,15 @@ final class RoomDisplayModelTests: XCTestCase {
     }
 
     /// The shared fixture's room hello lists `room_display` (core 1.4.0), so
-    /// the iPhone declares it, last, with or without an echo canceller.
+    /// the iPhone declares it, then `wake_claim` (1.5.0) after it, with or
+    /// without an echo canceller.
     func testTheHelloDeclaresTheDisplay() {
-        XCTAssertEqual(RoomDisplayFeed.ability, RoomProtocol.supports(echoCanceller: true).last)
-        XCTAssertEqual(RoomDisplayFeed.ability, RoomProtocol.supports(echoCanceller: false).last)
+        XCTAssertEqual(RoomDisplayFeed.ability, RoomProtocol.supports(echoCanceller: true).dropLast().last)
+        XCTAssertEqual(RoomDisplayFeed.ability, RoomProtocol.supports(echoCanceller: false).dropLast().last)
+        XCTAssertEqual(WakeClaim.ability, RoomProtocol.supports(echoCanceller: true).last)
         let hello = RoomProtocol.hello(roomID: "kitchen", wakeWord: "hey_jarvis", pairingToken: "k", approvalCode: nil, echoCanceller: true)
         XCTAssertEqual(.string("room_display"), hello["supports"].flatMap { v -> RoomJSON? in
-            if case .array(let items) = v { return items.last }
+            if case .array(let items) = v { return items.dropLast().last }
             return nil
         })
     }

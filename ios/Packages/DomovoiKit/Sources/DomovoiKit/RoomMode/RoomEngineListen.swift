@@ -20,6 +20,9 @@ final class RoomListening {
     /// The word that opened the next turn (its `utterance_start.wake_word`).
     var wakeFired: String?
     var uttSeq = 0
+    /// The levels (dBFS) of the last frames heard while listening, newest
+    /// last: what a wake claim's floor is made of (``WakeClaim/floorDbfs(_:)``).
+    var preWake: [Double] = []
 
     init(run: Int, mic: RoomMic) {
         self.run = run
@@ -191,8 +194,11 @@ extension RoomEngine {
         // Our own voice (a reply, an announcement) does not wake us.
         if parts.speaker.active {
             if phase != .speaking { setPhase(.speaking) }
+            l.preWake.removeAll(keepingCapacity: true)
             return false
         }
+        l.preWake.append(OnnxRoomEars.dbfs(l.frame, count: n))
+        if l.preWake.count > WakeClaim.preWakeFrames { l.preWake.removeFirst(l.preWake.count - WakeClaim.preWakeFrames) }
         let g = wakeGates(l)
         if phase == .speaking {
             setPhase(.listening)
@@ -227,12 +233,90 @@ extension RoomEngine {
         l.wakePeak = nil
         l.wakeFired = nil
         // Whatever run the gates were in is over with the turn.
-        defer { l.gates?.reset() }
-        try turnAfterWake(l, ears, firstTrigger: firstTrigger, wokeAt: wokeAt, wakeScore: wakeScore, wakeWord: wakeWord)
+        defer {
+            l.gates?.reset()
+            l.preWake.removeAll(keepingCapacity: true)
+        }
+        // A room with several satellites: claim the wake and wait for the
+        // answer (at most 150 ms), holding the chime and the music stop.
+        // Only the owner goes on. Otherwise it goes as it always did, with
+        // no added delay.
+        var claim: Int?
+        if claimsActive() {
+            let (n, decision) = claimWake(l, word: wakeWord ?? l.words.first ?? shared.withLock { $0.wakeWord }, score: wakeScore)
+            if decision.role != .owner {
+                try quietListen(l, ears, claim: n, decision: decision)
+                ears.resetWake()
+                ears.resetVoice()
+                // Back to listening after a second.
+                l.gates?.quietFor(now: parts.clock(), ms: WakeClaim.cooldownMS)
+                setPhase(.listening)
+                return
+            }
+            claim = n
+        }
+        try turnAfterWake(l, ears, firstTrigger: firstTrigger, wokeAt: wokeAt, wakeScore: wakeScore, wakeWord: wakeWord, claim: claim)
+    }
+
+    /// This wake is claimed: the core lists `wake_claim` and the room says
+    /// `claim`. Never from a call (that path does not come here).
+    func claimsActive() -> Bool {
+        shared.withLock { $0.ready && $0.roomClaim && $0.features.contains(WakeClaim.ability) && !$0.inCall }
+    }
+
+    /// Sends `wake_claim` and waits for its grant; no answer is owning the
+    /// turn. The microphone keeps buffering meanwhile (``RoomAudioSource``'s
+    /// two-second ring), so what is said during the wait is not lost.
+    func claimWake(_ l: RoomListening, word: String, score: Float?) -> (Int, WakeClaim.Decision) {
+        let claim = claims.open()
+        let floor = WakeClaim.floorDbfs(l.preWake)
+        let sent = send(RoomProtocol.wakeClaim(claim: claim, word: word, score: score, floorDbfs: floor))
+        let grant = claims.await(claim, timeoutMS: sent ? parts.claimWaitMS : 0)
+        return (claim, WakeClaim.decide(grant))
+    }
+
+    /// A claim answered `quiet`: no chime, no greeting, no music stop. The
+    /// command is streamed as heard, at most `stream_ms` of it, or on to this
+    /// phone's own end of speech once the core keeps it (`capture_keep`);
+    /// `end_capture {claim}` stops it. Then `quiet_end`. Stand down: nothing
+    /// sent. Mute stops it within a frame (``RoomMic/mutedRead``), and the
+    /// mic chip is on while it streams.
+    func quietListen(_ l: RoomListening, _ ears: any RoomEars, claim: Int, decision: WakeClaim.Decision) throws {
+        // A stand-down streams nothing; the book's quiet stream (opened by the
+        // grant) is closed, so a later `capture_keep` or `end_capture` for
+        // the claim is a stale one and ignored.
+        guard decision.role == .quiet else {
+            claims.endQuiet()
+            return
+        }
+        let rules = CaptureRules()
+        var stream = QuietStream(limit: decision.streamFrames, maxFrames: rules.maxFrames, silenceLimit: rules.silenceLimit)
+        var reason = WakeClaim.stopped
+        ears.resetVoice()
+        update { $0.micLive = true }
+        while isRunning(l.run) && !inCall && !claims.stopped {
+            if let over = stream.due(kept: claims.kept) {
+                reason = over
+                break
+            }
+            let n = l.mic.read(&l.frame)
+            if n <= 0 { break }  // muted (RoomMic.mutedRead), or the mic failed
+            noteFrame()
+            if !sendAudio(l.frame, n) { break }
+            let speech = (try? ears.isSpeech(l.slice(n))) ?? false
+            if let ended = stream.sent(isSpeech: speech, kept: claims.kept) {
+                reason = ended
+                break
+            }
+        }
+        claims.endQuiet()
+        update { $0.micLive = false }
+        send(RoomProtocol.quietEnd(claim: claim, frames: stream.frames, reason: reason))
     }
 
     func turnAfterWake(
-        _ l: RoomListening, _ ears: any RoomEars, firstTrigger: String, wokeAt: Int64, wakeScore: Float?, wakeWord: String? = nil
+        _ l: RoomListening, _ ears: any RoomEars, firstTrigger: String, wokeAt: Int64, wakeScore: Float?, wakeWord: String? = nil,
+        claim: Int? = nil
     ) throws {
         shared.withLock { $0.pendingMusic = nil }
         let musicWas = parts.music.playing
@@ -283,7 +367,7 @@ extension RoomEngine {
             // follow-up was not woken by a word.
             let outcome = try capture(l, ears, trigger: trigger, ack: first ? ack : [:], wakeMS: wakeMS,
                                       preSpeech: preSpeech, wakeScore: first ? wakeScore : nil,
-                                      wakeWord: first ? wakeWord : nil)
+                                      wakeWord: first ? wakeWord : nil, claim: first ? claim : nil)
             first = false
             wakeMS = nil
             if outcome != .sent { break }
@@ -325,7 +409,8 @@ extension RoomEngine {
         wakeMS: Int?,
         preSpeech: Int?,
         wakeScore: Float? = nil,
-        wakeWord: String? = nil
+        wakeWord: String? = nil,
+        claim: Int? = nil
     ) throws -> RoomCaptureOutcome {
         l.uttSeq += 1
         let utt = l.uttSeq
@@ -337,17 +422,24 @@ extension RoomEngine {
         shared.withLock { s in
             s.captureMark = s.responseStarts
             s.captureUtt = utt
+            s.captureClaim = claim
+            s.captureRevoked = false
             s.endCaptureFor = nil
             s.responseEndSeen = false
             s.expectFollowup = false
         }
+        // Failed open, then the answer came after all, and it is quiet:
+        // another device owns the turn, so nothing is captured. The core
+        // holds a quiet stream for this phone, which is closed here. Asked
+        // only now: a grant from this line on sees the capture above.
+        if let claim, claims.revoked(claim) { return cancelRevoked(claim) }
         ears.resetVoice()
         if muted {
             shared.withLock { $0.captureUtt = nil }
             return .cancelled
         }
         guard send(RoomProtocol.utteranceStart(trigger: trigger, utt: utt, backlogMS: 0, wakeMS: wakeMS,
-                                               wakeScore: wakeScore, wakeWord: wakeWord)) else {
+                                               wakeScore: wakeScore, wakeWord: wakeWord, claim: claim)) else {
             shared.withLock { $0.captureUtt = nil }
             return .dropped
         }
@@ -355,11 +447,14 @@ extension RoomEngine {
         update { $0.micLive = true }
         defer { update { $0.micLive = false } }
         while isRunning(l.run) {
+            if shared.withLock({ $0.captureRevoked }) { return cancelRevoked(claim) }
             if shared.withLock({ $0.endCaptureFor }) == utt {
                 m.endNow(.server)
                 break
             }
             let n = l.mic.read(&l.frame)
+            // A revoke that landed while the frame was read: not sent.
+            if shared.withLock({ $0.captureRevoked }) { return cancelRevoked(claim) }
             if n == RoomMic.mutedRead {
                 // Muted mid-command: the turn is CANCELLED, never sent for
                 // transcription (no utterance_end). The core drops the

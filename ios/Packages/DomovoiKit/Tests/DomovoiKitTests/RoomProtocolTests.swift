@@ -28,6 +28,12 @@ final class RoomProtocolTests: XCTestCase {
         let (d, isIOS) = try device()
         guard case .object(var want)? = d["hello"] else { return XCTFail("no hello in \(d)") }
         if !isIOS { want["board"] = .string("ios_room") }
+        // The fixture's room is from before 1.5.0; `room_turns` says what a
+        // claiming device adds, at the end of its `supports`.
+        if case .array(var supports)? = want["supports"], let adds = try fixtures()["room_turns"]?["hello_supports_adds"]?.stringValue {
+            supports.append(.string(adds))
+            want["supports"] = .array(supports)
+        }
         // Several words per room (1.4.0): a fresh room (no model loaded yet)
         // says its main word alone, and a phone with more than 2.5 GiB says
         // it runs five: what the fixture's room says once it carries the keys.
@@ -64,7 +70,7 @@ final class RoomProtocolTests: XCTestCase {
             guard case .array(let items)? = v else { return [] }
             return items.compactMap(\.stringValue)
         }
-        let frames = strings(f["always_sent"]) + strings(d["expect"]?["frames_sent"])
+        let frames = strings(f["always_sent"]) + strings(d["expect"]?["frames_sent"]) + Array(["wake_grant", "capture_keep"])
         XCTAssertFalse(frames.isEmpty)
         for frame in frames {
             // "announcement" is a response_start out of turn, not a frame type.
@@ -73,7 +79,10 @@ final class RoomProtocolTests: XCTestCase {
                 XCTFail("\(type) is sent to this device and not handled")
             }
         }
-        for frame in strings(d["expect"]?["frames_never"]) {
+        // `wake_grant` and `capture_keep` are never sent to a device that
+        // did not declare `wake_claim`; this one does.
+        let claimFrames: Set<String> = ["wake_grant", "capture_keep"]
+        for frame in strings(d["expect"]?["frames_never"]) where !claimFrames.contains(frame) {
             guard case .other = RoomProtocol.parse(#"{"type":"\#(frame)"}"#) else {
                 return XCTFail("\(frame) is never sent here and should be ignored")
             }
@@ -274,5 +283,63 @@ final class RoomProtocolTests: XCTestCase {
         XCTAssertNil(RoomJSON.parse(#"{"a":1"#))
         XCTAssertNil(RoomJSON.parse(#"{"a":1} x"#))
         XCTAssertNil(RoomJSON.parse("[01x]"))
+    }
+
+    // -- one turn per wake word (1.5.0, ``WakeClaim``) --
+
+    func testTheHelloDeclaresWakeClaimAndTheCoreKnowsIt() throws {
+        XCTAssertTrue(RoomProtocol.supports(echoCanceller: true).contains("wake_claim"))
+        XCTAssertTrue(RoomProtocol.supports(echoCanceller: false).contains("wake_claim"))
+        XCTAssertEqual(try fixtures()["room_turns"]?["hello_supports_adds"]?.stringValue, "wake_claim")
+        XCTAssertNotNil(try fixtures()["abilities"]?["wake_claim"])
+    }
+
+    func testTheClaimFrameIsTheFixturesAndSaysNullForNoFloor() throws {
+        let turns = try XCTUnwrap(try fixtures()["room_turns"])
+        let frame = RoomProtocol.wakeClaim(claim: 7, word: "hey_jarvis", score: 0.91, floorDbfs: -52.0)
+        XCTAssertEqual(turns["claim"], .object(frame))
+        // No floor: null, never left out; `barge_in` is never sent here.
+        let none = RoomProtocol.wakeClaim(claim: 8, word: "hey_jarvis", score: 0.91234, floorDbfs: nil)
+        XCTAssertEqual(.null, none["floor_dbfs"])
+        XCTAssertTrue(RoomProtocol.text(none).contains(#""floor_dbfs":null"#), RoomProtocol.text(none))
+        XCTAssertNil(none["barge_in"])
+        XCTAssertEqual(.double(0.912), none["score"])
+        XCTAssertEqual(.double(0), RoomProtocol.wakeClaim(claim: 1, word: "w", score: nil, floorDbfs: -40.04)["score"])
+        XCTAssertEqual(.double(-40.0), RoomProtocol.wakeClaim(claim: 1, word: "w", score: nil, floorDbfs: -40.04)["floor_dbfs"])
+        XCTAssertEqual(.double(1), RoomProtocol.wakeClaim(claim: 1, word: "w", score: 7, floorDbfs: nil)["score"])
+        XCTAssertEqual(.null, RoomProtocol.wakeClaim(claim: 1, word: "w", score: nil, floorDbfs: .infinity)["floor_dbfs"])
+    }
+
+    func testTheQuietEndFrameIsTheFixturesAndTheClaimRidesTheUtteranceStart() throws {
+        let turns = try XCTUnwrap(try fixtures()["room_turns"])
+        XCTAssertEqual(turns["quiet_end"], .object(RoomProtocol.quietEnd(claim: 3, frames: 52, reason: "stopped")))
+        let start = RoomProtocol.utteranceStart(trigger: "wake_word", utt: 1, backlogMS: 0, wakeMS: nil, wakeScore: 0.91, wakeWord: "hey_jarvis", claim: 7)
+        XCTAssertEqual(.int(7), start["claim"])
+        XCTAssertEqual(turns["owner_utterance_start"]?["claim"], start["claim"])
+        // Only on the wake-word capture; none when there is no claim.
+        XCTAssertNil(RoomProtocol.utteranceStart(trigger: "followup", utt: 2, backlogMS: 0, wakeMS: nil, claim: 7)["claim"])
+        XCTAssertNil(RoomProtocol.utteranceStart(trigger: "wake_word", utt: 3, backlogMS: 0, wakeMS: nil)["claim"])
+    }
+
+    func testTheClaimFramesParse() throws {
+        let turns = try XCTUnwrap(try fixtures()["room_turns"])
+        XCTAssertEqual(.wakeGrant(RoomWakeGrant(claim: 7, quiet: false)), RoomProtocol.parse(try XCTUnwrap(turns["grant_owner"]).serialized))
+        XCTAssertEqual(.wakeGrant(RoomWakeGrant(claim: 3, quiet: true, streamMS: 2_000)), RoomProtocol.parse(try XCTUnwrap(turns["grant_quiet"]).serialized))
+        XCTAssertEqual(.captureKeep(claim: 3), RoomProtocol.parse(try XCTUnwrap(turns["capture_keep"]).serialized))
+        XCTAssertEqual(.endCapture(utt: nil, claim: 3), RoomProtocol.parse(try XCTUnwrap(turns["end_capture_quiet"]).serialized))
+        // The `utt` form is unchanged; a role this phone does not know is not quiet.
+        XCTAssertEqual(.endCapture(utt: 7, claim: nil), RoomProtocol.parse(#"{"type":"end_capture","utt":7}"#))
+        XCTAssertEqual(.wakeGrant(RoomWakeGrant(claim: 1, quiet: false, streamMS: 0)), RoomProtocol.parse(#"{"type":"wake_grant","claim":1,"role":"boss"}"#))
+        XCTAssertEqual(.wakeGrant(RoomWakeGrant(claim: nil, quiet: true, streamMS: 0)), RoomProtocol.parse(#"{"type":"wake_grant","role":"quiet"}"#))
+    }
+
+    func testTheClaimFramesGoOnlyToACoreThatListedTheFeature() {
+        let claim = RoomProtocol.wakeClaim(claim: 1, word: "hey_jarvis", score: 0.9, floorDbfs: nil)
+        let end = RoomProtocol.quietEnd(claim: 1, frames: 0, reason: "stopped")
+        for frame in [claim, end] {
+            XCTAssertTrue(RoomProtocol.maySend(frame, features: ["wake_claim"]))
+            XCTAssertFalse(RoomProtocol.maySend(frame, features: ["speech_pause"]))
+            XCTAssertFalse(RoomProtocol.maySend(frame, features: []))
+        }
     }
 }
