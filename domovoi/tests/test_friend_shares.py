@@ -1715,7 +1715,8 @@ async def test_r17_unfriending_stops_shares_at_once_and_tells_the_friend(fh, mon
                                                                       spawn=lambda c, n: c.close()))
     assert await friending.unfriend("fthem")
     assert (await _state_of(sid))[0] == "cancelled" and sid in stopped
-    assert (await _q("SELECT state FROM friend_houses_spaces WHERE id = :i", i=space))[0][0] == "left"
+    # Nothing of the album's space stays live (a left one nobody follows is deleted).
+    assert not await _q("SELECT 1 FROM friend_houses_spaces WHERE id = :i AND state <> 'left'", i=space)
 
 
 async def test_r17_the_reason_shows_on_both_sides_and_an_admin_is_lower_case(fh, monkeypatch) -> None:

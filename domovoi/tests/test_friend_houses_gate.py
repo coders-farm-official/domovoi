@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from types import SimpleNamespace
 
@@ -46,7 +47,8 @@ async def _setup(fh, monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(fr, "_new_friend", quiet)
     monkeypatch.setattr(fr, "announce", quiet)
     monkeypatch.setattr(fr, "_require_on", lambda: fid.load())
-    lists = [await _list(f"List {n}", ["milk", "eggs"]) for n in range(2)]
+    tag = secrets.token_hex(4)  # lists outlive a test
+    lists = [await _list(f"List {tag} {n}", ["milk", "eggs"]) for n in range(2)]
     for list_id in lists:
         await shared_lists.share(list_id, "fthem")
     async with session_scope() as s:
