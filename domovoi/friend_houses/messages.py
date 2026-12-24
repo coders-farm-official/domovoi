@@ -1031,15 +1031,10 @@ async def _announce(room: str | None, said: str) -> list[str]:
 
 
 def _a_room_on_a_call() -> bool:
-    """Whether a connected room's speaker is on a call, so wasn't reached."""
-    try:
-        from domovoi.sdk import speech
+    """Whether a room couldn't be reached because of a call."""
+    from domovoi.sdk import speech
 
-        provider = speech._active_sessions_provider
-        sessions = (provider() or {}) if provider is not None else {}
-        return any(getattr(s, "dropin_peer", None) is not None for s in list(sessions.values()))
-    except Exception:  # noqa: BLE001 — the inbox has it regardless
-        return False
+    return speech.room_on_call()
 
 
 async def _alert(house: bytes, name: str, alert: str, body: str, row_id: int | None = None) -> None:
@@ -1067,13 +1062,18 @@ async def _alert(house: bytes, name: str, alert: str, body: str, row_id: int | N
         # A quiet room refuses it (StreamSession.announce); the others say
         # it, and that starts the friend's gap.
         _LAST_ANNOUNCED[house] = now
-        reached = await _announce(None, _alert_text(alert, name, [body], await wake_phrases()))
+        said = _alert_text(alert, name, [body], await wake_phrases())
+        # Looked at before and after: a call may end or begin meanwhile.
+        busy = _a_room_on_a_call()
+        reached = await _announce(None, said)
+    else:
+        busy = False
     if quiet and row_id is not None:
         # Kept for the quiet rooms, said when their quiet hours end.
         await _mark_held(row_id, {"held": not reached, "said": sorted(reached), "read_out_at": None})
         log.info("Friend Houses: quiet hours; a message waits for %s",
                  "them to end" if not reached else "the quiet rooms' hours to end")
-    elif row_id is not None and not reached and _a_room_on_a_call():
+    elif row_id is not None and not reached and (busy or _a_room_on_a_call()):
         # Said on a later pass, once a room is free (``held`` is the inbox's
         # quiet-hours mark, so not that).
         await _mark_held(row_id, {"held": False, "said": [], "read_out_at": None})

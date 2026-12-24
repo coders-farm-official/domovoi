@@ -49,6 +49,25 @@ def bind_active_sessions(provider: Callable[[], dict[str, Any]]) -> None:
     _active_sessions_provider = provider
 
 
+def room_on_call(room_id: str | None = None) -> bool:
+    """Whether ``room_id`` (None: any connected room) can't be reached now
+    because of a call: its speaker is on one, or it is still saying what was
+    held during one. Worth another try later."""
+    try:
+        sessions = (_active_sessions_provider() or {}) if _active_sessions_provider else {}
+        for room, sess in list(sessions.items()):
+            if room_id is not None and room != room_id:
+                continue
+            if getattr(sess, "dropin_peer", None) is not None:
+                return True
+            state = getattr(getattr(getattr(sess, "ws", None), "app", None), "state", None)
+            if room in (getattr(state, "held_announcements", None) or {}):
+                return True
+    except Exception:  # noqa: BLE001 — a hint for retrying only
+        return False
+    return False
+
+
 def bind_room_voices(provider: Callable[[], dict[str, str]]) -> None:
     """Called once by core startup with a live view of
     ``app.state.satellite_voice`` (room_id -> the voice the room speaks
@@ -186,7 +205,8 @@ class SpeechAPI:
         between the check and the play), so callers branch on the
         returned list, not on exceptions. A room in its quiet hours
         (domovoi/quiet_hours.py) is not reached: nothing is spoken there,
-        then or later. Nor is a room whose speaker is on a call."""
+        then or later. Nor is a room on a call, or still saying what a call
+        held back (``room_on_call``)."""
         text = await self._said(text)
         if not (text or "").strip():
             return []
@@ -202,16 +222,13 @@ class SpeechAPI:
 
         reached: list[str] = []
         for sess in targets:
-            # A speaker on a call is not reached, and nothing is held for
-            # it: a caller that must be heard keeps its own copy and tries
-            # again.
-            if getattr(sess, "dropin_peer", None) is not None:
-                continue
             try:
                 # Always a notice: quiet hours (domovoi/quiet_hours.py) hold
                 # a plugin's announcement back, and no plugin can say
                 # otherwise.
-                await sess.announce(text, kind="notice")
+                # Never held for a call: "reached" means it was said, and a
+                # caller that must be heard keeps its own copy and retries.
+                await sess.announce(text, kind="notice", hold=False)
                 reached.append(sess.room_id)
             except Exception as e:  # noqa: BLE001 — per-room isolation
                 log.warning(

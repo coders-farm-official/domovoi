@@ -56,6 +56,13 @@ MAX_INPUT_BYTES = 100 * 1024 * 1024
 WATCH_FAST_SEC = 2.0
 WATCH_FAST_FOR_SEC = 600.0
 ANNOUNCE_WITHIN_SEC = 600.0
+#: A failure that couldn't be said for a call is tried again this often, and
+#: for this long.
+ANNOUNCE_CALL_RETRY_SEC = 5.0
+ANNOUNCE_CALL_WAIT_SEC = 30 * 60.0
+#: Jobs whose failure is being said, or waits for a call to end.
+_saying: set[int] = set()
+_retries: set[asyncio.Task[Any]] = set()
 
 _tasks: set[asyncio.Task] = set()
 # One process admits print jobs; this makes "check the limits, insert the
@@ -493,17 +500,53 @@ async def announce_failure(job_id: int) -> None:
         age = (dt.datetime.now(dt.timezone.utc) - created).total_seconds()
         if age > ANNOUNCE_WITHIN_SEC:
             return
-    text = job.get("error") or "Printing %s didn't work." % (job.get("title") or "that")
-    await store.update_job(job_id, announced=True)
-    from domovoi.speech_sanitize import sanitize_for_speech
-    from domovoi.sdk.speech import SpeechAPI
-
+    if job_id in _saying:
+        return
+    _saying.add(job_id)
+    handed_on = False
     try:
-        reached = await SpeechAPI("core").announce(job["room_id"], sanitize_for_speech(text))
-        if not reached:
-            log.info("printing: couldn't say the failure of job %d in %s (room offline)", job_id, job["room_id"])
+        if not await _say_failure(job):
+            task = asyncio.create_task(_say_failure_after_call(job), name=f"print-say-{job_id}")
+            _retries.add(task)
+            task.add_done_callback(_retries.discard)
+            handed_on = True
+    finally:
+        if not handed_on:
+            _saying.discard(job_id)
+
+
+async def _say_failure(job: dict[str, Any]) -> bool:
+    """Say it, and mark the job ``announced`` only once a room has. False
+    when a call was in the way (worth another try)."""
+    from domovoi.speech_sanitize import sanitize_for_speech
+    from domovoi.sdk import speech
+
+    text = job.get("error") or "Printing %s didn't work." % (job.get("title") or "that")
+    try:
+        busy = speech.room_on_call(job["room_id"])
+        reached = await speech.SpeechAPI("core").announce(job["room_id"], sanitize_for_speech(text))
+        if reached:
+            await store.update_job(job["id"], announced=True)
+        elif busy or speech.room_on_call(job["room_id"]):
+            return False
+        else:
+            log.info("printing: couldn't say the failure of job %d in %s", job["id"], job["room_id"])
     except Exception as e:  # noqa: BLE001
-        log.info("printing: announcing job %d failed: %s", job_id, e)
+        log.info("printing: announcing job %d failed: %s", job["id"], e)
+    return True
+
+
+async def _say_failure_after_call(job: dict[str, Any]) -> None:
+    deadline = time.monotonic() + ANNOUNCE_CALL_WAIT_SEC
+    try:
+        while time.monotonic() < deadline:
+            await asyncio.sleep(ANNOUNCE_CALL_RETRY_SEC)
+            if await _say_failure(job):
+                return
+        log.warning("printing: the failure of job %d was never said in %s (on a call)",
+                    job["id"], job["room_id"])
+    finally:
+        _saying.discard(job["id"])
 
 
 # ─── Test page ───────────────────────────────────────────────────────────

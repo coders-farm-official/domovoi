@@ -13,6 +13,8 @@ import pytest
 from domovoi import dropin_common, streaming
 from domovoi.friend_houses import messages
 from domovoi.handlers import intercom
+from domovoi.printing import jobs as print_jobs
+from domovoi.routines import runner
 from domovoi.sdk import speech
 from domovoi.tests.test_dropin import ctx_for, make_app
 from domovoi.tests.test_dropin_cancelled_turns import (
@@ -136,13 +138,143 @@ async def test_a_later_line_queues_behind_the_held_ones(quiet):
     assert "First." in _lines(kitchen)[0] and "Second." in _lines(kitchen)[1]
 
 
+def _plugin_sees(monkeypatch, sess) -> None:
+    monkeypatch.setattr(speech, "_active_sessions_provider", lambda: {"kitchen": sess})
+
+
+async def _plugin_says() -> list[str]:
+    return await speech.SpeechAPI("core").announce(None, "A message.")
+
+
+def _held(app) -> list[str]:
+    return [i["text"] for i in getattr(app.state, "held_announcements", {}).get("kitchen", [])]
+
+
 async def test_a_plugin_is_told_a_room_on_a_call_was_not_reached(quiet, monkeypatch):
     app, kitchen, _office = await _in_a_call()
-    monkeypatch.setattr(speech, "_active_sessions_provider", lambda: {"kitchen": kitchen})
+    _plugin_sees(monkeypatch, kitchen)
     assert messages._a_room_on_a_call()
-    assert await speech.SpeechAPI("core").announce(None, "A message.") == []
-    assert not _lines(kitchen) and not getattr(app.state, "held_announcements", None)
+    assert await _plugin_says() == []
+    assert not _lines(kitchen) and not _held(app)
     await kitchen._end_dropin(ended_by="kitchen")
+
+
+async def test_a_plugin_line_is_not_held_behind_what_a_call_held_back(quiet, monkeypatch):
+    """The call is over, the room is still saying what it held."""
+    app, kitchen, _office = await _in_a_call()
+    _plugin_sees(monkeypatch, kitchen)
+    await kitchen.announce("Dinner's at six.", kind="user")
+    await kitchen._end_dropin(ended_by="kitchen")
+    assert speech.room_on_call("kitchen")
+    assert await _plugin_says() == []
+    assert _held(app) == ["Dinner's at six."]
+
+
+async def test_a_plugin_line_is_not_held_for_a_call_that_opens_while_it_is_made(quiet, monkeypatch):
+    app = make_app()
+    kitchen, office = _room(app, "kitchen"), _room(app, "office")
+    _plugin_sees(monkeypatch, kitchen)
+    tts = streaming.get_tts_client()
+
+    class _CallOpens:
+        async def synthesize(self, text, **kw):
+            kitchen.dropin_peer = office
+            return await tts.synthesize(text, **kw)
+
+    monkeypatch.setattr(streaming, "get_tts_client", lambda: _CallOpens())
+    assert await _plugin_says() == []
+    assert kitchen.dropin_peer is office and not _lines(kitchen) and not _held(app)
+
+
+async def test_server_notices_never_push_out_what_a_person_said(quiet, caplog):
+    app, kitchen, _office = await _in_a_call()
+    await kitchen.announce("Take your pills.", kind="user")
+    for n in range(streaming.HELD_NOTICE_MAX + 2):
+        await kitchen.announce(f"Notice {n}.")
+    assert _held(app) == ["Take your pills.", "Notice 2.", "Notice 3.", "Notice 4."]
+    assert "held announcement NOT said" in caplog.text and "Notice 0" not in caplog.text
+    await kitchen._end_dropin(ended_by="kitchen")
+
+
+async def test_a_routine_line_held_for_a_call_is_not_a_success(quiet):
+    app, kitchen, _office = await _in_a_call()
+    why = await runner._deliver(app, "kitchen", "Take your pills.")
+    assert why.startswith("The kitchen is on a call. It will be said there")
+    assert _held(app) == ["Take your pills."]
+    await kitchen._end_dropin(ended_by="kitchen")
+
+
+async def test_a_print_failure_waits_for_the_call_and_is_marked_only_when_said(quiet, monkeypatch):
+    app, kitchen, _office = await _in_a_call()
+    _plugin_sees(monkeypatch, kitchen)
+    job = {"id": 7, "source": "voice", "room_id": "kitchen", "error": "Out of paper.",
+           "announced": False}
+    marked: list[dict] = []
+
+    async def get_job(_id):
+        return job
+
+    async def update_job(_id, **kw):
+        marked.append(kw)
+
+    monkeypatch.setattr(print_jobs.store, "get_job", get_job)
+    monkeypatch.setattr(print_jobs.store, "update_job", update_job)
+    monkeypatch.setattr(print_jobs, "ANNOUNCE_CALL_RETRY_SEC", 0.02)
+    await print_jobs.announce_failure(7)
+    await print_jobs.announce_failure(7)   # the next tick: one wait, not two
+    await asyncio.sleep(0.1)
+    assert not marked and not _lines(kitchen) and len(print_jobs._retries) == 1
+    await kitchen._end_dropin(ended_by="kitchen")
+
+    def said() -> bool:
+        kitchen._playout_until = 0.0
+        return bool(marked)
+
+    await _until(said)
+    assert marked == [{"announced": True}] and len(_lines(kitchen)) == 1
+    await _until(lambda: not print_jobs._saying)
+
+
+async def test_a_satellite_that_keeps_waking_cannot_keep_a_call_quiet(quiet, monkeypatch):
+    monkeypatch.setattr(streaming, "WAKE_ACK_HOLD_SEC", 0.1)
+    monkeypatch.setattr(streaming, "WAKE_ACK_BUDGET_SEC", 0.25)
+    _app, holder, other, far = await _call_beside_a_second_satellite(monkeypatch)
+    for _ in range(4):
+        await other._on_control({"type": "wake_claim", "claim": 1})
+        await asyncio.sleep(0.11)
+    await other._on_control({"type": "wake_claim", "claim": 1})
+    assert await _talk(holder, far)
+    # The budget comes back once the window has passed.
+    monkeypatch.setattr(streaming, "WAKE_ACK_WINDOW_SEC", 0.0)
+    await asyncio.sleep(0.11)
+    await other._on_control({"type": "wake_claim", "claim": 1})
+    assert not await _talk(holder, far)
+    await holder._end_dropin(ended_by="kitchen")
+
+
+async def test_a_wake_that_opens_its_capture_spends_only_what_it_used(quiet, monkeypatch):
+    _app, holder, other, _far = await _call_beside_a_second_satellite(monkeypatch)
+    for _ in range(20):
+        await other._on_control({"type": "wake_claim", "claim": 1})
+        await other._on_control({"type": "utterance_start", "trigger": "wake_word", "claim": 1})
+    assert sum(b - a for a, b in other._wake_ack_holds()) < 1.0
+    await holder._end_dropin(ended_by="kitchen")
+
+
+async def test_a_hang_up_while_the_line_waits_stops_it(quiet):
+    app = make_app()
+    kitchen = _room(app, "kitchen")
+    tries: list[str] = []
+    hung = []
+
+    async def busy(line, **_kw):
+        tries.append(line)
+        hung.append(True)
+        return False
+
+    kitchen.say_call_line = busy
+    await kitchen._say_after_turn("The office didn't answer.", None, still=lambda: not hung)
+    assert len(tries) == 1
 
 
 async def test_a_room_that_must_hear_it_first_hears_it_over_the_call(quiet):

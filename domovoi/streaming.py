@@ -956,9 +956,16 @@ CALL_ROW_ORPHAN_SEC = 60.0
 #: capture never opens. The satellite may take 3 s to stop its music and
 #: caps the greeting at 4 s.
 WAKE_ACK_HOLD_SEC = 9.0
+#: The most one satellite's wake claims may keep a call's microphone quiet,
+#: in any window this long: past it, its claims no longer do.
+WAKE_ACK_BUDGET_SEC = 60.0
+WAKE_ACK_WINDOW_SEC = 600.0
 #: Announcements held for a room whose speaker is on a call: how many, how
-#: long they stay worth saying, and how often the room is looked at.
+#: long they stay worth saying, and how often the room is looked at. What
+#: people said to announce and the server's own notices are counted apart,
+#: so a notice never pushes a person's line out.
 HELD_ANNOUNCE_MAX = 5
+HELD_NOTICE_MAX = 3
 HELD_ANNOUNCE_MAX_SEC = 30 * 60.0
 HELD_ANNOUNCE_POLL_SEC = 0.5
 HELD_ANNOUNCE_RETRY_SEC = 3.0
@@ -4349,6 +4356,41 @@ class StreamSession:
             return
         await self.ws.send_bytes(chunk)
 
+    def _wake_ack_holds(self) -> "deque[list[float]]":
+        """This satellite's recent wake holds, as ``[from, until]``. Kept on
+        the app by satellite, so a reconnect doesn't start a new budget."""
+        state = self.ws.app.state
+        holds = getattr(state, "wake_ack_holds", None)
+        if holds is None:
+            holds = state.wake_ack_holds = {}
+        return holds.setdefault(getattr(self, "satellite_id", None) or self.room_id, deque())
+
+    def _hold_for_wake_ack(self) -> None:
+        """A wake claim was granted: its greeting or chime plays now."""
+        now = time.monotonic()
+        spans = self._wake_ack_holds()
+        while spans and spans[0][1] < now - WAKE_ACK_WINDOW_SEC:
+            spans.popleft()
+        if spans and spans[-1][1] > now:
+            spans[-1][1] = now  # the new hold takes its place
+        left = WAKE_ACK_BUDGET_SEC - sum(end - start for start, end in spans)
+        if left <= 0:
+            self._wake_ack_until = 0.0
+            log.warning("room %s: too many wake words; the call here is no longer muted for them",
+                        self.room_id)
+            return
+        self._wake_ack_until = now + min(WAKE_ACK_HOLD_SEC, left)
+        spans.append([now, self._wake_ack_until])
+
+    def _wake_ack_over(self) -> None:
+        """Its capture opened: what is left of the hold isn't spent."""
+        now = time.monotonic()
+        if self._wake_ack_until > now:
+            spans = self._wake_ack_holds()
+            if spans:
+                spans[-1][1] = now
+        self._wake_ack_until = 0.0
+
     def _neighbour_speaking(self, now: float) -> bool:
         """Another satellite of this room is saying something (a wake
         greeting or chime, a reply, a question, an announcement): this
@@ -4727,7 +4769,7 @@ class StreamSession:
                 grant = await wake_claims.arbiter(self.ws.app).on_claim(self, ctrl)
                 if grant.get("role") == "owner":
                     # The greeting or chime plays before the capture opens.
-                    self._wake_ack_until = time.monotonic() + WAKE_ACK_HOLD_SEC
+                    self._hold_for_wake_ack()
                     # The room's synced music falls silent for the turn.
                     room_sound.turn_started(self.ws.app, self.room_id)
                     # The models start loading now, if they aren't, beside
@@ -4739,7 +4781,7 @@ class StreamSession:
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
             return
         if t == "utterance_start":
-            self._wake_ack_until = 0.0  # its wake sound is over
+            self._wake_ack_over()  # its wake sound is over
             self._dup_capture = False
             self._dropped_followup_utt = None
             if self.dropin_peer is not None and ctrl.get("trigger") == "followup":
@@ -7910,15 +7952,21 @@ class StreamSession:
         _detached(self._say_after_turn(line, turn or asyncio.current_task()),
                   name=f"dropin-refused-{self.room_id}")
 
-    async def _say_after_turn(self, line: str, turn: "asyncio.Task[Any] | None") -> None:
+    async def _say_after_turn(
+        self, line: str, turn: "asyncio.Task[Any] | None",
+        still: Callable[[], bool] | None = None,
+    ) -> None:
         """``line``, once the reply being spoken now has finished; a room
-        that is listening or answering (a new wake word) hears it after."""
+        that is listening or answering (a new wake word) hears it after.
+        ``still``: asked before every try; False and it is never said."""
         try:
             if turn is not None:
                 await asyncio.wait({turn}, timeout=10.0)
             loop = asyncio.get_running_loop()
             give_up = loop.time() + CALL_LINE_WAIT_SEC
-            while await self.say_call_line(line) is False:
+            while still is None or still():
+                if await self.say_call_line(line) is not False:
+                    return
                 if self.dropin_peer is not None or loop.time() >= give_up:
                     return
                 await asyncio.sleep(0.5)
@@ -8979,6 +9027,7 @@ class StreamSession:
         question: bool = False,
         over_call: bool = False,
         during_call: bool = False,
+        hold: bool = True,
     ) -> bool | None:
         """Inject a TTS-synthesized announcement into this Pi's stream.
 
@@ -8986,8 +9035,10 @@ class StreamSession:
         and said once the room's call is over (``_hold_announcement``), and
         this returns True. ``during_call`` says it at once all the same, for
         a line the room must hear before something happens (a support
-        session opening). Timers (``over_call``, ``defer_to_capture``) and
-        questions keep their own rules.
+        session opening. Timers (``over_call``, ``defer_to_capture``) and
+        questions keep their own rules. ``hold=False`` (``sdk.speech``):
+        never held; where it would be, ``AnnounceNotStarted(reason='in_call')``
+        is raised instead, so the caller knows it wasn't said.
 
         ``over_call`` (timers and reminders only, after a short wait:
         domovoi/timer_delivery.py): say it although the room is on a call.
@@ -9092,7 +9143,7 @@ class StreamSession:
         try:
             return await self._announce(
                 text, defer_to_capture, voice, pi_action, pi_action_arg, kind, question,
-                over_call, during_call,
+                over_call, during_call, hold,
             )
         finally:
             self._announce_callers -= 1
@@ -9108,6 +9159,7 @@ class StreamSession:
         question: bool = False,
         over_call: bool = False,
         during_call: bool = False,
+        hold: bool = True,
     ) -> bool | None:
         """`announce`'s body, run while it is counted in
         `_announce_callers`; see there."""
@@ -9127,7 +9179,7 @@ class StreamSession:
             # Behind what is already held, too, so the order is kept.
             waiting = getattr(self.ws.app.state, "held_announcements", None) or {}
             if holdable and (self.dropin_peer is not None or self.room_id in waiting):
-                self._hold_announcement(text, extra)
+                self._hold_announcement(text, extra, hold)
                 return True
             if self._response_task is not None and not self._response_task.done():
                 log.warning(
@@ -9194,7 +9246,7 @@ class StreamSession:
 
             # A call opened on this satellite while the sentence synthesized.
             if holdable and self.dropin_peer is not None:
-                self._hold_announcement(text, extra)
+                self._hold_announcement(text, extra, hold)
                 return True
 
             first_pcm = self._with_chime(first_pcm, sr)
@@ -9267,9 +9319,13 @@ class StreamSession:
                 self._restart_music_after_announce(url)
         return None
 
-    def _hold_announcement(self, text: str, extra: dict[str, Any]) -> None:
+    def _hold_announcement(self, text: str, extra: dict[str, Any], hold: bool) -> None:
         """Keep an announcement for this room until its call is over. Held
-        by room, so a satellite that reconnects meanwhile still says it."""
+        by room, so a satellite that reconnects meanwhile still says it.
+        Not ``hold``: nothing is kept, and the caller is told it wasn't said."""
+        if not hold:
+            raise AnnounceNotStarted(
+                f"room {self.room_id} is on a call, announcement not said", reason="in_call")
         state = self.ws.app.state
         held = getattr(state, "held_announcements", None)
         if held is None:
@@ -9279,10 +9335,11 @@ class StreamSession:
             queue = held[self.room_id] = deque()
             _detached(_say_held_announcements(self.ws.app, self.room_id),
                       name=f"announce-held-{self.room_id}")
-        if len(queue) >= HELD_ANNOUNCE_MAX:
-            queue.popleft()
-            log.warning("intercom: room=%s holds too many announcements; dropped the oldest",
-                        self.room_id)
+        person = extra["kind"] == "user"
+        alike = [i for i in queue if (i["extra"]["kind"] == "user") is person]
+        if len(alike) >= (HELD_ANNOUNCE_MAX if person else HELD_NOTICE_MAX):
+            queue.remove(alike[0])
+            _held_not_said(self.room_id, alike[0], "too many waiting")
         queue.append({"text": text, "extra": extra, "at": time.monotonic()})
         log.info("intercom: room=%s is on a call; announcement held until it ends", self.room_id)
 
@@ -10908,9 +10965,10 @@ class StreamSession:
         # The turn first: a hang-up while it was speaking counts too.
         if restore_asker is not None and restore_asker is not asyncio.current_task():
             await asyncio.wait({restore_asker}, timeout=10.0)
-        if self.dropin_peer is None and not dropin_common.hung_up_since(self.ws.app, mark):
+        if self.dropin_peer is None:
             await self._say_after_turn(
-                f"The {pretty_room_name(target.room_id)} didn't answer.", None)
+                f"The {pretty_room_name(target.room_id)} didn't answer.", None,
+                still=lambda: not dropin_common.hung_up_since(self.ws.app, mark))
         await self._restore_asker_music(restore_asker)
 
     async def _restore_asker_music(self, asked_in: "asyncio.Task[Any] | None") -> None:
@@ -10966,11 +11024,20 @@ class StreamSession:
                 await target._restore_music_for(target)
         if self.dropin_peer is None:
             await self._say_after_turn(
-                f"The {pretty_room_name(target.room_id)} didn't answer.", None)
+                f"The {pretty_room_name(target.room_id)} didn't answer.", None,
+                still=lambda: not dropin_common.hung_up_since(self.ws.app, mark))
         await self._restore_asker_music(restore_asker)
 
 
 # ─── Announcements held for a call ───────────────────────────────────────
+
+
+def _held_not_said(room_id: str, item: dict[str, Any], why: str) -> None:
+    """The record that a held announcement was never said (the server's
+    log: the room, whose it was and why, never its words)."""
+    who = "a person's" if item["extra"]["kind"] == "user" else "a server notice"
+    log.warning("intercom: room=%s held announcement NOT said (%s, held %d s): %s",
+                room_id, who, int(time.monotonic() - item["at"]), why)
 
 
 async def _say_held_announcements(app: Any, room_id: str) -> None:
@@ -10985,7 +11052,7 @@ async def _say_held_announcements(app: Any, room_id: str) -> None:
             item = queue[0]
             if time.monotonic() - item["at"] > HELD_ANNOUNCE_MAX_SEC:
                 queue.popleft()
-                log.warning("intercom: room=%s held announcement is too old; dropped", room_id)
+                _held_not_said(room_id, item, "too old")
                 continue
             sess = (getattr(app.state, "active_sessions", None) or {}).get(room_id)
             if sess is None or sess.announce_block() is not None:
@@ -10996,7 +11063,7 @@ async def _say_held_announcements(app: Any, room_id: str) -> None:
                 if e.reason not in ("quiet_hours", "unsupported"):
                     await asyncio.sleep(HELD_ANNOUNCE_RETRY_SEC)
                     continue
-                log.info("intercom: room=%s held announcement not said (%s)", room_id, e.reason)
+                _held_not_said(room_id, item, e.reason.replace("_", " "))
             except AnnounceInterrupted:
                 pass  # it had started playing: heard
             except Exception as e:  # noqa: BLE001 — nobody awaits this task
