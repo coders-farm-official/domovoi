@@ -6,6 +6,10 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **The Linux installer shows the setup code** at the end when you run it at
+  a terminal: the address to open, the code and its QR, on the terminal only
+  (never in the output, journal or logs). Unattended runs, and the Windows
+  and Mac installers, are unchanged.
 * **Announcements that wait for a call now report back.** If one is never
   said (the call ran past 30 minutes, too many were waiting, quiet hours, a
   restart), whoever sent it is told: the dashboard shows a notice, a room or

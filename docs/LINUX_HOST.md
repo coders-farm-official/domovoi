@@ -344,6 +344,29 @@ and how to read the setup code to claim it with
 ([SETUP_RUNBOOK.md, Step 3](SETUP_RUNBOOK.md#step-3--claim-admin-and-configure-for-your-hardware)),
 including the command that shows it as a QR code a phone can scan
 (`python -m domovoi.setup_qr`, as the service user, in a terminal).
+
+**Run at a terminal, it also shows the setup code itself** when it is done:
+the address to open, the code and the QR code. They are written to your
+terminal only (`/dev/tty`), never to the script's output, the journal or a
+log. It does this only when the run was started at a terminal (its input and
+error output are terminals and `/dev/tty` opens), so not from cron, with
+`--yes` and no terminal to type at, with output redirected (`2>file`),
+`ssh server command` without `-t`, or from the Windows and Mac installers. Once the admin is set up
+there is no code, and it says so. Anyone with the code can become the admin
+until it is used, and it stays in the terminal's scrollback: clear the
+window when you are done, and don't run the installer while sharing your
+screen.
+
+To see it again later (Ubuntu and Debian, as installed by this script):
+
+```bash
+sudo -u domovoi cat /home/domovoi/.domovoi/setup-code.txt
+cd /opt/domovoi && sudo -u domovoi -H /opt/domovoi/.venv/bin/python -m domovoi.setup_qr
+```
+
+A code is good for a day; `sudo systemctl restart domovoi-core.service`
+writes a new one if it has expired.
+
 If it stops, run the same command again: finished steps are skipped.
 
 **How it checks the download, before running any of it.** The commit it

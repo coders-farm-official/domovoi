@@ -177,7 +177,9 @@
 #                hash-pinned lock re-syncs from it on every update too; and
 #                DOMOVOI_UPSTREAM_BRANCH="stable main" there, so updates
 #                follow one of the two release channels and nothing else
-#   finish       result, setup-code presence (never its content), the GPUs
+#   finish       result, setup-code presence (never its content), the GPUs;
+#                then, for a person at the terminal only, the setup code on
+#                the terminal's own device (show_setup_code)
 #
 # Nothing of the checkout runs or is read as root but its commit's own
 # files: right after the checkout step, every run (a re-run too, when that
@@ -7203,7 +7205,7 @@ do_finish() {
   compute_restart_required
   code_file=$SVC_HOME/.domovoi/setup-code.txt
   if [ -s "$ROOT$code_file" ]; then
-    log "the setup code is in $code_file (root and $SVC_USER can read it; it is never printed here)"
+    log "the setup code is in $code_file (root and $SVC_USER can read it; it is never printed to this log)"
   else
     log "no setup code file at $code_file: the admin is already claimed, or the core has not written it yet"
   fi
@@ -7225,6 +7227,108 @@ do_finish() {
   if [ "$RESTART_REQUIRED" = true ]; then
     log "restart required: /etc/wsl.conf changed. Run 'wsl --terminate <this distro>' and start it again."
   fi
+}
+
+# ─── the setup code, to the person at the terminal ───────────────────────
+#
+# The code claims the house's admin. It goes to the controlling terminal's
+# own device and nowhere else: never stdout or stderr (Windows Setup, the
+# Mac installer, the journal and any log read those), never log(), never an
+# argument of a command. Only when a person is there: the run was started
+# interactively (stdin and stderr are terminals: a pipe or a file means
+# something else drives or reads it) and /dev/tty opens (cron, services and
+# a remote command without a terminal have none). The test harness's
+# terminal is the file $ROOT/dev/tty, never the real one.
+
+person_at_terminal() {
+  if [ -n "$ROOT" ]; then
+    [ -f "$ROOT/dev/tty" ] && [ "${DOMOVOI_PROVISION_TEST_TTY:-}" = 1 ]
+    return
+  fi
+  [ -t 0 ] && [ -t 2 ] && (: >>/dev/tty) 2>/dev/null
+}
+
+admin_claimed() {
+  curl -fsS --max-time 5 http://127.0.0.1:6369/api/auth/status 2>/dev/null \
+    | grep -q '"setup_complete"[[:space:]]*:[[:space:]]*true'
+}
+
+# Where the dashboard is, from another device on the network.
+dashboard_address() {
+  local ip=$LAN_IP unknown="<the address of this computer>"
+  if [ -z "$ip" ] && [ "$WSL" = 1 ]; then printf '%s' "$DASHBOARD_URL"; return 0; fi
+  [ -n "$ip" ] || ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1) || ip=""
+  [ -n "$ip" ] || ip=$(hostname -I 2>/dev/null | awk '{print $1}') || ip=""
+  printf 'http://%s:6369' "${ip:-$unknown}"
+}
+
+# The QR square, from the checkout's own python, as the service user: it
+# reads the code itself. A checkout without it draws nothing.
+PY_SETUP_QR='#provision:setup-qr
+from domovoi import admin_auth, setup_qr
+code = admin_auth.read_setup_code()
+print((setup_qr.terminal_block(code) if code else None) or "")'
+
+# The QR square's own lines and nothing else: it comes from the service
+# user's files, so no other escape sequence or text reaches the terminal.
+qr_square() {
+  local line inner n=0 on=$'\e[30;47m' off=$'\e[0m'
+  while IFS= read -r line; do
+    [[ $line == "$on"*"$off" ]] || continue
+    inner=${line#"$on"}; inner=${inner%"$off"}
+    inner=${inner//' '/}; inner=${inner//$'\xe2\x96\x88'/}; inner=${inner//$'\xe2\x96\x80'/}; inner=${inner//$'\xe2\x96\x84'/}
+    [ -z "$inner" ] || continue
+    printf '%s\n' "$line"
+    n=$((n + 1))
+    [ "$n" -lt 80 ] || break
+  done < <(cd "$CHECKOUT" 2>/dev/null && as_svc timeout 20 "$VENV_PY" -c "$PY_SETUP_QR" </dev/null 2>/dev/null | head -c 100000)
+  [ "$n" = 0 ] || printf 'Or scan this with a phone on the same network: it fills the code in.\n'
+}
+
+# show_setup_code: after the result line. Never fails the run.
+show_setup_code() {
+  local - code="" code_file tries=30 url said=0
+  set +x
+  person_at_terminal || return 0
+  # The install is done: Ctrl-C here only stops the showing.
+  trap 'exit 0' INT
+  code_file=$SVC_HOME/.domovoi/setup-code.txt
+  # The core writes the file at its first start; wait a little for it.
+  while :; do
+    if admin_claimed; then
+      log "the admin account is already set up: there is no setup code to show"
+      return 0
+    fi
+    # Read as the service user, whose file it is: root never follows a link
+    # there. Only a code of the shape the core writes is put on a terminal.
+    # (timeout: a pipe put there instead of a file can't hold the run.)
+    code=$(as_svc timeout 5 head -c 200 "$ROOT$code_file" 2>/dev/null | tr -d '\r\n') || code=""
+    [[ $code =~ ^[a-z]+(-[a-z]+){7}$ ]] && break
+    code=""
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || return 0
+    [ "$said" = 1 ] || log "waiting up to a minute for Domovoi to write the setup code (Ctrl-C skips; the install is done)"
+    said=1
+    sleep 2
+  done
+  if [ -n "$(as_svc find "$ROOT$code_file" -mmin +1440 2>/dev/null)" ]; then
+    log "the setup code is more than a day old: sudo systemctl restart domovoi-core.service gets a new one"
+    return 0
+  fi
+  url=$(dashboard_address)
+  # Let a reader of this run's output (install.sh's filter) finish first.
+  [ -t 1 ] || sleep 0.5
+  {
+    printf '\n============================================================\n'
+    printf 'Domovoi is ready. Now set up the admin account:\n\n'
+    printf '  1. On a phone or computer on your network, open\n\n         %s\n\n' "$url"
+    printf '  2. Enter this setup code:\n\n         %s\n\n' "$code"
+    printf 'Anyone with this code can become the admin until it is used. Do not share\n'
+    printf 'it or your screen, and clear this window when you are done.\n\n'
+    qr_square || true
+    printf '============================================================\n'
+  } >>"$ROOT/dev/tty" 2>/dev/null || return 0
+  log "shown on this terminal only, and not written to this log: how to claim the admin account"
 }
 
 # ─── Main ────────────────────────────────────────────────────────────────
@@ -7457,4 +7561,5 @@ emit start "${STEP_TITLE[finish]}"
 do_finish
 CUM_PCT=100
 final_line ok 0 "$([ "$RESTART_REQUIRED" = true ] && echo "Domovoi is running; restart the distro to apply /etc/wsl.conf" || echo "Domovoi is running")"
+show_setup_code || true
 exit 0
