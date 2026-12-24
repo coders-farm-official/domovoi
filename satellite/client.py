@@ -7527,6 +7527,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
         )
         return claim, decision
 
+    def _cancel_owned_claim(self) -> None:
+        """A call, chat or recording took the microphone before the owned
+        wake's capture: the core frees the turn at once."""
+        claim, self._owner_claim = getattr(self, "_owner_claim", None), None
+        if (claim is None or self._claim_book().revoked(claim)
+                or "capture_cancel" not in getattr(self, "_core_features", frozenset())):
+            return
+        self._emit_text({"type": "capture_cancel", "claim": claim, "reason": "call"})
+
     def _capture_gate(self, pre_wake: list[float] | None) -> "adaptive_gate.CaptureGate | None":
         """This capture's speech gate (noisy rooms, stage 1): the pre-wake
         floor + 6 dB, then the speaker's own level - 15 dB
@@ -7963,7 +7972,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # The core ended the capture: listen on, silently, to learn whether
         # the person was still talking (see `_listen_after_end`).
         after_end: dict[str, int] = {}
-        if exit_reason == "server_endpoint" and speaking:
+        # A revoked turn (a late `quiet`) goes idle: no listening on.
+        book = getattr(self, "_claims", None)
+        revoked = book is not None and book.revoked(getattr(self, "_capture_claim", None))
+        if exit_reason == "server_endpoint" and speaking and not revoked:
             self._leds.set_state("thinking")
             voiced_after, listened = self._listen_after_end(
                 vad, silent_frames, silence_limit, max_frames - sent, reply_mark,
@@ -9257,6 +9269,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 self._ack_before_capture = False
                 self._wake_prefix = []
                 self._ack_report = {}
+                self._cancel_owned_claim()
                 continue
             if not woke:
                 return

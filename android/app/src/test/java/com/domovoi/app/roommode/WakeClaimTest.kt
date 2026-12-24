@@ -159,33 +159,47 @@ class WakeClaimTest {
         assertFalse("music.stop()" in turn)
         assertTrue("ready && roomClaim && WakeClaim.ABILITY in features" in src)
         // A late `quiet` is looked for after the capture is there to be
-        // ended, and before `utterance_start`; the core's quiet stream is
-        // closed then.
-        // (closeRevokedClaim asks `claims.revoked(claim)`.)
+        // ended, and before `utterance_start`.
         val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
-        val asked = capture.indexOf("closeRevokedClaim(claim)")
+        val asked = capture.indexOf("claims.revoked(claim)")
         assertTrue(asked > capture.indexOf("endCaptureFor = null"))
         assertTrue(asked < capture.indexOf("utteranceStart("))
     }
 
-    /** A late `quiet` (docs/uml/satellite-protocol.md, "Fail open"): before
-     *  the capture, one `quiet_end`, also when mute skipped the capture;
-     *  during it, `utterance_end` and no listening on. */
-    @Test fun aRevokedTurnIsClosedAtTheCoreAndGoesIdle() {
-        assertEquals(turns["quiet_end_revoked"], RoomProtocol.quietEnd(3, 0, WakeClaim.STOPPED))
+    @Test fun aStoppedCaptureTellsTheCoreAtOnce() {
+        // Muted mid-command: the capture and its turn are named.
+        assertEquals(turns["capture_cancel"], WakeClaim.stoppedFrame(7, revoked = false, utt = 1))
+        // A follow-up, or a room that doesn't claim: the capture alone.
+        assertEquals(RoomProtocol.captureCancel(null, 4, "muted"), WakeClaim.stoppedFrame(null, false, 4))
+        // Muted in the chime: the turn alone.
+        assertEquals(RoomProtocol.captureCancel(7, null, "muted"), WakeClaim.stoppedFrame(7, false, null))
+        // Answered `quiet` late, nothing started: the quiet stream closes.
+        assertEquals(turns["quiet_end_revoked"], WakeClaim.stoppedFrame(3, revoked = true, utt = null))
+        // Nothing claimed, nothing started: nothing to say.
+        assertNull(WakeClaim.stoppedFrame(null, false, null))
+        // Only to a core that lists it.
+        val f = WakeClaim.stoppedFrame(7, false, 1)!!
+        assertFalse(RoomProtocol.maySend(f, setOf(WakeClaim.ABILITY)))
+        assertTrue(RoomProtocol.maySend(f, setOf(WakeClaim.ABILITY, "capture_cancel")))
+    }
+
+    @Test fun aRevokedTurnDoesNotListenOn() {
+        assertTrue(WakeClaim.listensOn(ExitReason.SERVER, speaking = true, revoked = false))
+        assertFalse(WakeClaim.listensOn(ExitReason.SERVER, speaking = true, revoked = true))
+        assertFalse(WakeClaim.listensOn(ExitReason.SERVER, speaking = false, revoked = false))
+        assertFalse(WakeClaim.listensOn(ExitReason.SILENCE, speaking = true, revoked = false))
+    }
+
+    /** The engine needs a phone, so only its wiring is read here: each way
+     *  out with no `utterance_end` tells the core. */
+    @Test fun everyWayOutWithNoUtteranceEndIsWired() {
         val src = engineSource()
-        val close = src.substringAfter("private fun closeRevokedClaim(").substringBefore("\n    }\n")
-        assertTrue("claims.revoked(claim)" in close)
-        assertTrue("send(RoomProtocol.quietEnd(claim, 0, WakeClaim.STOPPED))" in close)
         val after = src.substringAfter("private fun turnAfterWake(").substringBefore("private fun playAndDrop(")
-        val mutedBranch = after.substringAfter("// Muted during the acknowledgement").substringBefore("return")
-        assertTrue("closeRevokedClaim(claim)" in mutedBranch)
-        assertTrue("if (first) closeRevokedClaim(claim)" in after)
+        assertEquals(2, after.split("tellStopped(claim, null)").size - 1)
         val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
-        assertTrue("m.speaking && !revoked" in capture)
-        assertTrue("send(m.endPayload(" in capture)
-        val muted = capture.substringAfter("if (muted) {").substringBefore("return")
-        assertTrue("closeRevokedClaim(claim)" in muted)
+        assertEquals(2, capture.split("tellStopped(claim, null)").size - 1)
+        assertTrue("tellStopped(claim, utt)" in capture)
+        assertTrue("WakeClaim.listensOn(" in capture)
     }
 
     private fun engineSource(): String {

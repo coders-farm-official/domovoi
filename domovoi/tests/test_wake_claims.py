@@ -661,4 +661,192 @@ async def test_a_picked_stream_that_never_ends_does_not_hold_its_turn() -> None:
     await handover.pcm(timeout=0.01)
     # Timed out: the turn is over, and the device's next audio is its own.
     assert await arb.on_quiet_audio(d["k_phone"], near[30]) is False
-    assert d["k_phone"].quiet_stream is None and arb.turns == []
+    assert d["k_phone"].quiet_stream is None and arb.turn_of("kitchen") is None
+
+
+# ─── every way a capture ends frees the turn ──────────────────────────────
+
+
+async def _shared_turn(app: Any) -> tuple[StreamSession, StreamSession]:
+    """The kitchen satellite owns a capturing turn; the phone streams quietly,
+    before the pick."""
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    await owner._on_control({**TURNS["claim"], "floor_dbfs": -40.0})
+    await phone._on_control({**TURNS["claim_late"], "floor_dbfs": -40.0})
+    await owner._on_control(TURNS["owner_utterance_start"])
+    for _ in range(20):
+        await owner._on_audio(VOICE)
+        await phone._on_audio(VOICE)
+    assert phone.quiet_stream is not None
+    return owner, phone
+
+
+async def _commit(owner: StreamSession) -> None:
+    owner._commit_early(None, tier="t", hold_ms=0, silence_ms=300)
+
+
+async def _noisy(owner: StreamSession) -> None:
+    await owner._on_control({"type": "noisy_capture"})
+
+
+async def _muted(owner: StreamSession) -> None:
+    await owner._on_control(TURNS["capture_cancel"])
+
+
+async def _quiet_in_a_call(owner: StreamSession) -> None:
+    await owner._drop_followup_capture(1, why="test")
+
+
+async def _alarm(owner: StreamSession) -> None:
+    await owner.make_way_for_alarm()
+
+
+async def _followup(owner: StreamSession) -> None:
+    await owner._on_control({"type": "utterance_start", "trigger": "followup", "utt": 2})
+
+
+async def _disconnect(owner: StreamSession) -> None:
+    wake_claims.arbiter(owner.ws.app).forget(owner)
+
+
+async def _claims_again(owner: StreamSession) -> None:
+    await owner._on_control({**TURNS["claim"], "claim": 8})
+
+
+async def _stale(owner: StreamSession) -> None:
+    arb = wake_claims.arbiter(owner.ws.app)
+    arb.turns[0].started -= wake_claims.STALE_CAPTURE_SEC + 1
+    assert arb.turn_of("garage") is None
+
+
+@pytest.mark.parametrize("end", [
+    _commit, _noisy, _muted, _quiet_in_a_call, _alarm, _followup, _disconnect,
+    _claims_again, _stale,
+])
+async def test_session_however_the_owner_s_capture_ends_the_quiet_mic_is_stopped(turns, end, monkeypatch) -> None:
+    async def nothing(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(StreamSession, "_respond_noisy_capture", nothing)
+    monkeypatch.setattr(StreamSession, "_resume_music_after_failed_turn", nothing)
+    app = _app()
+    owner, phone = await _shared_turn(app)
+    owner.abilities = Abilities(declared=True, names=CLAIMING.names | {"announce_after_session_end"})
+    await end(owner)
+    await _settle(owner)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert phone.quiet_stream is None
+    assert TURNS["end_capture_quiet"] in phone.ws.sent
+    for _ in range(80):
+        await phone._on_audio(VOICE)
+    assert not [f for f in phone.ws.sent if f["type"] == "capture_keep"]
+    assert phone.audio_buf == bytearray()
+    assert not [t for t in wake_claims.arbiter(app).turns
+                if t.capturing and t.started and t.id == "t1"]
+
+
+@pytest.mark.parametrize("end", [_commit, _muted])
+async def test_session_another_device_can_wake_once_the_capture_is_over(turns, end, monkeypatch) -> None:
+    async def nothing(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(StreamSession, "_resume_music_after_failed_turn", nothing)
+    app = _app()
+    owner, phone = await _shared_turn(app)
+    await end(owner)
+    await _settle(owner)
+    await phone._on_control({**TURNS["claim_late"], "claim": 4})
+    assert phone.ws.sent[-1]["role"] == "owner"
+
+
+async def test_session_a_cancel_before_the_capture_frees_the_turn_and_no_one_else_s(turns, monkeypatch) -> None:
+    async def nothing(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(StreamSession, "_resume_music_after_failed_turn", nothing)
+    app = _app()
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    await owner._on_control(TURNS["claim"])
+    arb = wake_claims.arbiter(app)
+    # Another device, or another claim, cancels nothing.
+    await phone._on_control({"type": "capture_cancel", "claim": 7})
+    await owner._on_control({"type": "capture_cancel", "claim": 6})
+    assert arb.turns[0].capturing
+    await owner._on_control({"type": "capture_cancel", "claim": 7, "reason": "muted"})
+    assert arb.turn_of("kitchen") is None and turns == []
+
+
+async def test_session_a_revoked_claim_is_no_capture_even_after_the_owner_is_done(turns) -> None:
+    app = _app()
+    owner, dining = _session(app, "k_sat", "kitchen"), _session(app, "k_dining", "kitchen")
+    await owner._on_control(TURNS["claim"])
+    await owner._on_control(TURNS["owner_utterance_start"])
+    await dining._on_control(TURNS["claim_late"])
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    await dining._on_control({"type": "utterance_start", "trigger": "wake_word", "claim": 3, "utt": 4})
+    assert dining.ws.sent[-1] == {"type": "end_capture", "utt": 4}
+    await dining._on_audio(VOICE)
+    await dining._on_control({"type": "utterance_end", "utt": 4})
+    assert dining.ws.sent[-1] == TURNS["duplicate_dropped_response_end"]
+    assert [who for who, _, _ in turns] == ["k_sat"]
+
+
+@pytest.mark.parametrize("started", [False, True])
+async def test_session_a_cancelled_handover_lets_its_stream_go(started) -> None:
+    app = _app()
+    owner, phone = await _shared_turn(app)
+    arb = wake_claims.arbiter(app)
+    t = arb.turns[0]
+    t.winner = "k_phone"
+    handover = await arb.on_owner_end(owner)
+    owner._response_task = asyncio.create_task(owner._process_utterance(b"", handover=handover))
+    owner._response_task.add_done_callback(lambda _t: handover.close())
+    if started:
+        await asyncio.sleep(0.01)
+    owner._response_task.cancel()
+    await asyncio.gather(owner._response_task, return_exceptions=True)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert phone.quiet_stream is None and TURNS["end_capture_quiet"] in phone.ws.sent
+    assert arb.turn_of("kitchen") is None
+
+
+async def test_session_a_linked_room_s_audio_is_not_kept_under_the_owner_s_opt_in(monkeypatch) -> None:
+    from domovoi import command_captures
+
+    seen: dict[str, Any] = {}
+
+    async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
+        seen.update(kw)
+
+    monkeypatch.setattr(StreamSession, "_process_utterance_turn", turn)
+    app = _app()
+    wake_claims.arbiter(app).set_links([("kitchen", "hall")])
+    owner, hall = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control({**TURNS["claim"], "floor_dbfs": -40.0})
+    await hall._on_control({**TURNS["claim_late"], "floor_dbfs": -40.0})
+    await owner._on_control(TURNS["owner_utterance_start"])
+    arb = wake_claims.arbiter(app)
+    arb.turns[0].winner = "k_hall"
+    await hall._on_audio(VOICE)
+    await hall._on_control(TURNS["quiet_end"])
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    assert seen["audio_room_id"] == "hall" and seen["mic_satellite_id"] == "k_hall"
+
+    kept: list[str] = []
+
+    async def keep(room_id: str, pcm: bytes, sidecar: dict) -> None:
+        kept.append(room_id)
+
+    monkeypatch.setattr(command_captures, "keep", keep)
+    monkeypatch.setattr(command_captures, "eligible", lambda *a, **kw: True)
+    monkeypatch.setattr(command_captures, "build_sidecar", lambda **kw: {})
+    timings = SimpleNamespace(row_document=dict)
+    args: dict[str, Any] = dict(trigger="wake_word", meta={"in_call": False}, transcript="hi",
+                                response=SimpleNamespace(), timings=timings, interrupted=False)
+    assert owner._keep_capture(VOICE, audio_room_id="hall", **args) is None
+    await owner._keep_capture(VOICE, audio_room_id="kitchen", **args)
+    assert kept == ["kitchen"]

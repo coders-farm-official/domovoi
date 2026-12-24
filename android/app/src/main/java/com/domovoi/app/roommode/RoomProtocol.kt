@@ -170,6 +170,13 @@ object RoomProtocol {
         put("floor_dbfs", floorDbfs?.takeIf { it.isFinite() }?.let { Math.round(it * 10) / 10.0 })
     }
 
+    fun captureCancel(claim: Int?, utt: Int?, reason: String): JsonObject = buildJsonObject {
+        put("type", "capture_cancel")
+        if (claim != null) put("claim", claim)
+        if (utt != null) put("utt", utt)
+        put("reason", reason)
+    }
+
     fun quietEnd(claim: Int, frames: Int, reason: String): JsonObject = buildJsonObject {
         put("type", "quiet_end")
         put("claim", claim)
@@ -225,6 +232,7 @@ object RoomProtocol {
         "room_control" to RoomDisplayFeed.ABILITY,
         "wake_claim" to WakeClaim.ABILITY,
         "quiet_end" to WakeClaim.ABILITY,
+        "capture_cancel" to "capture_cancel",
     )
 
     /** Whether [frame] may go to a core whose `ready` listed [features]. */

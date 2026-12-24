@@ -1,5 +1,6 @@
 package com.domovoi.app.roommode
 
+import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -33,6 +34,8 @@ object WakeClaim {
     /** `quiet_end` reasons. */
     const val LIMIT = "limit"
     const val STOPPED = "stopped"
+    /** `capture_cancel` reason. */
+    const val MUTED = "muted"
 
     // satellite/adaptive_gate.py `GateSettings`, the floor's part.
     private const val FLOOR_WINDOW_FRAMES = 2_000 / RoomProtocol.FRAME_MS
@@ -60,6 +63,24 @@ object WakeClaim {
         val frames = grant.streamMs.coerceIn(0, MAX_STREAM_MS) / RoomProtocol.FRAME_MS
         return if (frames > 0) Decision(Role.QUIET, frames) else Decision(Role.STAND_DOWN)
     }
+
+    /**
+     * What to tell the core when a capture stops, or is never started, with
+     * no `utterance_end` (mute, or a late `quiet`), so that no turn or quiet
+     * stream waits for it. [utt]: the capture `utterance_start` went out
+     * for, else null. [revoked]: [claim] was answered `quiet` late.
+     */
+    fun stoppedFrame(claim: Int?, revoked: Boolean, utt: Int?): JsonObject? = when {
+        utt != null -> RoomProtocol.captureCancel(claim, utt, MUTED)
+        claim == null -> null
+        revoked -> RoomProtocol.quietEnd(claim, 0, STOPPED)
+        else -> RoomProtocol.captureCancel(claim, null, MUTED)
+    }
+
+    /** Whether the phone listens on (sending nothing) after a capture ended:
+     *  the core ended it mid-speech, and the turn is still this phone's. */
+    fun listensOn(ended: ExitReason?, speaking: Boolean, revoked: Boolean): Boolean =
+        ended == ExitReason.SERVER && speaking && !revoked
 
     /**
      * The room's level just before the wake phrase, or null when there is
