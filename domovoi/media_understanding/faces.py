@@ -547,6 +547,10 @@ async def hold_states(s: Any, item_ids: list[int]) -> dict[int, str]:
 async def forget_received(s: Any, house: bytes) -> int:
     """A friendship ended (owner question 17, guardrail d): the face data
     of the photos received from that house goes; the photos stay."""
+    theirs = (await s.execute(text(
+        "SELECT id FROM media_faces WHERE item_id IN (SELECT item_id FROM friend_shared_photos "
+        "WHERE direction = 'in' AND house_key = :h AND item_id IS NOT NULL)"), {"h": house})).all()
+    await _forget_merges(s, faces=[r[0] for r in theirs])
     n = int((await s.execute(text(
         "DELETE FROM media_faces WHERE item_id IN (SELECT item_id FROM friend_shared_photos "
         "WHERE direction = 'in' AND house_key = :h AND item_id IS NOT NULL)"), {"h": house})).rowcount or 0)
@@ -924,6 +928,8 @@ async def merge_groups(s: Any, target: int, sources: list[int]) -> dict[str, Any
     sources = [x for x in dict.fromkeys(sources) if x != target]
     if not sources:
         raise Refused("pick at least one other group", 422)
+    # First, as undo and forget take it first: never a group's row then this.
+    await _lock(s, MERGES_KEY)
     t = await _group(s, target)
     srcs = [await _group(s, x) for x in sources]
     persons = {g["person_id"] for g in [t, *srcs] if g["person_id"] is not None}
@@ -941,13 +947,17 @@ async def merge_groups(s: Any, target: int, sources: list[int]) -> dict[str, Any
     leave = [int(r[0]) for r in rows if pid is not None and pid in (r[1] or [])]
     # Someone said these are one person: that is a confirmation, so the
     # nightly re-group (which moves every face nobody confirmed, and would
-    # undo a merge below its own thresholds) leaves them together. A named
-    # target's own unchecked suggestions were not part of the question,
-    # unless it has nothing confirmed to hold the group together.
-    pinned = [int(r[0]) for r in rows if int(r[0]) not in set(leave)]
-    if (t["person_id"] is None
-            or not any(f[2] for f in faces_before.values() if f[0] == target)):
-        pinned += [fid for fid, f in faces_before.items() if f[0] == target]
+    # undo a merge below its own thresholds) leaves them together. It covers
+    # an unnamed group's faces, which are what was asked about, and a named
+    # group's confirmed ones: that person's unchecked guesses were not part
+    # of the question, whichever side of the merge they were on. A named
+    # group with nothing confirmed has only its guesses to hold it together.
+    pinned: list[int] = []
+    for g in [t, *srcs]:
+        mine = [fid for fid, f in faces_before.items() if f[0] == g["id"]]
+        if g["person_id"] is not None:
+            mine = [fid for fid in mine if faces_before[fid][2]] or mine
+        pinned += [fid for fid in mine if fid not in set(leave)]
     await s.execute(text(
         "UPDATE media_faces SET group_id = :t, person_id = :p WHERE group_id = ANY(:g) AND NOT (id = ANY(:l))"),
         {"t": target, "p": pid, "g": sources, "l": leave})
@@ -967,7 +977,7 @@ async def merge_groups(s: Any, target: int, sources: list[int]) -> dict[str, Any
     after = await _face_states(s, "id = ANY(:v)", list(faces_before))
     undo = await _remember_merge(s, {
         "admin": any(g["person_id"] is not None or g["hidden"] for g in groups_before),
-        "target": target, "groups": groups_before,
+        "target": target, "groups": groups_before, "left": [pid, hidden],
         "faces": [[fid, *was, *after[fid]] for fid, was in faces_before.items() if fid in after]})
     return {"group_id": target, "person_id": pid, "merged": len(sources), "undo": undo}
 
@@ -1020,6 +1030,34 @@ async def _remember_merge(s: Any, record: dict[str, Any]) -> str:
     return record["id"]
 
 
+async def prune_merges(s: Any) -> int:
+    """Delete the undo records past their day (the sweep's job): how many."""
+    await _lock(s, MERGES_KEY)
+    kept, all_ = await _merges(s), await _setting_list(s, MERGES_KEY, "merges")
+    if len(kept) != len(all_):
+        await _save_setting_list(s, MERGES_KEY, "merges", kept)
+    return len(all_) - len(kept)
+
+
+async def _forget_merges(s: Any, *, person_id: int | None = None, faces: Iterable[int] = ()) -> None:
+    """Drop every undo record that names ``person_id`` or one of ``faces``:
+    Undo must never bring back what was forgotten."""
+    await _lock(s, MERGES_KEY)
+    records = await _setting_list(s, MERGES_KEY, "merges")
+    gone = {int(x) for x in faces}
+
+    def names(m: dict[str, Any]) -> bool:
+        if any(int(f[0]) in gone for f in m["faces"]):
+            return True
+        return person_id is not None and (
+            any(g["person_id"] == person_id for g in m["groups"])
+            or any(person_id in (f[2], f[5]) for f in m["faces"]))
+
+    kept = [m for m in records if not names(m)]
+    if len(kept) != len(records):
+        await _save_setting_list(s, MERGES_KEY, "merges", kept)
+
+
 async def merge_needs_admin(s: Any, undo: str) -> bool:
     record = next((m for m in await _merges(s) if m["id"] == undo), None)
     if record is None:
@@ -1038,6 +1076,18 @@ async def undo_merge(s: Any, undo: str) -> dict[str, Any]:
     faces = {int(f[0]): ((f[1], f[2], bool(f[3])), (f[4], f[5], bool(f[6]))) for f in record["faces"]}
     now = await _face_states(s, "id = ANY(:v)", list(faces))
     if len(now) != len(faces) or any(now[fid] != after for fid, (_was, after) in faces.items()):
+        raise Refused(MERGE_CHANGED)
+    # Hidden or renamed since: putting the old state back would undo that
+    # too, and showing a hidden group again is an admin's.
+    left = (await s.execute(text("SELECT person_id, hidden FROM face_groups WHERE id = :g FOR UPDATE"),
+                            {"g": record["target"]})).first()
+    if left is None or [left[0], bool(left[1])] != [record["left"][0], bool(record["left"][1])]:
+        raise Refused(MERGE_CHANGED)
+    # Nobody on the forget list comes back.
+    deny = await _denylist(s)
+    embs = (await s.execute(text("SELECT embedding FROM media_faces WHERE id = ANY(:f)"),
+                            {"f": list(faces)})).all()
+    if any((v := from_bytes(r[0])) is not None and denied(deny, unit(v)) for r in embs):
         raise Refused(MERGE_CHANGED)
     for g in record["groups"]:
         if g["person_id"] is not None and not await _person_exists(s, g["person_id"]):
@@ -1130,6 +1180,9 @@ async def forget_person(s: Any, person_id: int) -> dict[str, int]:
     averaged embedding (tied to nobody) goes on the denylist, and any
     other face that matches it goes too. Their photos and their ``people``
     row stay."""
+    theirs = (await s.execute(text("SELECT id FROM media_faces WHERE person_id = :p"),
+                              {"p": person_id})).all()
+    await _forget_merges(s, person_id=person_id, faces=[r[0] for r in theirs])
     rows = (await s.execute(text(
         "SELECT embedding, confirmed FROM media_faces WHERE person_id = :p AND model = :m"),
         {"p": person_id, "m": MODEL})).all()
@@ -1152,6 +1205,7 @@ async def forget_person(s: Any, person_id: int) -> dict[str, int]:
         hit = [(int(r[0]), r[2]) for r in rest
                if (v := from_bytes(r[1])) is not None and float(unit(v) @ sig) >= DENY_MATCH]
         if hit:
+            await _forget_merges(s, faces=[h[0] for h in hit])
             await s.execute(text("DELETE FROM media_faces WHERE id = ANY(:ids)"), {"ids": [h[0] for h in hit]})
             await refresh(s, [h[1] for h in hit])
             look_alikes = len(hit)
@@ -1165,6 +1219,9 @@ async def unname_faces(s: Any, person_id: int) -> int:
     and their face groups go. Without this the confirmations would stay
     on rows tied to nobody (V078's ``ON DELETE SET NULL``; security
     review 2026-11-23, L47)."""
+    theirs = (await s.execute(text("SELECT id FROM media_faces WHERE person_id = :p"),
+                              {"p": person_id})).all()
+    await _forget_merges(s, person_id=person_id, faces=[r[0] for r in theirs])
     r = await s.execute(text(
         "UPDATE media_faces SET person_id = NULL, group_id = NULL, confirmed = false, "
         "rejected_person_ids = array_remove(rejected_person_ids, :p) WHERE person_id = :p"), {"p": person_id})

@@ -17,7 +17,8 @@ Photos and videos, which also says how far it is). Older photos are still
 made when scrolled to, as before.
 
 A second loop deletes the face tiles' cached pictures that no face has any
-more (``faces.sweep_crops``), whatever the first one is doing.
+more (``faces.sweep_crops``) and the merge-undo records past their day,
+whatever the first one is doing.
 """
 
 from __future__ import annotations
@@ -143,18 +144,19 @@ async def _playing() -> bool:
     return False
 
 
-async def house_busy() -> bool:
-    """Whether to wait. A check that can't be made doesn't hold it up: the
-    core being away is not the house being busy."""
+async def house_busy() -> str | None:
+    """Why to wait (``"music"``, ``"video"``, ``"busy"``), or None. A check
+    that can't be made doesn't hold it up: the core being away is not the
+    house being busy."""
     if media_thumbs.WORKER.streamed_within(STREAM_SEC):
-        return True
-    for check in (_voice, _models, _playing):
+        return "video"
+    for check, why in ((_playing, "music"), (_voice, "busy"), (_models, "busy")):
         try:
             if await check():
-                return True
+                return why
         except Exception as e:  # noqa: BLE001
             log.debug("thumb prefetch: couldn't check %s: %s", check.__name__, type(e).__name__)
-    return False
+    return None
 
 
 # ─── the pass ────────────────────────────────────────────────────────────
@@ -168,7 +170,7 @@ class Prefetcher:
 
     def __init__(self, *, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
                  candidates: Callable[[], Awaitable[list[tuple[str, str, int, float]]]] = newest,
-                 busy: Callable[[], Awaitable[bool]] = house_busy,
+                 busy: Callable[[], Awaitable[str | bool | None]] = house_busy,
                  paused: Callable[[], Awaitable[bool]] = is_paused) -> None:
         self.sleep = sleep
         self.candidates = candidates
@@ -179,12 +181,26 @@ class Prefetcher:
         #: How far the pass is: ``None`` before the first one.
         self.total: int | None = None
         self.done = 0
+        #: Why the house made it wait, for the settings card.
+        self.waiting: str | None = None
+        self._busy: tuple[float, str | None] = (float("-inf"), None)
+
+    async def _why_busy(self) -> str | None:
+        """:attr:`busy`, asked at most every :data:`BUSY_FOR_SEC`: it asks
+        the core and every room."""
+        now = media_thumbs.WORKER.clock()
+        if now - self._busy[0] >= BUSY_FOR_SEC:
+            why = await self.busy()
+            self._busy = (now, why if isinstance(why, str) else ("busy" if why else None))
+        return self._busy[1]
 
     async def _wait_until_quiet(self) -> None:
         while True:
             if not await self.paused():
-                if media_thumbs.WORKER.quiet_for(QUIET_SEC) and not await self.busy():
-                    return
+                if media_thumbs.WORKER.quiet_for(QUIET_SEC):
+                    self.waiting = await self._why_busy()
+                    if self.waiting is None:
+                        return
             await self.sleep(QUIET_SEC / 4)
 
     async def offer(self, library_id: str, rel: str) -> int | None:
@@ -278,6 +294,8 @@ async def sweep_loop(sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep) -
         try:
             async with session_scope() as s:
                 await faces.sweep_crops(s)
+            async with session_scope() as s:
+                await faces.prune_merges(s)
         except Exception as e:  # noqa: BLE001 — the next look tries again
             log.warning("thumb prefetch: face picture sweep failed: %s", type(e).__name__)
         await sleep(SWEEP_EVERY_SEC)
@@ -321,4 +339,4 @@ async def progress() -> dict[str, Any] | None:
     total = p.total or 0
     if paused and p.total is not None and p.done >= total:
         return None
-    return {"paused": paused, "done": p.done, "total": total}
+    return {"paused": paused, "done": p.done, "total": total, "waiting": None if paused else p.waiting}

@@ -3940,7 +3940,11 @@ and videos → Recognize faces). The code is
   noticing, while the server is running.
 * **Merges that can be undone** (`household_settings`,
   `media_faces_merges`): for a day, at most the last ten, which faces and
-  groups a merge changed, by number only. Cleared with faces off.
+  groups a merge changed, by number only; deleted within a quarter of an
+  hour after the day ends, while the server is running. A record naming a
+  person or face is deleted at once when that person is forgotten or
+  deleted, and all of them with faces off; Undo also refuses anyone on the
+  forget list.
 * **A browser keeps grid thumbnails.** The small pictures in the Photos grid
   are cached by the browser for up to a year, so on a shared computer one can
   stay in that browser's cache after the photo is deleted; clearing the

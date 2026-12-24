@@ -218,6 +218,13 @@ const MuSearch = () => {
   );
 };
 
+// Why the small pictures are waiting, as the server names it.
+const MU_SMALL_WAITING = {
+  music: 'Waiting while music is playing.',
+  video: 'Waiting while a video is being watched.',
+  busy: 'Waiting while the house is busy with other work.',
+};
+
 const MediaUnderstandingPanel = () => {
   const admin = useAdminSignedIn();
   const [fire, toastNode] = useToast();
@@ -351,7 +358,8 @@ const MediaUnderstandingPanel = () => {
               <span style={{ flex: '1 1 220px', minWidth: 0 }}>
                 {small.paused ? 'Preparing small pictures is paused.'
                   : `Preparing small pictures: ${muCount(small.done)} of ${muCount(small.total)}`}
-                <span style={{ color: 'var(--fg-muted)' }}> So Photos opens quickly. It waits while the house is busy.</span>
+                <span style={{ color: 'var(--fg-muted)' }}> {(!small.paused && MU_SMALL_WAITING[small.waiting])
+                  || 'So Photos opens quickly. It waits while the house is busy.'}</span>
               </span>
               {admin && (
                 <button type="button" className="btn" disabled={busy}

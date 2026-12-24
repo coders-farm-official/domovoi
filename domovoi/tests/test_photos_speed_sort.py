@@ -236,7 +236,7 @@ def test_nothing_is_made_ahead_while_a_page_is_asking(worker, monkeypatch) -> No
     assert order.index("offer") >= 4 and now[0] >= 50.0 + thumb_prefetch.QUIET_SEC
 
 
-def test_it_waits_while_paused_or_the_house_is_busy(worker) -> None:
+def test_it_waits_while_paused_or_the_house_is_busy(worker, monkeypatch) -> None:
     state = {"paused": 2, "busy": 2}
     order: list[str] = []
 
@@ -251,8 +251,14 @@ def test_it_waits_while_paused_or_the_house_is_busy(worker) -> None:
     async def candidates():
         return [("l", "a.jpg", 1, 1.0)]
 
-    async def sleep(_s):
+    now = [0.0]
+    monkeypatch.setattr(worker, "clock", lambda: now[0])
+    seen_waiting: list[str | None] = []
+
+    async def sleep(s):
         order.append("wait")
+        now[0] += max(s, thumb_prefetch.BUSY_FOR_SEC)
+        seen_waiting.append(p.waiting)
 
     p = thumb_prefetch.Prefetcher(sleep=sleep, candidates=candidates, busy=busy, paused=paused)
 
@@ -263,6 +269,29 @@ def test_it_waits_while_paused_or_the_house_is_busy(worker) -> None:
     p.offer = offer  # type: ignore[method-assign]
     asyncio.run(p.pass_once())
     assert order.index("offer") == 4
+    assert "busy" in seen_waiting and p.waiting is None
+
+
+def test_the_busy_answer_is_kept_for_a_while(worker, monkeypatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(worker, "clock", lambda: now[0])
+    asked: list[float] = []
+
+    async def busy():
+        asked.append(now[0])
+        return "music"
+
+    p = thumb_prefetch.Prefetcher(busy=busy, paused=_no)
+
+    async def go():
+        for _ in range(5):
+            assert await p._why_busy() == "music"
+            now[0] += 1
+        now[0] += thumb_prefetch.BUSY_FOR_SEC
+        await p._why_busy()
+
+    asyncio.run(go())
+    assert len(asked) == 2
 
 
 def test_a_read_that_failed_is_tried_again(tmp_path, monkeypatch, worker) -> None:
@@ -314,7 +343,10 @@ async def test_what_counts_as_busy(monkeypatch, worker) -> None:
         assert not await thumb_prefetch.house_busy(), name
         monkeypatch.setattr(thumb_prefetch, name, _no)
     worker.note_streaming()
-    assert await thumb_prefetch.house_busy()
+    assert await thumb_prefetch.house_busy() == "video"
+    worker.reset()
+    monkeypatch.setattr(thumb_prefetch, "_playing", yes)
+    assert await thumb_prefetch.house_busy() == "music"
 
 
 # ─── face tiles ──────────────────────────────────────────────────────────
@@ -614,3 +646,101 @@ async def test_split_halves_are_not_asked_about_and_no_only_answers_a_question(f
         assert (await c.get(url + "?k=nope", headers=h)).status_code == 403
         assert (await c.get(url + "?k=" + faces_api._hidden_key(small["cover"]["face_id"]),
                             headers=h)).status_code == 204
+
+
+async def _states() -> list[tuple]:
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        return sorted(tuple(r) for r in (await s.execute(text(
+            "SELECT id, group_id, person_id, confirmed FROM media_faces"))).all())
+
+
+async def _two_named_and_loose(fh):
+    """Alice with a confirmed face and two guesses, Bob with one of each,
+    and an unnamed group: returns (alice group, bob group, loose group,
+    alice, bob)."""
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+    from domovoi.tests.test_media_faces import _person
+
+    a, b, c = _face_base(), _face_base(), _face_base()
+    await _photos(fh, {**{f"a{i}.png": [a] for i in range(3)}, **{f"b{i}.png": [b] for i in range(2)},
+                       **{f"c{i}.png": [c] for i in range(3)}})
+    alice, bob = await _person("FT Alice"), await _person("FT Bob")
+    async with session_scope() as s:
+        rows = (await s.execute(text(
+            "SELECT f.group_id, i.rel_path FROM media_faces f JOIN media_items i ON i.id = f.item_id"))).all()
+        group = {p[0]: g for g, p in rows}
+        ga = (await F.name_group(s, group["a"], alice))["group_id"]
+        gb = (await F.name_group(s, group["b"], bob))["group_id"]
+        for g in (ga, gb):      # all but one of each is only a guess
+            await s.execute(text(
+                "UPDATE media_faces SET confirmed = false WHERE group_id = :g AND id <> "
+                "(SELECT min(id) FROM media_faces WHERE group_id = :g)"), {"g": g})
+    return ga, gb, group["c"], alice, bob
+
+
+@requires_db
+@pytest.mark.parametrize("into_bob", [False, True], ids=["unnamed-target", "named-target"])
+async def test_a_merge_never_confirms_a_persons_unchecked_guesses(fh, into_bob) -> None:  # noqa: F811
+    from domovoi.db.session import session_scope
+
+    ga, gb, loose, _alice, _bob = await _two_named_and_loose(fh)
+    before = await _states()
+    guesses = {r[0] for r in before if r[1] == ga and not r[3]}
+    assert len(guesses) == 2
+    async with session_scope() as s:
+        await F.merge_groups(s, gb if into_bob else loose, [ga])
+    after = {r[0]: r for r in await _states()}
+    assert all(not after[f][3] for f in guesses)
+    assert all(after[r[0]][3] for r in before if r[1] == ga and r[3])
+    if not into_bob:
+        assert all(after[r[0]][3] for r in before if r[1] == loose)
+
+
+@requires_db
+@pytest.mark.parametrize("how", ["forget", "unname", "denylist", "hidden"])
+async def test_undo_never_brings_back_what_changed_meanwhile(fh, how) -> None:  # noqa: F811
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    ga, gb, loose, _alice, bob = await _two_named_and_loose(fh)
+    target, source = (ga, gb) if how == "denylist" else (loose, gb)
+    async with session_scope() as s:
+        undo = (await F.merge_groups(s, target, [source]))["undo"]
+    async with session_scope() as s:
+        if how == "forget":
+            await F.forget_person(s, bob)
+        elif how == "unname":
+            await F.unname_faces(s, bob)
+        elif how == "denylist":
+            await s.execute(text("INSERT INTO face_denylist (embedding, model) "
+                                 "SELECT embedding, model FROM media_faces WHERE group_id = :g LIMIT 1"),
+                            {"g": target})
+        else:
+            await F.hide_group(s, target, True)
+    left = await _states()
+    async with session_scope() as s:
+        with pytest.raises(F.Refused):
+            await F.undo_merge(s, undo)
+    assert await _states() == left
+
+
+@requires_db
+async def test_old_undo_records_are_deleted(fh, monkeypatch) -> None:  # noqa: F811
+    from domovoi.db.session import session_scope
+
+    ga, _gb, loose, _alice, _bob = await _two_named_and_loose(fh)
+    async with session_scope() as s:
+        await F.merge_groups(s, ga, [loose])
+    async with session_scope() as s:
+        assert await F.prune_merges(s) == 0
+    monkeypatch.setattr(F, "MERGE_UNDO_SEC", -1)
+    async with session_scope() as s:
+        assert await F.prune_merges(s) == 1
+        assert await F._setting_list(s, F.MERGES_KEY, "merges") == []
