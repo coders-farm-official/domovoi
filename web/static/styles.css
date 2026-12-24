@@ -363,6 +363,21 @@ a.nav-item, a.nav-item:hover { text-decoration: none; }
 .plugin-frame-version { font-size: 11px; }
 /* The Plugins page row the frame's "manage" link opened (#plugins/<slug>). */
 .plugin-row.focused > :first-child { background: var(--brand-soft); }
+/* A plugin's row: its words beside its buttons, the buttons under them
+   once the words would get narrower than 220px (a phone). */
+.plugin-row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; }
+.plugin-row-text { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.plugin-row-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.plugin-row-body { padding: 0 16px 14px 42px; display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.plugin-row-facts { display: grid; grid-template-columns: 120px minmax(0, 1fr); row-gap: 4px; font-size: 12px; }
+.plugin-settings, .plugin-settings-group { display: flex; flex-direction: column; gap: 10px; max-width: 640px; }
+.plugin-setting { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: space-between; }
+.plugin-setting-text { flex: 1 1 240px; min-width: 0; }
+.plugin-setting-control { flex: 0 1 320px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; align-content: flex-start; }
+@media (max-width: 760px) {
+  .plugin-row-body { padding-left: 16px; }
+  .plugin-row-facts { grid-template-columns: 90px minmax(0, 1fr); }
+}
 
 /* Browser music player — brand-tinted range inputs (volume, EQ, seek). */
 .main input[type="range"] { accent-color: var(--brand); }

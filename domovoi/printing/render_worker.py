@@ -81,6 +81,12 @@ def _table_rows(path: Path, ext: str) -> list[list[str]]:
         return rows
     from openpyxl import load_workbook
 
+    from domovoi.doc_extract import safe
+
+    try:
+        safe.check_for_library(path, "spreadsheet")   # openpyxl reads parts whole
+    except safe.Refused as e:
+        raise Refused(str(e)) from e
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
         ws = wb.active
@@ -113,7 +119,13 @@ def prepare(req: dict[str, Any], d: Path) -> dict[str, Any]:
     if kind == "pdf":
         shutil.copyfile(src, out)
     elif kind == "image":
-        templates.image_document(out, src, paper=paper)
+        from domovoi.image_safety import PictureRefused
+
+        try:
+            templates.image_document(out, src, paper=paper)
+        except PictureRefused as e:
+            raise Refused("That picture is too large to print." if e.too_large
+                          else "That file isn't a picture Domovoi can print.") from e
     elif kind in ("text", "markdown"):
         templates.text_document(out, _read_text(src), title=req.get("title") or "", paper=paper,
                                 markdown=kind == "markdown")
@@ -336,7 +348,8 @@ def main(argv: list[str]) -> int:
     try:
         from PIL import Image
 
-        # Pictures and scanner pages past this are refused, not decoded.
+        # Scanner pages past this are refused, not decoded. (A picture to
+        # print is held to templates.MAX_PRINT_PICTURE_PIXELS.)
         Image.MAX_IMAGE_PIXELS = limits.MAX_SHEET_PIXELS
         if req["action"] == "prepare":
             result = prepare(req, d)
