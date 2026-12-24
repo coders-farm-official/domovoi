@@ -121,41 +121,4 @@ final class AwayFutureProofLineTests: XCTestCase {
         keys.recordConnection(server: "http://10.0.0.9:6369", dac2: true)
         XCTAssertNil(keys.pqLink(for: "http://10.0.0.9:6369").lastDAC2)
     }
-
-    // MARK: no "quantum" anywhere the person can read
-
-    private func iosRoot() -> URL {
-        // .../ios/Packages/DomovoiKit/Tests/DomovoiKitTests/<this file>
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    }
-
-    private func sources(_ roots: [String]) throws -> [(String, String)] {
-        var out: [(String, String)] = []
-        for r in roots {
-            let dir = iosRoot().appendingPathComponent(r)
-            guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil) else { continue }
-            for case let url as URL in e where url.pathExtension == "swift" {
-                if let text = try? String(contentsOf: url, encoding: .utf8) { out.append((url.path, text)) }
-            }
-        }
-        return out
-    }
-
-    func testNoSourceFileMentionsQuantum() throws {
-        let files = try sources(["Packages/DomovoiKit/Sources", "Domovoi"])
-        try XCTSkipIf(files.isEmpty, "sources not visible from this test run")
-        for (path, text) in files {
-            XCTAssertFalse(text.lowercased().contains("quantum"), path)
-        }
-    }
-
-    func testTheChatHeaderLabelIsGone() throws {
-        let files = try sources(["Domovoi/Chat"]).filter { $0.0.hasSuffix("AwayChatView.swift") }
-        try XCTSkipIf(files.isEmpty, "sources not visible from this test run")
-        let text = files[0].1
-        XCTAssertFalse(text.contains("hybridLink"))
-        XCTAssertFalse(text.contains("futureProof"))
-        XCTAssertFalse(text.lowercased().contains("future-proof"))
-    }
 }

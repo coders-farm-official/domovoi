@@ -228,7 +228,7 @@ RAW_TOASTS_LEFT = {
     "satellite_media.jsx": ["couldn't load setup details"],  # a read, not a mutation
     "plugins.jsx": [],   # staging refusals: apiErrorText reads the coded {error: {message}}
     # Verb-less guard() / act() wrappers (each call site needs a verb).
-    "settings.jsx": ["failed", "failed", "failed", "failed"],
+    "settings.jsx": ["failed", "failed"],
     # Its guard() names each action since 2026-10-13 (mutationErrorText).
     "models.jsx": [],
 }

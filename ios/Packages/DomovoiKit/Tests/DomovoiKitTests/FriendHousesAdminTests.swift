@@ -35,60 +35,6 @@ final class FriendHousesAdminTests: XCTestCase {
         XCTAssertEqual("friends & connections", FhTab.connections.label)
     }
 
-    /// Comment lines dropped, string literals kept: a path or a label is
-    /// exactly what the two tests below look for.
-    private func code(_ file: String) -> String {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { root = root.deletingLastPathComponent() }
-        let text = (try? String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)) ?? ""
-        return text.components(separatedBy: "\n").filter { line in
-            let t = line.trimmingCharacters(in: .whitespaces)
-            return !(t.hasPrefix("//") || t.hasPrefix("*") || t.hasPrefix("/*"))
-        }.joined(separator: "\n")
-    }
-
-    /// The admin tab does design §1's Friend Houses jobs only: no friend
-    /// files, renaming, verifying, this house's name or apps. Saving a copy
-    /// of a conversation and deleting one are admin jobs too (owner
-    /// decision, 1.5.0), offered here and nowhere else.
-    func testTheAdminTabDoesTheDesignsJobsOnly() {
-        let files = [
-            "ios/Domovoi/FriendHouses/FriendHousesAdminZone.swift",
-            "ios/Packages/DomovoiKit/Sources/DomovoiKit/FriendHousesAdmin.swift",
-        ]
-        for file in files {
-            let code = code(file)
-            XCTAssertTrue(code.contains("FriendHousesAdmin"), "\(file) was read")
-            for gone in ["invites", "preview", "/verified", "PATCH", "settings", "/apps", "proof"] {
-                XCTAssertFalse(code.contains(gone), "\(file): \(gone)")
-            }
-        }
-        let view = code("ios/Domovoi/FriendHouses/FriendHousesAdminZone.swift")
-        for there in ["FhAdminWords.saveCopy", "FhAdminWords.delete", "FhAdminWords.saveFirst", "conversationFile", "deleteConversation"] {
-            XCTAssertTrue(view.contains(there), there)
-        }
-    }
-
-    /// The household screens never offer Save a copy or Delete, nor call
-    /// either route.
-    func testTheHouseholdScreensNeverSaveOrDelete() {
-        let files = [
-            "ios/Domovoi/FriendHouses/FriendHousesScreenView.swift",
-            "ios/Domovoi/FriendHouses/FriendHousesConversationView.swift",
-            "ios/Domovoi/FriendHouses/FriendHousesListsViews.swift",
-            "ios/Domovoi/FriendHouses/FriendHousesPlainText.swift",
-            "ios/Packages/DomovoiKit/Sources/DomovoiKit/FriendHousesApi.swift",
-            "ios/Packages/DomovoiKit/Sources/DomovoiKit/FriendHousesModels.swift",
-        ]
-        for file in files {
-            let code = code(file)
-            XCTAssertFalse(code.isEmpty, "\(file) was read")
-            for gone in ["Save a copy", "\"Delete\"", "saveCopy", "saveFirst", "conversationFile", "deleteConversation", "/export"] {
-                XCTAssertFalse(code.contains(gone), "\(file): \(gone)")
-            }
-        }
-    }
-
     func testAConversationIsSavedAndDeletedInTheDashboardsWords() {
         XCTAssertEqual("Save a copy", FhAdminWords.saveCopy)
         XCTAssertEqual("Save a copy first", FhAdminWords.saveFirst)

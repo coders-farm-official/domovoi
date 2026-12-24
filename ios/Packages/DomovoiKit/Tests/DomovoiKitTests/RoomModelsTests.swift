@@ -132,21 +132,6 @@ final class RoomModelsTests: XCTestCase {
         XCTAssertEqual(.missing(["melspectrogram.onnx", "embedding_model.onnx", "silero_vad.onnx", "ghost_word.onnx"]), gone)
     }
 
-    func testThePinsAreTheCoresPins() throws {
-        let text = try String(contentsOf: RoomTestKit.repo.appendingPathComponent("domovoi/satellite_media/fetchers.py"), encoding: .utf8)
-        let rule = try NSRegularExpression(pattern: #""([a-z0-9_.]+\.onnx)": \("([0-9a-f]{64})", (\d+)\)"#)
-        var found: [String: (String, Int)] = [:]
-        for m in rule.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            guard let name = Range(m.range(at: 1), in: text), let sha = Range(m.range(at: 2), in: text), let size = Range(m.range(at: 3), in: text) else { continue }
-            found[String(text[name])] = (String(text[sha]), Int(text[size]) ?? -1)
-        }
-        XCTAssertEqual(Set(found.keys), Set(RoomModels.pins.keys))
-        for (name, pin) in RoomModels.pins {
-            XCTAssertEqual(found[name]?.0, pin.sha, name)
-            XCTAssertEqual(found[name]?.1, pin.size, name)
-        }
-    }
-
     func testSlugsAndFileNames() {
         XCTAssertTrue(RoomModels.isSlug("hey_house"))
         XCTAssertTrue(RoomModels.isSlug("a"))

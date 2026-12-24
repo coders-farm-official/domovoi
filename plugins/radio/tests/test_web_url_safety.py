@@ -257,7 +257,7 @@ def test_the_proxy_refuses_to_fetch_a_house_local_station(proxy_client, url) -> 
     proxy_client.station(name="Seeded", stream_url=url)
     resp = proxy_client.get("/api/plugins/radio/stations/1/stream")
     assert resp.status_code == 409, resp.text
-    assert "Seeded" in resp.json()["detail"]
+    assert "Seeded" not in resp.json()["detail"]   # an open route: it names nothing
 
 
 def test_the_proxy_still_explains_an_fm_row_without_a_url(proxy_client) -> None:

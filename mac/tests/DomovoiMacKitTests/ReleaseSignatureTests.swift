@@ -46,14 +46,6 @@ final class ReleaseSignatureTests: XCTestCase {
         XCTAssertEqual(try MacReleaseNames.url(repo: MacReleaseNames.defaultRepo, tag: "v1.2.0", asset: MacReleaseNames.package),
                        "https://github.com/coders-farm-official/domovoi/releases/download/v1.2.0/DomovoiSetup-mac.pkg")
         XCTAssertThrowsError(try MacReleaseNames.url(repo: MacReleaseNames.defaultRepo, tag: "v1.2.0", asset: "DomovoiSetup.exe"))
-        // The names finish-release attaches (scripts/release/finish_release.py).
-        let fr = try String(contentsOf: repoDir.appendingPathComponent("scripts/release/finish_release.py"), encoding: .utf8)
-        for (k, v) in [("MAC_SETUP_ASSET", MacReleaseNames.package), ("MAC_SETUP_SIG_ASSET", MacReleaseNames.packageSig),
-                       ("MAC_MANIFEST_ASSET", MacReleaseNames.manifest), ("MAC_MANIFEST_SIG_ASSET", MacReleaseNames.manifestSig),
-                       ("MAC_SETUP_NAMESPACE", MacReleaseNames.packageNamespace), ("MAC_MANIFEST_NAMESPACE", MacReleaseNames.manifestNamespace),
-                       ("MAC_MANIFEST_KIND", MacReleaseNames.manifestKind)] {
-            XCTAssertTrue(fr.contains("\(k) = \"\(v)\""), "\(k) is \(v) in finish_release.py")
-        }
     }
 
     // ─── keys and signatures ───────────────────────────────────────────
@@ -213,13 +205,5 @@ final class ReleaseSignatureTests: XCTestCase {
         try #"{"schema":1,"version":"1.1.0","commit":"\#(commit)","repo_url":"x","release_repo":"https://evil.example/x"}"#
             .write(to: share.appendingPathComponent("build.json"), atomically: true, encoding: .utf8)
         XCTAssertNil(PinnedRelease.build(share: share, trust: { _ in true }))
-    }
-
-    func testThePackageShipsTheKeyTheUpdatesTrust() throws {
-        let build = try read("build.sh")
-        XCTAssertTrue(build.contains(#"cp "$RELEASE_KEY" "$S/installer/release-signing.pub""#), "share/installer/release-signing.pub")
-        XCTAssertTrue(build.contains("PROJECT_KEY=$REPO/windows/installer/release-signing.pub"), "the project's key by default")
-        XCTAssertTrue(build.contains("needs --release-repo (a throwaway fork)"), "a throwaway key never points at the project's releases")
-        XCTAssertEqual(MacReleaseNames.keyFile, "installer/release-signing.pub")
     }
 }

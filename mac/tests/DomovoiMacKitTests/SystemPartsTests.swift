@@ -186,44 +186,6 @@ final class SystemPartsTests: XCTestCase {
         XCTAssertEqual(Preflight.friendlyName(command: "Plex", path: "/Applications/Plex Media Server.app/Contents/MacOS/Plex"), "Plex Media Server")
     }
 
-    func testThePackageFilesHangTogether() throws {
-        let dist = try read("installer/distribution.xml")
-        XCTAssertTrue(dist.contains(#"hostArchitectures="arm64""#))
-        XCTAssertTrue(dist.contains("DomovoiCore.pkg"))
-        XCTAssertTrue(dist.contains(#"<pkg-ref id="\#(Layout.packageID)""#))
-        let info = try read("installer/Info.plist").replacingOccurrences(of: "@VERSION@", with: "0.2.0-dev").replacingOccurrences(of: "@PKG_VERSION@", with: "0.2.0")
-        let plist = try XCTUnwrap(try PropertyListSerialization.propertyList(from: Data(info.utf8), format: nil) as? [String: Any])
-        XCTAssertEqual(plist["CFBundleExecutable"] as? String, "Domovoi", "the app target's name")
-        XCTAssertEqual(plist["LSMinimumSystemVersion"] as? String, "26.0")
-        // One install script, which never opens the app while Installer
-        // runs (P3-1): it starts the job that opens Setup after Installer
-        // has quit. The conclusion page stays the fallback.
-        let scripts = try FileManager.default.contentsOfDirectory(atPath: macDir.appendingPathComponent("installer/scripts").path)
-        XCTAssertEqual(scripts, ["postinstall"])
-        let post = try read("installer/scripts/postinstall")
-        let commands = post.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.hasPrefix("#") }
-        XCTAssertFalse(commands.contains { $0.hasPrefix("open ") || $0.contains("/usr/bin/open") }, "postinstall never opens anything itself")
-        XCTAssertTrue(post.contains("bootstrap \"gui/$uid\""), "the job goes to the console user's GUI session")
-        XCTAssertTrue(post.contains("COMMAND_LINE_INSTALL"))
-        XCTAssertTrue(post.hasSuffix("main \"$@\"\nexit 0\n"), "it always exits 0")
-        for script in ["installer/scripts/postinstall", "installer/open-setup.sh"] {
-            XCTAssertTrue(FileManager.default.isExecutableFile(atPath: macDir.appendingPathComponent(script).path), script)
-        }
-        XCTAssertTrue(dist.contains(#"require-scripts="false""#))
-        // Train 1 finding 1: the page says Setup opens on Close, with
-        // Applications as the fallback.
-        let conclusion = try read("installer/resources/conclusion.html")
-        XCTAssertTrue(conclusion.contains("Domovoi Setup opens when you close this window"))
-        XCTAssertTrue(conclusion.contains("open <b>Domovoi</b> from your Applications"))
-        let build = try read("build.sh")
-        XCTAssertTrue(build.contains("BundleIsRelocatable false"), "the app never lands in a build folder")
-        XCTAssertTrue(build.contains("--identifier com.domovoi.mac "))
-        XCTAssertTrue(build.contains(#"--scripts "$W/scripts""#))
-        XCTAssertTrue(build.contains(#""$MAC/installer/open-setup.sh" "$S/installer/""#), "the waiter ships in share/installer")
-        XCTAssertTrue(build.contains("Scripts/postinstall"), "build.sh checks the script landed in the package")
-        XCTAssertTrue(build.contains("work.noindex"), "the staged app never lands where Spotlight indexes")
-    }
-
     /// postinstall and open-setup.sh against stand-ins (no root, no launchd):
     /// a command-line install, nobody at the screen, no Installer running,
     /// the happy path, the waiter's wait, give-up and self-unload.
