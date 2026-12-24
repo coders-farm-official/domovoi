@@ -87,25 +87,28 @@ def _table_rows(path: Path, ext: str) -> list[list[str]]:
         safe.check_for_library(path, "spreadsheet")   # openpyxl reads parts whole
     except safe.Refused as e:
         raise Refused(str(e)) from e
-    wb = load_workbook(path, read_only=True, data_only=True)
-    try:
-        ws = wb.active
-        rows = []
-        for i, row in enumerate(ws.iter_rows(values_only=True)):
-            if i >= MAX_TABLE_ROWS:
-                break
-            vals = ["" if v is None else str(v) for v in row[:MAX_TABLE_COLS]]
-            rows.append(vals)
-        while rows and not any(rows[-1]):
-            rows.pop()
-        if rows:
-            width = max(len(r) for r in rows)
-            while width and all((len(r) < width or not r[width - 1]) for r in rows):
-                width -= 1
-            rows = [r[:width] for r in rows]
-        return rows
-    finally:
-        wb.close()
+    # The file object, not the path: openpyxl refuses a path without a
+    # spreadsheet ending, and the job's copy is named "input".
+    with open(path, "rb") as f:
+        wb = load_workbook(f, read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            rows = []
+            for i, row in enumerate(ws.iter_rows(values_only=True)):
+                if i >= MAX_TABLE_ROWS:
+                    break
+                vals = ["" if v is None else str(v) for v in row[:MAX_TABLE_COLS]]
+                rows.append(vals)
+            while rows and not any(rows[-1]):
+                rows.pop()
+            if rows:
+                width = max(len(r) for r in rows)
+                while width and all((len(r) < width or not r[width - 1]) for r in rows):
+                    width -= 1
+                rows = [r[:width] for r in rows]
+            return rows
+        finally:
+            wb.close()
 
 
 def prepare(req: dict[str, Any], d: Path) -> dict[str, Any]:

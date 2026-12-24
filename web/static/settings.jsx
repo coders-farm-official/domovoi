@@ -2157,6 +2157,11 @@ const VersionSection = () => {
         </div>
       )}
       {lastUpdate && <LastUpdateWarnings lastUpdate={lastUpdate}/>}
+      {core && core.document_worker_trouble && (
+        <div className="version-document-trouble" style={{ padding: '0 16px 12px', fontSize: 12, color: 'var(--warn-ink)' }}>
+          {core.document_worker_trouble}
+        </div>
+      )}
       {notInstalled && mode !== 'busy' && (
         // R7F-UPDATE-1: the update was refused, and the checkout is a
         // commit the update unit never installed. The offer is an admin's;

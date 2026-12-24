@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shutil
 import signal
@@ -36,6 +35,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from domovoi.doc_extract import limits
+from domovoi.doc_sandbox import worker_env
 
 log = logging.getLogger(__name__)
 
@@ -195,7 +195,7 @@ def run(op: str, target: Path, **args: Any) -> Any:
                    "max_open_cells": sheet_workbook.MAX_OPEN_CELLS, "max_result_bytes": MAX_RESULT_BYTES,
                    "memory_bytes": cap, "cpu_seconds": int(TIMEOUT_SEC)}
         (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", **_ONE_THREAD)
+        env = dict(worker_env(), **_ONE_THREAD)  # no server settings or secrets
         with open(work / "errors.txt", "wb") as errors:
             proc = subprocess.Popen(
                 worker_argv(work), cwd=_ROOT, env=env, stdin=subprocess.DEVNULL,

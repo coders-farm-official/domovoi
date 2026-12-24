@@ -159,7 +159,8 @@
 #                /usr/local/lib/domovoi-fh-firewall/fh-firewall.sh and
 #                domovoi-fh-firewall.service, enabled and started: the Tor
 #                container's network reaches the internet only;
-#                DOMOVOI_MANAGE_FH_FIREWALL=0 leaves it alone); on WSL with media folders, Docker
+#                DOMOVOI_MANAGE_FH_FIREWALL=0 leaves it alone); the locked-down
+#                document worker (scripts/linux/doc-sandbox.sh); on WSL with media folders, Docker
 #                ordered after their mounts
 #                (docker.service.d/50-domovoi-media.conf, Wants= and
 #                After=, a daemon-reload, never a Docker restart)
@@ -6696,6 +6697,56 @@ docker_media_dropin_text() {
 # Where the units step puts it (beside any drop-in of the household's own).
 DOCKER_MEDIA_DROPIN=$UNIT_DIR/docker.service.d/50-domovoi-media.conf
 
+# The locked-down document worker (DOC-2; scripts/linux/doc-sandbox.sh,
+# docs/LINUX_HOST.md, "The document worker"): documents are read and pages
+# drawn by a throwaway user with no network. The update unit installs the
+# same (apply-update.sh, reconcile_doc_sandbox). Where it can't work the
+# step only warns: documents are then read by the service user, as before.
+# DOMOVOI_MANAGE_DOC_SANDBOX=0 leaves it out.
+DOC_SANDBOX_UNITS=(domovoi-docworker.socket domovoi-docworker@.service)
+manage_doc_sandbox() {
+  local v
+  v=$(update_default DOMOVOI_MANAGE_DOC_SANDBOX)
+  case ${v,,} in 0|false|no|off) return 1 ;; esac
+  return 0
+}
+# The test harness's root has no systemd to install into.
+doc_sandbox_applies() { [ -z "$ROOT" ] && manage_doc_sandbox && systemd_running; }
+doc_sandbox_inputs() {
+  local u
+  if ! manage_doc_sandbox; then echo "document worker: left out"; return 0; fi
+  cat "$(src_file scripts/linux/doc-sandbox.sh)" 2>/dev/null
+  for u in "${DOC_SANDBOX_UNITS[@]}"; do cat "$(src_file "scripts/linux/units/$u")" 2>/dev/null; done
+}
+doc_sandbox_in_place() {
+  local u
+  doc_sandbox_applies || return 0
+  # Tried and found unable to work here: not tried again until its files change.
+  [ ! -f /etc/domovoi/doc-sandbox.unsupported ] || return 0
+  for u in "${DOC_SANDBOX_UNITS[@]}"; do
+    bash "$(src_file scripts/linux/doc-sandbox.sh)" render "$u" --repo "$CHECKOUT" --venv "$CHECKOUT/.venv" \
+      --user "$SVC_USER" | sed -E '/^(PrivatePIDs|User)=/d' \
+      | cmp -s - <(sed -E '/^(PrivatePIDs|User)=/d' "$UNIT_DIR/$u" 2>/dev/null) \
+      || return 1
+  done
+  systemctl is-enabled --quiet domovoi-docworker.socket 2>/dev/null
+}
+install_doc_sandbox() {
+  local out rc=0
+  doc_sandbox_applies || return 0
+  out=$(bash "$(src_file scripts/linux/doc-sandbox.sh)" install --repo "$CHECKOUT" --venv "$CHECKOUT/.venv" \
+    --user "$SVC_USER" 2>&1) || rc=$?
+  out=$(printf '%s\n' "$out" | tail -n 1)
+  if [ "$rc" -ne 0 ]; then
+    warn "documents and printing work, but they are not read in a separate locked-down account: $out"
+  elif [ "$out" = shared ]; then
+    warn "documents are read in the locked-down account, but jobs running at the same moment are not kept apart on this system"
+  elif [ "$out" = installed ]; then
+    log "installed the locked-down document worker (domovoi-docworker.socket)"
+  fi
+  return 0
+}
+
 inputs_units() {
   local u
   for u in "${SHIPPED_UNITS[@]}"; do unit_text "$u"; done
@@ -6706,6 +6757,7 @@ inputs_units() {
   if manage_journal; then cat "$(journald_dropin_src)" 2>/dev/null; else echo "journal: left alone"; fi
   cache_trim_inputs
   fh_firewall_inputs
+  doc_sandbox_inputs
 }
 check_units() {
   local u d
@@ -6723,6 +6775,7 @@ check_units() {
   if manage_journal; then cmp -s "$(journald_dropin_src)" "$JOURNALD_DROPIN" || return 1; fi
   cache_trim_in_place || return 1
   fh_firewall_in_place || return 1
+  doc_sandbox_in_place || return 1
 }
 plan_units() {
   printf '%s\n' "${SHIPPED_UNITS[@]/#//etc/systemd/system/}"
@@ -6736,6 +6789,8 @@ plan_units() {
   else echo "the file-cache trim left as it is (DOMOVOI_MANAGE_CACHE_TRIM in /etc/default/domovoi-update)"; fi
   if manage_fh_firewall; then echo "/usr/local/lib/domovoi-fh-firewall/fh-firewall.sh and $FH_FIREWALL_UNIT (Friend Houses' firewall), enabled and started"
   else echo "Friend Houses' firewall left as it is (DOMOVOI_MANAGE_FH_FIREWALL in /etc/default/domovoi-update)"; fi
+  if manage_doc_sandbox; then echo "domovoi-docworker.socket and domovoi-docworker@.service (documents read in a locked-down account), the socket enabled"
+  else echo "the locked-down document worker left out (DOMOVOI_MANAGE_DOC_SANDBOX in /etc/default/domovoi-update)"; fi
 }
 do_units() {
   local u d out changed=() reload=0
@@ -6785,6 +6840,7 @@ do_units() {
   install_journald_dropin
   install_cache_trim
   install_fh_firewall
+  install_doc_sandbox
   if [ "${#changed[@]}" -gt 0 ]; then
     printf '%s\n' "${changed[@]}" >>"$UNITS_CHANGED_FILE"
     systemctl daemon-reload

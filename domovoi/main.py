@@ -42,6 +42,7 @@ from sqlalchemy import text  # noqa: E402
 
 from domovoi import admin_auth as admin_auth_mod  # noqa: E402
 from domovoi import git_version  # noqa: E402
+from domovoi import doc_sandbox  # noqa: E402
 from domovoi import update_notice  # noqa: E402
 from domovoi import self_restart  # noqa: E402
 from domovoi import local_peer, windows_side  # noqa: E402
@@ -4368,6 +4369,9 @@ async def admin_version(request: Request = None) -> dict[str, Any]:  # type: ign
     # openssl, signing}; domovoi/crypto_backend.py): "pure" with signing
     # false is an install missing its cryptography package.
     state["crypto"] = crypto_backend.info()
+    # The locked-down document worker (domovoi/doc_sandbox): a sentence while
+    # it keeps failing jobs, else null.
+    state["document_worker_trouble"] = doc_sandbox.trouble()
     # A Windows install's other half (domovoi/windows_side.py): the Windows
     # side's version as DomovoiHost reported it, the release this code
     # includes, whether the Windows step is needed, the dashboard's request,
