@@ -7527,20 +7527,6 @@ class Satellite(pc_engine.SpareDeviceEngine):
         )
         return claim, decision
 
-    def _close_revoked_claim(self) -> bool:
-        """This device failed open, the grant then came and said `quiet`, and
-        no capture was started: the core holds a quiet stream for it, which
-        `quiet_end` closes (docs/uml/satellite-protocol.md, "Fail open").
-        True when the owned claim was revoked."""
-        claim = getattr(self, "_owner_claim", None)
-        if not self._claim_book().revoked(claim):
-            return False
-        log.info("wake claim %s answered quiet after failing open; not capturing", claim)
-        self._owner_claim = None
-        self._emit_text({"type": "quiet_end", "claim": claim, "frames": 0,
-                         "reason": wake_claim.STOPPED})
-        return True
-
     def _capture_gate(self, pre_wake: list[float] | None) -> "adaptive_gate.CaptureGate | None":
         """This capture's speech gate (noisy rooms, stage 1): the pre-wake
         floor + 6 dB, then the speaker's own level - 15 dB
@@ -7977,10 +7963,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # The core ended the capture: listen on, silently, to learn whether
         # the person was still talking (see `_listen_after_end`).
         after_end: dict[str, int] = {}
-        # A revoked turn (a late `quiet`) goes idle at once: no listening on.
-        # Its `utterance_end` still goes, which closes the capture at the core.
-        revoked = self._claim_book().revoked(getattr(self, "_capture_claim", None))
-        if exit_reason == "server_endpoint" and speaking and not revoked:
+        if exit_reason == "server_endpoint" and speaking:
             self._leds.set_state("thinking")
             voiced_after, listened = self._listen_after_end(
                 vad, silent_frames, silence_limit, max_frames - sent, reply_mark,
@@ -8487,10 +8470,6 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self.expect_followup.clear()
             self._quiet_listen(claim, decision, None)
             return "shutdown" if self.shutdown_event.is_set() else "done"
-        if self._close_revoked_claim():
-            # The `quiet` came while the reply was being stopped.
-            self.expect_followup.clear()
-            return "done"
         self._begin_utterance("barge_in")
         self._barge_prefix = []
         return "barge"
@@ -9278,12 +9257,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 self._ack_before_capture = False
                 self._wake_prefix = []
                 self._ack_report = {}
-                self._close_revoked_claim()
                 continue
             if not woke:
                 return
-            if self._close_revoked_claim():
+            if self._claim_book().revoked(getattr(self, "_owner_claim", None)):
+                # Failed open, then the core's answer came after all: quiet.
                 # Another device owns the turn; this one goes idle.
+                log.info("wake claim %s answered quiet after failing open; not capturing",
+                         self._owner_claim)
+                self._owner_claim = None
                 self._pre_wake_dbfs = None
                 self._wake_prefix = []
                 self._ack_report = {}
