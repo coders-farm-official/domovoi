@@ -521,7 +521,7 @@ class Arbiter:
         s.ended = True
         s.clean = True
         session.quiet_stream = None
-        if ctrl.get("reason") == "muted":
+        if ctrl.get("reason") in ("muted", "call"):
             s.muted = True
         if s.dropped or s.muted:
             s.pcm.clear()
@@ -534,7 +534,8 @@ class Arbiter:
         stream is ever touched."""
         for t in self.turns:
             s = t.streams.get(session.satellite_id)
-            if s is None or not s.quiet or s.session is not session or s.claim != claim:
+            # By device, not socket: it may have reconnected since it streamed.
+            if s is None or not s.quiet or s.claim != claim:
                 continue
             s.muted = s.ended = True
             s.pcm.clear()
@@ -654,7 +655,7 @@ class Handover:
             try:
                 await asyncio.wait_for(self.stream.done.wait(), timeout)
             except asyncio.TimeoutError:
-                log.warning("wake claims: %s's kept stream never ended; using what came",
+                log.warning("wake claims: %s's kept stream never ended",
                             self.satellite_id)
             return bytes(self.stream.pcm)
         finally:

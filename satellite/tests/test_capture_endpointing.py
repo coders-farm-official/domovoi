@@ -907,3 +907,31 @@ def test_barge_in_carries_no_frame_from_before_a_mute() -> None:
     finally:
         loop.close()
     assert sat._barge_prefix and before not in sat._barge_prefix
+
+
+def test_a_mute_while_the_watcher_is_scoring_wakes_nothing(monkeypatch) -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop)
+        sat._mute_count = 0
+        monkeypatch.setattr(client, "_reset_wake_model", lambda oww: None)
+
+        def predict(chunk):
+            sat._mute_count = 1            # Mute lands inside predict
+            return {}
+
+        sat._wake_hit = lambda pred: "hey_jarvis"
+        wake_q: queue.Queue = queue.Queue()
+        for _ in range(3):
+            wake_q.put(FRAME)
+        detected, stop = threading.Event(), threading.Event()
+        t = threading.Thread(target=sat._dropin_wake_watch,
+                             args=(types.SimpleNamespace(predict=predict), wake_q, detected, stop),
+                             daemon=True)
+        t.start()
+        time.sleep(0.4)
+        stop.set()
+        t.join(timeout=2)
+    finally:
+        loop.close()
+    assert not detected.is_set()

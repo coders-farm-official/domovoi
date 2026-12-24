@@ -7622,9 +7622,11 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 if getattr(self, "_muted", False) or getattr(self, "_mute_count", 0) != mutes:
                     reason = wake_claim.MUTED  # what it heard is not to be used
                     break
-                if (self.shutdown_event.is_set() or book.stopped
-                        or (getattr(self, "dropin_active", None) is not None
-                            and self.dropin_active.is_set())):
+                if (getattr(self, "dropin_active", None) is not None
+                        and self.dropin_active.is_set()):
+                    reason = wake_claim.CALL  # as with mute: not to be used
+                    break
+                if self.shutdown_event.is_set() or book.stopped:
                     reason = wake_claim.STOPPED
                     break
                 kept = book.kept
@@ -8500,6 +8502,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         OWW_CHUNK = 1280  # 80 ms @ 16 kHz — see _wait_for_wake
         pending = np.empty(0, dtype=np.int16)
         primed = False
+        mutes = getattr(self, "_mute_count", 0)
         # What the mic heard under the reply: a barge-in claim's floor.
         levels: deque[float] = deque(maxlen=_PRE_WAKE_FRAMES)
 
@@ -8538,6 +8541,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
             if not primed:
                 _reset_wake_model(oww)
                 primed = True
+
+            if getattr(self, "_mute_count", 0) != mutes:
+                # Muted since the last frame: nothing heard before it counts.
+                mutes = getattr(self, "_mute_count", 0)
+                pending = np.empty(0, dtype=np.int16)
+                levels.clear()
+                _reset_wake_model(oww)
+                continue
 
             levels.append(_frame_dbfs(frame))
             pending = np.concatenate([pending, np.frombuffer(frame, dtype=np.int16)])
@@ -8986,6 +8997,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 if not wake_detected.is_set():
                     continue
                 wake_detected.clear()
+                if getattr(self, "_call_wake_mutes", 0) != getattr(self, "_mute_count", 0):
+                    continue  # muted since it was heard
                 log.info("wake word during drop-in — capturing command (e.g. 'hang up')")
                 self._woke_mute_count = None  # the call's own wake
                 self._begin_utterance("wake_word")
@@ -9077,7 +9090,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     log.warning("drop-in wake predict failed: %s", e)
                     continue
                 hit = self._wake_hit(pred)
-                if hit is not None:
+                if hit is not None and getattr(self, "_mute_count", 0) == mutes:
+                    self._call_wake_mutes = mutes
                     self._woke_at = time.monotonic()   # the capture's wake_ms
                     self._wake_fired = hit
                     detected.set()

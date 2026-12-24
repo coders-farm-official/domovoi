@@ -1013,3 +1013,18 @@ async def test_session_a_wake_given_up_brings_back_what_it_paused(turns, monkeyp
     await sat._on_control(TURNS["owner_utterance_start"])
     await sat._on_control({"type": "capture_cancel", "reason": "muted"})
     assert resumed == ["k_sat"] and sat.utterance_active
+
+
+@pytest.mark.parametrize("how", ["call", "muted_after_a_reconnect"])
+async def test_session_a_quiet_device_s_call_or_late_mute_discards_its_stream(monkeypatch, how) -> None:
+    app, owner, phone, seen, _ = await _picked_phone(monkeypatch)
+    if how == "call":
+        await phone._on_control({**TURNS["quiet_end"], "reason": "call"})
+    else:
+        await phone._on_control(TURNS["quiet_end"])
+        again = _session(app, "k_phone", "kitchen")
+        await again._on_control({"type": "capture_cancel", "claim": 3, "reason": "muted"})
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    [(pcm, kw)] = seen
+    assert pcm == VOICE and "mic_satellite_id" not in kw

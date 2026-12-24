@@ -50,6 +50,7 @@ STAND_DOWN = "stand_down"
 LIMIT = "limit"
 STOPPED = "stopped"
 MUTED = "muted"
+CALL = "call"
 
 
 def room_says_claim(room: Any) -> bool:

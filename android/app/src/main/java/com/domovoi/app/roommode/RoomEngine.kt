@@ -337,7 +337,9 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             val last = lastQuiet
             lastQuiet = null
             WakeClaim.muteQuietFrame(last?.first, SystemClock.elapsedRealtime() - (last?.second ?: 0L))
-                ?.let { frame -> background { send(frame) } }
+                // Sent from here: it only queues on the socket, and the
+                // worker may be busy with a download.
+                ?.let { frame -> send(frame) }
             // A wake heard in a call and not yet acted on is forgotten.
             forgetCallWake = true
         }
@@ -1191,6 +1193,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             claims.endQuiet()
             update { it.copy(micLive = false) }
         }
+        if (inCall) reason = WakeClaim.CALL // as with mute: not to be used
         send(RoomProtocol.quietEnd(claim, stream.frames, reason))
         Log.i(TAG, "quiet stream $claim ended ($reason) after ${stream.frames} frames")
     }
