@@ -1123,3 +1123,30 @@ async def test_session_paused_music_waits_for_the_room_s_other_capture(turns, mo
     assert resumed == []
     await b._on_control({"type": "capture_cancel", "utt": 1, "reason": "muted"})
     assert resumed == ["k_phone"]
+
+
+async def test_session_a_call_after_a_capture_gone_quiet_keeps_its_audio(turns) -> None:
+    """An older app muted mid-command sends no end: the call that pairs the
+    room later must not be swallowed as "the rest of the sentence"."""
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    owner._last_audio_at -= 60
+    _call(owner, peer)
+    assert not owner.utterance_active and not owner._dup_capture
+    await owner._on_audio(VOICE)
+    assert peer.ws.bytes == [VOICE]
+
+
+async def test_session_a_dropped_capture_is_not_swallowed_for_ever(turns) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    _call(owner, peer)
+    await owner._on_audio(VOICE)
+    assert peer.ws.bytes == []
+    owner._dup_until -= streaming.CALL_DROPPED_CAPTURE_SEC + 1
+    await owner._on_audio(VOICE)
+    assert peer.ws.bytes == [VOICE]

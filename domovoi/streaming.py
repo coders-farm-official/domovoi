@@ -620,6 +620,7 @@ import dataclasses
 import io
 import json
 import logging
+import math
 import re
 import secrets
 import socket
@@ -949,6 +950,8 @@ CALL_ALARM_LEAD_SEC = 0.12
 #: How long the last frames of a quiet stream a call stopped are thrown
 #: away, should its `quiet_end` not come.
 CALL_DROPPED_STREAM_SEC = 5.0
+#: And the longest a capture a call dropped is swallowed.
+CALL_DROPPED_CAPTURE_SEC = 35.0
 CALL_ALARM_TAIL_SEC = 0.5
 
 # `make_way_for_alarm`: how long a reply gets to stop when told to, and how
@@ -2539,6 +2542,8 @@ class StreamSession:
         # long a stopped quiet stream's last frames are thrown away.
         self._call_opening = False
         self._call_dropped_claim: int | None = None
+        # When a capture a call dropped is over whatever still arrives.
+        self._dup_until = math.inf
         self._call_swallow_until = 0.0
         # The claim this device owns a turn by (its `wake_grant` owner).
         self.owner_claim: int | None = None
@@ -2861,8 +2866,9 @@ class StreamSession:
             # A duplicate capture ends with its `utterance_end`. One that
             # went quiet without it (muted, or a client that just stopped)
             # must not go on swallowing this room's side of a later call.
-            if (self.dropin_peer is None
-                    or now - previous_audio_at < self._quiet_capture_over_sec()):
+            if self.dropin_peer is None or (
+                    now - previous_audio_at < self._quiet_capture_over_sec()
+                    and now < self._dup_until):
                 return
             self._dup_capture = False
             await self._drop_followup_capture(None, why="its duplicate capture went quiet")
@@ -4916,6 +4922,7 @@ class StreamSession:
                     self.audio_buf.clear()
                     self._last_audio_at = time.monotonic()
                     self._dup_capture = True
+                    self._dup_until = time.monotonic() + CALL_DROPPED_CAPTURE_SEC
                     if self._capture_control and ctrl.get("utt") is not None:
                         await self._safe_send_text({"type": "end_capture", "utt": ctrl.get("utt")})
                     return
@@ -4923,6 +4930,7 @@ class StreamSession:
                 # Another device's turn is capturing in this room's group:
                 # this capture is its duplicate. Nothing of it is kept.
                 self._dup_capture = True
+                self._dup_until = math.inf
                 self.utterance_active = True
                 self._utt_id = ctrl.get("utt")
                 self.audio_buf.clear()
@@ -10580,14 +10588,20 @@ class StreamSession:
         self._call_opening = True
         arb = wake_claims.arbiter(self.ws.app)
         trigger = self._utterance_trigger
+        now = time.monotonic()
         if self.utterance_active and not self._dup_capture and trigger not in ("followup", "wake_clip"):
             utt = self._utt_id
+            # One that went quiet without its end (muted on an older app) is
+            # over: swallowing "the rest" would swallow the whole call.
+            live = now - self._last_audio_at < self._quiet_capture_over_sec()
             self._throw_capture_away()
-            # Swallowed until its `utterance_end` (or a quiet gap): the rest
-            # of the sentence is not for the far end either.
-            self.utterance_active = True
-            self._dup_capture = True
-            self._last_audio_at = time.monotonic()
+            if live:
+                # Swallowed until its `utterance_end`, a quiet gap or the
+                # longest a capture runs: the rest of the sentence is not for
+                # the far end either.
+                self.utterance_active = True
+                self._dup_capture = True
+                self._dup_until = now + CALL_DROPPED_CAPTURE_SEC
             if self._capture_control and utt is not None:
                 stop.append({"type": "end_capture", "utt": utt})
         elif not self.utterance_active:
@@ -10780,17 +10794,19 @@ class StreamSession:
 
         # Paired: from here it opens whole (both ends told, the log, the
         # chime, the watchdog) even if the turn that asked is cancelled.
-        for side, frame in stops:
-            await side._safe_send_text(frame)
         await _uncancellable(
-            self._open_paired_call(peer, token, call_id, stale_followups),
+            self._open_paired_call(peer, token, call_id, stale_followups, stops),
             name=f"dropin-open-{self.room_id}")
 
     async def _open_paired_call(
         self, peer: Any, token: object, call_id: int, stale_followups: list[Any],
+        stops: list[tuple[Any, dict[str, Any]]],
     ) -> None:
         """``_begin_dropin`` after the pairing."""
         app = self.ws.app
+        # In here, so a cancelled turn can't leave the call half-open.
+        for side, frame in stops:
+            await side._safe_send_text(frame)
 
         def ours() -> bool:
             return self.dropin_peer is peer and self._dropin_token is token
