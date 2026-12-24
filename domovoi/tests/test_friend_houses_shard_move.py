@@ -789,9 +789,12 @@ async def test_blocking_a_friend_mid_move_frees_both_addresses_and_renews_both(m
 
     from domovoi.friend_houses import shares
 
-    fake = SimpleNamespace(move_to_new_address=move, reconcile=nothing)
+    fake = SimpleNamespace(move_to_new_address=move, reconcile=nothing, apply_soon=nothing)
     monkeypatch.setattr(blocking, "_service", lambda: fake)
-    monkeypatch.setattr(shares, "before_unfriend", nothing)
+    async def no_shares(*a, **k):
+        return []
+
+    monkeypatch.setattr(shares, "end_for_removal", no_shares)
     await blocking.block("f1")
     assert moved == [(1, (0,))]                  # BOTH of its addresses get a new onion
     flags = {i: (await _row(i))["announce"] for i in ("f2", "f3")}

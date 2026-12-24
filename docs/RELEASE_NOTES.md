@@ -14,6 +14,17 @@ a way that would otherwise get reported as a bug.
   Restart asks first. Turning things on still needs the save.
 * **The memory extractor switch** (Settings → Advanced → Workers) applies at
   once; it used to need a restart.
+* **Friendships that were never completed are cleared up.** If you accept a
+  request the other house has since taken back, or that expired, your house
+  notices it can't deliver the answer (3 days if refused, 14 if their house is
+  silent), takes them off your friends and says why. Declining a second request
+  from a house you accepted but never heard from removes them too. **Block**
+  always works at once, and a removal that fails leaves your shares with that
+  house as they were. Two houses can still disagree if the other one runs an
+  older Domovoi or can't be reached for a week after it is removed. A
+  removal notice is now tried for that whole week (it used to be dropped after
+  about 40 minutes).
+
 * **Accepting a friend request from a house you were already half-friends
   with now reaches the other house.** If they had removed you without your
   house hearing of it and then asked again, accepting showed them as a friend

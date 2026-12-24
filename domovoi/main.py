@@ -5414,7 +5414,11 @@ async def admin_friend_houses_accept(request_id: str, body: _FhNameBody) -> dict
 async def admin_friend_houses_decline(request_id: str) -> dict[str, Any]:
     from domovoi.friend_houses import friending
 
-    if not await friending.decline(request_id):
+    try:
+        declined = await friending.decline(request_id)
+    except friending.FriendingError as e:
+        raise _fh_error(e) from e
+    if not declined:
         raise HTTPException(status_code=404, detail="That request isn't waiting any more.")
     return {"declined": True}
 
@@ -5576,7 +5580,11 @@ async def admin_friend_houses_rename(friend_id: str, body: _FhNameBody) -> dict[
 async def admin_friend_houses_unfriend(friend_id: str) -> dict[str, Any]:
     from domovoi.friend_houses import friending
 
-    if not await friending.unfriend(friend_id):
+    try:
+        removed = await friending.unfriend(friend_id)
+    except friending.FriendingError as e:
+        raise _fh_error(e) from e
+    if not removed:
         raise HTTPException(status_code=404, detail="No such friend house.")
     return {"removed": True}
 
@@ -5811,6 +5819,8 @@ async def admin_friend_houses_leave_list(space: str) -> dict[str, Any]:
 class _FhBlockBody(BaseModel):
     keep_messages: bool = True
     new_address: bool = True
+    # The house's key (hex), so a block still lands when its row just went.
+    house: str | None = None
 
 
 @app.post("/v1/admin/friend-houses/friends/{friend_id}/block", dependencies=_FH_WRITE)
@@ -5821,8 +5831,12 @@ async def admin_friend_houses_block(friend_id: str, body: _FhBlockBody) -> dict[
     from domovoi.friend_houses import blocking
 
     try:
+        house = bytes.fromhex(body.house) if body.house else None
+    except ValueError:
+        house = None
+    try:
         return await blocking.block(friend_id, keep_messages=body.keep_messages,
-                                    new_address=body.new_address)
+                                    new_address=body.new_address, house=house)
     except blocking.BlockError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 

@@ -88,9 +88,9 @@ def _shares():
 
 
 def _db():
-    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import store
 
-    return session_scope()
+    return store.gated_session()  # level 0 of the lock order (store.py)
 
 
 def _err(message: str, code: int = 409, reason: str | None = None) -> Exception:

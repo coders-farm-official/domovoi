@@ -185,6 +185,17 @@ def verify_pending_apart(f: Any, keys: Any, hello: Any) -> None:
     task.add_done_callback(_done)
 
 
+#: Houses that just called HERE (set by the listener's events, taken by
+#: :func:`saw`): their call shows they list this house. This house's own calls
+#: out show nothing of the kind: a house that only asked takes them too.
+CALLED_HERE: set[bytes] = set()
+
+
+def note_call(house_key: bytes) -> None:
+    if len(CALLED_HERE) < 4096:
+        CALLED_HERE.add(house_key)
+
+
 def note_socket(house_key: bytes, shard: int) -> None:
     if len(INBOUND_SOCKET) < 4096:
         INBOUND_SOCKET[house_key] = int(shard)
@@ -225,6 +236,13 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             return
         await s.execute(text(
             "UPDATE friend_houses_friends SET last_seen_at = now() WHERE id = :i"), {"i": row[0]})
+        if house_key in CALLED_HERE:
+            # Their house lists this one: a friendship accepted here is
+            # confirmed (friending.give_up).
+            CALLED_HERE.discard(house_key)
+            await s.execute(text(
+                "UPDATE friend_houses_friends SET unconfirmed_since = NULL, refused_since = NULL "
+                "WHERE id = :i"), {"i": row[0]})
         if socket_shard is not None:
             from domovoi.friend_houses import shard_move
 
