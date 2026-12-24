@@ -184,6 +184,8 @@ class WakeClaimTest {
         val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
         assertTrue("m.speaking && !revoked" in capture)
         assertTrue("send(m.endPayload(" in capture)
+        val muted = capture.substringAfter("if (muted) {").substringBefore("return")
+        assertTrue("closeRevokedClaim(claim)" in muted)
     }
 
     private fun engineSource(): String {

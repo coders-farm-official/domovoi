@@ -643,3 +643,22 @@ async def test_session_a_duplicate_capture_with_no_utterance_end_does_not_mute_a
     await phone._on_audio(VOICE)
     assert heard == [VOICE] and phone.audio_buf == bytearray()
     assert not phone.utterance_active and not phone._dup_capture
+
+
+async def test_a_picked_stream_that_never_ends_does_not_hold_its_turn() -> None:
+    _, arb, d = _house(("k_sat", "kitchen"), ("k_phone", "kitchen"))
+    rng = np.random.default_rng(7)
+    await arb.on_claim(d["k_sat"], {"claim": 1, "floor_dbfs": -40.0})
+    await arb.on_claim(d["k_phone"], {"claim": 2, "floor_dbfs": -40.0})
+    _, near = _scene(rng, cmd_db=-24, bg_db=-40, gain_db=0)
+    _, far = _scene(rng, cmd_db=-42, bg_db=-40, gain_db=0)
+    for f in near[:30]:
+        await arb.on_quiet_audio(d["k_phone"], f)
+    for f in far[:50]:
+        await arb.on_owner_audio(d["k_sat"], f)
+    handover = await arb.on_owner_end(d["k_sat"])
+    assert handover is not None
+    await handover.pcm(timeout=0.01)
+    # Timed out: the turn is over, and the device's next audio is its own.
+    assert await arb.on_quiet_audio(d["k_phone"], near[30]) is False
+    assert d["k_phone"].quiet_stream is None and arb.turns == []

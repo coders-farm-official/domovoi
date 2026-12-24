@@ -129,6 +129,15 @@ def test_a_quiet_answer_after_the_fail_open_revokes_the_turn():
     assert book.revoked(claim) and not book.revoked(claim + 1) and not book.revoked(None)
 
 
+def test_a_quiet_between_the_fail_open_and_own_is_not_lost():
+    book = wake_claim.ClaimBook()
+    claim = book.open()
+    assert book.wait(claim, timeout=0.01) is None
+    assert book.on_grant({**RT["grant_quiet"], "claim": claim}) == claim
+    book.own(claim)
+    assert book.revoked(claim)
+
+
 def test_keep_and_end_name_the_quiet_stream():
     book = wake_claim.ClaimBook()
     book.start_quiet(3)
@@ -474,6 +483,19 @@ def test_the_barge_in_over_the_reply_is_a_claim_not_a_barge_in_frame(monkeypatch
     (start,) = _texts(out, "utterance_start")
     assert (start["trigger"], start["claim"]) == ("barge_in", claim["claim"])
     assert sat.stop_playback.is_set()
+
+
+def test_a_late_quiet_while_the_barge_in_stops_the_reply_captures_nothing(monkeypatch):
+    sat, loop = _claiming(monkeypatch, [], [None])
+    sat._drain_playback_q = lambda: None
+    sat._stop_music = lambda **kw: sat._handle_text_frame({**RT["grant_quiet"], "claim": 1})
+    try:
+        assert sat._claim_barge("hey_jarvis", {"hey_jarvis": 0.8}, [-40.0] * 100) == "done"
+        out = _sent(sat, loop)
+    finally:
+        loop.close()
+    assert not _texts(out, "utterance_start") and "audio" not in out
+    assert _texts(out, "quiet_end") == [{**RT["quiet_end_revoked"], "claim": 1}]
 
 
 def test_a_barge_in_answered_quiet_streams_and_goes_back_to_listening(monkeypatch):

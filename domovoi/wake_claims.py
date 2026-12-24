@@ -544,6 +544,8 @@ class Handover:
         try:
             await asyncio.wait_for(self.stream.done.wait(), timeout)
         except asyncio.TimeoutError:
+            # Over: its turn must not stay open for a stream nobody reads.
+            self.stream.done.set()
             log.warning("wake claims: %s's kept stream never ended; using what came",
                         self.satellite_id)
         pcm = bytes(self.stream.pcm)

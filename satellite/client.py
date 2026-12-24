@@ -8487,6 +8487,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self.expect_followup.clear()
             self._quiet_listen(claim, decision, None)
             return "shutdown" if self.shutdown_event.is_set() else "done"
+        if self._close_revoked_claim():
+            # The `quiet` came while the reply was being stopped.
+            self.expect_followup.clear()
+            return "done"
         self._begin_utterance("barge_in")
         self._barge_prefix = []
         return "barge"

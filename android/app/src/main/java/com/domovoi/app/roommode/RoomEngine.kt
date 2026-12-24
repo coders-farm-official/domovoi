@@ -1295,6 +1295,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         e.vad.reset()
         if (muted) {
             captureUtt = null
+            // Revoked between the check above and here: still closed.
+            closeRevokedClaim(claim)
             return CaptureOutcome.CANCELLED
         }
         if (!send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))) {
