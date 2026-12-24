@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import os
 import socket
 import sys
@@ -504,6 +506,27 @@ def _internet_answer_unset():
 
     with egress.override_policy(""):
         yield
+
+
+@pytest_asyncio.fixture
+async def _collab_scratch_stopped():
+    yield
+    workers = sys.modules.get("web.backend.collab.workers")
+    if workers is None:
+        return
+    if workers._scratch_loop is asyncio.get_running_loop():
+        await workers.stop_scratch()
+
+
+@pytest.fixture(autouse=True)
+def _no_scratch_worker_left(request):
+    """An async test that started co-editing's scratch worker (a child
+    process) stops it while its loop is still open, as the server's shutdown
+    does. Left running, its pipes were closed by the collector in some later
+    test: "Event loop is closed" in that shard, and the warning's allocations
+    landed inside another test's memory measurement."""
+    if inspect.iscoroutinefunction(getattr(request, "function", None)):
+        request.getfixturevalue("_collab_scratch_stopped")
 
 
 @pytest.fixture(autouse=True)
