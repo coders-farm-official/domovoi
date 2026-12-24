@@ -327,8 +327,14 @@ public final class PhotoPersonModel {
     /// another named person's, put together in the last day, is asked again
     /// with `confirm_merged` once this phone has shown that warning in the
     /// confirmation.
-    public func forget(as who: PhotoFacesAs) {
-        let confirmed = person?.mergedWarning != nil
+    ///
+    /// - Parameter shownWarning: the `merged_warning` the confirmation
+    ///   showed (nil if it showed none). `confirm_merged` goes only if the
+    ///   person's warning now is that very text; if it changed (or came) since,
+    ///   no flag is sent and the server's 409 says what it is, so a person
+    ///   never confirms a warning they were not shown.
+    public func forget(as who: PhotoFacesAs, shownWarning: String? = nil) {
+        let confirmed = shownWarning != nil && shownWarning == person?.mergedWarning
         let body = confirmed ? try? JSONSerialization.data(withJSONObject: ["confirm_merged": true]) : nil
         act("/api/faces/people/\(personID)/forget", body: body, as: who,
             saying: { ForgetSaid.from($0, usual: "face forgotten") }) { [weak self] in

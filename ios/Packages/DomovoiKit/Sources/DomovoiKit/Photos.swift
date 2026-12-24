@@ -998,6 +998,8 @@ public enum PhotosRules {
     public static func refusalDetail(_ body: String?) -> String? {
         guard let body, let data = body.data(using: .utf8),
               let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        return o["detail"] as? String
+        // The server's sentence, as plain tidy text like a notice: no
+        // control characters, one line of white space, capped.
+        return (o["detail"] as? String).flatMap(ServerNotice.tidy)
     }
 }

@@ -43,6 +43,26 @@ final class PhotosParityTests: XCTestCase {
         XCTAssertEqual(String(repeating: "x", count: 400), ServerNotice.tidy(String(repeating: "x", count: 400)), "at the cap: untouched")
     }
 
+    func testANoticeIsBoundedInScalarsAndBytes() {
+        // A short-looking line of combining marks is cut by scalars too.
+        let zalgo = "a" + String(repeating: "\u{0301}", count: 5000)
+        let tidy = ServerNotice.tidy(zalgo)
+        XCTAssertLessThanOrEqual(tidy?.unicodeScalars.count ?? .max, ServerNotice.maxScalars)
+        // A body over 16 KB is not read for a notice at all.
+        let big = #"{"notice":""# + String(repeating: "x", count: 20_000) + #""}"#
+        XCTAssertGreaterThan(big.utf8.count, ServerNotice.maxBody)
+        XCTAssertNil(ServerNotice.read(Data(big.utf8)))
+        let ok = #"{"notice":""# + String(repeating: "x", count: 10_000) + #""}"#
+        XCTAssertEqual(ServerNotice.maxLength, ServerNotice.read(Data(ok.utf8))?.count, "under 16 KB: read, then capped")
+    }
+
+    func testARefusalSentenceIsTidiedLikeANotice() {
+        XCTAssertEqual("ab c", PhotosRules.refusalDetail(#"{"detail":"a\u0007b   c"}"#))
+        XCTAssertNil(PhotosRules.refusalDetail(#"{"detail":"  \n "}"#))
+        XCTAssertEqual("not undone: ab c", SamePersonRules.notUndone("a\u{7}b\n c"))
+        XCTAssertEqual(400, PhotosRules.refusalDetail(#"{"detail":""# + String(repeating: "y", count: 900) + #""}"#)?.count)
+    }
+
     func testANoticeIsSaidInsteadOfTheUsualLine() {
         let with = ForgetSaid.from(Data(#"{"notice":"Alex’s faces went too."}"#.utf8), usual: "face forgotten")
         XCTAssertEqual(ForgetSaid(text: "Alex’s faces went too.", isNotice: true), with)
@@ -82,17 +102,23 @@ final class PhotosParityTests: XCTestCase {
         }
     }
 
+    private var store: InMemoryShellStore?
+    private var lastContainer: AppContainer?
+
     private func container(_ house: House) -> AppContainer {
         house.install()
         let store = InMemoryShellStore(serverURL: server, token: "household-abc")
         store.trustServer(server, identity: TestIdentity.real.pin)
-        return AppContainer(
+        self.store = store
+        let made = AppContainer(
             store: store,
             vault: TokenVault(items: InMemoryKeychain()),
             lock: HouseholdLock(),
             clock: { 0 },
             configuration: StubURLProtocol.session(timeout: 2)
         )
+        lastContainer = made
+        return made
     }
 
     private func settle(_ what: String, file: StaticString = #filePath, line: UInt = #line,
@@ -110,7 +136,7 @@ final class PhotosParityTests: XCTestCase {
         page.start()
         defer { page.stop() }
         await settle("the overview") { page.person?.mergedWarning != nil }
-        page.forget(as: .phone)
+        page.forget(as: .phone, shownWarning: page.person?.mergedWarning)
         await settle("the forget") { page.gone }
         let said = page.takeSaidWithKind()
         XCTAssertEqual("Alex’s faces, put together with Sam’s, were removed too.", said?.text)
@@ -146,6 +172,30 @@ final class PhotosParityTests: XCTestCase {
         await settle("the refusal") { refused.said != nil }
         XCTAssertEqual("not done: only an admin can forget Sam’s face", refused.takeSaidWithKind()?.text)
         XCTAssertFalse(refused.gone)
+    }
+
+    func testForgetConfirmsOnlyTheWarningThePersonWasShown() async {
+        let house = House()
+        house.on("GET /api/faces/people", Self.overview)
+        house.on("POST /api/faces/people/3/forget", #"{"detail":"Alex’s faces were put together with Sam’s today"}"#, status: 409)
+        let page = PhotoPersonModel(personID: 3, in: container(house))
+        page.start()
+        defer { page.stop() }
+        await settle("the overview") { page.person?.mergedWarning != nil }
+        // Shown nothing, or some other text: no flag; the server's 409 speaks.
+        page.forget(as: .phone, shownWarning: nil)
+        await settle("the 409") { page.said != nil }
+        _ = page.takeSaidWithKind()
+        await settle("idle") { !page.busy }
+        page.forget(as: .phone, shownWarning: "an older warning")
+        await settle("the second 409") { page.said != nil }
+        XCTAssertFalse(house.bodies("POST /api/faces/people/3/forget").contains { $0.contains("confirm_merged") }, "never confirms what it wasn't shown")
+        XCTAssertFalse(page.gone)
+        _ = page.takeSaidWithKind()
+        await settle("idle again") { !page.busy }
+        // Shown the very text now held: confirmed.
+        page.forget(as: .phone, shownWarning: page.person?.mergedWarning)
+        await settle("the third") { house.bodies("POST /api/faces/people/3/forget").contains { $0.contains("confirm_merged") } }
     }
 
     func testTheForgetConfirmationCarriesTheMergedWarningFirst() {
@@ -338,6 +388,13 @@ final class PhotosParityTests: XCTestCase {
         XCTAssertEqual(["1:2"], doc.suggestions.map(\.id), "a pair of the same group and a bad row are left off")
         XCTAssertEqual(11, doc.suggestions[0].into.cover?.faceID)
         XCTAssertEqual(#"{"faces":[11,22]}"#, doc.suggestions[0..<1].compactMap(SamePersonRules.notSameBody).first.flatMap { String(data: $0, encoding: .utf8) })
+        let twice = try JSONDecoder().decode(FaceSuggestionsAnswer.self, from: Data(#"""
+        {"suggestions":[
+          {"into":{"group_id":1},"other":{"group_id":2,"faces":1}},
+          {"into":{"group_id":1},"other":{"group_id":2,"faces":9}}]}
+        """#.utf8))
+        XCTAssertEqual(1, twice.suggestions.count, "one row per pair")
+        XCTAssertEqual(1, twice.suggestions.first?.other.faces, "the first stays")
         let bare = FaceSuggestion(into: FaceSuggestionSide(groupID: 1, cover: nil), other: FaceSuggestionSide(groupID: 2))
         XCTAssertNil(SamePersonRules.notSameBody(bare), "No needs a face on each side")
     }
@@ -465,5 +522,149 @@ final class PhotosParityTests: XCTestCase {
         await settle("the merge") { same.undoOffer != nil }
         same.dismissUndo()
         XCTAssertNil(same.undoOffer)
+    }
+
+    // MARK: - face crops are dropped (M1, L2) and a failed picture is not hammered (I3)
+
+    func testADropDuringAFetchLeavesNothingAndTheHookRuns() async {
+        let path = PhotosRules.faceThumbPath(42)
+        let release = Shared<Bool>(false)
+        let started = Shared<Int>(0)
+        let store = PhotoThumbStore(fetch: { _ in
+            started.mutate { $0 += 1 }
+            for _ in 0..<settleYieldLimit where !release.current { await Task.yield() }
+            return Data(repeating: 9, count: 200)
+        })
+        let dropped = Shared<Int>(0)
+        store.onFacesDropped = { dropped.mutate { $0 += 1 } }
+        store.want(path, ident: PhotosRules.faceThumbIdent(42))
+        await settle("in flight") { started.current == 1 }
+        store.dropFaces()
+        XCTAssertEqual(1, dropped.current, "the screen's decoded copies are told")
+        release.set(true)
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertNil(store.thumb(path), "a crop that was on its way when the drop came does not land")
+        XCTAssertEqual(0, store.count)
+        XCTAssertEqual(0, store.heldBytes)
+        // And a face asked for afterwards is a fresh one.
+        store.want(path, ident: PhotosRules.faceThumbIdent(42))
+        await settle("fresh") { if case .image? = store.thumb(path) { true } else { false } }
+        store.serverChanged()
+        XCTAssertEqual(2, dropped.current, "a change of house drops them too")
+        XCTAssertNil(store.thumb(path))
+    }
+
+    func testAFailedPictureIsRetriedOncePerVisitOrAfterAPush() async {
+        let path = PhotosRules.thumbPath(libraryID: "core:pictures", path: "a.jpg", video: false)
+        let ident = PhotosRules.thumbIdent(libraryID: "core:pictures", path: "a.jpg", video: false)
+        let calls = Shared<Int>(0)
+        let store = PhotoThumbStore(fetch: { _ in
+            calls.mutate { $0 += 1 }
+            throw DomovoiError.noServer
+        })
+        store.want(path, ident: ident)
+        await settle("failed") { store.thumb(path) == .failed }
+        XCTAssertEqual(1, calls.current)
+        store.want(path, ident: ident)   // appears again: once more
+        await settle("retried") { calls.current == 2 && store.thumb(path) == .failed }
+        store.want(path, ident: ident)
+        store.want(path, ident: ident)
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(2, calls.current, "not on every appear")
+        store.beginVisit()
+        store.want(path, ident: ident)
+        await settle("a new visit") { calls.current == 3 && store.thumb(path) == .failed }
+        store.ready([])   // an empty push names nothing
+        store.want(path, ident: ident)
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(3, calls.current)
+        store.ready([PhotosRules.faceThumbIdent(1)])   // any push: the worker is making pictures
+        store.want(path, ident: ident)
+        await settle("after a push") { calls.current == 4 }
+    }
+
+    func testFaceCropsGoWhenWhoIsAskingChangesOrAdminIsSignedOut() async {
+        let house = House()
+        house.on("GET /api/faces/face/42/thumb", String(repeating: "x", count: 200))
+        let photos = PhotosModel(container: container(house), sortPlace: SavedStateBox())
+        let c = photos.container
+        let path = PhotosRules.faceThumbPath(42)
+        photos.thumbs.want(path, ident: PhotosRules.faceThumbIdent(42))
+        await settle("the crop") { if case .image? = photos.thumbs.thumb(path) { true } else { false } }
+        c.personScope.update(PersonIdentity(server: server, token: "household-abc"))
+        XCTAssertNil(photos.thumbs.thumb(path), "the asker changed: the crop is gone, in the same turn")
+        photos.thumbs.want(path, ident: PhotosRules.faceThumbIdent(42))
+        await settle("again") { if case .image? = photos.thumbs.thumb(path) { true } else { false } }
+        c.personScope.update(PersonIdentity(server: server, token: "household-abc", admin: true))
+        XCTAssertNil(photos.thumbs.thumb(path), "an admin sign-in, and so its sign-out, drops them")
+        photos.thumbs.want(path, ident: PhotosRules.faceThumbIdent(42))
+        await settle("a third") { if case .image? = photos.thumbs.thumb(path) { true } else { false } }
+        c.personScope.update(PersonIdentity(server: server, token: "household-abc", admin: false))
+        XCTAssertNil(photos.thumbs.thumb(path), "admin signed out: a hidden group's crops go")
+    }
+
+    // MARK: - the "Same person?" model belongs to one house and one asker (M2)
+
+    private func mergedModel(_ house: House) async -> PhotoSameModel {
+        house.on("GET /api/faces/suggestions", Self.suggestions)
+        house.on("POST /api/faces/merge", #"{"undo":"u-1"}"#)
+        house.on("POST /api/faces/merge/undo", #"{"restored":1}"#)
+        let same = PhotoSameModel(in: container(house))
+        same.start()
+        await settle("the pairs") { same.pairs.count == 1 }
+        return same
+    }
+
+    func testAnUndoMadeAtOneHouseIsNeverOfferedOrSentToAnother() async {
+        let house = House()
+        let same = await mergedModel(house)
+        defer { same.stop() }
+        same.yes(same.pairs[0])
+        await settle("the merge") { same.undoOffer != nil }
+        let other = "http://10.0.0.77:6369"
+        store?.trustServer(other)
+        XCTAssertEqual(true, store?.setServerURL(other))
+        // The house moved: the address key tells the model, which starts over.
+        lastContainer?.serverAddressChanged()
+        await settle("started over") { same.generation == 1 }
+        XCTAssertNil(same.undoOffer, "house A's id is not offered at house B")
+        same.undoMerge()
+        for _ in 0..<300 { await Task.yield() }
+        XCTAssertTrue(house.lines("POST /api/faces/merge/undo").isEmpty, "and never sent there")
+        XCTAssertNil(same.said)
+    }
+
+    func testAMergeAnsweringAfterTheHouseMovedOnSetsNothing() async {
+        let house = House()
+        let same = await mergedModel(house)
+        defer { same.stop() }
+        same.yes(same.pairs[0])
+        same.serverChanged()   // the house moved while the answer was on its way
+        await settle("sent") { !house.lines("POST /api/faces/merge").isEmpty }
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertNil(same.undo, "no Undo from an answer for another house")
+        XCTAssertNil(same.said, "and no 'put together' either")
+        XCTAssertFalse(same.busy)
+    }
+
+    func testAChangeOfAskerStartsTheModelOver() async {
+        let house = House()
+        let same = await mergedModel(house)
+        defer { same.stop() }
+        same.yes(same.pairs[0])
+        await settle("the merge") { same.undoOffer != nil }
+        let asked = same.generation
+        // Another asker at the same house (a new household token).
+        lastContainer?.personScope.update(PersonIdentity(server: server, token: "household-xyz", personID: 3))
+        XCTAssertEqual(asked + 1, same.generation, "in the same turn")
+        XCTAssertNil(same.undoOffer)
+        same.undoMerge()
+        for _ in 0..<300 { await Task.yield() }
+        XCTAssertTrue(house.lines("POST /api/faces/merge/undo").isEmpty)
+        // A merge answering after that change is dropped too.
+        same.yes(same.pairs.first ?? FaceSuggestion())
+        lastContainer?.personScope.update(PersonIdentity(server: server, token: "household-abc", personID: 4))
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertNil(same.undo)
     }
 }

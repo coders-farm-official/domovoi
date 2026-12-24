@@ -156,6 +156,9 @@ public final class PhotosModel {
         understanding.onValue = { [weak self] in self?.understandingLanded() }
         sort = store.sort
         box.set(sort: store.sort)
+        // Who is asking, an admin grant or the house changed: no face crop
+        // of the last asker stays (a hidden group's go when admin goes).
+        container.personScope.observe(self, on: .device) { model in model.thumbs.dropFaces() }
     }
 
     // MARK: - what is drawn
@@ -399,6 +402,7 @@ public final class PhotosModel {
     // MARK: - coming and going
 
     public func start() {
+        thumbs.beginVisit()
         if eventSink == nil {
             eventSink = container.onStateEvent { [weak self] event in
                 Task { @MainActor in self?.received(event) }

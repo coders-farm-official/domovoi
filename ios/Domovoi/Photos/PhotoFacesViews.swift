@@ -130,6 +130,8 @@ struct PhotoPersonPage: View {
 
     @State private var page: PhotoPersonModel?
     @State private var askForget = false
+    /// The merged warning the confirmation showed: only that text is confirmed.
+    @State private var shownWarning: String?
 
     private var server: String { model.inputs.serverURL }
     private var admin: Bool {
@@ -146,7 +148,10 @@ struct PhotoPersonPage: View {
             if page == nil { page = PhotoPersonModel(personID: personID, in: photos.container) }
             page?.start()
         }
-        .onDisappear { page?.stop() }
+        .onDisappear {
+            page?.stop()
+            photos.thumbs.dropFaces()
+        }
         .onChange(of: page?.said) { _, said in
             guard said != nil, let line = page?.takeSaidWithKind() else { return }
             // The server's notice (after a forget) is said instead of
@@ -248,7 +253,10 @@ struct PhotoPersonPage: View {
                 Text("forget").font(.caption.weight(.semibold)).foregroundStyle(Color.fgMuted)
                 if mine && !admin { PhotoMuted("this phone is yours") }
                 PhotoMuted("Deletes every saved face of \(person.name). Their photos and videos stay.")
-                Button(role: .destructive) { askForget = true } label: {
+                Button(role: .destructive) {
+                    shownWarning = person.mergedWarning
+                    askForget = true
+                } label: {
                     Text(verbatim: mine ? "Forget my face" : "Forget \(person.name)’s face")
                 }
                 .buttonStyle(InkOutlineButtonStyle())
@@ -265,14 +273,14 @@ struct PhotoPersonPage: View {
             ) {
                 Button("Forget face", role: .destructive) {
                     if admin {
-                        page.forget(as: .admin)
+                        page.forget(as: .admin, shownWarning: shownWarning)
                     } else if mine, let device = model.deviceID {
-                        page.forget(as: .owner(deviceID: device, claimKey: model.owners.claimKey(for: server)))
+                        page.forget(as: .owner(deviceID: device, claimKey: model.owners.claimKey(for: server)), shownWarning: shownWarning)
                     }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(verbatim: PhotosRules.forgetBody(person.name, warning: person.mergedWarning))
+                Text(verbatim: PhotosRules.forgetBody(person.name, warning: shownWarning))
             }
         }
     }
@@ -297,7 +305,10 @@ struct PhotoGroupPage: View {
             if page == nil { page = PhotoGroupModel(groupID: groupID, in: photos.container) }
             page?.start()
         }
-        .onDisappear { page?.stop() }
+        .onDisappear {
+            page?.stop()
+            photos.thumbs.dropFaces()
+        }
         .onChange(of: page?.said) { _, said in
             guard said != nil, let text = page?.takeSaid() else { return }
             model.showToast(text)

@@ -38,12 +38,17 @@ import Observation
 public enum ServerNotice {
     /// The longest notice said. The server's own are a sentence or two.
     public static let maxLength = 400
+    /// The most scalars looked at in one notice, so a body of combining
+    /// marks can't make a short-looking line cost a lot to hold or draw.
+    public static let maxScalars = 1000
+    /// A body longer than this is not read for a notice at all.
+    public static let maxBody = 16 * 1024
 
     /// The notice in a 2xx body (`{"notice": "…"}`), nil for none: a `204`
     /// (empty), a body that is not an object, no `notice`, one that is not a
     /// string, or one with nothing left once tidied.
     public static func read(_ body: Data) -> String? {
-        guard !body.isEmpty,
+        guard !body.isEmpty, body.count <= maxBody,
               let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
               let raw = object["notice"] as? String else { return nil }
         return tidy(raw)
@@ -52,8 +57,12 @@ public enum ServerNotice {
     /// Plain, one line of white space, capped (with an ellipsis).
     public static func tidy(_ raw: String) -> String? {
         var out = ""
+        var kept = 0
+        var looked = 0
         var spaced = false
         for scalar in raw.unicodeScalars {
+            looked += 1
+            if kept >= maxScalars || looked > 10 * maxScalars { break }
             if scalar.properties.isWhitespace || CharacterSet.controlCharacters.contains(scalar)
                 || scalar.properties.generalCategory == .format {
                 if scalar.properties.isWhitespace { spaced = true }
@@ -62,6 +71,7 @@ public enum ServerNotice {
             if spaced && !out.isEmpty { out.append(" ") }
             spaced = false
             out.unicodeScalars.append(scalar)
+            kept += 1
         }
         guard !out.isEmpty else { return nil }
         if out.count > maxLength { return String(out.prefix(maxLength - 1)) + "…" }
@@ -272,7 +282,9 @@ struct FaceSuggestionsAnswer: Decodable {
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let rows = (try? c.decodeIfPresent([LenientRow<FaceSuggestion>].self, forKey: .suggestions)) ?? nil
-        suggestions = (rows ?? []).compactMap(\.value).filter(\.isUsable)
+        // One row per pair: the first of any repeated id stays.
+        var seen = Set<String>()
+        suggestions = (rows ?? []).compactMap(\.value).filter(\.isUsable).filter { seen.insert($0.id).inserted }
     }
 }
 
@@ -299,7 +311,7 @@ public enum SamePersonRules {
 
     public static func isThis(_ name: String) -> String { "Is this \(name)?" }
 
-    public static func notUndone(_ why: String) -> String { "not undone: \(why)" }
+    public static func notUndone(_ why: String) -> String { "not undone: \(ServerNotice.tidy(why) ?? "")" }
 
     public static func mergeBody(into: Int64, other: Int64) -> Data {
         (try? JSONSerialization.data(withJSONObject: ["into": into, "groups": [other]], options: [.sortedKeys]))
@@ -335,8 +347,14 @@ public struct MergeUndo: Equatable, Sendable {
 
     public let id: String
     public let offeredAt: Date
+    /// The house the merge was made at, and the generation of the screen's
+    /// identity then: Undo is offered, and sent, only while both still hold.
+    public let server: String
+    public let generation: Int
 
-    public init(id: String, offeredAt: Date) { self.id = id; self.offeredAt = offeredAt }
+    public init(id: String, offeredAt: Date, server: String = "", generation: Int = 0) {
+        self.id = id; self.offeredAt = offeredAt; self.server = server; self.generation = generation
+    }
 
     public func isOpen(now: Date) -> Bool { now.timeIntervalSince(offeredAt) < Self.window }
 }
@@ -347,6 +365,12 @@ public struct MergeUndo: Equatable, Sendable {
 /// lists a pair with a named person in it for an admin's request only, and an
 /// admin's merge of named people stays on the dashboard, as before). Nothing
 /// is said as done until the server answered 2xx.
+///
+/// **It belongs to one house and one asker.** A change of house
+/// (``AppContainer/onServerChange(_:)``) or of who is asking
+/// (``PersonScope``) bumps ``generation`` and clears the Undo and the
+/// words; an answer that was on its way across the change is dropped; and an
+/// Undo made at another house is never offered or sent here.
 @MainActor
 @Observable
 public final class PhotoSameModel {
@@ -355,30 +379,57 @@ public final class PhotoSameModel {
     public private(set) var said: String?
     /// The Undo on offer, if any.
     public private(set) var undo: MergeUndo?
+    /// Moves on every change of house or asker.
+    public private(set) var generation = 0
 
     private let caller: PhotoFacesCaller
     private let now: @Sendable () -> Date
+    private let container: AppContainer
+    private var serverSink: Int?
     /// The People tab reads again after an answer.
     public var onChanged: @MainActor () -> Void = {}
 
     public init(in container: AppContainer, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.container = container
         let client = container.client
         suggestions = ApiRead(in: container) {
             try await client.get(SamePersonRules.suggestionsPath, as: FaceSuggestionsAnswer.self).suggestions
         }
         caller = PhotoFacesCaller(container: container)
         self.now = now
+        joinTheHouse()
+        // Another asker at the same house, or the house itself: a fresh start.
+        container.personScope.observe(self, on: .person) { model in model.reset() }
     }
 
-    public func start() { suggestions.refresh() }
-    public func stop() { suggestions.stop() }
+    /// The house this phone talks to now, normalised.
+    private var house: String { ServerCredentials.normalize(container.store.serverURL) }
+
+    private func joinTheHouse() {
+        guard serverSink == nil else { return }
+        serverSink = container.onServerChange { [weak self] in
+            Task { @MainActor in self?.serverChanged() }
+        }
+    }
+
+    public func start() {
+        joinTheHouse()
+        suggestions.refresh()
+    }
+
+    public func stop() {
+        suggestions.stop()
+        if let serverSink { container.removeServerChangeSink(serverSink) }
+        serverSink = nil
+    }
 
     /// Nothing at all when there is nothing to ask.
     public var pairs: [FaceSuggestion] { suggestions.data ?? [] }
 
-    /// The Undo, while it is still on offer.
+    /// The Undo, while it is still on offer: inside its window, at the
+    /// house it was made at, for the asker it was made for.
     public var undoOffer: MergeUndo? {
-        guard let undo, undo.isOpen(now: now()) else { return nil }
+        guard let undo, undo.isOpen(now: now()), undo.server == house, undo.generation == generation else { return nil }
         return undo
     }
 
@@ -391,13 +442,18 @@ public final class PhotoSameModel {
         let body = SamePersonRules.mergeBody(into: pair.into.groupID, other: pair.other.groupID)
         let caller = caller
         let at = now()
+        let server = house
+        let asked = generation
         Task { @MainActor [weak self] in
             let out = await caller.post(SamePersonRules.mergePath, body: body, as: .phone)
-            guard let self else { return }
+            // The house or the asker moved on the way: this answer is not
+            // for this screen, and no Undo from it is offered.
+            guard let self, self.generation == asked else { return }
             self.busy = false
             switch out {
             case .success(let answer):
-                self.undo = SamePersonRules.undoID(in: answer).map { MergeUndo(id: $0, offeredAt: at) }
+                self.undo = SamePersonRules.undoID(in: answer)
+                    .map { MergeUndo(id: $0, offeredAt: at, server: server, generation: asked) }
                 self.said = SamePersonRules.putTogether
             case .failure(let refusal):
                 self.said = refusal.said
@@ -411,9 +467,10 @@ public final class PhotoSameModel {
         guard !busy, let body = SamePersonRules.notSameBody(pair) else { return }
         busy = true
         let caller = caller
+        let asked = generation
         Task { @MainActor [weak self] in
             let out = await caller.post(SamePersonRules.notSamePath, body: body, as: .phone)
-            guard let self else { return }
+            guard let self, self.generation == asked else { return }
             self.busy = false
             if case .failure(let refusal) = out { self.said = refusal.said }
             self.answered()
@@ -421,15 +478,16 @@ public final class PhotoSameModel {
     }
 
     /// Undo the last merge. Gone either way once pressed, as the
-    /// dashboard's toast is.
+    /// dashboard's toast is. Sent only to the house it was made at.
     public func undoMerge() {
         guard !busy, let offer = undoOffer else { return }
         busy = true
         undo = nil
         let caller = caller
+        let asked = generation
         Task { @MainActor [weak self] in
             let out = await caller.post(SamePersonRules.undoPath, body: SamePersonRules.undoBody(offer.id), as: .phone)
-            guard let self else { return }
+            guard let self, self.generation == asked else { return }
             self.busy = false
             switch out {
             case .success: self.said = SamePersonRules.undone
@@ -447,10 +505,17 @@ public final class PhotoSameModel {
         onChanged()
     }
 
-    /// The app moved house: nothing held is this house's.
-    public func serverChanged() {
+    /// A new house or a new asker: nothing held is this one's.
+    private func reset() {
+        generation += 1
         undo = nil
         said = nil
+        busy = false
+    }
+
+    /// The app moved house.
+    public func serverChanged() {
+        reset()
         suggestions.serverChanged()
     }
 }

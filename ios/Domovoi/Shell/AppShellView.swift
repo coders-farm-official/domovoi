@@ -52,13 +52,18 @@ struct AppShellView: View {
                 if let toast = model.toast {
                     Text(toast.text)
                         .font(.footnote)
+                        .multilineTextAlignment(.center)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
-                        .background(.thickMaterial, in: Capsule())
+                        .frame(minHeight: toast.isNotice ? 44 : nil)
+                        .background(.thickMaterial, in: toast.isNotice ? AnyShape(RoundedRectangle(cornerRadius: 16)) : AnyShape(Capsule()))
+                        .padding(.horizontal, 16)
                         .padding(.bottom, 28)
                         .transition(.opacity)
                         .onTapGesture { model.dismissToast() }
-                        .accessibilityAddTraits(.isStaticText)
+                        // A notice stays until it is tapped: say so.
+                        .accessibilityAddTraits(toast.isNotice ? .isButton : .isStaticText)
+                        .accessibilityHint(toast.isNotice ? Text("double tap to dismiss") : Text(""))
                         .id(toast.id)
                 }
             }

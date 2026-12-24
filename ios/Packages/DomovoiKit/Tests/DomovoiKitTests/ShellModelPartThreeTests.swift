@@ -424,6 +424,25 @@ final class ShellModelPartThreeTests: XCTestCase {
         model.stop()
     }
 
+    /// The server's notice (after a forget or a delete) has no timer: it
+    /// stays until tapped, as the dashboard's does. Ordinary toasts still count.
+    func testAServerNoticeStaysUntilTappedAway() async {
+        let ticks = Shared<Int>(0)
+        let (model, _) = makeModel(store: InMemoryShellStore(), ticks: ticks)
+        model.showToast("Sam’s faces went too.", notice: true)
+        XCTAssertEqual(true, model.toast?.isNotice)
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertEqual(0, ticks.current, "no timer is running for it")
+        XCTAssertEqual("Sam’s faces went too.", model.toast?.text)
+        model.dismissToast()
+        XCTAssertNil(model.toast)
+        model.showToast("ordinary")
+        XCTAssertEqual(false, model.toast?.isNotice)
+        for _ in 0..<settleYieldLimit where ticks.current == 0 { await Task.yield() }
+        XCTAssertEqual(1, ticks.current, "an ordinary toast still counts its 2.4 seconds")
+        model.stop()
+    }
+
     /// The toast's own timer is the injected tick, so nothing in the suite
     /// waits 2.4 seconds — and `stop()` takes it down with everything else.
     func testTheToastTimerIsCancelledWithTheShell() async {

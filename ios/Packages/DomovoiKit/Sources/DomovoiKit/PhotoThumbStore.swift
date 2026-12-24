@@ -55,6 +55,16 @@ public final class PhotoThumbStore {
     /// Bumped when the app moves house: an answer for the old house lands
     /// nowhere (a path is library + file, which two houses can share).
     private var epoch = 0
+    /// Bumped when face crops are dropped (``dropFaces()``): a crop fetched
+    /// before the drop and answering after it lands nowhere.
+    public private(set) var faceEpoch = 0
+    /// Paths that failed and have already been asked for again on this
+    /// visit: a failed picture is retried once per visit (``beginVisit()``)
+    /// or after the worker's push, not on every appear.
+    private var retried: Set<String> = []
+    /// Called whenever face crops are let go (``dropFaces()``,
+    /// ``serverChanged()``), so the screen's decoded copies go with the bytes.
+    public var onFacesDropped: (@MainActor () -> Void)?
 
     private let fetch: @Sendable (String) async throws -> Data
 
@@ -80,16 +90,24 @@ public final class PhotoThumbStore {
     public func want(_ path: String, ident: String) {
         switch thumbs[path] {
         case .loading, .image, .waiting: return
-        case .failed, nil: break
+        case .failed:
+            // Once per visit: a screen that appears again and again does not
+            // hammer a picture the house cannot make.
+            guard retried.insert(path).inserted else { return }
+        case nil: break
         }
         idents[path] = ident
         load(path)
     }
 
+    /// The screen is shown again: a picture that failed may be tried once more.
+    public func beginVisit() { retried = [] }
+
     /// `media_thumbs.ready` named these: every waiting one of them is asked
     /// for again.
     public func ready(_ named: [String]) {
         guard !named.isEmpty else { return }
+        retried = []
         let wanted = Set(named)
         for (path, ident) in idents where wanted.contains(ident) {
             if case .waiting? = thumbs[path] { load(path) }
@@ -108,14 +126,21 @@ public final class PhotoThumbStore {
         remember(path, .loading)
         let fetch = self.fetch
         let asked = epoch
+        let face = path.hasPrefix(Self.facePrefix)
+        let askedFaces = faceEpoch
+        // Still this house, and (for a face) no drop since it was asked.
+        let current: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.epoch == asked && (!face || self.faceEpoch == askedFaces)
+        }
         Task { @MainActor [weak self] in
-            defer { if self?.epoch == asked { self?.inFlight.remove(path) } }
+            defer { if current() { self?.inFlight.remove(path) } }
             do {
                 let data = try await fetch(path)
-                guard let self, self.epoch == asked else { return }
+                guard let self, current() else { return }
                 self.remember(path, data.count >= Self.smallestImage ? .image(data) : .waiting)
             } catch {
-                guard let self, self.epoch == asked else { return }
+                guard let self, current() else { return }
                 self.remember(path, .failed)
             }
         }
@@ -149,10 +174,15 @@ public final class PhotoThumbStore {
         }
     }
 
-    /// Let go of every face crop held. A face is personal data and the
-    /// server never keeps a crop for good (a forgotten face stops being
-    /// shown), so a forget, or leaving People, does not leave them here.
+    /// Let go of every face crop held, and any still being fetched: a face is
+    /// personal data and the server never keeps a crop for good (a forgotten
+    /// face stops being shown), so a forget, leaving People, a change of who
+    /// is asking or an admin sign-out does not leave them here. A fetch that
+    /// started before the drop is dropped when it answers
+    /// (``faceEpoch``). ``onFacesDropped`` lets the screen drop its decoded
+    /// copies too.
     public func dropFaces() {
+        faceEpoch += 1
         let faces = thumbs.keys.filter { $0.hasPrefix(Self.facePrefix) }
         for path in faces {
             bytes -= Self.size(thumbs[path])
@@ -160,6 +190,9 @@ public final class PhotoThumbStore {
             idents.removeValue(forKey: path)
         }
         order.removeAll { $0.hasPrefix(Self.facePrefix) }
+        inFlight = inFlight.filter { !$0.hasPrefix(Self.facePrefix) }
+        retried = retried.filter { !$0.hasPrefix(Self.facePrefix) }
+        onFacesDropped?()
     }
 
     static let facePrefix = "/api/faces/face/"
@@ -171,7 +204,10 @@ public final class PhotoThumbStore {
         order = []
         inFlight = []
         bytes = 0
+        retried = []
         epoch += 1
+        faceEpoch += 1
+        onFacesDropped?()
     }
 
     /// How many pictures, and how many bytes, are held. For a test.

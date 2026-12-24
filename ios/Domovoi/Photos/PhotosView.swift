@@ -69,6 +69,8 @@ struct PhotosView: View {
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            // No face crop is kept once Photos is left.
+            photos?.thumbs.dropFaces()
             photos?.stop()
         }
         .onChange(of: shared) { _, now in photos?.setSharedScreen(now) }
