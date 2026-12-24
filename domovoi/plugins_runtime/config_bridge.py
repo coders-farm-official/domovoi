@@ -118,6 +118,11 @@ def _rejection_summary(error: Exception, secrets: set[str]) -> str:
     return "; ".join(parts)
 
 
+class ConfigNotSaved(Exception):
+    """The plugin's env file couldn't be written: nothing changed. The
+    message is fixed (the log has the detail, with the server's paths)."""
+
+
 class ConfigFieldRejected(ValueError):
     """One field's value refused (``field``): the admin config endpoint
     reports it under that field's name, as a core setting's refusal is."""
@@ -275,9 +280,11 @@ class PluginConfigRegistry:
     # ── writes ───────────────────────────────────────────────────────────────
 
     def write_values(self, slug: str, changes: dict[str, Any]) -> list[str]:
-        """Validate + apply + persist changed fields. Returns the names of
-        fields whose tier is ``restart`` (dashboard chip). Secret values
-        are never echoed in error messages."""
+        """Validate + persist + apply changed fields. Returns the names of
+        fields whose tier is ``restart`` (dashboard chip). The env file is
+        written first and is the commit point: :class:`ConfigNotSaved`
+        means nothing changed. Secret values are never echoed in error
+        messages."""
         cfg = self._configs.get(slug)
         if cfg is None:
             raise KeyError(f"plugin {slug!r} has no registered config")
@@ -340,17 +347,22 @@ class PluginConfigRegistry:
                 raise ValueError(f"plugin {slug!r}: {name} can't hold a newline or "
                                  "another control character")
 
-        # Apply live (mutate the existing instance so SDK references hold).
+        # Persist FIRST, with the plugin's env prefix so BaseSettings
+        # re-reads it: a value that isn't on disk is never applied.
+        prefix = self._env_prefix(cfg)
+        try:
+            cfg.env_file.parent.mkdir(parents=True, exist_ok=True)
+            write_env_values(
+                {f"{prefix}{name}".upper(): _plain(getattr(new_instance, name)) for name in changes},
+                env_path=cfg.env_file,
+            )
+        except (OSError, UnicodeError) as e:
+            log.warning("plugin %s: settings not saved, env file write failed: %s", slug, e)
+            raise ConfigNotSaved("couldn't save the settings") from None
+
+        # Then apply live (mutate the existing instance so SDK references hold).
         for name in changes:
             setattr(cfg.instance, name, getattr(new_instance, name))
-
-        # Persist with the plugin's env prefix so BaseSettings re-reads it.
-        prefix = self._env_prefix(cfg)
-        cfg.env_file.parent.mkdir(parents=True, exist_ok=True)
-        write_env_values(
-            {f"{prefix}{name}".upper(): _plain(getattr(new_instance, name)) for name in changes},
-            env_path=cfg.env_file,
-        )
 
         restart_needed: list[str] = []
         for name in changes:

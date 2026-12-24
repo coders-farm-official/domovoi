@@ -48,6 +48,7 @@ from domovoi import self_restart  # noqa: E402
 from domovoi import local_peer, windows_side  # noqa: E402
 from domovoi import voice_activity  # noqa: E402
 from domovoi import chat_access  # noqa: E402
+from domovoi import held_announcements  # noqa: E402
 from domovoi import turn_watchdog  # noqa: E402
 from domovoi import join_problems, server_identity  # noqa: E402
 from domovoi import web_hop  # noqa: E402
@@ -1298,6 +1299,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # startup (or while the server was down) waits for its rooms to
     # reconnect, and its grace window counts from now.
     app.state.timer_delivery.set_accepting()
+    # What the last run was still holding for a call, or waiting to say
+    # about a failed print: its senders are told, and the print failures
+    # are tried again. Telling runs in the background.
+    from domovoi.printing.jobs import resume_failure_notices
+
+    for name, step in (("held announcements", held_announcements.close_open(app)),
+                       ("print notices", resume_failure_notices())):
+        try:
+            await asyncio.wait_for(step, 5.0)
+        except Exception as e:  # noqa: BLE001 — never blocks startup
+            log.warning("%s from the last run not read: %s", name, type(e).__name__)
     # Startup is done: the loop watchdog (installed by main(), never by a
     # test) starts watching this loop, and systemd hears READY=1
     # (domovoi/loop_watchdog.py).
@@ -1348,6 +1360,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                  _STOP_WORKERS_SEC + 1.0),
                 # Lines still waiting for a room are logged as never said.
                 ("held announcements", lambda: drop_held_announcements(app), 1.0),
+                ("held announcement records", held_announcements.settle, 2.0),
                 ("print notices", cancel_print_notices, 1.0),
                 # A "Turn on wake-word training" job still building or
                 # downloading: stop its docker child and container.
@@ -3848,7 +3861,9 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
     voice-driven intercom — so a Pi mid-response gets skipped (its
     in-flight TTS would clip the announcement) and resumable music is
     auto-restored after the announcement plays. A room whose speaker is on
-    a call hears it afterwards: it is in ``announced_to`` and ``after_call``.
+    a call hears it afterwards: it is in ``announced_to`` and ``after_call``,
+    and ``held`` maps it to a ref the caller reads at
+    ``GET /v1/admin/announce/held`` to learn whether it was said.
 
     503 when no satellites are connected at all; 404 when a specific
     `room_id` isn't in the active session map.
@@ -3874,16 +3889,29 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
 
     announced: list[str] = []
     after_call: list[str] = []
+    refs: dict[str, str] = {}
     for sess in targets:
         try:
-            held = await sess.announce(body.message, kind="user")
+            origin = held_announcements.Origin("dashboard")
+            held = await sess.announce(body.message, kind="user", origin=origin)
             announced.append(sess.room_id)
             if held is True:
                 after_call.append(sess.room_id)
+                if origin.records:
+                    refs[sess.room_id] = origin.records[0].ref
         except Exception as e:
             log.warning("admin announce to room=%s failed: %s", sess.room_id, e)
     # `after_call`: rooms on a call, which hear it once the call is over.
-    return {"announced_to": announced, "after_call": after_call}
+    return {"announced_to": announced, "after_call": after_call, "held": refs}
+
+
+@app.get("/v1/admin/announce/held", dependencies=[Depends(require_device)])
+async def admin_announce_held(
+    ref: list[str] = Query(default=[], max_length=held_announcements.STATUS_MAX_REFS),
+) -> dict[str, Any]:
+    """What became of announcements that waited for a call: the refs
+    ``POST /v1/admin/announce`` gave in ``held``. Never the words."""
+    return {"announcements": await held_announcements.status(ref)}
 
 
 class _AdminDropInStartBody(BaseModel):
@@ -10452,7 +10480,11 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         # Plugin-config write path (§4.6): the config bridge owns
         # validation, live apply, per-plugin .env persistence, and the
         # reapply-hook registry. Secrets never echo in errors.
-        from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG, ConfigFieldRejected
+        from domovoi.plugins_runtime.config_bridge import (
+            PLUGIN_CONFIG,
+            ConfigFieldRejected,
+            ConfigNotSaved,
+        )
 
         async with app.state.config_apply_lock:
             try:
@@ -10471,6 +10503,12 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                     status_code=404,
                     detail=f"plugin {body.plugin!r} has no registered config",
                 )
+            except ConfigNotSaved as e:
+                # The env file wasn't written, so nothing was applied.
+                return {
+                    "applied": [], "restart_required": [],
+                    "rejected": {"__persist__": str(e)},
+                }
             except ConfigFieldRejected as e:
                 # Under the field's name, as a core setting's refusal is (the
                 # dashboard keeps that edit and shows why); nothing applied.

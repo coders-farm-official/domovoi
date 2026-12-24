@@ -506,9 +506,7 @@ async def announce_failure(job_id: int) -> None:
     handed_on = False
     try:
         if not await _say_failure(job):
-            task = asyncio.create_task(_say_failure_after_call(job), name=f"print-say-{job_id}")
-            _retries.add(task)
-            task.add_done_callback(_retries.discard)
+            _start_retry(job, ANNOUNCE_CALL_WAIT_SEC)
             handed_on = True
     finally:
         if not handed_on:
@@ -543,6 +541,26 @@ async def _say_failure(job: dict[str, Any], *, waiting: bool = False) -> bool:
     return True
 
 
+async def resume_failure_notices() -> None:
+    """At boot: a failure the last run was still waiting to say (the job row
+    holds it, unmarked) is tried again, for what is left of its wait."""
+    import datetime as dt
+
+    for job in await store.unsaid_voice_failures(ANNOUNCE_CALL_WAIT_SEC, ANNOUNCE_WITHIN_SEC):
+        if job["id"] in _saying:
+            continue
+        ended = job.get("finished_at") or job.get("created_at")
+        age = (dt.datetime.now(dt.timezone.utc) - ended).total_seconds() if ended else 0.0
+        _saying.add(job["id"])
+        _start_retry(job, max(0.0, ANNOUNCE_CALL_WAIT_SEC - age))
+
+
+def _start_retry(job: dict[str, Any], wait_sec: float) -> None:
+    task = asyncio.create_task(_say_failure_after_call(job, wait_sec), name=f"print-say-{job['id']}")
+    _retries.add(task)
+    task.add_done_callback(_retries.discard)
+
+
 async def cancel_retries() -> None:
     """The server is stopping: the failures still waiting are never said."""
     waiting = [t for t in _retries if not t.done()]
@@ -553,8 +571,8 @@ async def cancel_retries() -> None:
         await asyncio.wait(waiting)
 
 
-async def _say_failure_after_call(job: dict[str, Any]) -> None:
-    deadline = time.monotonic() + ANNOUNCE_CALL_WAIT_SEC
+async def _say_failure_after_call(job: dict[str, Any], wait_sec: float) -> None:
+    deadline = time.monotonic() + wait_sec
     try:
         while time.monotonic() < deadline:
             await asyncio.sleep(ANNOUNCE_CALL_RETRY_SEC)

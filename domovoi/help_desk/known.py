@@ -125,20 +125,24 @@ def secret_values(settings: Any = None) -> list[str]:
             for spec in cfg.fieldspecs:
                 if spec.kind == "secret":
                     v = getattr(cfg.instance, spec.name, None)
+                    reveal = getattr(v, "get_secret_value", None)  # SecretStr
+                    v = reveal() if callable(reveal) else v
                     if isinstance(v, str) and v.strip():
                         out.append(v)
     except Exception as e:  # noqa: BLE001
         log.debug("help known values: plugin config unreadable: %s", e)
     # … and, in either process, the plugins' own settings files.
+    # (parsed as the plugin reads them: a saved value may be quoted and
+    # escaped on disk, and the report must blank the value itself).
     try:
+        from dotenv import dotenv_values
+
         for f in (Path.home() / ".domovoi" / "plugins").glob("*.env"):
-            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
-                key, sep, value = line.partition("=")
-                value = value.strip().strip("'\"")
-                if sep and value and _SECRETISH.search(key.strip()):
-                    out.append(value)
-    except OSError:
-        pass
+            for key, value in dotenv_values(f).items():
+                if value and value.strip() and _SECRETISH.search(key):
+                    out.append(value.strip())
+    except (ImportError, OSError, ValueError) as e:
+        log.debug("help known values: plugin settings files unreadable: %s", e)
     # Secrets handed to this process in its environment.
     for key, value in os.environ.items():
         if value and _SECRETISH.search(key) and len(value) >= 6:

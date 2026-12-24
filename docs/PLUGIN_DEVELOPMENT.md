@@ -1966,7 +1966,10 @@ field's own name with why (`"must be one of: mp3, m4a, opus"`, `"must be
 between 1 and 65535"`). Secrets are masked in every read and
 redacted from validation errors. FieldSpecs may not target satellite config
 fields. Values persist to `~/.domovoi/plugins/<slug>.env`; **OS environment
-variables shadow the file**.
+variables shadow the file**. A save writes the file first: if that fails, nothing
+changes and the admin is told. Values are quoted so your model reads back
+exactly what was typed (read the file with python-dotenv, not by splitting
+lines); control characters are refused.
 
 `sdk.core_config` is a read-only whitelist of core facts: `bot_name`,
 `music_dir`, `podcasts_dir`, `audiobooks_dir`, `mpd_host`,

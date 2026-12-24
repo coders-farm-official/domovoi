@@ -3887,24 +3887,34 @@ const AddWakeWord = ({ onAdd, preview, fire, trainable = true }) => {
   const [name, setName] = React.useState('');
   const [phrase, setPhrase] = React.useState('');
   const [synthetic, setSynthetic] = React.useState(false);
-  const submit = (e) => {
+  const [problem, setProblem] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const submit = async (e) => {
     e?.preventDefault?.();
     const n = name.trim(); const p = phrase.trim();
-    if (!n || !p) return;
-    onAdd(n, p, synthetic);
-    setName(''); setPhrase(''); setSynthetic(false);
+    if (!n || !p || busy) return;
+    setBusy(true); setProblem('');
+    // null: created. Otherwise why not, and what was typed stays.
+    const why = await onAdd(n, p, synthetic);
+    setBusy(false);
+    if (why !== null) { setProblem(why); return; }
+    setName((v) => (v.trim() === n ? '' : v));
+    setPhrase((v) => (v.trim() === p ? '' : v));
+    setSynthetic(false);
   };
   return (
     <form onSubmit={submit}
           style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 14px' }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (e.g. Hey Domovoi)"
+        <input value={name} onChange={(e) => { setName(e.target.value); setProblem(''); }}
+               placeholder="Name (e.g. Hey Domovoi)"
                style={{ ..._wakeFieldStyle, width: 200 }}/>
-        <input value={phrase} onChange={(e) => setPhrase(e.target.value)}
+        <input value={phrase} onChange={(e) => { setPhrase(e.target.value); setProblem(''); }}
                placeholder="Spoken phrase (e.g. hey domovoi)" aria-label="spoken phrase"
                style={{ ..._wakeFieldStyle, flex: 1, minWidth: 220 }}/>
-        <Button variant="primary" icon="plus" type="submit">Create</Button>
+        <Button variant="primary" icon="plus" type="submit" disabled={busy}>Create</Button>
       </div>
+      {problem && <div role="alert" style={{ fontSize: 13, color: 'var(--err-ink)' }}>{problem}</div>}
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         {/* A synthetic-only word is never recorded, only trained: not on a
             server that can't train (an ARM one, a Mac). */}
@@ -4639,8 +4649,18 @@ const WakeWordsPanel = () => {
 
   // "Hear the training voices": one preview at a time for the server.
   const preview = useWakePreview();
-  const add = (name, phrase, synthetic_only = false) =>
-    guard(() => apiPost('/api/wake-words', { name, phrase, synthetic_only }), 'wake word created');
+  // Answers null when created, else why not (the form shows it and keeps
+  // what was typed).
+  const add = async (name, phrase, synthetic_only = false) => {
+    try {
+      await apiPost('/api/wake-words', { name, phrase, synthetic_only });
+    } catch (e) {
+      return wakeErrorText(e) || 'Not created. Sign in, then try again.';
+    }
+    fire('wake word created');
+    await refresh();
+    return null;
+  };
   const sayAs = (w, phrase) =>
     guard(() => apiPatch(`/api/wake-words/${w.id}`, { phrase }),
       `“${w.name}”: the next training speaks it as “${phrase}”`);

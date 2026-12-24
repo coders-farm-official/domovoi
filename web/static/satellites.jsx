@@ -1440,6 +1440,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
       const result = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/announce`, { message: msg });
       const delivered = Array.isArray(result?.announced_to) ? result.announced_to : [];
       if ((result?.after_call || []).includes(s.room_id)) {
+        watchHeldAnnouncements(result?.held);
         fire(`${satSaid(s)} is on a call. It will be said when the call ends, within 30 minutes`);
         setMsg('');
         return;
@@ -3241,6 +3242,7 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
       const result = await apiPost('/api/satellites/announce-all', { message: words });
       const delivered = Array.isArray(result?.announced_to) ? result.announced_to : [];
       const later = Array.isArray(result?.after_call) ? result.after_call : [];
+      watchHeldAnnouncements(result?.held);
       if (delivered.length === 0) {
         fire('broadcast queued but no rooms accepted it (dead connections?)');
       } else if (later.length) {
