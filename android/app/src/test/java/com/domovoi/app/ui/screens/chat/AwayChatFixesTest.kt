@@ -80,6 +80,9 @@ class AwayChatFixesTest {
         assertEquals(AwayText.STARTING, awayTopLine(AwayLink.Connecting(starting = true), null, failedUnderMessage = false))
         assertEquals("a history that couldn't be read", awayTopLine(AwayLink.Connected, "a history that couldn't be read", false))
         assertNull(awayTopLine(AwayLink.Connected, null, false))
+        // A session reset with the screen off: the saved note, as the list says it.
+        assertEquals(AwayText.AWAY_OFF, awayTopLine(AwayLink.Idle, null, false, note = AwayText.AWAY_OFF))
+        assertNull(awayTopLine(AwayLink.Idle, null, failedUnderMessage = true, note = AwayText.AWAY_OFF))
         // Each code its own words under the message.
         assertEquals(AwayText.BUSY, awaySendRefusalLine("busy", ""))
         assertEquals(AwayText.RATE, awaySendRefusalLine("rate", ""))
