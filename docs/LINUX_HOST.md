@@ -1676,6 +1676,38 @@ it, fence the network yourself before turning Friend Houses on, and set
 `DOMOVOI_MANAGE_FH_FIREWALL=0` in the core's environment too: without the
 state file the core otherwise refuses to start Tor.
 
+### The document worker
+
+Documents people attach, and pages drawn for printing and scans, are files
+from anywhere. They are read by short-lived worker processes, and
+`domovoi-docworker.socket` runs each one in its own
+`domovoi-docworker@` instance, locked down:
+
+* a user systemd makes for the run (`DynamicUser=`), not the service user
+  and not in the `docker` group;
+* no network at all;
+* of the program folder only the code and the venv, with `domovoi/.env`
+  hidden; no home folders, media folders, data, logs or Docker socket.
+
+The core and the dashboard send the document's bytes over the socket and get
+the results back. `provision.sh` installs the two units, and so does the
+first update on an older install: there is nothing to do by hand.
+
+Where the units can't work (a system whose systemd can't apply the lock),
+documents and printing carry on as before, read by the service user with a
+minimal environment, and the update card in Settings says so. To see why:
+
+```bash
+journalctl -u 'domovoi-docworker*' -n 50
+```
+
+A folder of your own media outside `/srv`, `/mnt`, `/media` and the home
+folders that everyone on the box can read is not hidden from the worker. It
+still has no network to send anything with.
+
+`DOMOVOI_MANAGE_DOC_SANDBOX=0` in `/etc/default/domovoi-update` removes the
+units at the next update and keeps them off.
+
 ### Internet or not
 
 The internet answer needs nothing from the units. Saving it in Settings →

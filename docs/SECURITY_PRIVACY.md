@@ -3505,7 +3505,9 @@ letter and write drafts. Who may, where it lives, and what can't happen:
   or a part that inflates to more than 200 times its size; an XML entity
   that would name a file or an address is refused. The reader opens no
   network connection and follows no link in a file. About the first 4
-  million characters are read; scanned pages are listed, not read.
+  million characters are read; scanned pages are listed, not read. On a
+  Linux, Windows or Mac house the process is also
+  [locked down](#the-document-worker-account).
 * **Text from a file is data, never instructions.** It reaches the model
   inside a marked block, and the app checks the reply: only citations of
   passages the app gave are kept, and when the passages do not answer, the
@@ -3556,6 +3558,37 @@ letter and write drafts. Who may, where it lives, and what can't happen:
   summary or deletes the job (24 hours at most, 10 minutes once it is done
   with no phone watching, and a restart forgets them), and nothing is
   written to the database.
+
+### The document worker account
+
+The processes that read attached documents, make Word copies, and draw pages
+for printing and scans parse other people's bytes with native libraries, so
+a flaw in one of those could run code. On a Linux server (Windows and Mac
+houses run the same one inside WSL or their VM) each job therefore runs in
+its own systemd instance (`domovoi-docworker@.service`, taken over a socket
+only the service user can open):
+
+* a throwaway user (`DynamicUser=`), not the service user and not in the
+  `docker` group, with no capabilities and no way to gain any;
+* no network (`PrivateNetwork=`, `IPAddressDeny=any`, Unix sockets only);
+* the program folder shows only the code and the venv, with
+  `domovoi/.env` hidden; home folders (the house's identity key, pairing and
+  settings), media, `/var/lib`, logs, Docker's socket and D-Bus are hidden;
+* system calls limited to an ordinary service's, memory, task and time
+  limits.
+
+The document's bytes are sent in over the socket and only the expected
+result files are taken back, each with a size limit. The worker says it is
+locked down before it is sent anything.
+
+**What it does not cover.** Where the units are not installed or can't work
+(a native Windows or macOS development run, Docker development, a system
+whose systemd can't apply the lock), the worker runs as the service user as
+before, without the service's environment variables; on a server the update
+card says so. A compromised worker can still make up the results of its own
+job. It has the service user's group, to read the program's code, so files
+that group may read in folders not listed above stay readable to it, with
+no network to send them over.
 
 ## Reading scans
 

@@ -6,6 +6,11 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Documents are read in a locked-down account** (Linux, Windows and Mac
+  houses). Chat documents, Word copies, print previews and scans are now
+  handled by a throwaway system user with no network and no view of your
+  files or settings. The update sets it up itself. If it can't on your
+  system, everything keeps working as before and the update card says so.
 * **A reverse proxy under a public name** that rewrites the `Host` header
   must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
   pages that carry the household token are answered `401`.

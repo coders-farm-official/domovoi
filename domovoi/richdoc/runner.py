@@ -14,12 +14,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 
+from domovoi import doc_sandbox
 from domovoi.doc_extract import limits
 
 log = logging.getLogger(__name__)
@@ -52,6 +52,25 @@ def _semaphore() -> asyncio.Semaphore:
     return gate
 
 
+async def _run_here(work: Path, timeout: float) -> tuple[int | None, bytes]:
+    """The worker as this process's own child, where there is no locked-down
+    unit (:mod:`domovoi.doc_sandbox`)."""
+    proc = await asyncio.create_subprocess_exec(
+        *worker_argv(work),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE, env=doc_sandbox.worker_env(),
+    )
+    try:
+        _out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    finally:
+        # Timed out, or the request was cancelled (the browser went away):
+        # the worker never outlives the conversion.
+        if proc.returncode is None:
+            proc.kill()
+            await asyncio.shield(proc.wait())
+    return proc.returncode, err
+
+
 async def to_docx(markup: str, title: str = "", *, timeout: float | None = None,
                   kind: str = "html") -> bytes:
     """``markup`` as .docx bytes: HTML (sanitised in the worker), or with
@@ -64,25 +83,18 @@ async def to_docx(markup: str, title: str = "", *, timeout: float | None = None,
             request = {"title": title, "kind": kind, "memory_bytes": limits.worker_memory_bytes(),
                        "cpu_seconds": int(timeout)}
             (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
-            env = dict(os.environ)
-            env["PYTHONIOENCODING"] = "utf-8"
-            proc = await asyncio.create_subprocess_exec(
-                *worker_argv(work),
-                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.PIPE, env=env,
-            )
+            out = work / "out.docx"
             try:
-                _out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                returncode, err = await doc_sandbox.run(
+                    "docx", send={n: work / n for n in ("request.json", "input.html")},
+                    receive={"out.docx": (out, 2 * MAX_OUT_BYTES),
+                             "error.json": (work / "error.json", 64 * 1024)},
+                    timeout=timeout), b""
+                if returncode is None:
+                    returncode, err = await _run_here(work, timeout)
             except asyncio.TimeoutError:
                 log.warning("Word conversion took over %.0f s; stopped", timeout)
                 raise ConvertFailed("Making the Word copy took too long, so Domovoi stopped.") from None
-            finally:
-                # Timed out, or the request was cancelled (the browser went
-                # away): the worker never outlives the conversion.
-                if proc.returncode is None:
-                    proc.kill()
-                    await asyncio.shield(proc.wait())
-            out = work / "out.docx"
             if out.is_file():
                 if out.stat().st_size > MAX_OUT_BYTES:
                     raise ConvertFailed("That Word copy would be too large.")
@@ -91,7 +103,7 @@ async def to_docx(markup: str, title: str = "", *, timeout: float | None = None,
                 why = json.loads((work / "error.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 log.warning("Word conversion worker exited %s without a result (%d bytes on stderr)",
-                            proc.returncode, len(err or b""))
+                            returncode, len(err or b""))
                 raise ConvertFailed("That document couldn't be converted to Word.") from None
             if why.get("detail"):
                 log.info("Word conversion failed: %s", str(why["detail"])[:60])

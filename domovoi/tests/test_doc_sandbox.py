@@ -1,0 +1,267 @@
+"""The locked-down document worker (DOC-2; domovoi/doc_sandbox,
+scripts/linux/doc-sandbox.sh).
+
+The last test installs the real units into systemd and reads documents
+through them; it runs on CI only (a Linux runner with passwordless sudo).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from domovoi import doc_sandbox
+from domovoi.doc_sandbox import serve
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "scripts" / "linux" / "doc-sandbox.sh"
+UNITS = REPO / "scripts" / "linux" / "units"
+
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="unix sockets, Linux")
+posix_bash = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None,
+                                reason="runs the bash script (POSIX)")
+
+
+def test_a_local_worker_gets_no_settings_or_secrets(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:hunter2@localhost/x")
+    monkeypatch.setenv("SEARXNG_SECRET", "s")
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
+    env = doc_sandbox.worker_env()
+    assert "DATABASE_URL" not in env and "SEARXNG_SECRET" not in env
+    assert env["LC_ALL"] == "C.UTF-8" and env["PYTHONIOENCODING"] == "utf-8"
+    assert any(k.upper() == "PATH" for k in env)
+
+
+async def test_no_socket_means_the_caller_runs_the_worker(monkeypatch, tmp_path):
+    monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(tmp_path / "nothing.sock"))
+    assert await doc_sandbox.run("read", send={}, receive={}, timeout=5) is None
+
+
+def test_the_unit_takes_no_path_for_a_file_name(tmp_path):
+    for name in ("../x", "/etc/passwd", ".hidden", "a/b", ""):
+        with pytest.raises(ValueError):
+            serve.receive(io.BytesIO(b"x"), {"files": [[name, 1]]}, tmp_path)
+    with pytest.raises(ValueError):
+        serve.receive(io.BytesIO(b"{}"), {"files": [["request.json", 2]], "bind": {"path": "../x"}}, tmp_path)
+
+
+def test_the_unit_binds_paths_and_answers_only_what_the_worker_made(tmp_path):
+    serve.receive(io.BytesIO(b"{}abc"),
+                  {"files": [["request.json", 2], ["doc.pdf", 3]], "bind": {"path": "doc.pdf"}}, tmp_path)
+    assert json.loads((tmp_path / "request.json").read_text())["path"] == str(tmp_path / "doc.pdf")
+    names = ("result.json", "doc.pdf", "out.bin")
+    before = {n: serve._stamp(tmp_path / n) for n in names}
+    (tmp_path / "result.json").write_bytes(b"ok")
+    out = io.BytesIO()
+    serve.answer(out, 0, tmp_path, names, before)
+    head, body = out.getvalue().split(b"\n", 1)
+    assert json.loads(head) == {"rc": 0, "files": [["result.json", 2]]} and body == b"ok"
+
+
+@linux_only
+def test_the_unit_refuses_to_work_unlocked(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("SECRET=1")
+    lo = tmp_path / "dev-lo"
+    lo.write_text("h\nh\n    lo: 0 0\n")
+    wide = tmp_path / "dev-wide"
+    wide.write_text("h\nh\n    lo: 0 0\n  eth0: 0 0\n")
+    other = os.getuid() + 1
+    assert serve.not_locked_down(os.getuid(), env_file, lo) == "it runs as the service user"
+    assert serve.not_locked_down(other, env_file, wide) == "it can reach the network"
+    assert serve.not_locked_down(other, env_file, lo) == "it can read the settings file"
+    env_file.write_text("")
+    assert serve.not_locked_down(other, env_file, lo) == ""
+
+
+async def _fake_unit(path: Path, hello: dict, reply: bytes = b""):
+    async def client(reader, writer):
+        writer.write(json.dumps(hello).encode() + b"\n")
+        if hello.get("ready"):
+            line = await reader.readline()
+            if line:
+                await reader.readexactly(sum(size for _n, size in json.loads(line)["files"]))
+                if reply == b"hang":
+                    await reader.read()
+                else:
+                    writer.write(reply)
+        writer.close()
+
+    return await asyncio.start_unix_server(client, str(path))
+
+
+@linux_only
+async def test_only_a_unit_that_never_took_the_job_is_worked_around(monkeypatch, tmp_path):
+    (tmp_path / "request.json").write_text("{}")
+    send = {"request.json": tmp_path / "request.json"}
+    receive = {"result.json": (tmp_path / "result.json", 10)}
+    cases = [
+        ({"ready": False, "why": "it can reach the network"}, b"", None),
+        # From here the document is in the unit: a failure is the job's.
+        ({"ready": True}, b"", -1),
+        ({"ready": True}, b'{"rc": 0, "files": [["../../evil", 1]]}\nx', -1),
+        ({"ready": True}, b'{"rc": 0, "files": [["result.json", 11]]}\n' + b"x" * 11, -1),
+        ({"ready": True}, b'{"rc": 0, "files": [["result.json", 5]]}\nx', -1),
+        ({"ready": True}, b'{"rc": 0, "files": [["result.json", 2]]}\nok', 0),
+    ]
+    for i, (hello, reply, want) in enumerate(cases):
+        sock = tmp_path / f"s{i}"
+        monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(sock))
+        server = await _fake_unit(sock, hello, reply)
+        async with server:
+            got = await doc_sandbox.run("read", send=send, receive=receive, timeout=5)
+        assert got == want, (i, got)
+    assert (tmp_path / "result.json").read_bytes() == b"ok"
+    assert not list(tmp_path.glob("*.part")) and not (tmp_path.parent / "evil").exists()
+    sock = tmp_path / "slow"
+    monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(sock))
+    server = await _fake_unit(sock, {"ready": True}, b"hang")
+    async with server:
+        with pytest.raises(asyncio.TimeoutError):
+            await doc_sandbox.run("read", send=send, receive=receive, timeout=0.3)
+
+
+@posix_bash
+def test_the_units_are_written_for_this_box():
+    def render(unit, repo="/srv/dv", venv="/srv/dv/.venv", user="nobody"):
+        return subprocess.run(["bash", str(SCRIPT), "render", unit, "--repo", repo, "--venv", venv, "--user", user],
+                              capture_output=True, text=True, timeout=30)
+
+    text = render("domovoi-docworker@.service", venv="/opt/venvs/x").stdout
+    assert "ExecStart=/opt/venvs/x/bin/python -m domovoi.doc_sandbox.serve" in text
+    assert "BindReadOnlyPaths=/srv/dv/domovoi /opt/venvs/x" in text
+    assert "InaccessiblePaths=-/srv/dv/domovoi/.env" in text and "/opt/domovoi" not in text.split("[Service]")[1]
+    assert "SocketUser=nobody" in render("domovoi-docworker.socket").stdout
+    bad = render("domovoi-docworker.socket", repo="/srv/a b")
+    assert bad.returncode == 3 and not bad.stdout.startswith("[Unit]")
+
+
+def test_the_unit_keeps_its_lock():
+    text = (UNITS / "domovoi-docworker@.service").read_text(encoding="utf-8")
+    for line in ("DynamicUser=yes", "PrivateNetwork=yes", "IPAddressDeny=any", "ProtectSystem=strict",
+                 "ProtectHome=tmpfs", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
+                 "RestrictAddressFamilies=AF_UNIX"):
+        assert f"\n{line}\n" in text, line
+    assert "docker" not in "".join(l for l in text.splitlines() if l.startswith("SupplementaryGroups="))
+    assert "\nSocketMode=0600\n" in (UNITS / "domovoi-docworker.socket").read_text(encoding="utf-8")
+
+
+def test_both_installers_run_the_helper():
+    for name in ("provision.sh", "apply-update.sh"):
+        assert "doc-sandbox.sh" in (REPO / "scripts" / "linux" / name).read_text(encoding="utf-8"), name
+    from domovoi import git_version
+
+    assert "doc-sandbox" in git_version._WARN_DETAIL_STEPS
+
+
+# ── the real thing, on CI ────────────────────────────────────────────────
+
+def _sudo(*args: str, timeout: float = 180) -> subprocess.CompletedProcess:
+    return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def _can_install() -> bool:
+    if not (sys.platform.startswith("linux") and os.environ.get("GITHUB_ACTIONS")
+            and Path("/run/systemd/system").is_dir() and shutil.which("sudo")):
+        return False
+    return _sudo("true", timeout=20).returncode == 0
+
+
+PROBE = r"""
+import os, socket, sys
+def tried(f):
+    try:
+        f()
+        return "OPEN"
+    except Exception as e:
+        return "shut"
+repo, home_file = sys.argv[1], sys.argv[2]
+print("uid", os.getuid())
+print("env", tried(lambda: (open(repo + "/domovoi/.env").read(1) or (_ for _ in ()).throw(OSError()))))
+print("home", tried(lambda: open(home_file).read()))
+print("repo-file", tried(lambda: open(repo + "/pyproject.toml").read()))
+print("docker", tried(lambda: socket.socket(socket.AF_UNIX).connect("/run/docker.sock")))
+print("net", tried(lambda: socket.create_connection(("1.1.1.1", 443), 3)))
+print("local", tried(lambda: socket.create_connection(("127.0.0.1", 5432), 3)))
+print("write", tried(lambda: open(repo + "/domovoi/x", "w")))
+print("code", tried(lambda: open(repo + "/domovoi/__init__.py").read()))
+"""
+
+
+@pytest.mark.skipif(not _can_install(), reason="installs real systemd units: CI's Linux runner only")
+async def test_real_units_read_documents_and_keep_everything_else_shut(monkeypatch, tmp_path):
+    import getpass
+
+    from domovoi.doc_extract import runner
+    from domovoi.printing import render
+    from domovoi.richdoc import runner as docx_runner
+    from domovoi.scan_reader import pages
+
+    user, venv = getpass.getuser(), sys.prefix
+    args = ["--repo", str(REPO), "--venv", venv, "--user", user]
+    env_file = REPO / "domovoi" / ".env"
+    made_env = not env_file.exists()
+    if made_env:
+        env_file.write_text("DATABASE_URL=postgresql://secret\n")
+        env_file.chmod(0o600)
+    secret = Path(os.path.expanduser("~" + user)) / "domovoi-doc-sandbox-probe"
+    secret.write_text("secret")
+    try:
+        got = _sudo("bash", str(SCRIPT), "install", *args)
+        journal = _sudo("journalctl", "-n", "60", "--no-pager", "-u", "domovoi-docworker*").stdout
+        assert got.returncode == 0, got.stdout + got.stderr + journal
+        monkeypatch.setenv(doc_sandbox.SOCKET_ENV, doc_sandbox.SOCKET_PATH)
+
+        async def not_here(*_a, **_k):
+            raise AssertionError("fell back to a local worker: " + doc_sandbox.last_why)
+
+        for module in (runner, render, pages, docx_runner):
+            monkeypatch.setattr(module, "_run_here", not_here)
+
+        doc = tmp_path / "note.txt"
+        doc.write_text("The boiler was serviced on Tuesday.\n")
+        doc.chmod(0o600)  # the worker's user can't open it: only its bytes go over
+        read = await runner.extract(doc, "txt")
+        assert "boiler" in json.dumps(read["parts"])
+
+        with render.Workdir() as w:
+            w.input().write_text("Print me.\n")
+            made = await render.prepare(w, kind="text", paper=[612, 792], title="t", pages=None)
+            assert made["pages_total"] == 1 and made["thumbs"]
+            sent = await render.output(w, format="pwg", pages=None, dpi=150, paper=[612, 792], gray=True)
+            assert sent["bytes"] == w.output().stat().st_size > 0
+            pdf = tmp_path / "scan.pdf"
+            shutil.copyfile(w.path / "doc.pdf", pdf)
+        assert await pages.count(pdf) == 1
+        png = await pages.render(pdf, 1, tmp_path / "page.png", dpi=72)
+        assert png.read_bytes()[:4] == b"\x89PNG"
+        assert (await docx_runner.to_docx("<p>hello</p>"))[:2] == b"PK"
+
+        # What that same lock lets a compromised worker reach: the unit's own
+        # settings, running a probe instead of the worker.
+        unit = _sudo("cat", "/etc/systemd/system/domovoi-docworker@.service").stdout
+        skip = ("Type", "StandardInput", "StandardOutput", "StandardError", "ExecStart", "RuntimeMaxSec",
+                "TimeoutStopSec", "KillMode")
+        props: list[str] = []
+        for line in unit.split("[Service]", 1)[1].splitlines():
+            if "=" in line and not line.startswith("#") and line.split("=", 1)[0] not in skip:
+                props += ["-p", line]
+        probe = _sudo("systemd-run", "--quiet", "--pipe", "--wait", "--collect", *props,
+                      f"{venv}/bin/python", "-c", PROBE, str(REPO), str(secret))
+        seen = dict(line.split(" ", 1) for line in probe.stdout.splitlines())
+        assert seen.pop("uid", None) not in (None, "0", str(os.getuid())), probe.stdout + probe.stderr
+        assert seen.pop("code", None) == "OPEN"
+        assert seen == {k: "shut" for k in ("env", "home", "repo-file", "docker", "net", "local", "write")}, seen
+    finally:
+        _sudo("bash", str(SCRIPT), "remove")
+        secret.unlink(missing_ok=True)
+        if made_env:
+            env_file.unlink(missing_ok=True)

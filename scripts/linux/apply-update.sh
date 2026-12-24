@@ -3459,6 +3459,38 @@ reconcile_cache_trim() {
   return 0
 }
 
+# The locked-down document worker (DOC-2; scripts/linux/doc-sandbox.sh, the
+# helper provision.sh runs too; docs/LINUX_HOST.md, "The document worker"):
+# after a healthy run its socket and unit are installed and checked, so an
+# install from before it gets them with this update. When it can't work here
+# documents are read by the service user, as before, and the warn step says
+# so on the update card. DOMOVOI_MANAGE_DOC_SANDBOX=0 removes it. Never fatal.
+reconcile_doc_sandbox() {
+  local t0 out rc=0 helper=$SCRIPT_DIR/doc-sandbox.sh
+  [ -f "$helper" ] || return 0
+  # Harness runs have no systemd of their own to install units into.
+  if [ "$(id -u)" != 0 ] || [ -n "$TEST_ROOT" ]; then return 0; fi
+  command -v systemctl >/dev/null 2>&1 || return 0
+  case "$(printf '%s' "${DOMOVOI_MANAGE_DOC_SANDBOX:-1}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+      bash "$helper" remove >/dev/null 2>&1 || true
+      log "the locked-down document worker is turned off (DOMOVOI_MANAGE_DOC_SANDBOX)"
+      return 0 ;;
+  esac
+  if [ -z "$SERVICE_USER" ] || [ "$SERVICE_USER" = root ]; then return 0; fi
+  t0=$(now_ms)
+  out=$(bash "$helper" install --repo "$REPO_DIR" --venv "$VENV_DIR" --user "$SERVICE_USER" 2>&1) || rc=$?
+  out=$(printf '%s\n' "$out" | tail -n 1)
+  if [ "$rc" -ne 0 ]; then
+    add_step doc-sandbox warn "$t0" "$(trunc "Documents and printing still work, but they are not read in a separate locked-down account: $out" 600)"
+    log "step doc-sandbox: $out; not fatal, the run goes on"
+  elif [ "$out" = installed ]; then
+    add_step doc-sandbox ok "$t0" "documents and pages are now read by a separate account with no network and no view of your files or settings"
+    log "step doc-sandbox: installed"
+  fi
+  return 0
+}
+
 # See the header. Only on a box whose Ollama is Domovoi's own unit (an
 # outside Ollama, --ollama-url, has none here). A step only when it
 # installed something (ok) or could not (warn).
@@ -4154,6 +4186,7 @@ plain_restart() {
     write_atomic "$APPLIED_FILE" "$HEAD_SHA"$'\n'
     APPLIED_OK=1
     reconcile_update_unit
+    reconcile_doc_sandbox
     run_soft_step searxng reconcile_searxng
     reconcile_os_jobs
     reconcile_added_packages
@@ -4320,6 +4353,7 @@ full_update() {
     APPLIED_OK=1
     reconcile_update_unit
     drop_venv_snapshot
+    reconcile_doc_sandbox
     run_soft_step searxng reconcile_searxng
     reconcile_os_jobs
     reconcile_added_packages

@@ -1,0 +1,63 @@
+[Unit]
+# One document: read or drawn as a throwaway user with no network and no
+# view of the household's files or settings (domovoi/doc_sandbox/serve.py).
+Description=Domovoi document worker (one document)
+Documentation=file:///opt/domovoi/docs/LINUX_HOST.md
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+WorkingDirectory=/opt/domovoi
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 HOME=/tmp
+ExecStart=/opt/domovoi/.venv/bin/python -m domovoi.doc_sandbox.serve
+# A user made for the run and gone with it: not the service user, not in the
+# docker group, no login. The service group only lets it read the code, which
+# the core writes 0640 (its UMask=0027); settings files are 0600.
+DynamicUser=yes
+SupplementaryGroups=domovoi
+UMask=0077
+# No network at all, and no way back to this socket, Docker or D-Bus.
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+# Of the checkout, only the code and the venv, with the settings file hidden;
+# no homes, media, data, logs or other sockets.
+ProtectSystem=strict
+ProtectHome=tmpfs
+TemporaryFileSystem=/opt/domovoi:ro
+BindReadOnlyPaths=/opt/domovoi/domovoi /opt/domovoi/.venv
+InaccessiblePaths=-/opt/domovoi/domovoi/.env
+InaccessiblePaths=-/srv -/mnt -/media -/run/media -/root
+InaccessiblePaths=-/var/lib -/var/log -/var/backups -/var/cache
+InaccessiblePaths=-/etc/domovoi -/etc/default/domovoi-update
+InaccessiblePaths=-/run/docker.sock -/run/docker -/run/containerd -/run/dbus -/run/systemd/private
+InaccessiblePaths=-/run/domovoi-docworker.sock -/dev/shm -/run/lock
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+# Limits: the worker caps itself too (domovoi/doc_extract/limits.py).
+MemoryMax=3G
+TasksMax=64
+RuntimeMaxSec=20min
+TimeoutStopSec=5
+KillMode=control-group

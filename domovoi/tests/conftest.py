@@ -17,6 +17,10 @@ _home_isolation.isolate()
 # the test suite shouldn't require.
 os.environ.setdefault("USE_STUBS", "true")
 
+# No test hands a document to a locked-down worker unit installed on the
+# machine running it (domovoi/doc_sandbox): tests use stand-in workers.
+os.environ["DOMOVOI_DOCWORKER_SOCKET"] = ""
+
 # The suite never reaches a live service on the machine running it. A
 # Domovoi installed on the same PC answers at the defaults (its core on
 # :6370, Ollama on :11434, SearXNG on :6888), and tests that made the web
