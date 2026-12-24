@@ -63,9 +63,11 @@ CONTAINS_MIN_SCORE = 0.8
 #: Records of one LRCLIB answer whose lyrics are read, and how much of each.
 CHECK_RECORDS = 3
 MAX_LYRICS_CHARS = 20000
-#: A guess whose title or artist holds this many or more of the words said,
-#: all of them, is the model repeating the person: not sent to LRCLIB.
+#: A guess whose title or artist holds this many of the words said, in a
+#: row, is the model repeating the person: not sent to LRCLIB.
 ECHO_MIN_WORDS = 6
+#: After LRCLIB says "slow down" without saying for how long.
+RATE_LIMIT_HOLD_SEC = 60.0
 
 _PLACEHOLDERS = frozenset({
     "", "unknown", "unknown artist", "unknown title", "unknown song", "n/a", "na",
@@ -187,17 +189,19 @@ def lyrics_contain(words: str, lyrics: str) -> bool:
     said = lyric_query(words).words
     if len(said) < MIN_WORDS:
         return False
-    text = re.sub(r"\[[^\]\n]*\]|<[^>\n]*>", " ", lyrics[:MAX_LYRICS_CHARS])
+    # (no opening bracket inside a tag: linear on a hostile reply)
+    text = re.sub(r"\[[^\[\]\n]*\]|<[^<>\n]*>", " ", lyrics[:MAX_LYRICS_CHARS])
     score, _exact = align(said, lyric_words(text))
     return score >= CONTAINS_MIN_SCORE
 
 
 def _repeats_the_words(words: str, guess: SongGuess) -> bool:
     said = lyric_query(words).words
-    if len(said) < ECHO_MIN_WORDS:
-        return False
-    whole = f" {' '.join(said)} "
-    return whole in f" {' '.join(lyric_words(f'{guess.title} {guess.artist}'))} "
+    name = f" {' '.join(lyric_words(f'{guess.title} {guess.artist}'))} "
+    return any(
+        f" {' '.join(said[i:i + ECHO_MIN_WORDS])} " in name
+        for i in range(len(said) - ECHO_MIN_WORDS + 1)
+    )
 
 
 # ─── The model ────────────────────────────────────────────────────────────
@@ -205,8 +209,14 @@ def _repeats_the_words(words: str, guess: SongGuess) -> bool:
 _cache: OrderedDict[tuple[str, str, str], tuple[float, tuple[SongGuess, ...]]] = OrderedDict()
 
 
+#: LRCLIB asked a lyric guess to slow down: nothing more is asked until then.
+_hold_until = 0.0
+
+
 def reset_for_tests() -> None:
+    global _hold_until
     _cache.clear()
+    _hold_until = 0.0
 
 
 async def _ask_model(user: str) -> str:
@@ -286,7 +296,10 @@ async def guess_songs(words: str, *, artist: str | None = None) -> list[SongGues
 def lrclib_allowed(*, online: bool) -> bool:
     from domovoi.config import settings
 
-    return bool(online and settings.lyrics_lrclib_enabled and egress.internet_allowed())
+    return bool(
+        online and settings.lyrics_lrclib_enabled and egress.internet_allowed()
+        and time.monotonic() >= _hold_until
+    )
 
 
 def _matching_record(
@@ -317,7 +330,13 @@ async def check_guess(phrases: list[str], guess: SongGuess) -> Check:
     lyrics hold any of ``phrases`` (the ways the words can be read)? Sends
     the guessed title and artist, nothing else. Never raises; "unchecked"
     when LRCLIB could not be asked."""
-    from domovoi.clients.lrclib import get_lrclib_client, unlogged_requests
+    from domovoi.clients.lrclib import (
+        LrclibRateLimited,
+        get_lrclib_client,
+        unlogged_requests,
+    )
+
+    global _hold_until
 
     if any(_repeats_the_words(words, guess) for words in phrases):
         return Check("unchecked")
@@ -325,7 +344,11 @@ async def check_guess(phrases: list[str], guess: SongGuess) -> Check:
         with unlogged_requests():
             records = await get_lrclib_client().search(track=guess.title, artist=guess.artist)
         song = await asyncio.to_thread(_matching_record, phrases, guess, records)
-    except Exception as e:  # noqa: BLE001 — InternetTurnedOff, rate limit, no answer
+    except LrclibRateLimited as e:
+        _hold_until = time.monotonic() + min(e.retry_after or RATE_LIMIT_HOLD_SEC, 3600.0)
+        log.info("lyric guess: LRCLIB asked to slow down")
+        return Check("unchecked")
+    except Exception as e:  # noqa: BLE001 — InternetTurnedOff, no answer
         log.info("lyric guess: LRCLIB could not be asked (%s)", type(e).__name__)
         return Check("unchecked")
     return Check("match", song) if song is not None else Check("no")

@@ -275,6 +275,30 @@ async def test_a_title_that_repeats_the_whole_sentence_is_not_sent(house) -> Non
     assert house["lrclib"].asked == []
 
 
+async def test_part_of_a_long_sentence_is_not_sent_either(house) -> None:
+    house["model"].reply = _reply(("copper kettles sing before the dawn", "Band"))
+    await _ask()
+    assert house["lrclib"].asked == []
+
+
+async def test_lrclib_saying_slow_down_is_heeded(house) -> None:
+    house["lrclib"].error = lrclib.LrclibRateLimited(30)
+    house["model"].reply = _reply(("One", "Band"), ("Two", "Band"))
+    await _ask()
+    await _ask()
+    assert len(house["lrclib"].asked) == 1
+
+
+async def test_asking_again_names_no_guess_in_the_log(house, caplog) -> None:
+    caplog.set_level(logging.DEBUG, logger="domovoi")
+    house["library"][TITLE] = _candidate()
+    house["lrclib"].error = lrclib.LrclibUnavailable("timeout")
+    ctx = _ctx()
+    await _ask(ctx=ctx)
+    await MusicHandler()._ask_again(house["parked"][0]["data"], ctx, None)
+    assert TITLE.lower() not in caplog.text.lower()
+
+
 async def test_a_slow_model_gives_up(house, monkeypatch) -> None:
     monkeypatch.setattr(lyric_guess, "MODEL_TIMEOUT_SEC", 0.05)
     house["model"].slow = True

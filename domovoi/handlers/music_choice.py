@@ -790,7 +790,8 @@ class MusicChoiceMixin:
                 handler=self.name, data=payload, prompt=prompt,  # type: ignore[attr-defined]
             )
         except Exception as e:  # noqa: BLE001 — a question nobody can answer is worse than a search
-            log.warning("music: couldn't park the did-you-mean question: %s", e)
+            # The type only: a database error's text carries the parameters.
+            log.warning("music: couldn't park the did-you-mean question: %s", type(e).__name__)
             return None
         if any(c.via == "lyric_guess" for c in candidates):
             # A guess from the person's words: no name of it is logged.
@@ -1148,7 +1149,13 @@ class MusicChoiceMixin:
         except Exception as e:  # noqa: BLE001 — then it is simply not asked again
             log.warning("music: couldn't park the did-you-mean question again: %s", type(e).__name__)
             return self._choice_text(ctx, DIDNT_CATCH_TEXT)
-        log.info("music: did-you-mean not answered; asked again: %r", prompt)
+        if "lyrics" in (data.get("query") or {}) or any(
+            isinstance(c, Mapping) and c.get("via") == "lyric_guess"
+            for c in data.get("candidates") or ()
+        ):
+            log.info("music: did-you-mean not answered; asked again")
+        else:
+            log.info("music: did-you-mean not answered; asked again: %r", prompt)
         return Response(
             text=prompt,
             session_id=ctx.session_id,
