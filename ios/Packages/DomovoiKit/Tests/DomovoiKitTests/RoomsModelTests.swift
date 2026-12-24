@@ -670,7 +670,7 @@ final class RoomsModelTests: XCTestCase {
         model.reads(for: "kitchen").announceDraft = "dinner's ready"
         model.announce(to: kitchen)
         await settleUntil({ model.toast != nil }, "the held announce")
-        XCTAssertEqual("kitchen is on a call. It will be said there after the call", model.takeToast())
+        XCTAssertEqual("kitchen is on a call. It will be said there when the call ends, within 30 minutes", model.takeToast())
         XCTAssertEqual("", model.reads(for: "kitchen").announceDraft, "sent, so the field is cleared")
 
         // An empty `after_call` is today's toast.

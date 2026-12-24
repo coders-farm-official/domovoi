@@ -280,7 +280,9 @@ public func announceToast(delivered: [String], onlineCount: Int) -> String {
     return HomeToastStrings.broadcastedToPrefix + plural(delivered.count, HomeToastStrings.room)
 }
 
-/// The broadcast toast when some rooms are on a call (`after_call`).
+/// The broadcast toast when some rooms are on a call (`after_call`). The same
+/// meaning as the dashboard's (`web/static/satellites.jsx:3231`); a held line is
+/// said only if the call ends within 30 minutes.
 ///
 /// `delivered` is `announced_to`, which **includes** the held rooms, so the
 /// rooms that heard it now are `delivered` minus `afterCall`. With nothing
@@ -379,18 +381,19 @@ public enum HomeToastStrings {
     /// (`HomeIo.kt:123`). **`broadcasted`, not `broadcast`.**
     public static let broadcastedToPrefix = "broadcasted to "
 
-    /// One room, on a call: `after_call` holds it until the call ends.
+    /// One room, on a call: `after_call` holds it until the call ends. Matches
+    /// `web/static/satellites.jsx:1442`.
     public static func roomOnACall(_ room: String) -> String {
-        "\(room) is on a call. It will be said there after the call"
+        "\(room) is on a call. It will be said there when the call ends, within 30 minutes"
     }
 
     /// Every room that took it is on a call.
     public static func onACallIn(_ rooms: String) -> String {
-        "on a call in \(rooms). It will be said there after the call"
+        "on a call in \(rooms). It will be said there when the call ends, within 30 minutes"
     }
 
     /// Some rooms heard it now; these hold it until their call ends.
     public static func saidAfterTheCall(_ rooms: String) -> String {
-        ". It will be said in \(rooms) after the call"
+        ". It will be said in \(rooms) when the call ends, within 30 minutes"
     }
 }

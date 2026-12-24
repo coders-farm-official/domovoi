@@ -303,21 +303,21 @@ final class HomeWritesTests: XCTestCase {
         )
         // Some now, some after the call.
         XCTAssertEqual(
-            "broadcasted to 1 room. It will be said in den after the call",
+            "broadcasted to 1 room. It will be said in den when the call ends, within 30 minutes",
             announceToast(delivered: ["kitchen", "den"], afterCall: ["den"], onlineCount: 2)
         )
         // Every room that took it is on a call.
         XCTAssertEqual(
-            "on a call in kitchen, den. It will be said there after the call",
+            "on a call in kitchen, den. It will be said there when the call ends, within 30 minutes",
             announceToast(delivered: ["kitchen", "den"], afterCall: ["kitchen", "den"], onlineCount: 2)
         )
         // A room on a call is not a missing room; a really missing one still is.
         XCTAssertEqual(
-            "broadcast partial — 1/2 reached (kitchen). It will be said in den after the call",
+            "broadcast partial — 1/2 reached (kitchen). It will be said in den when the call ends, within 30 minutes",
             announceToast(delivered: ["kitchen", "den"], afterCall: ["den"], onlineCount: 3)
         )
         XCTAssertEqual(
-            "den is on a call. It will be said there after the call",
+            "den is on a call. It will be said there when the call ends, within 30 minutes",
             HomeToastStrings.roomOnACall("den")
         )
     }
