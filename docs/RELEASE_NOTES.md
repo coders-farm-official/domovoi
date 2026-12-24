@@ -6,6 +6,13 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Announcements that wait for a call now report back.** If one is never
+  said (the call ran past 30 minutes, too many were waiting, quiet hours, a
+  restart), whoever sent it is told: the dashboard shows a notice, a room or
+  phone that asked by voice or chat hears or reads "Your message for the
+  kitchen wasn't said: …", and a routine's run log is updated. Needs the
+  V127 migration. The words of the announcement are not stored, so a restart
+  drops it (you are told).
 * **A reverse proxy under a public name** that rewrites the `Host` header
   must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
   pages that carry the household token are answered `401`.

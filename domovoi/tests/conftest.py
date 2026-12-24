@@ -327,6 +327,8 @@ TABLES_TO_TRUNCATE = [
     "shared_queues",
     # Listen along (V089): the phones listening to a room's music.
     "music_listeners",
+    # Announcements held for a call (V127).
+    "held_announcements",
     # Routines (V097) and their run log.
     "routine_runs",
     "routines",

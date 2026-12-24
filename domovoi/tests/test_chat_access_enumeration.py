@@ -88,6 +88,8 @@ SQL_ALLOWED: dict[str, tuple[str, str]] = {
     "domovoi/help_desk/delivery.py::recent": (HELPER, "GET /api/help/deliveries, filtered by the caller's device"),
     "domovoi/help_desk/delivery.py::refusal": (AGGREGATE, "per-person send counts, no content leaves"),
     "domovoi/media_understanding/faces.py::strip_chat_results": (ADMIN, "removes a forgotten face's results from every chat"),
+    "domovoi/held_announcements.py::_tell_chat": (
+        HELPER, "a fixed 'your message wasn't said' line into the thread of the checked turn that sent it"),
     "domovoi/phone_voice.py::<module>": (HELPER, "the row columns the checked turn returns"),
     "domovoi/phone_voice.py::_write_turn": (HELPER, "the turn into the thread run_phone_turn checked"),
     "domovoi/phone_voice.py::_insert_user_row": (HELPER, "the person's row, from _write_turn"),
