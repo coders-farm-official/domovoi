@@ -66,10 +66,15 @@ class Workdir:
 async def _run_here(work: Path, timeout: float) -> tuple[int | None, bytes]:
     """The worker as this process's own child, where there is no locked-down
     unit (:mod:`domovoi.doc_sandbox`)."""
+    env = doc_sandbox.worker_env()
+    # One thread: numpy's OpenBLAS (openpyxl brings it) sets aside memory per
+    # processor, more than a small cap holds on a many-core box.
+    env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
+               NUMEXPR_NUM_THREADS="1")
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "domovoi.printing.render_worker", str(work),
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE, env=doc_sandbox.worker_env(),
+        stderr=asyncio.subprocess.PIPE, env=env,
     )
     try:
         _out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
