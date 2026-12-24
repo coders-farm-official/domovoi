@@ -350,7 +350,6 @@ final class RoomProtocolTests: XCTestCase {
         XCTAssertEqual(["type": .string("capture_cancel"), "claim": .int(7), "utt": .int(1), "reason": .string("muted")], both)
         // docs/uml/satellite-fixtures.json carries the case once the core
         // that settled the rule is merged: it must say the same.
-        if let fixture = try fixtures()["room_turns"]?["capture_cancel"] { XCTAssertEqual(fixture, .object(both)) }
         let call = RoomProtocol.captureCancel(claim: 7, utt: 1, reason: "call")
         XCTAssertEqual(.string("call"), call["reason"])
         // A key that does not apply is left out, never null.
@@ -364,6 +363,13 @@ final class RoomProtocolTests: XCTestCase {
             XCTAssertFalse(RoomProtocol.text(frame).contains("null"), RoomProtocol.text(frame))
             XCTAssertEqual(.string("capture_cancel"), RoomJSON.parse(RoomProtocol.text(frame))?["type"])
         }
+        // The assertions above ran. The fixture is not on this base until #259
+        // reaches it: say so in the results, and make this a hard
+        // assertion then.
+        guard let fixture = try fixtures()["room_turns"]?["capture_cancel"] else {
+            throw XCTSkip("docs/uml/satellite-fixtures.json has no room_turns.capture_cancel yet (PC PR #259): the frame is not checked against the fixture")
+        }
+        XCTAssertEqual(fixture, .object(both))
     }
 
     func testCaptureCancelGoesOnlyToACoreThatListsIt() {

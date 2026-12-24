@@ -442,11 +442,24 @@ extension RoomEngine {
             return .cancelled
         }
         ears.resetVoice()
+        // The core takes `capture_cancel`: only then is a call a reason to
+        // stop (below). An older house goes on as it always did: the capture
+        // starts, and the loop ends it at once on a call, with the normal
+        // `utterance_end` that closes the utterance there.
+        let canCancel = features.contains(WakeClaim.cancelAbility)
         // Muted, or a call took the microphone, before `utterance_start`:
         // no capture and no `utterance_end`; the turn is told at once.
-        if muted || (inCall && !inCallCommand) {
+        if muted || (canCancel && inCall && !inCallCommand) {
             shared.withLock { $0.captureUtt = nil }
             tellStopped(claim: claim, utt: nil, reason: muted ? WakeClaim.muted : WakeClaim.call)
+            return .cancelled
+        }
+        // Mute means mute: whatever else ends the capture, a muted phone
+        // never sends `utterance_end` (the core would answer the audio so
+        // far). The core is told at once (`capture_cancel`).
+        func cancelledByMute() -> RoomCaptureOutcome {
+            shared.withLock { $0.captureUtt = nil }
+            tellStopped(claim: claim, utt: utt, reason: WakeClaim.muted)
             return .cancelled
         }
         guard send(RoomProtocol.utteranceStart(trigger: trigger, utt: utt, backlogMS: 0, wakeMS: wakeMS,
@@ -458,31 +471,36 @@ extension RoomEngine {
         update { $0.micLive = true }
         defer { update { $0.micLive = false } }
         while isRunning(l.run) {
+            // Mute is asked first: it wins over an end that lands with it.
+            if muted { return cancelledByMute() }
             if shared.withLock({ $0.endCaptureFor }) == utt {
                 m.endNow(.server)
                 break
             }
             let n = l.mic.read(&l.frame)
+            // Muted mid-command: the turn is CANCELLED, never sent for
+            // transcription (no utterance_end).
+            if n == RoomMic.mutedRead || muted { return cancelledByMute() }
             // An end (or a revoke) that landed while the frame was read: the
             // frame is not sent.
             if shared.withLock({ $0.endCaptureFor }) == utt {
                 m.endNow(.server)
                 break
             }
-            if n == RoomMic.mutedRead {
-                // Muted mid-command: the turn is CANCELLED, never sent for
-                // transcription (no utterance_end). The core is told at once
-                // (`capture_cancel`), so the room's other devices can wake.
-                shared.withLock { $0.captureUtt = nil }
-                tellStopped(claim: claim, utt: utt, reason: WakeClaim.muted)
-                return .cancelled
-            }
             if inCall && !inCallCommand {
-                // A call opened mid-command: the half-heard audio is the
-                // call's, never a turn's. No `utterance_end`.
-                shared.withLock { $0.captureUtt = nil }
-                tellStopped(claim: claim, utt: utt, reason: WakeClaim.call)
-                return .cancelled
+                // A call opened mid-command: the audio from here is the
+                // call's, never a turn's, and none of it is sent.
+                if canCancel {
+                    // No `utterance_end`: nothing is answered.
+                    shared.withLock { $0.captureUtt = nil }
+                    tellStopped(claim: claim, utt: utt, reason: WakeClaim.call)
+                    return .cancelled
+                }
+                // An older house has no `capture_cancel`: the normal
+                // `utterance_end` closes the utterance there. What went
+                // before the call is the user's own command.
+                m.endNow(.shutdown)
+                break
             }
             if n <= 0 {
                 // iOS took the microphone mid-command: a turn that went wrong.
@@ -508,7 +526,12 @@ extension RoomEngine {
         // Speech that never paused (media, most likely): the next wake waits
         // out the cooldown.
         if m.ended == .maxLength { shared.withLock { $0.quietNextWake = true } }
+        // Muted with the end (the endpointer's last frame, a server end): no
+        // `utterance_end`.
+        if muted { return cancelledByMute() }
         let afterEnd = (m.ended == .server && m.speaking) ? try listenAfterEnd(l, ears, m) : [:]
+        // Muted while listening on after the end: still no `utterance_end`.
+        if muted { return cancelledByMute() }
         shared.withLock { $0.captureUtt = nil }
         setPhase(.thinking)
         return send(m.endPayload(ack: ack, clock: clock(), afterEnd: afterEnd)) ? .sent : .dropped
