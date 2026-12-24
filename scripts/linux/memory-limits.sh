@@ -28,6 +28,8 @@
 #     port): Domovoi does not touch it; instead the core and dashboard get
 #     score 0, so the kernel ends the biggest (the model) and not the core.
 #   * another computer: no local Ollama is touched, stock unit or not.
+# A name is looked up; one that doesn't resolve counts as "run another way"
+# (nothing touched, and the core is not ranked above a local model).
 # A drop-in that no longer applies is taken out and Ollama restarted.
 #
 # The limit: MemTotal less a reserve of one eighth of it, at least 2 GB, at
@@ -104,17 +106,34 @@ EOF
   fi
 }
 
-# Is HOST this computer?
+# Is ADDRESS one of this computer's own?
+own_address() {
+  local a
+  case $1 in localhost|*.localhost|127.*|::1|0.0.0.0|::) return 0 ;; esac
+  for a in $(hostname -I 2>/dev/null); do
+    [ "$1" != "${a,,}" ] || return 0
+  done
+  return 1
+}
+
+# Is HOST this computer? 0 yes, 1 another computer, 2 can't tell (a name
+# that doesn't resolve now).
 this_host() {
-  local h=$1 a
-  case $h in ''|localhost|*.localhost|127.*|::1|0.0.0.0|::) return 0 ;; esac
+  local h=$1 a found=1
+  if [ -z "$h" ] || own_address "$h"; then return 0; fi
   a=$(hostname 2>/dev/null) || a=""
   a=${a,,}
   if [ -n "$a" ] && { [ "$h" = "$a" ] || [ "$h" = "$a.local" ]; }; then return 0; fi
-  for a in $(hostname -I 2>/dev/null); do
-    [ "$h" != "${a,,}" ] || return 0
-  done
-  return 1
+  # An address as it stands (IPv4, or anything with a colon).
+  if [[ $h =~ ^[0-9.]+$ ]] || [[ $h == *:* ]]; then return 1; fi
+  # A name (house.lan, a VPN name): what it resolves to.
+  while read -r a _; do
+    [ -n "$a" ] || continue
+    found=0
+    own_address "${a,,}" && return 0
+  done < <(timeout 5 getent ahosts "$h" 2>/dev/null)
+  if [ "$found" = 0 ]; then return 1; fi
+  return 2
 }
 
 # Where the core's Ollama is: "own" (Domovoi's ollama.service), "other"
@@ -134,8 +153,10 @@ ollama_kind() {
   if [ -z "$port" ]; then
     case $scheme in http) port=80 ;; https) port=443 ;; *) port=11434 ;; esac
   fi
-  this_host "$host" || { echo remote; return; }
-  if [ "$port" = 11434 ] \
+  local here=0
+  this_host "$host" || here=$?
+  if [ "$here" = 1 ]; then echo remote; return; fi
+  if [ "$here" = 0 ] && [ "$port" = 11434 ] \
     && grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$UNITS/ollama.service" 2>/dev/null; then
     echo own
   else
@@ -187,10 +208,13 @@ put() {
 reload() { command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1; }
 restart_ollama() { systemctl try-restart ollama.service >/dev/null 2>&1 || true; }
 
-# The live slice, unlimited at once.
+# The live slice, unlimited at once; never over a limit the household set
+# in a drop-in of its own (domovoi.slice.d).
 unlimit_live() {
-  local f
-  for f in "$CGROUP/$SLICE/memory.max" "$CGROUP/$SLICE/memory.swap.max"; do
+  local pair f
+  for pair in memory.max:MemoryMax memory.swap.max:MemorySwapMax; do
+    ! grep -qs "^${pair#*:}=" "$UNITS/$SLICE.d/"*.conf || continue
+    f=$CGROUP/$SLICE/${pair%:*}
     [ ! -f "$f" ] || echo max >"$f" 2>/dev/null || true
   done
 }

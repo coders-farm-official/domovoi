@@ -119,7 +119,7 @@ def test_the_ollama_domovoi_uses_is_ended_first(tmp_path, url):
 
 
 @requires_bash
-@pytest.mark.parametrize("url", ["http://192.0.2.7:11434", "http://gpu-box.example:11434", "https://[2001:db8::2]"])
+@pytest.mark.parametrize("url", ["http://192.0.2.7:11434", "https://[2001:db8::2]"])
 def test_an_ollama_on_another_computer_leaves_the_local_one_alone(tmp_path, url):
     units, proc = _box(tmp_path, 15900)
     text = _run("render", units, proc, url)
@@ -137,6 +137,25 @@ def test_beside_an_ollama_it_cannot_rank_the_core_is_not_first(tmp_path, unit, u
     text = _run("render", units, proc, url)
     scores = _scores(text)
     assert "ollama.service.d" not in text and scores["domovoi-core"] == 0 and scores["domovoi-web"] == 0
+
+
+# A name is looked up (house.lan can be this computer).
+@requires_bash
+@pytest.mark.parametrize(("address", "ours", "core"), [
+    ("127.0.1.1", True, 300),      # this computer under another name
+    ("192.0.2.7", False, 300),     # another computer
+    (None, False, 0),              # doesn't resolve: the core is not first
+])
+def test_a_named_ollama(tmp_path, monkeypatch, address, ours, core):
+    units, proc = _box(tmp_path, 15900)
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    answer = f'echo "{address} STREAM house.lan"' if address else "exit 2"
+    (shims / "getent").write_text(f"#!/bin/sh\n{answer}\n", newline="\n")
+    (shims / "getent").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
+    text = _run("render", units, proc, "http://house.lan:11434")
+    assert ("ollama.service.d" in text) is ours and _scores(text)["domovoi-core"] == core
 
 
 @requires_bash
@@ -175,6 +194,13 @@ def test_apply_and_remove_take_full_effect(tmp_path, monkeypatch):
     assert _run("remove", units, proc).strip() == "removed"
     assert "daemon-reload" in log.read_text() and "try-restart ollama.service" in log.read_text()
     assert (live / "memory.max").read_text() == "max\n" and (live / "memory.swap.max").read_text() == "max\n"
+    # The household's own limit on the slice is left in force.
+    _run("apply", units, proc)
+    (units / "domovoi.slice.d").mkdir()
+    (units / "domovoi.slice.d" / "90-local.conf").write_text("[Slice]\nMemoryMax=12G\n", newline="\n")
+    (live / "memory.max").write_text("1000\n", newline="\n")
+    _run("remove", units, proc)
+    assert (live / "memory.max").read_text() == "1000\n"
 
 
 # ─── What the house says ──────────────────────────────────────────────────
@@ -233,8 +259,9 @@ def test_another_computers_ai_ignores_the_local_ollama(cgroups, monkeypatch):
     (root / "domovoi.slice" / "ollama.service" / "memory.events").unlink()
     (root / "system.slice" / "ollama.service").mkdir(parents=True)
     (root / "system.slice" / "ollama.service" / "memory.events").write_text("oom_kill 1\n")
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
-    assert memory_limits.observe(now=NOW) is None
+    for url in ("http://192.0.2.7:11434", "http://[::1"):    # elsewhere, or garbled
+        monkeypatch.setattr(settings, "ollama_url", url)
+        assert memory_limits.observe(now=NOW) is None
     monkeypatch.setattr(settings, "ollama_url", "http://localhost:11434")
     assert memory_limits.observe(now=NOW) == {"at": NOW, "ai": True}
 
