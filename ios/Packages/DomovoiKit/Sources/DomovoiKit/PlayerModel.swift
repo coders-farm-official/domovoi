@@ -1190,7 +1190,12 @@ public final class PlayerModel {
         }
         let info: PlayerNowPlayingInfo
         if let room = target.roomID {
-            info = .room(room, reading: roomReading, item: item, isPlaying: roomReading?.isPlaying == true)
+            let reading = roomReading.flatMap { $0.roomID == room ? $0 : nil }
+            info = .room(
+                room, reading: reading,
+                coverPath: PlayerCastPlanner.roomCoverPath(queue: queue, reading: reading),
+                isPlaying: reading?.isPlaying == true
+            )
         } else {
             info = .local(
                 item: item, positionSec: positionSec, durationSec: durationSec,
@@ -1705,7 +1710,11 @@ public final class PlayerModel {
         "/api/music/\(action)/\(encodedRoomPathSegment(room))"
     }
 
-    /// Fire and forget (`PlayerController.kt:654`).
+    /// Fire and forget (`PlayerController.kt:654`), then **read the room once,
+    /// straight away** (Android #255's `rereadRoom`): play, pause, next,
+    /// previous and stop show at once, not at the next 2 s poll. The read is
+    /// made whether or not the room took the press — what it says is true
+    /// either way.
     private func roomAction(_ action: String, _ room: String) {
         let client = self.client
         // A press: a reading asked for before it describes the room before it.
@@ -1713,20 +1722,26 @@ public final class PlayerModel {
         Task { @MainActor [weak self] in
             do throws(DomovoiError) {
                 try await client.send(method: "POST", path: Self.roomActionPath(action, room))
-                guard let seq = self?.readOrder.ask() else { return }
-                if let fresh = await self?.readRoom(room) {
-                    // Read after await: a reading for a room this phone is no
-                    // longer pointed at is dropped, not shown, and so is one
-                    // a newer reading has already replaced.
-                    guard self?.target.roomID == room, self?.readOrder.accept(seq) == true else { return }
-                    self?.roomReading = fresh
-                    self?.refreshNowPlaying()
-                }
             } catch let trouble {
                 // Said, not just noted: nobody awaited this one (`say`).
                 self?.report(PlayerCastPlanner.failureNote(trouble, room: room))
             }
+            await self?.rereadRoom(room)
         }
+    }
+
+    /// Read `room` now and show it, unless a newer reading or a press came
+    /// while it was out, or the cast moved on.
+    private func rereadRoom(_ room: String) async {
+        guard target.roomID == room else { return }
+        let seq = readOrder.ask()
+        guard let fresh = await readRoom(room) else { return }
+        // Read after await: a reading for a room this phone is no longer
+        // pointed at is dropped, not shown, and so is one a newer reading has
+        // already replaced.
+        guard target.roomID == room, readOrder.accept(seq) else { return }
+        roomReading = fresh
+        refreshNowPlaying()
     }
 
     /// The same, waited for: whether the room **did** it

@@ -136,6 +136,16 @@ public enum PlayerCastPlanner {
         return s < minResumeSec ? 0 : s
     }
 
+    /// The cover of the song in the room's reading, as a server path: the
+    /// phone's queue row when it holds the track (its path carries the cover's
+    /// version), else the library's own route. Nil before a reading and for
+    /// anything outside the library (a stream).
+    public static func roomCoverPath(queue: [PlayerItem], reading: PlayerRoomReading?) -> String? {
+        guard let id = reading?.trackID else { return nil }
+        return queue.first { $0.kind == .library && $0.itemID == id }?.coverPath
+            ?? PlayerArtwork.libraryPath(trackID: id)
+    }
+
     /// The row holding the room's song: `index` or the first after it, else the
     /// last before it; -1 when no library row is it (`CastPlanner.roomRow`).
     static func roomRow(queue: [PlayerItem], index: Int, title: String?, trackID: Int64?) -> Int {

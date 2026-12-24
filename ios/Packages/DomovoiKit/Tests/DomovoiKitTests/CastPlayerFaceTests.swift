@@ -126,6 +126,22 @@ final class CastPlayerFaceTests: XCTestCase {
         XCTAssertNil(named.coverTrackID)
     }
 
+    func testAStreamInTheRoomLeavesNoCoverOfTheSongBeforeIt() {
+        // The phone's queue holds library songs; the room is on a stream.
+        let face = castPlayerFace(
+            queue: queue3, index: 0, castingTo: "office", remote: heard("Night FM", nil, duration: nil, artist: nil)
+        )
+        XCTAssertEqual(face.title, "Night FM")
+        XCTAssertNil(face.coverTrackID)
+        XCTAssertEqual(face.playingRow, -1)
+        XCTAssertTrue(face.isLive)
+        let bar = miniPlayerFace(
+            current: queue3[0], castingTo: "office",
+            remote: heard("Night FM", nil, duration: nil, artist: nil), isPlaying: true, positionSec: 0
+        )
+        XCTAssertNil(bar?.coverTrackID)
+    }
+
     func testARoomOnALibrarySongIsNeverLive() {
         let face = castPlayerFace(queue: [station()], index: 0, castingTo: "office", remote: heard("One", 1, duration: 100))
         XCTAssertFalse(face.isLive, "whatever the phone holds")
@@ -263,6 +279,85 @@ final class CastPlayerFaceTests: XCTestCase {
         _ = await h.model.cast(to: "office")
         XCTAssertTrue(model.canNext, "the room has its own queue")
         XCTAssertTrue(model.canPrevious)
+    }
+
+    // MARK: - after a press, the room is read at once (Android #255)
+
+    /// Well inside the 2 s poll: only a read made for the press is this soon.
+    private let soon = 1.2
+
+    private func casting3() async -> (PlayerHarness, MusicLocalQueueModel) {
+        let (h, _, model) = rig()
+        h.model.play([PlayerSeed.transmission, PlayerSeed.atmosphere, PlayerSeed.decades], startAt: 0)
+        say(11, "Transmission")
+        _ = await h.model.cast(to: "office")
+        await h.settle(until: { h.model.roomReading?.title == "Transmission" }, "the first reading")
+        return (h, model)
+    }
+
+    func testPlayPauseNextPreviousAndStopShowAtOnce() async {
+        let (h, _) = await casting3()
+        say(11, "Transmission", state: "pause")
+        h.model.pause()
+        await settleOnWall({ h.model.roomReading?.isPlaying == false }, "pause shows", limit: soon)
+
+        say(11, "Transmission", state: "play")
+        h.model.resume()
+        await settleOnWall({ h.model.roomReading?.isPlaying == true }, "play shows", limit: soon)
+
+        say(13, "Decades", elapsed: 0)
+        h.model.next()
+        await settleOnWall({ h.model.roomReading?.title == "Decades" }, "next shows", limit: soon)
+
+        say(12, "Atmosphere", elapsed: 0)
+        h.model.previous()
+        await settleOnWall({ h.model.roomReading?.title == "Atmosphere" }, "previous shows", limit: soon)
+
+        say(12, "Atmosphere", state: "stop", elapsed: 0)
+        h.model.stop()
+        await settleOnWall({ h.model.roomReading?.state == "stop" }, "stop shows", limit: soon)
+    }
+
+    func testAPressTheRoomRefusedIsStillReadBack() async {
+        let (h, _) = await casting3()
+        let before = PlayerHouse.paths.filter { $0 == "/api/music/now-playing" }.count
+        house.writeStatus.set(502)
+        h.model.next()
+        await settleOnWall(
+            { PlayerHouse.paths.filter { $0 == "/api/music/now-playing" }.count > before },
+            "the room is read after a refused press", limit: soon
+        )
+    }
+
+    func testAPickedRowReadsTheRoomAtOnce() async {
+        let (h, _) = await casting3()
+        let before = PlayerHouse.paths.filter { $0 == "/api/music/now-playing" }.count
+        say(13, "Decades", elapsed: 0)
+        _ = await h.model.cast(fromQueueRow: 2)
+        await settleOnWall(
+            { PlayerHouse.paths.filter { $0 == "/api/music/now-playing" }.count > before },
+            "the room is read after a row pick", limit: soon
+        )
+        await settleOnWall({ h.model.roomReading?.readAtMs != nil && h.model.roomReading?.title == "Decades" }, "decades", limit: soon)
+    }
+
+    func testTheLockScreenFollowsTheRoomsSongAndItsCover() async {
+        let (h, _) = await casting3()
+        XCTAssertEqual(h.nowPlaying.latest?.title, "Transmission")
+        XCTAssertTrue(h.nowPlaying.artworkPaths.last??.contains("/api/music/library/11/cover") == true)
+
+        // A song the phone never queued: its own cover, from the same reading.
+        say(99, "Voice Pick")
+        h.model.next()
+        await settleOnWall({ h.nowPlaying.latest?.title == "Voice Pick" }, "the lock screen follows", limit: soon)
+        XCTAssertTrue(h.nowPlaying.artworkPaths.last??.contains("/api/music/library/99/cover") == true)
+
+        // A stream: no cover left over from the song before it.
+        house.nowPlaying.set(#"[{"room_id":"office","state":"play","elapsed_sec":90,"song":{"title":"Night FM"}}]"#)
+        h.model.next()
+        await settleOnWall({ h.nowPlaying.latest?.title == "Night FM" }, "the stream shows", limit: soon)
+        XCTAssertNil(h.nowPlaying.artworkPaths.last ?? "gone", "no cover of the last song")
+        XCTAssertEqual(h.nowPlaying.latest?.isLive, true)
     }
 
     func testAReadingThatLandsLateDoesNotBringTheOldSongBack() async {

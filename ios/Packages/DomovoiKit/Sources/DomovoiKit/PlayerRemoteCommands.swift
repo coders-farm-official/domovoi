@@ -242,15 +242,14 @@ public struct PlayerNowPlayingInfo: Equatable, Sendable {
     /// (`:213`) — which is honest because a cast that could send nothing never
     /// changed the target in the first place.
     ///
-    /// The artwork is the **queue item's**, not the room's: a room reports a
-    /// title and nothing else, so there is no room artwork to fetch, and
-    /// drawing the phone's current cover over a room playing something else
-    /// would be a lie. Nil unless the reading's title matches the item we are
-    /// pointed at.
+    /// The artwork is the **room's song's**, from the same reading as the title
+    /// (``PlayerCastPlanner/roomCoverPath(queue:reading:)``, Android #255's
+    /// `roomCoverPath`): never the phone's current entry, which may be a
+    /// different song, and none for a stream, which has no cover to ask for.
     public static func room(
         _ room: String,
         reading: PlayerRoomReading?,
-        item: PlayerItem?,
+        coverPath: String?,
         isPlaying: Bool
     ) -> PlayerNowPlayingInfo {
         let r: PlayerRoomReading? = (reading?.roomID == room) ? reading : nil
@@ -267,7 +266,8 @@ public struct PlayerNowPlayingInfo: Equatable, Sendable {
             return d
         }()
         let parts = [roomArtist, PlayerStrings.inRoom(room)].compactMap { $0 }
-        let sameTrack = item != nil && roomTitle != nil && item!.title == roomTitle!
+        // A room on a stream: no track in the library and no length.
+        let stream = r != nil && r?.trackID == nil && duration == nil && roomTitle != nil
         return PlayerNowPlayingInfo(
             title: roomTitle ?? PlayerStrings.castingTo(room: room),
             artist: parts.joined(separator: PlayerStrings.metadataSeparator),
@@ -275,8 +275,9 @@ public struct PlayerNowPlayingInfo: Equatable, Sendable {
             elapsedSec: max(r?.elapsedSec ?? 0, 0),
             durationSec: duration,
             rate: isPlaying ? 1 : 0,
-            artworkPath: sameTrack ? item?.coverPath : nil,
-            scrubbable: false
+            artworkPath: coverPath,
+            scrubbable: false,
+            isLive: stream
         )
     }
 }
