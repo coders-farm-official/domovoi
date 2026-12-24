@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from domovoi import admin_auth, host_kind, web_hop
 from domovoi.webkit import CoreClient
@@ -156,3 +157,90 @@ def test_the_core_takes_the_hop_before_anything_else():
     from domovoi.main import app
 
     assert app.user_middleware[0].cls is web_hop.WebHopMiddleware
+
+
+# ── "home network only" on the core (calls, kids' room listen-in) ────────
+
+_LAN, _PUBLIC = "192.168.1.50", "203.0.113.9"
+_SOCKETS = ["/v1/calls/listen", "/v1/calls/" + "A" * 43 + "/audio", "/v1/kids-listen/nursery"]
+
+
+def _refusal(monkeypatch, path: str, peer: str, headers: dict[str, str] | None = None) -> str:
+    """The code the core's own socket route refuses with, through its real
+    middleware. The sign-in check that follows the home check is stubbed, so
+    "setup_required" means the caller passed as being at home."""
+    from domovoi import main
+
+    codes: list[str] = []
+
+    async def refuse(ws, code: str, detail: str) -> None:
+        codes.append(code)
+        await ws.accept()
+        await ws.close(code=1008)
+
+    async def admission(ws) -> str:
+        return "setup_required"
+
+    monkeypatch.setattr(main, "_refuse_ws", refuse)
+    monkeypatch.setattr(main.admin_auth_mod, "live_mic_websocket_admission", admission)
+    client = TestClient(main.app, client=(peer, 50000))
+    with client.websocket_connect(path, headers=headers or {}) as ws:
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    return codes[0]
+
+
+@pytest.mark.parametrize("path", _SOCKETS)
+def test_on_wsl_a_tunnel_on_the_pc_is_not_home(secret_dir, monkeypatch, path):
+    _host(monkeypatch, "wsl")
+    proof = web_hop.hop_headers("http://localhost:6370")
+    for headers in ({}, {"X-Forwarded-For": _PUBLIC}, {"X-Forwarded-For": _LAN},
+                    {"X-Forwarded-For": f"{_PUBLIC}, 127.0.0.1", **proof},
+                    {"X-Forwarded-For": _PUBLIC, **proof}):
+        assert _refusal(monkeypatch, path, "127.0.0.1", headers) == "not_home_network", headers
+    assert _refusal(monkeypatch, path, "::1") == "not_home_network"
+    assert _refusal(monkeypatch, path, _PUBLIC) == "not_home_network"
+
+
+@pytest.mark.parametrize("path", _SOCKETS)
+def test_on_wsl_callers_at_home_still_pass(secret_dir, monkeypatch, path):
+    _host(monkeypatch, "wsl")
+    assert _refusal(monkeypatch, path, _LAN) == "setup_required"
+    proof = web_hop.hop_headers("http://localhost:6370")
+    for forwarded in (_LAN, "127.0.0.1"):        # a phone, and the PC's own browser
+        headers = {"X-Forwarded-For": forwarded, **proof}
+        assert _refusal(monkeypatch, path, "127.0.0.1", headers) == "setup_required", forwarded
+
+
+@pytest.mark.parametrize("path", _SOCKETS)
+def test_on_linux_the_home_check_is_unchanged(secret_dir, monkeypatch, path):
+    _host(monkeypatch, "linux")
+    assert _refusal(monkeypatch, path, "127.0.0.1") == "setup_required"
+    assert _refusal(monkeypatch, path, _LAN) == "setup_required"
+    assert _refusal(monkeypatch, path, _PUBLIC) == "not_home_network"
+
+
+@pytest.mark.parametrize("kind, peer, expected", [
+    ("wsl", "127.0.0.1", "https"), ("wsl", _LAN, "http"), ("linux", "127.0.0.1", "http")])
+def test_an_https_proxy_on_the_pc_still_names_the_scheme(monkeypatch, kind, peer, expected):
+    """The sign-in resume compares it with the page's Origin. Only the scheme
+    is taken: the caller's address stays the connection's own."""
+    _host(monkeypatch, kind)
+    app = FastAPI()
+    app.add_middleware(web_hop.ForwardedProtoMiddleware)
+
+    @app.get("/s")
+    def s(request: Request) -> list:
+        return [request.url.scheme, request.client.host]
+
+    got = TestClient(app, client=(peer, 50000)).get(
+        "/s", headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": _PUBLIC}).json()
+    assert got == [expected, peer]
+
+
+def test_the_dashboard_has_it_outside_everything_that_reads_the_request():
+    from web.backend.main import app
+    from web.backend.middleware import SecurityHeadersMiddleware
+
+    assert [m.cls for m in app.user_middleware[:2]] == [
+        SecurityHeadersMiddleware, web_hop.ForwardedProtoMiddleware]

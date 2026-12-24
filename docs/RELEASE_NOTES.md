@@ -9,6 +9,12 @@ a way that would otherwise get reported as a bug.
 * **A reverse proxy under a public name** that rewrites the `Host` header
   must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
   pages that carry the household token are answered `401`.
+* **Card zips built before this update must be built again.** The Windows
+  card helper now takes only zips the Domovoi on the PC signed.
+* **Windows installs: a proxy or tunnel on the server PC** no longer gets a
+  caller's address believed. Everyone who comes through one shares one
+  sign-in throttle, and one that forwards straight to the core (port 6370)
+  can't use calls or kids' room listen-in.
 
 ## 2026-12-19 — 1.6.1
 

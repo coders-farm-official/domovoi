@@ -12050,7 +12050,7 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
     While it runs, every 30 s, the credential that opened it AND the
     listener's right to this room are read again; either failing ends it.
     """
-    from domovoi import kids_room, net_safety
+    from domovoi import kids_room
     from domovoi.kids_listen import KidsListenSession
 
     if not room_ids.is_room_id(room_id):
@@ -12062,9 +12062,9 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
             f"/v1/kids-listen/{room_id} from Origin {ws.headers.get('origin')!r}",
         )
         return
-    peer = ws.client.host if ws.client else ""
-    # Fail closed (R8-KIDS-3): an empty or unreadable address is not home.
-    if not net_safety.is_home_peer(peer):
+    # Fail closed (R8-KIDS-3): an empty or unreadable address is not home,
+    # and on WSL neither is a bare loopback caller (web_hop.home_caller).
+    if not web_hop.home_caller(ws):
         await _refuse_ws(ws, "not_home_network", f"/v1/kids-listen/{room_id} from a public address")
         return
     verdict = await admin_auth_mod.live_mic_websocket_admission(ws)
@@ -12130,14 +12130,14 @@ async def _calls_gate(ws: WebSocket, what: str) -> tuple[str, Any] | None:
     device not being locked out for failed proofs. Returns ``(verdict,
     device)`` or None when refused. ``what`` is the log's name for the
     socket: never a device id or a call id."""
-    from domovoi import calls, calls_store, net_safety
+    from domovoi import calls, calls_store
 
     if not origin_allowed(ws.headers.get("origin")):
         await _refuse_ws(ws, "cross_origin", f"{what} from another Origin")
         return None
     # Fails closed: an address that can't be read isn't home. The web's
     # ring-key route uses the same rule (net_safety.is_home_peer).
-    if not net_safety.is_home_peer(ws.client.host if ws.client else None):
+    if not web_hop.home_caller(ws):
         await _refuse_ws(ws, "not_home_network", f"{what} not from the home network")
         return None
     verdict = await admin_auth_mod.live_mic_websocket_admission(ws)

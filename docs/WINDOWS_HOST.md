@@ -1162,7 +1162,9 @@ dashboard proves its own requests to the core with a secret it keeps in
 the service account's `~/.domovoi/web-hop-secret`, made by itself the
 first time it's needed; there is nothing to set up. A proxy or tunnel you
 run on this PC in front of the dashboard isn't told apart from the PC
-itself: everyone who comes through it shares one sign-in throttle.
+itself: everyone who comes through it shares one sign-in throttle, and one
+that forwards straight to the core (port 6370) can't use calls or kids'
+room listen-in, which are for the home network only.
 
 Ollama, MPD and web search are **still open to every account** (planned:
 move them to an address Windows can't reach). So treat every account on

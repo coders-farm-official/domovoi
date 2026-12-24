@@ -159,6 +159,29 @@ def forwarded_for(conn: Any) -> str:
     return f"{claimed}, {conn.client.host}" if claimed else conn.client.host
 
 
+def home_caller(conn: Any) -> bool:
+    """For the core's "home network only" routes: is this caller at home?
+    :func:`domovoi.net_safety.is_home_peer` of its address, and on WSL also:
+
+    * a loopback caller without the dashboard's proof is NOT at home. Nothing
+      at home reaches the core that way, but a tunnel or proxy on the PC does,
+      for anyone on the internet;
+    * a request the dashboard proved is at home only if every address it
+      names is, so one relayed through such a tunnel isn't."""
+    from domovoi import net_safety
+
+    client = getattr(conn, "client", None)
+    peer = client.host if client is not None else None
+    if not net_safety.is_home_peer(peer):
+        return False
+    if not _wsl():
+        return True
+    if not (getattr(conn, "scope", None) or {}).get(SCOPE_KEY):
+        return not _loopback(peer)
+    named = (conn.headers.get("x-forwarded-for") or "").split(",")
+    return all(net_safety.is_home_peer(a.strip()) for a in named if a.strip())
+
+
 def hop_headers(core_url: str) -> dict[str, str]:
     """What the dashboard adds to a request for ``core_url`` that carries
     ``X-Forwarded-For``. Empty off WSL, and for a core on another machine:
@@ -173,6 +196,27 @@ def hop_headers(core_url: str) -> dict[str, str]:
         return {}
     value = load_or_create()
     return {HEADER: value} if value else {}
+
+
+class ForwardedProtoMiddleware:
+    """The dashboard's side on WSL, where uvicorn's proxy headers are off: an
+    HTTPS proxy on the PC still says the page came over ``https``, which the
+    sign-in resume compares with the page's ``Origin``. The scheme only; who
+    the caller is stays the connection's own address."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        kind = scope.get("type")
+        client = scope.get("client")
+        if kind in ("http", "websocket") and client and _loopback(client[0]) and _wsl():
+            values = [v for k, v in scope.get("headers") or [] if k.lower() == b"x-forwarded-proto"]
+            proto = values[-1].decode("latin-1").strip().lower() if values else ""
+            if proto in ("http", "https"):
+                scope = dict(scope)
+                scope["scheme"] = proto if kind == "http" else proto.replace("http", "ws")
+        await self.app(scope, receive, send)
 
 
 class WebHopMiddleware:
