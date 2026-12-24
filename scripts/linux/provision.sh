@@ -6760,7 +6760,11 @@ manage_memory_limits() {
 }
 memory_limits() {
   local action=$1
-  bash "$(src_file scripts/linux/memory-limits.sh)" "$action" --units "$UNIT_DIR" --proc "$PROC"
+  local url
+  # .env's address (written by the env step); before that, --ollama-url's.
+  url=$(dotenv_get OLLAMA_URL)
+  bash "$(src_file scripts/linux/memory-limits.sh)" "$action" --units "$UNIT_DIR" --proc "$PROC" \
+    --cgroup "$ROOT/sys/fs/cgroup" --ollama-url "${url:-$OLLAMA_API}"
 }
 memory_limits_inputs() {
   if ! manage_memory_limits; then echo "memory limits: left out"; return 0; fi

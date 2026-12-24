@@ -27,8 +27,10 @@ a way that would otherwise get reported as a bug.
   search and chat-voice containers get ceilings too, and a service that keeps
   failing waits longer between restarts. Ollama restarts once during that
   update. Windows and Mac installs, already capped by their virtual machine,
-  get no tighter limit. `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in
-  `/etc/default/domovoi-update` leaves the limits out.
+  get no tighter limit. A small computer with AI on (8 GB, say) that used to
+  answer very slowly may now have the AI stopped instead.
+  `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in `/etc/default/domovoi-update` leaves the
+  limits out.
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with
   "couldn't be drawn for printing".
 
