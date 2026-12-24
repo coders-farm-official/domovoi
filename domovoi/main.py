@@ -385,36 +385,41 @@ async def _drain_turn_writes(timeout: float) -> None:
         log.warning("shutdown: %d turn write(s) still running were cancelled", late)
 
 
-def _load_held_off_switches() -> None:
-    """At start, before anything reads a setting: hold again what was
-    switched off and never saved, and try to save it now."""
-    from domovoi import egress, internet_profile, off_switches
+async def _load_held_off_switches() -> None:
+    """At start, before anything reads a setting or goes online: hold again
+    what was switched off and never saved (the records on this machine and in
+    the database), and try to save it now."""
+    from domovoi import egress, off_switches
 
     saved_answer = egress.read_policy()
-    held = off_switches.load(settings)
+    off_switches.load(settings)
+    await off_switches.load_db(settings)
+    off_switches.on_late_hold = lambda names: _apply_held(names, saved_answer)
+    held = off_switches.held_all()
     if not held:
         return
     off_switches.save_held(settings)
+    await off_switches.save_db()
     if held.get("internet_access") == "never":
-        # settings was built from the old answer: follow "never" instead.
-        from domovoi import config as config_mod
-
-        if not os.environ.get("HF_HUB_OFFLINE"):
-            os.environ["HF_HUB_OFFLINE"] = "1"
-            config_mod.HF_HUB_OFFLINE_SET_BY_PROFILE = True  # not set by hand
-        internet_profile.apply_answer(saved_answer, "never")
+        _follow_held_never(saved_answer)
 
 
-async def _load_held_off_from_db() -> None:
-    """The database's copy of the held off switches, before the services that
-    read them start."""
-    from domovoi import egress, internet_profile, off_switches
+def _follow_held_never(saved_answer: str) -> None:
+    """``settings`` was built from the old answer: follow "never" instead."""
+    from domovoi import config as config_mod
+    from domovoi import internet_profile
 
-    before = settings.internet_access
-    saved_answer = egress.read_policy()
-    await off_switches.load_db(settings)
-    if settings.internet_access != before and off_switches.held("internet_access") == "never":
-        internet_profile.apply_answer(saved_answer, "never")
+    if not os.environ.get("HF_HUB_OFFLINE"):
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        config_mod.HF_HUB_OFFLINE_SET_BY_PROFILE = True  # not set by hand
+    internet_profile.apply_answer(saved_answer, "never")
+
+
+def _apply_held(names: list[str], saved_answer: str) -> None:
+    """The database answered after the start: what it held takes effect."""
+    if "internet_access" in names:
+        _follow_held_never(saved_answer)
+    reapply.run_for(names)
 
 
 @asynccontextmanager
@@ -427,7 +432,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     install_signal_handlers()
     _register_core_reapply_hooks()
     # Off switches that never made it into .env stay off (off_switches.py).
-    _load_held_off_switches()
+    await _load_held_off_switches()
     # Pillow's picture-size limit, set explicitly for this whole process,
     # plugins included (domovoi/image_safety.py; delta review S7, OPS-16).
     from domovoi import image_safety
@@ -578,7 +583,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Serializes web-UI config saves so two concurrent PATCHes can't
     # interleave settings mutation + .env rewrite.
     app.state.config_apply_lock = asyncio.Lock()
-    await _load_held_off_from_db()
     from domovoi import off_switches as _off
 
     _off.schedule_retry(app.state.config_apply_lock, settings)
@@ -4620,7 +4624,8 @@ async def admin_held_off_dismiss() -> dict[str, Any]:
     could not be saved before a restart, and are on again."""
     from domovoi import off_switches
 
-    return {"dismissed": off_switches.dismiss_lost(settings)}
+    gone, left = off_switches.dismiss_lost(settings)
+    return {"dismissed": gone, "left": left}
 
 
 class _RestartBody(BaseModel):

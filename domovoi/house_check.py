@@ -502,10 +502,10 @@ async def check_lost_settings(*, admin: bool) -> Check | None:
     names = off_switches.lost(settings) if admin else []
     if not names:
         return None
-    text = ("These were switched off but could not be saved before a restart, and are on again: "
+    text = ("These were turned down but not saved, and a restart put them back: "
             f"{off_switches.labels(names)}.")
     return Check("lost_settings", "settings", WARN, text, say=text,
-                 problem="something you switched off is on again")
+                 problem="something you turned down is back")
 
 
 async def _bounded(key: str, label: str, coro: Awaitable[Check | None]) -> Check | None:

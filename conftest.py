@@ -55,7 +55,7 @@ def _nothing_held_off():
     patcher = pytest.MonkeyPatch()
     for attr, value in (("_HELD", {}), ("_ENV_AT", {}), ("_seen", ("", 0)), ("_closed", False),
                         ("_owner", False), ("_record_seq", 0), ("_kept", ""), ("_retry_task", None),
-                        ("_db_ok", False), ("_db_dirty", False)):
+                        ("_db_ok", False), ("_db_dirty", False), ("_db_unread", False), ("on_late_hold", None)):
         patcher.setattr(off_switches, attr, value)
     patcher.setattr(off_switches, "fail_closed", lambda: None)
     try:

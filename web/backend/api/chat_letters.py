@@ -202,7 +202,7 @@ async def letter_events(
             if handwritten:
                 found = _headsup.findings(_headsup.Request(
                     mode="picture", question=question, where="server", picture={"handwritten": True},
-                    ai_on=not ai_features.turned_off()))
+                    ai_on=ai_features.stated_enabled()))
                 decision = _headsup.decide(found, shown=shown, skip=skip, off=off, chosen=chosen)
                 if decision.card is not None:
                     card = decision.card
@@ -355,7 +355,7 @@ async def letters_ready() -> dict[str, Any]:
     features on and its picture model installed (``vision``; null when
     Ollama couldn't be asked). The phone offers "a letter for the home
     server" only when both are true."""
-    ai = not ai_features.turned_off()
+    ai = ai_features.stated_enabled()
     vision = _vision_model()
     installed: bool | None = False
     if not ai:

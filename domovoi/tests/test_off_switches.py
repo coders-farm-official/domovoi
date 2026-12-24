@@ -65,8 +65,9 @@ def house(box, monkeypatch):  # noqa: F811
         return None
 
     monkeypatch.setattr(off_switches, "_db_run", db_run)
-    for attr in ("_db_ok", "_db_dirty"):
+    for attr in ("_db_ok", "_db_dirty", "_db_unread"):
         monkeypatch.setattr(off_switches, attr, False)
+    monkeypatch.setattr(off_switches, "on_late_hold", None)
     box["db"] = db
     monkeypatch.setattr(off_switches, "RETRY_SEC", 3600.0)
     monkeypatch.setattr(reapply, "_HOOKS", {})
@@ -312,7 +313,7 @@ def test_the_settings_page_says_what_is_off_but_unsaved() -> None:
 def _restart(monkeypatch) -> None:
     """A new process: nothing in memory, the files as they are."""
     for attr, value in (("_HELD", {}), ("_ENV_AT", {}), ("_record_seq", 0), ("_kept", ""),
-                        ("_owner", False), ("_seen", ("", 0)), ("_db_ok", False), ("_db_dirty", False)):
+                        ("_owner", False), ("_seen", ("", 0)), ("_db_ok", False), ("_db_dirty", False), ("_db_unread", False)):
         monkeypatch.setattr(off_switches, attr, value)
 
 
@@ -638,13 +639,13 @@ async def test_an_off_that_nothing_kept_is_said_until_dismissed(house, monkeypat
     await off_switches.load_db(settings)
     assert settings.dropin_enabled is True
     check = await house_check.check_lost_settings(admin=True)
-    assert "are on again: Enable drop-in" in check.text
+    assert "put them back: Enable drop-in" in check.text
     assert await house_check.check_lost_settings(admin=False) is None
     _restart(monkeypatch)  # still said after another start
     off_switches.load(settings)
     async with _core() as c:
         r = await c.post("/v1/admin/held-off/dismiss", headers=bearer(TOKEN))
-    assert r.json() == {"dismissed": ["dropin_enabled"]}
+    assert r.json() == {"dismissed": ["dropin_enabled"], "left": []}
     assert await house_check.check_lost_settings(admin=True) is None
 
 
@@ -740,3 +741,75 @@ async def test_the_dashboard_forwards_the_dismiss(house, monkeypatch) -> None:
     async with _web() as c:
         r = await c.post("/api/config/held-off/dismiss", headers=bearer(TOKEN))
     assert r.status_code == 200 and sent == ["/v1/admin/held-off/dismiss"]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_database_copy_is_added_not_overwritten(house, monkeypatch) -> None:
+    """An older file and a newer database copy (only it took the second)."""
+    await _hold_dropin(house)
+    old = b'{"seq": 1, "held": {"dropin_enabled": {"value": false, "env": null}}}'
+    settings.calls_away_enabled = True
+    await _post({"changes": {"calls_away_enabled": False}})
+    assert "calls_away_enabled" in house["db"]["row"]
+    (house["home"] / ".domovoi").mkdir(exist_ok=True)
+    (house["home"] / ".domovoi" / "held-off.json").write_bytes(old)
+    _reboot(house, monkeypatch)
+    settings.calls_away_enabled = True
+    off_switches.load(settings)
+    off_switches.save_held(settings)  # still full: rewrites the files first
+    await off_switches.load_db(settings)
+    assert settings.calls_away_enabled is False and settings.dropin_enabled is False
+    assert set(off_switches.held_all()) == {"dropin_enabled", "calls_away_enabled"}
+    assert "calls_away_enabled" in house["db"]["row"]
+
+
+@pytest.mark.asyncio
+async def test_a_database_that_answers_late_is_read_not_written_over(house, monkeypatch) -> None:
+    await _hold_dropin(house)
+    _reboot(house, monkeypatch)
+    house["db"]["down"] = True
+    late: list = []
+    off_switches.load(settings)
+    await off_switches.load_db(settings)
+    monkeypatch.setattr(off_switches, "on_late_hold", late.extend)
+    await off_switches.save_db()
+    assert "row" in house["db"] and settings.dropin_enabled is True
+    assert off_switches.lost(settings) == ["dropin_enabled"]  # said meanwhile
+    house["db"]["down"] = False
+    await off_switches.save_db()
+    assert settings.dropin_enabled is False and late == ["dropin_enabled"]
+    assert off_switches.lost(settings) == []
+
+
+@pytest.mark.asyncio
+async def test_a_hold_only_the_database_had_is_said_when_dropped(house, monkeypatch) -> None:
+    writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
+    await _hold_dropin(house)
+    _reboot(house, monkeypatch)
+    st = house["env"].stat()
+    os.utime(house["env"], ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    off_switches.load(settings)
+    await off_switches.load_db(settings)
+    assert settings.dropin_enabled is True and off_switches.lost(settings) == ["dropin_enabled"]
+
+
+def test_a_choice_that_loosened_part_way_is_said(house, monkeypatch) -> None:
+    off_switches.load(settings)
+    off_switches.hold("dropin_accept_mode", "ring")
+    _restart(monkeypatch)
+    (house["run"] / "held-off.json").unlink()
+    for path, _ in off_switches.record_paths():
+        path.unlink(missing_ok=True)
+    settings.dropin_accept_mode = "confirm"
+    off_switches.load(settings)
+    assert off_switches.lost(settings) == ["dropin_accept_mode"]
+    settings.dropin_accept_mode = "ring"
+    assert off_switches.lost(settings) == []
+
+
+def test_nothing_shown_or_stored_says_off_while_closed() -> None:
+    api = Path(__file__).resolve().parents[2] / "web" / "backend" / "api"
+    for name in ("chat.py", "chat_documents.py", "chat_letters.py", "chat_doc_jobs.py"):
+        source = (api / name).read_text(encoding="utf-8")
+        assert "ai_on=not " not in source and '"ai": not ' not in source, name
+    assert "egress.stated_policy()" in (api / "music.py").read_text(encoding="utf-8")

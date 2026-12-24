@@ -16,9 +16,10 @@ small regular one owned by this user). It is stamped with ``.env`` as it was:
 one whose line, or whose file, changed since is ignored, and every write of
 ``.env`` here ends the hold on what it wrote (:func:`env_written`).
 
-**When nothing durable takes it**, an empty file per setting is left where
-one can be (a full disk usually still takes a name). A later start that finds
-such a mark and no record says so until an admin dismisses it (:func:`lost`).
+**Marks.** Each held setting also leaves an empty file (a full disk usually
+still takes a name), removed only when the setting is saved or decided again.
+A start that finds a mark and holds nothing for it says so until an admin
+dismisses it (:func:`lost`).
 
 Some settings are read from ``.env`` itself, partly by the web process (the
 internet answer: :mod:`domovoi.egress`, also as the update unit's script
@@ -121,6 +122,10 @@ _record_seq = 0
 _kept = ""                        # "all", "restart" or "" (see kept())
 _db_ok = False                    # the database holds the current record
 _db_dirty = False                 # ...or has not been told of a change
+_db_unread = False                # its copy hasn't been read since the start
+_settings: Any = None             # the core's, from load()
+#: The core's: called with the names a late read of the database held.
+on_late_hold: Any = None
 _retry_task: "asyncio.Task[None] | None" = None
 
 
@@ -206,8 +211,10 @@ def _put(name: str, value: object) -> bool:
     if not _safe(name, value) or (name in _HELD and _HELD[name] == value):
         return False
     _HELD[name] = value
-    if _owner and name not in _ENV_AT:
-        _ENV_AT[name] = _env_value(name)
+    if _owner:
+        if name not in _ENV_AT:
+            _ENV_AT[name] = _env_value(name)
+        _mark(name, value)
     return True
 
 
@@ -440,7 +447,6 @@ def write_record() -> None:
                 except OSError:
                     pass
     _kept = "all" if any(written) else "restart" if written else ""
-    _mark_unkept()
 
 
 # ─── The database's copy ──────────────────────────────────────────────────
@@ -460,8 +466,14 @@ async def save_db() -> None:
     """The core: put what is held in the database too, when it changed. A
     database that doesn't answer is tried again at the next change or try."""
     global _db_ok, _db_dirty
-    if not _owner or not _db_dirty:
+    if not _owner:
         return
+    if _db_unread:  # never write over a copy this process hasn't read
+        await load_db(_settings)
+        return
+    if not _db_dirty:
+        return
+    seq = _SEQ
     try:
         if _HELD:
             await asyncio.wait_for(_db_run(
@@ -474,87 +486,118 @@ async def save_db() -> None:
     except Exception as e:  # noqa: BLE001 - the files still have it
         log.debug("held settings: the database didn't take them: %s", e)
         return
-    _db_ok, _db_dirty = bool(_HELD), False
-    _mark_unkept()
+    if seq == _SEQ:  # nothing changed while it was being written
+        _db_ok, _db_dirty = bool(_HELD), False
 
 
 async def load_db(settings: Any) -> None:
-    """The core, once the database answers: hold what its copy holds, unless
-    a file on this machine is newer."""
-    global _record_seq, _db_dirty
+    """The core, once the database answers: hold what its copy holds as well.
+    Both copies only turn things off, and a stale entry is dropped by its
+    stamp, so they are added together."""
+    global _record_seq, _db_dirty, _db_unread
+    if not _owner:
+        return
     try:
         row = await asyncio.wait_for(
             _db_run("SELECT value FROM household_settings WHERE key = :k", {"k": _DB_KEY}), _DB_TIMEOUT_SEC)
         value = row[0] if row else None
         parsed = _parse(json.loads(value) if isinstance(value, str) else value)
-    except Exception as e:  # noqa: BLE001 - the files were read already
+    except Exception as e:  # noqa: BLE001 - read again at the next try
         log.debug("held settings: the database's copy couldn't be read: %s", e)
+        _db_unread = True
         return
-    if parsed is not None and parsed[0] >= _record_seq:
-        _record_seq = parsed[0]
+    late, _db_unread = _db_unread, False
+    added: list[str] = []
+    if parsed is not None:
+        _record_seq = max(_record_seq, parsed[0])
         for name, (off, before) in _still_wanted(parsed[1], parsed[2]).items():
+            if name in _HELD:
+                continue
             _HELD[name] = off
             _ENV_AT[name] = before
+            _mark(name, off)
             setattr(settings, name, off)
+            added.append(name)
+        for name, entry in parsed[1].items():  # held once, dropped: say so
+            if name not in _HELD and isinstance(entry, dict):
+                _mark(str(name), entry.get("value"))
+    if added:
         _changed()
     else:
         _db_dirty = row is not None or bool(_HELD)  # bring it up to date
     await save_db()
+    if added and late and on_late_hold is not None:
+        on_late_hold(added)
 
 
-# ─── Marks: an off nothing durable took ───────────────────────────────────
+# ─── Marks ────────────────────────────────────────────────────────────────
 
 
 def _mark_names() -> tuple[str, ...]:
     return (*SAFE_BOOL, *SAFER_ORDER, _INTERNET)
 
 
-def _mark_paths(name: str) -> list[Path]:
-    return [path.parent / (("." if path.name.startswith(".") else "") + _MARK + name)
+def _mark_values(name: str) -> tuple[str, ...]:
+    """What a mark of ``name`` carries in its file name: a choice's value."""
+    return SAFER_ORDER[name][1:] if name in SAFER_ORDER else ("",)
+
+
+def _mark_paths(name: str, value: str) -> list[Path]:
+    tail = name + (f".{value}" if value else "")
+    return [path.parent / (("." if path.name.startswith(".") else "") + _MARK + tail)
             for path, durable in record_paths() if durable]
 
 
 def _unmark(name: str) -> None:
     if name not in _mark_names():
         return
-    for path in _mark_paths(name):
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+    for value in _mark_values(name):
+        for path in _mark_paths(name, value):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
-def _mark(name: str) -> None:
-    if name not in _mark_names():
+def _mark(name: str, value: object) -> None:
+    if name not in _mark_names() or not _safe(name, value):
         return
-    for path in _mark_paths(name):
+    _unmark(name)
+    for path in _mark_paths(name, str(value) if name in SAFER_ORDER else ""):
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NONBLOCK", 0), 0o600))
         except OSError:
             pass
 
 
-def _mark_unkept() -> None:
-    durable = kept() == "all"
-    for name in _HELD:
-        (_unmark if durable else _mark)(name)
+def _looser(name: str, now: object, marked: str) -> bool:
+    """Whether ``now`` is more open than the value the mark was left for."""
+    order = SAFER_ORDER.get(name)
+    if order is None:
+        return not _safe(name, now)
+    return now in order and order.index(str(now)) < order.index(marked)
 
 
 def lost(settings: Any) -> list[str]:
-    """Switched off, never saved and not on any record that lasted: on again."""
+    """Held once and not now, while the setting is more open than it was
+    held at: it is back."""
     return sorted(
         name for name in _mark_names()
-        if name not in _HELD and not _safe(name, getattr(settings, name, None))
-        and any(os.path.lexists(p) for p in _mark_paths(name))
+        if name not in _HELD and any(
+            any(os.path.lexists(p) for p in _mark_paths(name, value))
+            and _looser(name, getattr(settings, name, None), value)
+            for value in _mark_values(name))
     )
 
 
-def dismiss_lost(settings: Any) -> list[str]:
+def dismiss_lost(settings: Any) -> tuple[list[str], list[str]]:
+    """``(put away, still there)``: a mark on a read-only disk stays."""
     names = lost(settings)
     for name in names:
         _unmark(name)
-    return names
+    left = lost(settings)
+    return [n for n in names if n not in left], left
 
 
 def is_owner() -> bool:
@@ -589,17 +632,19 @@ def kept() -> str:
 def load(settings: Any) -> dict[str, Any]:
     """The core, at its start: hold again what the newest record holds, put
     it on ``settings``, and write the record from now on."""
-    global _owner, _record_seq
-    _owner = True
+    global _owner, _record_seq, _settings
+    _owner, _settings = True, settings
     _record_seq, entries, mtime = _newest()
     wanted = _still_wanted(entries, mtime)
     for name, (value, before) in wanted.items():
         _HELD[name] = value
         _ENV_AT[name] = before
+        _mark(name, value)
         setattr(settings, name, value)
     # Held once, not any more: say so unless it is off all the same.
     for name in set(entries) - set(wanted):
-        _mark(str(name))
+        if isinstance(entries[name], dict):
+            _mark(str(name), entries[name].get("value"))
     if entries:
         _changed()  # again in every place (/run is empty after a reboot)
     if _HELD:
@@ -644,7 +689,7 @@ async def before_restart(settings: Any) -> None:
 
 
 async def _retry(lock: asyncio.Lock, settings: Any) -> None:
-    while _HELD:
+    while _HELD or _db_unread:
         await asyncio.sleep(RETRY_SEC)
         async with lock:
             save_held(settings)
@@ -654,7 +699,7 @@ async def _retry(lock: asyncio.Lock, settings: Any) -> None:
 def schedule_retry(lock: asyncio.Lock, settings: Any) -> None:
     """Keep trying to save the held values, under the config lock."""
     global _retry_task
-    if not _HELD or (_retry_task is not None and not _retry_task.done()
+    if not (_HELD or _db_unread) or (_retry_task is not None and not _retry_task.done()
                      and _retry_task.get_loop() is asyncio.get_running_loop()):
         return
     _retry_task = asyncio.get_running_loop().create_task(

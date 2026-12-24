@@ -3376,7 +3376,8 @@ async def _ai_off_first_reply(thread_id: int, row: Any) -> Any:
     line, stored in the row (``stats.ai_off_notice: true``) so the phone
     apps and away chat read it too. Once a thread: only the thread's first
     assistant row, and never twice. Returns the row as it reads now."""
-    if row is None or not _ai_turned_off():
+    # Stored in the chat: only for what the house chose.
+    if row is None or ai_features.stated_enabled():
         return row
     async with session_scope() as s:
         marked = (await s.execute(text(
@@ -3973,7 +3974,7 @@ async def _picture_heads_up(thread_id: int, user_row_id: int | None, question: s
         return None
     prefs = prefs or _docs.HeadsUpPrefs()
     found = _headsup.findings(_headsup.Request(mode="picture", question=question, where="server",
-                                               picture={"blur": min(blurs)}, ai_on=not _ai_turned_off()))
+                                               picture={"blur": min(blurs)}, ai_on=ai_features.stated_enabled()))
     decision = _headsup.decide(found, shown=await _docs.shown_kinds(thread_id), skip=prefs.skip, off=prefs.off,
                                chosen=prefs.chosen)
     if decision.card is None:

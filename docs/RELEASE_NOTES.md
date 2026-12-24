@@ -11,7 +11,8 @@ a way that would otherwise get reported as a bug.
   quieter (internet: No, Friend Houses, calls, AI), now takes effect at once;
   Settings says it isn't saved and Domovoi keeps trying. It stays off through
   a restart where Domovoi could note it down (it says when it couldn't), and
-  Restart asks first. Turning things on still needs the save.
+  Restart asks first. If a restart did put one back, Health says which until an
+  admin dismisses it. Turning things on still needs the save.
 * **The memory extractor switch** (Settings → Advanced → Workers) applies at
   once; it used to need a restart.
 * **Friendships that were never completed are cleared up.** If you accept a

@@ -278,7 +278,7 @@ class Job:
             "elapsed_s": round(time.monotonic() - self.started, 1),
         }
         if self.state == INTERRUPTED:
-            if _docs.ai_turned_off():
+            if not _docs.ai_features.stated_enabled():
                 out["state"], out["line"] = "stopped", "stopped (AI is off)"
             else:
                 out["line"] = "this summary was interrupted — carry on?"
@@ -561,7 +561,7 @@ async def _run(job: Job) -> None:
             # from the next part when it is opened again.
             raise
     except _AiOff:
-        await _finish_stopped(job, ai_off=True)
+        await _finish_stopped(job, ai_off=not _docs.ai_features.stated_enabled())
     except Exception as e:  # noqa: BLE001 — a failed job says so, its notes kept
         from web.backend.api import chat as chat_api
 
@@ -985,7 +985,7 @@ async def doc_speed(chars: int = Query(0, ge=0, le=doc_extract.MAX_TEXT_CHARS * 
     speed = await measured_speed()
     sizes = longdoc.even_chunks(chars) if chars else []
     est = longdoc.estimate_seconds(sizes, speed) if sizes else None
-    return {"ai": not _docs.ai_turned_off(), "model": core_settings.ollama_model,
+    return {"ai": _docs.ai_features.stated_enabled(), "model": core_settings.ollama_model,
             "speed": speed.to_json() if speed else None, "chunk_tokens": longdoc.MAP_CHUNK_TOKENS,
             "parts": len(sizes) or None, "estimate_s": round(est, 1) if est is not None else None}
 

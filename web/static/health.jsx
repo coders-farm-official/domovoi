@@ -1193,8 +1193,10 @@ const HealthDismissLost = () => {
   return (
     <button type="button" className="home-link health-fix health-dismiss-lost"
             onClick={async () => {
-              try { await apiPost('/api/config/held-off/dismiss', {}); setGone(true); }
-              catch { setFailed(true); }
+              try {
+                const res = await apiPost('/api/config/held-off/dismiss', {});
+                if (res && res.left && res.left.length) setFailed(true); else setGone(true);
+              } catch { setFailed(true); }
             }}>
       {failed ? 'try dismiss again' : 'dismiss'}
     </button>
