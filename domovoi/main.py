@@ -5205,7 +5205,7 @@ class _FhSettingsBody(BaseModel):
     invite_days: int | None = None
     max_friends: int | None = None
     # The admin said yes to the more-than-one-address warning, and, above
-    # the tested number, to the second one too.
+    # the old limit of 150, to the second one too.
     confirm_many_friends: bool = False
     accept_untested_friends: bool = False
 

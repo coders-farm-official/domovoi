@@ -89,7 +89,8 @@ async def house(tmp_path, monkeypatch, db_session):
                            schedule_reconcile=lambda: None, reconcile=noop, reconcile_within=noop,
                            apply_soon=noop, schedule_deliveries=lambda: None,
                            pairing_onion=lambda: bytes([7]) * 32,
-                           spawn=lambda coro, name: coro.close())
+                           spawn=lambda coro, name: coro.close(),
+                           listener_files_soon=lambda: None)
     for mod in (presence, fr, fm):
         monkeypatch.setattr(mod, "_service", lambda: fake)
 

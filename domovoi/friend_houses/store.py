@@ -622,15 +622,21 @@ async def patch_settings(s: AsyncSession, changes: dict[str, Any] | None = None,
     )
 
 
+async def lock_settings(s: AsyncSession) -> Any:
+    """Lock the settings row (made if there is none) until the transaction
+    ends; returns it. Take it before reading anything a change depends on."""
+    await s.execute(
+        text("INSERT INTO household_settings (key, value) VALUES (:k, CAST('{}' AS jsonb)) "
+             "ON CONFLICT (key) DO NOTHING"), {"k": SETTINGS_KEY})
+    return (await s.execute(text("SELECT value FROM household_settings WHERE key = :k FOR UPDATE"),
+                            {"k": SETTINGS_KEY})).first()
+
+
 async def update_setting(s: AsyncSession, key: str, change: Callable[[Any], Any]) -> Any:
     """Read one key and write ``change(old)`` with the row locked until the
     transaction ends, so two of these never lose each other's work. ``old``
     is None when there is none; a result of None removes the key."""
-    await s.execute(
-        text("INSERT INTO household_settings (key, value) VALUES (:k, CAST('{}' AS jsonb)) "
-             "ON CONFLICT (key) DO NOTHING"), {"k": SETTINGS_KEY})
-    row = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k FOR UPDATE"),
-                           {"k": SETTINGS_KEY})).first()
+    row = await lock_settings(s)
     new = change(row[0].get(key) if row and isinstance(row[0], dict) else None)
     if new is None:
         await patch_settings(s, drop=(key,))

@@ -188,15 +188,30 @@ async def test_a_damaged_stored_value_falls_back_or_is_clamped(house) -> None:
 # ─── two at once, against the real database ──────────────────────────────
 
 
+async def _blocked() -> int:
+    """How many connections to this database are waiting on a lock. A new
+    session each time: a transaction sees one snapshot of the view."""
+    async with presence._db() as s:
+        return (await s.execute(text(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND wait_event_type = 'Lock'"))).scalar()
+
+
 async def _at_once(lock_sql: str, *calls) -> list:
     """Start every call while another transaction holds the row they all need,
-    then let it go: each has read as much as it reads before locking by then,
-    so a check or a read made before the lock is stale. Deterministic."""
+    and let it go only once Postgres says every one is waiting on a lock: each
+    has then read as much as it reads before locking, so a check or a read made
+    before the lock is stale."""
     async with presence._db() as holder:
         assert (await holder.execute(text(lock_sql))).first() is not None
         tasks = [asyncio.create_task(c) for c in calls]
-        await asyncio.sleep(1.5)
-        assert not any(t.done() for t in tasks), [t.exception() for t in tasks if t.done()]
+        for _ in range(200):
+            if await _blocked() >= len(tasks):
+                break
+            assert not any(t.done() for t in tasks), [t.exception() for t in tasks if t.done()]
+            await asyncio.sleep(0.1)
+        else:
+            raise AssertionError("not every call reached a lock")
     return await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 30)
 
 
@@ -279,6 +294,29 @@ async def test_one_refused_value_saves_none_of_them(house, bad) -> None:
     good = {"max_friends": 50, "house_name": "New", "invite_days": 5}
     await _refused(400, **{**good, **bad})
     assert (await _most(), await fr.house_name(), await fr.invite_days_default()) == (42, "Kept", 3)
+
+
+@requires_db
+async def test_a_request_declined_while_an_accept_waits_makes_no_friend(house) -> None:
+    asker = fid.create(house.tmp / "in" / "house-keys.json")
+    async with presence._db() as s:
+        await store.insert_request(
+            s, id="rin", direction="in", state="waiting", house_key=asker.house_key,
+            session_key=asker.session_key,
+            statement=asker.address_statement(bytes([1]) * 32, int(time.time())).to_bytes(),
+            their_name="In", code="123456", invite_id="1" * 32, reach_private=bytes([1]) * 32, days=5)
+    async with presence._db() as holder:
+        await holder.execute(text(_PLACES_LOCK))
+        task = asyncio.create_task(fr.accept("rin", local_name="In"))
+        for _ in range(200):
+            if await _blocked():
+                break
+            await asyncio.sleep(0.1)
+        async with presence._db() as s:
+            await store.delete_request(s, "rin")
+    with pytest.raises(fr.FriendingError, match="isn't waiting"):
+        await asyncio.wait_for(task, 30)
+    assert await _count() == 0
 
 
 # ─── the update (V128) ────────────────────────────────────────────────────
