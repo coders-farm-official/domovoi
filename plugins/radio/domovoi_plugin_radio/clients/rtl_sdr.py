@@ -103,7 +103,9 @@ def listener_host(stream_base: str, bind_host: str = "",
         return _LOOPBACK
     ip = _ip_of(candidate)
     if ip is not None:
-        return str(ip)
+        # A link-local address is only usable with its zone.
+        zone = candidate.strip("[]").partition("%")[2]
+        return f"{ip}%{zone}" if zone and ip.version == 6 else str(ip)
     try:
         resolved = resolve(candidate)
         if is_wildcard_host(resolved):

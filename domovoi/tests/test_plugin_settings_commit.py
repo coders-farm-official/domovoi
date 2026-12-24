@@ -272,3 +272,22 @@ def test_the_radio_proxy_encodes_the_state(monkeypatch) -> None:
     assert client.post("/fcc-import", params={"state": "CO&x=1#y ../"}).status_code == 200
     assert client.post("/fcc-import", params={"state": "CO"}).status_code == 200
     assert sent == ["fcc-import?state=CO%26x%3D1%23y+..%2F", "fcc-import?state=CO"]
+
+
+def test_a_problem_report_knows_a_plugin_secret_as_typed(tmp_path, monkeypatch) -> None:
+    from domovoi.help_desk import known
+
+    monkeypatch.setattr(known.Path, "home", classmethod(lambda cls: tmp_path))
+    env = tmp_path / ".domovoi" / "plugins" / "demo.env"
+    env.parent.mkdir(parents=True)
+    typed = ["abc\\def12345", "tok${x}en12345", "ends12345\\", "it's$ecret123", 'qu"ote12345']
+    writer.write_env_values({f"demo_{i}_token": v for i, v in enumerate(typed)}, env_path=env)
+    assert set(typed) <= set(known.secret_values())
+
+    registry = PluginConfigRegistry()
+    registry.register("demo", _Demo, SPECS, env_file=tmp_path / "other.env")
+    registry.write_values("demo", {"token": "held-only-in-memory"})
+    from domovoi.plugins_runtime import config_bridge
+
+    monkeypatch.setattr(config_bridge, "PLUGIN_CONFIG", registry)
+    assert "held-only-in-memory" in known.secret_values()

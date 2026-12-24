@@ -21,7 +21,9 @@ and every reader here), Docker Compose (``${...}`` substitution in
 ``docker-compose.yml``; it parses every line, so no line may be one it
 rejects), and two line readers for keys the dashboard doesn't take free
 text for (``scripts/linux/db-diagnostics.sh``; the fallback in
-``apply-update.sh``). A plugin's ``<slug>.env``: python-dotenv only.
+``apply-update.sh``); ``env_bootstrap.env_values`` (quotes stripped,
+nothing unescaped) for provision.sh's managed keys. A plugin's
+``<slug>.env``: python-dotenv only.
 
 Note on precedence: pydantic-settings reads a real OS environment variable
 AHEAD of the ``.env`` file. If a field is also exported in the process
@@ -49,7 +51,7 @@ _BARE = re.compile(r"[\w./:,@%+=-]+")
 
 def _format_value(value: object) -> str:
     """Render a Python value as a .env right-hand side that python-dotenv
-    reads back exactly, and Docker Compose and a shell don't expand or run.
+    reads back exactly, and that Compose parses.
 
     * nothing special in it: bare;
     * a ``$``, a backtick or a backslash at the end: single-quoted, where
@@ -58,11 +60,15 @@ def _format_value(value: object) -> str:
       variable with no name, which is unset, so its default: a ``$``);
     * anything else: double-quoted, with ``\\`` and ``"`` escaped.
 
+    Compose and a shell read ``${`` and an end backslash back as the
+    escapes above, not the value: Compose substitutes only keys the
+    dashboard can't set, and only two macOS tests source the file.
+
     A closing quote never follows a backslash: python-dotenv then reads on
     into the lines below, to the next quote in the file. Backslashes at the
     end are written as that same default, ``${:-\\}``. A single-quoted ``'``
-    is ``\'`` (python-dotenv and Compose read it; a shell that sources the
-    file would not)."""
+    is ``\'``: python-dotenv and Compose read it, but a shell that sources
+    the file ends the string there and would run what follows."""
     if isinstance(value, bool):
         return "true" if value else "false"
     s = str(value)
