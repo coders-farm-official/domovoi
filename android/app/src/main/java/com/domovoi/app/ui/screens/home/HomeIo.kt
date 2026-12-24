@@ -85,10 +85,11 @@ internal object HomeApi {
         )
     }
 
-    /** Say something in every room; the answer lists the rooms that took it. */
-    suspend fun announceAll(api: ApiClient, message: String): List<String> =
+    /** Say something in every room; the answer lists the rooms that took it,
+     *  and those that will hear it after their call. */
+    suspend fun announceAll(api: ApiClient, message: String): HomeAnnounceResult =
         api.post("/api/satellites/announce-all", buildJsonObject { put("message", message) })
-            .decode<HomeAnnounceResult>().announced_to
+            .decode<HomeAnnounceResult>()
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 }
@@ -117,13 +118,34 @@ internal fun stopAllToast(total: Int, outcome: StopOutcome): String {
     }
 }
 
+/** After a room's name: its speaker is on a call, and the server holds the
+ *  line until the call ends (at most 30 minutes; `after_call`). */
+internal const val ANNOUNCE_ROOM_ON_CALL =
+    "is on a call. It will be said there after the call, within 30 minutes"
+
+/** Before the list of such rooms, after a broadcast's own toast. */
+internal const val ANNOUNCE_ROOMS_ON_CALL =
+    "On a call, so it will be said there after the call, within 30 minutes:"
+
 /** An honest announce toast: a 200 can still mean dead connections under
- *  the server's active-sessions map, so it reads the rooms that took it. */
-internal fun announceToast(delivered: List<String>, onlineCount: Int): String = when {
-    delivered.isEmpty() -> "broadcast queued but no rooms accepted it (dead connections?)"
-    delivered.size < onlineCount ->
-        "broadcast partial — ${delivered.size}/$onlineCount reached (${delivered.joinToString(", ")})"
-    else -> "broadcasted to ${plural(delivered.size, "room")}"
+ *  the server's active-sessions map, so it reads the rooms that took it,
+ *  and names those that hear it after their call ([afterCall]; an older
+ *  server sends none). */
+internal fun announceToast(delivered: List<String>, onlineCount: Int, afterCall: List<String> = emptyList()): String {
+    val said = when {
+        delivered.isEmpty() -> return "broadcast queued but no rooms accepted it (dead connections?)"
+        delivered.size < onlineCount ->
+            "broadcast partial — ${delivered.size}/$onlineCount reached (${delivered.joinToString(", ")})"
+        else -> "broadcasted to ${plural(delivered.size, "room")}"
+    }
+    return if (afterCall.isEmpty()) said else "$said. $ANNOUNCE_ROOMS_ON_CALL ${afterCall.distinct().joinToString(", ")}"
+}
+
+/** One room's announce toast. */
+internal fun announceRoomToast(room: String, delivered: List<String>, afterCall: List<String>): String = when {
+    room in afterCall -> "$room $ANNOUNCE_ROOM_ON_CALL"
+    room in delivered -> "announced to $room"
+    else -> "$room accepted the request but didn't play — connection may be dead"
 }
 
 /** A `satellites.wifi.changed` payload: room → its new Wi-Fi report.

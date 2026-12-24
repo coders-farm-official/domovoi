@@ -1,0 +1,166 @@
+package com.domovoi.app.roommode
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.concurrent.thread
+
+/** One turn per wake word, the phone's side, against the frames in
+ *  docs/uml/satellite-fixtures.json `room_turns` (the core's and the Pi's
+ *  tests read them too). */
+class WakeClaimTest {
+    private val turns: JsonObject by lazy {
+        val path = System.getProperty("domovoi.satellite.fixtures")
+            ?: File(System.getProperty("domovoi.repo.dir") ?: "../..", "docs/uml/satellite-fixtures.json").path
+        (Json.parseToJsonElement(File(path).readText()) as JsonObject)["room_turns"]!!.jsonObject
+    }
+
+    private fun frame(name: String) = RoomProtocol.parse(turns[name]!!.toString())
+    private fun grant(name: String) = frame(name) as RoomProtocol.ServerFrame.WakeGrant
+
+    @Test fun thePhonesFramesAreTheFixtures() {
+        assertEquals(turns["claim"], RoomProtocol.wakeClaim(7, "hey_jarvis", 0.91f, -52.04))
+        assertEquals(turns["quiet_end"], RoomProtocol.quietEnd(3, 52, WakeClaim.STOPPED))
+        val start = RoomProtocol.utteranceStart("wake_word", 1, 0, null, 0.91f, "hey_jarvis", claim = 7)
+        for ((k, v) in turns["owner_utterance_start"]!!.jsonObject) assertEquals(k, v, start[k])
+        // A follow-up never carries the claim; no floor is null.
+        assertFalse("claim" in RoomProtocol.utteranceStart("followup", 2, 0, null, claim = 7))
+        assertEquals(JsonNull, RoomProtocol.wakeClaim(1, "hey_jarvis", null, null)["floor_dbfs"])
+        assertEquals("0.0", RoomProtocol.wakeClaim(1, "hey_jarvis", null, null)["score"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun theCoresFramesAreRead() {
+        assertEquals(RoomProtocol.ServerFrame.WakeGrant(7, quiet = false), grant("grant_owner"))
+        assertEquals(RoomProtocol.ServerFrame.WakeGrant(3, quiet = true, streamMs = 2000), grant("grant_quiet"))
+        assertEquals(RoomProtocol.ServerFrame.CaptureKeep(3), frame("capture_keep"))
+        assertEquals(RoomProtocol.ServerFrame.EndCapture(null, 3), frame("end_capture_quiet"))
+    }
+
+    @Test fun aServerThatDoesNotKnowTheMessageIsNeverSentIt() {
+        for (f in listOf(RoomProtocol.wakeClaim(1, "w", 0.9f, null), RoomProtocol.quietEnd(1, 0, "limit"))) {
+            assertFalse(RoomProtocol.maySend(f, setOf("speech_pause", "health")))
+            assertTrue(RoomProtocol.maySend(f, setOf(WakeClaim.ABILITY)))
+        }
+    }
+
+    @Test fun theAnswerDecidesAsThePiDoes() {
+        assertEquals(WakeClaim.Role.OWNER, WakeClaim.decide(null).role)
+        assertTrue(WakeClaim.decide(null).failedOpen)
+        assertEquals(WakeClaim.Role.OWNER, WakeClaim.decide(grant("grant_owner")).role)
+        val q = WakeClaim.decide(grant("grant_quiet"))
+        assertEquals(WakeClaim.Role.QUIET, q.role)
+        assertEquals(66, q.streamFrames)
+        fun quiet(ms: Int) = WakeClaim.decide(RoomProtocol.ServerFrame.WakeGrant(1, true, ms))
+        assertEquals(WakeClaim.Role.STAND_DOWN, quiet(0).role)
+        assertEquals(WakeClaim.Role.STAND_DOWN, quiet(-5).role)
+        assertEquals(WakeClaim.MAX_STREAM_MS / 30, quiet(600_000).streamFrames)
+        assertEquals(150L, WakeClaim.FAIL_OPEN_MS)
+    }
+
+    @Test fun theFloorIsTheMedianBeforeThePhrase() {
+        // 66 frames of room, then the 30 frames of the wake phrase, left out.
+        val levels = List(33) { -60.0 } + List(33) { -40.0 } + List(30) { -10.0 }
+        assertEquals(-60.0, WakeClaim.floorDbfs(levels)!!, 1e-9)
+        assertNull(WakeClaim.floorDbfs(List(30) { -50.0 }))
+        assertNull(WakeClaim.floorDbfs(List(19) { -50.0 } + List(30) { -10.0 }))
+        // Digital silence is no level.
+        assertNull(WakeClaim.floorDbfs(List(66) { -120.0 } + List(30) { -10.0 }))
+        assertEquals(96, WakeClaim.PRE_WAKE_FRAMES)
+    }
+
+    @Test fun aGrantWakesTheWaitingClaim() {
+        val book = ClaimBook()
+        val claim = book.open()
+        val t = thread { Thread.sleep(20); book.onGrant(RoomProtocol.ServerFrame.WakeGrant(claim, false)) }
+        assertEquals(false, book.await(claim, 2_000)?.quiet)
+        t.join()
+        assertEquals(claim + 1, book.open())
+    }
+
+    @Test fun noGrantFailsOpenAndALateQuietRevokesTheTurn() {
+        val book = ClaimBook()
+        val claim = book.open()
+        assertNull(book.await(claim, 10))
+        assertFalse(book.revoked(claim))
+        // Another claim's grant, or a late `owner`, changes nothing.
+        assertNull(book.onGrant(RoomProtocol.ServerFrame.WakeGrant(claim + 5, true)))
+        assertNull(book.onGrant(RoomProtocol.ServerFrame.WakeGrant(claim, false)))
+        assertEquals(claim, book.onGrant(RoomProtocol.ServerFrame.WakeGrant(claim, true, 2000)))
+        assertTrue(book.revoked(claim))
+        // A revoked turn is no quiet stream.
+        assertFalse(book.onKeep(claim))
+    }
+
+    @Test fun keepAndStopReachOnlyTheQuietStreamTheyName() {
+        val book = ClaimBook()
+        val claim = book.open()
+        val t = thread { Thread.sleep(20); book.onGrant(RoomProtocol.ServerFrame.WakeGrant(claim, true, 2000)) }
+        assertEquals(true, book.await(claim, 2_000)?.quiet)
+        t.join()
+        assertFalse(book.onKeep(claim + 1))
+        assertFalse(book.onEndCapture(null))
+        assertFalse(book.kept)
+        assertTrue(book.onKeep(claim))
+        assertTrue(book.kept)
+        assertTrue(book.onEndCapture(claim))
+        assertTrue(book.stopped)
+        book.endQuiet()
+        assertFalse(book.onKeep(claim))
+    }
+
+    @Test fun theSessionEndingFailsAWaitingClaimOpenAndStopsAQuietStream() {
+        val book = ClaimBook()
+        val claim = book.open()
+        val t = thread { Thread.sleep(20); book.abort() }
+        assertNull(book.await(claim, 5_000))
+        t.join()
+        val next = book.open()
+        val g = thread { Thread.sleep(20); book.onGrant(RoomProtocol.ServerFrame.WakeGrant(next, true, 900)) }
+        book.await(next, 2_000)
+        g.join()
+        book.abort()
+        assertTrue(book.stopped)
+    }
+
+    @Test fun aQuietStreamEndsAtItsLimitUnlessKept() {
+        val s = QuietStream(limit = 3, maxFrames = 100, silenceLimit = 2)
+        repeat(3) {
+            assertNull(s.due(kept = false))
+            assertNull(s.sent(isSpeech = true, kept = false))
+        }
+        assertEquals("limit", s.due(kept = false))
+        // Kept: on past the limit, to the phone's own end of speech.
+        assertNull(s.due(kept = true))
+        assertNull(s.sent(isSpeech = false, kept = true))
+        assertEquals("vad_silence_after_speech", s.sent(isSpeech = false, kept = true))
+        assertEquals(5, s.frames)
+    }
+
+    @Test fun aKeptQuietStreamStopsAtTheLongestCapture() {
+        val s = QuietStream(limit = 1, maxFrames = 2, silenceLimit = 40)
+        repeat(2) { s.sent(isSpeech = false, kept = true) }
+        assertEquals("max_record_seconds", s.due(kept = true))
+    }
+
+    /** The engine claims before it stops the music or makes a sound, and
+     *  only where the core and the room say so. */
+    @Test fun theEngineClaimsBeforeTheChimeAndTheMusicStop() {
+        val repo = System.getProperty("domovoi.repo.dir")?.let(::File)
+        val src = listOfNotNull(
+            repo?.let { File(it, "android/app/src/main/java/com/domovoi/app/roommode/RoomEngine.kt") },
+            File("src/main/java/com/domovoi/app/roommode/RoomEngine.kt"),
+        ).first { it.isFile }.readText()
+        val turn = src.substringAfter("private fun turn(mic").substringBefore("\n    }\n")
+        assertTrue(turn.indexOf("claimWake(") in 0 until turn.indexOf("turnAfterWake("))
+        assertFalse("music.stop()" in turn)
+        assertTrue("ready && roomClaim && WakeClaim.ABILITY in features" in src)
+    }
+}

@@ -314,7 +314,10 @@ data class SatConfigResponse(
 )
 
 @Serializable
-data class AnnounceResult(val announced_to: List<String> = emptyList())
+data class AnnounceResult(
+    val announced_to: List<String> = emptyList(),
+    val after_call: List<String> = emptyList(),
+)
 
 @Serializable
 data class VersionInfo(val sha: String? = null)

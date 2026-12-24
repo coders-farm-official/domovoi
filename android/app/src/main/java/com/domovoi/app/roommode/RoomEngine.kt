@@ -193,6 +193,14 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     @Volatile private var muted = store.muted
     private var uttSeq = 0
     @Volatile private var captureUtt: Int? = null
+    // One turn per wake word ([WakeClaim]): the claims, whether this room
+    // says `claim` (`ready.room`, the `room` frame), and the claim the
+    // running capture was sent with.
+    private val claims = ClaimBook()
+    @Volatile private var roomClaim = false
+    @Volatile private var captureClaim: Int? = null
+    /** Frame levels just before a wake (the listening thread's own). */
+    private val preWake = ArrayDeque<Double>()
     @Volatile private var endCaptureFor: Int? = null
     private val responseStarts = AtomicInteger(0)
     @Volatile private var acceptingAudio = false
@@ -473,7 +481,13 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             is RoomProtocol.ServerFrame.Transcript -> Log.i(TAG, "heard: ${SpokenLog.said(f.text)}")
             is RoomProtocol.ServerFrame.ResponseStart -> onResponseStart(f)
             is RoomProtocol.ServerFrame.ResponseEnd -> onResponseEnd(f)
-            is RoomProtocol.ServerFrame.EndCapture -> if (f.utt != null && f.utt == captureUtt) endCaptureFor = f.utt
+            is RoomProtocol.ServerFrame.EndCapture -> when {
+                f.utt == null && f.claim != null -> claims.onEndCapture(f.claim)
+                f.utt != null && f.utt == captureUtt -> endCaptureFor = f.utt
+                else -> Unit
+            }
+            is RoomProtocol.ServerFrame.WakeGrant -> onWakeGrant(f)
+            is RoomProtocol.ServerFrame.CaptureKeep -> claims.onKeep(f.claim)
             is RoomProtocol.ServerFrame.SetVolume -> {
                 volume.set(f.level)
                 send(RoomProtocol.volumeStatus(volume.level()))
@@ -519,6 +533,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         }
         features = f.features
         roomVoice = f.roomVoice
+        roomClaim = f.room?.claim == true
         ready = true
         readyAt = SystemClock.elapsedRealtime()
         reconnects.incrementAndGet()
@@ -544,7 +559,17 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val before = _status.value.place
         if (before?.roomId != here.roomId) Log.i(TAG, "moved to another room (${here.roomId})")
         store.noteRoom(here)
+        roomClaim = here.claim
         update { it.copy(place = here) }
+    }
+
+    /** A grant that comes after the phone failed open and says `quiet` ends
+     *  that capture (the core drops it anyway). */
+    private fun onWakeGrant(f: RoomProtocol.ServerFrame.WakeGrant) {
+        val late = claims.onGrant(f) ?: return
+        Log.i(TAG, "wake claim $late answered quiet after failing open")
+        val utt = captureUtt
+        if (utt != null && captureClaim == late) endCaptureFor = utt
     }
 
     /** Work off the socket's thread; dropped once the room has stopped. */
@@ -705,6 +730,9 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         ws = null
         ready = false
         features = emptySet()
+        // A claim waiting for its grant fails open; a quiet stream stops.
+        roomClaim = false
+        claims.abort()
         // What the server said about this room is not known any more.
         _feed.value = null
         // No socket, no listen-in.
@@ -1024,8 +1052,11 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         // Our own voice (a reply, an announcement) does not wake us.
         if (speaker.active) {
             if (phase != Phase.SPEAKING) setPhase(Phase.SPEAKING)
+            preWake.clear()
             return false
         }
+        preWake.addLast(dbfs(frame, n))
+        while (preWake.size > WakeClaim.PRE_WAKE_FRAMES) preWake.removeFirst()
         val g = wakeGates(e)
         if (phase == Phase.SPEAKING) {
             setPhase(Phase.LISTENING)
@@ -1057,11 +1088,85 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         wakePeak = null
         wakeFired = null
         try {
-            turnAfterWake(mic, frame, e, firstTrigger, wokeAt, wakeScore, woken)
+            // A room with several satellites: claim the wake and wait for
+            // the answer (at most 150 ms), holding the chime and the music
+            // stop. Only the owner goes on. A phone with no server says so
+            // below, as ever.
+            var claim: Int? = null
+            if (claimsActive()) {
+                val (n, decision) = claimWake(woken ?: wakeWord, wakeScore)
+                if (decision.role != WakeClaim.Role.OWNER) {
+                    quietListen(mic, frame, e, n, decision)
+                    e.wake.reset()
+                    e.vad.reset()
+                    // Back to listening after a second.
+                    gates?.quietFor(SystemClock.elapsedRealtime(), WakeClaim.COOLDOWN_MS)
+                    setPhase(Phase.LISTENING)
+                    return
+                }
+                claim = n
+            }
+            turnAfterWake(mic, frame, e, firstTrigger, wokeAt, wakeScore, woken, claim)
         } finally {
             // Whatever run the gates were in is over with the turn.
             gates?.reset()
+            preWake.clear()
         }
+    }
+
+    /** This wake is claimed: the core lists `wake_claim` and the room says
+     *  `claim`. Otherwise it goes as it always did, with no added delay. */
+    private fun claimsActive(): Boolean = ready && roomClaim && WakeClaim.ABILITY in features
+
+    /** Sends `wake_claim` and waits for its grant; no answer is owning the
+     *  turn. The mic's buffer keeps what is said meanwhile. */
+    private fun claimWake(word: String, score: Float?): Pair<Int, WakeClaim.Decision> {
+        val claim = claims.open()
+        val floor = WakeClaim.floorDbfs(preWake.toList())
+        val sent = send(RoomProtocol.wakeClaim(claim, word, score, floor))
+        val decision = WakeClaim.decide(claims.await(claim, if (sent) WakeClaim.FAIL_OPEN_MS else 0))
+        Log.i(TAG, "wake claim $claim: ${decision.role}" + if (decision.failedOpen && sent) " (no answer in time)" else "")
+        return claim to decision
+    }
+
+    /**
+     * A claim answered `quiet`: no chime, no greeting, no music stop. The
+     * command is streamed as heard, at most `stream_ms` of it, or on to this
+     * phone's own end of speech once the core keeps it (`capture_keep`);
+     * `end_capture` stops it. Then `quiet_end`. Stand down: nothing sent.
+     * Mute stops it, and the mic chip is on while it streams.
+     */
+    private fun quietListen(mic: RoomMic, frame: ShortArray, e: Ears, claim: Int, decision: WakeClaim.Decision) {
+        if (decision.role != WakeClaim.Role.QUIET) return
+        val rules = CaptureRules()
+        val stream = QuietStream(decision.streamFrames, rules.maxFrames, rules.silenceLimit)
+        var reason = WakeClaim.STOPPED
+        e.vad.reset()
+        update { it.copy(micLive = true) }
+        try {
+            while (running && !inCall && !claims.stopped) {
+                val over = stream.due(claims.kept)
+                if (over != null) {
+                    reason = over
+                    break
+                }
+                val n = mic.read(frame)
+                if (n <= 0) break // muted (RoomMic.MUTED), or the mic failed
+                framesThisMinute.incrementAndGet()
+                lastFrameAt = SystemClock.elapsedRealtime()
+                if (!sendAudio(frame, n)) break
+                val ended = stream.sent(isSpeech(frame, n, e.vad), claims.kept)
+                if (ended != null) {
+                    reason = ended
+                    break
+                }
+            }
+        } finally {
+            claims.endQuiet()
+            update { it.copy(micLive = false) }
+        }
+        send(RoomProtocol.quietEnd(claim, stream.frames, reason))
+        Log.i(TAG, "quiet stream $claim ended ($reason) after ${stream.frames} frames")
     }
 
     private fun turnAfterWake(
@@ -1072,6 +1177,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         wokeAt: Long,
         wakeScore: Float?,
         woken: String?,
+        claim: Int?,
     ) {
         pendingMusic = null
         val musicWas = music.playing
@@ -1103,6 +1209,13 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             setPhase(Phase.LISTENING)
             return
         }
+        // Failed open, then the answer came after all, and it is quiet:
+        // another device owns the turn, so this one goes idle.
+        if (claims.revoked(claim)) {
+            e.wake.reset()
+            setPhase(Phase.LISTENING)
+            return
+        }
         val ack = CaptureMachine.ackFields(greeting?.name, ackBeforeCapture = true)
         var trigger = firstTrigger
         var preSpeech: Int? = null
@@ -1114,6 +1227,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             val outcome = capture(
                 mic, frame, e, trigger, if (first) ack else emptyMap(), wakeMs, preSpeech,
                 if (first) wakeScore else null, if (first) woken else null,
+                if (first) claim else null,
             )
             first = false
             wakeMs = null
@@ -1161,6 +1275,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         preSpeech: Int?,
         wakeScore: Float? = null,
         wakeWord: String? = null,
+        claim: Int? = null,
     ): CaptureOutcome {
         val utt = ++uttSeq
         val hints = "speech_pause" in features
@@ -1168,6 +1283,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val started = SystemClock.elapsedRealtime()
         fun clock(): Map<String, Int> = mapOf("sat_ms" to (SystemClock.elapsedRealtime() - started).toInt(), "backlog_ms" to 0)
         captureMark = responseStarts.get()
+        captureClaim = claim
         captureUtt = utt
         endCaptureFor = null
         responseEndSeen = false
@@ -1177,7 +1293,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             captureUtt = null
             return CaptureOutcome.CANCELLED
         }
-        if (!send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord))) {
+        if (!send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))) {
             captureUtt = null
             return CaptureOutcome.DROPPED
         }

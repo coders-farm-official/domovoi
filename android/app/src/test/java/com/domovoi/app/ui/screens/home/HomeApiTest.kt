@@ -143,11 +143,25 @@ class HomeApiTest {
         val r = server.takeRequest()
         assertEquals("/api/satellites/announce-all", r.path)
         assertEquals("dinner's ready", body(r)["message"]!!.jsonPrimitive.content)
-        assertEquals(listOf("kitchen", "office"), heard)
-        assertEquals("broadcasted to 2 rooms", announceToast(heard, 2))
-        assertEquals("broadcast partial — 2/3 reached (kitchen, office)", announceToast(heard, 3))
+        assertEquals(listOf("kitchen", "office"), heard.announced_to)
+        assertEquals(emptyList<String>(), heard.after_call) // an older server
+        assertEquals("broadcasted to 2 rooms", announceToast(heard.announced_to, 2))
+        assertEquals("broadcast partial — 2/3 reached (kitchen, office)", announceToast(heard.announced_to, 3))
         assertEquals("broadcasted to 1 room", announceToast(listOf("kitchen"), 1))
         assertEquals("broadcast queued but no rooms accepted it (dead connections?)", announceToast(emptyList(), 2))
+        assertEquals(
+            "broadcasted to 2 rooms. On a call, so it will be said there after the call, within 30 minutes: office",
+            announceToast(listOf("kitchen", "office"), 2, listOf("office", "office")),
+        )
+        assertEquals(
+            "kitchen is on a call. It will be said there after the call, within 30 minutes",
+            announceRoomToast("kitchen", listOf("kitchen"), listOf("kitchen")),
+        )
+        assertEquals("announced to kitchen", announceRoomToast("kitchen", listOf("kitchen"), emptyList()))
+        assertEquals(
+            "kitchen accepted the request but didn't play — connection may be dead",
+            announceRoomToast("kitchen", emptyList(), emptyList()),
+        )
     }
 
     @Test fun calendarAsksFromLocalMidnight() = runBlocking {
