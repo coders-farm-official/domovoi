@@ -6,6 +6,10 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Casting from the Android app shows the cover** of the song the room is
+  playing, in the player, the notification and the widget (next app
+  release). Buttons answer sooner there and on the dashboard: the room is
+  read again as soon as it has done what you pressed.
 * **Playing in a room, the player now shows the room's song.** On the
   dashboard, after Next, Previous, a song ending, or a change made by voice
   or from another device, the title and cover could stay on the old song

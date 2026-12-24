@@ -32,6 +32,7 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.player.CoverArt
 import com.domovoi.app.player.PlayTarget
+import com.domovoi.app.player.roomCoverPath
 import com.domovoi.app.ui.components.CoverImage
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.Tone
@@ -84,8 +85,12 @@ fun MiniPlayer(onOpenPlayer: () -> Unit) {
                 Modifier.fillMaxWidth().clickable(onClick = onOpenPlayer).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!isRemote && current?.coverPath != null) {
-                    CoverImage(CoverArt.model(current.coverPath, app.api::absolute), 36.dp, corner = 6.dp, holdLast = true)
+                // Casting, the room's song's cover, from the reading the title is from.
+                val cover = (target as? PlayTarget.Room)
+                    ?.let { t -> roomCoverPath(queue, remote?.takeIf { it.roomId == t.roomId }) }
+                    ?: current?.coverPath.takeIf { !isRemote }
+                if (cover != null) {
+                    CoverImage(CoverArt.model(cover, app.api::absolute), 36.dp, corner = 6.dp, holdLast = true)
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(

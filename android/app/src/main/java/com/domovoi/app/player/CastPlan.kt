@@ -253,6 +253,18 @@ object CastPlanner {
 internal fun showsLive(current: PlayItem?, casting: Boolean, remote: RemoteNowPlaying?): Boolean =
     current?.seekable == false && (!casting || (remote?.trackId == null && remote?.durationSec == null))
 
+/**
+ * The cover of the song in the room's reading, as a server path: the same
+ * reading as the title, so they never name two songs. The phone's queue row
+ * when it holds the track (its path carries the cover's version). Null
+ * before a reading and for anything outside the library (a stream), which
+ * has no cover to ask for.
+ */
+internal fun roomCoverPath(queue: List<PlayItem>, remote: RemoteNowPlaying?): String? {
+    val id = remote?.trackId ?: return null
+    return queue.firstOrNull { it.kind == PlayKind.Library && it.id == id }?.coverPath ?: CoverArt.libraryPath(id)
+}
+
 /** See [CastPlanner.handBack]. */
 data class HandBack(val index: Int, val positionSec: Double?)
 

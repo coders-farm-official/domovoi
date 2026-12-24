@@ -43,6 +43,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicInteger
 
 /** An item the engine is about to play and hasn't loaded any of yet. */
@@ -1074,10 +1075,54 @@ class PlayerController(
     //  - The new room is told first; the old player is silenced only once
     //    it has taken the queue, so a failed cast changes nothing.
     private fun roomAction(action: String, roomId: String) {
+        // A reading asked before the press says nothing about after it.
+        dropReadingsAsked()
         scope.launch(Dispatchers.IO) {
             runCatching { api.post(roomActionPath(action, roomId)) }
+            rereadRoom(roomId)
         }
     }
+
+    /** Numbers the readings of the cast room as they are asked for; also the
+     *  lock for [roomReadFloor]. */
+    private val roomReadSeq = AtomicLong()
+
+    /** Readings asked at or before this one are no longer shown. */
+    private var roomReadFloor = 0L
+
+    /** The server the cast went to; only it is asked about the room. */
+    @Volatile private var castServer = ""
+
+    private fun dropReadingsAsked() = synchronized(roomReadSeq) { roomReadFloor = roomReadSeq.get() }
+
+    /** Read [roomId] and show it, unless a newer reading or a button press
+     *  came meanwhile, or the cast moved on. */
+    private suspend fun readAndShow(roomId: String, server: String) {
+        val asked = roomReadSeq.incrementAndGet()
+        val reading = readRoom(roomId, onlyTo = server) ?: return
+        synchronized(roomReadSeq) {
+            if (asked > roomReadFloor && (_target.value as? PlayTarget.Room)?.roomId == roomId) {
+                roomReadFloor = asked
+                _remote.value = reading
+            }
+        }
+    }
+
+    /**
+     * [roomId] has just done something asked of it (a button, a queue row):
+     * read it now instead of at the next 2 s poll. Nothing unless this phone
+     * is casting there.
+     */
+    fun rereadRoom(roomId: String) {
+        if ((_target.value as? PlayTarget.Room)?.roomId != roomId) return
+        dropReadingsAsked()
+        val server = castServer
+        scope.launch(Dispatchers.IO) { readAndShow(roomId, server) }
+    }
+
+    /** The room song's cover as the notification and the widget load it. */
+    fun roomArtworkUrl(remote: RemoteNowPlaying?): String? =
+        CoverArt.sized(CoverArt.model(roomCoverPath(_queue.value, remote), api::absolute), CoverSize.XL)
 
     /**
      * The same, waited for: whether the room DID it. A non-2xx is a no —
@@ -1351,12 +1396,12 @@ class PlayerController(
      */
     private fun startRemotePoll(roomId: String, server: String) {
         remotePollJob?.cancel()
+        castServer = server
+        // A (re-)cast: what was asked before it is the old queue's.
+        dropReadingsAsked()
         remotePollJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                readRoom(roomId, onlyTo = server)?.let { reading ->
-                    // A poll that lands after the cast moved on is dropped.
-                    if ((_target.value as? PlayTarget.Room)?.roomId == roomId) _remote.value = reading
-                }
+                readAndShow(roomId, server)
                 delay(2000)
             }
         }
@@ -1385,7 +1430,7 @@ class PlayerController(
             // without the ExoPlayer knowing, so say so whenever they do.
             scope.launch {
                 combine(_target, _remote) { t, r ->
-                    listOf(t, r?.roomId, r?.state, r?.title, r?.artist)
+                    listOf(t, r?.roomId, r?.state, r?.title, r?.artist, r?.trackId)
                 }.distinctUntilChanged().collect { p.refresh() }
             }
         }
