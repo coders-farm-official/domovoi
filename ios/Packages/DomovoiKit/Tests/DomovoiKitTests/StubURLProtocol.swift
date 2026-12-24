@@ -179,12 +179,8 @@ final class StubURLProtocol: URLProtocol {
     }
 
     override func startLoading() {
-        if Self.isFromAnEarlierCase(self.request) {
-            Self.refused.add(1, ordering: .sequentiallyConsistent)
-            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
-            return
-        }
         var request = self.request
+        let stamp = request.value(forHTTPHeaderField: Self.caseHeader)
         request.setValue(nil, forHTTPHeaderField: Self.caseHeader)
         var recordedCopy = request
         recordedCopy.httpBody = Self.body(of: request)
@@ -200,18 +196,38 @@ final class StubURLProtocol: URLProtocol {
         // This is the same rule the library itself follows — `StateSocket`
         // runs every injected closure outside `state.withLock` — and it is
         // why a test may hold a request open at all.
-        let decided = Self.script.withLock { script -> (@Sendable (URLRequest) -> Answer)? in
+        //
+        // **The case check, the recording and the taking of a queued answer
+        // are ONE critical section.** They used to be three steps, and a
+        // straggler from the previous case could pass the check, lose the
+        // CPU while the next case started, reset the script and queued its
+        // answers, and then land: recorded as request `[0]` of the new case
+        // and answering with the new case's first queued answer. The
+        // redirect tests, which read `recorded[1]` and queue two answers,
+        // saw the real first request one place late and failed at random.
+        // Here the case counter is read under the same lock the reset takes,
+        // so a request either belongs to the log it is written into or is
+        // refused without touching it.
+        enum Verdict { case refused, dispatch(@Sendable (URLRequest) -> Answer), queued(Answer) }
+        let verdict = Self.script.withLock { script -> Verdict in
+            if let stamp, let made = Int(stamp),
+               made != Self.currentCase.load(ordering: .sequentiallyConsistent) {
+                return .refused
+            }
             script.recorded.append(recordedCopy)
-            if let dispatch = script.dispatch { return dispatch }
-            return nil
+            if let dispatch = script.dispatch { return .dispatch(dispatch) }
+            return .queued(script.queued.isEmpty ? Answer.json("{}") : script.queued.removeFirst())
         }
         let answer: Answer
-        if let decided {
+        switch verdict {
+        case .refused:
+            Self.refused.add(1, ordering: .sequentiallyConsistent)
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        case .dispatch(let decided):
             answer = decided(request)
-        } else {
-            answer = Self.script.withLock { script -> Answer in
-                script.queued.isEmpty ? Answer.json("{}") : script.queued.removeFirst()
-            }
+        case .queued(let queued):
+            answer = queued
         }
         guard let client, let url = request.url else { return }
 
