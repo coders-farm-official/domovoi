@@ -203,6 +203,14 @@ struct ChatView: View {
         .onChange(of: model.deviceKeyTick) { _, _ in
             chat?.deviceKeyChanged()
         }
+        // The at-home "Not sent" screen is for one house and one set of keys:
+        // another house, keys turned off or set up again, a rebuilt shell or
+        // another person closes it.
+        .onChange(of: model.inputs.serverURL) { _, _ in
+            if unsentOpen != nil { model.away.controller.serverChanged(); unsentOpen = nil }
+        }
+        .onChange(of: model.away.enrolled) { _, _ in unsentOpen = nil }
+        .onChange(of: model.rebuildEpoch) { _, _ in unsentOpen = nil }
         .onChange(of: model.inputs.serverURL) { _, _ in
             guard visible else { return }
             chat?.serverChanged()

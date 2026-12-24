@@ -33,6 +33,9 @@ struct AwayChatView: View {
     @State private var chat: ChatModel?
     /// The line to open once the link is up (at home only).
     @State private var opening: AwayUnsentChat?
+    /// At home: the conversation has been open (so its closing, by a wipe or a
+    /// change of person, ends this screen).
+    @State private var wasOpen = false
     @State private var typed = ""
     @State private var picture: AwayPicture?
     @State private var photoItem: PhotosPickerItem?
@@ -110,7 +113,12 @@ struct AwayChatView: View {
         }
         // The asking device changed (``PersonScope``): the words and the
         // picture held for the next send were for the old one.
+        .onChange(of: chat?.conversationOpen) { _, open in
+            guard atHomeOpening != nil else { return }
+            if open == true { wasOpen = true } else if wasOpen { onBack() }
+        }
         .onChange(of: chat?.identityTick) { _, _ in
+            if atHomeOpening != nil { onBack() }
             typed = ""
             picture = nil
             photoItem = nil

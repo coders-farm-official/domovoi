@@ -124,7 +124,13 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertTrue(r.model.send("need milk"))
         let tried = await awayEventually { !link.attempts.isEmpty }
         XCTAssertTrue(tried)
-        await idle(r)
+        // The mark is made by `writing()` right after the attempt is noted: wait for it, not for a queue turn.
+        var marked = false
+        for _ in 0..<400 where !marked {
+            await idle(r)
+            marked = await kept(r).first?.writtenAt != nil
+            if !marked { try? await Task.sleep(for: .milliseconds(5)) }
+        }
         let saved = await kept(r)
         XCTAssertEqual(saved.map(\.text), ["need milk"])
         XCTAssertEqual(saved.first?.clientId, link.attempts.first?.id, "kept under the id the house sees")
@@ -748,5 +754,80 @@ final class AwayOutboxModelTests: XCTestCase {
         c.chatOpenedForUnsentAtHome()
         XCTAssertFalse(c.running)
         XCTAssertNil(c.link)
+    }
+
+    // MARK: at home: another house, a wipe, a missed close
+
+    private static let otherServer = "http://192.168.1.30:6369"
+    private var otherHouse: FakeAwayHouse?
+
+    private func keepOther(_ keys: AwayKeyStore) async {
+        keys.keep(await fakeEnrolment(house: otherHouse ?? FakeAwayHouse(), server: Self.otherServer))
+    }
+
+    /// Keys for the first house and a saved house that can be switched. (The
+    /// phone holds one enrolment: the other house's keys are `keepOther`.)
+    private func twoHouses() async -> (AwayKeyStore, AwayChatController, Locked<String>) {
+        let house = FakeAwayHouse()
+        let keys = AwayKeyStore()
+        keys.keep(await fakeEnrolment(house: house, server: Self.server))
+        otherHouse = house
+        let saved = Locked(Self.server)
+        let c = AwayChatController(keys: keys, transport: OrderedTransport(house: house), version: "1.6.0",
+                                   server: { saved.withLock { $0 } }, stopDelay: 0.05)
+        return (keys, c, saved)
+    }
+
+    func testAtHomeSwitchingHouseClosesTheScreenAndStartsNothingForTheOther() async {
+        let (keys, c, saved) = await twoHouses()
+        c.chatOpenedForUnsentAtHome()
+        XCTAssertTrue(c.running)
+        saved.withLock { $0 = Self.otherServer }
+        await keepOther(keys)   // the other house has keys of its own
+        c.serverChanged()
+        XCTAssertFalse(c.unsentAtHome)
+        let stopped = await awayEventually { !c.running }
+        XCTAssertTrue(stopped)
+        // A later look at the rule (the app leaving and returning) never starts Tor for the other house.
+        c.activeChanged(false)
+        c.activeChanged(true)
+        XCTAssertFalse(c.running, "the other house has keys, but nobody opened its screen")
+        XCTAssertNil(c.link)
+    }
+
+    func testAtHomeTheRuleItselfNeverRunsForAnotherHouseThanTheScreenWasOpenedFor() async {
+        let (keys, c, saved) = await twoHouses()
+        c.chatOpenedForUnsentAtHome()
+        XCTAssertTrue(c.running)
+        saved.withLock { $0 = Self.otherServer }   // switched, and nothing told the controller
+        await keepOther(keys)
+        c.activeChanged(false)
+        let stopped = await awayEventually { !c.running }
+        XCTAssertTrue(stopped)
+        c.activeChanged(true)
+        XCTAssertFalse(c.running)
+    }
+
+    func testAtHomeAWipeOfTheKeysClosesTheScreen() async {
+        let (keys, c, _) = await twoHouses()
+        c.chatOpenedForUnsentAtHome()
+        XCTAssertTrue(c.running)
+        _ = keys.wipe(server: Self.server)
+        c.keysChanged()
+        XCTAssertFalse(c.unsentAtHome)
+        let stopped = await awayEventually { !c.running }
+        XCTAssertTrue(stopped)
+        XCTAssertFalse(c.wanted)
+    }
+
+    func testAtHomeAMissedCloseCannotLeaveTheEngineUpWhenTheAwayChatOpens() async {
+        let (_, c, _) = await twoHouses()
+        c.chatOpenedForUnsentAtHome()
+        XCTAssertTrue(c.unsentAtHome)
+        c.chatOpened()   // the away chat's own open, no close in between
+        XCTAssertFalse(c.unsentAtHome)
+        let stopped = await awayEventually { !c.running }
+        XCTAssertTrue(stopped, "at home the away chat's open doesn't want the engine")
+        c.chatClosed()
     }
 }
