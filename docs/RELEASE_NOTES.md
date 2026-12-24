@@ -35,17 +35,23 @@ a way that would otherwise get reported as a bug.
   already has more than 42 keeps every friend and gets its current number as
   its limit; nothing about its addresses changes.
 
-* **Domovoi can't take the whole computer's memory any more** (Linux). The
-  next update puts its services under a memory limit sized from the computer
-  (2 to 4 GB stays for the system and the desktop); out of memory, the AI is
-  stopped first and Home and Settings → System → Health say why. The database,
-  search and chat-voice containers get ceilings too, and a service that keeps
+* **Domovoi's memory use is now limited, so it is much less likely to freeze
+  the computer** (Linux). The next update puts its services (the server, the
+  dashboard, document jobs and the AI the installer set up) under one memory
+  limit sized from the computer (it keeps back 2 to 4 GB, or a quarter on a
+  computer with under 8 GB, for the system and the desktop); out of memory, the
+  AI is stopped first and Home and Settings → System → Health say why. **Not
+  under that limit:** an Ollama installed or run another way (a snap or distro
+  package, another port); the containers, which each get a ceiling of their own
+  instead (database, search, chat voice mode); and every service on a computer
+  with less than about 3 GB, which gets no shared limit. A service that keeps
   failing waits longer between restarts. Ollama restarts once during that
-  update. Windows and Mac installs, already capped by their virtual machine,
-  get no tighter limit. A small computer with AI on (8 GB, say) that used to
-  answer very slowly may now have the AI stopped instead.
+  update. On Windows and Mac installs, whose virtual machine already has a
+  fixed size, there is no shared limit, but the containers do get their new
+  ceilings. A small computer with AI on (8 GB, say) that used to answer very
+  slowly may now have the AI stopped instead.
   `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in `/etc/default/domovoi-update` leaves the
-  limits out.
+  shared limit out; the containers' ceilings stay.
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with
   "couldn't be drawn for printing".
 

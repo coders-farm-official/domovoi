@@ -25,7 +25,7 @@ from domovoi.tests.conftest import requires_db
 from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F401  (autouse)
 from domovoi.tests.test_friend_houses_friending import ONION, _other, _request_event, house  # noqa: F401
 
-MIGRATION = Path(__file__).resolve().parents[1] / "db" / "migrations" / "V129__friend_houses_ended.sql"
+MIGRATION = Path(__file__).resolve().parents[1] / "db" / "migrations" / "V128__friend_houses_ended.sql"
 
 
 async def _rows(sql: str, **params) -> list:
@@ -298,7 +298,10 @@ async def test_the_update_moves_the_history_out_of_the_settings_row(house) -> No
         for statement in statements:  # again: nothing changes
             await s.execute(text(statement))
         assert sorted(await goodbye._ended(s, b"\x05" * 32)) == ["06" * 16, "07" * 16]
-        assert await store.household_settings(s) == {"house_name": "Kept"}
+        # A small history also stays, for a rollback to 1.6.1 (V128's header).
+        kept = await store.household_settings(s)
+        assert set(kept) == {"house_name", "fh_ended_friendships"}
+        assert kept["fh_ended_friendships"]["05" * 32] == ["06" * 16, "07" * 16]
 
 
 # ─── lock order ──────────────────────────────────────────────────────────
