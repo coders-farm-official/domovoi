@@ -117,6 +117,12 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
     return {"blocked": True, **done}
 
 
+async def unfinished() -> bool:
+    async with _db() as s:
+        return (await s.execute(text(
+            "SELECT 1 FROM friend_houses_friends WHERE state = 'blocked' LIMIT 1"))).first() is not None
+
+
 async def finish_blocks() -> None:
     """The cleanup of blocks not yet finished, with what the admin chose
     (kept and moved when an unblock has taken the choice with it)."""
@@ -133,10 +139,8 @@ async def _finish_later() -> None:
     for wait in FINISH_AGAIN_SEC:
         await asyncio.sleep(wait)
         await finish_blocks()
-        async with _db() as s:
-            if (await s.execute(text(
-                    "SELECT 1 FROM friend_houses_friends WHERE state = 'blocked' LIMIT 1"))).first() is None:
-                return
+        if not await unfinished():
+            return
 
 
 async def _finish(friend_id: str, *, keep_messages: bool, new_address: bool) -> dict[str, Any] | None:

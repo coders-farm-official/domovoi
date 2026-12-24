@@ -378,12 +378,14 @@ def schedule_reconcile(why: str = "scheduled") -> None:
     task.add_done_callback(_PENDING.discard)
 
 
-async def _finish_blocks() -> None:
+async def _finish_blocks_if_any() -> None:
+    """Start the cleanup of blocks that didn't finish, when there are any."""
     from domovoi.friend_houses import blocking
 
     try:
-        await blocking.finish_blocks()
-    except Exception:  # noqa: BLE001 — tried again at the next reconcile
+        if await blocking.unfinished():
+            spawn(blocking.finish_blocks(), "friend-houses-finish-blocks")
+    except Exception:  # noqa: BLE001 — looked at again at the next reconcile
         log.warning("Friend Houses: a block's cleanup couldn't be looked at", exc_info=True)
 
 
@@ -415,7 +417,7 @@ async def reconcile(why: str = "") -> None:
         log.info("Friend Houses: reconcile done in %.1f s (%s)", time.monotonic() - began,
                  _STATE.get("last_action") or "none")
     # A block whose cleanup didn't finish (it needs no friends left to run).
-    spawn(_finish_blocks(), "friend-houses-finish-blocks")
+    await _finish_blocks_if_any()
     # Fast transfer's helper follows the same switches (Friend Houses, the
     # internet answer): it reconciles itself, never under this lock.
     from domovoi.friend_houses import direct_service
