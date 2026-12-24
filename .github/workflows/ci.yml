@@ -411,7 +411,7 @@ jobs:
       # suite runs on stubs.
       - name: Install (the shipped Linux lock and the test runner, hash-checked)
         run: |
-          python scripts/dev/lock_stanzas.py requirements-linux-py314.lock setuptools wheel >"$RUNNER_TEMP/build-tools.txt"
+          python scripts/dev/lock_stanzas.py requirements-linux-py314.lock setuptools wheel packaging >"$RUNNER_TEMP/build-tools.txt"
           python -m pip install --require-hashes -r "$RUNNER_TEMP/build-tools.txt"
           python scripts/dev/lock_stanzas.py requirements.lock pytest pytest-asyncio pytest-xdist execnet iniconfig pluggy pygments >"$RUNNER_TEMP/test-runner.txt"
           python -m pip install --require-hashes --no-build-isolation \
