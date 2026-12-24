@@ -278,36 +278,28 @@ extension RoomEngine {
     }
 
     /// A grant that comes after the phone failed open and says `quiet`
-    /// revokes the turn: another device owns it. A capture in progress stops
-    /// at its next frame, sends no more audio and closes the core's quiet
-    /// stream for this phone with `quiet_end` (``RoomEngine/cancelRevoked(_:)``,
-    /// from the listening thread). Android ends it as a server end and sends
-    /// no `quiet_end` there; the iPhone sends it, once, because the core holds
-    /// a quiet stream for this phone until it hears it (the core ignores a
-    /// `quiet_end` it has no stream for). Before the capture starts,
-    /// ``WakeClaimBook/revoked(_:)`` is asked instead.
+    /// revokes the turn: another device owns it. A capture in progress ends
+    /// as a server end does (`end_capture {utt}`): it stops at its next
+    /// frame, sends no more audio and sends `utterance_end` with
+    /// `exit_reason: "server_endpoint"`, and no `quiet_end`. The core closed
+    /// the claim's quiet stream at `utterance_start`, so a `quiet_end` would
+    /// do nothing, while the `utterance_end` clears the duplicate mark it
+    /// put on the capture. Android does the same. Before the capture
+    /// starts, ``WakeClaimBook/revoked(_:)`` is asked instead
+    /// (``RoomEngine/cancelRevoked(_:)``).
     func onWakeGrant(_ grant: RoomWakeGrant) {
         guard let late = claims.onGrant(grant) else { return }
         shared.withLock { s in
-            if s.captureUtt != nil, s.captureClaim == late { s.captureRevoked = true }
+            if s.captureUtt != nil, s.captureClaim == late { s.endCaptureFor = s.captureUtt }
         }
     }
 
-    /// The revoked capture is over: no `utterance_end` (the core drops the
-    /// half-heard audio at the next `utterance_start`, as after Mute), and
-    /// the one `quiet_end` for the claim, whichever path saw the revoke
-    /// first. Music: the chime and the music stop have already happened when
-    /// a late revoke is seen; as Android does, the music is NOT resumed (the
-    /// core's own `music_start` brings it back when it wants it).
-    func cancelRevoked(_ claim: Int?) -> RoomCaptureOutcome {
-        let once: Bool = shared.withLock { s in
-            s.captureUtt = nil
-            s.captureRevoked = false
-            guard let claim, s.quietEndSentFor != claim else { return false }
-            s.quietEndSentFor = claim
-            return true
-        }
-        if once, let claim { send(RoomProtocol.quietEnd(claim: claim, frames: 0, reason: WakeClaim.stopped)) }
+    /// The claim was revoked before `utterance_start`: no capture, and the
+    /// core still holds its quiet stream for this phone, so `quiet_end`
+    /// closes it (once: the callers return straight after).
+    func cancelRevoked(_ claim: Int) -> RoomCaptureOutcome {
+        shared.withLock { $0.captureUtt = nil }
+        send(RoomProtocol.quietEnd(claim: claim, frames: 0, reason: WakeClaim.stopped))
         return .cancelled
     }
 

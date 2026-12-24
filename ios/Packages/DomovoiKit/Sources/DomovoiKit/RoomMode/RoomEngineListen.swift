@@ -352,7 +352,9 @@ extension RoomEngine {
             }
         }
         if muted {
-            // Muted during the acknowledgement: no capture.
+            // Muted during the acknowledgement: no capture. A claim revoked
+            // by then still has its quiet stream open at the core.
+            if let claim, claims.revoked(claim) { _ = cancelRevoked(claim) }
             ears.resetWake()
             setPhase(.listening)
             return
@@ -423,7 +425,6 @@ extension RoomEngine {
             s.captureMark = s.responseStarts
             s.captureUtt = utt
             s.captureClaim = claim
-            s.captureRevoked = false
             s.endCaptureFor = nil
             s.responseEndSeen = false
             s.expectFollowup = false
@@ -431,7 +432,8 @@ extension RoomEngine {
         // Failed open, then the answer came after all, and it is quiet:
         // another device owns the turn, so nothing is captured. The core
         // holds a quiet stream for this phone, which is closed here. Asked
-        // only now: a grant from this line on sees the capture above.
+        // only now: a grant from this line on sees the capture above (and
+        // ends it as a server end).
         if let claim, claims.revoked(claim) { return cancelRevoked(claim) }
         ears.resetVoice()
         if muted {
@@ -447,14 +449,17 @@ extension RoomEngine {
         update { $0.micLive = true }
         defer { update { $0.micLive = false } }
         while isRunning(l.run) {
-            if shared.withLock({ $0.captureRevoked }) { return cancelRevoked(claim) }
             if shared.withLock({ $0.endCaptureFor }) == utt {
                 m.endNow(.server)
                 break
             }
             let n = l.mic.read(&l.frame)
-            // A revoke that landed while the frame was read: not sent.
-            if shared.withLock({ $0.captureRevoked }) { return cancelRevoked(claim) }
+            // An end (or a revoke) that landed while the frame was read: the
+            // frame is not sent.
+            if shared.withLock({ $0.endCaptureFor }) == utt {
+                m.endNow(.server)
+                break
+            }
             if n == RoomMic.mutedRead {
                 // Muted mid-command: the turn is CANCELLED, never sent for
                 // transcription (no utterance_end). The core drops the
