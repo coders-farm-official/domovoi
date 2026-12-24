@@ -1316,6 +1316,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from domovoi.wake_preview import shutdown as wake_preview_shutdown
         from domovoi.wake_trainer_setup import shutdown as wake_trainer_setup_shutdown
         from domovoi.friend_houses.service import shutdown as friend_houses_shutdown
+        from domovoi.printing.jobs import cancel_retries as cancel_print_notices
+        from domovoi.streaming import drop_held_announcements
 
         teardown_started = asyncio.get_running_loop().time()
         await lifecycle.run_teardown(
@@ -1342,6 +1344,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                  _STOP_WORKERS_SEC + 1.0),
                 ("core workers", lambda: WORKERS.stop_owner("core", timeout=_STOP_WORKERS_SEC),
                  _STOP_WORKERS_SEC + 1.0),
+                # Lines still waiting for a room are logged as never said.
+                ("held announcements", lambda: drop_held_announcements(app), 1.0),
+                ("print notices", cancel_print_notices, 1.0),
                 # A "Turn on wake-word training" job still building or
                 # downloading: stop its docker child and container.
                 ("wake-word training setup", wake_trainer_setup_shutdown, 3.0),
@@ -3836,7 +3841,8 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
     `StreamSession.announce` — the same path IntercomHandler uses for
     voice-driven intercom — so a Pi mid-response gets skipped (its
     in-flight TTS would clip the announcement) and resumable music is
-    auto-restored after the announcement plays.
+    auto-restored after the announcement plays. A room whose speaker is on
+    a call hears it afterwards: it is in ``announced_to`` and ``after_call``.
 
     503 when no satellites are connected at all; 404 when a specific
     `room_id` isn't in the active session map.
@@ -3861,13 +3867,17 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
             raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
     announced: list[str] = []
+    after_call: list[str] = []
     for sess in targets:
         try:
-            await sess.announce(body.message, kind="user")
+            held = await sess.announce(body.message, kind="user")
             announced.append(sess.room_id)
+            if held is True:
+                after_call.append(sess.room_id)
         except Exception as e:
             log.warning("admin announce to room=%s failed: %s", sess.room_id, e)
-    return {"announced_to": announced}
+    # `after_call`: rooms on a call, which hear it once the call is over.
+    return {"announced_to": announced, "after_call": after_call}
 
 
 class _AdminDropInStartBody(BaseModel):

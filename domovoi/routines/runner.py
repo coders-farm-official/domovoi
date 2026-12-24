@@ -82,7 +82,11 @@ async def _deliver(app: Any, room_id: str, text: str) -> str | None:
         return f"{spoken_room(room_id).capitalize()} isn't connected, so it didn't hear it."
     for attempt in range(_ANNOUNCE_TRIES):
         try:
-            await sess.announce(text, kind="user")
+            if await sess.announce(text, kind="user") is True:
+                # Held for the call's end, so not a success: it can still
+                # go unsaid (``StreamSession._hold_announcement``).
+                return (f"{spoken_room(room_id).capitalize()} is on a call. It will be said there "
+                        "when the call ends, if that is within 30 minutes.")
             return None
         except Exception as e:  # noqa: BLE001 — AnnounceNotStarted and friends
             reason = getattr(e, "reason", None)
