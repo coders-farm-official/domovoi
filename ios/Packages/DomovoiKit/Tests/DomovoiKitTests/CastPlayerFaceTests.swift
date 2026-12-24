@@ -203,8 +203,8 @@ final class CastPlayerFaceTests: XCTestCase {
         super.tearDown()
     }
 
-    private func rig() -> (PlayerHarness, PlayerModelMusicEngine, MusicLocalQueueModel) {
-        let h = PlayerHarness()
+    private func rig(timeout: TimeInterval = 1) -> (PlayerHarness, PlayerModelMusicEngine, MusicLocalQueueModel) {
+        let h = PlayerHarness(timeout: timeout)
         let engine = PlayerModelMusicEngine(h.model)
         let model = MusicLocalQueueModel(deviceID: "phone-1")
         model.use(engine)
@@ -254,30 +254,42 @@ final class CastPlayerFaceTests: XCTestCase {
         XCTAssertEqual(model.playingRow, 2)
     }
 
-    func testAReadingThatLandsLateDoesNotBringTheOldSongBack() async {
+    func testNextAndPreviousAreOfferedWhileCastingWhateverThePhonesIndexIs() async {
         let (h, _, model) = rig()
+        h.model.play([PlayerSeed.transmission], startAt: 0)
+        XCTAssertFalse(model.canNext, "on the phone, the last entry has no next")
+        XCTAssertFalse(model.canPrevious, "and the first has no previous")
+        say(11, "Transmission")
+        _ = await h.model.cast(to: "office")
+        XCTAssertTrue(model.canNext, "the room has its own queue")
+        XCTAssertTrue(model.canPrevious)
+    }
+
+    func testAReadingThatLandsLateDoesNotBringTheOldSongBack() async {
+        // The parked reading outlives the default one-second request timeout.
+        let (h, _, model) = rig(timeout: 30)
         h.model.play([PlayerSeed.transmission, PlayerSeed.atmosphere, PlayerSeed.decades], startAt: 0)
         say(11, "Transmission")
         // The first poll is parked on the wire with the old song.
+        StubURLProtocol.answerConcurrently()
         house.holdNextNowPlaying.set(true)
         _ = await h.model.cast(to: "office")
-        await h.settle(until: { PlayerHouse.paths.contains("/api/music/now-playing") }, "the poll is out")
+        await h.settle(until: { self.house.nowPlayingParked.current }, "the poll is parked on the wire")
         XCTAssertNil(h.model.roomReading)
 
         say(13, "Decades")
         h.model.next()
         await h.settle(until: { h.model.roomReading?.title == "Decades" }, "the reading after Next")
-        let shown = h.nowPlaying.published.count
 
+        // Park the poll's next request too: it is only sent once the late answer
+        // has been dealt with, so when it is parked the model is exactly what
+        // that answer left it.
+        house.nowPlayingParked.set(false)
+        house.holdNextNowPlaying.set(true)
         house.releaseNowPlaying()
-        // The poll loop is one at a time: its second request is only sent
-        // once the late answer has been dealt with.
-        await h.settle(
-            until: { PlayerHouse.paths.filter { $0 == "/api/music/now-playing" }.count >= 3 },
-            "the poll after the late one"
-        )
-        let titles = h.nowPlaying.published.dropFirst(shown - 1).compactMap { $0?.title }
-        XCTAssertFalse(titles.contains("Transmission"), "the old song came back: \(titles)")
+        await h.settle(until: { self.house.nowPlayingParked.current }, "the poll after the late one")
+        XCTAssertEqual(h.model.roomReading?.title, "Decades", "the old song came back")
         XCTAssertEqual(model.face.title, "Decades")
+        house.releaseNowPlaying()
     }
 }

@@ -180,9 +180,16 @@ public final class MusicLocalQueueModel {
 
     public var sleepRemainingSec: Int? { engine?.sleepRemainingSec }
 
-    public var canNext: Bool { !queue.isEmpty && index < queue.count - 1 }
+    ///
+    /// **Always offered while casting**: the room has its own queue and moves it
+    /// whatever this phone's looks like (Android's `ChapterSkip.canNext`,
+    /// `casting -> true`; ``PlayerChapterSkip/canNext(queue:index:positionSec:casting:)``).
+    public var canNext: Bool { isRemote || (!queue.isEmpty && index < queue.count - 1) }
 
-    public var canPrevious: Bool { !queue.isEmpty && index > 0 }
+    ///
+    /// **Always offered while casting**, for the same reason: Android's previous
+    /// is "live while casting too" (`PlayerTab.kt`), the room's MPD previous.
+    public var canPrevious: Bool { isRemote || (!queue.isEmpty && index > 0) }
 
     /// Whether "save as playlist" may be offered: only with a library entry in
     /// the queue (`PlayerTab.kt:559`).

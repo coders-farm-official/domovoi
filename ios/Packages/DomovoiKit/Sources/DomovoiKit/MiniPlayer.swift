@@ -34,9 +34,12 @@ public struct MiniPlayerFace: Equatable, Sendable {
     /// a radio stream, a room that has not said.
     public let progress: Double
 
-    /// The library track whose cover is drawn, or nil. **None while
-    /// casting**, for `MusicPlayerTabView`'s reason: the room reports a title,
-    /// and a picture from this phone's queue would be of something else.
+    /// The library track whose cover is drawn, or nil. While casting it is the
+    /// ROOM's song, from the same reading as the title (``CastPlayerFace``'s
+    /// rule): never this phone's queue entry, which may be a different song,
+    /// and none until the room has been read or while it plays a stream. The
+    /// view holds the last picture until the next has loaded
+    /// (``MusicCoverHold``).
     public let coverTrackID: Int64?
 }
 
@@ -64,7 +67,7 @@ public func miniPlayerFace(
             castingTo: room,
             isPlaying: reading?.isPlaying ?? false,
             progress: fraction(reading?.elapsedSec ?? 0, of: duration),
-            coverTrackID: nil
+            coverTrackID: reading?.trackID
         )
     }
     guard let current else { return nil }

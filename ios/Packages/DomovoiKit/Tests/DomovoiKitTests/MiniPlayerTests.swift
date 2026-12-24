@@ -65,7 +65,21 @@ final class MiniPlayerTests: XCTestCase {
         XCTAssertEqual(face?.castingTo, "kitchen")
         XCTAssertEqual(face?.isPlaying, true, "the room's state, not the phone's")
         XCTAssertEqual(face?.progress ?? -1, 0.25, accuracy: 0.0001)
-        XCTAssertNil(face?.coverTrackID, "no picture of this phone's queue over the room's song")
+        XCTAssertNil(face?.coverTrackID, "no track in the reading: no picture, and never the phone's 42")
+    }
+
+    func testCastingShowsTheRoomsCoverFromTheSameReadingAsTheTitle() {
+        let reading = MusicRemoteNowPlaying(
+            roomID: "kitchen", state: "play", title: "Old Man", artist: "Neil Young",
+            elapsedSec: 30, durationSec: 120, trackID: 7
+        )
+        let face = miniPlayerFace(current: song(), castingTo: "kitchen", remote: reading, isPlaying: false, positionSec: 0)
+        XCTAssertEqual(face?.coverTrackID, 7, "the room's track, not the phone's 42")
+        let other = MusicRemoteNowPlaying(roomID: "den", state: "play", title: "Else", trackID: 9)
+        XCTAssertNil(
+            miniPlayerFace(current: song(), castingTo: "kitchen", remote: other, isPlaying: false, positionSec: 0)?.coverTrackID,
+            "another room's reading is no reading"
+        )
     }
 
     func testCastingWithAnEmptyQueueStillHasABar() {
