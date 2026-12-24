@@ -1259,3 +1259,35 @@ async def test_session_paused_music_comes_back_however_the_other_turn_ends(monke
             break
         await asyncio.sleep(0.01)
     assert "k_sat" in resumed
+
+
+def test_hang_up_is_heard_with_the_fillers_the_router_drops() -> None:
+    from domovoi.handlers import dropin
+
+    for said in ("Can you hang up?", "Hey, hang up.", "Yeah, hang up", "Could you end the call?"):
+        assert dropin.is_hang_up(said), said
+    assert not dropin.is_hang_up("could you turn off the lights")
+
+
+async def test_session_waiting_music_does_not_return_over_this_device_s_next_command(monkeypatch) -> None:
+    resumed: list[str] = []
+
+    async def bring(self: StreamSession) -> None:
+        resumed.append(self.satellite_id)
+
+    monkeypatch.setattr(StreamSession, "_bring_music_back", bring)
+    monkeypatch.setattr(streaming, "MUSIC_WAIT_POLL_SEC", 0.01)
+    app = _app()
+    a, b = _session(app, "k_sat", "kitchen"), _session(app, "k_other", "kitchen")
+    app.state.active_satellites = {s.satellite_id: s for s in (a, b)}
+    await b._on_control(TURNS["claim"])
+    await b._on_control(TURNS["owner_utterance_start"])
+    await b._on_audio(VOICE)
+    await a._on_control({"type": "capture_cancel", "reason": "muted"})
+    await a._on_control({"type": "utterance_start", "trigger": "push_to_talk", "utt": 2})
+    await a._on_audio(VOICE)
+    await b._on_control({"type": "capture_cancel", "utt": 1, "reason": "muted"})
+    for _ in range(10):
+        await a._on_audio(VOICE)
+        await asyncio.sleep(0.01)
+    assert "k_sat" not in resumed

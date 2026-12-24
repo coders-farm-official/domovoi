@@ -10578,11 +10578,16 @@ class StreamSession:
         given-up wake paused. A reply made in this room decides the music
         itself."""
         deadline = time.monotonic() + MUSIC_WAIT_MAX_SEC
-        while time.monotonic() < deadline and self._room_turn_active():
-            if self._room_reply_running():
+        while time.monotonic() < deadline and (
+            self._room_turn_active() or self._capturing(time.monotonic())
+        ):
+            # A reply made in this room, by any device, decides the music.
+            task = self._response_task
+            if self._room_reply_running() or (task is not None and not task.done()):
                 return
             await asyncio.sleep(MUSIC_WAIT_POLL_SEC)
-        if self.dropin_peer is None:
+        # This device's own next command is never played over.
+        if self.dropin_peer is None and not self._capturing(time.monotonic()):
             await self._bring_music_back()
 
     def _room_others(self) -> list[Any]:

@@ -103,8 +103,11 @@ _END_RE = re.compile(
 # minutes") is left to the rest of the router.
 def is_hang_up(said: str) -> bool:
     """Whether ``said`` is a command to end a call, and nothing else."""
+    from domovoi.router import strip_leading_filler  # the router imports this module
+
     text = " ".join(re.sub(r"[.!?]+", " ", (said or "").lower()).split())
-    return _END_RE.match(text) is not None
+    # As the router hears it: "hey, hang up", "could you end the call?".
+    return any(_END_RE.match(t) is not None for t in (text, strip_leading_filler(text)))
 
 
 _CALL_HEAD_RE = re.compile(r"^(?:call|ring)(?: up)? (?P<target>\S.*)$")
