@@ -353,9 +353,22 @@ SELF_RESTARTS_PATH = CONFIG_DIR / "self-restarts.json"
 # this client has
 # already put in its log, so a restart does not log the same run twice.
 NET_SETTINGS_LOGGED = CONFIG_DIR / "net-settings.logged"
+# A core that takes the socket and never says `ready` leaves the room deaf
+# with nothing wrong on the network (the pings are answered). The session is
+# given up after [health] ready_deadline_sec and redialled; after
+# NO_READY_RESTART_AFTER of those in a row the unit restarts itself, at most
+# once per restart-budget window (satellite/health.py RestartBudget).
+NO_READY_RESTART_AFTER = 3
+NO_READY_EXIT_PREFIX = "the server never finished connecting"
 # A self-check exit that has not finished its graceful shutdown in this
 # many seconds leaves anyway (os._exit), so systemd can restart the unit.
 HEALTH_HARD_EXIT_SEC = 45.0
+
+
+def _ready_deadline(value: Any) -> float:
+    """[health] ready_deadline_sec: 0 (or less) is off, else 30 s at least."""
+    seconds = float(value)
+    return max(30.0, seconds) if seconds > 0 else 0.0
 
 
 def _hostname() -> str | None:
@@ -1208,6 +1221,9 @@ class Config:
     health_heartbeat_stale_sec: float = 60.0
     # The wake-stall self-check (satellite/health.py CheckInput.wake_stall_for).
     health_wake_stall_sec: float = 120.0
+    # How long a session may stay open without the core's `ready` (0: for
+    # ever). Longer than a first-time room set-up on the core takes.
+    health_ready_deadline_sec: float = 120.0
     # Spare computers (generic_pc, S1 2026-10-13); inert on a Pi.
     # [satellite] room_name: the name it was enrolled with (the tray shows
     # it; room_id is what it connects as).
@@ -1575,6 +1591,7 @@ class Config:
             health_mic_silence_sec=float(healthc.get("mic_silence_sec", 30.0)),
             health_heartbeat_stale_sec=float(healthc.get("heartbeat_stale_sec", 60.0)),
             health_wake_stall_sec=max(30.0, float(healthc.get("wake_stall_sec", 120.0))),
+            health_ready_deadline_sec=_ready_deadline(healthc.get("ready_deadline_sec", 120.0)),
             room_name=str(sat.get("room_name", "") or ""),
             requested_room=str(sat.get("requested_room", "") or ""),
             permissions=permissions,
@@ -5694,7 +5711,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             return
         entry = {
             "ts": time.time(),
-            "failure": "closed_before_ready",
+            "failure": "no_ready" if self._session_no_ready else "closed_before_ready",
             "detail": self._last_server_error or "",
             **self._health_link_facts(),
             "action": None,
@@ -10436,6 +10453,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # backoff, or the client redials at 1 Hz doing the full connect
         # work each pass (SAT-CRASH D1).
         self._session_ready_seen = False
+        self._session_no_ready = False
         self._last_server_error = None
         try:
             async with websockets.connect(url, max_size=2**24) as ws:
@@ -10491,9 +10509,12 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 shutdown_watch = asyncio.create_task(
                     self._async_shutdown.wait(), name="shutdown-watch"
                 )
+                ready_watch = asyncio.create_task(
+                    self._ready_watch(), name="ready-watch"
+                )
                 try:
                     done, pending = await asyncio.wait(
-                        {sender, receiver, shutdown_watch},
+                        {sender, receiver, shutdown_watch, ready_watch},
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     for t in pending:
@@ -10502,6 +10523,41 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     self.ws = None
         finally:
             self._on_session_ended()
+
+    async def _ready_watch(self) -> None:
+        """Returns (ending the session) only when the core has not said
+        `ready` in time; once it has, waits for the session to end."""
+        deadline = float(self._hcfg("ready_deadline_sec", 120.0))
+        if deadline > 0:
+            await asyncio.sleep(deadline)
+            if not self._session_ready_seen:
+                self._session_no_ready = True
+                log.warning(
+                    "the server took the connection but did not finish it in "
+                    "%.0fs (no ready): giving up on it and connecting again",
+                    deadline,
+                )
+                return
+        await asyncio.get_running_loop().create_future()
+
+    async def _after_no_ready(self) -> None:
+        """A session given up for want of `ready`: say so on the ring, and
+        after several in a row restart, at most once per budget window (a
+        server that stays broken must not restart the unit for ever, nor
+        spend the restarts the other self-checks need)."""
+        self._no_ready_streak += 1
+        self._set_conn("offline", "the server didn't finish connecting")
+        await asyncio.to_thread(_setup_status, "no-server")
+        if self._no_ready_streak < NO_READY_RESTART_AFTER:
+            return
+        budget = self._health_budget
+        if budget is None or any(
+            str(e.get("reason", "")).startswith(NO_READY_EXIT_PREFIX) for e in budget.recent()
+        ):
+            return
+        self._health_exit(
+            f"{NO_READY_EXIT_PREFIX} {self._no_ready_streak} times in a row (no ready)"
+        )
 
     def _note_session_accepted(self) -> None:
         """The core accepted a session: remember it, and open the mic.
@@ -10705,6 +10761,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
     # A session the core accepted is open (`ready` .. `_on_session_ended`).
     _session_held_ring: bool = False
+    # The last session was given up for want of `ready`, and how many in a row.
+    _session_no_ready: bool = False
+    _no_ready_streak: int = 0
     _house_pairing: Any = None
     _house_status: str | None = None
     _code_said_at: float | None = None
@@ -11035,6 +11094,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     unreachable = 0
                     if self._session_ready_seen:
                         backoff = 1.0
+                        self._no_ready_streak = 0
                     else:
                         # The core took the socket and closed it before
                         # `ready` — refused, parked, or the fail-closed
@@ -11048,6 +11108,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                             "redialling at once", backoff,
                         )
                         await asyncio.to_thread(self._note_session_ended_before_ready)
+                        if self._session_no_ready:
+                            await self._after_no_ready()
                 except (OSError, websockets.WebSocketException) as e:
                     log.warning("connection lost: %s", e)
                     if getattr(self, "_conn_state", None) not in ("unpinned",):

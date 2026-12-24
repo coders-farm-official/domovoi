@@ -565,6 +565,8 @@ async def test_the_room_drawer(house, admin) -> None:
             "kind": "voice", "version": None, "last_seen_at": None,
             # Its own declared abilities, live only (not connected: null).
             "supports": None,
+            # offline: no music path, and no close seen (domovoi/link_history.py)
+            "music": None, "last_close": None,
             "health": {"state": "off", "label": "not set up yet", "hears": False,
                        "reasons": [{"code": "not_set_up", "label": "not set up yet",
                                     "severity": "off"}]}}

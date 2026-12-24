@@ -713,6 +713,12 @@ heartbeat_stale_sec = 60
 # what ends a request the server never answers.
 wake_stall_sec = 120
 
+# A server that takes the connection but never finishes it (no `ready`)
+# leaves the room unable to hear. After this many seconds the satellite
+# drops that connection and tries again; after three in a row it restarts
+# itself, at most once an hour. 0: wait for ever.
+ready_deadline_sec = 120
+
 # How often last-health.json is written when nothing is wrong (seconds),
 # and how often buffered log lines are pushed to a core that lists
 # `log_push` (seconds, floor 5; at most 32 KB a push).
