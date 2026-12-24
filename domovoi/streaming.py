@@ -2837,7 +2837,14 @@ class StreamSession:
         ):
             return
         if self._dup_capture:
-            return
+            # A duplicate capture ends with its `utterance_end`. One that
+            # went quiet without it (muted, or a client that just stopped)
+            # must not go on swallowing this room's side of a later call.
+            if (self.dropin_peer is None
+                    or now - previous_audio_at < self._quiet_capture_over_sec()):
+                return
+            self._dup_capture = False
+            await self._drop_followup_capture(None, why="its duplicate capture went quiet")
         # ── Drop-in relay (Feature 4) ───────────────────────────────
         # While paired AND not capturing a command utterance, every raw
         # mic frame is forwarded verbatim to the peer room's socket — no

@@ -430,6 +430,9 @@ class Arbiter:
         s: Stream | None = getattr(session, "quiet_stream", None)
         if s is None:
             return False
+        # A finished turn is let go now: a stream that never sends
+        # `quiet_end` must not hold this device's audio until the next wake.
+        self._prune()
         t = self._turn_with(s)
         if t is None:
             # Its turn is gone: nothing will take this stream again.

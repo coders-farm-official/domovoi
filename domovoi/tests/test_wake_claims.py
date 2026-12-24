@@ -28,6 +28,8 @@ REPO = Path(__file__).resolve().parents[2]
 FIXTURES = json.loads((REPO / "docs" / "uml" / "satellite-fixtures.json").read_text(encoding="utf-8"))
 TURNS = FIXTURES["room_turns"]
 FRAME = 480  # 30 ms at 16 kHz
+#: A frame loud enough for the call's noise gate.
+VOICE = b"\x00\x10\x00\xf0" * (FRAME // 2)
 CLAIMING = Abilities(declared=True, names=frozenset({"wake_claim", "capture_control", "speech_pause", "room_audio"}))
 
 
@@ -590,3 +592,54 @@ async def test_the_turn_row_names_the_owner_and_the_mic() -> None:
             "SELECT satellite_id, mic_satellite_id FROM conversation_log WHERE id = :i"), {"i": row})).one()
         await s.execute(text("DELETE FROM conversation_log WHERE id = :i"), {"i": row})
     assert tuple(got) == ("k_sat", "k_phone")
+
+
+async def test_session_a_quiet_stream_with_no_quiet_end_is_let_go_after_its_turn(turns) -> None:
+    """A device that failed open, heard `quiet` before its capture and sent
+    nothing (a released Pi): its quiet stream must not take the audio of a
+    call that starts after the turn."""
+    app = _app()
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    await owner._on_control(TURNS["claim"])
+    await phone._on_control(TURNS["claim_late"])
+    assert phone.quiet_stream is not None
+    await owner._on_control(TURNS["owner_utterance_start"])
+    await owner._on_audio(b"\2\0" * FRAME)
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    peer = _session(app, "k_hall", "hall")
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    peer.ws.send_bytes = send_bytes
+    phone.dropin_peer = peer
+    await phone._on_audio(VOICE)
+    assert phone.quiet_stream is None
+    assert heard == [VOICE]
+
+
+async def test_session_a_duplicate_capture_with_no_utterance_end_does_not_mute_a_call(turns) -> None:
+    app = _app()
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    await owner._on_control(TURNS["claim"])
+    await owner._on_control(TURNS["owner_utterance_start"])
+    await phone._on_control(TURNS["claim_late"])
+    await phone._on_control({"type": "utterance_start", "trigger": "wake_word", "claim": 3, "utt": 4})
+    peer = _session(app, "k_hall", "hall")
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    peer.ws.send_bytes = send_bytes
+    phone.dropin_peer = peer
+    # Still streaming: a duplicate is never relayed.
+    await phone._on_audio(VOICE)
+    assert heard == [] and phone.audio_buf == bytearray()
+    # It stopped without `utterance_end`; audio long after is the call's.
+    phone._last_audio_at -= 3600
+    await phone._on_audio(VOICE)
+    assert heard == [VOICE] and phone.audio_buf == bytearray()
+    assert not phone.utterance_active and not phone._dup_capture

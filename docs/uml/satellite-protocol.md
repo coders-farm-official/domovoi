@@ -311,8 +311,26 @@ claim, **zero added delay**.
 | core → owner | `response_end` | adds `play_end_us` (with `room_audio`) | When the answer's last sample leaves the speakers, on the room-audio server clock (µs): open a follow-up mic, and end the LED's speaking state, then. |
 
 **Fail open.** No `wake_grant` within 150 ms: the device acts as owner. A
-`quiet` grant that arrives after that: the device stops capturing and goes
-idle; the core drops that capture anyway (as for older devices, below).
+`quiet` grant that arrives after that revokes the turn: the device goes
+idle, and what it sends depends on whether it has sent the capture's
+`utterance_start`. The core files a quiet stream for the claim as it grants
+it, and closes it at that `utterance_start`.
+
+* **Not sent yet** (still in the chime or greeting): send no
+  `utterance_start` and no audio; send `quiet_end {claim, frames: 0,
+  reason: "stopped"}` once, however the capture was skipped (also when the
+  device was muted or a call took over meanwhile). Without it the core's
+  quiet stream stays open and takes the device's next audio.
+* **Sent** (a capture is running): stop at the next frame and send
+  `utterance_end` (`exit_reason: "server_endpoint"`), as after any
+  `end_capture`; don't listen on for later speech. The core has dropped the
+  capture as a duplicate (`end_capture` `{utt}`, `capture_control`) and
+  answers the `utterance_end` with `response_end`
+  `{"ignored": true, "duplicate": true}`. A `quiet_end` here does nothing:
+  it does NOT replace the `utterance_end`, without which the core still
+  holds the capture open until the next `utterance_start`.
+
+The same holds for a stand-down (`stream_ms: 0`) that arrives late.
 
 ```mermaid
 sequenceDiagram

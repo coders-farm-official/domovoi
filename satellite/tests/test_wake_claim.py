@@ -22,6 +22,7 @@ model and a fake core answering the claims:
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 import time
@@ -387,6 +388,67 @@ def test_a_late_quiet_answer_before_the_capture_skips_it(monkeypatch):
         assert sat._claims.revoked(sat._owner_claim)
     finally:
         loop.close()
+
+
+def test_a_revoked_claim_with_no_capture_closes_the_core_s_quiet_stream(monkeypatch):
+    sat, loop = _claiming(monkeypatch, [*W, USER], [None])
+    try:
+        assert sat._wait_for_wake(_Oww()) is True
+        _sent(sat, loop)
+        assert sat._close_revoked_claim() is False       # no late answer yet
+        sat._handle_text_frame({**RT["grant_quiet"], "claim": 1})
+        assert sat._close_revoked_claim() is True
+        assert sat._close_revoked_claim() is False       # once only
+        out = _sent(sat, loop)
+    finally:
+        loop.close()
+    assert out == [{**RT["quiet_end_revoked"], "claim": 1}]
+    assert sat._owner_claim is None
+
+
+def test_the_mic_loop_closes_a_revoked_claim_also_when_a_mode_takes_over():
+    src = inspect.getsource(client.Satellite._mic_thread_run)
+    takeover = src[src.index("A mode that began during the acknowledgement"):
+                   src.index("if not woke:")]
+    assert "self._close_revoked_claim()" in takeover
+    assert "if self._close_revoked_claim():" in src[src.index("if not woke:"):
+                                                    src.index('self._begin_utterance("wake_word")')]
+
+
+@pytest.mark.parametrize("revoked", [True, False])
+def test_a_revoked_capture_sends_utterance_end_and_does_not_listen_on(monkeypatch, revoked):
+    sat, loop = _claiming(monkeypatch, [*W, *[USER] * 200], [None])
+    sat.cfg.max_record_seconds = 5.0
+    sat.cfg.silence_timeout = 0.3
+    sat.cfg.vad_aggressiveness = 2
+    sat.cfg.noise_gate_dbfs = -40.0
+    listened = []
+    sat._listen_after_end = lambda *a, **kw: listened.append(1) or (0, 0)
+    sat._stop_own_music_under_capture = lambda utt: False
+    inner = sat._emit_audio
+    count = [0]
+
+    def emit(frame: bytes) -> bool:
+        count[0] += 1
+        if count[0] == 3:
+            if revoked:
+                sat._handle_text_frame({**RT["grant_quiet"], "claim": 1})
+            else:
+                sat._handle_text_frame({"type": "end_capture", "utt": sat._capture_utt})
+        return inner(frame)
+
+    sat._emit_audio = emit
+    try:
+        assert sat._wait_for_wake(_Oww()) is True
+        sat._begin_utterance("wake_word")
+        sat._stream_capture([])
+        out = _sent(sat, loop)
+    finally:
+        loop.close()
+    (end,) = _texts(out, "utterance_end")
+    assert end["exit_reason"] == "server_endpoint" and end["frames"] < 100
+    assert not _texts(out, "quiet_end")
+    assert listened == ([] if revoked else [1])
 
 
 def test_a_wake_while_this_device_plays_the_answer_says_barge_in(monkeypatch):
