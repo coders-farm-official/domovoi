@@ -439,7 +439,7 @@ namespace Domovoi.Windows.Tray
             if (wizard != null && !wizard.IsDisposed) { wizard.WindowState = FormWindowState.Normal; wizard.Activate(); return; }
             string web = opt.WebUrl;
             wizard = new CardWizard(web, new WindowsDrives(opt.FakeCards, !opt.Dev), opt.Downloads ?? Folders.Downloads(), OpenUrl,
-                delegate { return Probe.ServerFingerprint(web); });
+                delegate { return Probe.ServerIdentity(web); });
             wizard.FormClosed += delegate { wizard.Dispose(); wizard = null; };
             wizard.Show();
             wizard.Activate();

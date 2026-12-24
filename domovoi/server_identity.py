@@ -99,6 +99,10 @@ AWAY_STATUS_KIND = "away_status"
 # as one.
 AWAY_ENROLL_CONTEXT_V2 = b"domovoi-away-enroll-v2"
 AWAY_STATUS_CONTEXT_V2 = b"domovoi-away-status-v2"
+# The satellite card zip (WIN-6): the house signs the list of the files in
+# it, and the card helper refuses a zip that isn't signed by the Domovoi on
+# this PC (windows/tray/CardZip.cs holds the same context).
+CARD_ZIP_CONTEXT = b"domovoi-card-zip-v1"
 #: Beside the server identity: the house's ML-DSA-65 key bound to it
 #: ("commit now, sign later"); only its SHA-256 is ever sent.
 PQ_IDENTITY_NAME = "server-identity-pq.json"
@@ -252,6 +256,13 @@ def support_reply_message(doc: Any) -> bytes:
     it sends about a support session: the context, the direction label,
     then the canonical document."""
     return SUPPORT_CONTEXT + b"\n" + SUPPORT_FROM_SATELLITE + b"\n" + canonical_json(doc)
+
+
+def card_zip_message(manifest: bytes) -> bytes:
+    """The bytes signed for a satellite card zip: the context, a newline,
+    then the manifest file's own bytes, so the card helper verifies what it
+    read without writing JSON the same way first."""
+    return CARD_ZIP_CONTEXT + b"\n" + manifest
 
 
 def away_message(doc: Any) -> bytes:
