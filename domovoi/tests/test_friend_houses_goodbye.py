@@ -402,7 +402,8 @@ async def test_blocking_sends_nothing(house, monkeypatch) -> None:  # noqa: F811
         return None
 
     monkeypatch.setattr(blocking, "_service", lambda: SimpleNamespace(reconcile=reconcile,
-                                                                     move_to_new_address=reconcile))
+                                                                     move_to_new_address=reconcile,
+                                                                     apply_soon=reconcile))
     await blocking.block("fthem", new_address=False)
     assert calls == [] and await _goodbyes() == []
 
