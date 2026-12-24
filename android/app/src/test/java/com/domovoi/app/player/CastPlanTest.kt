@@ -154,6 +154,42 @@ class CastPlanTest {
         assertEquals(0, CastPlanner.followRoom(emptyList(), 0, "Two"))
     }
 
+    // ── the row and the label while casting (2026-12-24) ───────────────────
+
+    private fun heard(title: String?, trackId: Long?, durationSec: Double? = 200.0) =
+        RemoteNowPlaying("office", "play", title, "artist", 5.0, durationSec, trackId)
+
+    @Test fun theMarkedRowIsTheRoomsSong() {
+        val q = listOf(lib(1, "One"), lib(2, "Two"), lib(3, "Three"))
+        assertEquals(2, CastPlanner.playingRow(q, 0, heard("Three", 3)))
+        // Previous in the room: an earlier row.
+        assertEquals(0, CastPlanner.playingRow(q, 2, heard("One", 1)))
+        // Not read yet, or nothing named: the row that was sent.
+        assertEquals(1, CastPlanner.playingRow(q, 1, null))
+        assertEquals(1, CastPlanner.playingRow(q, 1, heard(null, null)))
+        // Added in the room: no row is it.
+        assertEquals(-1, CastPlanner.playingRow(q, 0, heard("Nine", 9)))
+        // The same title, another track: the id decides.
+        assertEquals(-1, CastPlanner.playingRow(q, 0, heard("Two", 9)))
+        // A station the phone sent keeps its row while the stream talks.
+        assertEquals(0, CastPlanner.playingRow(listOf(radio(3)), 0, heard("A Tune", null, null)))
+    }
+
+    @Test fun comingBackAfterThePreviousSongPicksUpOnIt() {
+        val q = listOf(lib(1, "One"), lib(2, "Two"), lib(3, "Three"))
+        val back = CastPlanner.handBack(q, 2, heard("One", 1))
+        assertEquals(0, back.index)
+        assertEquals(5.0, back.positionSec!!, 0.0)
+    }
+
+    @Test fun liveIsTheRoomsSongNotThePhones() {
+        val station = radio(3)
+        assertTrue(showsLive(station, casting = false, remote = null))
+        assertTrue(showsLive(station, casting = true, remote = heard("A Tune", null, null)))
+        assertFalse(showsLive(station, casting = true, remote = heard("Two", 2)))
+        assertFalse(showsLive(lib(1, "One"), casting = true, remote = heard(null, null, null)))
+    }
+
     // ── what the player would send (PlayerController.castPlan) ─────────────
 
     private val office = PlayTarget.Room("office")

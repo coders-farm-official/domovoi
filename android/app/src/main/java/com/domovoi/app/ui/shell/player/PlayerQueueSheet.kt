@@ -73,6 +73,7 @@ import com.domovoi.app.player.CoverArt
 import com.domovoi.app.player.LyricsResult
 import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.PlayTarget
+import com.domovoi.app.player.showsLive
 import com.domovoi.app.ui.components.CoverImage
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.SectionLabel
@@ -526,7 +527,7 @@ private fun SheetSeek(current: PlayItem?, isRemote: Boolean) {
         Text(fmtDur(effPos), style = MaterialTheme.typography.labelMedium, color = Domovoi.colors.fgSubtle)
         Spacer(Modifier.weight(1f))
         Text(
-            if (current?.seekable == false) "live" else fmtDur(effDur),
+            if (showsLive(current, isRemote, remote)) "live" else fmtDur(effDur),
             style = MaterialTheme.typography.labelMedium,
             color = Domovoi.colors.fgSubtle,
         )

@@ -6,6 +6,12 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Playing in a room, the player now shows the room's song.** On the
+  dashboard, after Next, Previous, a song ending, or a change made by voice
+  or from another device, the title and cover could stay on the old song
+  while the time moved with the new one. Title, cover, time and the
+  highlighted queue row now move together. In the Android app the
+  highlighted row in the Player tab follows too (next app release).
 * **Skipping a song in the full player no longer jumps about** (Android app
   and the dashboard's player). The screen keeps its size and the tab you
   were on, Play doesn't flash while the next song loads, and the new song
