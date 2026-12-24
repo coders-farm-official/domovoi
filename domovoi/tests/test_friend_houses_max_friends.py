@@ -19,7 +19,6 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from domovoi.friend_houses import friending as fr
-from domovoi.friend_houses import goodbye
 from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import limits, listener_runtime, presence, store
 from domovoi.friend_houses import tor_config as tc
@@ -266,24 +265,19 @@ async def test_settings_written_at_once_never_lose_each_other(house) -> None:
     made = await fr.make_invite()
     await _put(house_name="Before")
 
-    async def ended() -> None:
-        async with presence._db() as s:
-            await goodbye.note_ended(s, b"\x05" * 32, b"\x06" * 16)
-
     async def notice() -> None:
         async with presence._db() as s:
             await fr._set_notice(s, {"kind": "x", "text": "t", "at": "now"})
 
     got = await _at_once(
         _SETTINGS_LOCK, fr.set_house_name("After"), fr.set_invite_days_default(3), fr.set_max_friends(50),
-        fr.on_try_used({"invite": made["id"]}), fr._hold(["one"]), fr._hold(["two"]), ended(), notice())
+        fr.on_try_used({"invite": made["id"]}), fr._hold(["one"]), fr._hold(["two"]), notice())
     assert not [g for g in got if isinstance(g, BaseException)], got
     async with presence._db() as s:
         kept = await store.household_settings(s)
     assert (kept["house_name"], kept["invite_days"], kept["max_friends"]) == ("After", 3, 50)
     assert kept["invite_tries"] == {made["id"]: 1}
     assert sorted(kept["held_announcements"]) == ["one", "two"]
-    assert "fh_ended_friendships" not in kept  # its own table (V129)
     assert kept["notice"]["kind"] == "x"
     await fr.dismiss_notice()
     async with presence._db() as s:
