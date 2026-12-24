@@ -65,6 +65,7 @@ struct PersonDetailView: View {
     }
 
     private func say(_ text: String) { shell?.showToast(text) }
+    private func sayForget(_ text: String, _ notice: Bool) { shell?.showToast(text, notice: notice) }
 
     var body: some View {
         PeopleScroll(embedded: embedded) {
@@ -167,7 +168,7 @@ struct PersonDetailView: View {
                         sessionCount: detail.sessions.orElse([]).count,
                         turnCount: detail.conversations.orElse([]).count,
                         zone: zone,
-                        say: say,
+                        say: sayForget,
                         onForgotten: {
                             people.closeDetail()
                             detail.close()

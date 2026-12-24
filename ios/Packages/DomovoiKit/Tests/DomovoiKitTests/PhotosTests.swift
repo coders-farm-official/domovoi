@@ -137,18 +137,6 @@ final class PhotosTests: XCTestCase {
         }
     }
 
-    func testAFaceIsCutFromItsPhotoWithAMargin() {
-        let whole = PhotosRules.faceCrop([])
-        XCTAssertEqual(1.0, whole.scaleX, accuracy: 1e-9)
-        XCTAssertEqual(0.0, whole.offsetX, accuracy: 1e-9)
-        // A face in the middle, a tenth of the picture: 0.17 of it with the margin.
-        let c = PhotosRules.faceCrop([0.45, 0.45, 0.1, 0.1])
-        XCTAssertEqual(1 / 0.17, c.scaleX, accuracy: 1e-6)
-        XCTAssertEqual(0.415 / 0.17, c.offsetX, accuracy: 1e-6)
-        // At the edge, the crop stays inside the picture.
-        XCTAssertEqual(0.0, PhotosRules.faceCrop([0, 0, 0.1, 0.1]).offsetX, accuracy: 1e-9)
-    }
-
     func testPeopleAndFacesInTheDashboardsWords() {
         XCTAssertEqual("12 faces · 3 to check", PhotosRules.personLine(FacePerson(id: 1, name: "Sam", faces: 12, confirmed: 9)))
         XCTAssertEqual("4 faces", PhotosRules.personLine(FacePerson(id: 1, name: "Sam", faces: 4, confirmed: 4)))

@@ -1426,11 +1426,17 @@ public final class ShellModel {
     /// Raise a toast. It goes away by itself after ``ShellStrings/toastMs``,
     /// on the same injected `tick` the countdown uses, so a test does not
     /// wait on real time.
-    public func showToast(_ text: String) {
+    ///
+    /// - Parameter notice: the server's own notice. It has no timer: it
+    ///   stays until it is tapped (``dismissToast()``) or another toast
+    ///   replaces it, as the dashboard's does. Every other toast is as before.
+    public func showToast(_ text: String, notice: Bool = false) {
         toastGeneration += 1
         let generation = toastGeneration
-        toast = ShellToast(id: generation, text: text)
+        toast = ShellToast(id: generation, text: text, isNotice: notice)
         toastTask?.cancel()
+        toastTask = nil
+        if notice { return }
         toastTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do { try await self.tick(ShellStrings.toastMs) } catch { return }

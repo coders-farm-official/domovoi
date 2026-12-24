@@ -29,6 +29,32 @@ enum PhotoImageCache {
     }
 }
 
+/// Decoded face crops, apart from the photos' (``PhotoImageCache``) so they
+/// can be let go on their own: ``PhotoThumbStore/dropFaces()`` and a change
+/// of house call ``clear()`` (through ``PhotoThumbStore/onFacesDropped``), and
+/// the cache is also bounded (a few hundred small pictures). A face is
+/// personal data: nothing of it is kept on disk, and nothing in memory
+/// outlives the drop.
+@MainActor
+enum PhotoFaceImageCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 200
+        c.totalCostLimit = 8 * 1024 * 1024
+        return c
+    }()
+
+    static func image(_ path: String, _ data: Data) -> UIImage? {
+        let key = "\(path)#\(data.count)" as NSString
+        if let held = cache.object(forKey: key) { return held }
+        guard let made = UIImage(data: data) else { return nil }
+        cache.setObject(made, forKey: key, cost: Int(made.size.width * made.scale * made.size.height * made.scale * 4))
+        return made
+    }
+
+    static func clear() { cache.removeAllObjects() }
+}
+
 /// One thumbnail (a photo's at `size`, a video's poster), asked for when it
 /// is laid out (a lazy grid lays out only what is near the screen). A
 /// thumbnail the house hasn't made yet shows a quiet placeholder until the
@@ -185,9 +211,15 @@ struct PhotoTileView: View {
     }
 }
 
-/// One face, cut from its photo's thumbnail by its box with a margin round it
-/// (``PhotosRules/faceCrop(_:)``); a face in a video shows the video's poster
-/// (no frame to cut from). Nil: an empty circle while the face is read.
+/// One face, as the server cuts it (`GET /api/faces/face/{id}/thumb`): the
+/// phone does no cropping of its own. A face in a video shows the video's
+/// poster (no frame to cut from). A crop the server hasn't made yet
+/// (`204`) is a quiet circle until `media_thumbs.ready` names it. Nil: an
+/// empty circle while the face is read. Crops are held in memory only (the
+/// bytes in ``PhotoThumbStore``, the decoded pictures in
+/// ``PhotoFaceImageCache``) and dropped together on a forget, on leaving
+/// Photos or a person's or group's page, on a change of who is asking
+/// (an admin sign-out included) and on a change of house.
 struct PhotoFaceView: View {
     let face: FaceRow?
     let size: CGFloat
@@ -200,17 +232,59 @@ struct PhotoFaceView: View {
                 if face.kind == "video" {
                     PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: true, thumbs: thumbs)
                         .frame(width: size, height: size)
-                } else {
-                    let crop = PhotosRules.faceCrop(face.box)
-                    PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: false, size: "l", thumbs: thumbs)
-                        .frame(width: size * crop.scaleX, height: size * crop.scaleY)
-                        .offset(x: -crop.offsetX * size, y: -crop.offsetY * size)
+                } else if PhotosRules.hasServerCrop(face) {
+                    PhotoFaceCropView(faceID: face.faceID, thumbs: thumbs)
+                        .frame(width: size, height: size)
                 }
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityLabel(Text("a face"))
+    }
+}
+
+/// The server's crop of one face, asked for when it is laid out.
+struct PhotoFaceCropView: View {
+    let faceID: Int64
+    let thumbs: PhotoThumbStore
+
+    private var path: String { PhotosRules.faceThumbPath(faceID) }
+
+    var body: some View {
+        ZStack {
+            Color(.secondarySystemBackground)
+            switch thumbs.thumb(path) {
+            case .image(let data):
+                if let picture = PhotoFaceImageCache.image(path, data) {
+                    Image(uiImage: picture).resizable().scaledToFill()
+                } else {
+                    placeholder
+                }
+            case .waiting, .failed:
+                placeholder
+            case .loading, nil:
+                EmptyView()
+            }
+        }
+        .clipped()
+        // On appearing, and again whenever the crops were dropped
+        // (``PhotoThumbStore/faceEpoch``): SwiftUI doesn't order the old
+        // page's `onDisappear` (which drops) before the new page's
+        // appearance, so a crop asked for just before a drop is asked for
+        // again here, not left blank.
+        .task(id: thumbs.faceEpoch) {
+            // The decoded copies go with the bytes (once, wherever it is asked).
+            thumbs.onFacesDropped = { PhotoFaceImageCache.clear() }
+            thumbs.want(path, ident: PhotosRules.faceThumbIdent(faceID))
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var placeholder: some View {
+        Image(systemName: "person.crop.circle")
+            .font(.title3)
+            .foregroundStyle(Color.fgMuted.opacity(0.6))
     }
 }
 

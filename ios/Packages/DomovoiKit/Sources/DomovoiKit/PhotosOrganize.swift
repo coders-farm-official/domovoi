@@ -394,8 +394,11 @@ public enum PhotosOrganizeRules {
     public static func monthParam(_ m: PhotoMonth) -> String { String(format: "%04d-%02d", m.year, m.month) }
 
     /// The Timeline: photos only, so no `kind=`.
-    public static func timelinePath(month: PhotoMonth?) -> String {
-        "/api/photos/timeline" + query([("month", month.map(monthParam))])
+    ///
+    /// `sort=oldest` only for the oldest first, as the dashboard asks
+    /// (newest is the server's own default).
+    public static func timelinePath(month: PhotoMonth?, sort: PhotosSort = .newest) -> String {
+        "/api/photos/timeline" + query([("month", month.map(monthParam)), ("sort", sort == .oldest ? "oldest" : nil)])
     }
 
     public static let monthsPath = "/api/photos/months"

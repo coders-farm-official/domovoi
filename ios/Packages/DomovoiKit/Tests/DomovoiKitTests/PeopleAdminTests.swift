@@ -96,7 +96,43 @@ final class PeopleAdminTests: XCTestCase {
         XCTAssertEqual("Sam", (try JSONSerialization.jsonObject(with: try XCTUnwrap(patch.httpBody)) as? [String: Any])?["name"] as? String)
         let forgot = await zone.forget(alex)
         XCTAssertEqual(true, forgot.ok)
+        XCTAssertEqual("forgot Alex · cascade complete", forgot.said, "no notice: the dashboard's words")
+        XCTAssertFalse(forgot.isNotice)
         XCTAssertEqual(Self.bearer, sent("DELETE", "/api/people/7")?.value(forHTTPHeaderField: "Authorization"))
+    }
+
+    /// The server's `notice` after a delete (faces that were or were not
+    /// theirs to remove) is said INSTEAD of "forgot … · cascade complete".
+    @MainActor
+    func testForgetSaysTheServersNoticeInsteadOfCascadeComplete() async {
+        let fh = FhHouse()
+        fh.answer("DELETE", "/api/people/7", #"{"notice":"Sam’s faces, put together with Alex’s today, were unnamed too."}"#)
+        let zone = PeopleAdminModel(admin: await signedIn(fh))
+        let out = await zone.forget(Person(id: 7, name: "Alex"))
+        XCTAssertTrue(out.ok)
+        XCTAssertEqual("Sam’s faces, put together with Alex’s today, were unnamed too.", out.said)
+        XCTAssertTrue(out.isNotice)
+    }
+
+    @MainActor
+    func testANoticeThatIsNotTextOrIsEmptyIsNotSaid() async {
+        let fh = FhHouse()
+        fh.answer("DELETE", "/api/people/7", #"{"notice":["a"]}"#)
+        let zone = PeopleAdminModel(admin: await signedIn(fh))
+        let out = await zone.forget(Person(id: 7, name: "Alex"))
+        XCTAssertEqual("forgot Alex · cascade complete", out.said)
+        XCTAssertFalse(out.isNotice)
+    }
+
+    @MainActor
+    func testAFailedForgetNeverSaysItWasForgotten() async {
+        let fh = FhHouse()
+        fh.answer("DELETE", "/api/people/7", #"{"detail":"person 7 not found"}"#, status: 404)
+        let zone = PeopleAdminModel(admin: await signedIn(fh))
+        let out = await zone.forget(Person(id: 7, name: "Alex"))
+        XCTAssertFalse(out.ok)
+        XCTAssertEqual("person 7 not found", out.said)
+        XCTAssertFalse(out.isNotice)
     }
 
     @MainActor
