@@ -71,16 +71,26 @@ public enum DropInStrings {
     public static let micRefused =
         "Domovoi needs the microphone to drop in. Turn it on in Settings › Domovoi."
 
-    /// **iOS only.** The address the room's socket lives at is a device-tier
-    /// read of its own (`satellites.py:1520`), so it can fail before any
-    /// audio is attempted. Android reports `it.message` for this, which on a
-    /// refused read is a status code.
+    /// **iOS only**, and now only for the other screens that read the same
+    /// address (`KidsListenModel`). The drop-in call itself no longer uses
+    /// it: before its socket opens it says ``noConnect`` or ``noAddress``,
+    /// as Android does (`DropinCallClient.kt:84-86`).
     public static let cannotReachTheServer = "couldn't reach the server"
 
-    /// The socket failing before the call connected: Android's
-    /// `DROPIN_NO_CONNECT` (`DropinCallClient.kt:261`, used at `:193`).
+    /// A drop-in failing BEFORE its socket opened: the address read refused or
+    /// failed, or the socket refused. Android's `DROPIN_NO_CONNECT`
+    /// (`DropinCallClient.kt:261`), used at `:86` (`getOrElse` of
+    /// `resolveWsUrl`, any failure but no-address) and at `:193` (the
+    /// socket failing before it was live).
     public static let noConnect =
         "Couldn't connect the call. Check that this phone is on your home network."
+
+    /// No usable server address for the call: the saved address has no host,
+    /// the port is outside 1...65535, or the room name cannot be a path.
+    /// Android's `DROPIN_NO_ADDRESS` (`DropinCallClient.kt:298`), thrown at
+    /// `:229` and shown at `:86`.
+    public static let noAddress =
+        "couldn't work out the house's address for the call"
 
     /// The socket failing during the call: Android's `DROPIN_CUT_OFF`
     /// (`DropinCallClient.kt:262`, used at `:193`).
