@@ -341,11 +341,28 @@ sequenceDiagram
 capture's `utterance_start`, the device stops streaming at the next frame
 and still sends `utterance_end` (`exit_reason: "server_endpoint"`), as after
 any `end_capture`. The core closed the claim's quiet stream at that
-`utterance_start` and has dropped the capture as a duplicate (`end_capture`
-`{utt}`, `capture_control`); it answers the `utterance_end` with
-`response_end` `{"ignored": true, "duplicate": true}`. A `quiet_end` here
-does nothing and does NOT replace the `utterance_end`, without which the
-core holds the capture open until the next `utterance_start`.
+`utterance_start` and drops the capture as a duplicate, whether or not the
+owner is still capturing: a claim it answered `quiet` is never a capture
+(`end_capture` `{utt}`, `capture_control`). It answers the `utterance_end`
+with `response_end` `{"ignored": true, "duplicate": true}`. A `quiet_end`
+here does nothing and does NOT replace the `utterance_end`, without which
+the core holds the capture open until the next `utterance_start`.
+
+**When the owner's capture is over.** At its `utterance_end`, and also when
+the core ends it early (`end_capture` `{utt}`), when it is thrown away
+(`noisy_capture`, an alarm, a call), when the device cancels it, starts a
+follow-up or push-to-talk capture, or disconnects. From then on the core
+sends no `capture_keep` for that turn. A quiet stream nothing will read is
+told `end_capture` `{claim}`; the device stops and may still send
+`quiet_end`.
+
+**Cancelled captures (`capture_cancel`).** A device that stops a capture it
+owns with no `utterance_end` (muted; a call, chat or wake-word recording
+took the microphone before the capture began) says so at once, when
+`ready.features` lists `"capture_cancel"`:
+`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"}`.
+`utt` is sent once `utterance_start` has gone, `claim` when the wake was
+claimed; either may be alone. Nothing is transcribed or answered.
 
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —

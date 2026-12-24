@@ -1500,7 +1500,8 @@ Rules it keeps:
   stop for at most 150 ms. Owner (or no answer): as ever, with `claim` on
   the `utterance_start`. A `quiet` answer that comes late takes the turn
   away: before the capture, one `quiet_end` and nothing else; during it,
-  the audio stops and `utterance_end` closes it. Quiet: no chime; it streams up to `stream_ms` of
+  the audio stops and `utterance_end` closes it. Mute on an owned turn
+  sends `capture_cancel`, so the other devices can wake at once. Quiet: no chime; it streams up to `stream_ms` of
   the command (on to its own end of speech after `capture_keep`), then
   `quiet_end`; `stream_ms: 0` sends nothing. This is what keeps its
   greeting off a call another device in the room holds. Against an older

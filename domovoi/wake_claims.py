@@ -41,6 +41,8 @@ from domovoi.endpointing import pcm_dbfs
 log = logging.getLogger(__name__)
 
 ABILITY = "wake_claim"
+#: The `ready` feature that says the core takes `capture_cancel`.
+CANCEL_FEATURE = "capture_cancel"
 #: How much of the command a quiet listener streams.
 STREAM_MS = 2000
 #: Claims this soon after a turn's first claim join it as quiet streams.
@@ -115,6 +117,11 @@ class Stream:
     ended: bool = False
     dropped: bool = False
     done: asyncio.Event = field(default_factory=asyncio.Event)
+    #: The room the microphone was in when the stream began.
+    room_id: str = ""
+
+    def __post_init__(self) -> None:
+        self.room_id = self.room_id or getattr(self.session, "room_id", "")
 
     @property
     def satellite_id(self) -> str:
@@ -166,6 +173,8 @@ class Arbiter:
         self.near = NearWakes(near_wake or (lambda a, b: None))
         self.turns: list[Turn] = []
         self._ids = itertools.count(1)
+        #: "Stop streaming" frames on their way (kept so none is collected).
+        self._stopping: set[asyncio.Task] = set()
 
     # ── groups ─────────────────────────────────────────────────────────
     def set_links(self, pairs: list[tuple[str, str]]) -> None:
@@ -244,9 +253,46 @@ class Arbiter:
                     # The picked stream's audio stays for its Handover,
                     # which takes it (and clears it) when it reads it.
                     s.pcm.clear()
-                s.done.set()
-                if getattr(s.session, "quiet_stream", None) is s:
-                    s.session.quiet_stream = None
+                self.let_go(s)
+
+    def let_go(self, s: Stream) -> None:
+        """Nothing will read this quiet stream any more: a device that may
+        still be streaming it is told to stop (``end_capture {claim}``).
+        Safe to call again."""
+        if not s.ended and not s.dropped:
+            s.dropped = True
+            self._tell_stop(s)
+        s.done.set()
+        if getattr(s.session, "quiet_stream", None) is s:
+            s.session.quiet_stream = None
+
+    def _tell_stop(self, s: Stream) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self.send(s.session, {"type": "end_capture", "claim": s.claim}))
+        self._stopping.add(task)
+        task.add_done_callback(self._stopping.discard)
+
+    def capture_over(self, session: Any, *, claim: int | None = None) -> bool:
+        """The owner's capture ended with nothing left to pick: this server
+        ended it early, it was cancelled or thrown away. Its turn stops
+        capturing, no ``capture_keep`` follows, and every quiet stream of it
+        is let go. ``claim``: only the turn that claim owns. A normal
+        ``utterance_end`` goes to :meth:`on_owner_end` instead. Safe to call
+        again; False when the session had no capturing turn."""
+        t = self._owned(session)
+        if t is None or (claim is not None and t.owner_stream.claim != claim):
+            return False
+        t.capturing = False
+        if t.winner is None:
+            t.winner = t.owner.satellite_id
+        for s in t.streams.values():
+            if s.quiet:
+                s.pcm.clear()
+                self.let_go(s)
+        return True
 
     @staticmethod
     def end_quiet_stream(session: Any) -> None:
@@ -328,8 +374,11 @@ class Arbiter:
         claim = clean_claim_id(ctrl.get("claim"))
         floor = clean_floor(ctrl.get("floor_dbfs"))
         self.heard_wake(session.room_id)
+        session.quiet_claim = None
         t = self.turn_of(session.room_id)
         if t is not None and t.capturing and t.owner is not session:
+            # A device told `quiet` never captures on this claim.
+            session.quiet_claim = claim
             stream_ms = 0
             if (t.comparable and t.winner is None
                     and self.clock() - t.started <= JOIN_WINDOW_SEC
@@ -372,12 +421,24 @@ class Arbiter:
         quiet after the device failed open)."""
         trigger = ctrl.get("trigger")
         self.end_quiet_stream(session)
+        claim = clean_claim_id(ctrl.get("claim"))
+        if claim is not None and claim == getattr(session, "quiet_claim", None):
+            # It failed open before the `quiet` reached it. Dropped also
+            # when the owner's capture is over by now: run, it would answer
+            # half a command a second time.
+            log.info("wake claims: dropped %s's capture, its claim was answered quiet",
+                     session.satellite_id)
+            return False
         if trigger == "wake_word" and clean_claim_id(ctrl.get("claim")) is None:
             self.heard_wake(session.room_id)  # a device that doesn't claim
         t = self.turn_of(session.room_id)
         if t is not None and t.owner is session:
-            if t.capturing or trigger not in ("wake_word", "barge_in"):
-                return True  # its own turn's capture, or its follow-up
+            if trigger in ("followup", "push_to_talk"):
+                # A new capture that isn't the wake's: that one is over.
+                self.capture_over(session)
+                return True
+            if t.capturing:
+                return True  # its own turn's capture
             # The owner woke again after its turn: a new turn.
             return await self._owner_without_claim(session, ctrl, previous=t)
         if t is not None and t.capturing:
@@ -469,7 +530,7 @@ class Arbiter:
         t.capturing = False
         if t.winner is None or t.winner == session.satellite_id:
             return None
-        return Handover(t, t.streams[t.winner])
+        return Handover(t, t.streams[t.winner], self)
 
     def forget(self, session: Any) -> None:
         """A socket closed: its quiet stream ends; a turn it owned goes."""
@@ -498,22 +559,27 @@ class Arbiter:
                     best, best_score = sid, sc
         t.winner = best
         t.scores = scores
+        # Before any send: an early commit must not run meanwhile.
+        if best != owner_id:
+            moved = getattr(t.owner, "mic_moved", None)
+            if moved is not None:
+                moved()
         log.info("wake claims: turn %s heard best by %s (%s)", t.id, best,
                  ", ".join(f"{k} {'-' if v is None else f'{v:.1f} dB'}" for k, v in sorted(scores.items())))
         for sid, s in t.streams.items():
             if not s.quiet:
                 continue
+            over = s.done.is_set()  # ended, or let go meanwhile
             if sid == best:
-                await self.send(s.session, {"type": "capture_keep", "claim": s.claim, "turn": t.id})
+                if not over:
+                    await self.send(s.session,
+                                    {"type": "capture_keep", "claim": s.claim, "turn": t.id})
             else:
                 s.dropped = True
                 s.pcm.clear()
                 s.levels.clear()
-                await self.send(s.session, {"type": "end_capture", "claim": s.claim})
-        if best != owner_id:
-            moved = getattr(t.owner, "mic_moved", None)
-            if moved is not None:
-                moved()
+                if not over:
+                    await self.send(s.session, {"type": "end_capture", "claim": s.claim})
         return best
 
     def _owned(self, session: Any) -> Turn | None:
@@ -535,22 +601,32 @@ class Handover:
 
     turn: Turn
     stream: Stream
+    arbiter: Arbiter
 
     @property
     def satellite_id(self) -> str:
         return self.stream.satellite_id
 
+    @property
+    def room_id(self) -> str:
+        return self.stream.room_id
+
+    def close(self) -> None:
+        """The turn has its audio, or will never read it (timed out, or
+        cancelled): the stream is let go."""
+        self.arbiter.let_go(self.stream)
+        self.stream.pcm.clear()
+
     async def pcm(self, timeout: float = HANDOVER_WAIT_SEC) -> bytes:
         try:
-            await asyncio.wait_for(self.stream.done.wait(), timeout)
-        except asyncio.TimeoutError:
-            # Over: its turn must not stay open for a stream nobody reads.
-            self.stream.done.set()
-            log.warning("wake claims: %s's kept stream never ended; using what came",
-                        self.satellite_id)
-        pcm = bytes(self.stream.pcm)
-        self.stream.pcm.clear()
-        return pcm
+            try:
+                await asyncio.wait_for(self.stream.done.wait(), timeout)
+            except asyncio.TimeoutError:
+                log.warning("wake claims: %s's kept stream never ended; using what came",
+                            self.satellite_id)
+            return bytes(self.stream.pcm)
+        finally:
+            self.close()
 
 
 def arbiter(app: Any) -> Arbiter:
