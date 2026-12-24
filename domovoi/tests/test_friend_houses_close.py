@@ -32,12 +32,13 @@ from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F4
 
 MIGRATION = Path(__file__).resolve().parents[1] / "db" / "migrations" / "V119__friend_houses_close.sql"
 FULL_WORDS = ("This house has reached 4 friends, its limit. "
-              "Remove a friend to add another, or change the limit in Settings.")
+              "Remove a friend to add another, or an admin can raise the limit on the dashboard, "
+              "under Settings → Household → Friend Houses.")
 CLOSE_WORDS = "You can have up to 8 close friends. Remove one first."
 
 
 def test_the_limits_and_their_words() -> None:
-    assert (limits.CLOSE_MAX, limits.DEFAULT_MAX_FRIENDS, limits.TESTED_MAX_FRIENDS) == (8, 42, 150)
+    assert (limits.CLOSE_MAX, limits.DEFAULT_MAX_FRIENDS, limits.SECOND_WARNING_ABOVE) == (8, 42, 150)
     assert limits.friends_full_words(4) == FULL_WORDS
     assert limits.friends_full_words(limits.HARD_MAX_FRIENDS).endswith(
         "the most Domovoi can hold. Remove a friend to add another.")
@@ -89,7 +90,8 @@ async def house(tmp_path, monkeypatch, db_session):
                            schedule_reconcile=lambda: None, reconcile=noop, reconcile_within=noop,
                            apply_soon=noop, schedule_deliveries=lambda: None,
                            pairing_onion=lambda: bytes([7]) * 32,
-                           spawn=lambda coro, name: coro.close())
+                           spawn=lambda coro, name: coro.close(),
+                           listener_files_soon=lambda: None)
     for mod in (presence, fr, fm):
         monkeypatch.setattr(mod, "_service", lambda: fake)
 

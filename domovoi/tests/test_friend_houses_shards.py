@@ -959,8 +959,8 @@ def test_the_address_size_stays_well_under_the_measured_tor_cliff() -> None:
 
     assert limits.SHARD_SIZE_DEFAULT <= 350
     assert limits.SHARD_SIZE <= 350
-    # A house that has one address holds at most the tested number on it.
-    assert limits.TESTED_MAX_FRIENDS <= 350
+    # One address has held this many keys on real Tor.
+    assert limits.SECOND_WARNING_ABOVE <= 350
 
 
 @linux_only

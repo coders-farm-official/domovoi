@@ -264,9 +264,9 @@ const FhOffCard = ({ internetNever, detail, busy, onTurnOn, status, admin }) => 
 /* ---- this house ----------------------------------------------------- */
 
 // "The most friends" on the This house card: the household's limit and its
-// band. Past one hidden address there is a warning to say yes to; past what
-// has been tested, a second one with a box to tick.
-const fhFriendsBand = (n, limits) => (n > limits.untested_above ? 'beyond what has been tested'
+// band. Past one hidden address there is a warning to say yes to; past the
+// old limit of 150, a second one with a box to tick.
+const fhFriendsBand = (n, limits) => (n > limits.untested_above ? 'beyond the old limit'
   : n > limits.many_friends_above ? 'several addresses' : 'one address');
 
 const FhMaxFriends = ({ limits, saving, save }) => {
@@ -309,7 +309,7 @@ const FhMaxFriends = ({ limits, saving, save }) => {
                            onCancel={() => setStep(0)} onConfirm={next}>
         <div>{String(limits.many_friends_words || '')}</div>
       </DeleteConfirmDialog>
-      <DeleteConfirmDialog open={step === 2} title="This is beyond what has been tested" icon="users"
+      <DeleteConfirmDialog open={step === 2} title="That’s a very large number of friends" icon="users"
                            confirmLabel="Allow anyway" confirmDisabled={!ticked}
                            onCancel={() => setStep(0)}
                            onConfirm={() => send({ max_friends: n, confirm_many_friends: true, accept_untested_friends: true })}>

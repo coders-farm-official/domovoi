@@ -6,6 +6,12 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Accepting a friend request from a house you were already half-friends
+  with now reaches the other house.** If they had removed you without your
+  house hearing of it and then asked again, accepting showed them as a friend
+  here while their house kept waiting. Removing a friend also no longer stops
+  working after a few hundred houses have been removed.
+
 * **A settings save that can't be written changes nothing.** Domovoi used to
   apply the new values at once and lose them at the next restart; now it says
   they weren't saved. A setting's text is limited to 4096 characters.
@@ -16,7 +22,8 @@ a way that would otherwise get reported as a bug.
   friends** (it was 150). An admin can change it in Settings → Household →
   Friend Houses, under This house. Above 64 you're asked to confirm (more than
   one hidden address, so starting up and reaching friends can take longer);
-  above 150, which hasn't been tested, you're asked twice. A house that
+  above 150, the old limit, you're asked twice (no house anywhere near that
+  size has been run). A house that
   already has more than 42 keeps every friend and gets its current number as
   its limit; nothing about its addresses changes.
 

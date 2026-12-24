@@ -1,15 +1,17 @@
 """Friend Houses: the household's limit of friends (owner, 2026-12-24).
 
 The default is 42. An admin may choose more, with a warning above one hidden
-address and a second, separate one above what has been tested. There is no
+address and a second, separate one above the old limit of 150. There is no
 policy ceiling; what holds for any total is the size of one address.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from domovoi.friend_houses import friending as fr
+from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import limits, listener_runtime, presence, store
 from domovoi.friend_houses import tor_config as tc
 from domovoi.tests.conftest import requires_db
@@ -28,16 +31,20 @@ MIGRATION = REPO_ROOT / "domovoi" / "db" / "migrations" / "V128__friend_houses_m
 
 
 def test_the_default_the_bounds_and_the_words() -> None:
-    assert (limits.DEFAULT_MAX_FRIENDS, limits.TESTED_MAX_FRIENDS, limits.SHARD_SIZE_DEFAULT) == (42, 150, 64)
+    assert (limits.DEFAULT_MAX_FRIENDS, limits.SECOND_WARNING_ABOVE, limits.SHARD_SIZE_DEFAULT) == (42, 150, 64)
     assert limits.HARD_MAX_FRIENDS == 999 * 64 == tc.SHARD_MAX * limits.SHARD_SIZE_DEFAULT
     assert limits.ADDRESSES_MAX == tc.SHARD_MAX + 1
     assert limits.friends_full_words(42) == (
         "This house has reached 42 friends, its limit. "
-        "Remove a friend to add another, or change the limit in Settings.")
+        "Remove a friend to add another, or an admin can raise the limit on the dashboard, "
+        "under Settings → Household → Friend Houses.")
+    for most in (8, 42, limits.HARD_MAX_FRIENDS - 1, limits.HARD_MAX_FRIENDS):
+        said = limits.friends_full_words(most)
+        assert len(said) < 300 and "\n" not in said, said
     assert "meant for friends and family" in limits.many_friends_words()
     words = limits.untested_words(1000)
-    for part in ("1000 friends is beyond what Domovoi has been tested with (150)", "about 16 hidden addresses",
-                 "may take much longer or fail", "unreachable for stretches", "keeps every address to 64 friends",
+    for part in ("1000 friends is more than the 150 Domovoi was built around", "has been run", "about 16 hidden addresses",
+                 "may fail", "for minutes at a time", "run out of memory", "keeps every address to 64 friends",
                  "It's your hardware and your choice; Domovoi can't promise it works."):
         assert part in words, part
     assert "{" not in words
@@ -177,21 +184,137 @@ async def test_the_floor_is_what_the_house_has_and_never_under_the_close_friends
 async def test_a_damaged_stored_value_falls_back_or_is_clamped(house) -> None:
     for stored, want in (("lots", 42), (True, 42), (None, 42), (1, 8), (10**9, limits.HARD_MAX_FRIENDS)):
         async with presence._db() as s:
-            await store.save_friend_max(s, stored)
+            await store.patch_settings(s, {"max_friends": stored})
         assert await _most() == want, stored
 
 
-@requires_db
-async def test_other_settings_writes_keep_the_limit_and_still_remove_their_own_keys(house) -> None:
-    await _put(max_friends=50)
+# ─── two at once, against the real database ──────────────────────────────
+
+
+async def _blocked() -> int:
+    """How many connections to this database are waiting on a lock. A new
+    session each time: a transaction sees one snapshot of the view."""
     async with presence._db() as s:
-        stale = {"notice": {"kind": "x"}, "max_friends": 200}  # read before the admin chose 50
-        await store.save_household_settings(s, stale)
-    assert await _most() == 50
+        return (await s.execute(text(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND wait_event_type = 'Lock'"))).scalar()
+
+
+async def _at_once(lock_sql: str, *calls) -> list:
+    """Start every call while another transaction holds the row they all need,
+    and let it go only once Postgres says every one is waiting on a lock: each
+    has then read as much as it reads before locking, so a check or a read made
+    before the lock is stale."""
+    async with presence._db() as holder:
+        assert (await holder.execute(text(lock_sql))).first() is not None
+        tasks = [asyncio.create_task(c) for c in calls]
+        for _ in range(200):
+            if await _blocked() >= len(tasks):
+                break
+            assert not any(t.done() for t in tasks), [t.exception() for t in tasks if t.done()]
+            await asyncio.sleep(0.1)
+        else:
+            raise AssertionError("not every call reached a lock")
+    return await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 30)
+
+
+_PLACES_LOCK = "SELECT 1 FROM friend_houses_state WHERE id = 1 FOR UPDATE"
+_SETTINGS_LOCK = "SELECT 1 FROM household_settings WHERE key = 'friend_houses' FOR UPDATE"
+
+
+def _one_in_one_full(got: list) -> None:
+    refused = [g for g in got if isinstance(g, BaseException)]
+    assert len(refused) == 1 and isinstance(refused[0], fr.FriendsFull), got
+
+
+@requires_db
+async def test_two_friend_files_at_one_below_the_limit_make_one(house) -> None:
+    await _add(41)
+    _one_in_one_full(await _at_once(_PLACES_LOCK, fr.make_invite(), fr.make_invite()))
+    assert await _count() == 42
+
+
+@requires_db
+async def test_two_requests_sent_at_one_below_the_limit_send_one(house) -> None:
+    await _add(41)
+    _one_in_one_full(await _at_once(
+        _PLACES_LOCK,
+        fr.send_request(_file_from(house.tmp, "b"), local_name="B"),
+        fr.send_request(_file_from(house.tmp, "c"), local_name="C")))
+    assert await _count() == 42
+
+
+@requires_db
+async def test_two_accepts_at_one_below_the_limit_accept_one(house) -> None:
+    await _add(41)
+    for n in (1, 2):
+        asker = fid.create(house.tmp / f"in{n}" / "house-keys.json")
+        async with presence._db() as s:
+            await store.insert_request(
+                s, id=f"rin{n}", direction="in", state="waiting", house_key=asker.house_key,
+                session_key=asker.session_key,
+                statement=asker.address_statement(bytes([n]) * 32, int(time.time())).to_bytes(),
+                their_name=f"In {n}", code="123456", invite_id=str(n) * 32, reach_private=bytes([n]) * 32, days=5)
+    _one_in_one_full(await _at_once(_PLACES_LOCK, fr.accept("rin1", local_name="One"),
+                                    fr.accept("rin2", local_name="Two")))
+    assert await _count() == 42
+
+
+@requires_db
+async def test_settings_written_at_once_never_lose_each_other(house) -> None:
+    made = await fr.make_invite()
+    await _put(house_name="Before")
+
+    async def notice() -> None:
+        async with presence._db() as s:
+            await fr._set_notice(s, {"kind": "x", "text": "t", "at": "now"})
+
+    got = await _at_once(
+        _SETTINGS_LOCK, fr.set_house_name("After"), fr.set_invite_days_default(3), fr.set_max_friends(50),
+        fr.on_try_used({"invite": made["id"]}), fr._hold(["one"]), fr._hold(["two"]), notice())
+    assert not [g for g in got if isinstance(g, BaseException)], got
+    async with presence._db() as s:
+        kept = await store.household_settings(s)
+    assert (kept["house_name"], kept["invite_days"], kept["max_friends"]) == ("After", 3, 50)
+    assert kept["invite_tries"] == {made["id"]: 1}
+    assert sorted(kept["held_announcements"]) == ["one", "two"]
+    assert kept["notice"]["kind"] == "x"
     await fr.dismiss_notice()
     async with presence._db() as s:
-        assert "notice" not in await store.household_settings(s)
-    assert await _most() == 50
+        after = await store.household_settings(s)
+    assert "notice" not in after and after["max_friends"] == 50
+
+
+@requires_db
+@pytest.mark.parametrize("bad", [{"invite_days": 99}, {"house_name": "   "}, {"max_friends": 7}])
+async def test_one_refused_value_saves_none_of_them(house, bad) -> None:
+    await _put(house_name="Kept", invite_days=3)
+    good = {"max_friends": 50, "house_name": "New", "invite_days": 5}
+    await _refused(400, **{**good, **bad})
+    assert (await _most(), await fr.house_name(), await fr.invite_days_default()) == (42, "Kept", 3)
+
+
+@requires_db
+async def test_a_request_declined_while_an_accept_waits_makes_no_friend(house) -> None:
+    asker = fid.create(house.tmp / "in" / "house-keys.json")
+    async with presence._db() as s:
+        await store.insert_request(
+            s, id="rin", direction="in", state="waiting", house_key=asker.house_key,
+            session_key=asker.session_key,
+            statement=asker.address_statement(bytes([1]) * 32, int(time.time())).to_bytes(),
+            their_name="In", code="123456", invite_id="1" * 32, reach_private=bytes([1]) * 32, days=5)
+    async with presence._db() as holder:
+        await holder.execute(text(_PLACES_LOCK))
+        task = asyncio.create_task(fr.accept("rin", local_name="In"))
+        for _ in range(200):
+            if await _blocked():
+                break
+            await asyncio.sleep(0.1)
+        async with presence._db() as s:
+            await store.delete_request(s, "rin")
+    with pytest.raises(fr.FriendingError, match="isn't waiting"):
+        await asyncio.wait_for(task, 30)
+    assert await _count() == 0
 
 
 # ─── the update (V128) ────────────────────────────────────────────────────
@@ -286,7 +409,7 @@ def test_the_page_shows_the_band_and_asks_once_or_twice() -> None:
     assert "several addresses" in got["100"]["texts"] and "MANY" in got["100"]["first"]
     assert json.loads(got["100"]["body"]) == {"max_friends": 100, "confirm_many_friends": True}
     big = got["1000"]
-    assert "beyond what has been tested" in big["texts"] and "MANY" in big["first"]
+    assert "beyond the old limit" in big["texts"] and "MANY" in big["first"]
     assert "1000 friends" in big["second"] and "about 16 hidden addresses" in big["second"]
     assert big["blocked"] and big["unblocked"]
     assert json.loads(big["body"]) == {"max_friends": 1000, "confirm_many_friends": True,

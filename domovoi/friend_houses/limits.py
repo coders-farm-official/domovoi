@@ -12,7 +12,7 @@ for friends and family, not a contact list, so it is 42 (owner, 2026-12-24).
 An admin may choose any number from ``CLOSE_MAX`` (never below what the
 house already has); there is no policy ceiling, only warnings: one above
 ``SHARD_SIZE`` (more than one hidden address), and a second, separate one
-above ``TESTED_MAX_FRIENDS``, the most Domovoi has been tested with.
+above ``SECOND_WARNING_ABOVE``, the old limit of 150.
 ``HARD_MAX_FRIENDS`` is not a policy: it is where the code runs out of
 addresses (below).
 
@@ -33,8 +33,13 @@ How many addresses a house can have: at most 1,000 (``tor_config.SHARD_MAX``
 999 and ``hs-main``; the listener serves as many sockets), so 64,000 places.
 One address is kept spare for friend requests waiting for an answer. Long
 before that, start-up time, the memory of the Tor container (256 MB) and the
-descriptors to publish for each address are what would give out first;
-nothing above ``TESTED_MAX_FRIENDS`` has been run.
+descriptors to publish for each address are what would give out first.
+
+What has been measured near 150, and no more: 150 client keys on ONE address
+published and connected on real Tor, where a reload stalled a connected
+client for over 100 seconds (why an address holds 64), and 368 is that
+address's descriptor ceiling. No house with anywhere near 150 friends has
+been run, and three addresses of 64 never have.
 """
 
 import logging
@@ -43,8 +48,9 @@ import os
 CLOSE_MAX = 8
 # What a household gets until an admin chooses otherwise.
 DEFAULT_MAX_FRIENDS = 42
-# The most friends a house has been tested with: above it, a second warning.
-TESTED_MAX_FRIENDS = 150
+# The limit before 42. Above it, a second warning. NOT a tested size: no house
+# that large has been run.
+SECOND_WARNING_ABOVE = 150
 # Friends per hidden address ("shard"; FRIEND-SHARDS design note). Counts the
 # active friends on a shard plus the requests and friend files that reserve
 # a place on it. A multiple of Tor's padding of 16 and far under the 368 a
@@ -129,12 +135,15 @@ OTHER_HOUSE_FULL_WORDS = "That house has reached its limit of friends."
 
 
 def friends_full_words(most: int) -> str:
-    """What the admin reads when this house is at its limit of ``most``."""
+    """What the admin reads when this house is at its limit of ``most``. The
+    phone apps show it too, where "Settings" alone would mean the phone's: it
+    names the dashboard. One line under 300 characters, or they use their own."""
     if most >= HARD_MAX_FRIENDS:
         return (f"This house has reached {most} friends, the most Domovoi can hold. "
                 "Remove a friend to add another.")
     return (f"This house has reached {most} friends, its limit. "
-            "Remove a friend to add another, or change the limit in Settings.")
+            "Remove a friend to add another, or an admin can raise the limit on the dashboard, "
+            "under Settings → Household → Friend Houses.")
 
 
 def too_many_words() -> str:
@@ -146,22 +155,25 @@ def too_many_words() -> str:
 def many_friends_words() -> str:
     """The warning before an admin raises the limit past one hidden address."""
     return (f"With more than {SHARD_SIZE} friends this house uses more than one hidden address for them, "
-            "so starting up and reaching friends can take longer. Friend Houses is meant for friends and family.")
+            "so starting up and reaching friends can take longer. This hasn't been tried with a full house. "
+            "Friend Houses is meant for friends and family.")
 
 
-# The second warning, above TESTED_MAX_FRIENDS. ``{friends}`` and
+# The second warning, above SECOND_WARNING_ABOVE. ``{friends}`` and
 # ``{addresses}`` are filled in (the page does it for the number being typed).
 UNTESTED_WARNING = (
-    f"{{friends}} friends is beyond what Domovoi has been tested with ({TESTED_MAX_FRIENDS}).",
-    "This house would need about {addresses} hidden addresses to publish and keep up, so starting up and "
-    "reaching friends may take much longer or fail.",
-    "It would put more load on this computer and on the Tor network, and friends may find this house "
-    "unreachable for stretches.",
+    f"{{friends}} friends is more than the {SECOND_WARNING_ABOVE} Domovoi was built around, and no house "
+    "anywhere near that size has been run.",
+    "This house would need about {addresses} hidden addresses to publish and keep up, so starting up can be "
+    "slower and may fail.",
+    "After changes, friends may be unable to reach this house for minutes at a time.",
+    "The Tor helper could run out of memory, which would cut off every friend, and it puts more load on this "
+    "computer and on the Tor network.",
     f"An address holding too many friends would stop answering all of them, so Domovoi keeps every address "
     f"to {SHARD_SIZE_DEFAULT} friends whatever the total.",
     "It's your hardware and your choice; Domovoi can't promise it works.",
 )
-UNTESTED_ACK_WORDS = "I understand this is untested and may not work."
+UNTESTED_ACK_WORDS = "I understand no house this large has been run and it may not work."
 
 
 def addresses_for(friends: int) -> int:
