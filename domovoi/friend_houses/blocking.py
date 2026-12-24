@@ -38,12 +38,12 @@ from domovoi.friend_houses import identity as fid
 log = logging.getLogger(__name__)
 
 
+ADDRESS_MOVED_WORDS = ("This house moved to a new address, so they can't answer this request any more. "
+                       "Take it back and ask them for a new friend file.")
+
+
 class BlockError(Exception):
     """Something a person can fix; the message says how."""
-
-
-class BlockBusy(BlockError):
-    """Nothing was changed; the same press works in a moment (HTTP 409)."""
 
 
 def _db():
@@ -69,7 +69,65 @@ async def is_blocked(house_key: bytes) -> bool:
         return await blocked_in(s, house_key)
 
 
+#: A block whose cleanup is still to do, with what the admin chose. Lost at a
+#: restart, when the cleanup keeps the messages and moves the address.
+_UNFINISHED: dict[str, tuple[bool, bool]] = {}
+
+
 async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True) -> dict[str, Any]:
+    """Block a friend house. It can never be refused: the block is recorded
+    first, in a transaction of its own that waits for no writer, and the house
+    is refused from that moment. The cleanup (shares, mail, its row, the new
+    address) follows, and is tried again until it is done."""
+    from domovoi.friend_houses import direct_service, plugin_mail, share_transfer
+
+    async def cut_off() -> list[bytes]:
+        async with _db() as s:
+            row = (await s.execute(text(
+                "SELECT house_key, local_name FROM friend_houses_friends WHERE id = :i FOR NO KEY UPDATE"),
+                {"i": friend_id})).first()
+            if row is None:
+                raise BlockError("No such friend house.")
+            house = bytes(row[0])
+            await s.execute(text(
+                "INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, :n) "
+                "ON CONFLICT (house_key) DO NOTHING"), {"h": house, "n": row[1]})
+            # A statement of its own, so a row a replacing accept just made
+            # for the same house is cut off too.
+            await s.execute(text("UPDATE friend_houses_friends SET state = 'blocked' WHERE house_key = :h"),
+                            {"h": house})
+            await s.execute(text("DELETE FROM friend_houses_requests WHERE house_key = :h"), {"h": house})
+            return [bytes(r[0]) for r in await s.execute(text(
+                "SELECT sh.id FROM friend_shares sh JOIN friend_houses_friends f ON f.id = sh.friend_id "
+                "WHERE f.house_key = :h"), {"h": house})]
+
+    moving = await plugin_mail.retry_transient(cut_off)
+    log.warning("Friend Houses: a friend house was blocked%s",
+                "; moving this house to a new address" if new_address else "")
+    for sid in moving:  # nothing more goes to it or comes from it
+        share_transfer.stop(sid)
+    direct_service.forget_friend(friend_id)  # an unblock and re-friend starts clean
+    await _service().apply_soon()  # the listener refuses it from its next frame
+    _UNFINISHED[friend_id] = (keep_messages, new_address)
+    done = await _finish(friend_id, keep_messages=keep_messages, new_address=new_address)
+    if done is None:
+        return {"blocked": True, "new_address": False, "messages_deleted": 0, "finishing": True}
+    return {"blocked": True, **done}
+
+
+async def finish_blocks() -> None:
+    """The cleanup of blocks not yet finished (run by the delivery pass)."""
+    async with _db() as s:
+        ids = [r[0] for r in await s.execute(text(
+            "SELECT id FROM friend_houses_friends WHERE state = 'blocked'"))]
+    for friend_id in ids:
+        keep_messages, new_address = _UNFINISHED.get(friend_id, (True, True))
+        await _finish(friend_id, keep_messages=keep_messages, new_address=new_address)
+
+
+async def _finish(friend_id: str, *, keep_messages: bool, new_address: bool) -> dict[str, Any] | None:
+    """Remove what hangs on a blocked house; None when it couldn't be done
+    now (the house is blocked either way)."""
     from domovoi.friend_houses import messages, plugin_mail, shares, store
 
     async def remove() -> tuple[Any, list[tuple[str, str]], list[bytes]]:
@@ -86,46 +144,46 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
             await plugin_mail.lock_friend_to_remove(s, friend_id)
             friend = await store.friend(s, friend_id)
             if friend is None:
-                raise BlockError("No such friend house.")
+                return None, [], []
             # Apps with friends (§6.9): the closure in this transaction; the
             # friend row's delete cascades to its pairs, mail and sender.
             pairs = await plugin_mail.close_pairs(s, friend_id=friend_id)
             # Shares stop with the friendship; a blocked house isn't told.
             ended = await shares.end_for_removal(s, friend_id)
-            await store.forget_withdrawn(s, friend.house_key)
-            await s.execute(text(
-                "INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, :n) "
-                "ON CONFLICT (house_key) DO NOTHING"), {"h": friend.house_key, "n": friend.local_name})
-            await s.execute(text("DELETE FROM friend_houses_requests WHERE house_key = :h"),
-                            {"h": friend.house_key})
             await store.delete_friend(s, friend_id)
             if new_address:
+                moved_from = sorted({friend.shard, *([] if friend.moving_from is None else [friend.moving_from])})
                 # Only the friends on the blocked house's address learn a new one.
                 await s.execute(text(
                     "UPDATE friend_houses_friends SET announce_needed = TRUE "
                     "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"),
-                    {"sh": sorted({friend.shard, *([] if friend.moving_from is None else [friend.moving_from])})})
+                    {"sh": moved_from})
+                # A house this one asked, on that address, can't answer there.
+                await s.execute(text(
+                    "UPDATE friend_houses_requests SET last_error = :e "
+                    "WHERE direction = 'out' AND state = 'sent' AND shard = ANY(:sh)"),
+                    {"sh": moved_from, "e": ADDRESS_MOVED_WORDS})
         return friend, pairs, ended
 
     try:
         friend, pairs, ended = await plugin_mail.retry_transient(remove)
-    except store.GateBusy as e:
-        raise BlockBusy(f"{e} Nothing was changed; try again in a moment.") from e
+    except Exception as e:  # noqa: BLE001 — busy or a fault: the pass tries again
+        log.warning("Friend Houses: a block's cleanup isn't done yet (%s); it is tried again",
+                    type(e).__name__)
+        return None
+    _UNFINISHED.pop(friend_id, None)
+    if friend is None:
+        return {"new_address": False, "messages_deleted": 0}
     shares.clear_ended(ended)
     await plugin_mail.after_close(pairs)
-    from domovoi.friend_houses import direct_service
-
-    direct_service.forget_friend(friend_id)  # an unblock and re-friend starts clean
     messages.forget_house(friend.house_key)
     deleted = 0 if keep_messages else await messages.delete_conversation(friend.house_key)
-    log.warning("Friend Houses: a friend house was blocked%s",
-                "; moving this house to a new address" if new_address else "")
     # A friend blocked mid-move knew both of its addresses: both get new onions.
     also = () if friend.moving_from is None else (friend.moving_from,)
     moved = await _service().move_to_new_address(friend.shard, *also) if new_address else False
     if not moved:
         await _service().reconcile()
-    return {"blocked": True, "new_address": moved, "messages_deleted": deleted}
+    return {"new_address": moved, "messages_deleted": deleted}
 
 
 async def unblock(house_hex: str) -> bool:

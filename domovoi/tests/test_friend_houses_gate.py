@@ -37,7 +37,7 @@ async def _setup(fh, monkeypatch) -> SimpleNamespace:
 
     async with session_scope() as s:  # what outlives the fixture's tables
         await s.execute(text("TRUNCATE friend_houses_requests, friend_houses_invites, friend_houses_goodbyes, "
-                             "friend_houses_withdrawn, friend_houses_ended, friend_houses_blocked"))
+                             "friend_houses_ended, friend_houses_blocked"))
     fake = SimpleNamespace(reconcile=reconcile, apply_soon=apply_soon, move_to_new_address=reconcile,
                            schedule_deliveries=lambda: None, spawn=lambda c, n: c.close(),
                            write_listener_files=reconcile)

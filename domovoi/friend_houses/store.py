@@ -354,7 +354,6 @@ async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_k
     # A new friendship with a house drops any removal notice still queued
     # for it (r20: a resent notice ended the new friendship).
     await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house_key})
-    await forget_withdrawn(s, house_key)
     # A new friend is close while the house has a close slot free. The same
     # lock as set_close, so two friends added at once can't both take the
     # last slot.
@@ -534,7 +533,8 @@ def _request(r: Any) -> dict[str, Any]:
 
 async def requests(s: AsyncSession, *, direction: str | None = None,
                    states: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
-    where, params = ["expires_at > now()"], {}
+    # An undelivered accept outlives its request's time (:func:`drop_expired`).
+    where, params = ["(expires_at > now() OR state = 'accepted')"], {}
     if direction:
         where.append("direction = :d")
         params["d"] = direction
@@ -649,70 +649,12 @@ async def session_key_taken(s: AsyncSession, session_key: bytes) -> bool:
 
 
 async def drop_expired(s: AsyncSession) -> int:
-    await remember_withdrawn(s)  # theirs may still accept what expires now
-    res = await s.execute(text("DELETE FROM friend_houses_requests WHERE expires_at <= now()"))
-    old = await s.execute(text("DELETE FROM friend_houses_withdrawn WHERE until <= now()"))
-    return int(res.rowcount or 0) + int(old.rowcount or 0)
-
-
-# ─── requests this house gave up (V130) ───────────────────────────────────
-
-#: How long a request this house gave up (taken back, or expired) keeps the
-#: asked house's way in, for its accept only: a request waits
-#: REQUEST_WAIT_DAYS (30) there, so no accept comes later.
-WITHDRAWN_DAYS = 31
-#: At most this many are remembered (the newest): each holds a key on one of
-#: this house's addresses.
-WITHDRAWN_MAX = 16
-
-
-#: An accept not yet delivered is kept this long: the asking house may still
-#: have its request (31 days) or answer a late accept (31 more).
-ACCEPT_KEEP_DAYS = 62
-
-
-async def keep_accept(s: AsyncSession, request_id: str) -> None:
-    """The request just accepted stays until its ACCEPT arrives: the sweep
-    must not drop it while this house already lists them."""
-    await s.execute(text(
-        "UPDATE friend_houses_requests SET expires_at = GREATEST(expires_at, now() + make_interval(days => :d)) "
-        "WHERE id = :i"), {"i": request_id, "d": ACCEPT_KEEP_DAYS})
-
-
-async def remember_withdrawn(s: AsyncSession, request_id: str | None = None) -> None:
-    """Keep what answering a late accept takes, for this house's own request
-    ``request_id`` (being taken back), or for every expired one (None)."""
-    which = "id = :i" if request_id is not None else "expires_at <= now()"
-    await s.execute(text(
-        "INSERT INTO friend_houses_withdrawn (house_key, session_key, reach_public, reach_gift, invite_id, "
-        "state, expired, code, shard, name, until) "
-        "SELECT house_key, session_key, reach_public, reach_gift, invite_id, state, "
-        f"{'FALSE' if request_id is not None else 'TRUE'}, code, shard, COALESCE(local_name, their_name), "
-        "now() + make_interval(days => :d) FROM friend_houses_requests "
-        f"WHERE direction = 'out' AND state IN ('unsent', 'sent') AND reach_public IS NOT NULL AND {which} "
-        "ON CONFLICT (house_key) DO UPDATE SET session_key = EXCLUDED.session_key, "
-        "reach_public = EXCLUDED.reach_public, reach_gift = EXCLUDED.reach_gift, "
-        "invite_id = EXCLUDED.invite_id, state = EXCLUDED.state, expired = EXCLUDED.expired, "
-        "code = EXCLUDED.code, shard = EXCLUDED.shard, "
-        "name = EXCLUDED.name, until = EXCLUDED.until"),
-        {"d": WITHDRAWN_DAYS, **({"i": request_id} if request_id is not None else {})})
-    await s.execute(text(
-        "DELETE FROM friend_houses_withdrawn WHERE house_key NOT IN "
-        "(SELECT house_key FROM friend_houses_withdrawn ORDER BY until DESC, house_key LIMIT :n)"),
-        {"n": WITHDRAWN_MAX})
-
-
-async def withdrawn(s: AsyncSession) -> list[dict[str, Any]]:
-    rows = await s.execute(text(
-        "SELECT house_key, session_key, reach_public, reach_gift, invite_id, state, expired, code, shard, name "
-        "FROM friend_houses_withdrawn WHERE until > now() ORDER BY house_key"))
-    return [{**dict(r), "house_key": bytes(r["house_key"]), "session_key": bytes(r["session_key"]),
-             "reach_public": bytes(r["reach_public"]), "reach_gift": _b(r["reach_gift"])}
-            for r in rows.mappings()]
-
-
-async def forget_withdrawn(s: AsyncSession, house_key: bytes) -> None:
-    await s.execute(text("DELETE FROM friend_houses_withdrawn WHERE house_key = :h"), {"h": house_key})
+    """Requests past their time go. An accept not yet delivered never does:
+    this house already lists them, so it stays until it arrives or is given
+    up (friending.give_up)."""
+    res = await s.execute(text(
+        "DELETE FROM friend_houses_requests WHERE expires_at <= now() AND state <> 'accepted'"))
+    return int(res.rowcount or 0)
 
 
 # ─── household setting (household_settings, key 'friend_houses') ──────────

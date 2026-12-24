@@ -4647,14 +4647,21 @@ either way. A request this house sent can be taken back before it is
 accepted, and a friend file naming a key another friend already uses is
 refused.
 
-**Taking a request back keeps one narrow way in open for a while.** The
-other house may already have accepted it, and would then list this house as
-a friend. So for a request taken back (or expired), this house remembers for
-31 days the house it asked and the key it gave it: that house can still
-deliver its accept, and nothing else, as any asked house can. The accept
-makes no friendship; it is answered with the removal notice, so both houses
-agree. At most 16 are remembered (the newest); blocking a house, asking it
-again or becoming its friend forgets it.
+**Taking a request back closes their way in at once.** The other house can't
+accept it any more. A request that has expired is the same: a late accept is
+neither taken nor acknowledged. A house that had already pressed **Accept**
+listed this one, and finds out from its own side: an accept that is refused for
+3 days (50 tries), or can't get through for 14 days (200 tries), is given up,
+that house stops listing this one, tells its admin why, and queues the removal
+notice in case this house did list it. A house that has been heard from since
+accepting is never given up. **Blocking can't be refused:** the block is
+recorded and obeyed first, and the cleanup follows.
+
+**Two houses can still disagree** in these cases: the other house runs a
+Domovoi older than this (it keeps listing you; an accept it couldn't deliver
+it just drops); it is off for more than the 7 days a removal notice is kept;
+or it was blocked (blocking tells it nothing). Removing the house from the list
+puts this side right.
 
 **Messages.** There is one inbox for the whole house; Domovoi has no
 per-person sign-in, so per-person inboxes wait for one. Every message is

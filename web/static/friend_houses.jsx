@@ -690,7 +690,9 @@ const FhIncoming = ({ req, fire, onChanged, full }) => {
       </div>
       <DeleteConfirmDialog open={confirm} title="Decline this request?" icon="x" confirmLabel="Decline" busy={busy}
                            onCancel={() => setConfirm(false)} onConfirm={decline}>
-        <div>{`${String(req.their_name || 'This house')} won’t become a friend of this house.`}</div>
+        <div>{req.unconfirmed
+          ? `${String(req.their_name || 'This house')} is also removed from your friends: their house doesn’t have the friendship.`
+          : `${String(req.their_name || 'This house')} won’t become a friend of this house.`}</div>
       </DeleteConfirmDialog>
     </div>
   );
@@ -731,7 +733,7 @@ const FhOutgoing = ({ req, fire, onChanged }) => {
         Still trying to reach them{req.last_error ? <>: {String(req.last_error)}</> : '.'}
       </div>
     )}
-    {!req.trying && req.state === 'unsent' && req.last_error && (
+    {!req.trying && (req.state === 'unsent' || req.state === 'sent') && req.last_error && (
       <div style={fhMuted}>{String(req.last_error)}</div>
     )}
     {req.state === 'unsent' && (

@@ -73,7 +73,6 @@ import hashlib
 import logging
 import time
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import text
@@ -247,25 +246,6 @@ async def prepare(s: Any, friend_id: str) -> tuple[Any, ...] | None:
         # the notice waited and the other house kept the friendship).
         word = True
     return keys, row, pq, word
-
-
-async def queue_for(s: Any, *, statement: Any, reach_private: bytes, reach_public: bytes, name: str,
-                    code: str | None, shard: int) -> bool | None:
-    """The removal notice for a house this one never listed: it accepted a
-    request this house gave up, so it lists this one. Built from its accept
-    (statement and key to reach it) and what was kept of the request. True
-    or None as :func:`queue` says."""
-    from domovoi.friend_houses import hybrid
-
-    keys = fid.load()
-    row = SimpleNamespace(house_key=statement.house_key, local_name=name, session_key=statement.session_key,
-                          onion_key=statement.onion_key, reach_private=reach_private,
-                          reach_public=reach_public, code=code, known_shard=shard)
-    pins = hybrid.new_friend_columns(statement)
-    pq = SimpleNamespace(pinned=pins["pinned"], pq_commit=pins["pq_commit"],
-                         statement_version=pins["statement_version"])
-    word = bool(pq.pinned or pq.statement_version >= fid.STATEMENT_V2)
-    return await store_notice(s, (keys, row, pq, word))
 
 
 async def store_notice(s: Any, notice: tuple[Any, ...]) -> bool | None:

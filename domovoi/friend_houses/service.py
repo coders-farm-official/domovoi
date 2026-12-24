@@ -512,6 +512,8 @@ class _Peer:
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
     """The friends, the houses this one asked, and the open friend files."""
+    from sqlalchemy import text
+
     from domovoi.db.session import session_scope
     from domovoi.friend_houses import store
 
@@ -519,7 +521,7 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
         friends = await store.active_friends(s)
         asked = await store.requests(s, direction="out", states=("unsent", "sent"))
         invites = await store.open_invites(s)
-        given_up = await store.withdrawn(s)
+        blocked = {bytes(r[0]) for r in await s.execute(text("SELECT house_key FROM friend_houses_blocked"))}
     peers = [_Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key,
                    f.house_key, False, shard=f.shard,
                    moving_from=f.moving_from, move_ready=f.move_ready) for f in friends]
@@ -550,12 +552,9 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
             leaving_pins=(bool(g["pq_pinned"]), bytes(g["pq_commit"]) if g["pq_commit"] else None,
                           bool(g["v2_seen"])), leaving_until=float(g["until"] or 0),
             shard=int(g.get("shard") or 0)))
-    # A request this house gave up: that house may still deliver its accept
-    # (and nothing else, as any asked house), which is answered with the
-    # removal notice.
-    current = {p.house_key for p in peers}
-    peers += [_Peer("wd" + w["house_key"].hex()[:24], w["reach_public"], None, None, w["session_key"],
-                    w["house_key"], True, shard=w["shard"]) for w in given_up if w["house_key"] not in current]
+    # A blocked house is refused from the moment it is blocked, whatever
+    # cleanup is still to do.
+    peers = [p for p in peers if p.house_key not in blocked or p.outbound_only]
     return peers, {i["id"]: i["expires_at"].timestamp() for i in invites}
 
 

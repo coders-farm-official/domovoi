@@ -6,12 +6,14 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
-* **Both houses now agree about a friendship in the odd cases.** If you take
-  back a friend request (or it expires while your house is full) just as the
-  other house accepts it, their house is told to drop yours instead of listing
-  you alone. When a house you already list asks again, the request says that
-  accepting it completes the friendship. A removal that fails now leaves your
-  shares with that house as they were.
+* **Friendships that were never completed are cleared up.** If you accept a
+  request the other house has since taken back, or that expired, your house
+  notices it can't deliver the answer (3 days if refused, 14 if their house is
+  silent), takes them off your friends and says why. Declining a second request
+  from a house you accepted but never heard from removes them too. **Block**
+  always works at once, and a removal that fails leaves your shares with that
+  house as they were. Two houses can still disagree if the other one runs an
+  older Domovoi or is off for longer than a week after being removed.
 
 * **Accepting a friend request from a house you were already half-friends
   with now reaches the other house.** If they had removed you without your
