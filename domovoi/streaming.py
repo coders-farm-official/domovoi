@@ -692,7 +692,7 @@ from domovoi.turn_timings import (
     whisper_block,
 )
 from domovoi.log_privacy import said
-from domovoi import loud_room, overheard, room_devices, room_display, room_invites, room_sound, stt_denoise
+from domovoi import link_history, loud_room, overheard, room_devices, room_display, room_invites, room_sound, stt_denoise
 from domovoi import turn_history, turn_watchdog, wake_claims, wake_default
 from domovoi.turn_watchdog import (
     STAGE_IDENTIFY,
@@ -2567,7 +2567,7 @@ class StreamSession:
         if not settings.use_stubs:
             try:
                 from domovoi.mpd_provisioner import ensure_room
-                await ensure_room(self.room_id)
+                await link_history.bounded_player_setup(ensure_room, self.room_id)
             except Exception as e:
                 log.warning(
                     "MPD provisioning failed for room=%s (music will be unavailable): %s",
@@ -2670,11 +2670,13 @@ class StreamSession:
         if room_display.ABILITY in ready["features"]:
             self.room_display = room_display.RoomDisplayFeed(self)
             self.room_display.start()
+        close_code: int | None = None
         try:
             while True:
                 msg = await self.ws.receive()
                 kind = msg.get("type")
                 if kind == "websocket.disconnect":
+                    close_code = msg.get("code")
                     break
                 if msg.get("bytes") is not None:
                     await self._on_audio(msg["bytes"])
@@ -2689,8 +2691,8 @@ class StreamSession:
                     # hello handler; stop reading so the connection tears down.
                     if self._pairing_refused:
                         break
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as e:
+            close_code = e.code
         except Exception as e:
             # Non-disconnect errors land here. Log at warning so a
             # ping-timeout / unexpected close is visible — the
@@ -2702,6 +2704,10 @@ class StreamSession:
             # A turn cut off from here on lost its room, not a talk-over:
             # its history row says so (TURN-28).
             self._socket_closed = True
+            link_history.note_close(
+                self.ws.app, self.satellite_id, close_code,
+                replaced=room_devices.registry(self.ws.app).satellites.get(
+                    self.satellite_id) not in (self, None))
             if self.room_display is not None:
                 feed, self.room_display = self.room_display, None
                 await feed.stop()

@@ -2019,7 +2019,12 @@ gets no icon yet; a room-mode device that never said, an older app, is
 `version` (the code it last synced, `null` when it never reported one),
 `last_seen_at` (when it was last heard from: its newest health sample, else
 its last accepted hello after its pairing; `null` when it was never heard
-from) and `health`:
+from), `music` (how a connected satellite gets its room's music:
+`{path, label}`, `path` `synced` in step with the room, `own_player` its own
+stream player, or `none` when other speakers play in step and it can't;
+`null` while offline), `last_close` (`{at, code, label}`: when and why its
+voice socket last closed; `null` if it hasn't since the server started) and
+`health`:
 
 | Field | Meaning |
 |---|---|

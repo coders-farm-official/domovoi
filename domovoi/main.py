@@ -7983,7 +7983,7 @@ class _MergeRoomsBody(BaseModel):
 def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
                     upgrades: dict[str, Any] | None = None,
                     sample_at: dict[str, Any] | None = None) -> dict[str, Any]:
-    from domovoi import room_devices, room_health
+    from domovoi import link_history, room_devices, room_health
 
     reg = room_devices.registry(app)
     sid = row["satellite_id"]
@@ -8046,6 +8046,10 @@ def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
         "version": synced,
         "last_seen_at": last_seen.isoformat() if last_seen is not None else None,
         "health": health,
+        # How a connected device gets the room's music, and when its voice
+        # socket last closed (domovoi/link_history.py; memory only).
+        "music": link_history.music_path(app, live, sid, row["room_id"]),
+        "last_close": link_history.last_close(app, sid),
     }
 
 

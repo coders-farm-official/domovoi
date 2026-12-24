@@ -1506,12 +1506,22 @@ def cmd_reset(args) -> None:
     cmd_up(args)
 
 
+#: What the core puts before each line of the listener's stderr
+#: (domovoi/friend_houses/service.py).
+LISTENER_LOG_MARK = "Friend Houses listener: "
+
+
 def cmd_logs(args) -> None:
     cur = load_current()
-    path = (Path(cur["run_dir"]) / "logs" / "web.out.log") if cur else (LAST_LOGS / "web.out.log")
+    # The Friend Houses listener's container keeps no Docker logs
+    # (--log-driver none): the core logs what it says.
+    name = "web.out.log" if args.source == "web" else "core.out.log"
+    path = (Path(cur["run_dir"]) / "logs" / name) if cur else (LAST_LOGS / name)
     if not path.exists():
         raise SystemExit(f"no log at {path}")
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if args.source == "listener":
+        lines = [line for line in lines if LISTENER_LOG_MARK in line]
     print("\n".join(lines[-args.tail:]))
 
 
@@ -2089,6 +2099,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status").set_defaults(fn=cmd_status)
     p = sub.add_parser("logs")
     p.add_argument("--tail", type=int, default=60)
+    p.add_argument("--from", dest="source", choices=("web", "core", "listener"), default="web",
+                   help="whose log: the dashboard's (default), the core's, or the Friend "
+                        "Houses listener container's lines")
     p.set_defaults(fn=cmd_logs)
     p = sub.add_parser("sql")
     p.add_argument("query")
