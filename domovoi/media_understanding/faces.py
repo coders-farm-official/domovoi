@@ -1132,7 +1132,8 @@ async def _not_same(s: Any) -> list[list[int]]:
                          {"k": NOT_SAME_KEY})).scalar()
     if isinstance(v, str):
         v = json.loads(v)
-    return v if isinstance(v, list) else []
+    pairs = v.get("pairs") if isinstance(v, dict) else None
+    return pairs if isinstance(pairs, list) else []
 
 
 async def not_same(s: Any, face_a: int, face_b: int) -> dict[str, Any]:
@@ -1142,7 +1143,7 @@ async def not_same(s: Any, face_a: int, face_b: int) -> dict[str, Any]:
     kept = (old + [[face_a, face_b]])[-NOT_SAME_MAX:]
     await s.execute(text(
         "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
-        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"), {"k": NOT_SAME_KEY, "v": json.dumps(kept)})
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"), {"k": NOT_SAME_KEY, "v": json.dumps({"pairs": kept})})
     return {"faces": [face_a, face_b]}
 
 
