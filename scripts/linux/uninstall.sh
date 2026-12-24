@@ -75,8 +75,8 @@ INTEGRATION_FILES=(/etc/sudoers.d/domovoi-restart /etc/sudoers.d/domovoi-update
   /etc/systemd/system/domovoi.slice /etc/systemd/system/ollama.service.d/60-domovoi-memory.conf
   '/etc/systemd/system/domovoi-docworker@.service.d/60-domovoi-memory.conf')
 INTEGRATION_DIRS=(/usr/local/lib/domovoi-cache-trim /usr/local/lib/domovoi-fh-firewall /usr/local/lib/domovoi-update
-  /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel /var/lib/domovoi-cache-trim
-  /var/lib/domovoi-memory-limits)
+  /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel
+  /var/lib/domovoi-memory-limits /var/lib/domovoi-cache-trim)
 # Domovoi's records and settings outside the home: kept with the data,
 # removed with everything.
 RECORD_PATHS=(/var/lib/domovoi-provision /var/lib/domovoi-update /etc/domovoi /etc/default/domovoi-update
