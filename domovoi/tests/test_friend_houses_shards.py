@@ -949,17 +949,18 @@ def test_the_test_override_can_only_lower_the_shard_size() -> None:
         assert limits._shard_size(raw) == 64, raw
 
 
-def test_both_limits_stay_well_under_the_measured_tor_cliff() -> None:
+def test_the_address_size_stays_well_under_the_measured_tor_cliff() -> None:
     # Measured (Testing, 2026-12-12, tor 0.4.9.15): 368 authorized clients
     # fit on one onion; at 369 Tor refuses to publish and every friend loses
-    # the house at once, with no error a friend can see. Raising either limit
-    # past 350 needs a new measurement first.
+    # the house at once, with no error a friend can see. Raising the size of an
+    # address past 350 needs a new measurement first. The household's total
+    # has no such cliff: it is spread over more addresses.
     from domovoi.friend_houses import limits
 
     assert limits.SHARD_SIZE_DEFAULT <= 350
     assert limits.SHARD_SIZE <= 350
-    # One address holds everyone while a house has a single shard.
-    assert limits.MAX_FRIENDS <= 350
+    # A house that has one address holds at most the tested number on it.
+    assert limits.TESTED_MAX_FRIENDS <= 350
 
 
 @linux_only

@@ -68,11 +68,23 @@ class FriendingError(Exception):
 
 
 class FriendsFull(FriendingError):
-    """This house has :data:`limits.MAX_FRIENDS` friends, counting the
+    """This house is at its household's limit of friends, counting the
     requests it sent and the friend files it handed out (HTTP 409)."""
 
+    def __init__(self, most: int) -> None:
+        super().__init__(limits.friends_full_words(most))
+
+
+class ConfirmManyFriends(FriendingError):
+    """A limit past one hidden address, or past what has been tested, needs
+    the admin to say yes to the warning first (HTTP 409)."""
+
+
+class NoAddressLeft(FriendingError):
+    """Every hidden address the code can make is full."""
+
     def __init__(self) -> None:
-        super().__init__(limits.FRIENDS_FULL_WORDS)
+        super().__init__("Every hidden address this house can make is full. Remove a friend to add another.")
 
 
 def _db():
@@ -131,6 +143,52 @@ def _require_on() -> fid.HouseKeys:
 # ─── settings ─────────────────────────────────────────────────────────────
 
 
+def _lowest_max(count: int) -> int:
+    """The lowest limit an admin can choose: never below the close friends,
+    nor below what the house has now."""
+    return min(max(limits.CLOSE_MAX, count), limits.HARD_MAX_FRIENDS)
+
+
+async def max_friends_view() -> dict[str, Any]:
+    """The household's limit, its bounds, the bands and the warnings."""
+    async with _db() as s:
+        most = await store.friend_max(s)
+        low = _lowest_max(await store.friend_count(s))
+    return {"max_friends": most, "min_friends": low, "friends_hard_max": limits.HARD_MAX_FRIENDS,
+            "friends_hard_max_words": limits.too_many_words(),
+            "many_friends_above": limits.SHARD_SIZE, "many_friends_words": limits.many_friends_words(),
+            "untested_above": limits.TESTED_MAX_FRIENDS, "untested_words": list(limits.UNTESTED_WARNING),
+            "untested_ack_words": limits.UNTESTED_ACK_WORDS}
+
+
+async def set_max_friends(value: int, *, confirmed: bool = False, untested_ok: bool = False) -> int:
+    """Choose the most friends this house takes on. Lowering it removes
+    nobody (it can't go below what the house has). Raising it past one hidden
+    address needs ``confirmed``; past what has been tested it needs
+    ``untested_ok`` too. Addresses change only as new friends arrive."""
+    async with _db() as s:
+        # The same lock ``assign_shard`` takes: no friend is placed meanwhile.
+        await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+        count = await store.friend_count(s)
+        low = _lowest_max(count)
+        if value > limits.HARD_MAX_FRIENDS:
+            raise FriendingError(limits.too_many_words())
+        if value < low:
+            if count > limits.CLOSE_MAX:
+                raise FriendingError(f"This house already has {count} friends, requests and friend files, "
+                                     f"so choose {low} or more.")
+            raise FriendingError(f"Choose {low} or more.")
+        if value > await store.friend_max(s):
+            if value > limits.SHARD_SIZE and not confirmed:
+                raise ConfirmManyFriends(limits.many_friends_words())
+            if value > limits.TESTED_MAX_FRIENDS and not untested_ok:
+                raise ConfirmManyFriends(limits.untested_words(value))
+        await store.save_household_settings(s, {"max_friends": value})
+    await _service().apply_soon()  # the listener's "full" answer follows
+    log.info("Friend Houses: the most friends is now %d", value)
+    return value
+
+
 async def invite_days_default() -> int:
     async with _db() as s:
         value = (await store.household_settings(s)).get("invite_days", DEFAULT_DAYS)
@@ -143,9 +201,7 @@ async def invite_days_default() -> int:
 async def set_invite_days_default(days: int) -> int:
     days = _days(days)
     async with _db() as s:
-        current = await store.household_settings(s)
-        current["invite_days"] = days
-        await store.save_household_settings(s, current)
+        await store.save_household_settings(s, {"invite_days": days})
     return days
 
 
@@ -177,7 +233,7 @@ async def make_invite(*, days: int | None = None, label: str | None = None,
             raise FriendingError(
                 f"There are already {MAX_OPEN_INVITES} unused friend files. Cancel one first.")
         if await store.is_full(s):
-            raise FriendsFull()
+            raise FriendsFull(await store.friend_max(s))
         invite_id = secrets.token_hex(16)
         # A house that speaks the hybrid pairing hands out v3 files only
         # (PQ-HYBRID 2.4); the version is the invite's, signed in its file.
@@ -243,9 +299,7 @@ async def house_name() -> str:
 async def set_house_name(name: str) -> str:
     cleaned = _local_name(name)[: ff.NAME_MAX_BYTES]
     async with _db() as s:
-        current = await store.household_settings(s)
-        current["house_name"] = cleaned
-        await store.save_household_settings(s, current)
+        await store.save_household_settings(s, {"house_name": cleaned})
     return cleaned
 
 
@@ -292,7 +346,7 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
         if await store.request_by_house(s, "out", f.house_key):
             raise FriendingError("You've already asked that house. Wait for them to accept.")
         if await store.is_full(s):
-            raise FriendsFull()
+            raise FriendsFull(await store.friend_max(s))
         if await store.session_key_taken(s, f.session_key):
             # A file naming a key a friend (or another request) already
             # uses would take that friend's place in the listener's list
@@ -633,7 +687,7 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
             raise FriendingError("That house's address clashes with another friend house's. "
                                  "Ask them for a new friend file.")
         if await store.is_full(s, except_house=statement.house_key):
-            raise FriendsFull()
+            raise FriendsFull(await store.friend_max(s))
         # The friend lands on the address its friend file reserved (the
         # request's shard) while that has room, else the lowest with room.
         shard = await store.assign_shard(s, preferred=row["shard"], except_request=request_id)
@@ -971,8 +1025,10 @@ async def friend_limits() -> dict[str, Any]:
     ``friend_max`` and ``close_note`` (the one-time note after an update
     that had more than 8 friends)."""
     async with _db() as s:
+        most = await store.friend_max(s)
         return {"close_max": limits.CLOSE_MAX, "friend_count": await store.friend_count(s),
-                "friend_max": limits.MAX_FRIENDS, "close_note": await store.close_note(s)}
+                "friend_max": most, "friend_full_words": limits.friends_full_words(most),
+                "close_note": await store.close_note(s)}
 
 
 async def set_close(friend_id: str, close: bool) -> str:

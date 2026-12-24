@@ -6,6 +6,14 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Friend Houses is for friends and family: the default limit is now 42
+  friends** (it was 150). An admin can change it in Settings → Household →
+  Friend Houses, under This house. Above 64 you're asked to confirm (more than
+  one hidden address, so starting up and reaching friends can take longer);
+  above 150, which hasn't been tested, you're asked twice. A house that
+  already has more than 42 keeps every friend and gets its current number as
+  its limit; nothing about its addresses changes.
+
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with
   "couldn't be drawn for printing".
 

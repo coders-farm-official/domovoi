@@ -167,13 +167,14 @@ inviter -> transport            0x01
 
 ## Friend limit on the pairing onion (both `DFP2` and `DFP3`)
 
-A house has at most 150 friends (active friends plus the requests it sent; each friend file it
-handed out is already a place held). When the inviting house is at that limit, and only after the
+A house has a friend limit (the household's choice, 42 unless an admin changes it; active friends
+plus the requests it sent; each friend file it handed out is already a place held). The number
+is never sent. When the inviting house is at that limit, and only after the
 whole request checked out (so only someone holding the friend file learns it), its last frame is
 `0x02` ("full") in place of `0x01` ("received"). No request is stored and the run does not count
 against the friend file's tries. A house before this version doesn't know the byte: it sees a last
 frame that isn't "received" and treats it as any other broken-off request (its generic "stopped"
-message). A house that knows it shows "That house has reached the most friends Domovoi supports."
+message). A house that knows it shows "That house has reached its limit of friends."
 on the request and tries again later. Nothing else on the wire changes: presence is local policy
 (only close friends, up to 8, are pinged every 10 minutes and told "I'm back"; any friend is
 connected to when there is something to send).

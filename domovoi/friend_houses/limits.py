@@ -5,31 +5,56 @@ check and the start-up "I'm back"; every other friend is connected to only
 when something is sent. 8 is a constant so a later release can change it
 without a migration.
 
-``MAX_FRIENDS``: the most friends a house takes on (active friends, plus
-the requests this house sent and the friend files it handed out that can
-still become friends). Tor puts every authorized client of the friends'
-onion service into the onion's descriptor, and the descriptor has a size
-cap. MEASURED on the real Tor network (tor 0.4.9.15, Testing, 2026-12-12):
+``DEFAULT_MAX_FRIENDS``: the most friends a house takes on (active friends,
+plus the requests this house sent and the friend files it handed out that
+can still become friends) until an admin chooses otherwise. Friend Houses is
+for friends and family, not a contact list, so it is 42 (owner, 2026-12-24).
+An admin may choose any number from ``CLOSE_MAX`` (never below what the
+house already has); there is no policy ceiling, only warnings: one above
+``SHARD_SIZE`` (more than one hidden address), and a second, separate one
+above ``TESTED_MAX_FRIENDS``, the most Domovoi has been tested with.
+``HARD_MAX_FRIENDS`` is not a policy: it is where the code runs out of
+addresses (below).
+
+What holds for every total is the PER-ADDRESS size: ``SHARD_SIZE`` friends
+on one hidden address, whatever the household chose, because Tor puts every
+authorized client of the friends' onion service into the onion's descriptor,
+and the descriptor has a size cap. MEASURED on the real Tor network (tor 0.4.9.15, Testing, 2026-12-12):
 368 authorized clients fit with Tor's default 3 introduction points; at 369
 Tor refuses to publish ("We just made an HS descriptor that's too big") and
 NO friend can reach the house. The size grows in steps (the client list is
 padded in 10,000-byte blocks): N 1-64 encode to 14,014 bytes, 128-200 to
-27,554, 250-368 to 41,094, against a 50,000-byte cap. 150 leaves margin. More introduction points lower the
-ceiling (at 20, only about 112-128 fit), so the friends' onion must keep
-the default: a test pins that in ``tor_config.render_torrc``.
+27,554, 250-368 to 41,094, against a 50,000-byte cap. 64 leaves wide margin.
+More introduction points lower the ceiling (at 20, only about 112-128 fit), so
+the friends' onion must keep the default: a test pins that in
+``tor_config.render_torrc``.
+
+How many addresses a house can have: at most 1,000 (``tor_config.SHARD_MAX``
+999 and ``hs-main``; the listener serves as many sockets), so 64,000 places.
+One address is kept spare for friend requests waiting for an answer. Long
+before that, start-up time, the memory of the Tor container (256 MB) and the
+descriptors to publish for each address are what would give out first;
+nothing above ``TESTED_MAX_FRIENDS`` has been run.
 """
 
 import logging
 import os
 
 CLOSE_MAX = 8
-MAX_FRIENDS = 150
+# What a household gets until an admin chooses otherwise.
+DEFAULT_MAX_FRIENDS = 42
+# The most friends a house has been tested with: above it, a second warning.
+TESTED_MAX_FRIENDS = 150
 # Friends per hidden address ("shard"; FRIEND-SHARDS design note). Counts the
 # active friends on a shard plus the requests and friend files that reserve
 # a place on it. A multiple of Tor's padding of 16 and far under the 368 a
 # descriptor holds (measured); a second address is made only when every one
 # is full. A test keeps both limits well under that cliff.
 SHARD_SIZE_DEFAULT = 64
+# The most addresses the code can make (tor_config.SHARD_MAX + 1), and so the
+# most friends: one address is kept spare for requests waiting for an answer.
+ADDRESSES_MAX = 1000
+HARD_MAX_FRIENDS = (ADDRESSES_MAX - 1) * SHARD_SIZE_DEFAULT
 # For throwaway test houses only (the real-Tor sharding run): the
 # environment variable can LOWER the size, never raise it, so a test house
 # makes its second address after one or two friends. Anything else is
@@ -99,6 +124,49 @@ def warn_if_test_tell_delay(raw: str | None = None, *, delay: float | None = Non
 warn_if_test_tell_delay()
 
 CLOSE_FULL_WORDS = f"You can have up to {CLOSE_MAX} close friends. Remove one first."
-FRIENDS_FULL_WORDS = (f"This house has reached {MAX_FRIENDS} friends, the most Domovoi supports. "
-                      "Remove a friend to add another.")
-OTHER_HOUSE_FULL_WORDS = "That house has reached the most friends Domovoi supports."
+# The other house's limit is its own and isn't sent over the wire.
+OTHER_HOUSE_FULL_WORDS = "That house has reached its limit of friends."
+
+
+def friends_full_words(most: int) -> str:
+    """What the admin reads when this house is at its limit of ``most``."""
+    if most >= HARD_MAX_FRIENDS:
+        return (f"This house has reached {most} friends, the most Domovoi can hold. "
+                "Remove a friend to add another.")
+    return (f"This house has reached {most} friends, its limit. "
+            "Remove a friend to add another, or change the limit in Settings.")
+
+
+def too_many_words() -> str:
+    """Why a number above :data:`HARD_MAX_FRIENDS` is refused."""
+    return (f"Domovoi can make at most {ADDRESSES_MAX:,} hidden addresses of {SHARD_SIZE_DEFAULT} friends each, "
+            f"so choose {HARD_MAX_FRIENDS:,} or fewer.")
+
+
+def many_friends_words() -> str:
+    """The warning before an admin raises the limit past one hidden address."""
+    return (f"With more than {SHARD_SIZE} friends this house uses more than one hidden address for them, "
+            "so starting up and reaching friends can take longer. Friend Houses is meant for friends and family.")
+
+
+# The second warning, above TESTED_MAX_FRIENDS. ``{friends}`` and
+# ``{addresses}`` are filled in (the page does it for the number being typed).
+UNTESTED_WARNING = (
+    f"{{friends}} friends is beyond what Domovoi has been tested with ({TESTED_MAX_FRIENDS}).",
+    "This house would need about {addresses} hidden addresses to publish and keep up, so starting up and "
+    "reaching friends may take much longer or fail.",
+    "It would put more load on this computer and on the Tor network, and friends may find this house "
+    "unreachable for stretches.",
+    f"An address holding too many friends would stop answering all of them, so Domovoi keeps every address "
+    f"to {SHARD_SIZE_DEFAULT} friends whatever the total.",
+    "It's your hardware and your choice; Domovoi can't promise it works.",
+)
+UNTESTED_ACK_WORDS = "I understand this is untested and may not work."
+
+
+def addresses_for(friends: int) -> int:
+    return -(-max(0, friends) // SHARD_SIZE)
+
+
+def untested_words(friends: int) -> str:
+    return " ".join(UNTESTED_WARNING).format(friends=friends, addresses=addresses_for(friends))
