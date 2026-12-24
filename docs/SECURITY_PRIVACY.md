@@ -2758,7 +2758,11 @@ the other:
   (charts, pictures, pivot tables, slicers, embedded objects, …) opens
   read-only and both sheet save routes refuse it, so a save never strips
   them. A save from a stale copy is refused (409) unless the person
-  chooses to keep theirs. "Also open" presence (`POST
+  chooses to keep theirs. openpyxl opens and saves a workbook only in a
+  short-lived worker process with a memory cap and a time limit
+  (`web/backend/sheet_runner.py`): a few kilobytes of valid XML can cost
+  gigabytes to build, so past the cap that one file is refused and the web
+  process is untouched. "Also open" presence (`POST
   /api/documents/presence/…`) is kept in memory only, names the other
   devices that have the sheet open, and is capped per sheet and in all.
 - **Rendered markdown is sanitised before it reaches the page.** Chat
@@ -5646,7 +5650,8 @@ friend-file check reads such a zip's names, and only the first few bytes of
 those parts (with a capped decompressor), and marks it "can't be fully
 checked", or as a program when a part starts like one. Before a zip goes to
 openpyxl, which reads parts whole, no part may declare over 128 MB, all of
-them over 256 MB, or inflate over 200 times past 1 MB. A part whose name climbs out of the folder (`..`, an absolute
+them over 256 MB, or inflate over 200 times past 1 MB, and no part may hold
+a DOCTYPE or an entity declaration. A part whose name climbs out of the folder (`..`, an absolute
 path, a drive letter) refuses the whole zip; links, devices and pipes are
 never created; secret-shaped names (`.ssh`, `.env`, keys) and names the
 server can't store are left out and listed. The unpacked size plus 512 MB

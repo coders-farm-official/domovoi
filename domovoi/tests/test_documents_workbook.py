@@ -916,7 +916,7 @@ def test_a_billion_laughs_workbook_is_not_expanded(docs_dir):
     with _client() as c:
         r = c.get("/api/documents/workbook/lol.xlsx")
     assert time.perf_counter() - t0 < 5
-    assert r.status_code in (200, 415)
+    assert r.status_code in (415, 422)    # refused: it declares entities
     assert len(r.content) < 1_000_000
 
 

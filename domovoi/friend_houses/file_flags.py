@@ -58,6 +58,10 @@ FLAG_TEXT: dict[str, str] = {
 }
 
 _HEAD = 8
+#: The most parts of one zip whose first bytes are decompressed with BZip2,
+#: LZMA or Zstandard: each costs a whole block (about 10 ms), and such a zip
+#: is "can't be fully checked" whatever they hold.
+_MAX_HEADS = 256
 _MAGIC_PROGRAM = (
     b"MZ",                     # Windows (MZ/PE)
     b"\x7fELF",                # Linux
@@ -106,6 +110,10 @@ def _zip_flag(path: Path) -> str:
         with safe.SafeZip(path, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True,
                           any_method=True) as z:
             flag = "locked" if z.encrypted else "none"
+            # Where each member ends: at the next one's start.
+            starts = sorted({zi.header_offset for zi in z.zf.infolist()})
+            ends = dict(zip(starts, starts[1:]))
+            read: set[int] = set()
             for zi in z.zf.infolist():
                 if zi.is_dir():
                     continue
@@ -130,7 +138,11 @@ def _zip_flag(path: Path) -> str:
                     else:
                         # Never fully checked; still a program if it starts as one.
                         flag = worst(flag, "nested")
-                        head = safe.read_head(path, zi, _HEAD)
+                        # Entries that share one member's bytes are read once.
+                        if zi.header_offset in read or len(read) >= _MAX_HEADS:
+                            continue
+                        read.add(zi.header_offset)
+                        head = safe.read_head(path, zi, _HEAD, end=ends.get(zi.header_offset))
                 except Exception:  # noqa: BLE001 - zlib, bz2, lzma and zstd each raise their own
                     flag = worst(flag, "nested")
                     continue

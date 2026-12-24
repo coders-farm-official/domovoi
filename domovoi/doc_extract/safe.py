@@ -173,15 +173,20 @@ def _data_start(f: "object", zi: zipfile.ZipInfo) -> int:
     return zi.header_offset + 30 + name_len + extra_len
 
 
-def read_head(path: Path | str, zi: zipfile.ZipInfo, n: int = 8) -> bytes:
+def read_head(path: Path | str, zi: zipfile.ZipInfo, n: int = 8, *, end: int | None = None) -> bytes:
     """The first ``n`` bytes of an unlocked BZip2, LZMA or Zstandard member,
     for the friend-file check, which must see a program's first bytes in a
     part Domovoi won't otherwise read. The decompressor is asked for no more
     than ``n`` bytes (zipfile's own reader asks without a limit), and LZMA
     gets a small dictionary whatever the zip names: the first bytes need no
-    history. Raises on anything it can't read."""
+    history. ``end`` is where the next member starts: packed bytes that run
+    past it are another member's too, and are not read. Raises on anything
+    it can't read."""
     with open(path, "rb") as f:
-        f.seek(_data_start(f, zi))
+        start = _data_start(f, zi)
+        if end is not None and start + zi.compress_size > end:
+            raise ValueError("this part overlaps another")
+        f.seek(start)
         left = zi.compress_size
         if zi.compress_type == zipfile.ZIP_BZIP2:
             unpack = bz2.BZ2Decompressor()
@@ -209,8 +214,83 @@ def read_head(path: Path | str, zi: zipfile.ZipInfo, n: int = 8) -> bytes:
                 if not data:
                     break
                 left -= len(data)
-            out += unpack.decompress(data, n - len(out))
+            got = unpack.decompress(data, n - len(out))
+            out += got
+            if not data and not got and not unpack.needs_input:
+                break                # no progress: never spin
         return out
+
+
+class _PartXml:
+    """One part, fed to a refusing expat parser a piece at a time: a
+    DOCTYPE or an entity declaration is refused whatever the part is called
+    (openpyxl parses parts by where the workbook points, and its stdlib
+    parser expands entities). A part that isn't XML is let through, but one
+    that looks like XML and can't be parsed up to its root element is
+    refused: a DTD could hide there from this parser and not from
+    openpyxl's other one (lxml reads UTF-32; expat doesn't). Past the root
+    element there can be no DTD."""
+
+    def __init__(self, name: str, what: str) -> None:
+        from xml.parsers import expat
+
+        self.name, self.what = name.lower(), what
+        self.head = b""
+        self.rooted = self.dead = False
+        self.parser = expat.ParserCreate()
+        _harden(self.parser)
+        self.parser.StartElementHandler = self._root
+
+    def _root(self, *_args: object) -> None:
+        self.rooted = True
+        self.parser.StartElementHandler = None      # the rest parses in C
+
+    def _looks_like_xml(self) -> bool:
+        start = self.head.lstrip(b"\x00 \t\r\n\xef\xbb\xbf\xfe\xff")
+        return (self.name.endswith((".xml", ".rels")) or not start or start.startswith(b"<")
+                or self.head.startswith(b"\x4c\x6f\xa7\x94"))       # EBCDIC "<?xm"
+
+    def feed(self, piece: bytes, final: bool = False) -> None:
+        from xml.parsers import expat
+
+        if len(self.head) < 1024:
+            self.head += piece[:1024 - len(self.head)]
+        if self.dead or not self.head:              # an empty part is nothing to read
+            return
+        try:
+            self.parser.Parse(piece, final)
+        except _EntityRefused as e:
+            raise Refused(f"That {self.what} has XML entity declarations, which Domovoi doesn't read.") from e
+        except (expat.ExpatError, ValueError, LookupError) as e:
+            self.dead = True
+            if not self.rooted and self._looks_like_xml():
+                raise Refused(f"That {self.what} is damaged and couldn't be read.") from e
+
+
+def _part_pieces(f: "object", zi: zipfile.ZipInfo, start: int, what: str) -> Iterator[bytes]:
+    """Member ``zi`` as a reader would get it, a piece at a time; refused
+    when its Deflate stream holds more than it declares."""
+    damaged = Refused(f"That {what} is damaged and couldn't be read.")
+    f.seek(start)                                    # type: ignore[attr-defined]
+    inflate = zlib.decompressobj(-15) if zi.compress_type == zipfile.ZIP_DEFLATED else None
+    left, out = zi.compress_size if inflate else min(zi.compress_size, zi.file_size), 0
+    while left > 0 and not (inflate and inflate.eof):
+        data = f.read(min(_PIECE, left))             # type: ignore[attr-defined]
+        if not data:
+            raise damaged
+        left -= len(data)
+        if inflate is None:
+            yield data
+            continue
+        while True:
+            piece = inflate.decompress(data, _PIECE)
+            out += len(piece)
+            if out > zi.file_size:
+                raise Refused(f"A part of that {what} unpacks to more than it says.")
+            yield piece
+            data = inflate.unconsumed_tail
+            if inflate.eof or (not data and len(piece) < _PIECE):
+                break
 
 
 def check_for_library(path: Path | str, what: str = "document") -> None:
@@ -219,8 +299,11 @@ def check_for_library(path: Path | str, what: str = "document") -> None:
     compressed bytes overlap or aren't all in the file, and a Deflate part
     that inflates past its declared size; and, from the declared sizes, a
     part over :data:`LIBRARY_MAX_PART`, parts over
-    :data:`LIBRARY_MAX_UNZIPPED` in all and the ratio rule. Inflates a piece
-    at a time and keeps nothing; each byte of the file at most once."""
+    :data:`LIBRARY_MAX_UNZIPPED` in all and the ratio rule; and any part with
+    a DOCTYPE or an entity declaration (:class:`_PartXml`). Reads a piece at
+    a time and keeps nothing; each byte of the file at most once. It does
+    not bound what a library BUILDS from honest XML (millions of empty
+    elements): the caller runs that library in a memory-capped process."""
     damaged = Refused(f"That {what} is damaged and couldn't be read.")
     precheck_zip(path, what)
     try:
@@ -243,24 +326,12 @@ def check_for_library(path: Path | str, what: str = "document") -> None:
                 if zi.header_offset < end or start + zi.compress_size > size:
                     raise damaged
                 end = start + zi.compress_size
-                if zi.compress_type != zipfile.ZIP_DEFLATED or zi.flag_bits & 0x1:
-                    continue         # stored: no bigger than the file; locked: not read
-                f.seek(start)
-                inflate = zlib.decompressobj(-15)
-                left, out = zi.compress_size, 0
-                while left > 0 and not inflate.eof:
-                    data = f.read(min(_PIECE, left))
-                    if not data:
-                        raise damaged
-                    left -= len(data)
-                    while True:
-                        piece = inflate.decompress(data, _PIECE)
-                        out += len(piece)
-                        if out > zi.file_size:
-                            raise Refused(f"A part of that {what} unpacks to more than it says.")
-                        data = inflate.unconsumed_tail
-                        if inflate.eof or (not data and len(piece) < _PIECE):
-                            break
+                if zi.flag_bits & 0x1:
+                    continue         # locked: no library here has the password
+                xml = _PartXml(zi.filename, what)
+                for piece in _part_pieces(f, zi, start, what):
+                    xml.feed(piece)
+                xml.feed(b"", final=True)
     except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, zlib.error) as e:
         raise damaged from e
 

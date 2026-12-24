@@ -133,6 +133,7 @@ from web.backend.api.files_security import (
 )
 from web.backend.api.inline_serve import disposition_for, inert_headers
 from web.backend.api import listing_cache
+from web.backend import sheet_runner
 from web.backend.api import sheet_workbook
 
 log = logging.getLogger(__name__)
@@ -1115,23 +1116,15 @@ def _read_sheet_grid(target: Path) -> list[list[dict[str, Any]]]:
             )
         return grid
     if ext == ".xlsx":
-        from openpyxl import load_workbook
-
         _assert_xlsx_fits(target)
-        wb = load_workbook(target, data_only=False, read_only=True)
         try:
-            ws = wb.worksheets[0]
-            for row in ws.iter_rows(max_row=_SHEET_MAX_ROWS, max_col=_SHEET_MAX_COLS):
-                cells = [_cell_model(cell.value) for cell in row]
-                while cells and cells[-1]["v"] is None and cells[-1]["f"] is None:
-                    cells.pop()
-                grid.append(cells)
-        finally:
-            wb.close()
-        # Trim fully-empty trailing rows read_only mode can over-report.
-        while grid and not grid[-1]:
-            grid.pop()
-        return grid
+            return sheet_runner.run("grid", target)
+        except sheet_runner.SheetFailed as exc:
+            raise HTTPException(
+                status_code=415,
+                detail=f"{target.name} could not be read as a workbook. Download it and "
+                "open it in a spreadsheet app.",
+            ) from exc
     raise HTTPException(
         status_code=415,
         detail=f"{ext} isn't editable in the sheet editor (xlsx/csv only)",
@@ -1343,37 +1336,73 @@ def _write_csv_grid(
     _replace_atomically(target, write)
 
 
+def _xlsx_grid(target: Path) -> list[list[dict[str, Any]]]:
+    """The first sheet of the workbook as the grid model. Runs in the sheet
+    worker (:mod:`web.backend.sheet_worker`): openpyxl builds objects far
+    larger than the file."""
+    from openpyxl import load_workbook
+
+    grid: list[list[dict[str, Any]]] = []
+    wb = load_workbook(target, data_only=False, read_only=True)
+    try:
+        ws = wb.worksheets[0]
+        for row in ws.iter_rows(max_row=_SHEET_MAX_ROWS, max_col=_SHEET_MAX_COLS):
+            cells = [_cell_model(cell.value) for cell in row]
+            while cells and cells[-1]["v"] is None and cells[-1]["f"] is None:
+                cells.pop()
+            grid.append(cells)
+    finally:
+        wb.close()
+    # Trim fully-empty trailing rows read_only mode can over-report.
+    while grid and not grid[-1]:
+        grid.pop()
+    return grid
+
+
 def _write_xlsx_grid(target: Path, rows: list[list[Optional[SheetCell]]]) -> None:
     """Save the grid into the workbook that is already there: only cells
     whose value changed are touched, inside the editor's window of the
     first sheet, so formatting, column widths, merges, other sheets and
     everything past the window survive. (This used to build a brand-new
     workbook, which threw all of that away.) A new file starts blank."""
-    from openpyxl import Workbook
-    from openpyxl.cell.cell import MergedCell
-
-    wb = None
     if target.is_file() and target.stat().st_size > 0:
         _assert_xlsx_fits(target)
         _assert_sheet_save_fits(target)
         if _xlsx_unkept_parts(target):
             raise HTTPException(status_code=409, detail=_UNKEPT_SAVE.format(name=target.name))
-        try:
-            wb, lost = sheet_workbook.load_xlsx(target)
-        except Exception as exc:  # noqa: BLE001 — whatever openpyxl could not read
-            # Not a workbook this server can open (an .xls renamed, a damaged
-            # file). The old save would have put a brand-new workbook in its
-            # place; refusing keeps a file nobody could inspect from being
-            # replaced by a grid that was never read from it.
-            raise HTTPException(
-                status_code=409,
-                detail=f"{target.name} could not be read as a workbook, so it was not "
-                "saved. Open it in a spreadsheet app.",
-            ) from exc
-        if lost:
-            raise HTTPException(status_code=409, detail=_UNKEPT_SAVE.format(name=target.name))
-    if wb is None:
-        wb = Workbook()  # a new name, or an empty file
+        sheet_runner.run("save_grid", target,
+                         rows=[[c.model_dump() if c else None for c in r] for r in rows])
+        return
+    _apply_grid(target, rows, load=False)  # a new name, or an empty file
+
+
+def _load_to_save(target: Path) -> Any:
+    """The workbook on disk, to save into; 409 when it can't be, or when
+    a load-and-save would lose something. Runs in the sheet worker."""
+    try:
+        wb, lost = sheet_workbook.load_xlsx(target)
+    except MemoryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — whatever openpyxl could not read
+        # Not a workbook this server can open (an .xls renamed, a damaged
+        # file). The old save would have put a brand-new workbook in its
+        # place; refusing keeps a file nobody could inspect from being
+        # replaced by a grid that was never read from it.
+        raise HTTPException(
+            status_code=409,
+            detail=f"{target.name} could not be read as a workbook, so it was not "
+            "saved. Open it in a spreadsheet app.",
+        ) from exc
+    if lost:
+        raise HTTPException(status_code=409, detail=_UNKEPT_SAVE.format(name=target.name))
+    return wb
+
+
+def _apply_grid(target: Path, rows: list[list[Optional[SheetCell]]], *, load: bool = True) -> None:
+    from openpyxl import Workbook
+    from openpyxl.cell.cell import MergedCell
+
+    wb = _load_to_save(target) if load else Workbook()
     ws = wb.worksheets[0]
 
     # The window the editor saw is authoritative: a cell it left blank is
@@ -1528,10 +1557,7 @@ def _read_workbook_model(target: Path) -> dict[str, Any]:
     except HTTPException as exc:
         too_big = str(exc.detail)
     try:
-        if too_big:
-            model = sheet_workbook.read_xlsx_values_only(target)
-        else:
-            model = sheet_workbook.read_xlsx(target)
+        model = sheet_runner.run("values" if too_big else "workbook", target)
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 — whatever openpyxl could not read
@@ -1616,8 +1642,6 @@ def _write_workbook_file(
     """Save ``snapshot`` into ``target`` (in the one-thread sheets pool, so
     the version check and the write can't interleave with another save).
     Returns the new version."""
-    from openpyxl import Workbook
-
     sheet_workbook.validate_snapshot(snapshot)  # before anything touches openpyxl
     if not force and _sheet_version(target) != base_version:
         raise HTTPException(
@@ -1636,27 +1660,23 @@ def _write_workbook_file(
         return _sheet_version(target)
     if ext != ".xlsx":  # pragma: no cover — _assert_sheet_editor_may_write ran first
         raise HTTPException(status_code=415, detail=f"{ext} isn't editable in the sheet editor")
-    wb = None
     if target.is_file() and target.stat().st_size > 0:
         _assert_xlsx_fits(target)
         _assert_sheet_save_fits(target)
         if _xlsx_unkept_parts(target):
             raise HTTPException(status_code=409, detail=_UNKEPT_SAVE.format(name=target.name))
-        try:
-            wb, lost = sheet_workbook.load_xlsx(target)
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=409,
-                detail=f"{target.name} could not be read as a workbook, so it was not "
-                "saved. Open it in a spreadsheet app.",
-            ) from exc
-        if lost:
-            raise HTTPException(status_code=409, detail=_UNKEPT_SAVE.format(name=target.name))
-    if wb is None:
-        wb = Workbook()
+        sheet_runner.run("save_workbook", target, snapshot=snapshot)
+    else:
+        _apply_snapshot(target, snapshot, load=False)
+    return _sheet_version(target)
+
+
+def _apply_snapshot(target: Path, snapshot: Any, *, load: bool = True) -> None:
+    from openpyxl import Workbook
+
+    wb = _load_to_save(target) if load else Workbook()
     sheet_workbook.write_xlsx(wb, snapshot)
     _replace_atomically(target, lambda path: wb.save(path))
-    return _sheet_version(target)
 
 
 @router.get("/workbook/{rel_path:path}", dependencies=DAILY)
