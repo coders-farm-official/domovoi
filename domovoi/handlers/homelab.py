@@ -125,6 +125,44 @@ async def _query_gpus() -> list[_GpuSnapshot]:
     return snapshots
 
 
+# Cards Domovoi can't use for its own work, by PCI vendor id (sysfs). Only
+# AMD and Intel: a server's management chip or a virtual display is not a
+# graphics card anyone would expect to be used.
+_DRM_ROOT = "/sys/class/drm"
+_OTHER_GPU_VENDORS = {"0x1002": "AMD", "0x8086": "Intel"}
+
+
+def other_gpu_vendors(root: str | None = None) -> list[str]:
+    """The makers of the non-NVIDIA graphics cards Linux sees (each once).
+    Empty where that can't be told (Windows, macOS, Domovoi's Linux system
+    inside Windows or on a Mac, which show no real card)."""
+    found: list[str] = []
+    try:
+        entries = sorted(os.listdir(root or _DRM_ROOT))
+    except OSError:
+        return []
+    for name in entries:
+        if not (name.startswith("card") and name[4:].isdigit()):
+            continue  # connectors are card0-HDMI-A-1
+        try:
+            with open(os.path.join(root or _DRM_ROOT, name, "device", "vendor"), encoding="ascii") as f:
+                maker = _OTHER_GPU_VENDORS.get(f.read(16).strip().lower())
+        except (OSError, ValueError):
+            continue
+        if maker and maker not in found:
+            found.append(maker)
+    return found
+
+
+def other_gpu_note(vendors: list[str]) -> str:
+    """One plain sentence about a card Domovoi can't use ("" for none)."""
+    if not vendors:
+        return ""
+    return (f"This server has {' and '.join(vendors)} graphics. Domovoi's speech recognition and "
+            "wake-word training can only use NVIDIA cards, so they run on the processor; the chat "
+            "models may still use it.")
+
+
 async def _query_loaded_models() -> list[str]:
     """Currently-loaded Ollama models (i.e. using VRAM right now).
 
@@ -233,6 +271,10 @@ class HomelabHandler(Handler):
         active_rooms = sorted(self._active_rooms(ctx))
 
         gpu_summary = _format_gpu_summary(gpus)
+        if not gpus:
+            vendors = await asyncio.to_thread(other_gpu_vendors)
+            if vendors:
+                gpu_summary = f"No NVIDIA graphics card, only {' and '.join(vendors)} graphics"
         model_summary = _format_models_summary(model_names)
         room_summary = _format_rooms_summary(active_rooms)
 
