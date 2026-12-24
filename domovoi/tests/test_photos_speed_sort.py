@@ -832,7 +832,7 @@ async def test_forgetting_the_holder_gives_the_others_their_faces_back(fh) -> No
 
 @requires_db
 async def test_deleting_takes_apart_and_unnames(fh) -> None:  # noqa: F811
-    ga, gb, _alice, bob, _a, _b = await _alice_and_bob(fh, 0.40)
+    ga, gb, _alice, bob, _a, _b = await _alice_and_bob(fh, 0.39)    # just under the grouping line
     alices, bobs = await _ids_of(ga), await _ids_of(gb)
     await _merge(ga, gb)
     await _act(F.unname_faces, bob)
