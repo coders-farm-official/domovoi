@@ -1609,7 +1609,8 @@ the slice.
 
 The containers are outside the slice and have their own ceilings: the database
 2 GB, the search helper 1 GB, chat voice mode's Letta 2 GB, each room's
-player 1 GB, Friend Houses' 192 to 256 MB; wake-word training already
+player 1 GB, Friend Houses' 192 to 256 MB (768 MB for a house that allows more than
+16,384 friends); wake-word training already
 limits itself to what the computer can spare. A process ended inside a
 container is not reported by the message below.
 
