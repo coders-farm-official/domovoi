@@ -80,6 +80,16 @@ def _fmt(n: float) -> str:
     return str(int(n)) if float(n).is_integer() else str(n)
 
 
+def _step(kind: str, low: float | None, high: float | None) -> float | int | None:
+    if kind not in ("int", "float"):
+        return None
+    if low is None or high is None:
+        return 1 if kind == "int" else None
+    from domovoi.config_schema import auto_step
+
+    return auto_step(low, high, integer=kind == "int")
+
+
 def _plain(value: Any) -> Any:
     """A pydantic ``SecretStr``'s real value: the env file must hold what
     was typed, not the asterisks ``str()`` gives."""
@@ -238,6 +248,7 @@ class PluginConfigRegistry:
             value = getattr(cfg.instance, spec.name, None)
             if spec.kind == "secret":
                 value = "•••• set" if value else "not set"
+            low, high = number_range(spec)
             rows.append(
                 {
                     "name": spec.name,
@@ -247,8 +258,11 @@ class PluginConfigRegistry:
                     "tier": spec.tier,
                     "kind": spec.kind,
                     "choices": list(spec.choices),
-                    "min": number_range(spec)[0],
-                    "max": number_range(spec)[1],
+                    "min": low,
+                    "max": high,
+                    # How far an arrow press moves a number, decided as for
+                    # a core setting (config_schema.effective_step).
+                    "step": _step(spec.kind, low, high),
                     "value": value,
                     "plugin": slug,
                     # A real environment variable beats the env file on the

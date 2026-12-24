@@ -992,7 +992,7 @@ const PluginSettingInput = ({ f, value, disabled, onChange }) => {
            value={value ?? ''} disabled={disabled} aria-label={f.label}
            min={number && f.min != null ? f.min : undefined}
            max={number && f.max != null ? f.max : undefined}
-           step={f.kind === 'int' ? 1 : f.kind === 'float' ? 'any' : undefined}
+           step={number ? (f.step ?? 'any') : undefined}
            autoComplete={f.kind === 'secret' ? 'new-password' : 'off'}
            placeholder={f.kind === 'secret' ? (f.value === 'not set' ? 'type it here' : 'type a new one to replace it') : undefined}
            onChange={(e) => onChange(e.target.value)}
