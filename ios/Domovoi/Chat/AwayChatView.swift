@@ -24,8 +24,18 @@ struct AwayChatView: View {
 
     let model: ShellModel
     let onBack: () -> Void
+    /// Opened from the home chat list's "Not sent" line, while the phone is at
+    /// home: this conversation only, over the away link (the same client ids
+    /// and the house's 24-hour memory of them as away), never the away list.
+    /// Back returns to the home list.
+    var atHomeOpening: AwayUnsentChat?
 
     @State private var chat: ChatModel?
+    /// The line to open once the link is up (at home only).
+    @State private var opening: AwayUnsentChat?
+    /// At home: the conversation has been open (so its closing, by a wipe or a
+    /// change of person, ends this screen).
+    @State private var wasOpen = false
     @State private var typed = ""
     @State private var picture: AwayPicture?
     @State private var photoItem: PhotosPickerItem?
@@ -51,6 +61,9 @@ struct AwayChatView: View {
             } else if let chat {
                 if chat.conversationOpen {
                     conversation(chat)
+                } else if atHomeOpening != nil {
+                    // Waiting for the link (or for the chat to open): never the list.
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     list(chat)
                 }
@@ -70,8 +83,13 @@ struct AwayChatView: View {
             }
         }
         .onAppear {
-            controller.chatOpened()
-            if let link = controller.link { chat?.useAway(link) }
+            if let atHomeOpening {
+                opening = atHomeOpening
+                controller.chatOpenedForUnsentAtHome()
+            } else {
+                controller.chatOpened()
+            }
+            followLink()
             watchPath()
             recheck(.appeared)
         }
@@ -88,16 +106,19 @@ struct AwayChatView: View {
                 pathWatch.stop()
             }
         }
-        .onChange(of: chat == nil) { _, _ in
-            if let link = controller.link { chat?.useAway(link) }
-        }
+        .onChange(of: chat == nil) { _, _ in followLink() }
         .onChange(of: controller.linkEpoch) { _, _ in
             // A new session (the engine started again): the chat follows it.
-            if let link = controller.link { chat?.useAway(link) }
+            followLink()
         }
         // The asking device changed (``PersonScope``): the words and the
         // picture held for the next send were for the old one.
+        .onChange(of: chat?.conversationOpen) { _, open in
+            guard atHomeOpening != nil else { return }
+            if open == true { wasOpen = true } else if wasOpen { onBack() }
+        }
         .onChange(of: chat?.identityTick) { _, _ in
+            if atHomeOpening != nil { onBack() }
             typed = ""
             picture = nil
             photoItem = nil
@@ -106,6 +127,17 @@ struct AwayChatView: View {
             guard let said else { return }
             model.showToast(said)
             chat?.setToast(nil)
+        }
+    }
+
+    /// The chat follows the engine's link; at home, the first link opens the
+    /// line that was tapped (nothing is sent by that).
+    private func followLink() {
+        guard let chat, let link = controller.link else { return }
+        chat.useAway(link)
+        if let line = opening {
+            opening = nil
+            chat.openUnsent(line)
         }
     }
 
@@ -150,7 +182,8 @@ struct AwayChatView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Button {
-                    if let chat, chat.conversationOpen { chat.closeChat() } else { onBack() }
+                    if atHomeOpening != nil { onBack() }
+                    else if let chat, chat.conversationOpen { chat.closeChat() } else { onBack() }
                 } label: {
                     Image(systemName: "chevron.left")
                         .frame(minWidth: 44, minHeight: 44)

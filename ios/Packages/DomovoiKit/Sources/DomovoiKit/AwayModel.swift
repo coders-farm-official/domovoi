@@ -66,6 +66,19 @@ public final class AwayChatController {
     public private(set) var pqTick = 0
 
     public private(set) var chatOpen = false
+    /// The chat on screen is the one for messages written away and still
+    /// unsent, opened while the phone is at home (the home chat list shows
+    /// them). The engine runs for it over Tor as it does away, so a "Send
+    /// now" goes with the message's own client id to the same house (the
+    /// house's 24-hour memory of ids applies); nothing is sent by opening it.
+    public private(set) var unsentAtHome = false
+    /// The house the at-home screen was opened for (normalised): the engine
+    /// runs for it only while that is still the saved house, so a switch to
+    /// another house never starts Tor for it on the old screen's account.
+    private var unsentHouse: String?
+    /// Moves on every ``keysChanged()`` (keys turned off, wiped, replaced or
+    /// set up again, even at the same house), for a screen to watch.
+    public private(set) var keysEpoch = 0
     public private(set) var atHome = true
     public private(set) var active = true
     /// An `away.leave` is on its way: the engine runs for it.
@@ -139,8 +152,15 @@ public final class AwayChatController {
     /// The away link's call requests, while a session exists.
     public var callLink: (any AwayCallSignalling)? { client }
 
-    /// The engine may run now.
-    public var wanted: Bool { (((chatOpen || leaving || callsWanted) && active) || callInProgress) && awayPath }
+    /// The engine may run now. Away: for the chat, a leave, calls. At home:
+    /// only for the unsent chat (``chatOpenedForUnsentAtHome()``), and only
+    /// while there are keys.
+    public var wanted: Bool {
+        let away = (((chatOpen || leaving || callsWanted) && active) || callInProgress) && awayPath
+        let unsentHome = chatOpen && unsentAtHome && active && atHome && enrolment != nil
+            && unsentHouse == ServerCredentials.normalize(server())
+        return away || unsentHome
+    }
 
     /// Whether the engine is running (a session exists).
     public var running: Bool { session != nil }
@@ -165,13 +185,33 @@ public final class AwayChatController {
     // MARK: inputs
 
     public func chatOpened() {
+        // A missed close of the at-home screen can't leave the engine up at home.
+        unsentAtHome = false
+        unsentHouse = nil
+        chatOpen = true
+        reconcile()
+    }
+
+    /// The unsent chat is open at home: the engine runs for it (see
+    /// ``unsentAtHome``). A phone with no keys for this house has no engine.
+    public func chatOpenedForUnsentAtHome() {
+        unsentAtHome = true
+        unsentHouse = ServerCredentials.normalize(server())
         chatOpen = true
         reconcile()
     }
 
     public func chatClosed() {
         chatOpen = false
+        unsentAtHome = false
+        unsentHouse = nil
         reconcile()
+    }
+
+    /// The saved house changed: an at-home screen for the old one is over.
+    public func serverMovedAtHome() {
+        guard unsentAtHome else { return }
+        chatClosed()
     }
 
     public func homeChanged(atHome: Bool) {
@@ -189,6 +229,9 @@ public final class AwayChatController {
     /// The keys came or went (turned off, wiped, set up again).
     public func keysChanged() {
         pqTick += 1
+        keysEpoch += 1
+        // Keys turned off, wiped or set up again: the at-home screen is over.
+        if unsentAtHome { chatOpen = false; unsentAtHome = false; unsentHouse = nil }
         if session != nil {
             stopNow()
         } else if keys.enrolment == nil {
