@@ -478,6 +478,16 @@ def _friend_houses_quick_retries_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _ai_memory_unknown(tmp_path, monkeypatch):
+    """A test machine's own memory never decides whether AI can be turned
+    on (domovoi/ai_memory.py; CI's runners have 16 GB, under the line). A
+    test that wants an answer points MEMINFO at its own file."""
+    from domovoi import ai_memory
+
+    monkeypatch.setattr(ai_memory, "MEMINFO", tmp_path / "no-meminfo")
+
+
+@pytest.fixture(autouse=True)
 def _internet_answer_unset():
     """Every test starts with the internet answer UNSET (today's
     behaviour), whatever the machine says: a stray ``domovoi/.env`` (an ft

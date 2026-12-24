@@ -88,7 +88,7 @@ Yes, with tradeoffs. A server set up by the installers already runs this way: Wh
 
 ## Is AI optional?
 
-AI chat and questions are. Both installers ask "Include AI chat and questions?" (the default is Yes) and say how much it downloads: about 6.4 GB of AI models, or about 9.1 GB on a server with 24 GB of memory or more (a Windows PC: about 32 GB). An admin can turn them off or on later under **AI chat and questions** in Settings → Chat & AI → Models (`AI_FEATURES=false` in `domovoi/.env` does the same).
+AI chat and questions are. Both installers ask "Include AI chat and questions?" (the default is Yes) and say how much it downloads: about 6.4 GB of AI models, or about 9.1 GB on a server with 24 GB of memory or more (a Windows PC: about 32 GB). They need a computer with at least 16 GB of memory: a smaller Linux computer is installed without them and says so (the Windows and Mac installers don't install on one at all). An admin can turn them off or on later under **AI chat and questions** in Settings → Chat & AI → Models (`AI_FEATURES=false` in `domovoi/.env` does the same).
 
 With them off, Domovoi never asks a language model anything:
 

@@ -120,7 +120,9 @@ signature, before it runs it.
    Voice commands, music, timers and everything else work either way;
    speech recognition, Domovoi's voices, the wake word and Ollama itself
    are installed either way, so you can turn AI on later in the dashboard,
-   **Settings > Chat & AI > Models**, which downloads the models then. The download
+   **Settings > Chat & AI > Models**, which downloads the models then. AI needs
+   a PC with at least 16 GB of memory, which every PC Setup installs on has
+   (it refuses a smaller one at the check before this). The download
    sizes on the pages after this one follow the answer.
    **Run again on an install** (a repair or an upgrade), the page starts at
    the answer the home has now, never at a Yes that would download the
