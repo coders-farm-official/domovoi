@@ -17,6 +17,13 @@ a way that would otherwise get reported as a bug.
 * **A reverse proxy under a public name** that rewrites the `Host` header
   must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
   pages that carry the household token are answered `401`.
+* **A satellite can restart itself when the server never finishes its
+  connection.** After `[health] ready_deadline_sec` (120 s) without `ready`
+  it drops the connection and shows the no-server light; after three in a
+  row it restarts, at most once an hour.
+* **Two new rows for each satellite in a room's drawer:** how it gets the
+  room's music (and why not in step), and when and why it last disconnected.
+* **Existing satellites need "Upgrade satellite"** to get the new recovery.
 * **Card zips built before this update must be built again.** The Windows
   card helper now takes only zips the Domovoi on the PC signed.
 * **Windows installs: a proxy or tunnel on the server PC** no longer gets a
