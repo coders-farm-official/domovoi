@@ -145,6 +145,7 @@ class HomeApiTest {
         assertEquals("dinner's ready", body(r)["message"]!!.jsonPrimitive.content)
         assertEquals(listOf("kitchen", "office"), heard.announced_to)
         assertEquals(emptyList<String>(), heard.after_call) // an older server
+        assertTrue(heard.held.isEmpty())
         assertEquals("broadcasted to 2 rooms", announceToast(heard.announced_to, 2))
         assertEquals("broadcast partial — 2/3 reached (kitchen, office)", announceToast(heard.announced_to, 3))
         assertEquals("broadcasted to 1 room", announceToast(listOf("kitchen"), 1))
