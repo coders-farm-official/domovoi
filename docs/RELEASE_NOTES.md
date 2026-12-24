@@ -12,6 +12,14 @@ a way that would otherwise get reported as a bug.
 * **Two satellites in one room:** one whose answer to the wake word arrived
   late no longer leaves the server waiting on it. Existing satellites need
   "Upgrade satellite".
+* **Friend Houses is for friends and family: the default limit is now 42
+  friends** (it was 150). An admin can change it in Settings → Household →
+  Friend Houses, under This house. Above 64 you're asked to confirm (more than
+  one hidden address, so starting up and reaching friends can take longer);
+  above 150, which hasn't been tested, you're asked twice. A house that
+  already has more than 42 keeps every friend and gets its current number as
+  its limit; nothing about its addresses changes.
+
 * **Domovoi can't take the whole computer's memory any more** (Linux). The
   next update puts its services under a memory limit sized from the computer
   (2 to 4 GB stays for the system and the desktop); out of memory, the AI is

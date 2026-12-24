@@ -5195,7 +5195,7 @@ _FH_HOUSEHOLD = [Depends(admin_auth_mod.require_device_after_setup)]
 def _fh_error(e: Exception) -> HTTPException:
     from domovoi.friend_houses import friending
 
-    if isinstance(e, friending.FriendsFull):
+    if isinstance(e, (friending.FriendsFull, friending.ConfirmManyFriends)):
         return HTTPException(status_code=409, detail=str(e))
     return HTTPException(status_code=400, detail=str(e))
 
@@ -5203,6 +5203,11 @@ def _fh_error(e: Exception) -> HTTPException:
 class _FhSettingsBody(BaseModel):
     house_name: str | None = None
     invite_days: int | None = None
+    max_friends: int | None = None
+    # The admin said yes to the more-than-one-address warning, and, above
+    # the tested number, to the second one too.
+    confirm_many_friends: bool = False
+    accept_untested_friends: bool = False
 
 
 class _FhInviteBody(BaseModel):
@@ -5243,7 +5248,8 @@ async def admin_friend_houses_status() -> dict[str, Any]:
     out["changes"] = await friending.recent_changes()  # new friends, shared lists (R6 FH-8)
     out["notice"] = await friending.notice()  # e.g. a friend file closed after failed tries
     out["limits"] = {"min_days": friending.MIN_DAYS, "max_days": friending.MAX_DAYS,
-                     "max_open_files": friending.MAX_OPEN_INVITES}
+                     "max_open_files": friending.MAX_OPEN_INVITES,
+                     **await friending.max_friends_view()}
     return out
 
 
@@ -5262,6 +5268,10 @@ async def admin_friend_houses_settings(body: _FhSettingsBody) -> dict[str, Any]:
     from domovoi.friend_houses import friending
 
     try:
+        # First: a refused limit saves nothing else.
+        if body.max_friends is not None:
+            await friending.set_max_friends(body.max_friends, confirmed=body.confirm_many_friends,
+                                            untested_ok=body.accept_untested_friends)
         if body.house_name is not None:
             await friending.set_house_name(body.house_name)
         if body.invite_days is not None:
@@ -5269,7 +5279,8 @@ async def admin_friend_houses_settings(body: _FhSettingsBody) -> dict[str, Any]:
     except friending.FriendingError as e:
         raise _fh_error(e) from e
     return {"house_name": await friending.house_name(),
-            "invite_days": await friending.invite_days_default()}
+            "invite_days": await friending.invite_days_default(),
+            "max_friends": (await friending.max_friends_view())["max_friends"]}
 
 
 @app.get("/v1/admin/friend-houses/invites", dependencies=_FH_READ)
