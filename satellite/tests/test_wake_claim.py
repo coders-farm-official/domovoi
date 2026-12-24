@@ -561,4 +561,4 @@ def test_mute_stops_a_quiet_stream_and_says_why(monkeypatch):
     finally:
         loop.close()
     (end,) = _texts(out, "quiet_end")
-    assert (end["reason"], end["frames"]) == ("muted", 3)
+    assert (end["reason"], end["frames"]) == ("muted", 2)   # the third is not sent
