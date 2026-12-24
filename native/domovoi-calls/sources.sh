@@ -5,7 +5,8 @@
 # Every source is a git submodule of the repository under third_party/, at
 # exactly the commit below (domovoi/tests/test_calls_native_pins.py holds
 # them together with the gitlinks). A build checks each: at the pin, with no
-# local change. A checkout without the submodules (`git submodule update
+# changed or added file, and no deleted source file (dc_local_changes;
+# F-Droid deletes files the build never reads). A checkout without the submodules (`git submodule update
 # --init native/domovoi-calls` fetches them) gets each one cloned at its pin
 # into target/sources/ instead, unless DC_NO_FETCH=1 (F-Droid: the
 # submodules are there).
@@ -59,9 +60,32 @@ dc_source_line() {
   echo "source: domovoi-calls at commit $commit (native/domovoi-calls/src tree $src, include tree $inc$dirty)"
 }
 
+# dc_local_changes DIR: the first change in the submodule that could change
+# what is built, or nothing. Deleting a file the compiler never reads is not
+# one (F-Droid's recipe removes unused files); deleting a source, header or
+# source list is, and so is every other change.
+dc_local_changes() {
+  local dir=$1 entry status
+  status=$(mktemp) || dc_die "no temporary file"
+  git -C "$dir" status --porcelain -z --no-renames --untracked-files=no >"$status" \
+    || { rm -f "$status"; dc_die "git status failed in $dir"; }
+  while IFS= read -r -d '' entry; do
+    case ${entry:0:2} in
+      " D" | "D ")
+        case ${entry:3} in
+          *.c | *.h | *.cc | *.cpp | *.hpp | *.inc | *.inl | *.def | *.S | *.s | *.asm | *.mk) ;;
+          *) continue ;;
+        esac ;;
+    esac
+    echo "$entry"
+    break
+  done <"$status"
+  rm -f "$status"
+}
+
 # dc_sources HERE: sets DC_SRC_<name> for each pin, checked.
 dc_sources() {
-  local here=$1 spec name url commit desc dir var head
+  local here=$1 spec name url commit desc dir var head changed
   for spec in "${DC_PINS[@]}"; do
     IFS='|' read -r name url commit desc <<<"$spec"
     var=DC_SRC_$(echo "$name" | tr '[:lower:]' '[:upper:]')
@@ -72,8 +96,17 @@ dc_sources() {
       head=$(git -C "$dir" rev-parse HEAD)
       [ "$head" = "$commit" ] \
         || dc_die "$name: the submodule at $dir is at $head, not the pinned $commit (git submodule update --init native/domovoi-calls)"
-      [ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ] \
-        || dc_die "$name: the submodule at $dir has local changes"
+      changed=$(dc_local_changes "$dir") || exit 1
+      [ -z "$changed" ] \
+        || dc_die "$name: the submodule at $dir has local changes ($changed)"
+      # libsodium's sources are whatever .c files are there (dc_list): a
+      # file git doesn't know would be compiled in.
+      if [ "$name" = libsodium ]; then
+        changed=$(git -C "$dir" ls-files --others -- 'src/libsodium/*.c') \
+          || dc_die "$name: git ls-files failed in $dir"
+        [ -z "$changed" ] \
+          || dc_die "$name: the submodule at $dir has added source files ($changed)"
+      fi
     else
       [ "${DC_NO_FETCH:-0}" = 1 ] && dc_die "$name: no source (git submodule update --init native/domovoi-calls)"
       dir=$here/target/sources/$name
