@@ -104,6 +104,7 @@ final class StubURLProtocol: URLProtocol {
     // ---- what a test says --------------------------------------------------
 
     static func reset() {
+        concurrent.store(false, ordering: .sequentiallyConsistent)
         script.withLock { $0 = Script() }
     }
 
@@ -178,7 +179,26 @@ final class StubURLProtocol: URLProtocol {
         return data.isEmpty ? nil : data
     }
 
+    /// Answer each request on its own thread, so one a dispatcher parks does
+    /// not hold up the ones behind it (a reading that lands late). Off by
+    /// default: the platform's loading thread answers one at a time, and every
+    /// other case depends on that order. Cleared by ``reset()``.
+    private static let concurrent = Atomic<Bool>(false)
+
+    static func answerConcurrently() {
+        concurrent.store(true, ordering: .sequentiallyConsistent)
+    }
+
     override func startLoading() {
+        if Self.concurrent.load(ordering: .sequentiallyConsistent) {
+            nonisolated(unsafe) let me = self
+            DispatchQueue.global().async { me.load() }
+        } else {
+            load()
+        }
+    }
+
+    private func load() {
         var request = self.request
         let stamp = request.value(forHTTPHeaderField: Self.caseHeader)
         request.setValue(nil, forHTTPHeaderField: Self.caseHeader)

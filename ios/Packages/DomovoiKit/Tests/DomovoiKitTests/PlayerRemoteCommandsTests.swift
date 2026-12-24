@@ -111,7 +111,7 @@ final class PlayerRemoteCommandsTests: XCTestCase {
             elapsedSec: 42, durationSec: 390, readAtMs: 1
         )
         let info = PlayerNowPlayingInfo.room(
-            "office", reading: reading, item: PlayerSeed.transmission, isPlaying: true
+            "office", reading: reading, coverPath: nil, isPlaying: true
         )
         XCTAssertEqual(info.title, "Atmosphere")
         XCTAssertEqual(info.artist, "Joy Division · in office")
@@ -126,7 +126,7 @@ final class PlayerRemoteCommandsTests: XCTestCase {
 
     func testWithNoReadingYetTheTitleIsCastingToTheRoom() {
         let info = PlayerNowPlayingInfo.room(
-            "office", reading: nil, item: PlayerSeed.transmission, isPlaying: false
+            "office", reading: nil, coverPath: nil, isPlaying: false
         )
         XCTAssertEqual(info.title, "casting to office", "CastAwarePlayer.kt:213")
         XCTAssertEqual(info.artist, "in office")
@@ -136,25 +136,41 @@ final class PlayerRemoteCommandsTests: XCTestCase {
 
     func testAReadingForAnotherRoomIsNotShownForThisOne() {
         let den = PlayerRoomReading(roomID: "den", state: "play", title: "Decades", elapsedSec: 9)
-        let info = PlayerNowPlayingInfo.room("office", reading: den, item: nil, isPlaying: false)
+        let info = PlayerNowPlayingInfo.room("office", reading: den, coverPath: nil, isPlaying: false)
         XCTAssertEqual(info.title, "casting to office")
         XCTAssertEqual(info.elapsedSec, 0, "den's elapsed time says nothing about office")
     }
 
-    func testTheRoomsArtworkIsThePhonesCoverOnlyWhenItIsTheSameSong() {
+    func testTheRoomsArtworkIsTheCoverOfTheSongInItsReading() {
         let reading = PlayerRoomReading(
-            roomID: "office", state: "play", title: "Transmission", elapsedSec: 5, readAtMs: 1
+            roomID: "office", state: "play", title: "Decades", elapsedSec: 5, trackID: 13, readAtMs: 1
         )
-        let info = PlayerNowPlayingInfo.room(
-            "office", reading: reading, item: PlayerSeed.transmission, isPlaying: true
+        let queue = [PlayerSeed.transmission, PlayerSeed.atmosphere]
+        let path = PlayerCastPlanner.roomCoverPath(queue: queue, reading: reading)
+        XCTAssertEqual(path, "/api/music/library/13/cover", "a song the phone never queued still has its cover")
+        let info = PlayerNowPlayingInfo.room("office", reading: reading, coverPath: path, isPlaying: true)
+        XCTAssertEqual(info.artworkPath, "/api/music/library/13/cover")
+        let queued = PlayerRoomReading(roomID: "office", state: "play", title: "Atmosphere", trackID: 12)
+        XCTAssertEqual(
+            PlayerCastPlanner.roomCoverPath(queue: queue, reading: queued),
+            PlayerSeed.atmosphere.coverPath, "the queue row's own path, which carries the cover's version"
         )
-        XCTAssertEqual(info.artworkPath, "/api/music/library/11/cover")
+    }
+
+    func testAStreamInTheRoomHasNoCoverAndIsLive() {
+        let stream = PlayerRoomReading(roomID: "office", state: "play", title: "Night FM", elapsedSec: 90)
+        XCTAssertNil(PlayerCastPlanner.roomCoverPath(queue: [PlayerSeed.transmission], reading: stream))
+        XCTAssertNil(PlayerCastPlanner.roomCoverPath(queue: [PlayerSeed.transmission], reading: nil))
+        let info = PlayerNowPlayingInfo.room("office", reading: stream, coverPath: nil, isPlaying: true)
+        XCTAssertNil(info.artworkPath)
+        XCTAssertTrue(info.isLive)
+        XCTAssertNil(info.durationSec)
     }
 
     func testARoomWithABlankTitleFallsBackRatherThanShowingNothing() {
         let blank = PlayerRoomReading(roomID: "office", state: "play", title: "", elapsedSec: 0)
         XCTAssertEqual(
-            PlayerNowPlayingInfo.room("office", reading: blank, item: nil, isPlaying: true).title,
+            PlayerNowPlayingInfo.room("office", reading: blank, coverPath: nil, isPlaying: true).title,
             "casting to office"
         )
     }
@@ -164,7 +180,7 @@ final class PlayerRemoteCommandsTests: XCTestCase {
             roomID: "office", state: "play", title: "A Stream", elapsedSec: 10, durationSec: 0
         )
         XCTAssertNil(
-            PlayerNowPlayingInfo.room("office", reading: noLength, item: nil, isPlaying: true).durationSec,
+            PlayerNowPlayingInfo.room("office", reading: noLength, coverPath: nil, isPlaying: true).durationSec,
             "a 0 s duration is a live stream, and a seek bar of length zero is worse than none"
         )
     }

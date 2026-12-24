@@ -199,7 +199,13 @@ final class PlayerHarness {
 
     static let serverAddress = "http://10.0.0.42:6369"
 
-    init(deviceID: String = "phone-1", address: String = PlayerHarness.serverAddress) {
+    /// - Parameter timeout: the client's request timeout. A case that parks an
+    ///   answer on the wire longer than a second needs more.
+    init(
+        deviceID: String = "phone-1",
+        address: String = PlayerHarness.serverAddress,
+        timeout: TimeInterval = 1
+    ) {
         let engine = FakePlayerEngine()
         let session = RecordingPlayerAudioSession()
         let publisher = RecordingNowPlayingPublisher()
@@ -211,7 +217,7 @@ final class PlayerHarness {
             vault: TokenVault(items: InMemoryKeychain()),
             lock: HouseholdLock(),
             clock: { 0 },
-            configuration: StubURLProtocol.session(timeout: 1)
+            configuration: StubURLProtocol.session(timeout: timeout)
         )
         self.engine = engine
         self.session = session
@@ -266,6 +272,18 @@ final class PlayerHouse: Sendable {
     let holdPosition = Shared(false)
     private let gate = DispatchSemaphore(value: 0)
 
+    /// The next now-playing request is parked, answering with what the house
+    /// said **when it arrived** once released: a reading that is on the wire
+    /// while the room moves on, and lands late.
+    let holdNextNowPlaying = Shared(false)
+    /// True once a request is parked: its answer is then fixed, and a test may
+    /// move the room on.
+    let nowPlayingParked = Shared(false)
+    private let nowPlayingGate = DispatchSemaphore(value: 0)
+
+    /// Let the parked now-playing request answer.
+    func releaseNowPlaying() { nowPlayingGate.signal() }
+
     /// Let a parked position request answer.
     func release() {
         holdPosition.set(false)
@@ -283,7 +301,15 @@ final class PlayerHouse: Sendable {
                 let challenge = (parts.queryItems ?? []).first { $0.name == "challenge" }?.value
                 return .json((try? TestIdentity.real.healthBody(challenge: challenge)) ?? "{}")
             case "/api/music/now-playing":
-                return .json(self.nowPlaying.current)
+                let body = self.nowPlaying.current
+                if self.holdNextNowPlaying.current {
+                    self.holdNextNowPlaying.set(false)
+                    self.nowPlayingParked.set(true)
+                    // Bounded, so a test that forgets to release fails on its
+                    // assertion rather than hanging the suite.
+                    _ = self.nowPlayingGate.wait(timeout: .now() + 20)
+                }
+                return .json(body)
             default:
                 if parts.path.hasPrefix("/api/podcasts/positions/")
                     || parts.path.hasSuffix("/position") {
