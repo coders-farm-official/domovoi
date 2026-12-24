@@ -76,11 +76,6 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         /// progress owns its turn by.
         var roomClaim = false
         var captureClaim: Int?
-        /// A `quiet` grant revoked the capture in progress (it failed open,
-        /// the answer came after all): stop at the next frame.
-        var captureRevoked = false
-        /// The claim whose revoking `quiet_end` has gone out (once only).
-        var quietEndSentFor: Int?
         var responseStarts = 0
         var captureMark = 0
         var acceptingAudio = false
