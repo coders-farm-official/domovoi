@@ -196,7 +196,8 @@ groups. People shows pairs that look alike, but not alike enough for
 Domovoi to join them itself: **Yes, same person** puts them together,
 **No** stops it asking about that pair. After a merge the message offers
 **Undo**. Faces you put together stay together when Domovoi regroups at
-night. A pair with a named person in it
+night. To forget someone whose faces were put together with another
+person's more than a day ago, an admin splits them apart first. A pair with a named person in it
 is shown to an admin only. Two faces in the same picture are never asked
 about.
 

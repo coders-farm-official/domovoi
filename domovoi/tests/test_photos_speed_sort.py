@@ -749,3 +749,57 @@ async def test_old_undo_records_are_deleted(fh, monkeypatch) -> None:  # noqa: F
     async with session_scope() as s:
         assert await F.prune_merges(s) >= 1
         assert await F._setting_list(s, F.MERGES_KEY, "merges") == []
+
+
+async def _denied_count() -> int:
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        return int((await s.execute(text("SELECT count(*) FROM face_denylist"))).scalar())
+
+
+@requires_db
+@pytest.mark.parametrize("how", ["forget", "delete"])
+async def test_forgetting_reaches_faces_a_merge_gave_to_someone_else(fh, how) -> None:  # noqa: F811
+    from domovoi.db.session import session_scope
+
+    ga, gb, _loose, _alice, bob = await _two_named_and_loose(fh)
+    before = await _states()
+    bobs = {r[0] for r in before if r[1] == gb}
+    alices = {r[0] for r in before if r[1] == ga}
+    async with session_scope() as s:
+        undo = (await F.merge_groups(s, ga, [gb]))["undo"]
+    async with session_scope() as s:
+        await (F.forget_person(s, bob) if how == "forget" else F.unname_faces(s, bob))
+    after = {r[0] for r in await _states()}
+    assert not bobs & after and alices <= after
+    assert await _denied_count() == 1
+    async with session_scope() as s:
+        with pytest.raises(F.Refused):
+            await F.undo_merge(s, undo)
+    assert {r[0] for r in await _states()} == after
+
+
+@requires_db
+async def test_deleting_a_second_entry_for_someone_keeps_their_faces(fh) -> None:  # noqa: F811
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+    from domovoi.tests.test_media_faces import _person
+
+    a = _face_base()
+    b = _lean(a, 0.38)      # one face to the forget list, two groups to the grouping
+    await _photos(fh, {**{f"a{i}.png": [a] for i in range(3)}, **{f"b{i}.png": [b] for i in range(2)}})
+    real, twice = await _person("FT Real"), await _person("FT Twice")
+    async with session_scope() as s:
+        big, small = [g["group_id"] for g in await F.unnamed_groups(s, more=True)]
+        ga = (await F.name_group(s, big, real))["group_id"]
+        gb = (await F.name_group(s, small, twice))["group_id"]
+    async with session_scope() as s:
+        await F.merge_groups(s, ga, [gb])
+    async with session_scope() as s:
+        await F.unname_faces(s, twice)
+        await s.execute(text("DELETE FROM people WHERE id = :p"), {"p": twice})
+    assert len(await _states()) == 5 and await _denied_count() == 0

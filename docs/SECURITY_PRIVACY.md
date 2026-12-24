@@ -3945,12 +3945,20 @@ and videos → Recognize faces). The code is
   looked at again) is deleted within a quarter of an hour of Domovoi
   noticing, while the server is running.
 * **Merges that can be undone** (`household_settings`,
-  `media_faces_merges`): for a day, at most the last ten, which faces and
+  `media_faces_merges`): for a day, at most the last 200, which faces and
   groups a merge changed, by number only; deleted within a quarter of an
-  hour after the day ends, while the server is running. A record naming a
-  person or face is deleted at once when that person is forgotten or
-  deleted, and all of them with faces off; Undo also refuses anyone on the
-  forget list.
+  hour after the day ends, while the server is running. A person or face
+  that is forgotten or deleted is taken out of them at once, that merge can
+  no longer be undone, and all of them go with faces off; Undo also refuses
+  anyone on the forget list.
+* **Forgetting someone whose faces were put together with another
+  person's.** For a day after the merge the records above say which faces
+  were theirs: "Forget my face" deletes those too and adds them to the
+  forget list. Deleting the person does the same, except for faces that look
+  like the other person's own (the same face under two names). **If someone's
+  faces were put together with another person's more than a day ago (or more
+  than 200 merges back), forgetting them does not separate those faces; an
+  admin can split them first.**
 * **A browser keeps grid thumbnails.** The small pictures in the Photos grid
   are cached by the browser for up to a year, so on a shared computer one can
   stay in that browser's cache after the photo is deleted; clearing the
