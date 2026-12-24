@@ -20,8 +20,8 @@
 # Ollama's drop-in only goes in when its unit is Domovoi's own.
 #
 # The limit: MemTotal less a reserve of one eighth of it, at least 2 GB, at
-# most 4 GB (never more than a quarter); swap for the house: a quarter of
-# MemTotal, at most 4 GB. Inside a virtual machine that its host already
+# most 4 GB (never more than a quarter); swap for the house: half of
+# MemTotal, at most 4 GB (Ubuntu's usual swap file). Inside a virtual machine that its host already
 # caps (WSL, the Mac's Lima VM) there is no limit, only the order and the
 # delays: the computer is safe there already, and a second, tighter cap
 # would only take memory away from the house.
@@ -62,7 +62,7 @@ limit_mib() {
   [ "$reserve" -ge 2048 ] || reserve=2048
   [ "$reserve" -le 4096 ] || reserve=4096
   [ "$reserve" -le $((total / 4)) ] || reserve=$((total / 4))
-  swap=$((total / 4))
+  swap=$((total / 2))
   [ "$swap" -le 4096 ] || swap=4096
   printf '%s %s\n' "$((total - reserve))" "$swap"
 }
@@ -97,10 +97,10 @@ dropin_text() {
     # OOMPolicy=continue: the model's runner is ended alone, the server
     # stays up (no restart loop). The delay grows while it keeps failing.
     ollama.service)
-      printf 'OOMScoreAdjust=800\nOOMPolicy=continue\nRestartSteps=6\nRestartMaxDelaySec=300\n' ;;
+      printf 'OOMScoreAdjust=800\nOOMPolicy=continue\nRestartSteps=5\nRestartMaxDelaySec=60\n' ;;
     domovoi-docworker@.service) printf 'OOMScoreAdjust=500\n' ;;
-    domovoi-core.service) printf 'OOMScoreAdjust=300\nRestartSteps=5\nRestartMaxDelaySec=60\n' ;;
-    domovoi-web.service) printf 'OOMScoreAdjust=100\nRestartSteps=5\nRestartMaxDelaySec=60\n' ;;
+    domovoi-core.service) printf 'OOMScoreAdjust=300\nRestartSteps=5\nRestartMaxDelaySec=30\n' ;;
+    domovoi-web.service) printf 'OOMScoreAdjust=100\nRestartSteps=5\nRestartMaxDelaySec=30\n' ;;
   esac
 }
 

@@ -1566,13 +1566,13 @@ the desktop keep running.
 
 The limit is the computer's memory less a reserve of one eighth of it, at
 least 2 GB, at most 4 GB, and never more than a quarter. Swap for the house
-is capped at a quarter of memory, at most 4 GB, so a house that is out of
-memory can't keep the disk busy for long.
+is capped at half of memory, at most 4 GB (Ubuntu's usual swap file), so a
+house that is out of memory can't keep the disk busy for long.
 
 | Computer | Memory the kernel reports (about) | The house may use | Swap for the house | Left for the system and desktop |
 | --- | --- | --- | --- | --- |
-| 8 GB | 7,800 MiB | 5,850 MiB | 1,950 MiB | 1,950 MiB |
-| 16 GB | 15,900 MiB | 13,852 MiB | 3,975 MiB | 2,048 MiB |
+| 8 GB | 7,800 MiB | 5,850 MiB | 3,900 MiB | 1,950 MiB |
+| 16 GB | 15,900 MiB | 13,852 MiB | 4,096 MiB | 2,048 MiB |
 | 32 GB | 31,900 MiB | 27,913 MiB | 4,096 MiB | 3,987 MiB |
 | 64 GB | 64,200 MiB | 60,104 MiB | 4,096 MiB | 4,096 MiB |
 
@@ -1581,9 +1581,9 @@ runs out (`OOMScoreAdjust`, higher goes first):
 
 | Unit | Score | Notes |
 | --- | --- | --- |
-| `ollama.service` (Domovoi's own) | 800 | The model's process is ended alone and Ollama stays up (`OOMPolicy=continue`). If Ollama itself keeps failing, the wait before a restart grows to 5 minutes. |
+| `ollama.service` (Domovoi's own) | 800 | The model's process is ended alone and Ollama stays up (`OOMPolicy=continue`). If Ollama itself keeps failing, the wait before a restart grows to a minute. |
 | `domovoi-docworker@` | 500 | Also capped at 3 GB each, as before. |
-| `domovoi-core.service` | 300 | With what it runs (ffmpeg, printing). The wait between restarts grows to a minute. |
+| `domovoi-core.service` | 300 | With what it runs (ffmpeg, printing). The wait between restarts grows to 30 seconds. |
 | `domovoi-web.service` | 100 | The dashboard goes last, so it can say what happened. |
 
 `sshd` and the desktop's programs score lower than all of these. The

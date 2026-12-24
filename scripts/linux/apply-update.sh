@@ -4219,6 +4219,7 @@ plain_restart() {
   fi
   MIGRATIONS_BEFORE=$(migration_count || true)
   DB_REASON=$(plain_db_reason)
+  reconcile_memory_limits
   SERVICES_STOPPED=1
   run_step stop-services stop_services || failed=stop-services
   # While core and web are stopped: a Docker restart bounces Postgres, and
@@ -4384,6 +4385,8 @@ full_update() {
     fi
   fi
 
+  # Past every refusal: a run that changes nothing leaves no limits behind.
+  reconcile_memory_limits
   SERVICES_STOPPED=1
   run_step stop-services stop_services || failed=stop-services
   if [ -z "$failed" ] && [ "$PY_CHANGED" = 1 ]; then
@@ -4612,7 +4615,6 @@ main() {
   reconcile_fh_firewall
   reconcile_docker_media_order
   reconcile_ollama_access
-  reconcile_memory_limits
 
   if [ "$PREV_SHA" = "$HEAD_SHA" ]; then
     plain_restart

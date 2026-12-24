@@ -50,8 +50,8 @@ def _run(action: str, units: Path, proc: Path) -> str:
 # MemTotal as such computers report it, the house's limit, its swap limit.
 @requires_bash
 @pytest.mark.parametrize(("total", "limit", "swap"), [
-    (7800, 5850, 1950),      # 8 GB: a quarter is less than the 2 GB floor
-    (15900, 13852, 3975),    # 16 GB: the 2 GB floor
+    (7800, 5850, 3900),      # 8 GB: a quarter is less than the 2 GB floor
+    (15900, 13852, 4096),    # 16 GB: the 2 GB floor
     (31900, 27913, 4096),    # 32 GB: one eighth
     (64200, 60104, 4096),    # 64 GB: the 4 GB ceiling
 ])
