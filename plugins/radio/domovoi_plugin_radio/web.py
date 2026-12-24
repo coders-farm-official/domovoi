@@ -241,6 +241,7 @@ def build_router(ctx: Any) -> APIRouter:
     # ── Search (proxy to the station directory) ──────────────────────
 
     @router.get("/search", response_model=list[RadioStation])
+    @device_endpoint
     async def search_stations(
         q: str | None = Query(default=None, description="Name substring"),
         country_code: str | None = Query(default=None, description="ISO 2-letter"),
@@ -278,6 +279,7 @@ def build_router(ctx: Any) -> APIRouter:
     # ── Stations list + CRUD ──────────────────────────────────────────
 
     @router.get("/stations", response_model=list[RadioStation])
+    @device_endpoint
     async def list_stations(
         favorited_only: bool = Query(default=False),
         source: str | None = Query(default=None, description="online or fm"),
@@ -335,6 +337,7 @@ def build_router(ctx: Any) -> APIRouter:
     # ── Recent (the last few stations actually played) ────────────────
 
     @router.get("/recent", response_model=list[RadioStation])
+    @device_endpoint
     async def list_recent(
         limit: int = Query(default=_RECENT_LIMIT, ge=1, le=_RECENT_LIMIT),
     ) -> list[RadioStation]:
@@ -532,6 +535,7 @@ def build_router(ctx: Any) -> APIRouter:
         return result if isinstance(result, dict) else {"ok": True}
 
     @router.get("/stations/{station_id}", response_model=RadioStation)
+    @device_endpoint
     async def get_station(station_id: int) -> RadioStation:
         async with session_scope() as s:
             row = await s.execute(
@@ -750,6 +754,7 @@ def build_router(ctx: Any) -> APIRouter:
     # ── Detections feed ───────────────────────────────────────────────
 
     @router.get("/detections", response_model=list[RadioDetection])
+    @device_endpoint
     async def list_detections(
         station_id: int | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
@@ -817,17 +822,16 @@ def build_router(ctx: Any) -> APIRouter:
                 status_code=404, detail=f"station {station_id} not found"
             )
 
-        name, source, stream_url = station[0], station[1], station[2]
+        # This route is open (a player loads it by URL), so its refusals
+        # say nothing about the station: no name, no source.
+        stream_url = station[2]
         if not stream_url or not str(stream_url).lower().startswith(
             ("http://", "https://")
         ):
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    f"station {name!r} has no browser-playable stream URL "
-                    f"(source={source!r}); FM/SDR stations play only through "
-                    "a satellite room, not the browser"
-                ),
+                detail=("This station has no stream a browser can play; FM "
+                        "stations play only through a satellite room."),
             )
         # Under INTERNET_ACCESS=never an internet stream is refused with the
         # turned-off 409 before any lookup.
@@ -839,11 +843,8 @@ def build_router(ctx: Any) -> APIRouter:
         if reason is not None:
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    f"station {name!r} streams from a URL the server won't "
-                    f"fetch ({reason}); FM/SDR and house-local stations play "
-                    "through a satellite room instead"
-                ),
+                detail=("The server won't fetch this station's stream address; "
+                        "try playing it through a satellite room instead."),
             )
         return await _proxy_stream(str(stream_url))
 

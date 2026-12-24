@@ -265,7 +265,7 @@ async def test_a_leave_whose_list_rewrite_fails_still_happens(house, tmp_path, m
             async def broken() -> None:
                 raise OSError("disk full")
 
-            monkeypatch.setattr(svc, "write_listener_files", broken)
+            monkeypatch.setattr(svc, "write_phones_now", broken)
             ph = loop.phone(p["noise"])
             await ph.connect(loop.port)
             await ph.request(1, {"op": "away.leave"})
