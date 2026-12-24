@@ -236,6 +236,21 @@ def test_the_pytest_shards_run_the_python_houses_run() -> None:
     assert "python" in _ci()["jobs"]["ci-ok"]["needs"]
 
 
+def test_the_313_job_takes_friend_houses_and_the_quick_satellite_tests() -> None:
+    from scripts.dev import ci_shard
+
+    job = _ci()["jobs"]["python"]
+    assert any("ci_shard.py --satellites-friends" in str(s.get("run", "")) for s in job["steps"])
+    files = [Path(p) for p in (
+        "domovoi/tests/test_friend_shares.py", "domovoi/tests/test_fh_direct_wire.py",
+        "domovoi/tests/test_admin.py", "satellite/tests/test_quick.py",
+        "satellite/tests/test_new.py", "satellite/tests/test_slow.py")]
+    times = {"satellite/tests/test_quick.py": 3.0, "satellite/tests/test_slow.py": 90.0,
+             "domovoi/tests/test_friend_shares.py": 90.0}
+    assert [f.name for f in ci_shard.satellites_friends(files, times)] == [
+        "test_friend_shares.py", "test_fh_direct_wire.py", "test_quick.py", "test_new.py"]
+
+
 def test_lock_stanzas_takes_pins_with_their_hashes() -> None:
     from scripts.dev.lock_stanzas import stanzas
 

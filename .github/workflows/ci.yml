@@ -125,7 +125,7 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSION: "3.12" # requirements.lock is for Python 3.12; the pytest shards name their own
+  PYTHON_VERSION: "3.12" # requirements.lock is the suite's set, for Python 3.12
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
@@ -472,7 +472,8 @@ jobs:
           if [ "$SHARD" = satellites-friends ]; then
             # What runs on Python 3.13 in a house: the satellite client and
             # the Friend Houses code (the listener and photo containers).
-            ls satellite/tests/test_*.py domovoi/tests/test_friend_*.py domovoi/tests/test_fh_*.py >"$RUNNER_TEMP/shard.txt"
+            # Without the slowest satellite files, which made it half an hour.
+            python scripts/dev/ci_shard.py --satellites-friends >"$RUNNER_TEMP/shard.txt"
           else
             python scripts/dev/ci_shard.py --summary 6
             python scripts/dev/ci_shard.py "$SHARD" 6 >"$RUNNER_TEMP/shard.txt"
