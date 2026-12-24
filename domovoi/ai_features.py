@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
-from domovoi import config_env_writer, off_answers
+from domovoi import config_env_writer, off_answers, off_switches
 
 ENV_KEY = "AI_FEATURES"
 
@@ -161,6 +161,8 @@ def enabled() -> bool:
     for value in reversed(_overrides):
         if value is not None:
             return value
+    if off_switches.held("ai_features") is False:  # off, not saved yet
+        return False
     raw = _environ_value(os.environ)
     path = config_env_writer._ENV_FILE
     try:

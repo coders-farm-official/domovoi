@@ -3607,6 +3607,7 @@ async def admin_snapshot() -> dict[str, Any]:
     """
     import time
 
+    from domovoi import off_switches
     from domovoi.models import PHONE_ROOM_PREFIX
     from domovoi.workers.lyrics_index import lyrics_index_status
     # active_dropins is keyed by room_id in both directions; emit one row
@@ -3816,6 +3817,11 @@ async def admin_snapshot() -> dict[str, Any]:
         # reason: the web hop refuses a guest itself while it is off, and
         # its own settings copy goes stale the moment Settings saves it.
         "guest_queue_editing": bool(settings.guest_queue_editing),
+        # Whether rooms waiting for adoption are listed (the web lists them).
+        "satellite_adoption_enabled": bool(settings.satellite_adoption_enabled),
+        # Off switches live but not saved to .env (domovoi/off_switches.py):
+        # the web process holds the same values.
+        "held_off": off_switches.held_all(),
         # How long after the admin password was entered a reloaded
         # dashboard tab may take its sign-in back (POST /api/auth/resume on
         # the web, owner decision 2026-10-14). Live here for the same
@@ -6771,7 +6777,11 @@ async def admin_wake_trainer_disable() -> dict[str, Any]:
     from domovoi import wake_trainer_setup
 
     try:
-        return await wake_trainer_setup.turn_off()
+        out = await wake_trainer_setup.turn_off()
+        from domovoi import off_switches
+
+        off_switches.schedule_retry(app.state.config_apply_lock, settings)
+        return out
     except wake_trainer_setup.Refused as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
 
@@ -10460,7 +10470,10 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     fields mutate the live settings singleton, and 'restart' fields are
     returned in restart_required. When ``.env`` can't be written nothing
     changes, and every unsaved field (and ``__persist__``) is rejected with
-    the reason. Unknown or out-of-range fields are rejected and nothing is
+    the reason — except a change toward off, safer or quieter
+    (``domovoi/off_switches.py``): that applies for this run, is listed in
+    ``off_unsaved`` (and ``applied``, and ``rejected`` with words saying
+    so), and is retried until it is saved. Unknown or out-of-range fields are rejected and nothing is
     applied for them. Serialized behind app.state.config_apply_lock.
 
     The internet answer (``internet_access``) is saved on its own, after
@@ -10472,7 +10485,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     follow the answer again; the response lists them in ``followed``."""
     import time
 
-    from domovoi import ai_features, ai_memory, internet_profile
+    from domovoi import ai_features, ai_memory, internet_profile, off_switches
     from domovoi import reapply as reapply_registry
     from domovoi.config_env_writer import write_env_values
     from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
@@ -10535,6 +10548,8 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     internet_saved = False
     followed: list[str] = []
     normalized: dict[str, str] = {}
+    # Off, safer or quieter changes applied although .env couldn't take them.
+    off_unsaved: list[str] = []
 
     async with app.state.config_apply_lock:
         for name, raw in (body.changes or {}).items():
@@ -10587,10 +10602,25 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 # its own field doesn't say "saved".
                 rejected.update({name: not_saved for name in persist})
                 rejected["__persist__"] = not_saved
+                # An off switch still works: live for this run, held, retried.
+                for name, value in persist.items():
+                    spec = FIELD_BY_NAME[name]
+                    if spec.tier == "restart" or not off_switches.is_off(
+                        name, getattr(settings, name), value
+                    ):
+                        continue
+                    off_switches.hold(name, value)
+                    setattr(settings, name, value)
+                    applied.append(name)
+                    off_unsaved.append(name)
+                    rejected[name] = off_switches.words(name, value)
+                    if spec.tier == "reapply":
+                        reapply_fields.append(name)
                 persist.clear()
                 restart_required.clear()
                 normalized.clear()
             else:
+                off_switches.release(persist)
                 # hot / reapply — now the live singleton.
                 for name, value in persist.items():
                     spec = FIELD_BY_NAME[name]
@@ -10609,28 +10639,42 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
 
         # The internet answer. .env is where BOTH processes read it
         # (egress.policy), so an answer that can't be written there is not
-        # an answer. Not tried when the other changes weren't saved: a
-        # follower pinned in this same write would follow the answer.
-        if internet_answer is not None and not_saved is not None:
-            rejected["internet_access"] = not_saved
-        elif internet_answer is not None:
+        # an answer — except "never", held for both (off_switches). Not
+        # written when the other changes weren't saved: a follower pinned
+        # in this same write would follow the answer.
+        if internet_answer is not None:
             old_answer = settings.internet_access
-            try:
-                write_env_values({"internet_access": internet_answer})
-            except Exception as e:
-                log.warning("config save: internet answer not saved, .env write failed: %s", e)
-                rejected["internet_access"] = _env_write_refusal(e)
+            failure = not_saved
+            if failure is None:
+                try:
+                    write_env_values({"internet_access": internet_answer})
+                except Exception as e:
+                    log.warning("config save: internet answer not saved, .env write failed: %s", e)
+                    failure = _env_write_refusal(e)
+            off_now = failure is not None and off_switches.is_off(
+                "internet_access", old_answer, internet_answer
+            )
+            if failure is not None and not off_now:
+                rejected["internet_access"] = failure
             else:
+                if off_now:
+                    off_switches.hold("internet_access", internet_answer)
+                    off_unsaved.append("internet_access")
+                    rejected["internet_access"] = off_switches.words("internet_access", internet_answer)
+                else:
+                    off_switches.release(["internet_access"])
+                    internet_saved = True
                 setattr(settings, "internet_access", internet_answer)
-                internet_saved = True
                 applied.append("internet_access")
                 reapply_fields.append("internet_access")
                 outcome = internet_profile.apply_answer(old_answer, internet_answer)
                 applied.extend(n for n in outcome.applied if n not in applied)
-                restart_required.extend(
-                    n for n in outcome.restart_required if n not in restart_required
-                )
-                normalized.update(outcome.notes)
+                # Unsaved: a restart reads the old answer, so nothing waits on one.
+                if not off_now:
+                    restart_required.extend(
+                        n for n in outcome.restart_required if n not in restart_required
+                    )
+                    normalized.update(outcome.notes)
 
         # "Follow the internet answer again" for settings pinned by hand.
         if body.follow_internet and not_saved is not None:
@@ -10645,6 +10689,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 for name in body.follow_internet:
                     rejected[name] = _env_write_refusal(e)
             else:
+                off_switches.release(followed)
                 rejected.update(refused)
                 restart_required.extend(n for n in follow_restart if n not in restart_required)
 
@@ -10656,18 +10701,24 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             if ran:
                 log.info("config save: reapply hooks ran: %s", ", ".join(ran))
 
-        logged = set(persist) | set(followed) | ({"internet_access"} if internet_saved else set())
+        off_switches.schedule_retry(app.state.config_apply_lock, settings)
+
+        logged = (set(persist) | set(followed) | set(off_unsaved)
+                  | ({"internet_access"} if internet_saved else set()))
         if logged:
             latency_ms = int((time.monotonic() - started) * 1000)
-            async with session_scope() as s:
-                await IntentLogRepository(s).log(
-                    room_id="",
-                    transcript=f"[ui] update config {','.join(sorted(logged))}",
-                    matched_handler="config",
-                    matched_path=None,
-                    online=True,
-                    latency_ms=latency_ms,
-                )
+            try:
+                async with session_scope() as s:
+                    await IntentLogRepository(s).log(
+                        room_id="",
+                        transcript=f"[ui] update config {','.join(sorted(logged))}",
+                        matched_handler="config",
+                        matched_path=None,
+                        online=True,
+                        latency_ms=latency_ms,
+                    )
+            except Exception as e:  # noqa: BLE001 - a full disk must not hide the answer
+                log.warning("config save: history line not written: %s", e)
 
     return {
         "applied": applied,
@@ -10679,6 +10730,8 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         "normalized": normalized,
         # Settings that follow the internet answer again (follow_internet).
         "followed": followed,
+        # Turned off (or made safer) for this run, not saved yet.
+        "off_unsaved": off_unsaved,
     }
 
 

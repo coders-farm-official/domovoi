@@ -43,6 +43,7 @@ from web.backend.api.files_security import (
     drive_token,
     removable_drives_visible,
 )
+from web.backend.domovoi_client import get_cached_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -227,7 +228,9 @@ async def snapshot_pending() -> list[dict[str, Any]]:
     time-stripped-stable so the realtime differ only fires on real
     changes."""
     global _cache_at, _cache_value
-    if not core_settings.satellite_adoption_enabled:
+    # The core's live value: this process's copy is what .env said at boot.
+    live = (get_cached_snapshot() or {}).get("satellite_adoption_enabled")
+    if not (live if isinstance(live, bool) else core_settings.satellite_adoption_enabled):
         return []
     if not removable_drives_visible() and _scan_dirs_override() is None:
         # The SCAN_DIRS dev harness still works here: it reads plain

@@ -22,7 +22,7 @@ from typing import Any
 
 import httpx
 
-from domovoi import web_hop
+from domovoi import off_switches, web_hop
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +81,11 @@ def get_cached_snapshot() -> dict[str, Any] | None:
 def set_cached_snapshot(snapshot: dict[str, Any] | None) -> None:
     global _snapshot
     _snapshot = snapshot
+    # Off switches the core holds but .env doesn't (domovoi/off_switches.py):
+    # this process reads some of them from .env too. An unanswered poll
+    # keeps what it had.
+    if snapshot is not None:
+        off_switches.replace(snapshot.get("held_off"))
 
 
 async def post_admin(

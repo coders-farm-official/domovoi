@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
-from domovoi import config_env_writer, net_safety, off_answers
+from domovoi import config_env_writer, net_safety, off_answers, off_switches
 
 if TYPE_CHECKING:  # pragma: no cover
     import fastapi
@@ -86,6 +86,7 @@ LOCAL_NAME_SUFFIXES: tuple[str, ...] = (
 )
 
 ENV_KEY = "INTERNET_ACCESS"
+_HELD_KEY = "internet_access"
 REFUSAL_HEADER = "X-Domovoi-Refusal"
 REFUSAL_VALUE = "internet-off"
 
@@ -199,6 +200,9 @@ def policy() -> str:
     for value in reversed(_overrides):
         if value is not None:
             return value
+    # "No" that .env couldn't take, held for this run (off_switches).
+    if off_switches.held(_HELD_KEY) == "never":
+        return "never"
     raw = _environ_value(os.environ)
     path = config_env_writer._ENV_FILE
     stamp: tuple[int, int] | None

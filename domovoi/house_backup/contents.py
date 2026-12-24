@@ -207,7 +207,7 @@ def env_settings() -> dict[str, Any]:
 def apply_env_settings(values: object) -> list[str]:
     """Write the restored settings that this Domovoi still has, as common
     settings, and that still validate. The names written."""
-    from domovoi import config_env_writer, config_schema
+    from domovoi import config_env_writer, config_schema, off_switches
 
     if not isinstance(values, dict):
         return []
@@ -222,6 +222,7 @@ def apply_env_settings(values: object) -> list[str]:
             continue
     if changes:
         config_env_writer.write_env_values(changes)
+        off_switches.release(changes)  # the restored value is the newer word
     return sorted(changes)
 
 
