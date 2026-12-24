@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import text
 
 from domovoi.db.repositories import SatelliteApprovalRepository, SatellitesRepository
+from domovoi import streaming
 from domovoi.db.session import engine, session_scope
 from domovoi.streaming import StreamSession
 from domovoi.tests.conftest import requires_db
@@ -36,6 +37,11 @@ async def _clean():
 
     await wipe()
     yield
+    # A hello leaves writes running after it returns (the room's wake word
+    # settings, held in streaming._TIMING_WRITES). The truncate takes its
+    # locks in one order and such an insert in another: a deadlock if one is
+    # still running, so they finish first.
+    await streaming.drain_writes(timeout=30.0)
     await wipe()
 
 
