@@ -419,7 +419,7 @@ async def test_taking_a_request_back_closes_their_way_in_at_once(house, monkeypa
     assert await fr.withdraw(request_id) is True
     assert await _way_in() == []
     # Their accept, had it been in flight, is neither taken nor acknowledged.
-    assert await fr.on_accepted(_their_accept(b)) is False
+    assert await fr.on_accepted(_their_accept(b)) is fr.DECLINED
     assert await _friend_ids() == []
 
 
@@ -429,9 +429,9 @@ async def test_an_expired_request_never_becomes_a_friendship(house, monkeypatch)
     async with fr._db() as s:
         await s.execute(text("UPDATE friend_houses_requests SET expires_at = now() - interval '1 minute'"))
     assert await _way_in() == []
-    assert await fr.on_accepted(_their_accept(b)) is False
+    assert await fr.on_accepted(_their_accept(b)) is fr.DECLINED
     await fr.deliver_pending()  # the sweep
-    assert await fr.on_accepted(_their_accept(b)) is False
+    assert await fr.on_accepted(_their_accept(b)) is fr.DECLINED
     assert await _friend_ids() == [] and await _rows("SELECT 1 FROM friend_houses_requests") == []
 
 
@@ -455,25 +455,35 @@ async def _accepted(house, monkeypatch, fails: type[Exception]) -> tuple[fid.Hou
     return a, friend
 
 
-async def _age(days: int) -> None:
+async def _next_day() -> None:
+    """The last counted try was yesterday."""
     async with fr._db() as s:
-        await s.execute(text(
-            "UPDATE friend_houses_friends SET unconfirmed_since = now() - make_interval(days => :d), "
-            "refused_since = CASE WHEN refused_since IS NOT NULL THEN now() - make_interval(days => :d) END "
-            "WHERE unconfirmed_since IS NOT NULL"), {"d": days})
+        await s.execute(text("UPDATE friend_houses_friends SET give_up_day = give_up_day - 1"))
+
+
+async def _run() -> tuple:
+    return tuple((await _rows(
+        "SELECT give_up_kind, give_up_days, give_up_tries FROM friend_houses_friends"))[0])
+
+
+def _fail(monkeypatch, fails: type[Exception]) -> None:
+    async def open_session(*_a, **_k):
+        raise fails("nope")
+
+    monkeypatch.setattr(fc, "open_session", open_session)
 
 
 @requires_db
-@pytest.mark.parametrize("fails, days", [(fs.SessionRefused, 3), (fc.Unreachable, 14)],
-                         ids=["refused", "silent"])
-async def test_an_accept_never_taken_is_given_up_in_time(house, monkeypatch, fails, days) -> None:
+@pytest.mark.parametrize("fails, days", [(fs.AcceptRefused, 3), (fc.NoAnswer, 14)], ids=["refused", "silent"])
+async def test_an_accept_never_taken_is_given_up_after_days_of_trying(house, monkeypatch, fails, days) -> None:
     a, friend = await _accepted(house, monkeypatch, fails)
     monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 2)
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_TRIES", 2)
-    await fr.deliver_pending()
-    await fr.deliver_pending()  # tried enough, but not long enough
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_TRIES", 2)
+    for _ in range(days - 1):
+        await fr.deliver_pending()
+        await fr.deliver_pending()  # tries enough, days not yet
+        await _next_day()
     assert await _friend_ids() == [friend]
-    await _age(days + 1)
     await fr.deliver_pending()
     assert await _friend_ids() == [] and await fr.list_requests() == []
     notice = await fr.notice()
@@ -482,19 +492,149 @@ async def test_an_accept_never_taken_is_given_up_in_time(house, monkeypatch, fai
 
 
 @requires_db
+@pytest.mark.parametrize("ours", [fs.SessionRefused, fs.ClosedBeforeAnswer, fc.Unreachable],
+                         ids=["not-ready", "closed", "no-tor"])
+async def test_time_passing_and_our_own_failures_give_nothing_up(house, monkeypatch, ours) -> None:
+    """M1: one refusal, this house off for a month, then a failure of its own."""
+    _, friend = await _accepted(house, monkeypatch, fs.AcceptRefused)
+    monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 1)
+    await fr.deliver_pending()
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET unconfirmed_since = now() - interval '30 days', "
+                             "give_up_day = give_up_day - 30"))
+    _fail(monkeypatch, ours)
+    for _ in range(3):
+        await fr.deliver_pending()
+        await _next_day()
+    assert await _friend_ids() == [friend]
+    assert await _run() == ("refused", 1, 1)
+
+
+@requires_db
+async def test_the_other_kind_of_failure_starts_the_run_again(house, monkeypatch) -> None:
+    await _accepted(house, monkeypatch, fc.NoAnswer)
+    await fr.deliver_pending()
+    await _next_day()
+    await fr.deliver_pending()
+    assert await _run() == ("silent", 2, 2)
+    _fail(monkeypatch, fs.AcceptRefused)
+    await fr.deliver_pending()
+    assert await _run() == ("refused", 1, 1)
+
+
+@requires_db
+async def test_a_new_request_from_them_is_never_given_up_over(house, monkeypatch) -> None:
+    """M2: they ask again (their accept row goes), and the old friendship's
+    days are up."""
+    a, friend = await _accepted(house, monkeypatch, fc.NoAnswer)
+    await fr.deliver_pending()
+    second = await fr.make_invite()
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET give_up_days = 99, give_up_tries = 999"))
+    await fr.on_request(_request_event(second["id"], a, code="222222"))
+    assert await _run() == (None, 0, 0)
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET give_up_kind = 'orphan', give_up_days = 99, "
+                             "give_up_tries = 999"))
+    await fr.deliver_pending()
+    assert await _friend_ids() == [friend]
+    assert [(r["state"], r["code"]) for r in await fr.list_requests()] == [("waiting", "222222")]
+    # Were the friendship given up all the same, the request would stay.
+    assert await fr.drop_friend(friend, tell=True, keep_waiting=True) is True
+    assert [(r["state"], r["code"]) for r in await fr.list_requests()] == [("waiting", "222222")]
+
+
+@requires_db
+async def test_an_orphan_is_given_up_by_days_this_house_was_up(house, monkeypatch) -> None:
+    await _accepted(house, monkeypatch, fc.NoAnswer)
+    async with fr._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_requests"))
+        await s.execute(text("UPDATE friend_houses_friends SET unconfirmed_since = now() - interval '30 days'"))
+    monkeypatch.setattr(fr, "GIVE_UP_ORPHAN_DAYS", 2)
+    await fr.deliver_pending()
+    await fr.deliver_pending()
+    assert await _run() == ("orphan", 1, 2)
+    assert [f["unconfirmed"] for f in await fr.list_friends()] == [False]  # nothing is being sent
+    await _next_day()
+    await fr.deliver_pending()
+    assert await _friend_ids() == []
+
+
+@requires_db
+async def test_their_request_waits_no_longer_than_their_own_does(house, monkeypatch) -> None:
+    """L5: the friend file's time, not a month."""
+    fid.create(fid.keys_path())
+    async with fr._db() as s:
+        await store.set_epoch(s, b"\x01" * 8, "marker")
+    made = await fr.make_invite(days=7)
+    await fr.on_request(_request_event(made["id"], _other(house.tmp, "a")))
+    assert 6 <= (await _rows("SELECT extract(day FROM expires_at - now()) FROM friend_houses_requests"))[0][0] <= 8
+
+
+@requires_db
+async def test_notices_wait_side_by_side(house, monkeypatch) -> None:
+    """L6."""
+    async with fr._db() as s:
+        for name in ("one", "two"):
+            await fr._set_notice(s, {"kind": "not_completed", "text": name, "at": "now"})
+    assert [n["text"] for n in await fr.notices()] == ["two", "one"]
+    await fr.make_invite()  # a new file answers a "file closed" notice only
+    assert len(await fr.notices()) == 2
+    await fr.dismiss_notice()
+    assert await fr.notices() == []
+
+
+@requires_db
+async def test_a_blocks_new_address_waits_for_tor(house, monkeypatch) -> None:
+    """L3 and L4."""
+    _, old, _ = await _half_friends(house)
+    async with fr._db() as s:
+        await s.execute(text(
+            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, envelope) "
+            "SELECT house_key, 'x', session_key, onion_key, :m, '\\x00' FROM friend_houses_friends"),
+            {"m": b"\x07" * 16})
+    asked: list = []
+
+    async def move(*shards):
+        asked.append(shards)
+        return True
+
+    fake = fr._service()
+    fake.move_to_new_address, fake.tor_wanted, fake.shard_onions = move, lambda: False, lambda: {0: b"x"}
+    monkeypatch.setattr(blocking, "_service", lambda: fake)
+    assert (await blocking.block(old))["new_address"] is False
+    assert await _rows("SELECT 1 FROM friend_houses_goodbyes") == []
+    assert asked == [] and await blocking.unfinished() is True
+    fake.tor_wanted = lambda: True
+    await blocking.finish_blocks()
+    assert asked == [(0,)] and await blocking.unfinished() is False
+
+
+@requires_db
+async def test_asking_a_house_again_cancels_the_notice_still_queued_for_it(house, monkeypatch) -> None:
+    """M3, the sender's half."""
+    b = _other(house.tmp, "b")
+    async with fr._db() as s:
+        await s.execute(text(
+            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, envelope) "
+            "VALUES (:h, 'x', :k, :k, :m, '\\x00')"), {"h": b.house_key, "k": b.session_key, "m": b"\x07" * 16})
+    await _asked(house, monkeypatch)
+    assert await _rows("SELECT 1 FROM friend_houses_goodbyes") == []
+
+
+@requires_db
 async def test_only_a_call_from_them_confirms_a_friendship(house, monkeypatch) -> None:
     """This house's own calls out prove nothing (a house that only asked
     takes them too); their call here does."""
     from domovoi.friend_houses import presence
 
-    a, friend = await _accepted(house, monkeypatch, fc.Unreachable)
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_SEC", 86400)
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_TRIES", 1)
+    a, friend = await _accepted(house, monkeypatch, fc.NoAnswer)
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_DAYS", 1)
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_TRIES", 1)
     await presence.saw(a.house_key)  # what every call of ours records
     assert [r[0] is None for r in await _rows("SELECT unconfirmed_since FROM friend_houses_friends")] == [False]
     presence.note_call(a.house_key)  # what their call here does, then records
     await presence.saw(a.house_key)
-    await _age(30)
     await fr.deliver_pending()
     assert await _friend_ids() == [friend]
     import inspect
@@ -536,14 +676,16 @@ async def test_a_confirmed_friend_three_weeks_off_is_never_dropped(house, monkey
             raise fc.Unreachable("gone")
 
         monkeypatch.setattr(fc, "open_session", offline)
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_TRIES", 1)
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_DAYS", 0)
+    monkeypatch.setattr(fr, "GIVE_UP_REFUSED_DAYS", 0)
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_TRIES", 1)
     monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 1)
     async with fr._db() as s:
         await s.execute(text("UPDATE friend_houses_friends SET added_at = now() - interval '22 days', "
                              "last_seen_at = last_seen_at - interval '22 days'"))
     for _ in range(3):
         await fr.deliver_pending()
-    assert await fr.give_up(a.house_key, tries=10_000) is False
+    assert await fr.give_up(a.house_key) is False
     assert await _friend_ids() == [friend]
 
 
@@ -556,9 +698,25 @@ async def test_the_friends_list_says_who_is_still_being_tried(house, monkeypatch
 
 
 def test_the_give_up_limits() -> None:
-    assert (fr.GIVE_UP_REFUSED_SEC, fr.GIVE_UP_REFUSED_TRIES) == (3 * 86400, 50)
-    assert (fr.GIVE_UP_UNREACHABLE_SEC, fr.GIVE_UP_UNREACHABLE_TRIES) == (14 * 86400, 200)
+    assert (fr.GIVE_UP_REFUSED_DAYS, fr.GIVE_UP_REFUSED_TRIES) == (3, 50)
+    assert (fr.GIVE_UP_SILENT_DAYS, fr.GIVE_UP_SILENT_TRIES, fr.GIVE_UP_ORPHAN_DAYS) == (14, 200, 14)
     assert goodbye.KEEP_DAYS == 7
+
+
+@requires_db
+async def test_only_a_deadlock_is_tried_again(house) -> None:
+    ran: list = []
+
+    async def clash():
+        ran.append(1)
+        async with fr._db() as s:
+            for _ in range(2):
+                await s.execute(text("INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, 'x')"),
+                                {"h": b"\x0a" * 32})
+
+    with pytest.raises(Exception, match="(?i)duplicate|unique"):
+        await plugin_mail.retry_transient(clash)
+    assert len(ran) == 1
 
 
 # ─── block by the house's key ────────────────────────────────────────────
@@ -614,10 +772,10 @@ async def test_an_undelivered_accept_outlives_its_requests_time(house, monkeypat
 async def test_the_give_up_notice_drops_us_at_a_house_that_did_list_us(house, monkeypatch) -> None:
     """Two houses: theirs took the accept and its answer was lost, and it
     never called: our notice takes this house off its list too."""
-    a, _ = await _accepted(house, monkeypatch, fc.Unreachable)
+    a, _ = await _accepted(house, monkeypatch, fc.NoAnswer)
     us = fid.load()
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_SEC", 0)
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_TRIES", 1)
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_DAYS", 1)
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_TRIES", 1)
     await fr.deliver_pending()
     envelope = bytes((await _rows("SELECT envelope FROM friend_houses_goodbyes"))[0][0])
     async with fr._db() as s:  # now this database is theirs
@@ -683,7 +841,7 @@ async def test_a_new_address_marks_the_requests_that_cannot_be_answered(house, m
         return True
 
     fake = fr._service()
-    fake.move_to_new_address = moved
+    fake.move_to_new_address, fake.tor_wanted, fake.shard_onions = moved, lambda: True, lambda: {0: b"x"}
     monkeypatch.setattr(blocking, "_service", lambda: fake)
     await blocking.block("fc")
     assert [r["last_error"] for r in await fr.list_requests()] == [blocking.ADDRESS_MOVED_WORDS]

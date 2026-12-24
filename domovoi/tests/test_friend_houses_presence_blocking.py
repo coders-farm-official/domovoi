@@ -64,6 +64,7 @@ async def house(tmp_path, monkeypatch, db_session):
                            schedule_reconcile=lambda: calls.append("schedule_reconcile"),
                            reconcile=reconcile, reconcile_within=reconcile_within, apply_soon=apply_soon,
                            move_to_new_address=move, schedule_deliveries=lambda: None,
+                           tor_wanted=lambda: True, shard_onions=lambda: {0: b"x"},
                            pairing_onion=lambda: bytes([7]) * 32,
                            spawn=lambda coro, name: coro.close())
     for mod in (fp, fb, fr, fm):

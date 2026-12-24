@@ -202,20 +202,25 @@ const FhChangesNote = ({ status }) => {
   );
 };
 
-/* A notice from core (status.notice), e.g. a friend file it closed after
-   repeated failed tries. Stays until dismissed or a new file is made. */
+/* Notices from core (status.notices), e.g. a friend file it closed after
+   repeated failed tries. They stay until dismissed. */
 const FhNoticeNote = ({ status, fire, onDismissed }) => {
-  const n = status && status.notice;
+  const list = ((status && status.notices) || (status && status.notice ? [status.notice] : []))
+    .filter((n) => n && n.text);
   const [busy, setBusy] = React.useState(false);
-  if (!n || !n.text) return null;
+  if (!list.length) return null;
   const dismiss = async () => {
     setBusy(true);
     try { await apiDelete(`${FH_API}/notice`); onDismissed(); } catch (e) { fhFail(fire, e); } finally { setBusy(false); }
   };
   return (
     <div className="chat-note" role="note" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-      <span style={{ flex: 1 }}>{String(n.text)} <span style={fhMuted}>{fhDay(n.at)}</span></span>
-      <Button variant="ghost" disabled={busy} onClick={dismiss}>Dismiss</Button>
+      <div style={{ flex: 1 }}>
+        {list.map((n, i) => (
+          <div key={i}>{String(n.text)} <span style={fhMuted}>{fhDay(n.at)}</span></div>
+        ))}
+      </div>
+      <Button variant="ghost" disabled={busy} onClick={dismiss}>{list.length > 1 ? 'Dismiss all' : 'Dismiss'}</Button>
     </div>
   );
 };

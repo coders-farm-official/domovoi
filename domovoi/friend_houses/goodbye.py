@@ -326,8 +326,11 @@ async def _send(row: dict[str, Any]) -> bool:
 
     try:
         sess = await _open(row)
-    except fs.SessionRefused as e:
-        if row.get("sent_once"):
+    except fs.ClosedBeforeAnswer as e:
+        # It closed on this house's hello: once the notice had gone out, and
+        # twice running, it has dropped this house. Anything else (this house
+        # not ready, a dropped or silent stream) says nothing.
+        if row.get("sent_once") and row.get("last_error") == "Closed":
             raise _Applied() from e
         raise
     try:
@@ -420,8 +423,10 @@ async def _deliver(fs: Any, house_key: bytes | None) -> int:
         except _Applied:
             ok, err = True, None
             log.info("Friend Houses: a removal notice was already applied (the house refuses this one now)")
+        except fs.ClosedBeforeAnswer:
+            ok, err = False, "Closed"
         except fs.SessionRefused:
-            ok, err = False, "Refused"  # its listener closed on this house: not a friend there
+            ok, err = False, "Refused"
         except Exception as e:  # noqa: BLE001 — offline: tried again on the next pass
             ok, err = False, type(e).__name__
         finally:

@@ -241,8 +241,8 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             # confirmed (friending.give_up).
             CALLED_HERE.discard(house_key)
             await s.execute(text(
-                "UPDATE friend_houses_friends SET unconfirmed_since = NULL, refused_since = NULL "
-                "WHERE id = :i"), {"i": row[0]})
+                "UPDATE friend_houses_friends SET unconfirmed_since = NULL, give_up_kind = NULL, "
+                "give_up_days = 0, give_up_tries = 0, give_up_day = NULL WHERE id = :i"), {"i": row[0]})
         if socket_shard is not None:
             from domovoi.friend_houses import shard_move
 

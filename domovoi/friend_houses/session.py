@@ -122,6 +122,10 @@ class Kind(enum.IntEnum):
     # the Tor client key it authorized, so the asker can reach its onion.
     ACCEPT = 0x40
     ACCEPT_OK = 0x41
+    # The asking house will not have this friendship (it has no such request,
+    # or it expired): said over the authenticated session, so it is their
+    # word, unlike a dropped or unanswered connection.
+    ACCEPT_NO = 0x42
     # Messages (F3): one signed envelope (envelope.py) per frame, and the
     # receiver's ack, sent only after the message is safely stored.
     MESSAGE = 0x50
@@ -166,6 +170,7 @@ _BODY_SIZES: dict[Kind, int | tuple[int, int]] = {
     Kind.IM_BACK: 0,
     Kind.ACCEPT: 32,
     Kind.ACCEPT_OK: 0,
+    Kind.ACCEPT_NO: 0,
     Kind.MESSAGE: (1, 63 * 1024),
     Kind.MESSAGE_ACK: 16,
     Kind.MESSAGE_NACK: 21,
@@ -220,6 +225,10 @@ class SessionRefused(Exception):
 
     Callers close the connection and log; they never tell the other end
     why (no roster or presence leak, finding 29)."""
+
+
+class AcceptRefused(SessionRefused):
+    """The asking house answered ``ACCEPT_NO``."""
 
 
 class ClosedBeforeAnswer(SessionRefused):

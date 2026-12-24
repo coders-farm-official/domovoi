@@ -5246,7 +5246,8 @@ async def admin_friend_houses_status() -> dict[str, Any]:
     out["shares_unread"] = await fh_shares.unread()
     out["invite_days"] = await friending.invite_days_default()
     out["changes"] = await friending.recent_changes()  # new friends, shared lists (R6 FH-8)
-    out["notice"] = await friending.notice()  # e.g. a friend file closed after failed tries
+    out["notices"] = await friending.notices()  # e.g. a friend file closed after failed tries
+    out["notice"] = out["notices"][0] if out["notices"] else None  # the newest (the apps)
     out["limits"] = {"min_days": friending.MIN_DAYS, "max_days": friending.MAX_DAYS,
                      "max_open_files": friending.MAX_OPEN_INVITES,
                      **await friending.max_friends_view()}

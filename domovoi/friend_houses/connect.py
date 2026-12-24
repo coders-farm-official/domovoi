@@ -44,6 +44,13 @@ class Unreachable(Exception):
     log; the outbox simply tries again later."""
 
 
+class NoAnswer(Unreachable):
+    """Tor answered that the other house's address can't be reached (its
+    "host unreachable", or an onion service error). Every other failure to
+    connect (the daemon, this house's own readiness, a general failure, a
+    time-out) says nothing about them."""
+
+
 # ─── Tor's own health, as the calls see it ────────────────────────────────
 #
 # Testing r18: for about 20 minutes every call between two houses "timed
@@ -167,7 +174,10 @@ async def socks_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     if head[0] != 5:
         raise Unreachable("the Tor daemon answered something other than SOCKS5")
     if head[1] != 0:
-        raise Unreachable(_SOCKS_REPLIES.get(head[1], f"SOCKS error {head[1]}"))
+        words = _SOCKS_REPLIES.get(head[1], f"SOCKS error {head[1]}")
+        if head[1] == 0x04 or 0xF0 <= head[1] <= 0xF7:  # about that address
+            raise NoAnswer(words)
+        raise Unreachable(words)  # about this house's Tor, or no telling
     atyp = head[3]
     if atyp == 1:
         await _readexactly(reader, 4 + 2)

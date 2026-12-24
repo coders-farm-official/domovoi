@@ -304,11 +304,29 @@ a new key, after which those friends friend this house again.
 ## Accepts nobody is waiting for
 
 An `ACCEPT` for a request this house took back, that expired, or that matches
-nothing is never answered `ACCEPT_OK` (taken back: the sender can't even
-connect). Nothing new on the wire. The accepting house keeps trying, and gives
-the friendship up when it has been refused for 3 days and 50 tries, or
-unreachable for 14 days and 200 tries, and has not heard from the other house:
-it drops the friend, says so on its page and queues the removal notice below.
+nothing is never answered `ACCEPT_OK`. Where the sender can still connect and
+is still listed, the listener answers **`ACCEPT_NO`** (kind `0x42`, empty
+body; new in this release) after core says so (`declined <id>` on the
+listener's stdin). Taking a request back, or its expiry, usually stops the
+sender connecting at all.
+
+The accepting house keeps trying, and gives the friendship up when, on separate
+days it was up and calling, and with no call from the other house since it
+accepted, either:
+
+* the other house said `ACCEPT_NO` on 3 days and 50 times, or
+* Tor said the other house's address can't be reached (SOCKS "host
+  unreachable" or an onion service error) on 14 days and 200 times, or
+* no accept is left to send (the house asked again and the request was then
+  declined or expired) on 14 days.
+
+The two counts don't add up: a failure of the other kind starts the run again.
+Every other failure (this house not ready, no Tor daemon, a general SOCKS
+error, a time-out, a connection closed or dropped without `ACCEPT_NO`) counts
+as nothing, and time this house was off counts as nothing. While a request
+from that house waits here, nothing is given up, and a new request starts the
+count again. It then drops the friend, says so on its page and queues the
+removal notice below; a request of theirs that is waiting stays.
 
 **A peer on an earlier version.** As the accepting house it never gives up: it
 retries its accept until its own request row expires, then stops, and goes on
@@ -343,10 +361,13 @@ changes) only when its tag is one of a friendship with that house that it
 already ended (it remembers the last 8); otherwise, a tag that differs
 from the current friendship's included, it is applied, and both tags are
 logged as hash prefixes. A repeat is acknowledged and changes nothing. A
-new friendship drops any notice still queued for that house; retries back
+new friendship, or a new request to that house, drops any notice still queued
+for it. A receiver keeps the requests made since (one from the sender waiting
+for its answer, and its own to the sender); retries back
 off (30 seconds rising to every 6 hours, and every waiting notice is due
-again when the house starts) and go on for the whole seven days, and a notice that went out once counts as applied when the house then
-refuses the sender at the handshake. The receiver acknowledges before its
+again when the house starts) and go on for the whole seven days, and a notice that went out once counts as applied when the house then, twice
+running, closes on the sender before message 2 (nothing of the sender's own,
+and no dropped or silent stream, counts). The receiver acknowledges before its
 listener's files change. A house removed before its `CAPS` came has the
 notice queued waiting for its word: the sender says its own `CAPS`, and
 until the word comes the removed house may still call it for `CAPS` and
