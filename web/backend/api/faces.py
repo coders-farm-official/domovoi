@@ -568,9 +568,10 @@ async def forget(person_id: int, request: Request) -> dict[str, Any]:
             # phone that claimed a person after their faces were confirmed
             # (or a person with none confirmed) needs an admin, so a
             # household token can't claim someone and erase them for good.
+            # Faces a merge moved are still theirs for this check.
             oldest = (await s.execute(text(
-                "SELECT min(created_at) FROM media_faces WHERE person_id = :p AND confirmed"),
-                {"p": person_id})).scalar()
+                "SELECT min(created_at) FROM media_faces WHERE (person_id = :p AND confirmed) OR id = ANY(:f)"),
+                {"p": person_id, "f": await faces.former_faces(s, person_id)})).scalar()
             if oldest is None or claimed >= oldest:
                 raise HTTPException(status_code=403, detail=NOT_LONG_CLAIMED_DETAIL.format(name=name))
         out = await faces.forget_person(s, person_id)

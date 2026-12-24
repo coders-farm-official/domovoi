@@ -760,46 +760,151 @@ async def _denied_count() -> int:
         return int((await s.execute(text("SELECT count(*) FROM face_denylist"))).scalar())
 
 
-@requires_db
-@pytest.mark.parametrize("how", ["forget", "delete"])
-async def test_forgetting_reaches_faces_a_merge_gave_to_someone_else(fh, how) -> None:  # noqa: F811
+async def _denied_like(emb) -> bool:
     from domovoi.db.session import session_scope
 
-    ga, gb, _loose, _alice, bob = await _two_named_and_loose(fh)
-    before = await _states()
-    bobs = {r[0] for r in before if r[1] == gb}
-    alices = {r[0] for r in before if r[1] == ga}
     async with session_scope() as s:
-        undo = (await F.merge_groups(s, ga, [gb]))["undo"]
+        return F.denied(await F._denylist(s), F.unit(emb))
+
+
+async def _alice_and_bob(fh, cos: float | None = None):
+    """Alice (3 faces) and Bob (2 faces, ``cos`` alike to her), both named:
+    ``(alice group, bob group, alice, bob, a, b)``."""
+    from domovoi.db.session import session_scope
+    from domovoi.tests.test_media_faces import _person
+
+    a = _face_base()
+    b = _face_base() if cos is None else _lean(a, cos)
+    await _photos(fh, {**{f"a{i}.png": [a] for i in range(3)}, **{f"b{i}.png": [b] for i in range(2)}})
+    alice, bob = await _person("FT Alice"), await _person("FT Bob")
     async with session_scope() as s:
-        await (F.forget_person(s, bob) if how == "forget" else F.unname_faces(s, bob))
-    after = {r[0] for r in await _states()}
-    assert not bobs & after and alices <= after
-    assert await _denied_count() == 1
+        big, small = [g["group_id"] for g in await F.unnamed_groups(s, more=True)]
+        ga = (await F.name_group(s, big, alice))["group_id"]
+        gb = (await F.name_group(s, small, bob))["group_id"]
+    return ga, gb, alice, bob, a, b
+
+
+async def _ids_of(group: int) -> set[int]:
+    return {r[0] for r in await _states() if r[1] == group}
+
+
+async def _merge(into: int, other: int) -> str:
+    from domovoi.db.session import session_scope
+
     async with session_scope() as s:
-        with pytest.raises(F.Refused):
-            await F.undo_merge(s, undo)
-    assert {r[0] for r in await _states()} == after
+        return (await F.merge_groups(s, into, [other]))["undo"]
+
+
+async def _act(fn, *args, **kw):
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        return await fn(s, *args, **kw)
 
 
 @requires_db
-async def test_deleting_a_second_entry_for_someone_keeps_their_faces(fh) -> None:  # noqa: F811
+async def test_forgetting_the_one_merged_in_undoes_first(fh) -> None:  # noqa: F811
+    ga, gb, _alice, bob, a, b = await _alice_and_bob(fh)
+    alices, bobs = await _ids_of(ga), await _ids_of(gb)
+    undo = await _merge(ga, gb)
+    out = await _act(F.forget_person, bob)
+    assert "notice" not in out and out["faces"] == len(bobs)
+    left = {r[0] for r in await _states()}
+    assert left == alices and await _ids_of(ga) == alices
+    assert await _denied_like(b) and await _denied_count() == 1
+    assert not await _denied_like(a)
+    with pytest.raises(F.Refused):
+        await _act(F.undo_merge, undo)
+
+
+@requires_db
+async def test_forgetting_the_holder_gives_the_others_their_faces_back(fh) -> None:  # noqa: F811
+    ga, gb, alice, bob, a, b = await _alice_and_bob(fh)
+    bobs = await _ids_of(gb)
+    before = [r for r in await _states() if r[0] in bobs]
+    await _merge(ga, gb)
+    assert "notice" not in await _act(F.forget_person, alice)
+    assert await _states() == before                       # Bob's, untouched
+    assert await _denied_like(a) and not await _denied_like(b)
+
+
+@requires_db
+async def test_deleting_takes_apart_and_unnames(fh) -> None:  # noqa: F811
+    ga, gb, _alice, bob, _a, _b = await _alice_and_bob(fh, 0.40)
+    alices, bobs = await _ids_of(ga), await _ids_of(gb)
+    await _merge(ga, gb)
+    await _act(F.unname_faces, bob)
+    assert await _ids_of(ga) == alices
+    assert all(r[1] is None and r[2] is None for r in await _states() if r[0] in bobs)
+    assert await _denied_count() == 0
+
+
+@requires_db
+async def test_a_chain_is_taken_apart_back_to_the_person(fh) -> None:  # noqa: F811
+    from domovoi.db.session import session_scope
+    from domovoi.tests.test_media_faces import _person
+
+    a, b, c = _face_base(), _face_base(), _face_base()
+    await _photos(fh, {**{f"a{i}.png": [a] for i in range(3)}, **{f"b{i}.png": [b] for i in range(2)},
+                       "c0.png": [c]})
+    alice, bob, carol = [await _person(f"FT {n}") for n in ("Alice", "Bob", "Carol")]
+    async with session_scope() as s:
+        groups = [g["group_id"] for g in await F.unnamed_groups(s, more=True)]
+        ga, gb, gc = [(await F.name_group(s, g, p))["group_id"]
+                      for g, p in zip(groups, (alice, bob, carol))]
+    alices, bobs, carols = await _ids_of(ga), await _ids_of(gb), await _ids_of(gc)
+    await _merge(ga, gb)
+    await _merge(gc, ga)
+    assert "notice" not in await _act(F.forget_person, bob)
+    assert {r[0] for r in await _states()} == alices | carols
+    assert await _ids_of(ga) == alices and await _ids_of(gc) == carols
+    assert not await _denied_like(a) and not await _denied_like(c)
+
+
+@requires_db
+@pytest.mark.parametrize("change", ["corrected", "split"])
+async def test_changed_since_says_so_and_deletes_nothing_extra(fh, change) -> None:  # noqa: F811
     from sqlalchemy import text
 
     from domovoi.db.session import session_scope
     from domovoi.tests.test_media_faces import _person
 
-    a = _face_base()
-    b = _lean(a, 0.38)      # one face to the forget list, two groups to the grouping
-    await _photos(fh, {**{f"a{i}.png": [a] for i in range(3)}, **{f"b{i}.png": [b] for i in range(2)}})
-    real, twice = await _person("FT Real"), await _person("FT Twice")
+    ga, gb, _alice, bob, _a, b = await _alice_and_bob(fh)
+    bobs = sorted(await _ids_of(gb))
+    # One of "Bob's" is only a guess (in truth Carol's face).
     async with session_scope() as s:
-        big, small = [g["group_id"] for g in await F.unnamed_groups(s, more=True)]
-        ga = (await F.name_group(s, big, real))["group_id"]
-        gb = (await F.name_group(s, small, twice))["group_id"]
-    async with session_scope() as s:
-        await F.merge_groups(s, ga, [gb])
-    async with session_scope() as s:
-        await F.unname_faces(s, twice)
-        await s.execute(text("DELETE FROM people WHERE id = :p"), {"p": twice})
-    assert len(await _states()) == 5 and await _denied_count() == 0
+        await s.execute(text("UPDATE media_faces SET confirmed = false WHERE id = :f"), {"f": bobs[1]})
+    await _merge(ga, gb)
+    if change == "corrected":
+        carol = await _person("FT Carol")
+        await _act(F.confirm_face, bobs[1], carol)
+    else:
+        await _act(F.split_faces, bobs)
+    before = await _states()
+    out = await _act(F.forget_person, bob)
+    assert "FT Bob" in out["notice"] and "FT Alice" in out["notice"] and "split them first" in out["notice"]
+    assert out["faces"] == 0 and await _states() == before and await _denied_count() == 0
+
+
+@requires_db
+async def test_someone_merged_away_is_still_listed(fh) -> None:  # noqa: F811
+    ga, gb, _alice, bob, _a, _b = await _alice_and_bob(fh)
+    bobs = await _ids_of(gb)
+    await _merge(ga, gb)
+    listed = {p["id"]: p for p in await _act(F.people_with_faces)}
+    assert listed[bob]["group_id"] is None and listed[bob]["cover"] is None
+    assert set(await _act(F.former_faces, bob)) == bobs
+
+
+@requires_db
+async def test_many_answers_never_push_an_admins_merge_out(fh, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(F, "MERGES_MAX", 2)
+    admin = await _act(F._remember_merge, {"admin": True, "groups": [], "faces": [], "target": 1})
+    for _ in range(5):
+        await _act(F._remember_merge, {"admin": False, "groups": [], "faces": [], "target": 2})
+    kept = await _act(F._merges)
+    assert admin in [m["id"] for m in kept] and len(kept) == 3
+    # A record an older build wrote is just not undoable.
+    old = await _act(F._remember_merge, {"admin": True, "groups": [], "faces": [], "target": 1})
+    with pytest.raises(F.Refused):
+        await _act(F.undo_merge, old)

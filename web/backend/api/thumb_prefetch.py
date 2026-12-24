@@ -294,10 +294,13 @@ async def sweep_loop(sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep) -
         try:
             async with session_scope() as s:
                 await faces.sweep_crops(s)
-            async with session_scope() as s:
-                await faces.prune_merges(s)
         except Exception as e:  # noqa: BLE001 — the next look tries again
             log.warning("thumb prefetch: face picture sweep failed: %s", type(e).__name__)
+        try:                            # its own: a sweep that fails never stops this
+            async with session_scope() as s:
+                await faces.prune_merges(s)
+        except Exception as e:  # noqa: BLE001
+            log.warning("thumb prefetch: merge record clean-up failed: %s", type(e).__name__)
         await sleep(SWEEP_EVERY_SEC)
 
 

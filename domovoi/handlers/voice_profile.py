@@ -3918,6 +3918,13 @@ class VoiceProfileHandler(Handler):
             # BEFORE the person row (whose delete sets the turns'
             # person_id to NULL). domovoi/voice_history.py.
             await voice_history.delete_person_history(session, person_id)
+            from domovoi.media_understanding.faces import unmerge_person
+
+            try:    # for the words below; the delete itself takes them apart too
+                left = await unmerge_person(session, person_id, forgetting=False)
+            except Exception as e:  # noqa: BLE001
+                left = None
+                log.warning("forget-me: couldn't check merged faces: %s", type(e).__name__)
             await PeopleRepository(session).delete(person_id)
             # Plugins hear core.voice_history_deleted once the turn's
             # transaction commits (SDK 1.18); a rollback tells nobody.
@@ -3949,6 +3956,8 @@ class VoiceProfileHandler(Handler):
             text=(
                 f"Okay, I've forgotten you{', ' + name if name else ''}: your voice, your profile, "
                 "everything I remembered about you and what you've said to me."
+                + (" Some of your face pictures are still mixed with someone else's; "
+                   "ask an admin to split them in Photos." if left else "")
             ),
             session_id=ctx.session_id,
             matched_handler=self.name,

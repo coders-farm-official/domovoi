@@ -785,7 +785,7 @@ const FacesMergeForm = ({ into, overview, busy, onMerge }) => {
   const [pick, setPick] = React.useState('');
   const options = [
     ...((overview && overview.people) || []).filter((p) => p.group_id !== into)
-      .map((p) => ({ id: p.group_id, label: `${p.name} (${photosCount(p.faces)} faces)` })),
+      .map((p) => ({ id: p.group_id, label: `${p.name} (${photosCount(p.faces)} faces)` })).filter((o) => o.id != null),
     ...((overview && overview.groups) || []).filter((g) => g.group_id !== into)
       .map((g) => ({ id: g.group_id, label: `unnamed group ${g.group_id} (${photosCount(g.faces)} faces)` })),
   ];
@@ -866,7 +866,8 @@ const FacesOverview = ({ admin, go, fire }) => {
                   <FacesPersonThumb groupId={p.group_id} cover={p.cover}/>
                   <strong className="photos-wrap">{p.name}</strong>
                   <span className="photos-muted">
-                    {photosCount(p.faces)} faces{p.faces > p.confirmed ? ` · ${photosCount(p.faces - p.confirmed)} to check` : ''}
+                    {p.group_id == null ? 'faces put together with someone else’s'
+                      : `${photosCount(p.faces)} faces${p.faces > p.confirmed ? ` · ${photosCount(p.faces - p.confirmed)} to check` : ''}`}
                   </span>
                 </a>
               ))}
@@ -1045,7 +1046,10 @@ const FacesPerson = ({ id, admin, go, fire }) => {
     finally { setBusy(false); }
   };
   const forget = useDeleteConfirm(() => call(() => apiPost(`/api/faces/people/${id}/forget`, {}),
-                                             'face forgotten', () => go({ at: 'home' })));
+                                             'face forgotten', (out) => {
+                                               if (out && out.notice) fire(out.notice, { tone: 'warn', stay: true, help: false });
+                                               go({ at: 'home' });
+                                             }));
 
   if (!overview) return <div className="photos-muted">loading…</div>;
   if (!person) {
@@ -1129,6 +1133,7 @@ const FacesPerson = ({ id, admin, go, fire }) => {
                             <div>This deletes every saved face of {name} and the groups they are in, and keeps a face pattern tied to nobody, so new photos of them aren’t grouped or suggested again.</div>
                             <div>It’s permanent: {name} stays forgotten even if faces are later turned off and on again (turning faces off keeps the forget list).</div>
                             <div>Their photos and videos stay, and so does {name} in People (voice, memories).</div>
+                            <div>If their faces were put together with someone else’s in the last day, they are taken apart first. After a day, or if those faces have changed since, an admin has to split them first.</div>
                             <div>This can’t be undone.</div>
                           </>
                         ),

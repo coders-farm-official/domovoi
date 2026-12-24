@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 
 from domovoi.admin_auth import (
@@ -476,7 +477,7 @@ async def list_voice_rooms(person_id: int) -> list[VoiceRoom]:
     "/{person_id}", status_code=204,
     dependencies=[Depends(require_admin_mutation)],
 )
-async def delete_person(person_id: int, request: Request) -> None:
+async def delete_person(person_id: int, request: Request) -> Response:
     """The same delete as the voice "forget me" path (which runs it only
     for a voice that matches the person's own samples; this is the
     admin's way), in one transaction:
@@ -498,13 +499,14 @@ async def delete_person(person_id: int, request: Request) -> None:
     it (``POST /v1/admin/voice-history/announce-forgets``). If the core is
     down, the delete still succeeds and the core announces it when back.
     """
-    from domovoi.media_understanding.faces import unname_faces
+    from domovoi.media_understanding.faces import unmerge_person, unname_faces
 
     from domovoi import admin_auth
     from web.backend.api import devices as devices_api
 
     async with session_scope() as s:
         await voice_history.delete_person_history(s, person_id)
+        notice = await unmerge_person(s, person_id, forgetting=False)
         await unname_faces(s, person_id)            # their faces become unnamed
         # Their phones and browsers stop being theirs (the FK sets NULL):
         # an owner change, so admin on them ends first (owner decision
@@ -532,6 +534,8 @@ async def delete_person(person_id: int, request: Request) -> None:
             "people: core not told of person %d's forget now (status %s); "
             "it announces it at its next start or tick", person_id, status,
         )
+    # 204, unless there is something the admin should know about their faces.
+    return JSONResponse({"notice": notice}) if notice else Response(status_code=204)
 
 
 @router.delete(
