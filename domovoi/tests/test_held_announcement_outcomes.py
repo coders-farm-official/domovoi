@@ -6,7 +6,6 @@ satellites share one mute budget."""
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import datetime, timezone
 
 import pytest
