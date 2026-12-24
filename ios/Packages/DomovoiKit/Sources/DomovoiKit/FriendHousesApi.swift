@@ -169,6 +169,10 @@ public struct FhFriend: Equatable, Sendable, Decodable {
     /// A close friend (1.6.0): the house keeps an eye on them. False from a
     /// house that doesn't send it.
     public let close: Bool
+    /// Server batch 7: their house doesn't have the friendship yet, and this
+    /// house is still trying to reach it. False from a house that doesn't
+    /// send it.
+    public let unconfirmed: Bool
 
     public init(
         id: String = "",
@@ -179,7 +183,8 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         addedAt: String? = nil,
         online: Bool? = nil,
         lastSeenAt: String? = nil,
-        close: Bool = false
+        close: Bool = false,
+        unconfirmed: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -190,10 +195,11 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         self.online = online
         self.lastSeenAt = lastSeenAt
         self.close = close
+        self.unconfirmed = unconfirmed
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, house, alert, verified, online, close
+        case id, name, house, alert, verified, online, close, unconfirmed
         case addedAt = "added_at"
         case lastSeenAt = "last_seen_at"
     }
@@ -209,6 +215,7 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         online = c.fhOptional(Bool.self, .online)
         lastSeenAt = c.fhOptional(String.self, .lastSeenAt)
         close = c.fhOptional(Bool.self, .close) ?? false
+        unconfirmed = c.fhOptional(Bool.self, .unconfirmed) ?? false
     }
 }
 

@@ -300,6 +300,9 @@ struct FhConnectionsTab: View {
                 .disabled(zone.busy)
             }
             presence(f, zone: zone)
+            if let line = FhAdminWords.unconfirmedLine(f) {
+                FhMutedLine(text: line)
+            }
             if let label = zone.layout.toggle(for: f) {
                 Button(label) {
                     run { await zone.setClose(f, close: !f.close) }
@@ -378,6 +381,9 @@ struct FhRequestRow: View {
         VStack(alignment: .leading, spacing: 6) {
             if request.waitingHere {
                 FhPlainText(text: FhAdminWords.incoming(request))
+                if let again = FhAdminWords.againLine(request) {
+                    FhMutedLine(text: again)
+                }
                 if let code = request.code {
                     FhMutedLine(text: FhAdminWords.code(code))
                 }

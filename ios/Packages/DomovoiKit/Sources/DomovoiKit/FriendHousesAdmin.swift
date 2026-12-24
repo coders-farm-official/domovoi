@@ -83,10 +83,16 @@ public struct FhRequest: Equatable, Sendable, Decodable, Identifiable {
     public let code: String?
     public let trying: Bool?
     public let lastError: String?
+    /// Server batch 7: already in the friends, but their house doesn't have
+    /// the friendship yet. False from a house that doesn't send it.
+    public let again: Bool
+    /// Server batch 7: declining also removes them from the friends.
+    public let unconfirmed: Bool
 
     public init(
         id: String = "", direction: String = "in", state: String = "", theirName: String? = nil,
-        name: String? = nil, code: String? = nil, trying: Bool? = nil, lastError: String? = nil
+        name: String? = nil, code: String? = nil, trying: Bool? = nil, lastError: String? = nil,
+        again: Bool = false, unconfirmed: Bool = false
     ) {
         self.id = id
         self.direction = direction
@@ -96,10 +102,12 @@ public struct FhRequest: Equatable, Sendable, Decodable, Identifiable {
         self.code = code
         self.trying = trying
         self.lastError = lastError
+        self.again = again
+        self.unconfirmed = unconfirmed
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, direction, state, name, code, trying
+        case id, direction, state, name, code, trying, again, unconfirmed
         case theirName = "their_name"
         case lastError = "last_error"
     }
@@ -114,6 +122,8 @@ public struct FhRequest: Equatable, Sendable, Decodable, Identifiable {
         code = c.fhOptional(String.self, .code)
         trying = c.fhOptional(Bool.self, .trying)
         lastError = c.fhOptional(String.self, .lastError)
+        again = c.fhOptional(Bool.self, .again) ?? false
+        unconfirmed = c.fhOptional(Bool.self, .unconfirmed) ?? false
     }
 
     /// Waiting here for an admin's yes or no.
@@ -166,6 +176,18 @@ struct FhBlockedList: Decodable {
     enum CodingKeys: String, CodingKey { case blocked }
 }
 
+/// What a block answered: the house is moving to a new address, and
+/// `finishing` (server batch 7): it is blocked, the clean-up still runs.
+public struct FhBlockReply: Equatable, Sendable {
+    public let newAddress: Bool
+    public let finishing: Bool
+
+    public init(newAddress: Bool = false, finishing: Bool = false) {
+        self.newAddress = newAddress
+        self.finishing = finishing
+    }
+}
+
 // MARK: - the client
 
 /// The admin routes the phone uses (accept or decline a request, remove,
@@ -207,15 +229,23 @@ public struct FriendHousesAdminApi: Sendable {
         _ = try await client.raw(method: "DELETE", path: path, headers: headers, onlyTo: onlyTo)
     }
 
-    /// Block: answers whether the house is moving to a new address.
+    /// Block: answers whether the house is moving to a new address, and
+    /// whether the clean-up is still running. `house` (the hex key, server
+    /// batch 7) lets the block land when the friend's row just went; a house
+    /// before it ignores the extra field, as it does the dashboard's.
     public func block(
-        friendId: String, keepMessages: Bool, newAddress: Bool, headers: [String: String], onlyTo: String
-    ) async throws -> Bool {
+        friendId: String, house: String? = nil, keepMessages: Bool, newAddress: Bool,
+        headers: [String: String], onlyTo: String
+    ) async throws -> FhBlockReply {
         let path = try FhPaths.blockFriend(friendId)
-        let body = try JSONEncoder().encode(["keep_messages": keepMessages, "new_address": newAddress])
+        var fields: [String: Any] = ["keep_messages": keepMessages, "new_address": newAddress]
+        if let house, FhPaths.isHouseKey(house) { fields["house"] = house }
+        let body = try JSONSerialization.data(withJSONObject: fields)
         let data = try await client.raw(method: "POST", path: path, body: body, headers: headers, onlyTo: onlyTo)
         let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        return reply?["new_address"] as? Bool == true
+        return FhBlockReply(
+            newAddress: reply?["new_address"] as? Bool == true, finishing: reply?["finishing"] as? Bool == true
+        )
     }
 
     public func unblock(_ house: String, headers: [String: String], onlyTo: String) async throws {
@@ -294,7 +324,22 @@ public enum FhAdminWords {
     }
 
     public static func declineBody(_ r: FhRequest) -> String {
-        "\(fhNonBlank(r.theirName) ?? "This house") won’t become a friend of this house."
+        let who = fhNonBlank(r.theirName) ?? "This house"
+        if r.unconfirmed { return "\(who) is also removed from your friends: their house doesn’t have the friendship." }
+        return "\(who) won’t become a friend of this house."
+    }
+
+    /// Beside a request from a house already in the friends (`again`).
+    public static let againWords =
+        "They’re already in your friends, but their house doesn’t have the friendship yet. Accept to complete it."
+
+    public static func againLine(_ r: FhRequest) -> String? { r.again ? againWords : nil }
+
+    /// Under a friend whose house hasn't confirmed the friendship yet.
+    public static func unconfirmedLine(_ f: FhFriend) -> String? {
+        f.unconfirmed
+            ? "Still trying to reach them. If their house never confirms the friendship, they’ll be removed from your friends."
+            : nil
     }
 
     public static let removeBody = "They won’t be able to reach this house any more. (Block also stops them asking again.)"
@@ -314,8 +359,9 @@ public enum FhAdminWords {
     public static func removed(_ name: String) -> String { "\(name) removed" }
     public static func unblocked(_ name: String) -> String { "\(name) unblocked" }
 
-    public static func blocked(_ name: String, moving: Bool) -> String {
-        moving ? "\(name) is blocked · this house is moving to a new private address" : "\(name) is blocked"
+    public static func blocked(_ name: String, moving: Bool, finishing: Bool = false) -> String {
+        if finishing { return "\(name) is blocked · clean-up is still running" }
+        return moving ? "\(name) is blocked · this house is moving to a new private address" : "\(name) is blocked"
     }
 
     public static func unblockBody(_ name: String) -> String {
@@ -555,12 +601,13 @@ public final class FriendHousesAdminModel {
 
     public func block(_ f: FhFriend, keepMessages: Bool, newAddress: Bool) async -> String? {
         let id = f.id
+        let house = f.house
         let name = FhAdminWords.houseName(f.name)
         return await change("block") { api, h, srv in
-            let moving = try await api.block(
-                friendId: id, keepMessages: keepMessages, newAddress: newAddress, headers: h, onlyTo: srv
+            let reply = try await api.block(
+                friendId: id, house: house, keepMessages: keepMessages, newAddress: newAddress, headers: h, onlyTo: srv
             )
-            return FhAdminWords.blocked(name, moving: moving)
+            return FhAdminWords.blocked(name, moving: reply.newAddress, finishing: reply.finishing)
         }
     }
 
