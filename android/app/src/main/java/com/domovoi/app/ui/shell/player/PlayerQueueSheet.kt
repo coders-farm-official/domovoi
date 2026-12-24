@@ -2,6 +2,7 @@ package com.domovoi.app.ui.shell.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -9,16 +10,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -35,13 +39,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -49,17 +55,21 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
 import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.player.CoverArt
+import com.domovoi.app.player.LyricsResult
 import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.PlayTarget
 import com.domovoi.app.ui.components.CoverImage
@@ -67,28 +77,31 @@ import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.SectionLabel
 import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.components.fmtDur
+import com.domovoi.app.ui.screens.music.LyricsBody
 import com.domovoi.app.ui.screens.music.LyricsFollow
 import com.domovoi.app.ui.screens.music.PlayOnButton
 import com.domovoi.app.ui.screens.music.QueueAddBox
-import com.domovoi.app.ui.screens.music.rememberCastRooms
 import com.domovoi.app.ui.screens.music.QueueDragHandle
 import com.domovoi.app.ui.screens.music.QueueDragState
 import com.domovoi.app.ui.screens.music.QueueTarget
 import com.domovoi.app.ui.screens.music.RoomQueueDialogs
-import com.domovoi.app.ui.screens.music.queueTab
-import com.domovoi.app.ui.screens.music.rememberRoomQueue
-import com.domovoi.app.ui.screens.music.phoneUpNext
-import com.domovoi.app.ui.screens.music.rememberPhoneUpNextView
-import com.domovoi.app.ui.screens.music.savableTrackIds
-import com.domovoi.app.player.LyricsResult
-import com.domovoi.app.ui.screens.music.LyricsBody
-import com.domovoi.app.ui.screens.music.rememberLyricsLoad
+import com.domovoi.app.ui.screens.music.RoomQueueLine
 import com.domovoi.app.ui.screens.music.SHEET_LYRICS_HEIGHT
 import com.domovoi.app.ui.screens.music.capLyricsHeight
 import com.domovoi.app.ui.screens.music.castStopGroup
 import com.domovoi.app.ui.screens.music.groupStopLabel
 import com.domovoi.app.ui.screens.music.lyricsTrackIdOf
+import com.domovoi.app.ui.screens.music.phoneUpNext
+import com.domovoi.app.ui.screens.music.queueTab
+import com.domovoi.app.ui.screens.music.rememberCastRooms
+import com.domovoi.app.ui.screens.music.rememberLyricsLoad
+import com.domovoi.app.ui.screens.music.rememberPhoneUpNextView
+import com.domovoi.app.ui.screens.music.rememberRoomQueue
+import com.domovoi.app.ui.screens.music.roomCanAdd
+import com.domovoi.app.ui.screens.music.roomQueueWindow
+import com.domovoi.app.ui.screens.music.savableTrackIds
 import com.domovoi.app.ui.theme.Domovoi
+import kotlinx.coroutines.flow.first
 
 /**
  * The docked mini player + its expanding queue sheet. Tapping the tray
@@ -128,7 +141,7 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
     val app = LocalApp.current
     val queue by app.player.queue.collectAsState()
     val index by app.player.index.collectAsState()
-    val playing by app.player.isPlaying.collectAsState()
+    val playing by app.player.showsPause.collectAsState()
     val target by app.player.target.collectAsState()
     val remote by app.player.remote.collectAsState()
 
@@ -146,16 +159,19 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
     val lyrics = lyricsTrackId?.let { rememberLyricsLoad(it, room?.roomId) }
     val lyricsFollow = lyricsTrackId?.let { room?.let { r -> LyricsFollow.Room(r.roomId) } ?: LyricsFollow.Local }
     val lyricsTab = lyrics != null && lyrics.result !is LyricsResult.Hidden
-    // The song a tab was picked for: the room's track while casting.
-    val songKey = if (room != null) "room:${lyricsTrackId ?: ""}:${current?.uid ?: ""}" else current?.uid.orEmpty()
-    var here by remember { mutableStateOf<Pair<String, SheetTab>?>(null) }
+    // The tab this opening of the sheet has settled on: only a tap moves it,
+    // never a change of song.
+    var shown by remember { mutableStateOf<SheetTab?>(null) }
+    val lyricsLoading = lyrics != null && lyrics.result == null
     val tab = playerSheetTab(
-        here = here?.takeIf { it.first == songKey }?.second,
+        shown = shown,
         picked = SheetTabMemory.picked,
         lyricsTab = lyricsTab,
         lyricsFound = lyricsFound(lyrics?.result),
-        lyricsLoading = lyrics != null && lyrics.result == null,
+        lyricsLoading = lyricsLoading,
     )
+    // (A cast whose room hasn't been read yet can't say whether it has lyrics.)
+    SideEffect { if (room == null || remote != null) shown = settledTab(shown, tab, lyricsLoading) }
     val tabs = sheetTabs(lyricsTab)
     // The room's own queue while casting (a new room, a new model).
     val roomQueue = room?.let { r -> key(r.roomId) { rememberRoomQueue(listOf(r.roomId), r.roomId) } }
@@ -172,116 +188,166 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Domovoi.colors.card,
     ) {
-        // One list for everything, so it all scrolls: a phone on its side
-        // has a few hundred dp, and the lyrics must never push the queue out
-        // of reach (the 2026-10-06 review). The lyrics panel's height comes
-        // from the sheet's own (at most half of it).
+        // Full height while a panel shows, so the sheet never changes size
+        // with a song or a panel's content; "hide" is the person's own tap
+        // and wraps. The controls stay above the panel, which scrolls alone;
+        // in a short window or with the keyboard up they scroll with it, so
+        // the lyrics never push the queue out of reach (the 2026-10-06
+        // review). The lyrics panel's height is at most half the sheet's.
         // The search box raises a keyboard, and a modal sheet's window
         // ignores it (ADJUST_NOTHING): the sheet makes room itself.
         BoxWithConstraints(Modifier.fillMaxWidth().imePadding()) {
             val lyricsHeight = capLyricsHeight(SHEET_LYRICS_HEIGHT, maxHeight)
-            LazyColumn(
-                Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 16.dp),
-            ) {
-                // ── Now playing header ────────────────────────────────────
-                item(key = "sheet-head") { SheetHead(current, isRemote, target, remote?.title, remote?.artist, remote?.state) }
-
-                // ── Seek ──────────────────────────────────────────────────
-                item(key = "sheet-seek") { SheetSeek(current, isRemote) }
-
-                // ── Transport ─────────────────────────────────────────────
-                val effPlaying = if (isRemote) remote?.state == "play" else playing
-                item(key = "sheet-transport") { SheetTransport(playing = effPlaying, onDismiss = onDismiss) }
-
-                // ── Play on… (core-0088): this sheet had no cast control ──
-                item(key = "sheet-play-on") {
+            val density = LocalDensity.current
+            val stayPut = controlsStayPut(
+                LocalConfiguration.current.screenHeightDp,
+                density.fontScale,
+                keyboardUp = WindowInsets.ime.getBottom(density) > 0,
+            )
+            val fill = tab != SheetTab.Hide
+            val effPlaying = if (isRemote) remote?.state == "play" else playing
+            val controls: @Composable () -> Unit = {
+                Column {
+                    // ── Now playing header ────────────────────────────────
+                    SheetHead(current, isRemote, target, remote?.title, remote?.artist, remote?.state)
+                    // ── Seek ──────────────────────────────────────────────
+                    SheetSeek(current, isRemote)
+                    // ── Transport ─────────────────────────────────────────
+                    SheetTransport(playing = effPlaying, onDismiss = onDismiss)
+                    // ── Play on… (core-0088): this sheet had no cast control ──
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                         PlayOnButton(castRooms)
                     }
-                }
-
-                // ── Panel tabs: Lyrics · Queue · Hide ─────────────────────
-                item(key = "sheet-tabs") {
+                    // ── Panel tabs: Lyrics · Queue · Hide ─────────────────
                     SheetTabStrip(tabs, tab) { t ->
-                        here = songKey to t
+                        shown = t
                         SheetTabMemory.picked = t
                     }
                 }
+            }
 
-                // ── Lyrics (a library track, here or in the room) ─────────
-                if (tab == SheetTab.Lyrics && lyrics != null && lyricsFollow != null) {
-                    item(key = "sheet-lyrics") {
-                        LyricsBody(lyrics, lyricsFollow, lyricsHeight, Modifier.padding(top = 4.dp, bottom = 2.dp))
-                    }
+            // ── The queue follows the playing song ────────────────────────
+            val list = rememberLazyListState()
+            // A drag of the list by hand stops the following until the tab
+            // is shown again.
+            var userScrolled by remember(tab) { mutableStateOf(false) }
+            LaunchedEffect(tab) {
+                list.interactionSource.interactions.collect { if (it is DragInteraction.Start) userScrolled = true }
+            }
+            // The playing row among the rows, and the list item the rows start at.
+            val playingRow: Int
+            val rowsStart: Int
+            if (roomQueue != null) {
+                val room0 = roomQueue.sel.room
+                val before = 1 + if (room0 != null && roomCanAdd(roomQueue.answered, roomQueue.queue)) 1 else 0
+                val lines = roomQueueWindow(roomQueue.queue, roomQueue.items, roomQueue.sel.shown, roomQueue.sel.earlier)
+                playingRow = lines.indexOfFirst { it is RoomQueueLine.Entry && roomQueue.items[it.index].playing }
+                rowsStart = before + if (stayPut) 0 else 1
+            } else {
+                playingRow = rows.indexOf(index)
+                rowsStart = 2 + if (stayPut) 0 else 1 // the queue's head and search box
+            }
+            val playingKey = roomQueue?.items?.firstOrNull { it.playing }?.songId?.toString() ?: current?.uid
+            LaunchedEffect(tab, playingKey, playingRow) {
+                if (tab != SheetTab.Queue || playingRow < 0 || !stayPut) return@LaunchedEffect
+                val item = rowsStart + playingRow
+                // The panel just switched to lays its rows out first.
+                snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > item }
+                val info = list.layoutInfo
+                val inView = info.visibleItemsInfo.any {
+                    it.index == item && it.offset >= info.viewportStartOffset &&
+                        it.offset + it.size <= info.viewportEndOffset
                 }
+                if (queueFollows(inView, userScrolled, dragging = phoneDrag.from != null || roomQueue?.sel?.drag?.from != null)) {
+                    list.scrollToItem(queueScrollTarget(rowsStart, playingRow))
+                }
+            }
 
-                // ── Queue ─────────────────────────────────────────────────
-                // While casting, the queue shown is the ROOM's: its rows,
-                // edits and search box (batch 2 §2). Otherwise this phone's,
-                // with the search box at its top.
-                if (tab != SheetTab.Queue) {
-                    // Lyrics or Hide: no queue rows.
-                } else if (roomQueue != null) {
-                    queueTab(listOf(roomQueue.sel.room.orEmpty()), roomQueue, picker = false)
-                } else {
-                    item(key = "sheet-queue-head") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SectionLabel("queue · ${rows.size}")
-                            Spacer(Modifier.weight(1f))
-                            if (queue.isNotEmpty()) {
-                                TextButton(
-                                    onClick = { app.player.clearQueue(); onDismiss() },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.DeleteSweep, contentDescription = null,
-                                        tint = Domovoi.colors.fgMuted, modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("clear", color = Domovoi.colors.fgMuted)
+            Column(Modifier.fillMaxWidth().then(if (fill) Modifier.fillMaxHeight() else Modifier)) {
+                if (stayPut) {
+                    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp)) { controls() }
+                }
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f, fill = fill),
+                    state = list,
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (stayPut) 0.dp else 4.dp, bottom = 16.dp),
+                ) {
+                    if (!stayPut) item(key = "sheet-controls") { controls() }
+
+                    // ── Lyrics (a library track, here or in the room) ─────────
+                    if (tab == SheetTab.Lyrics && lyrics != null && lyricsFollow != null) {
+                        item(key = "sheet-lyrics") {
+                            LyricsBody(lyrics, lyricsFollow, lyricsHeight, Modifier.padding(top = 4.dp, bottom = 2.dp))
+                        }
+                    }
+
+                    // ── Queue ─────────────────────────────────────────────────
+                    // While casting, the queue shown is the ROOM's: its rows,
+                    // edits and search box (batch 2 §2). Otherwise this phone's,
+                    // with the search box at its top.
+                    if (tab != SheetTab.Queue) {
+                        // Lyrics or Hide: no queue rows.
+                    } else if (roomQueue != null) {
+                        queueTab(listOf(roomQueue.sel.room.orEmpty()), roomQueue, picker = false)
+                    } else {
+                        item(key = "sheet-queue-head") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SectionLabel("queue · ${rows.size}")
+                                Spacer(Modifier.weight(1f))
+                                if (queue.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { app.player.clearQueue(); onDismiss() },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.DeleteSweep, contentDescription = null,
+                                            tint = Domovoi.colors.fgMuted, modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("clear", color = Domovoi.colors.fgMuted)
+                                    }
                                 }
                             }
                         }
-                    }
-                    item(key = "sheet-queue-add") {
-                        QueueAddBox(QueueTarget.Phone, saveIds = savableTrackIds(queue), modifier = Modifier.padding(bottom = 4.dp))
-                    }
-                    if (queue.isEmpty()) {
-                        item(key = "sheet-queue-empty") {
-                            Text(
-                                "queue is empty — search above, or play something from the library",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Domovoi.colors.fgSubtle,
-                                modifier = Modifier.padding(vertical = 16.dp),
-                            )
+                        item(key = "sheet-queue-add") {
+                            QueueAddBox(QueueTarget.Phone, saveIds = savableTrackIds(queue), modifier = Modifier.padding(bottom = 4.dp))
                         }
-                    } else {
-                        itemsIndexed(rows, key = { _, i -> "${queue[i].uid}-$i" }) { k, i ->
-                            val item = queue[i]
-                            QueueRow(
-                                position = k,
-                                count = rows.size,
-                                title = item.title,
-                                artist = item.artist,
-                                durationSec = item.durationSec,
-                                isCurrent = i == index,
-                                isPlaying = effPlaying,
-                                drag = phoneDrag,
-                                onJump = { app.player.jumpTo(i) },
-                                // Positions among the rows shown, moved in the real queue.
-                                onMove = { from, to ->
-                                    val a = rows.getOrNull(from)
-                                    val b = rows.getOrNull(to)
-                                    if (a != null && b != null) app.player.moveItem(a, b)
-                                },
-                                onRemove = { app.player.removeAt(i) },
-                            )
+                        if (queue.isEmpty()) {
+                            item(key = "sheet-queue-empty") {
+                                Text(
+                                    "queue is empty — search above, or play something from the library",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Domovoi.colors.fgSubtle,
+                                    modifier = Modifier.padding(vertical = 16.dp),
+                                )
+                            }
+                        } else {
+                            itemsIndexed(rows, key = { _, i -> "${queue[i].uid}-$i" }) { k, i ->
+                                val item = queue[i]
+                                QueueRow(
+                                    position = k,
+                                    count = rows.size,
+                                    title = item.title,
+                                    artist = item.artist,
+                                    durationSec = item.durationSec,
+                                    isCurrent = i == index,
+                                    isPlaying = effPlaying,
+                                    drag = phoneDrag,
+                                    onJump = { app.player.jumpTo(i) },
+                                    // Positions among the rows shown, moved in the real queue.
+                                    onMove = { from, to ->
+                                        val a = rows.getOrNull(from)
+                                        val b = rows.getOrNull(to)
+                                        if (a != null && b != null) app.player.moveItem(a, b)
+                                    },
+                                    onRemove = { app.player.removeAt(i) },
+                                )
+                            }
+                            phoneUpNext(upNext, queue, index, keyPrefix = "sheet")
                         }
-                        phoneUpNext(upNext, queue, index, keyPrefix = "sheet")
                     }
                 }
             }
@@ -303,8 +369,10 @@ private fun SheetHead(
 ) {
     val app = LocalApp.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (!isRemote && current?.coverPath != null) {
-            CoverImage(CoverArt.model(current.coverPath, app.api::absolute), 56.dp)
+        // On this phone the box is always there, so the title never moves,
+        // and it keeps the last song's picture until this one's has loaded.
+        if (!isRemote) {
+            CoverImage(CoverArt.model(current?.coverPath, app.api::absolute), 56.dp, holdLast = true)
             Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f)) {
@@ -315,14 +383,13 @@ private fun SheetHead(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             val artist = if (isRemote) remoteArtist else current?.artist
-            if (artist != null) {
-                Text(
-                    artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Domovoi.colors.fgMuted,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
+            // Always a line, so nothing below moves for a song without one.
+            Text(
+                artist.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = Domovoi.colors.fgMuted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
         if (isRemote) {
             Pill(

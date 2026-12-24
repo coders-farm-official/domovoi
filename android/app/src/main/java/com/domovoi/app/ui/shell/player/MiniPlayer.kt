@@ -53,7 +53,7 @@ fun MiniPlayer(onOpenPlayer: () -> Unit) {
     val toast = LocalToast.current
     val queue by app.player.queue.collectAsState()
     val index by app.player.index.collectAsState()
-    val playing by app.player.isPlaying.collectAsState()
+    val playing by app.player.showsPause.collectAsState()
     val pos by app.player.positionSec.collectAsState()
     val dur by app.player.durationSec.collectAsState()
     val target by app.player.target.collectAsState()
@@ -85,7 +85,7 @@ fun MiniPlayer(onOpenPlayer: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!isRemote && current?.coverPath != null) {
-                    CoverImage(CoverArt.model(current.coverPath, app.api::absolute), 36.dp, corner = 6.dp)
+                    CoverImage(CoverArt.model(current.coverPath, app.api::absolute), 36.dp, corner = 6.dp, holdLast = true)
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(

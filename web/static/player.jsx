@@ -1627,7 +1627,7 @@ const PlaybackProvider = ({ children }) => {
       try { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; } catch {}
     }
   };
-  const toggle = () => { (status === 'playing') ? pause() : play(); };
+  const toggle = () => { (status === 'playing' || status === 'loading') ? pause() : play(); };
 
   const next = React.useCallback(() => {
     // While casting: the room's next song. The core follows the queue the
@@ -2339,7 +2339,8 @@ const MiniPlayer = () => {
   const dur = p.durationSec || it.durationSec || 0;
   const pct = dur > 0 ? Math.min(100, (p.positionSec / dur) * 100) : 0;
   const remote = p.target.kind === 'room';
-  const playing = p.status === 'playing';
+  // A song still loading will play: the button stays Pause between songs.
+  const playing = p.status === 'playing' || p.status === 'loading';
 
   return (
     <>
@@ -2514,8 +2515,9 @@ const _mpTabSet = (v) => {
   try { sessionStorage.setItem(_MP_TAB_KEY, v); } catch { /* kept in memory */ }
 };
 
-/* Which panel shows. `here`: the tab picked for THIS song (it stays, even
- * Lyrics on a song with none found: the person asked to look). Else the
+/* Which panel shows. `here`: the tab the open sheet has settled on or was
+ * given by a tap (it stays through every song, even Lyrics on a song with
+ * none found: skipping a song moves nothing untouched). Else the
  * session's pick while it still applies — Hide and Queue always do, the
  * Equalizer while this browser plays (not casting), Lyrics while the song
  * has some (or they are still loading) — else the default: Lyrics when
@@ -2675,7 +2677,8 @@ const PlayerSheet = ({ p, closing = false, originRef, onClose, onClosed,
   const pct = dur > 0 ? Math.min(100, (p.positionSec / dur) * 100) : 0;
   const remote = p.target.kind === 'room';
   const playsOn = remote ? p.target.roomId : 'this browser';
-  const playing = p.status === 'playing';
+  // A song still loading will play: the button stays Pause between songs.
+  const playing = p.status === 'playing' || p.status === 'loading';
   const spoken = !!(it.meta && it.meta.itemType);
   const seekAt = (e) => {
     if (!it.seekable) return;
@@ -2695,18 +2698,23 @@ const PlayerSheet = ({ p, closing = false, originRef, onClose, onClosed,
   const lyricsFound = !!(lyrDoc && ((lyrDoc.status === 'synced' && Array.isArray(lyrDoc.lines) && lyrDoc.lines.length)
     || (lyrDoc.text && (lyrDoc.status === 'plain' || lyrDoc.status === 'synced'))));
   const eqTab = !remote && typeof EqPanel === 'function';
-  const songKey = remote && p.remoteNp ? `room:${p.remoteNp.track_id ?? ''}:${it.uid}` : it.uid;
-  const [here, setHere] = React.useState(() => (queueAsk ? { song: songKey, tab: 'queue' } : null));  // { song, tab }
+  // The tab this opening of the sheet holds: only a tap (or a "queue"
+  // link) moves it, never a change of song. The Android app does the same.
+  const [here, setHere] = React.useState(() => (queueAsk ? 'queue' : null));
   // A "queue" link (openQueueFor) while the sheet is open: to the Queue tab.
-  React.useEffect(() => { if (queueAsk) setHere({ song: songKey, tab: 'queue' }); }, [queueAsk]); // eslint-disable-line
+  React.useEffect(() => { if (queueAsk) setHere('queue'); }, [queueAsk]);
   const [picked, setPicked] = React.useState(_mpTabGet);
+  const lyricsLoading = !!(lyr && lyr.state === 'loading');
   const tab = playerSheetTab({
-    here: here && here.song === songKey ? here.tab : null, picked,
-    lyricsTab: lyrId != null, lyricsFound, lyricsLoading: !!(lyr && lyr.state === 'loading'), eqTab,
+    here, picked, lyricsTab: lyrId != null, lyricsFound, lyricsLoading, eqTab,
   });
+  // Settled once it is an answer: not while the first song's lyrics are
+  // still loading, nor before a cast room has been read.
+  const settled = !(lyricsLoading && tab === 'lyrics') && !(remote && !p.remoteNp);
+  React.useEffect(() => { if (here == null && settled) setHere(tab); }, [here, settled, tab]);
   const tabs = [lyrId != null && 'lyrics', eqTab && 'eq', 'queue', 'hide'].filter(Boolean);
   const pickTab = (t) => {
-    setHere({ song: songKey, tab: t });
+    setHere(t);
     setPicked(t);
     _mpTabSet(t);
   };

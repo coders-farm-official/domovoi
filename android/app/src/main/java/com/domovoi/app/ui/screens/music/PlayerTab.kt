@@ -244,7 +244,7 @@ internal fun LazyListScope.playerTab(
 @Composable
 private fun PlayerHead(current: PlayItem?, roomTarget: PlayTarget.Room?, rooms: List<String>) {
     val app = LocalApp.current
-    val playing by app.player.isPlaying.collectAsState()
+    val playing by app.player.showsPause.collectAsState()
     val remote by app.player.remote.collectAsState()
 
     val isRemote = roomTarget != null
@@ -271,6 +271,7 @@ private fun PlayerHead(current: PlayItem?, roomTarget: PlayTarget.Room?, rooms: 
                 corner = 10.dp,
                 placeholder = Brush.linearGradient(listOf(Color(0xFFF2CD8C), Color(0xFFDD8A2E))),
                 iconTint = Color.White.copy(alpha = 0.85f), iconSize = 44.dp,
+                holdLast = true,
             )
             Column(Modifier.weight(1f)) {
                 Text(
