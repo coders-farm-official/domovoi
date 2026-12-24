@@ -109,20 +109,20 @@ final class AwayOutboxModelTests: XCTestCase {
     /// A house that can't be reached, a window that runs out: the message is "Not sent", kept.
     private func failedSend(_ r: Rig, _ text: String) async {
         XCTAssertTrue(r.model.send(text))
-        _ = await awayEventually { r.waits.pending == 1 }
+        await awayExpect("waited-for state") { r.waits.pending == 1 }
         r.waits.releaseAll()
-        let failed = await awayEventually { !r.model.sending && self.mine(r.model, text)?.notSent != nil }
+        let failed = await awayEventually(30) { !r.model.sending && self.mine(r.model, text)?.notSent != nil }
         XCTAssertTrue(failed)
     }
 
     // MARK: saved at the tap
 
-    func testAMessageIsSavedBeforeTheFirstTryAndMarkedWrittenOnceATryStarts() async {
+    func testAMessageIsSavedBeforeTheFirstTryAndMarkedWrittenOnceATryStarts() async throws {
         let link = HouseLink()
         link.stall = true
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("need milk"))
-        let tried = await awayEventually { !link.attempts.isEmpty }
+        let tried = await awayEventually(30) { !link.attempts.isEmpty }
         XCTAssertTrue(tried)
         // The mark is made by `writing()` right after the attempt is noted: wait for it, not for a queue turn.
         var marked = false
@@ -141,12 +141,12 @@ final class AwayOutboxModelTests: XCTestCase {
         r.model.stop()
     }
 
-    func testTheHouseStoringItTakesTheKeptCopyAway() async {
+    func testTheHouseStoringItTakesTheKeptCopyAway() async throws {
         let link = HouseLink()
         link.up = true
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("lights"))
-        let done = await awayEventually { link.delivered == ["lights"] && !r.model.sending }
+        let done = await awayEventually(30) { link.delivered == ["lights"] && !r.model.sending }
         XCTAssertTrue(done)
         await idle(r)
         let left = await kept(r)
@@ -154,44 +154,44 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertNil(r.model.awayNote(for: mine(r.model, "lights") ?? ChatLiveMessage(role: "user")))
     }
 
-    func testAnAiOffAnswerTakesItAwayToo() async {
+    func testAnAiOffAnswerTakesItAwayToo() async throws {
         let link = HouseLink()
         link.refusal = AwayErr(code: "ai_off")
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("hello"))
-        _ = await awayEventually { !r.model.sending && !link.attempts.isEmpty }
+        await awayExpect("waited-for state") { !r.model.sending && !link.attempts.isEmpty }
         await idle(r)
         let left = await kept(r)
         XCTAssertEqual(left, [])
     }
 
-    func testARefusalThatCanNeverSucceedIsKeptAsDeleteOnly() async {
+    func testARefusalThatCanNeverSucceedIsKeptAsDeleteOnly() async throws {
         let link = HouseLink()
         link.refusal = AwayErr(code: "too_long")
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("a message"))
-        let failed = await awayEventually { !r.model.sending && self.mine(r.model, "a message")?.notSent != nil }
+        let failed = await awayEventually(30) { !r.model.sending && self.mine(r.model, "a message")?.notSent != nil }
         XCTAssertTrue(failed)
         await idle(r)
         let saved = await kept(r)
         XCTAssertEqual(saved.first?.retryable, false)
         // After a kill: shown, Delete only.
         let r2 = rig(r.phone, link: HouseLink())
-        let shown = await awayEventually { self.mine(r2.model, "a message") != nil }
+        let shown = await awayEventually(30) { self.mine(r2.model, "a message") != nil }
         XCTAssertTrue(shown)
         XCTAssertEqual(mine(r2.model, "a message")?.notSentRetryable, false)
         XCTAssertEqual(mine(r2.model, "a message")?.notSent, AwayStrings.cantSendAsIs)
     }
 
-    func testAMessageThatCantBeKeptIsStillSentAndSaysSo() async {
+    func testAMessageThatCantBeKeptIsStillSentAndSaysSo() async throws {
         let phone = Phone()
         phone.pin.withLock { $0 = nil }   // no pin: nothing is kept
         let link = HouseLink()
         link.stall = true
         let r = rig(phone, link: link)
         XCTAssertTrue(r.model.send("hello"))
-        _ = await awayEventually { !link.attempts.isEmpty }
-        let msg = mine(r.model, "hello")!
+        await awayExpect("waited-for state") { !link.attempts.isEmpty }
+        let msg = try XCTUnwrap(mine(r.model, "hello"))
         XCTAssertEqual(r.model.awayNote(for: msg), AwayStrings.notKept)
         let left = await kept(r)
         XCTAssertEqual(left, [])
@@ -199,7 +199,7 @@ final class AwayOutboxModelTests: XCTestCase {
         r.model.stop()
     }
 
-    func testWhenFullTheNewMessageIsNotKeptSaysSoAndNothingOldGoes() async {
+    func testWhenFullTheNewMessageIsNotKeptSaysSoAndNothingOldGoes() async throws {
         let phone = Phone()
         let seed = phone.store()
         for i in 0..<AwayKeptStore.maxMessages {
@@ -210,8 +210,8 @@ final class AwayOutboxModelTests: XCTestCase {
         link.stall = true
         let r = rig(phone, link: link)
         XCTAssertTrue(r.model.send("one too many"))
-        _ = await awayEventually { !link.attempts.isEmpty }
-        let msg = mine(r.model, "one too many")!
+        await awayExpect("waited-for state") { !link.attempts.isEmpty }
+        let msg = try XCTUnwrap(mine(r.model, "one too many"))
         XCTAssertEqual(r.model.awayNote(for: msg), AwayStrings.notKept)
         let all = await kept(r)
         XCTAssertEqual(all.count, 50)
@@ -229,21 +229,26 @@ final class AwayOutboxModelTests: XCTestCase {
         r.phone.clock += 60_000
         r.link.up = false
         XCTAssertTrue(r.model.send("second note"))
-        _ = await awayEventually { r.waits.pending == 1 }
+        // The house can't be reached, so nothing was written: the second note is kept at the tap.
+        var both = false
+        for _ in 0..<3000 where !both {
+            await idle(r)
+            both = await kept(r).count == 2
+            if !both { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertTrue(both, "both notes kept")
         r.waits.releaseAll()
-        _ = await awayEventually { !r.model.sending && self.mine(r.model, "second note")?.notSent != nil }
-        await idle(r)
         let saved = await kept(r)
         XCTAssertEqual(saved.count, 2)
         return r.phone
     }
 
-    func testAfterAKillTheMessagesComeBackNotSentAndNothingIsSent() async {
+    func testAfterAKillTheMessagesComeBackNotSentAndNothingIsSent() async throws {
         let phone = await killedWithTwo()
         let link = HouseLink()
         link.up = true   // the house is reachable now
         let r = rig(phone, link: link)
-        let shown = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        let shown = await awayEventually(30) { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
         XCTAssertTrue(shown)
         XCTAssertEqual(r.model.transcript.messages.map(\.content), ["first note", "second note"])
         // Resume, a re-check, a network change, another session and a reopen: nothing is sent.
@@ -253,7 +258,7 @@ final class AwayOutboxModelTests: XCTestCase {
         r.model.useAway(HouseLink())
         r.model.useAway(link)
         r.model.open(thread: 5, title: "shopping")
-        _ = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        await awayExpect("waited-for state") { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
         await idle(r)
         XCTAssertEqual(link.attempts.count, 0, "nothing is sent but by a tap")
         XCTAssertEqual(link.delivered, [])
@@ -261,7 +266,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertFalse(r.model.sending)
     }
 
-    func testRestoredMessagesAreNeverShownInAnotherChatOrAnotherHouse() async {
+    func testRestoredMessagesAreNeverShownInAnotherChatOrAnotherHouse() async throws {
         let phone = await killedWithTwo()
         let other = rig(phone, open: 9)
         await idle(other)
@@ -271,16 +276,16 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertTrue(fresh.model.transcript.messages.isEmpty, "a chat not made yet has its own")
     }
 
-    func testSendNowSendsTheRestoredMessageUnderItsOriginalClientIdOnce() async {
+    func testSendNowSendsTheRestoredMessageUnderItsOriginalClientIdOnce() async throws {
         let phone = await killedWithTwo()
         let ids = phone.store().forHouse(Self.server).map(\.clientId)
         let link = HouseLink()
         link.up = true
         let r = rig(phone, link: link)
-        _ = await awayEventually { r.model.transcript.messages.contains { $0.notSent != nil } }
-        let first = mine(r.model, "first note")!
+        await awayExpect("waited-for state") { r.model.transcript.messages.contains { $0.notSent != nil } }
+        let first = try XCTUnwrap(mine(r.model, "first note"))
         XCTAssertTrue(r.model.retryUnsent(first))
-        let done = await awayEventually { link.delivered == ["first note"] && !r.model.sending }
+        let done = await awayEventually(30) { link.delivered == ["first note"] && !r.model.sending }
         XCTAssertTrue(done)
         XCTAssertEqual(link.attempts.map(\.id), [ids[0]], "the id it was first given")
         await idle(r)
@@ -289,16 +294,16 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(mine(r.model, "second note")?.notSent != nil, true)
     }
 
-    func testSendAllSendsTheRestoredOnesOldestFirstEachUnderItsOwnId() async {
+    func testSendAllSendsTheRestoredOnesOldestFirstEachUnderItsOwnId() async throws {
         let phone = await killedWithTwo()
         let ids = phone.store().forHouse(Self.server).sorted { $0.queuedAt < $1.queuedAt }.map(\.clientId)
         let link = HouseLink()
         link.up = true
         let r = rig(phone, link: link)
-        _ = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        await awayExpect("waited-for state") { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
         XCTAssertEqual(r.model.sendAllCount, 2)
         XCTAssertTrue(r.model.sendAll())
-        let done = await awayEventually { link.delivered.count == 2 && !r.model.sending }
+        let done = await awayEventually(30) { link.delivered.count == 2 && !r.model.sending }
         XCTAssertTrue(done)
         XCTAssertEqual(link.delivered, ["first note", "second note"])
         XCTAssertEqual(link.attempts.map(\.id), ids)
@@ -307,49 +312,49 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
-    func testAMessageThatMayHaveBeenWrittenIsRestoredAsSuchAndNeverSaidToBeTakenBack() async {
+    func testAMessageThatMayHaveBeenWrittenIsRestoredAsSuchAndNeverSaidToBeTakenBack() async throws {
         let link = HouseLink()
         link.stall = true
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("in flight"))
-        _ = await awayEventually { !link.attempts.isEmpty }
+        await awayExpect("waited-for state") { !link.attempts.isEmpty }
         await idle(r)
         r.model.stop()   // the app is killed here
         link.stall = false
         let r2 = rig(r.phone)
-        let shown = await awayEventually { self.mine(r2.model, "in flight") != nil }
+        let shown = await awayEventually(30) { self.mine(r2.model, "in flight") != nil }
         XCTAssertTrue(shown)
-        let msg = mine(r2.model, "in flight")!
+        let msg = try XCTUnwrap(mine(r2.model, "in flight"))
         XCTAssertTrue(msg.mayHaveBeenSent)
         XCTAssertEqual(r2.model.unsentHeadline(msg), AwayStrings.mayHaveBeenSent)
         XCTAssertFalse(r2.model.deleteWaiting(msg), "it isn't waiting: nothing to take back")
     }
 
-    func testPast23HoursASentMessageSaysItMayAlreadyBeInTheChatAndSendAllSkipsIt() async {
+    func testPast23HoursASentMessageSaysItMayAlreadyBeInTheChatAndSendAllSkipsIt() async throws {
         let link = HouseLink()
         link.stall = true
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("maybe there"))
-        _ = await awayEventually { !link.attempts.isEmpty }
+        await awayExpect("waited-for state") { !link.attempts.isEmpty }
         await idle(r)
         r.model.stop()
         link.stall = false
         // 22 hours later: the ordinary line. 24 hours later: the careful one.
         r.phone.clock += 22 * 3_600_000
         let early = rig(r.phone)
-        _ = await awayEventually { self.mine(early.model, "maybe there") != nil }
-        XCTAssertEqual(early.model.unsentHeadline(mine(early.model, "maybe there")!), AwayStrings.mayHaveBeenSent)
+        await awayExpect("waited-for state") { self.mine(early.model, "maybe there") != nil }
+        XCTAssertEqual(early.model.unsentHeadline(try XCTUnwrap(mine(early.model, "maybe there"))), AwayStrings.mayHaveBeenSent)
         r.phone.clock += 2 * 3_600_000
         let late = rig(r.phone)
-        _ = await awayEventually { self.mine(late.model, "maybe there") != nil }
-        let msg = mine(late.model, "maybe there")!
+        await awayExpect("waited-for state") { self.mine(late.model, "maybe there") != nil }
+        let msg = try XCTUnwrap(mine(late.model, "maybe there"))
         XCTAssertEqual(late.model.unsentHeadline(msg), "May already be in the chat. Check before sending it again")
         XCTAssertEqual(late.model.sendAllCount, 0, "Send all leaves it out")
         // A person can still choose to send that one.
         XCTAssertTrue(msg.notSentRetryable)
     }
 
-    func testAPictureThatWasntKeptIsSaidWhenItIsSentAndAfterARestart() async {
+    func testAPictureThatWasntKeptIsSaidWhenItIsSentAndAfterARestart() async throws {
         let phone = Phone()
         // Five pictures are kept already; this message's picture does not fit.
         let seed = phone.store()
@@ -360,50 +365,50 @@ final class AwayOutboxModelTests: XCTestCase {
         let jpeg = Data(repeating: 0xFF, count: 400)
         let picture = AwayPicture(jpeg: jpeg, sha256: AwayPicture.hex(jpeg), width: 1, height: 1)
         XCTAssertTrue(r.model.send("with picture", picture: picture))
-        _ = await awayEventually { !link.attempts.isEmpty }
-        let msg = mine(r.model, "with picture")!
+        await awayExpect("waited-for state") { !link.attempts.isEmpty }
+        let msg = try XCTUnwrap(mine(r.model, "with picture"))
         XCTAssertEqual(r.model.awayNote(for: msg), AwayStrings.pictureNotSaved, "said when it is sent, not only after a restart")
         link.stall = false
         r.model.stop()
         await idle(r)
         let r2 = rig(phone)
-        _ = await awayEventually { self.mine(r2.model, "with picture") != nil }
+        await awayExpect("waited-for state") { self.mine(r2.model, "with picture") != nil }
         XCTAssertEqual(mine(r2.model, "with picture")?.notSent, AwayStrings.pictureNotKept)
     }
 
     // MARK: delete
 
-    func testDeleteRemovesItFromThePhoneAndTheNextRunDoesNotShowIt() async {
+    func testDeleteRemovesItFromThePhoneAndTheNextRunDoesNotShowIt() async throws {
         let phone = await killedWithTwo()
         let r = rig(phone)
-        _ = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
-        XCTAssertTrue(r.model.deleteUnsent(mine(r.model, "first note")!))
+        await awayExpect("waited-for state") { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        XCTAssertTrue(r.model.deleteUnsent(try XCTUnwrap(mine(r.model, "first note"))))
         XCTAssertNil(mine(r.model, "first note"))
         await idle(r)
         let left = await kept(r)
         XCTAssertEqual(left.map(\.text), ["second note"])
         let r2 = rig(phone)
-        _ = await awayEventually { self.mine(r2.model, "second note") != nil }
+        await awayExpect("waited-for state") { self.mine(r2.model, "second note") != nil }
         XCTAssertNil(mine(r2.model, "first note"))
     }
 
-    func testADeleteThatCantBeSavedIsSaid() async {
+    func testADeleteThatCantBeSavedIsSaid() async throws {
         let phone = await killedWithTwo()
         let r = rig(phone)
-        _ = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        await awayExpect("waited-for state") { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
         phone.sealer.failSeal = true
-        XCTAssertTrue(r.model.deleteUnsent(mine(r.model, "first note")!))
-        let said = await awayEventually { r.model.toast == AwayStrings.deleteNotSaved }
+        XCTAssertTrue(r.model.deleteUnsent(try XCTUnwrap(mine(r.model, "first note"))))
+        let said = await awayEventually(30) { r.model.toast == AwayStrings.deleteNotSaved }
         XCTAssertTrue(said)
         XCTAssertEqual(AwayStrings.deleteNotSaved, "This phone couldn't save that delete, so the message may come back.")
         phone.sealer.failSeal = false
     }
 
-    func testTakingBackAMessageNoTryWroteRemovesItFromThePhone() async {
+    func testTakingBackAMessageNoTryWroteRemovesItFromThePhone() async throws {
         let r = rig()
         XCTAssertTrue(r.model.send("never mind"))
-        _ = await awayEventually { r.waits.pending == 1 }
-        let waiting = mine(r.model, "never mind")!
+        await awayExpect("waited-for state") { r.waits.pending == 1 }
+        let waiting = try XCTUnwrap(mine(r.model, "never mind"))
         XCTAssertTrue(r.model.deleteWaiting(waiting))
         await idle(r)
         let left = await kept(r)
@@ -412,12 +417,12 @@ final class AwayOutboxModelTests: XCTestCase {
 
     // MARK: chats
 
-    func testAChatGoneAtTheHouseMovesTheMessageToANewChatAndTellsThePerson() async {
+    func testAChatGoneAtTheHouseMovesTheMessageToANewChatAndTellsThePerson() async throws {
         let link = HouseLink()
         link.refusal = AwayErr(code: "not_found")
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("into a chat that is gone"))
-        let moved = await awayEventually { r.model.toast == AwayStrings.chatMoved }
+        let moved = await awayEventually(30) { r.model.toast == AwayStrings.chatMoved }
         XCTAssertTrue(moved)
         XCTAssertFalse(r.model.conversationOpen)
         await idle(r)
@@ -426,21 +431,21 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertNil(saved.first?.chatId)
         // It waits under "new chat", and is not sent until a tap.
         let fresh = rig(r.phone, link: HouseLink(), open: nil)
-        let shown = await awayEventually { self.mine(fresh.model, "into a chat that is gone") != nil }
+        let shown = await awayEventually(30) { self.mine(fresh.model, "into a chat that is gone") != nil }
         XCTAssertTrue(shown)
         XCTAssertEqual(fresh.link.attempts.count, 0)
     }
 
-    func testAnotherMessageMakingTheChatSendsOlderNewChatMessagesBackUnderNewChat() async {
+    func testAnotherMessageMakingTheChatSendsOlderNewChatMessagesBackUnderNewChat() async throws {
         let phone = Phone()
         phone.store().keep(KeptMessage(house: Self.server, clientId: "older", text: "older for new", queuedAt: phone.clock - 1000, chatId: nil))
         let link = HouseLink()
         link.up = true
         let r = rig(phone, link: link, open: nil)
-        let shown = await awayEventually { self.mine(r.model, "older for new") != nil }
+        let shown = await awayEventually(30) { self.mine(r.model, "older for new") != nil }
         XCTAssertTrue(shown)
         XCTAssertTrue(r.model.send("makes the chat"))
-        let made = await awayEventually { r.model.openThread == 5 && !r.model.sending }
+        let made = await awayEventually(30) { r.model.openThread == 5 && !r.model.sending }
         XCTAssertTrue(made)
         XCTAssertNil(mine(r.model, "older for new"), "it leaves this chat")
         XCTAssertEqual(r.model.toast, AwayStrings.othersKeptForNew)
@@ -452,18 +457,18 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(link.attempts.map(\.text), ["makes the chat"])
     }
 
-    func testTheListShowsOneLinePerChatAndNotOnASharedScreen() async {
+    func testTheListShowsOneLinePerChatAndNotOnASharedScreen() async throws {
         let phone = await killedWithTwo()
         let r = rig(phone, open: nil)
         r.model.closeChat()
-        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        let shown = await awayEventually(30) { r.model.unsentChats.count == 1 }
         XCTAssertTrue(shown)
         XCTAssertEqual(r.model.unsentChats.first?.count, 2)
         XCTAssertEqual(r.model.unsentChats.first?.chatID, 5)
         XCTAssertEqual(AwayStrings.unsentLine(count: 2, title: "shopping"), "2 messages not sent · shopping")
         // Opening the line shows the chat; sends nothing.
         r.model.openUnsent(r.model.unsentChats[0])
-        _ = await awayEventually { r.model.transcript.messages.count == 2 }
+        await awayExpect("waited-for state") { r.model.transcript.messages.count == 2 }
         XCTAssertEqual(r.link.attempts.count, 0)
     }
 
@@ -473,12 +478,12 @@ final class AwayOutboxModelTests: XCTestCase {
         phone.store().forHouse(Self.server).isEmpty
     }
 
-    func testAWipeWhileTheConversationIsOpenClosesItAndKeepsNothing() async {
+    func testAWipeWhileTheConversationIsOpenClosesItAndKeepsNothing() async throws {
         let phone = await killedWithTwo()
         let r = rig(phone)
-        _ = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        await awayExpect("waited-for state") { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
         r.kept.forget(Self.server)
-        let closed = await awayEventually { !r.model.conversationOpen }
+        let closed = await awayEventually(30) { !r.model.conversationOpen }
         XCTAssertTrue(closed, "back to the list")
         await idle(r)
         XCTAssertTrue(nothingLeft(phone))
@@ -488,7 +493,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertTrue(nothingLeft(phone))
     }
 
-    func testASendFromAScreenThatWasWipedIsNotSentAndSaysSo() async {
+    func testASendFromAScreenThatWasWipedIsNotSentAndSaysSo() async throws {
         let r = rig()
         r.kept.forget(Self.server)
         // Before the screen has even heard of it:
@@ -501,19 +506,19 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertTrue(nothingLeft(r.phone))
     }
 
-    func testAChangedPinStopsTheScreenToo() async {
+    func testAChangedPinStopsTheScreenToo() async throws {
         let phone = await killedWithTwo()
         let r = rig(phone)
-        _ = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        await awayExpect("waited-for state") { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
         phone.pin.withLock { $0 = "SHA256:other" }
-        let first = mine(r.model, "first note")!
+        let first = try XCTUnwrap(mine(r.model, "first note"))
         XCTAssertFalse(r.model.retryUnsent(first), "not sent for an identity it wasn't written for")
         XCTAssertEqual(r.link.attempts.count, 0)
         XCTAssertEqual(r.model.toast, AwayStrings.notSavedNotSent)
         XCTAssertFalse(r.model.conversationOpen)
     }
 
-    func testTheKeysBeingWipedTakesTheMessagesForThatHouse() async {
+    func testTheKeysBeingWipedTakesTheMessagesForThatHouse() async throws {
         let phone = await killedWithTwo()
         let keys = AwayKeyStore()
         let r = rig(phone, keys: keys)
@@ -558,7 +563,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }, [])
     }
 
-    func testTheContainerWiresTheKeyWipesAndTheDeviceKeyStartOverToTheOutbox() async {
+    func testTheContainerWiresTheKeyWipesAndTheDeviceKeyStartOverToTheOutbox() async throws {
         let phone = Phone()
         let r = rig(phone)
         func fill() { r.kept.keep(KeptMessage(house: Self.server, clientId: "id-\(UUID().uuidString.prefix(8))", text: "x", queuedAt: phone.clock, chatId: 5)) }
@@ -569,11 +574,11 @@ final class AwayOutboxModelTests: XCTestCase {
         // an unpair or a changed household token
         fill()
         r.container.store.setToken(nil, for: Self.server)
-        _ = await awayEventually { self.nothingLeft(phone) }
+        await awayExpect("waited-for state") { self.nothingLeft(phone) }
         XCTAssertTrue(nothingLeft(phone), "token dropped")
     }
 
-    func testThePhoneChangingHandsWipesEveryHouse() async {
+    func testThePhoneChangingHandsWipesEveryHouse() async throws {
         let phone = Phone()
         phone.pin.withLock { $0 = "SHA256:aaa" }
         let r = rig(phone)
@@ -585,7 +590,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(phone.store().forHouse("http://192.168.1.77:6369"), [])
     }
 
-    func testForgettingTheHouseThroughTheShellWipesItsMessages() async {
+    func testForgettingTheHouseThroughTheShellWipesItsMessages() async throws {
         let phone = Phone()
         let r = rig(phone)
         r.kept.keep(KeptMessage(house: Self.server, clientId: "a", text: "x", queuedAt: phone.clock, chatId: 5))
@@ -596,7 +601,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertTrue(nothingLeft(phone), "forget the server")
     }
 
-    func testThePhoneChangingHandsThroughTheShellWipesEveryHouse() async {
+    func testThePhoneChangingHandsThroughTheShellWipesEveryHouse() async throws {
         let phone = Phone()
         let r = rig(phone)
         r.kept.keep(KeptMessage(house: Self.server, clientId: "a", text: "x", queuedAt: phone.clock, chatId: 5))
@@ -612,42 +617,42 @@ final class AwayOutboxModelTests: XCTestCase {
 
     // MARK: review items
 
-    func testAnIdentityChangeEmptiesTheListsNotSentLinesAtOnce() async {
+    func testAnIdentityChangeEmptiesTheListsNotSentLinesAtOnce() async throws {
         let phone = await killedWithTwo()
         let r = rig(phone, open: nil)
         r.model.closeChat()
-        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        let shown = await awayEventually(30) { r.model.unsentChats.count == 1 }
         XCTAssertTrue(shown)
         r.model.identityChanged()
         XCTAssertEqual(r.model.unsentChats, [], "a chat's title is a person's words")
     }
 
-    func testAScreenTurningSharedEmptiesTheLinesAndTurningBackBringsThemBack() async {
+    func testAScreenTurningSharedEmptiesTheLinesAndTurningBackBringsThemBack() async throws {
         let phone = await killedWithTwo()
         let shared = Locked(false)
         let r = rig(phone, open: nil, shared: shared)
         r.model.closeChat()
-        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        let shown = await awayEventually(30) { r.model.unsentChats.count == 1 }
         XCTAssertTrue(shown)
         r.container.personScope.update(PersonIdentity(server: Self.server, token: "household-abc"))
         shared.withLock { $0 = true }
         r.container.personScope.update(PersonIdentity(server: Self.server, token: "household-abc", sharedScreen: true))
-        let hidden = await awayEventually { r.model.unsentChats.isEmpty }
+        let hidden = await awayEventually(30) { r.model.unsentChats.isEmpty }
         XCTAssertTrue(hidden, "a shared screen shows no one's words")
         shared.withLock { $0 = false }
         r.container.personScope.update(PersonIdentity(server: Self.server, token: "household-abc"))
-        let back = await awayEventually { r.model.unsentChats.count == 1 }
+        let back = await awayEventually(30) { r.model.unsentChats.count == 1 }
         XCTAssertTrue(back)
     }
 
     // MARK: at home
 
-    func testAtHomeTheListShowsTheLineForAHouseWithKeptNotes() async {
+    func testAtHomeTheListShowsTheLineForAHouseWithKeptNotes() async throws {
         let phone = await killedWithTwo()
         // The home chat: no away link at all.
         let r = rig(phone, atHome: true)
         r.model.start()
-        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        let shown = await awayEventually(30) { r.model.unsentChats.count == 1 }
         XCTAssertTrue(shown)
         XCTAssertFalse(r.model.onAway)
         XCTAssertEqual(r.model.unsentChats.first?.count, 2)
@@ -655,7 +660,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(r.link.attempts.count, 0, "listing sends nothing")
     }
 
-    func testAtHomeAHouseWithNothingKeptShowsNoLine() async {
+    func testAtHomeAHouseWithNothingKeptShowsNoLine() async throws {
         // Never anything kept: no line.
         let empty = rig(Phone(), atHome: true)
         empty.model.start()
@@ -665,23 +670,23 @@ final class AwayOutboxModelTests: XCTestCase {
         let phone = await killedWithTwo()
         let r = rig(phone, atHome: true)
         r.model.start()
-        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        let shown = await awayEventually(30) { r.model.unsentChats.count == 1 }
         XCTAssertTrue(shown)
         r.kept.forget(Self.server)
-        let gone = await awayEventually { r.model.unsentChats.isEmpty }
+        let gone = await awayEventually(30) { r.model.unsentChats.isEmpty }
         XCTAssertTrue(gone)
     }
 
-    func testAtHomeOpeningTheLineOpensTheAwayConversationAndSendsNothing() async {
+    func testAtHomeOpeningTheLineOpensTheAwayConversationAndSendsNothing() async throws {
         let phone = await killedWithTwo()
         let r = rig(phone, atHome: true)
         r.model.start()
-        _ = await awayEventually { r.model.unsentChats.count == 1 }
+        await awayExpect("waited-for state") { r.model.unsentChats.count == 1 }
         // What the screen does once the engine's link is up: follow it, then open the line.
         guard let line = r.model.unsentChats.first else { return XCTFail("no line") }
         r.model.useAway(r.link)
         r.model.openUnsent(line)
-        let shown = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        let shown = await awayEventually(30) { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
         XCTAssertTrue(shown)
         XCTAssertTrue(r.model.onAway)
         XCTAssertEqual(r.model.transcript.messages.map(\.content), ["first note", "second note"])
@@ -690,26 +695,26 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(r.link.attempts.count, 0, "opening it at home never sends")
     }
 
-    func testAtHomeSendNowSendsTheKeptNoteUnderItsOriginalClientIdExactlyOnce() async {
+    func testAtHomeSendNowSendsTheKeptNoteUnderItsOriginalClientIdExactlyOnce() async throws {
         let phone = await killedWithTwo()
         let ids = phone.store().forHouse(Self.server).sorted { $0.queuedAt < $1.queuedAt }.map(\.clientId)
         let link = HouseLink()
         link.up = true
         let r = rig(phone, link: link, atHome: true)
         r.model.start()
-        _ = await awayEventually { r.model.unsentChats.count == 1 }
+        await awayExpect("waited-for state") { r.model.unsentChats.count == 1 }
         guard let line = r.model.unsentChats.first else { return XCTFail("no line") }
         r.model.useAway(link)
         r.model.openUnsent(line)
-        _ = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
-        let first = mine(r.model, "first note")!
+        await awayExpect("waited-for state") { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        let first = try XCTUnwrap(mine(r.model, "first note"))
         XCTAssertTrue(r.model.retryUnsent(first))
-        let done = await awayEventually { link.delivered == ["first note"] && !r.model.sending }
+        let done = await awayEventually(30) { link.delivered == ["first note"] && !r.model.sending }
         XCTAssertTrue(done)
         XCTAssertEqual(link.attempts.map(\.id), [ids[0]], "its own id, sent once")
         // Send all sends the one left, under its own id; the first is not sent again.
         XCTAssertTrue(r.model.sendAll())
-        let all = await awayEventually { link.delivered == ["first note", "second note"] && !r.model.sending }
+        let all = await awayEventually(30) { link.delivered == ["first note", "second note"] && !r.model.sending }
         XCTAssertTrue(all)
         XCTAssertEqual(link.attempts.map(\.id), ids)
         await idle(r)
@@ -729,7 +734,7 @@ final class AwayOutboxModelTests: XCTestCase {
         return (keys, c, transport)
     }
 
-    func testAtHomeTheEngineRunsOnlyForTheUnsentChatAndStopsWhenItCloses() async {
+    func testAtHomeTheEngineRunsOnlyForTheUnsentChatAndStopsWhenItCloses() async throws {
         let (_, c, _) = await enrolled()
         XCTAssertTrue(c.atHome)
         // The ordinary away chat is not for home.
@@ -740,14 +745,14 @@ final class AwayOutboxModelTests: XCTestCase {
         c.chatOpenedForUnsentAtHome()
         XCTAssertTrue(c.running)
         XCTAssertNotNil(c.link)
-        let ready = await awayEventually { c.phase == .ready }
+        let ready = await awayEventually(30) { c.phase == .ready }
         XCTAssertTrue(ready)
         c.chatClosed()
-        let stopped = await awayEventually { !c.running }
+        let stopped = await awayEventually(30) { !c.running }
         XCTAssertTrue(stopped, "closing it at home stops the engine at once")
     }
 
-    func testAtHomeAPhoneWithoutKeysHasNoEngineForIt() async {
+    func testAtHomeAPhoneWithoutKeysHasNoEngineForIt() async throws {
         let keys = AwayKeyStore()
         let c = AwayChatController(keys: keys, transport: OrderedTransport(house: FakeAwayHouse()), version: "1.6.0",
                                    server: { Self.server })
@@ -778,7 +783,7 @@ final class AwayOutboxModelTests: XCTestCase {
         return (keys, c, saved)
     }
 
-    func testAtHomeSwitchingHouseClosesTheScreenAndStartsNothingForTheOther() async {
+    func testAtHomeSwitchingHouseClosesTheScreenAndStartsNothingForTheOther() async throws {
         let (keys, c, saved) = await twoHouses()
         c.chatOpenedForUnsentAtHome()
         XCTAssertTrue(c.running)
@@ -786,7 +791,7 @@ final class AwayOutboxModelTests: XCTestCase {
         await keepOther(keys)   // the other house has keys of its own
         c.serverMovedAtHome()
         XCTAssertFalse(c.unsentAtHome)
-        let stopped = await awayEventually { !c.running }
+        let stopped = await awayEventually(30) { !c.running }
         XCTAssertTrue(stopped)
         // A later look at the rule (the app leaving and returning) never starts Tor for the other house.
         c.activeChanged(false)
@@ -795,43 +800,43 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertNil(c.link)
     }
 
-    func testAtHomeTheRuleItselfNeverRunsForAnotherHouseThanTheScreenWasOpenedFor() async {
+    func testAtHomeTheRuleItselfNeverRunsForAnotherHouseThanTheScreenWasOpenedFor() async throws {
         let (keys, c, saved) = await twoHouses()
         c.chatOpenedForUnsentAtHome()
         XCTAssertTrue(c.running)
         saved.withLock { $0 = Self.otherServer }   // switched, and nothing told the controller
         await keepOther(keys)
         c.activeChanged(false)
-        let stopped = await awayEventually { !c.running }
+        let stopped = await awayEventually(30) { !c.running }
         XCTAssertTrue(stopped)
         c.activeChanged(true)
         XCTAssertFalse(c.running)
     }
 
-    func testAtHomeAWipeOfTheKeysClosesTheScreen() async {
+    func testAtHomeAWipeOfTheKeysClosesTheScreen() async throws {
         let (keys, c, _) = await twoHouses()
         c.chatOpenedForUnsentAtHome()
         XCTAssertTrue(c.running)
         _ = keys.wipe(server: Self.server)
         c.keysChanged()
         XCTAssertFalse(c.unsentAtHome)
-        let stopped = await awayEventually { !c.running }
+        let stopped = await awayEventually(30) { !c.running }
         XCTAssertTrue(stopped)
         XCTAssertFalse(c.wanted)
     }
 
-    func testAtHomeAMissedCloseCannotLeaveTheEngineUpWhenTheAwayChatOpens() async {
+    func testAtHomeAMissedCloseCannotLeaveTheEngineUpWhenTheAwayChatOpens() async throws {
         let (_, c, _) = await twoHouses()
         c.chatOpenedForUnsentAtHome()
         XCTAssertTrue(c.unsentAtHome)
         c.chatOpened()   // the away chat's own open, no close in between
         XCTAssertFalse(c.unsentAtHome)
-        let stopped = await awayEventually { !c.running }
+        let stopped = await awayEventually(30) { !c.running }
         XCTAssertTrue(stopped, "at home the away chat's open doesn't want the engine")
         c.chatClosed()
     }
 
-    func testAtHomeKeysReplacedAtTheSameHouseCloseTheScreenAndMoveTheEpoch() async {
+    func testAtHomeKeysReplacedAtTheSameHouseCloseTheScreenAndMoveTheEpoch() async throws {
         let (keys, c, _) = await twoHouses()
         c.chatOpenedForUnsentAtHome()
         XCTAssertTrue(c.running)
@@ -842,7 +847,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(c.keysEpoch, before + 1, "the screen watches this")
         XCTAssertFalse(c.unsentAtHome)
         XCTAssertFalse(c.wanted)
-        let stopped = await awayEventually { !c.running }
+        let stopped = await awayEventually(30) { !c.running }
         XCTAssertTrue(stopped)
     }
 }

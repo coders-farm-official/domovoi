@@ -607,13 +607,13 @@ final class AwayKeptStoreTests: XCTestCase {
     }
 
     /// LOW-1.
-    func testAClockSetBackStillReadsAsPastTheHousesMemory() {
+    func testAClockSetBackStillReadsAsPastTheHousesMemory() throws {
         let (h, s) = make()
         s.keep(message("w", h: h))
         s.markWritten("w")
         // The phone's clock goes back two days: writtenAt is now "in the future".
         h.now -= 2 * 24 * 3_600_000
-        let m = s.forHouse(Self.house).first!
+        let m = try XCTUnwrap(s.forHouse(Self.house).first)
         XCTAssertGreaterThan(h.now - (m.writtenAt ?? h.now), AwayKeptStore.dedupSafeMs)
         XCTAssertEqual(
             AwayUnsentRules.headline(mayHaveBeenSent: true, writtenAt: m.writtenAt, now: h.now),
