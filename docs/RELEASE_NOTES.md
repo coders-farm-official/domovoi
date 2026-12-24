@@ -6,6 +6,9 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Printing a spreadsheet (.xlsx) works again.** It was refused with
+  "couldn't be drawn for printing".
+
 * **Documents are read in a locked-down account** (Linux, Windows and Mac
   houses). Chat documents, Word copies, print previews and scans are now
   handled by a throwaway system user with no network and no view of your

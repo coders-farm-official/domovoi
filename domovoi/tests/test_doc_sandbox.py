@@ -323,6 +323,19 @@ async def test_the_checks_opendocument_file_is_readable(tmp_path):
     assert WORD in str(extract(tmp_path / "a.odt", "odt")["parts"])
 
 
+async def test_a_spreadsheet_prints_from_the_jobs_nameless_copy(monkeypatch):
+    from openpyxl import Workbook
+
+    from domovoi.printing import render
+
+    book = Workbook()
+    book.active.append(["item", "boiler"])
+    with render.Workdir() as w:
+        book.save(w.input())  # "input": no .xlsx ending, as a print job has it
+        made = await render.prepare(w, kind="table", paper=[612, 792], title="t", pages=None, ext=".xlsx")
+    assert made["pages_total"] == 1
+
+
 def test_the_unit_keeps_numpy_to_one_thread():
     text = (UNITS / "domovoi-docworker@.service").read_text(encoding="utf-8")
     assert "OPENBLAS_NUM_THREADS=1" in text and "OMP_NUM_THREADS=1" in text
@@ -379,7 +392,8 @@ async def test_real_units_read_documents_and_keep_everything_else_shut(monkeypat
     env_file = REPO / "domovoi" / ".env"
     made_env = not env_file.exists()
     if made_env:
-        env_file.write_text("DATABASE_URL=postgresql://secret\n")
+        # Only a name no setting has: other tests' workers read this file too.
+        env_file.write_text("DOC_SANDBOX_PROBE_SECRET=1\n")
         env_file.chmod(0o600)
     secret = Path(os.path.expanduser("~" + user)) / "domovoi-doc-sandbox-probe"
     secret.write_text("secret")
