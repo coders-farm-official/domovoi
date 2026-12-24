@@ -486,12 +486,17 @@ private fun BroadcastComposer(onlineCount: Int) {
         }
         scope.launch {
             sending = true
+            // The server the refs belong to, read before the send.
+            val url = app.prefs.serverUrl.value
+            val house = app.activeServerScope()
             runCatching {
                 app.api.post(
                     "/api/satellites/announce-all",
                     buildJsonObject { put("message", m) },
+                    onlyTo = url,
                 ).decode<AnnounceResult>()
             }.onSuccess { res ->
+                app.heldAnnouncements.add(house, res.held.values)
                 // Inspect announced_to for an honest toast — a 200 can still
                 // mean dead WSes underneath the active-sessions map.
                 toast(announceToast(res.announced_to, onlineCount, res.after_call))

@@ -317,6 +317,7 @@ data class SatConfigResponse(
 data class AnnounceResult(
     val announced_to: List<String> = emptyList(),
     val after_call: List<String> = emptyList(),
+    val held: Map<String, String> = emptyMap(),
 )
 
 @Serializable

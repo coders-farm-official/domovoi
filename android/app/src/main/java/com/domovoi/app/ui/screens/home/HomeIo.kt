@@ -87,8 +87,8 @@ internal object HomeApi {
 
     /** Say something in every room; the answer lists the rooms that took it,
      *  and those that will hear it after their call. */
-    suspend fun announceAll(api: ApiClient, message: String): HomeAnnounceResult =
-        api.post("/api/satellites/announce-all", buildJsonObject { put("message", message) })
+    suspend fun announceAll(api: ApiClient, message: String, onlyTo: String? = null): HomeAnnounceResult =
+        api.post("/api/satellites/announce-all", buildJsonObject { put("message", message) }, onlyTo = onlyTo)
             .decode<HomeAnnounceResult>()
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")

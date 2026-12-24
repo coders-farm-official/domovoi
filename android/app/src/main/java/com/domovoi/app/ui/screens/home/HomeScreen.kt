@@ -521,7 +521,11 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                 announcing = true
                 scope.launch {
                     try {
-                        val res = HomeApi.announceAll(app.api, msg)
+                        // The server the refs belong to, read before the send.
+                        val url = app.prefs.serverUrl.value
+                        val house = app.activeServerScope()
+                        val res = HomeApi.announceAll(app.api, msg, onlyTo = url)
+                        app.heldAnnouncements.add(house, res.held.values)
                         toast(announceToast(res.announced_to, announceOnline, res.after_call))
                         announceMsg = ""
                     } catch (e: CancellationException) {

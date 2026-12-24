@@ -323,6 +323,7 @@ fun AppShell() {
         LocalOpenConnection provides { showConnection = true },
     ) {
         if (showConnection) ConnectionDialog(onDismiss = { showConnection = false })
+        HeldAnnouncementNotice()
         Box(Modifier.fillMaxSize().background(Domovoi.colors.canvas)) {
             val mode = shellMode(
                 serverUrl, unreachable, pairingRequired, preferLocal, identityChanged, trouble != null,

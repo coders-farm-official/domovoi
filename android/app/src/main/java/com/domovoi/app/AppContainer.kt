@@ -147,6 +147,9 @@ class AppContainer(context: Context) {
      *  storage, filesDir/audiobooks. */
     val books = BookStore.forApp(context)
 
+    /** Announcements held for a room's call (alerts/HeldAnnouncements.kt). */
+    val heldAnnouncements by lazy { com.domovoi.app.alerts.HeldAnnouncements.forApp(appContext) }
+
     /** The server the app talks to now, as books and their places know it. */
     fun activeServerScope(): ServerScope = ServerScope.of(prefs.serverUrl.value, prefs.pinForServer(prefs.serverUrl.value))
 
