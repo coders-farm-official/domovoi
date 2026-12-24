@@ -7,7 +7,8 @@
   ``from`` / ``to`` (``YYYY-MM-DD``, the household's days, ``to``
   included), ``limit`` (1-100, default 40) and ``offset`` (or ``cursor``,
   the ``next_cursor`` of the page before: the dashboard's lists that load
-  as you scroll, data.js ``usePagedList``).
+  as you scroll, data.js ``usePagedList``), ``sort`` (``best``, the
+  default: the ranking below; ``newest`` / ``oldest``: by the date taken).
 
   Answers ``{"query": {"words", "kind", "when"}, "items": [...], "more",
   "has_more", "next_cursor"}`` (``has_more`` is ``more``; ``next_cursor``
@@ -90,6 +91,7 @@ async def media_search(
     limit: int = Query(40, ge=1, le=search.LIMIT_MAX),
     offset: int = Query(0, ge=0, le=100_000),
     cursor: str | None = Query(None, max_length=8),
+    sort: str = Query("best", pattern="^(best|newest|oldest)$"),
 ) -> dict[str, Any]:
     from domovoi import household_time
 
@@ -109,7 +111,7 @@ async def media_search(
         offset = int(cursor)
     parsed = search.parse_query(q)
     try:
-        page = await _search(request, parsed, kind, start, end, limit, offset)
+        page = await _search(request, parsed, kind, start, end, limit, offset, sort)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001 — logged without its text: it holds the words
@@ -123,7 +125,7 @@ async def media_search(
 
 
 async def _search(request: Request, parsed: Any, kind: str | None, start: Any, end: Any,
-                  limit: int, offset: int) -> dict[str, Any]:
+                  limit: int, offset: int, sort: str = "best") -> dict[str, Any]:
     from domovoi import home_location
 
     async with session_scope() as s:
@@ -136,7 +138,7 @@ async def _search(request: Request, parsed: Any, kind: str | None, start: Any, e
         # none: a town's name must not find the pictures taken there.
         page = await search.search(s, parsed, kind=kind or None, start=start, end=end, limit=limit,
                                    offset=offset, home=home, places=not shared, understood=bool(sw["enabled"]),
-                                   towns=bool(sw["places"]))
+                                   towns=bool(sw["places"]), sort=sort)
         if shared:
             for h in page["items"]:
                 h["place"] = h["near_home"] = None

@@ -3022,6 +3022,7 @@ table.qh-tbl td.mono, table.qh-tbl .qh-nowrap { white-space: nowrap; }
 .photos-search { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .photos-search input { flex: 1 1 200px; min-width: 0; max-width: 100%; }
 .photos-tabs { margin: 0 0 12px; min-width: 0; }
+.photos-sort { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
 .photos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); gap: 12px; }
 .photos-tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 0; text-align: left;
   background: none; border: 0; color: var(--fg); font: inherit; cursor: pointer; }
@@ -3079,6 +3080,8 @@ span.photos-moment { cursor: default; }
 .faces-face { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .faces-face-acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .faces-face-label { display: block; }
+.faces-same { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 16px; }
+.faces-same-pair { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .faces-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 .faces-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .faces-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -3089,7 +3092,7 @@ span.photos-moment { cursor: default; }
 @media (max-width: 760px) {
   .photos-grid, .faces-grid { gap: 8px; }
   .photos-search .btn, .faces-face-acts .btn, .faces-row .btn, .faces-name-form .btn { min-height: 44px; }
-  .photos-search input, .faces-name-form input, .faces-name-form select { height: 44px; font-size: 16px; }
+  .photos-search input, .faces-name-form input, .faces-name-form select, .photos-sort select { height: 44px; font-size: 16px; }
   .photos-tile-info, .photos-moment, .photos-details-acts .btn, .photos-details-section > .btn { min-height: 44px; }
   .photos-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .photos-fact dd { margin-bottom: 6px; }

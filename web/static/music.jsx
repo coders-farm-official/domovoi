@@ -94,7 +94,8 @@ const RoomChips = ({ rooms, room, onPick }) => {
 const useLibraryPage = ({ pageSize = 50 } = {}) => {
   const [q, setQ] = React.useState('');
   const [source, setSource] = React.useState('all');
-  const [sort, setSort] = React.useState('added_desc');
+  const [sort, setSort] = usePersistedState('domovoi.sort.music', 'added_desc',
+    ['added_desc', 'added_asc', 'title', 'artist', 'duration']);
   const [favoritedOnly, setFavoritedOnlyRaw] = React.useState(false);
   const setFavoritedOnly = React.useCallback((v) => setFavoritedOnlyRaw(!!v), []);
 
@@ -846,7 +847,7 @@ const LibraryTab = ({ lib, libraryTotal, sourceOptions, onSelect, onToggleFavori
  * each of them. A row opens ArtistDrawer. */
 const ArtistsTab = ({ onOpen }) => {
   const [q, setQ] = React.useState('');
-  const [sort, setSort] = React.useState('name');
+  const [sort, setSort] = usePersistedState('domovoi.sort.artists', 'name', ['name', 'tracks']);
   const qDebounced = useDebouncedValue(q, 250);
   const path = React.useMemo(() => {
     const params = new URLSearchParams();
@@ -1143,7 +1144,7 @@ const genreReadingLine = (page) => (page && page.reading
   : null);
 const GenresTab = ({ onOpen }) => {
   const [q, setQ] = React.useState('');
-  const [sort, setSort] = React.useState('name');
+  const [sort, setSort] = usePersistedState('domovoi.sort.genres', 'name', ['name', 'tracks']);
   const qDebounced = useDebouncedValue(q, 250);
   const path = React.useMemo(() => {
     const params = new URLSearchParams();

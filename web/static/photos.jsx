@@ -55,12 +55,16 @@
  *   GET  /api/faces/groups/{id}               · a group's faces
  *   GET  /api/faces/people/{id}/items         · a person's photos and videos
  *   POST /api/faces/groups/{id}/name|hide, /face/{id}/confirm|not-this-person,
- *        /merge, /split, /people/{id}/forget
+ *        /merge, /split, /not-same, /people/{id}/forget
+ *   GET  /api/faces/suggestions               · "same person?" pairs
  * Thumbnails: /api/images/thumb (photos), /api/videos/poster (videos).
  */
 
 const PHOTOS_SETTINGS_HREF = '#settings/photos-and-videos';
 const PHOTOS_PAGE_SIZE = 40;
+// How the photos are ordered (remembered by this browser).
+const PHOTOS_SORTS = [{ v: 'newest', l: 'Newest first' }, { v: 'oldest', l: 'Oldest first' }];
+const PHOTOS_SORT_KEY = 'domovoi.sort.photos';
 // The page's two tabs (#photos/all, #photos/people); People only while
 // faces are shown here (PhotosPage).
 const PHOTOS_TABS = [{ id: 'all', label: 'Photos' }, { id: 'people', label: 'People' }];
@@ -82,9 +86,11 @@ const peopleViewOf = (rest) => {
 const peopleHref = (v) => (v.at === 'home' ? '#photos/people'
   : v.at === 'hidden' ? '#photos/people/hidden' : `#photos/people/${v.at}/${v.id}`);
 
-const photosThumbUrl = (libraryId, path, size = 'm') => withDeviceToken(
+// `v`: the list's word for the file, which lets the browser keep the
+// picture for good.
+const photosThumbUrl = (libraryId, path, size = 'm', v = null) => withDeviceToken(
   `${API_BASE}/api/images/thumb?library_id=${encodeURIComponent(libraryId)}`
-  + `&path=${encodeURIComponent(path)}&size=${size}`);
+  + `&path=${encodeURIComponent(path)}&size=${size}` + (v ? `&v=${encodeURIComponent(v)}` : ''));
 const photosRawUrl = (libraryId, path) => withDeviceToken(
   `${API_BASE}/api/images/raw?library_id=${encodeURIComponent(libraryId)}`
   + `&path=${encodeURIComponent(path)}`);
@@ -107,6 +113,7 @@ const photosFromHit = (h) => ({
   tags: Array.isArray(h.tags) ? h.tags : [], text: h.text || null, analysed: h.analysed !== false,
   state: typeof h.state === 'string' ? h.state : null,
   at_s: typeof h.at_s === 'number' ? h.at_s : null,
+  v: h.v || null,
 });
 
 const photosFromPersonItem = (it) => ({
@@ -115,6 +122,7 @@ const photosFromPersonItem = (it) => ({
   might_show: null, tags: [], text: null, analysed: true,
   at_s: Array.isArray(it.moments) && it.moments.length ? it.moments[0] : null,
   confirmed: it.confirmed,
+  v: it.v || null,
 });
 
 /* One tile of the grid: the picture and its date, nothing more (owner,
@@ -126,7 +134,7 @@ const PhotosTile = ({ item, onOpen, onInfo, selecting = false, selected = false 
   const video = item.kind === 'video';
   // A picture not made yet (204) loads when the worker says it is saved.
   const thumb = useMediaThumb(video ? photosPosterUrl(item.library_id, item.path)
-                                    : photosThumbUrl(item.library_id, item.path));
+                                    : photosThumbUrl(item.library_id, item.path, 'm', item.v));
   return (
     <div className="photos-tile-wrap">
       <button type="button" className={`photos-tile${selected ? ' photos-tile-selected' : ''}`} onClick={() => onOpen(item)}
@@ -416,7 +424,7 @@ const PhotosDetails = ({ item, onClose, onPlayAt }) => {
           <IconButton name="x" title="close" aria-label="close" onClick={onClose}/>
         </div>
         <img className="photos-details-img" alt=""
-             src={video ? photosPosterUrl(item.library_id, item.path) : photosThumbUrl(item.library_id, item.path, 'xl')}/>
+             src={video ? photosPosterUrl(item.library_id, item.path) : photosThumbUrl(item.library_id, item.path, 'xl', item.v)}/>
         <div className="photos-details-body">
           <div className="photos-details-acts">
             {video && onPlayAt && <Button variant="primary" icon="play" onClick={() => onPlayAt(0)}>play</Button>}
@@ -552,6 +560,7 @@ const PhotosLibrary = ({ guest }) => {
   const org = typeof PHOTOS_ORG_TIMELINE === 'object' ? PHOTOS_ORG_TIMELINE : null;
   const [month, setMonth] = React.useState('');
   const sel = typeof usePhotosOrgSelect === 'function' ? usePhotosOrgSelect() : null;
+  const [sort, setSort] = usePersistedState(PHOTOS_SORT_KEY, 'newest', PHOTOS_SORTS.map((o) => o.v));
 
   // Every catalogued photo is listed at once, looked at or not (the
   // Timeline, or the search with no words: the catalogue, newest first);
@@ -561,8 +570,13 @@ const PhotosLibrary = ({ guest }) => {
   const totals = photosTotals(mu);
   const ready = !!(mu && totals.total > 0);
   let path = null;
-  if (ready && org && !asked) path = org.path(kind, month);
-  else if (ready) path = `/api/media/search?q=${encodeURIComponent(asked)}&kind=${kind}`;
+  if (ready && org && !asked) path = org.path(kind, month, sort);
+  else if (ready) {
+    // A search's results are best match first: the order chosen is for the
+    // list of everything, and its control is not there while searching.
+    path = `/api/media/search?q=${encodeURIComponent(asked)}&kind=${kind}`
+      + (!asked && sort !== 'newest' ? `&sort=${sort}` : '');
+  }
   const raw = usePagedList(path, { pageSize: PHOTOS_PAGE_SIZE, key: (h) => h.id, quiet: true });
   const list = { ...raw, items: raw.items.map(photosFromHit).filter((it) => it.kind !== 'video') };
 
@@ -585,6 +599,15 @@ const PhotosLibrary = ({ guest }) => {
         {asked && <Button type="button" icon="x" onClick={clear}>clear</Button>}
       </form>
       {org && !asked && <PhotosOrgMemoriesStrip sel={sel}/>}
+      {!asked && (
+        <div className="photos-sort">
+          <label className="photos-muted" htmlFor="photos-sort">Order</label>
+          <select id="photos-sort" className="cal-inp" value={sort} aria-label="Order photos by"
+                  onChange={(e) => setSort(e.target.value)}>
+            {PHOTOS_SORTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
+          </select>
+        </div>
+      )}
       {org && !asked && <PhotosOrgMonthJump kind={kind} month={month} onMonth={setMonth}/>}
       {sel && <PhotosOrgSelectBar sel={sel} items={list.items}/>}
       {!list.loading && !list.error && list.items.length === 0 && (
@@ -631,9 +654,26 @@ const PhotosPage = () => {
 
 /* ── People (the faces) ──────────────────────────────────────────────── */
 
-/* One face, cropped from its photo's thumbnail by its box (fractions of
- * the picture: x, y, w, h), with a margin around it. A face in a video
- * shows the video's poster instead (there is no frame to crop from). */
+/* The server's small square picture of one face in a photo. */
+// `k`: an admin-only listing's pass for a hidden group's face.
+const facesCropUrl = (face) => withDeviceToken(
+  `${API_BASE}/api/faces/face/${face.face_id}/thumb${face.k ? `?k=${encodeURIComponent(face.k)}` : ''}`);
+
+/* Loads when it scrolls near; a picture not made yet (204) loads when the
+ * worker says it is saved. */
+const FacesPhotoCrop = ({ face, size }) => {
+  const thumb = useMediaThumb(facesCropUrl(face));
+  return (
+    <span className="faces-crop" style={{ width: size, height: size }}>
+      <img src={thumb.src} onError={thumb.onError} alt="a face" loading="lazy" decoding="async" draggable={false}
+           style={{ width: '100%', height: '100%', objectFit: 'cover',
+                    visibility: thumb.waiting ? 'hidden' : 'visible' }}/>
+    </span>
+  );
+};
+
+/* One face. A face in a video shows the video's poster instead (there is
+ * no frame to crop from). */
 const FacesCrop = ({ face, size = 72 }) => {
   if (!face) return <span className="faces-crop" style={{ width: size, height: size }} aria-hidden="true"/>;
   if (face.kind === 'video') {
@@ -644,26 +684,16 @@ const FacesCrop = ({ face, size = 72 }) => {
       </span>
     );
   }
-  const b = Array.isArray(face.box) && face.box.length === 4 ? face.box : [0, 0, 1, 1];
-  const pad = 0.35;
-  const w = Math.min(1, b[2] * (1 + 2 * pad));
-  const h = Math.min(1, b[3] * (1 + 2 * pad));
-  const x = Math.max(0, Math.min(1 - w, b[0] - b[2] * pad));
-  const y = Math.max(0, Math.min(1 - h, b[1] - b[3] * pad));
-  const pos = (v, span) => (span >= 1 ? 0 : (v / (1 - span)) * 100);
-  return (
-    <span className="faces-crop" role="img" aria-label="a face"
-          style={{ width: size, height: size,
-                   backgroundImage: `url("${photosThumbUrl(face.library_id, face.rel_path, 'l')}")`,
-                   backgroundSize: `${100 / w}% ${100 / h}%`,
-                   backgroundPosition: `${pos(x, w)}% ${pos(y, h)}%` }}/>
-  );
+  return <FacesPhotoCrop face={face} size={size}/>;
 };
 
-// A person's or group's best face (the server lists confirmed, then by quality).
-const FacesPersonThumb = ({ groupId, size = 72 }) => {
-  const { data } = useApiObject(groupId ? `/api/faces/groups/${groupId}?limit=1` : null, { quiet: true });
-  const face = data && Array.isArray(data.faces) ? data.faces[0] : null;
+// A person's or group's best face: `cover` as the list gave it, else (a
+// server that gives none) asked for.
+const FacesPersonThumb = ({ groupId, cover, size = 72 }) => {
+  const ask = cover === undefined && groupId;
+  const { data } = useApiObject(ask ? `/api/faces/groups/${groupId}?limit=1` : null, { quiet: true });
+  const face = cover !== undefined ? cover
+    : (data && Array.isArray(data.faces) ? data.faces[0] : null);
   return <FacesCrop face={face} size={size}/>;
 };
 
@@ -709,6 +739,22 @@ const FacesFaceGrid = ({ faces, actions, selectable, selected, onToggle }) => (
   </div>
 );
 
+/* Put groups together and offer to undo it: the toast stays until it is
+ * dismissed, or Undo is pressed. `after` re-reads what is on screen. */
+const facesMerge = async (fire, into, groups, after) => {
+  const r = await apiPost('/api/faces/merge', { into, groups });
+  const undo = async () => {
+    try {
+      await apiPost('/api/faces/merge/undo', { undo: r.undo });
+      fire('undone', { tone: 'ok' });
+    } catch (e) { fire(`not undone: ${facesErr(e)}`, { tone: 'warn' }); }
+    if (after) after();
+  };
+  fire('put together', r && r.undo
+    ? { tone: 'ok', stay: true, help: false, actions: [{ label: 'Undo', onClick: undo }] }
+    : { tone: 'ok' });
+};
+
 /* Name a group: an existing person (the same people voice ID knows) or a
  * new name. */
 const FacesNameForm = ({ label, busy, onName }) => {
@@ -739,7 +785,7 @@ const FacesMergeForm = ({ into, overview, busy, onMerge }) => {
   const [pick, setPick] = React.useState('');
   const options = [
     ...((overview && overview.people) || []).filter((p) => p.group_id !== into)
-      .map((p) => ({ id: p.group_id, label: `${p.name} (${photosCount(p.faces)} faces)` })),
+      .map((p) => ({ id: p.group_id, label: `${p.name} (${photosCount(p.faces)} faces)` })).filter((o) => o.id != null),
     ...((overview && overview.groups) || []).filter((g) => g.group_id !== into)
       .map((g) => ({ id: g.group_id, label: `unnamed group ${g.group_id} (${photosCount(g.faces)} faces)` })),
   ];
@@ -756,9 +802,51 @@ const FacesMergeForm = ({ into, overview, busy, onMerge }) => {
   );
 };
 
-const FacesOverview = ({ admin, go }) => {
+/* "Same person?": pairs the house isn't sure enough to group itself, each
+ * answered in one tap. Nothing at all when there is nothing to ask. */
+const FacesSameCard = ({ fire, onDone }) => {
+  const { data, refresh } = useApiObject('/api/faces/suggestions', { quiet: true });
+  const [busy, setBusy] = React.useState(false);
+  const list = (data && data.suggestions) || [];
+  if (!list.length) return null;
+  const answer = async (fn) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fn();
+    } catch (e) { fire(`not done: ${facesErr(e)}`, { tone: 'warn' }); }
+    finally { setBusy(false); refresh(); onDone(); }
+  };
+  return (
+    <Card title="same person?" sub="these look alike, but Domovoi isn’t sure">
+      <div className="faces-same">
+        {list.map(({ into, other }) => (
+          <div key={`${into.group_id}:${other.group_id}`} className="faces-same-pair">
+            <div className="faces-row">
+              <FacesCrop face={into.cover} size={96}/>
+              <FacesCrop face={other.cover} size={96}/>
+            </div>
+            {into.name && <span className="photos-wrap">Is this {into.name}?</span>}
+            <div className="faces-face-acts">
+              <Button variant="primary" icon="check" disabled={busy}
+                      onClick={() => answer(() => facesMerge(fire, into.group_id, [other.group_id], () => { refresh(); onDone(); }))}>
+                Yes, same person
+              </Button>
+              <Button icon="x" disabled={busy || !into.cover || !other.cover}
+                      onClick={() => answer(() => apiPost('/api/faces/not-same', { faces: [into.cover.face_id, other.cover.face_id] }))}>
+                No
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+};
+
+const FacesOverview = ({ admin, go, fire }) => {
   const [more, setMore] = React.useState(false);
-  const { data, error } = useApiObject(`/api/faces/people${more ? '?more=true' : ''}`, { quiet: true });
+  const { data, error, refresh } = useApiObject(`/api/faces/people${more ? '?more=true' : ''}`, { quiet: true });
   if (error && !data) return <div className="photos-muted">couldn’t load faces: {facesErr(error)}</div>;
   if (!data) return <div className="photos-muted">loading…</div>;
   const people = data.people || [];
@@ -766,6 +854,7 @@ const FacesOverview = ({ admin, go }) => {
   const min = data.shown_min_faces || 3;
   return (
     <>
+      <FacesSameCard fire={fire} onDone={() => { if (refresh) refresh(); }}/>
       <Card title="people" sub="named in your photos and videos">
         {people.length === 0
           ? <div className="photos-muted">nobody named yet</div>
@@ -774,10 +863,11 @@ const FacesOverview = ({ admin, go }) => {
               {people.map((p) => (
                 <a key={p.id} className="faces-card" href={peopleHref({ at: 'person', id: p.id })}
                    onClick={(e) => { e.preventDefault(); go({ at: 'person', id: p.id }); }}>
-                  <FacesPersonThumb groupId={p.group_id}/>
+                  <FacesPersonThumb groupId={p.group_id} cover={p.cover}/>
                   <strong className="photos-wrap">{p.name}</strong>
                   <span className="photos-muted">
-                    {photosCount(p.faces)} faces{p.faces > p.confirmed ? ` · ${photosCount(p.faces - p.confirmed)} to check` : ''}
+                    {p.group_id == null ? 'faces put together with someone else’s'
+                      : `${photosCount(p.faces)} faces${p.faces > p.confirmed ? ` · ${photosCount(p.faces - p.confirmed)} to check` : ''}`}
                   </span>
                 </a>
               ))}
@@ -802,7 +892,7 @@ const FacesOverview = ({ admin, go }) => {
                       {these.map((g) => (
                         <a key={g.group_id} className="faces-card" href={peopleHref({ at: 'group', id: g.group_id })}
                            onClick={(e) => { e.preventDefault(); go({ at: 'group', id: g.group_id }); }}>
-                          <FacesPersonThumb groupId={g.group_id}/>
+                          <FacesPersonThumb groupId={g.group_id} cover={g.cover}/>
                           <span className="photos-muted">{photosCount(g.faces)} faces</span>
                         </a>
                       ))}
@@ -849,7 +939,7 @@ const FacesHidden = ({ go, fire }) => {
         <div className="faces-cards">
           {groups.map((g) => (
             <div key={g.group_id} className="faces-card">
-              <FacesPersonThumb groupId={g.group_id}/>
+              <FacesPersonThumb groupId={g.group_id} cover={g.cover}/>
               <span className="photos-muted">{photosCount(g.faces)} faces</span>
               <Button icon="eye" disabled={busy} onClick={() => unhide(g.group_id)}>show again</Button>
               <a className="home-link" href={peopleHref({ at: 'group', id: g.group_id })}
@@ -913,7 +1003,7 @@ const FacesGroup = ({ id, admin, go, fire }) => {
           </div>
           {admin && (
             <FacesMergeForm into={id} overview={overview} busy={busy}
-                            onMerge={(other) => call(() => apiPost('/api/faces/merge', { into: id, groups: [other] }), 'merged')}/>
+                            onMerge={(other) => call(() => facesMerge(fire, id, [other], () => refresh()))}/>
           )}
         </div>
       </Card>
@@ -955,8 +1045,17 @@ const FacesPerson = ({ id, admin, go, fire }) => {
     } catch (e) { fire(`not done: ${facesErr(e)}`, { tone: 'warn' }); }
     finally { setBusy(false); }
   };
-  const forget = useDeleteConfirm(() => call(() => apiPost(`/api/faces/people/${id}/forget`, {}),
-                                             'face forgotten', () => go({ at: 'home' })));
+  // The server's notice, when it has one, is said instead of "forgotten":
+  // some of the faces may not be theirs to remove, or not removed.
+  const forget = useDeleteConfirm((p) => call(
+    // A 409 carries a warning this page didn't have yet: read People again.
+    () => apiPost(`/api/faces/people/${id}/forget`, p && p.merged_warning ? { confirm_merged: true } : {})
+      .catch((e) => { if (e && e.status === 409) refresh(); throw e; }),
+    null, (out) => {
+      if (out && out.notice) fire(out.notice, { tone: 'warn', stay: true, help: false });
+      else fire('face forgotten', { tone: 'ok' });
+      go({ at: 'home' });
+    }));
 
   if (!overview) return <div className="photos-muted">loading…</div>;
   if (!person) {
@@ -971,7 +1070,7 @@ const FacesPerson = ({ id, admin, go, fire }) => {
   return (
     <>
       <div className="faces-person-head">
-        <FacesPersonThumb groupId={gid} size={64}/>
+        <FacesPersonThumb groupId={gid} cover={person.cover} size={64}/>
         <div className="faces-col">
           <strong className="photos-wrap faces-person-name">{name}</strong>
           <span className="photos-muted">{photosCount(person.faces)} faces · {photosCount(person.confirmed)} confirmed</span>
@@ -1005,7 +1104,7 @@ const FacesPerson = ({ id, admin, go, fire }) => {
         <Card title="admin" sub="these change whose faces are whose">
           <div className="faces-col">
             <FacesMergeForm into={gid} overview={overview} busy={busy}
-                            onMerge={(other) => call(() => apiPost('/api/faces/merge', { into: gid, groups: [other] }), 'merged')}/>
+                            onMerge={(other) => call(() => facesMerge(fire, gid, [other], () => refresh()))}/>
             {moving
               ? <FacesNameForm label="move faces" busy={busy}
                                onName={(body) => call(() => apiPost(`/api/faces/groups/${gid}/name`, body), 'faces moved',
@@ -1040,6 +1139,8 @@ const FacesPerson = ({ id, admin, go, fire }) => {
                             <div>This deletes every saved face of {name} and the groups they are in, and keeps a face pattern tied to nobody, so new photos of them aren’t grouped or suggested again.</div>
                             <div>It’s permanent: {name} stays forgotten even if faces are later turned off and on again (turning faces off keeps the forget list).</div>
                             <div>Their photos and videos stay, and so does {name} in People (voice, memories).</div>
+                            {person.merged_warning && <div><strong>{person.merged_warning}</strong></div>}
+                            <div>Faces filed under {name} are forgotten, including any of someone else’s put together with them. Faces that look very like theirs are removed too, which can include a close relative’s.</div>
                             <div>This can’t be undone.</div>
                           </>
                         ),
@@ -1099,7 +1200,7 @@ const PhotosPeople = ({ rest }) => {
           </div>
         )}
         {back && <div className="faces-row">{back}</div>}
-        {view.at === 'home' && <FacesOverview admin={admin} go={go}/>}
+        {view.at === 'home' && <FacesOverview admin={admin} go={go} fire={fire}/>}
         {view.at === 'hidden' && (admin ? <FacesHidden go={go} fire={fire}/> : <div className="photos-muted">only an admin sees hidden groups</div>)}
         {view.at === 'group' && <FacesGroup key={`g${view.id}`} id={view.id} admin={admin} go={go} fire={fire}/>}
         {view.at === 'person' && <FacesPerson key={`p${view.id}`} id={view.id} admin={admin} go={go} fire={fire}/>}

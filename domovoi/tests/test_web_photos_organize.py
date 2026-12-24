@@ -217,7 +217,8 @@ def test_the_timeline_reads_the_timeline_with_memories_and_the_month_jump(driven
     assert any(h.startswith("/api/photos/timeline") for h in o["hooks"])
     assert not any(h.startswith("/api/media/search") for h in o["hooks"])
     assert "On this day" in o["blob"] and "3 years ago · Snow day" in o["blob"]
-    assert o["selects"] == 1 and "December 2023 (4)" in o["blob"]
+    # The order and the month jump.
+    assert o["selects"] == 2 and "December 2023 (4)" in o["blob"]
     assert {"#photos", "#photos/favorites", "#photos/albums"} <= set(o["hrefs"])
 
 

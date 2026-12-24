@@ -46,7 +46,12 @@ newest first, before any has been looked at (videos, a phone's clips in
 Pictures among them, are on the Videos page); a tile shows the picture
 and its date only, and a line on top says how many are done.
 Descriptions, places and people (in a photo's details) and search by what
-is in them fill in as it goes. While a
+is in them fill in as it goes. The small pictures of the newest 2,000 photos
+are made ahead of time, one at a time and only while nobody is waiting for
+a picture, so the page opens quickly; older ones are made as you scroll to
+them. Settings → Chat & AI → Photos and videos says how far that is and can
+pause it; it also waits while someone is talking to Domovoi, music is
+playing in a room, a video is being watched or the AI models are working. While a
 backlog is left, Home shows a small chip, "Understanding your photos: 3,210
 of 20,000", that opens the same card.
 
@@ -186,6 +191,21 @@ and video already looked at.
   pauses whenever someone speaks.
 - Domovoi never exports face data; it is only in a database backup.
 
+**Same person?** Before anyone is named, one person can end up as several
+groups. People shows pairs that look alike, but not alike enough for
+Domovoi to join them itself: **Yes, same person** puts them together,
+**No** stops it asking about that pair. After a merge the message offers
+**Undo**. Faces you put together stay together when Domovoi regroups at
+night. A pair with a named person in it is shown to an admin only. Two
+faces in the same picture are never asked about.
+
+Forget and delete act on the faces filed under that person now; they do
+not undo a merge. Faces that were put together with someone else's are
+forgotten with that person, so if two different people were put together,
+press **Undo** (or split them) first. Forgetting someone also removes faces
+that look very like theirs, which can include a close relative's. Deleting a
+person makes their faces unnamed; **Forget face** is what removes them.
+
 ## Places
 
 Where a photo was taken says where you live and travel, so places are **off
@@ -205,7 +225,10 @@ by default** and an admin turns on **Use photo locations**.
 
 Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places**.
 
-- **Timeline:** every photo by the date it was taken, newest first.
+- **Timeline:** every photo by the date it was taken. **Order** picks
+  newest or oldest first, and the browser remembers it (as it does the
+  order chosen on the Videos and Music pages); a search shows best matches
+  first.
   Photos only: videos, phone camera clips included, are on the Videos
   page, and can't be hearted or put in an album. **Jump to** picks a month. The search box still finds them by
   words and times.

@@ -317,13 +317,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The poster and thumbnail worker (web/backend/api/media_thumbs.py):
     # "ready" goes out on the state socket; the failure marks written
     # before the worker are cleared once. Never fatal.
-    from web.backend.api import media_thumbs
+    from web.backend.api import media_thumbs, thumb_prefetch
 
     media_thumbs.WORKER.on_ready = broadcaster.broadcast
     try:
         await media_thumbs.boot()
     except Exception as e:  # noqa: BLE001 — a cache folder must not stop boot
         log.warning("media thumbs boot hook raised: %s", e)
+
+    # The newest photos' thumbnails, made ahead of anyone asking
+    # (web/backend/api/thumb_prefetch.py). Not under stubs.
+    if not settings.use_stubs:
+        thumb_prefetch.start()
 
     # ── Plugin host boot (design §5.1) ───────────────────────────────
     # 1. Install the web-process import guard: after this point, no NEW
@@ -390,6 +395,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         smart_memory.set_mode_reader(None)
         await short_address.SERVICE.stop()
         await chat_doc_jobs.shutdown()
+        await thumb_prefetch.stop()
         await chat_api.stop_unsent_sweeper()
         await claim_requests_api.stop_sweeper()
         # Co-editing rooms: last edits to Postgres, a version kept, sockets

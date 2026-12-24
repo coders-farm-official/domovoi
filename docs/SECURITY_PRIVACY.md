@@ -4016,6 +4016,43 @@ and videos → Recognize faces). The code is
   a person (the admin's delete, or voice "forget me") deletes their
   groups, and their faces become unnamed: no confirmation is kept on a
   face of nobody.
+* **The face tiles' small pictures** (`image_thumbs/faces/`, beside the
+  photo thumbnails, on the server only; a house backup leaves thumbnails
+  out). A square of the photo around one face, made when the People page
+  shows it, served to the household tier only and never to a shared
+  screen, and re-checked by the browser every time. A household device can
+  ask for the picture of any face by its number (it may already open the
+  photo the face is in), except a hidden group's: those are an admin's.
+  All of them are deleted when a face is forgotten or faces are turned off;
+  one whose face is gone for any other reason (a photo deleted, excluded or
+  looked at again) is deleted within a quarter of an hour of Domovoi
+  noticing, while the server is running.
+* **Merges that can be undone** (`household_settings`,
+  `media_faces_merges`): for a day, at most the last 200 that touched a named
+  or hidden group and the last 200 others, which faces and groups a merge
+  changed, and whose each face was, by number only (after a forget or
+  delete, still whose the faces filed elsewhere were), for up to a day;
+  deleted within a quarter of an hour after the day ends, while the server
+  is running, and all of them with faces off.
+* **Forgetting or deleting someone whose faces were put together with
+  someone else's.** "Forget my face" and deleting a person act on the faces
+  filed under that person now; they do not follow or undo a merge. So
+  **faces that were put together with someone else's are forgotten with
+  that person**, and faces of theirs filed under somebody else stay. For a
+  day after a merge of two named people the house says so: forgetting the
+  person who now holds both warns first and needs a yes, and forgetting or
+  deleting the one merged in says their faces are filed under the other (to
+  forget those too: split them off, name them, forget again; this is about
+  Forget, not Delete). Forgetting the person who holds both may make the
+  forget list remember the other person's face instead of theirs. After a
+  day there is no record.
+  Once someone is forgotten or deleted, no merge that names them can be
+  undone. Forgetting someone also removes faces that look very like theirs,
+  which can include a close relative's.
+* **A browser keeps grid thumbnails.** The small pictures in the Photos grid
+  are cached by the browser for up to a year, so on a shared computer one can
+  stay in that browser's cache after the photo is deleted; clearing the
+  browser's cache removes it.
 
 ## Photo locations
 

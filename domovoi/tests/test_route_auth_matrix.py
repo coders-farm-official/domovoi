@@ -620,6 +620,7 @@ HOUSEHOLD_STATE_READS: dict[tuple[str, str], str] = {
     ("web", "/api/faces/status"): "whether faces are on, and how many faces and people",
     ("web", "/api/faces/people"): "the people with faces, and the unnamed groups",
     ("web", "/api/faces/hidden"): "the hidden (strangers') groups; admin inside",
+    ("web", "/api/faces/suggestions"): "which face groups look alike, with their faces",
     ("web", "/api/faces/groups/{group_id}"): "one group's faces: which photos, where in them",
     ("web", "/api/faces/people/{person_id}/items"): "every photo and video a person is in",
     ("web", "/api/faces/denylist"): "the forgotten faces' ids and dates; admin inside",
@@ -640,6 +641,8 @@ FACES_DEVICE_WRITES = [
     ("POST", "/api/faces/face/{face_id}/not-this-person"),
     ("POST", "/api/faces/merge"),
     ("POST", "/api/faces/split"),
+    ("POST", "/api/faces/not-same"),
+    ("POST", "/api/faces/merge/undo"),                      # admin inside
     ("POST", "/api/faces/people/{person_id}/forget"),
     ("DELETE", "/api/faces/denylist/{entry_id}"),           # admin inside
 ]
@@ -657,10 +660,16 @@ def test_faces_writes_are_the_device_tier_and_refuse_shared_screens(method, path
     assert faces_api.refuse_shared_screen in calls
 
 
+#: The face pictures an <img> loads: the media gate (test_media_cookie.py),
+#: which is the household read plus the dashboard's cookie.
+FACES_MEDIA_READS = {"/api/faces/face/{face_id}/thumb"}
+
+
 def test_every_faces_route_is_on_a_faces_list() -> None:
     from web.backend.api import faces as faces_api
 
     reads = {p for (a, p) in HOUSEHOLD_STATE_READS if p.startswith("/api/faces")}
+    reads |= FACES_MEDIA_READS
     writes = {p for _m, p in FACES_DEVICE_WRITES}
     for app_label, method, path, dep in ROUTES:
         if app_label != "web" or not path.startswith("/api/faces"):
