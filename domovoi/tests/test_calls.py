@@ -1782,3 +1782,23 @@ async def test_forget_me_removes_that_persons_finished_calls(db_session):
     assert counts["call_log"] == 2
     left = {r[0] for r in (await db_session.execute(text("SELECT id FROM dropin_calls"))).all()}
     assert left == {mom_live, dad_done} and not {mom_done, mom_called} & left
+
+
+@requires_db
+async def test_ask_first_never_creates_a_room(db_session):
+    """CORE-25's rule on the other write that could make a room up."""
+    from domovoi.db.repositories import RoomsRepository
+
+    from httpx import ASGITransport, AsyncClient
+
+    from web.backend.main import app as web_app
+
+    async with session_scope() as s:
+        await admin_auth.set_password(s, "correct-horse-battery")
+        session = await admin_auth.create_session(s, "test")
+    admin = {"Authorization": f"Bearer {session}", "X-Requested-With": "domovoi-tests"}
+    async with AsyncClient(transport=ASGITransport(app=web_app), base_url="http://test") as c:
+        r = await c.put("/api/calls/rooms/ballroom", json={"ask_first": True}, headers=admin)
+        assert r.status_code == 404, r.text
+    async with session_scope() as s:
+        assert await RoomsRepository(s).get("ballroom") is None

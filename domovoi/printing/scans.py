@@ -395,7 +395,8 @@ MAX_SCAN_PIXELS = 90_000_000
 def _thumb(jpeg: bytes, n: int) -> dict[str, Any]:
     from PIL import Image
 
-    with Image.open(io.BytesIO(jpeg)) as im:
+    # Only the JPEG parser sees what a scanner sends.
+    with Image.open(io.BytesIO(jpeg), formats=("JPEG",)) as im:
         if im.format != "JPEG" or im.width * im.height > MAX_SCAN_PIXELS:
             raise ValueError("not a JPEG page of a sane size")
         im.draft("RGB", (300, 400))
