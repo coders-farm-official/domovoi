@@ -198,6 +198,10 @@ public final class PlayerModel {
     /// The room's last reading, with the phone's clock on it. Nil on this
     /// phone, and nil for a room that has not answered yet.
     public private(set) var roomReading: PlayerRoomReading?
+
+    /// Which room readings may be shown (``RoomReadOrder``): one asked for
+    /// before a newer one was shown, or before a press, is dropped.
+    private var readOrder = RoomReadOrder()
     public private(set) var sleepRemainingSec: Int?
     /// The last refusal, in the person's words. Taken by the screen, as
     /// ``MusicQueueModel/toast`` is.
@@ -1530,7 +1534,8 @@ public final class PlayerModel {
     private func castToRoom(_ room: String, gen: Int) async -> PlayerCastOutcome {
         let from = target.roomID
         if let from {
-            if let fresh = await readRoom(from) { roomReading = fresh }
+            let seq = readOrder.ask()
+            if let fresh = await readRoom(from), readOrder.accept(seq) { roomReading = fresh }
             // Read after await: a play here while that read was in flight wins.
             guard playHereGen == gen else { return .superseded(room: room) }
         }
@@ -1670,8 +1675,23 @@ public final class PlayerModel {
             partIndex = 0
             positionSec = Double(plan.startSec)
         }
-        // A reading of the room being left says nothing about this one.
-        if roomReading?.roomID != room { roomReading = nil }
+        // A reading of the room being left says nothing about this one. A row
+        // picked in the room it is already playing is read as the picked song
+        // at once, and anything asked for before the pick is dropped: the room
+        // takes the jump, the next reading has not come yet.
+        if let old = roomReading, old.roomID == room,
+           plan.startIndex >= 0, plan.startIndex < queue.count {
+            let first = queue[plan.startIndex]
+            roomReading = PlayerRoomReading(
+                roomID: room, state: startPaused ? "pause" : "play",
+                title: first.title, artist: first.artist,
+                elapsedSec: Double(plan.startSec), durationSec: first.durationSec,
+                trackID: first.itemID, readAtMs: clock.nowMs, group: old.group
+            )
+            readOrder.pressed()
+        } else if roomReading?.roomID != room {
+            roomReading = nil
+        }
         target = .room(room)
         startPoll(room)
         refreshNowPlaying()
@@ -1688,13 +1708,17 @@ public final class PlayerModel {
     /// Fire and forget (`PlayerController.kt:654`).
     private func roomAction(_ action: String, _ room: String) {
         let client = self.client
+        // A press: a reading asked for before it describes the room before it.
+        readOrder.pressed()
         Task { @MainActor [weak self] in
             do throws(DomovoiError) {
                 try await client.send(method: "POST", path: Self.roomActionPath(action, room))
+                guard let seq = self?.readOrder.ask() else { return }
                 if let fresh = await self?.readRoom(room) {
                     // Read after await: a reading for a room this phone is no
-                    // longer pointed at is dropped, not shown.
-                    guard self?.target.roomID == room else { return }
+                    // longer pointed at is dropped, not shown, and so is one
+                    // a newer reading has already replaced.
+                    guard self?.target.roomID == room, self?.readOrder.accept(seq) == true else { return }
                     self?.roomReading = fresh
                     self?.refreshNowPlaying()
                 }
@@ -1778,11 +1802,13 @@ public final class PlayerModel {
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                let seq = self.readOrder.ask()
                 if let reading = await self.readRoom(room) {
                     // A poll that lands after the cast moved on is **dropped**
                     // (`:914`) — read after await, with the room captured
-                    // before it.
-                    if self.target.roomID == room {
+                    // before it — and so is one older than a press or than a
+                    // reading already shown.
+                    if !Task.isCancelled, self.target.roomID == room, self.readOrder.accept(seq) {
                         self.roomReading = reading
                         self.refreshNowPlaying()
                     }
@@ -1794,6 +1820,7 @@ public final class PlayerModel {
     }
 
     private func stopPoll() {
+        readOrder.pressed()
         pollTask?.cancel()
         pollTask = nil
     }

@@ -97,6 +97,23 @@ public final class MusicLocalQueueModel {
 
     public var target: MusicPlayTarget { engine?.target ?? .local }
 
+    /// What the head, the clock and the queue draw. While casting it is the
+    /// song the **room** is playing (``castPlayerFace(queue:index:castingTo:remote:)``);
+    /// `current` and `index` are then only where this phone's queue was sent
+    /// from.
+    public var face: CastPlayerFace {
+        castPlayerFace(queue: queue, index: index, castingTo: castingTo, remote: engine?.remote)
+    }
+
+    /// The queue row marked as playing: the room's song's row while casting
+    /// (-1 when the queue does not hold it), `index` otherwise.
+    public var playingRow: Int {
+        guard castingTo != nil else { return index }
+        return castPlayingRow(queue: queue, index: index, remote: engine?.remote.flatMap {
+            $0.roomID == castingTo ? $0 : nil
+        })
+    }
+
     /// The room this queue is being cast to, or nil for this phone.
     public var castingTo: String? { target.roomID }
 

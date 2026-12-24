@@ -164,9 +164,10 @@ public enum MusicCastPlanner {
             return plan(queue, index: index, positionSec: positionSec)
         }
         let reading = remote.flatMap { $0.roomID == roomID ? $0 : nil }
-        let at = followRoom(queue, index: index, roomTitle: reading?.title)
-        let position = (reading != nil && queue.indices.contains(at)
-            && queue[at].title == reading?.title) ? (reading?.elapsedSec ?? 0) : 0
+        let at = followRoom(queue, index: index, roomTitle: reading?.title, roomTrackID: reading?.trackID)
+        let onIt = reading != nil && queue.indices.contains(at)
+            && isRoomSong(queue[at], title: reading?.title, trackID: reading?.trackID)
+        let position = onIt ? (reading?.elapsedSec ?? 0) : 0
         return plan(queue, index: at, positionSec: position)
     }
 
@@ -182,37 +183,21 @@ public enum MusicCastPlanner {
         return Int(whole)
     }
 
-    /// Where a room that is already playing this queue has got to
-    /// (`CastPlan.kt:118`).
-    ///
-    /// The phone stops following the queue once it casts — the room advances
-    /// on its own and reports only a title — so a cast from one room to
-    /// another starts from the first **library** entry at or after `index`
-    /// whose title is `roomTitle`. `index` itself when the title is unknown or
-    /// is not found.
+    /// Where a room that is already playing this queue has got to: the row
+    /// holding the room's song (``roomRow(in:index:title:trackID:)``): by
+    /// library id, by title only for a reading that names no track; `index` or
+    /// the first after it, else the last before it. `index` itself when the
+    /// song is unknown or not in the queue.
     public static func followRoom(
         _ queue: [MusicPlayerItem],
         index: Int,
-        roomTitle: String?
+        roomTitle: String?,
+        roomTrackID: Int64? = nil
     ) -> Int {
-        guard
-            let roomTitle,
-            !roomTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            !queue.isEmpty
-        else { return index }
-        let from = min(max(index, 0), queue.count - 1)
-        for position in from..<queue.count {
-            let item = queue[position]
-            if item.kind == .library, item.title == roomTitle { return position }
-        }
-        return index
+        let at = roomRow(in: queue, index: index, title: roomTitle, trackID: roomTrackID)
+        return at >= 0 ? at : index
     }
 
-    /// Why `plan` sends nothing, in words for the person; nil when it sends
-    /// something (`CastPlan.kt:131`).
-    ///
-    /// Each of these used to switch the player to the room anyway, which is
-    /// how a silent room came to read "casting to office".
     public static func refusal(_ plan: MusicCastPlan) -> String? {
         if plan.castable { return nil }
         if plan.phoneOnly > 0, plan.notInLibrary == 0 {
@@ -315,9 +300,9 @@ public enum MusicCastPlanner {
         remote: MusicRemoteNowPlaying?
     ) -> MusicCastHandBack {
         guard !queue.isEmpty else { return MusicCastHandBack(index: index, positionSec: nil) }
-        let at = followRoom(queue, index: index, roomTitle: remote?.title)
+        let at = followRoom(queue, index: index, roomTitle: remote?.title, roomTrackID: remote?.trackID)
         let item = queue.indices.contains(at) ? queue[at] : nil
-        let onIt = remote != nil && item?.kind == .library && item?.title == remote?.title
+        let onIt = remote != nil && isRoomSong(item, title: remote?.title, trackID: remote?.trackID)
         let position: Double? = onIt
             ? remote.flatMap { $0.elapsedSec.isFinite ? max(0, $0.elapsedSec) : nil }
             : nil

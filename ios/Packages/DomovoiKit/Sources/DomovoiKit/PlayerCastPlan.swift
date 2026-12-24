@@ -122,8 +122,9 @@ public enum PlayerCastPlanner {
     ) -> PlayerCastPlan {
         guard let room = target.roomID else { return plan(queue: queue, index: index, positionSec: positionSec) }
         let r = reading.flatMap { $0.roomID == room ? $0 : nil }
-        let at = followRoom(queue: queue, index: index, roomTitle: r?.title)
-        let onIt = at >= 0 && at < queue.count && queue[at].title == r?.title
+        let at = followRoom(queue: queue, index: index, roomTitle: r?.title, roomTrackID: r?.trackID)
+        let onIt = r != nil && at >= 0 && at < queue.count
+            && isRoomSong(queue[at], title: r?.title, trackID: r?.trackID)
         let pos = (r != nil && onIt) ? r!.elapsedSec : 0
         return plan(queue: queue, index: at, positionSec: pos)
     }
@@ -135,27 +136,34 @@ public enum PlayerCastPlanner {
         return s < minResumeSec ? 0 : s
     }
 
-    /// Where a room that is already playing this queue has got to
-    /// (`CastPlan.kt:119`).
-    ///
-    /// The phone stops following the queue once it casts — the room advances
-    /// on its own and reports only a **title** — so a cast from one room to
-    /// another starts from the first *library* item at or after `index` whose
-    /// title is `roomTitle`. `index` itself when the title is unknown or not
-    /// found.
-    public static func followRoom(queue: [PlayerItem], index: Int, roomTitle: String?) -> Int {
-        guard let roomTitle, !roomTitle.trimmingCharacters(in: .whitespaces).isEmpty,
-              !queue.isEmpty else { return index }
+    /// The row holding the room's song: `index` or the first after it, else the
+    /// last before it; -1 when no library row is it (`CastPlanner.roomRow`).
+    static func roomRow(queue: [PlayerItem], index: Int, title: String?, trackID: Int64?) -> Int {
+        guard !queue.isEmpty else { return -1 }
         let from = min(max(index, 0), queue.count - 1)
-        for i in from..<queue.count where queue[i].kind == .library && queue[i].title == roomTitle {
-            return i
-        }
-        return index
+        for i in from..<queue.count where isRoomSong(queue[i], title: title, trackID: trackID) { return i }
+        for i in stride(from: from - 1, through: 0, by: -1)
+        where isRoomSong(queue[i], title: title, trackID: trackID) { return i }
+        return -1
     }
 
-    /// Why `plan` sends nothing, in words for the person; nil when it sends
-    /// something (`CastPlan.kt:133`). Each of these used to switch the player
-    /// to the room anyway.
+    /// By library id; by title only for a reading that names no track.
+    static func isRoomSong(_ item: PlayerItem?, title: String?, trackID: Int64?) -> Bool {
+        guard let item, item.kind == .library else { return false }
+        if let trackID { return item.itemID == trackID }
+        guard let title, !title.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        return item.title == title
+    }
+
+    /// Where a room that is already playing this queue has got to; `index`
+    /// itself when its song is unknown or not in the queue.
+    public static func followRoom(
+        queue: [PlayerItem], index: Int, roomTitle: String?, roomTrackID: Int64? = nil
+    ) -> Int {
+        let at = roomRow(queue: queue, index: index, title: roomTitle, trackID: roomTrackID)
+        return at >= 0 ? at : index
+    }
+
     public static func refusal(_ plan: PlayerCastPlan) -> String? {
         if plan.castable { return nil }
         if plan.phoneOnly > 0 && plan.notInLibrary == 0 { return PlayerStrings.castRefusalPhoneOnly }
@@ -233,9 +241,9 @@ public enum PlayerCastPlanner {
         reading: PlayerRoomReading?
     ) -> PlayerHandBack {
         guard !queue.isEmpty else { return PlayerHandBack(index: index, positionSec: nil) }
-        let at = followRoom(queue: queue, index: index, roomTitle: reading?.title)
+        let at = followRoom(queue: queue, index: index, roomTitle: reading?.title, roomTrackID: reading?.trackID)
         let item = (at >= 0 && at < queue.count) ? queue[at] : nil
-        let onIt = reading != nil && item?.kind == .library && item?.title == reading?.title
+        let onIt = reading != nil && isRoomSong(item, title: reading?.title, trackID: reading?.trackID)
         var pos: Double?
         if onIt, let elapsed = reading?.elapsedSec, elapsed.isFinite {
             pos = max(elapsed, 0)
