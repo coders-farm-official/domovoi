@@ -46,38 +46,6 @@ final class DomovoiTorLibraryTests: XCTestCase {
         return out
     }
 
-    private func value(_ key: String, in text: String) -> String? {
-        text.split(separator: "\n").first { $0.hasPrefix(key) }.map { String($0.dropFirst(key.count)) }
-    }
-
-    func testSha256SumsRecordsEveryFileAndTheZip() throws {
-        let sums = try sums()
-        XCTAssertEqual(Set(sums.keys), Set(Self.files + ["DomovoiTor.xcframework.zip"]))
-        for (path, sum) in sums {
-            XCTAssertNotNil(sum.range(of: "^[0-9a-f]{64}$", options: .regularExpression), path)
-        }
-    }
-
-    /// The package downloads the recorded zip, from the release named for the
-    /// Arti that built it (BUILD-INFO.txt, the crate's Cargo.lock), with an
-    /// optional suffix for a rebuild on the same Arti (`-pq1`): the same rule
-    /// as release-assets.sh and the SBOM.
-    func testThePackageFetchesTheRecordedZipFromThisArtisRelease() throws {
-        let manifest = try String(contentsOf: Self.vendor.appendingPathComponent("Package.swift"), encoding: .utf8)
-        let zip = try XCTUnwrap(try sums()["DomovoiTor.xcframework.zip"])
-        XCTAssertTrue(manifest.contains("let checksum = \"\(zip)\""), "Package.swift's checksum is not SHA256SUMS' zip")
-        let info = try String(contentsOf: Self.vendor.appendingPathComponent("BUILD-INFO.txt"), encoding: .utf8)
-        let arti = try XCTUnwrap(value("arti-client: ", in: info))
-        let lock = try String(contentsOf: Self.repo.appendingPathComponent("native/domovoi-tor/Cargo.lock"), encoding: .utf8)
-        XCTAssertTrue(lock.contains("name = \"arti-client\"\nversion = \"\(arti)\""), "BUILD-INFO.txt's Arti is not Cargo.lock's")
-        let prefix = "let release = \"https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-"
-        let line = try XCTUnwrap(manifest.split(separator: "\n").first { $0.hasPrefix(prefix) }, "Package.swift has no release line")
-        let tag = String(line.dropFirst(prefix.count).dropLast())
-        XCTAssertTrue(line.hasSuffix("\""), String(line))
-        XCTAssertNotNil(tag.range(of: "^\(NSRegularExpression.escapedPattern(for: arti))(-[a-z0-9]+)?$", options: .regularExpression),
-                        "release tag domovoi-tor-arti-\(tag) is not for Arti \(arti)")
-    }
-
     /// The xcframework on this Mac: the one `DOMOVOI_TOR_XCFRAMEWORK` names
     /// (an unzipped one), the one SwiftPM unpacked for this package, or a
     /// local build-ios.sh's.

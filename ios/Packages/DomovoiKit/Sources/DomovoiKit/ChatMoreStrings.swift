@@ -429,7 +429,8 @@ public enum ChatMoreStrings {
     /// The Kotlin composes it: two literals, then
     /// `DocExtract.ACCEPTS` (`DocExtract.kt:70`) and a full stop. The
     /// documents clause here is that constant's own words, and
-    /// `ChatMoreStringsTests` checks all three pieces separately for that
+    /// `domovoi/tests/test_ios_words_match_android.py`
+    /// checks all three pieces separately for that
     /// reason.
     ///
     /// Nothing in this app draws it yet — there is no paperclip

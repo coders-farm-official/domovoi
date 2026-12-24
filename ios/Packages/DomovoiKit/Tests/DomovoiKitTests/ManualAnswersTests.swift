@@ -156,7 +156,7 @@ final class ManualAnswersTests: XCTestCase {
     /// **This pins the numbers only.** That the view builds its two
     /// `Animation`s from them, puts the glide on the stage keyed on the focus,
     /// cuts under Reduce Motion and moves the camera as three numbers is
-    /// `ManualMotionSourceTests`' — revision 1's verifier sabotaged all of
+    /// `domovoi/tests/test_ios_source_rules.py` — revision 1's verifier sabotaged all of
     /// that with this case green.
     func testTheGlideIsAndroids() {
         XCTAssertEqual(0.28, ManualGlide.duration, accuracy: 1e-9, "MOVE_MS")

@@ -274,7 +274,7 @@ extension StubHouseUITests {
     /// would pass a width reading.
     ///
     /// It says nothing about the ordinary sizes, where the word is drawn and
-    /// should be: that half is `ShellBackButtonWordTests`, which reads the
+    /// should be: that half is `domovoi/tests/test_ios_source_rules.py`, which reads the
     /// rule and the one line of `ShellScrollAwayChrome.body` that applies it.
     @MainActor
     func testShell_TheBackButtonDropsItsWordAtTheLargestTypeSize() throws {
@@ -574,7 +574,7 @@ extension StubHouseUITests {
     /// content }`: at AX5 the shell a fresh install lands on has no large
     /// title and no toolbar pill, and `drawsBarAboveTheStack` is false there
     /// too, so there is no `ShellTopBar` either. **ShellFold ran 29 of 29
-    /// green against it.** `ShellFoldViewBodyTests`' one reading of this file
+    /// green against it.** `domovoi/tests/test_ios_source_rules.py`'s one reading of this file
     /// (`localShell.contains("drawn: true")`) is satisfied by the
     /// `forHeader(drawn: true, …)` call that computes the gate, not by the
     /// modifier, so the package half cannot close it.

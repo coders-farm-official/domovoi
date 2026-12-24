@@ -169,7 +169,7 @@ public enum RoomStatusText {
     // A room is a place; this phone is one device in it. The phone says the
     // room's NAME ("This phone is in the Kitchen") and never its id, and it
     // never says "satellite": that word is for the dashboard's admin pages
-    // (`RoomModeSourcesTests` reads this folder for it).
+    // (`domovoi/tests/test_ios_source_rules.py` reads this folder for it).
 
     /// Settings → Rooms' card and the explainer's heading (`ENTRY_TITLE`).
     /// "phone" on an iPad too: the app says "this phone" everywhere and has

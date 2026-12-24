@@ -203,7 +203,7 @@ extension UITextField {
     /// SwiftUI's grey apart from a chosen colour would mean matching SwiftUI's
     /// exact colour object, which no train has measured, so it is not tried.
     /// The rule is ``HintInk/inkingTheWholeHint(_:key:ink:)`` so that
-    /// `HintInkPlaceholderTests` reads it — and reads that this setter calls
+    /// `domovoi/tests/test_ios_source_rules.py` reads it — and reads that this setter calls
     /// it — on the Mac with no Simulator; `testShell_TheHintInkIsReadable` is
     /// the pixel reading.
     ///

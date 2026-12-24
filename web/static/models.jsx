@@ -124,7 +124,7 @@ const HardwarePanel = ({ data, loading, onMac = false }) => {
           </div>
         ) : gpus.length === 0 ? (
           <div style={{ fontSize: 12, color: 'var(--fg-faint)' }}>
-            Domovoi can't read a graphics card's memory on this server, so the models below show their size instead of whether they fit.
+            {(data && data.other_gpu_note) ? `${data.other_gpu_note} ` : ''}Domovoi can't read a graphics card's memory on this server, so the models below show their size instead of whether they fit.
           </div>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 10 }}>

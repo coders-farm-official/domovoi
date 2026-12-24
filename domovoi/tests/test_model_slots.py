@@ -310,6 +310,28 @@ def test_headroom_on_the_graphics_card():
     assert decide(_m(loaded=gpu, server_slots=1, gpu_free_mib=8 * GIB)).slots == 2
 
 
+def test_a_card_that_cant_hold_both_voice_models_doesnt_keep_four():
+    """12 GB card, the installer's 4: only the 9 GB routing model is loaded
+    (with 4 windows); the 2 GB answer model and its windows don't fit beside
+    it, so the two would swap on every turn."""
+    routing = {"qwen2.5:14b": (11 * GIB, 11 * GIB)}
+    short = dict(loaded=routing, unloaded_weights_mib=2 * GIB, slot_mib=2304, server_slots=4)
+    d = decide(_m(gpu_free_mib=1 * GIB, **short))
+    assert (d.slots, d.line) == (1, "1 at a time: not enough memory")
+    # The other one loaded instead: the big one isn't, and doesn't fit either.
+    answers = {"llama3.2:3b": (6 * GIB, 6 * GIB)}
+    assert decide(_m(loaded=answers, unloaded_weights_mib=9 * GIB, slot_mib=2304, server_slots=4,
+                     gpu_free_mib=6 * GIB)).slots == 1
+    # A 24 GB card with room for both keeps its 4.
+    assert decide(_m(loaded=routing, unloaded_weights_mib=2 * GIB, slot_mib=2304, server_slots=4,
+                     gpu_free_mib=12 * GIB)).slots == 4
+    # At 1 already, the missing model still counts before going up.
+    assert decide(_m(loaded=routing, unloaded_weights_mib=2 * GIB, slot_mib=2304, server_slots=1,
+                     gpu_free_mib=5 * GIB)).slots == 1
+    # Nothing to tell from (no nvidia-smi): the number is left alone.
+    assert decide(_m(gpu_free_mib=None, **short)).slots == 4
+
+
 def test_keeping_a_number_needs_less_than_raising_to_it():
     # 2 already applied: kept with the smaller reserve.
     assert decide(_m(mem_available_mib=2200, server_slots=2)).slots == 2
