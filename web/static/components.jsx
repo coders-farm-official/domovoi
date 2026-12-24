@@ -506,6 +506,56 @@ const announceInternetChange = (access) => {
   catch { /* no CustomEvent (old browser, test sandbox) — the set() above is enough */ }
 };
 
+/* ── The player's queue follows the song playing ────────────────────────
+ * The same rule as the Android app (PlayerSheetLayout.queueFollows): when
+ * the song changes and its row is out of view, the list moves to it, one
+ * row kept above. Never while they hold a row or are in the search box,
+ * nor after they scrolled the list themselves until it is shown again or
+ * has been left alone for QUEUE_FOLLOW_PAUSE_MS. Only the
+ * list's own box scrolls: scrollIntoView would move the whole player and
+ * push the buttons off a phone's screen. */
+const QUEUE_SCROLL_BOXES = '.q-panel-body, .q-panel .q-room-view, .mp-panel';
+const _QUEUE_SCROLL_KEYS = ['PageUp', 'PageDown', 'Home', 'End'];
+/* How long a scrolled list stays put after the person's last touch (the
+ * phone apps wait as long). */
+const QUEUE_FOLLOW_PAUSE_MS = 20000;
+const useQueueFollow = (rowRef, playingKey, playingRow, dragFrom) => {
+  const touchedAt = React.useRef(null);   // the last scroll by hand
+  const watched = React.useRef(null);   // { box, off }
+  React.useEffect(() => () => { if (watched.current) watched.current.off(); }, []);
+  React.useEffect(() => {
+    const row = rowRef.current;
+    if (playingKey == null || !row || typeof row.closest !== 'function') return;
+    const box = row.closest(QUEUE_SCROLL_BOXES);
+    if (!box) return;
+    if (!watched.current || watched.current.box !== box) {
+      if (watched.current) watched.current.off();
+      const mark = () => { touchedAt.current = Date.now(); };
+      // A press on the box itself is a press on its scrollbar.
+      const press = (e) => { if (e.target === box) mark(); };
+      const key = (e) => { if (_QUEUE_SCROLL_KEYS.includes(e.key)) mark(); };
+      // The 20 s run from the finger lifting; a tap on an unscrolled list is
+      // not a scroll.
+      const lift = () => { if (touchedAt.current != null) mark(); };
+      const on = [['wheel', mark], ['touchmove', mark], ['touchend', lift], ['pointerdown', press],
+        ['pointerup', press], ['keydown', key]];
+      on.forEach(([type, fn]) => box.addEventListener(type, fn, { passive: true }));
+      watched.current = { box, off: () => on.forEach(([type, fn]) => box.removeEventListener(type, fn)) };
+    }
+    if (dragFrom.current != null) return;
+    if (touchedAt.current != null && Date.now() - touchedAt.current < QUEUE_FOLLOW_PAUSE_MS) return;
+    const at = typeof document !== 'undefined' ? document.activeElement : null;
+    if (at && at.classList && at.classList.contains('mp-q-search')) return;
+    const b = box.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (r.top >= b.top && r.bottom <= b.bottom) return;
+    // The rects are scaled while the player is still opening.
+    const scale = (box.offsetHeight && b.height / box.offsetHeight) || 1;
+    // Near the top the list goes to the top, head and all.
+    box.scrollTop = playingRow <= 2 ? 0 : box.scrollTop + (r.top - b.top - r.height) / scale;
+  }, [playingKey, playingRow]); // eslint-disable-line
+};
+
 /* ── Addresses: a hash route per page, and per tab ───────────────────
  *
  * #<page> opens a page on its default tab, as it always has. Since
@@ -5888,5 +5938,5 @@ Object.assign(window, {
   DeviceTokenNotice, deviceTokenNoticeText, tokenWaitClock,
   VoiceMatchLine, voiceMatchText,
   upNextBasis, roomQueuePath, roomPlayEntry, roomUpNextRows, roomUpNextBasis, roomUpNextLine, roomSaveNote,
-  QueueGrip, QueueSectionHead, SongRowMenu,
+  QueueGrip, QueueSectionHead, useQueueFollow, SongRowMenu,
 });

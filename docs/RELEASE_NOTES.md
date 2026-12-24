@@ -6,6 +6,13 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Skipping a song in the full player no longer jumps about** (Android app
+  and the dashboard's player). The screen keeps its size and the tab you
+  were on, Play doesn't flash while the next song loads, and the new song
+  never shows the last song's time. The queue now moves along to the song
+  playing. It waits while you are dragging a song or typing in its search
+  box, and for 20 seconds after you scroll it yourself. The Android change
+  comes with the next app release.
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with
   "couldn't be drawn for printing".
 

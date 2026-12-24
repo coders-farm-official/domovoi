@@ -775,8 +775,12 @@ const PlaybackProvider = ({ children }) => {
   const [queue, setQueue] = React.useState([]);
   const [index, setIndex] = React.useState(-1);
   const [status, setStatus] = React.useState('stopped'); // playing|paused|loading|stopped
-  const [positionSec, setPositionSec] = React.useState(0);
-  const [durationSec, setDurationSec] = React.useState(0);
+  // Where the song is and how long it is, with the queue item (`uid`) the
+  // numbers were read for. Shown only for that item: the title changes the
+  // moment the index does, the new file's length arrives later.
+  const [times, setTimes] = React.useState({ uid: null, pos: 0, dur: 0 });
+  const readTimes = (uid, pos, dur) => setTimes((t) => (
+    t.uid === uid && t.pos === pos && t.dur === dur ? t : { uid, pos, dur }));
   const [buffered, setBuffered] = React.useState(0);
   const [volume, setVolumeState] = React.useState(() => {
     try { return _playerStartVolume(localStorage.getItem('domovoi-player-volume')); }
@@ -833,6 +837,9 @@ const PlaybackProvider = ({ children }) => {
   }, []);
 
   const current = index >= 0 && index < queue.length ? queue[index] : null;
+  const timesAreCurrent = !!current && times.uid === current.uid;
+  const positionSec = timesAreCurrent ? times.pos : 0;
+  const durationSec = timesAreCurrent ? times.dur : 0;
 
   // ── Up next (the session this browser's queue is following) ─────────
   // null: none. Else { id, mode, autoplay, person, seed, haveThrough,
@@ -978,6 +985,7 @@ const PlaybackProvider = ({ children }) => {
     if (!g || !item) return;
     if (g.ctx.state === 'suspended') { try { await g.ctx.resume(); } catch {} }
     const el = activeEl();
+    el.queueUid = item.uid;
     // Prefer an offline-cached blob when present (Cache Storage / SW serves it).
     el.src = item.src;
     el.playbackRate = playbackRate;
@@ -1023,6 +1031,7 @@ const PlaybackProvider = ({ children }) => {
     if (crossfade && crossfadeSec > 0) {
       const other = g.active ^ 1;
       const el = g.els[other];
+      el.queueUid = nextItem.uid;
       if (el.src !== nextItem.src) { el.src = nextItem.src; }
       el.playbackRate = playbackRate;
       el.currentTime = 0;
@@ -1045,6 +1054,7 @@ const PlaybackProvider = ({ children }) => {
       const other = g.active ^ 1;
       const el = g.els[other];
       if (el.src === nextItem.src && el.readyState >= 2) {
+        el.queueUid = nextItem.uid;
         g.gains[other].gain.value = 1;
         g.gains[g.active].gain.value = 0;
         el.currentTime = 0;
@@ -1165,8 +1175,9 @@ const PlaybackProvider = ({ children }) => {
       if (g && target.kind === 'browser') {
         const el = g.els[g.active];
         if (el) {
-          setPositionSec(el.currentTime || 0);
-          if (el.duration && Number.isFinite(el.duration)) setDurationSec(el.duration);
+          // No length yet (or a stream): none, never the last song's.
+          readTimes(el.queueUid, el.currentTime || 0,
+            el.duration && Number.isFinite(el.duration) ? el.duration : 0);
           // Spoken-audio: throttled resume-position save + end-of-chapter stop.
           const it = queueRef.current[indexRef.current];
           if (status === 'playing' && it && it.meta && it.meta.itemType) {
@@ -1212,10 +1223,11 @@ const PlaybackProvider = ({ children }) => {
     if (!g || !item) return;
     const el = activeEl();
     try { el.pause(); } catch {}
+    el.queueUid = item.uid;
     el.src = item.src;
     el.playbackRate = playbackRate;
     if (sec > 0 && item.seekable) { try { el.currentTime = sec; } catch {} }
-    setPositionSec(sec > 0 ? sec : 0);
+    readTimes(item.uid, sec > 0 ? sec : 0, 0);
     setStatus('paused');
     updateMediaSession(item);
   }, [buildGraph, playbackRate]);
@@ -1609,7 +1621,7 @@ const PlaybackProvider = ({ children }) => {
     if (g) g.els.forEach((el) => { try { el.pause(); } catch {} });
     ListenLog.close();
     setStatus('stopped');
-    setPositionSec(0);
+    setTimes((t) => (t.pos === 0 ? t : { ...t, pos: 0 }));
   }
   /* The bar's "Stop and close": the spoken-audio resume position is saved
    * first (before anything is paused or cleared), a cast room is really
@@ -1661,7 +1673,8 @@ const PlaybackProvider = ({ children }) => {
     const el = activeEl();
     if (el && Number.isFinite(el.duration)) {
       el.currentTime = Math.max(0, Math.min(sec, el.duration));
-      setPositionSec(el.currentTime);
+      const at = el.currentTime;
+      setTimes((t) => ({ ...t, pos: at }));
     }
   }, [current, target]);
   const seekBy = React.useCallback((delta) => { seek(positionSec + delta); }, [seek, positionSec]);
@@ -1997,13 +2010,15 @@ const PlaybackProvider = ({ children }) => {
     let live = true;
     const poll = async () => {
       try {
+        // The row this reading is for: a jump made while it is out must not
+        // put the old song's times under the new title.
+        const uid = (queueRef.current[indexRef.current] || {}).uid;
         const all = await apiGet('/api/music/now-playing');
         const np = (all || []).find((r) => r.room_id === target.roomId);
         if (np && live) {
           remoteNpRef.current = np;
           setStatus(np.state === 'play' ? 'playing' : np.state === 'pause' ? 'paused' : 'stopped');
-          setPositionSec(np.elapsed_sec || 0);
-          setDurationSec(np.song?.duration_sec || 0);
+          readTimes(uid, np.elapsed_sec || 0, np.song?.duration_sec || 0);
           setRemoteNp({
             room_id: np.room_id, track_id: np.track_id ?? null, state: np.state,
             elapsed_sec: Number(np.elapsed_sec) || 0,
@@ -2879,6 +2894,10 @@ const CoverTile = ({ item, size = 44, radius = 'var(--r-sm)' }) => {
  * re-render every row. */
 const PlayerQueueRows = React.memo(function PlayerQueueRows({ queue, index, jumpTo, removeAt, moveItem, grip = true }) {
   const dragFrom = React.useRef(null);
+  const playingRef = React.useRef(null);
+  const playing = queue[index];
+  (typeof useQueueFollow === 'function' ? useQueueFollow : () => {})(
+    playingRef, playing ? playing.uid : null, index, dragFrom);
   // Up next's picks still to come have their own section (PlayerUpNext).
   const shown = queue.filter((it, i) => !_upNextWaiting(it, i, index));
   const firstNext = queue.findIndex((it, i) => i > index && index >= 0 && !_upNextWaiting(it, i, index));
@@ -2897,8 +2916,9 @@ const PlayerQueueRows = React.memo(function PlayerQueueRows({ queue, index, jump
         <React.Fragment key={it.uid}>
           {i === index && <QueueSectionHead>now playing</QueueSectionHead>}
           {i === firstNext && <QueueSectionHead>next</QueueSectionHead>}
-          <div className={`mp-q-row${i === index ? ' cur' : ''}`}
+          <div className={`mp-q-row${i === index ? ' cur' : ''}`} ref={i === index ? playingRef : null}
                draggable onDragStart={() => { dragFrom.current = i; }}
+               onDragEnd={() => { dragFrom.current = null; }}
                onDragOver={(e) => e.preventDefault()}
                onDrop={() => { const f = dragFrom.current; dragFrom.current = null; if (f != null && f !== i) moveItem(f, i); }}>
             {grip && <QueueGrip index={i} count={count} onMove={moveItem} label={it.title || 'this song'}/>}

@@ -318,9 +318,15 @@ internal fun rememberRoomQueue(
  * (a playlist, a cast from the phone); drawing them all inside one item
  * built every row on the main thread in a single frame, the same freeze
  * the player tab had. [picker]: the room chips (off where the room is
- * already chosen, a room's own sheet).
+ * already chosen, a room's own sheet). [onSearchFocus]: the search box took
+ * or lost the focus (the full player's queue stays put meanwhile).
  */
-internal fun LazyListScope.queueTab(rooms: List<String>, rq: RoomQueueModel, picker: Boolean = true) {
+internal fun LazyListScope.queueTab(
+    rooms: List<String>,
+    rq: RoomQueueModel,
+    picker: Boolean = true,
+    onSearchFocus: (Boolean) -> Unit = {},
+) {
     item(key = "room-queue-head") { RoomQueueHeader(rooms, rq, picker) }
     if (rooms.isEmpty()) return
 
@@ -329,7 +335,9 @@ internal fun LazyListScope.queueTab(rooms: List<String>, rq: RoomQueueModel, pic
     // room: what was typed for one room's queue is not offered to another.
     val room = rq.sel.room
     if (room != null && roomCanAdd(rq.answered, rq.queue)) {
-        item(key = "room-queue-add-$room") { QueueAddBox(QueueTarget.Room(room), modifier = Modifier.padding(top = 4.dp)) }
+        item(key = "room-queue-add-$room") {
+            QueueAddBox(QueueTarget.Room(room), modifier = Modifier.padding(top = 4.dp), onSearchFocus = onSearchFocus)
+        }
     }
 
     val items = rq.items

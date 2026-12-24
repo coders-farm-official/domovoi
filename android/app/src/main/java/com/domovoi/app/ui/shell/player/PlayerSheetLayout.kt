@@ -30,9 +30,23 @@ private const val ROWS_ABOVE = 1
 internal fun queueScrollTarget(rowsStart: Int, playingRow: Int): Int =
     if (playingRow <= ROWS_ABOVE + 1) 0 else rowsStart + playingRow - ROWS_ABOVE
 
+/** How long a queue the person scrolled stays where they put it, counted
+ *  from their last touch (the iPhone and the dashboard wait as long). */
+internal const val QUEUE_FOLLOW_PAUSE_MS = 20_000L
+
 /**
  * Whether the queue moves to the playing row now: it is not already in full
- * view, and the person has neither scrolled this list nor holds a row.
+ * view, the person neither holds a row (or the list) nor is in the search
+ * box, and they have not scrolled it in the last [QUEUE_FOLLOW_PAUSE_MS].
+ * [touchedAtMs] is their last scroll by hand (null: none since this tab was
+ * shown), on the same clock as [nowMs].
  */
-internal fun queueFollows(inView: Boolean, userScrolled: Boolean, dragging: Boolean): Boolean =
-    !inView && !userScrolled && !dragging
+internal fun queueFollows(
+    inView: Boolean,
+    touchedAtMs: Long?,
+    nowMs: Long,
+    dragging: Boolean,
+    searching: Boolean,
+): Boolean =
+    !inView && !dragging && !searching &&
+        (touchedAtMs == null || nowMs - touchedAtMs >= QUEUE_FOLLOW_PAUSE_MS)
