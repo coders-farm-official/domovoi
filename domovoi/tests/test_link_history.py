@@ -24,12 +24,14 @@ def _live(syncs: bool):
 def test_music_path(monkeypatch):
     speakers: list[str] = []
     monkeypatch.setattr(room_sound, "synced_speakers", lambda app, room: speakers)
-    app = _app({"den": "pairing_rejected"})
+    app = _app({"den": ("pairing_rejected", None)})
     path = lambda live: link_history.music_path(app, live, "den", "den")  # noqa: E731
     assert path(None) is None
     assert path(_live(False))["path"] == "own_player"
     assert "software can't" in path(_live(False))["label"]
     assert "pairing" in path(_live(True))["label"]
+    app.state.room_playout.refused["den"] = ("pairing_rejected", "192.0.2.9")
+    assert "pairing" not in path(_live(True))["label"], "a stranger's knock is ignored"
     speakers.append("kitchen")
     assert path(_live(True))["path"] == "none"
     speakers.append("den")

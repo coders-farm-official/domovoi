@@ -19,6 +19,9 @@ log = logging.getLogger(__name__)
 #: set up. The set-up carries on after it; `ready` must not hang on Docker.
 PLAYER_SETUP_WAIT_S = 30.0
 
+# Set-ups still running after their wait, held until they finish.
+_late_setups: set[asyncio.Future] = set()
+
 #: WebSocket close codes, in words.
 _CLOSE_WORDS = {
     1000: "the satellite closed the connection",
@@ -49,10 +52,12 @@ async def bounded_player_setup(ensure_room: Any, room_id: str,
         return
 
     def _late(t: asyncio.Future) -> None:
+        _late_setups.discard(t)
         if not t.cancelled() and t.exception() is not None:
             log.warning("MPD provisioning failed for room=%s (music will be "
                         "unavailable): %s", room_id, t.exception())
 
+    _late_setups.add(task)
     task.add_done_callback(_late)
     log.warning("MPD provisioning for room=%s is taking over %.0fs: connecting the "
                 "satellite without waiting for it", room_id, wait_s)
@@ -95,8 +100,11 @@ def music_path(app: Any, live: Any, satellite_id: str, room_id: str) -> dict[str
         why = "its software can't play in step"
     else:
         pl = room_sound.playout(app)
-        refused = (getattr(pl, "refused", None) or {}).get(satellite_id)
-        why = _AUDIO_REFUSALS.get(refused, "its in-step sound connection isn't open")
+        reason, host = (getattr(pl, "refused", None) or {}).get(satellite_id, (None, None))
+        here = getattr(getattr(getattr(live, "ws", None), "client", None), "host", None)
+        if host != here:
+            reason = None  # someone else's knock under this name
+        why = _AUDIO_REFUSALS.get(reason, "its in-step sound connection isn't open")
     if speakers:
         return {"path": "none",
                 "label": f"not getting the room's music: {why}"}

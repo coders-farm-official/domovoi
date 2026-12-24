@@ -64,6 +64,10 @@ async def stored_latency(satellite_id: str) -> int | None:
     return None if row is None or row[0] is None else int(row[0])
 
 
+def _host(ws: Any) -> str | None:
+    return getattr(getattr(ws, "client", None), "host", None)
+
+
 class RoomAudioSession:
     def __init__(self, ws: WebSocket, satellite_id: str, playout: RoomPlayout, *,
                  auth: Auth = pairing_auth, clock: Callable[[], int] = now_us,
@@ -101,7 +105,10 @@ class RoomAudioSession:
         # For the room drawer (domovoi/link_history.py), and only for a
         # device the house knows: an unknown id can't grow this.
         if self.playout.registry.room_of(self.satellite_id) is not None:
-            self.playout.refused[self.satellite_id] = reason
+            # With the caller's address: it is refused before it proves who
+            # it is, so it counts only from where the satellite's voice
+            # socket is (link_history.music_path).
+            self.playout.refused[self.satellite_id] = (reason, _host(self.ws))
         try:
             await self.ws.send_text(P.encode_msg(P.error_msg(reason)))
             await self.ws.close(code=1008)
