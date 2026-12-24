@@ -51,7 +51,7 @@ from typing import Any, Callable, Iterable, Literal
 import httpx
 from fastapi import HTTPException, Request
 
-from domovoi import egress, net_safety, route_markers
+from domovoi import egress, net_safety, route_markers, web_hop
 from domovoi.admin_auth import (
     DEVICE_TOKEN_HEADER,
     check_admin_request,
@@ -664,6 +664,7 @@ class CoreClient:
         client = getattr(request, "client", None)
         if client is not None and getattr(client, "host", None):
             headers["X-Forwarded-For"] = client.host
+            headers.update(web_hop.hop_headers(core_url()))
         return headers
 
     async def _request(

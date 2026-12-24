@@ -24,7 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from domovoi import admin_auth
+from domovoi import admin_auth, web_hop
 from domovoi.config import settings
 from domovoi.transport_guard import (
     # Aliased: WEB-4 ships a SECOND body limiter
@@ -1060,6 +1060,9 @@ def main() -> None:
         workers=1,
         # CORE-7: the same connection ceiling the core runs with.
         limit_concurrency=settings.max_concurrent_connections,
+        # Off on a WSL host, where loopback is every program on the Windows
+        # PC (domovoi/web_hop.py). Nothing relays to the dashboard there.
+        proxy_headers=web_hop.proxy_headers_enabled(),
     )
 
 

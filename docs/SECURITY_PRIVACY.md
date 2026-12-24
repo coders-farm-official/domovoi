@@ -1232,12 +1232,12 @@ Around that:
   key on the request's source address. That holds on a LAN where each
   phone has its own address and the web hop forwards it from loopback. It
   does not hold behind anything that puts many callers on one address — a
-  reverse proxy, a NAT in front of the server, or the Windows installer's
-  WSL2 distro in NAT mode, where traffic can reach the core from the
-  loopback-trusted side: there every guest shares one bucket (and one
-  address ban), and a caller that reaches the core from a trusted proxy
-  address can choose its own `X-Forwarded-For`. Not an issue on a Linux
-  server on the LAN.
+  reverse proxy, a NAT in front of the server, or a WSL2 distro in NAT
+  mode: there every guest shares one bucket (and one address ban), and on a
+  Linux server a caller that reaches the core from a trusted proxy address
+  can choose its own `X-Forwarded-For`. On a WSL host loopback is not
+  trusted that way (the dashboard proves itself with a secret). Not an
+  issue on a Linux server on the LAN.
 
 **Guest bans — household policy, not a security boundary.** Guests never
 register (an unpaired browser can't), so the core records each guest
@@ -2048,7 +2048,9 @@ reason, so a new route cannot quietly ship open.
   accepted: argon2id keeps offline guessing expensive, and the setup code is
   single-use). Dashboard callers are throttled by their own address: the
   core trusts `X-Forwarded-For` only from loopback, where the web process
-  runs. Behind the per-address backoff sits a **house-wide ceiling**: 50
+  runs. On a Windows (WSL) install loopback is every program on the PC, so
+  there it takes the address only with the dashboard's own secret
+  ([WINDOWS_HOST.md](WINDOWS_HOST.md#the-trust-boundary-on-a-shared-pc)). Behind the per-address backoff sits a **house-wide ceiling**: 50
   failed attempts from any addresses within 5 minutes refuse every
   sign-in (`429`) until the oldest of them is 5 minutes old, so spreading
   guesses over many addresses buys nothing. **Residual:** the ceiling
