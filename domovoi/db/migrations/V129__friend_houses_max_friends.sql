@@ -1,4 +1,4 @@
--- V128 — Friend Houses: the household's limit of friends.
+-- V129 — Friend Houses: the household's limit of friends.
 --
 -- The limit is max_friends in the household_settings row 'friend_houses'
 -- (domovoi/friend_houses/store.py, friend_max). No value means the default

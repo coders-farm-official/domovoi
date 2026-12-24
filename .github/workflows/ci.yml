@@ -870,14 +870,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          # 21, not 17: the unit tests load LiteRT-LM's classes on the JVM
-          # (NoNetworkTest), and its jar is built for Java 21 (class files
-          # version 65). The app itself still targets Java 17. The exact
-          # Temurin the release build image has (android/build-env/Dockerfile).
-          java-version: "21.0.13+9"
+      # 21, not 17: the unit tests load LiteRT-LM's classes on the JVM
+      # (NoNetworkTest), and its jar is built for Java 21 (class files
+      # version 65). The app itself still targets Java 17. This job uses the
+      # JDK 21 on the runner image and downloads none: the exact-Temurin pin
+      # was dropped for the unit-test job on 2026-12-24 because Adoptium's API
+      # was offline. The release build image (android/build-env/Dockerfile) is
+      # unchanged, and is where the exact JDK matters.
+      - name: The runner's JDK 21
+        run: |
+          [ -x "${JAVA_HOME_21_X64:-}/bin/java" ] || { echo "::error::no JDK 21 on the runner (JAVA_HOME_21_X64)"; exit 1; }
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >>"$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >>"$GITHUB_PATH"
+          "$JAVA_HOME_21_X64/bin/java" -version
       # Caches Gradle's downloads and validates the wrapper jar. The runner
       # image's Android SDK (ANDROID_HOME) has its licences accepted, so the
       # Android Gradle plugin fetches any platform it lacks by itself.
