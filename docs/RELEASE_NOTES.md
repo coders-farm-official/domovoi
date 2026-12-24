@@ -6,6 +6,15 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Domovoi can't take the whole computer's memory any more** (Linux). The
+  next update puts its services under a memory limit sized from the computer
+  (2 to 4 GB stays for the system and the desktop); out of memory, the AI is
+  stopped first and Home and Settings → System → Health say why. The database,
+  search and chat-voice containers get ceilings too, and a service that keeps
+  failing waits longer between restarts. Ollama restarts once during that
+  update. Windows and Mac installs, already capped by their virtual machine,
+  get no tighter limit. `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in
+  `/etc/default/domovoi-update` leaves the limits out.
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with
   "couldn't be drawn for printing".
 

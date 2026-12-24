@@ -6747,6 +6747,44 @@ install_doc_sandbox() {
   return 0
 }
 
+# The memory limits (scripts/linux/memory-limits.sh, docs/LINUX_HOST.md,
+# "Memory limits"): domovoi.slice and a drop-in for Ollama, the core, the
+# dashboard and the document workers. The update unit keeps them the same way
+# (apply-update.sh, reconcile_memory_limits).
+# DOMOVOI_MANAGE_MEMORY_LIMITS=0 leaves them out.
+manage_memory_limits() {
+  local v
+  v=$(update_default DOMOVOI_MANAGE_MEMORY_LIMITS)
+  case ${v,,} in 0|false|no|off) return 1 ;; esac
+  return 0
+}
+memory_limits() {
+  local action=$1
+  bash "$(src_file scripts/linux/memory-limits.sh)" "$action" --units "$UNIT_DIR" --proc "$PROC"
+}
+memory_limits_inputs() {
+  if ! manage_memory_limits; then echo "memory limits: left out"; return 0; fi
+  memory_limits render 2>/dev/null
+}
+memory_limits_in_place() {
+  if ! manage_memory_limits; then [ ! -f "$UNIT_DIR/domovoi.slice" ]; return; fi
+  memory_limits check
+}
+# Status 0 when it changed something (the services restart into the limits).
+install_memory_limits() {
+  local out rc=0
+  if ! manage_memory_limits; then
+    out=$(memory_limits remove 2>&1) || true
+    [ "$out" = removed ] || return 1
+    return 0
+  fi
+  out=$(memory_limits apply 2>&1) || rc=$?
+  out=$(printf '%s\n' "$out" | tail -n 1)
+  if [ "$rc" != 0 ]; then warn "$out"; return 1; fi
+  [ "$out" = installed ] || return 1
+  log "Domovoi's memory use is limited (domovoi.slice), so running out of memory stops part of Domovoi and not the computer"
+}
+
 inputs_units() {
   local u
   for u in "${SHIPPED_UNITS[@]}"; do unit_text "$u"; done
@@ -6758,6 +6796,7 @@ inputs_units() {
   cache_trim_inputs
   fh_firewall_inputs
   doc_sandbox_inputs
+  memory_limits_inputs
 }
 check_units() {
   local u d
@@ -6776,6 +6815,7 @@ check_units() {
   cache_trim_in_place || return 1
   fh_firewall_in_place || return 1
   doc_sandbox_in_place || return 1
+  memory_limits_in_place || return 1
 }
 plan_units() {
   printf '%s\n' "${SHIPPED_UNITS[@]/#//etc/systemd/system/}"
@@ -6791,6 +6831,8 @@ plan_units() {
   else echo "Friend Houses' firewall left as it is (DOMOVOI_MANAGE_FH_FIREWALL in /etc/default/domovoi-update)"; fi
   if manage_doc_sandbox; then echo "domovoi-docworker.socket and domovoi-docworker@.service (documents read in a locked-down account), the socket enabled"
   else echo "the locked-down document worker left out (DOMOVOI_MANAGE_DOC_SANDBOX in /etc/default/domovoi-update)"; fi
+  if manage_memory_limits; then echo "domovoi.slice and a drop-in each for ollama, the core, the dashboard and the document workers (the memory limits)"
+  else echo "the memory limits left out (DOMOVOI_MANAGE_MEMORY_LIMITS in /etc/default/domovoi-update)"; fi
 }
 do_units() {
   local u d out changed=() reload=0
@@ -6841,6 +6883,8 @@ do_units() {
   install_cache_trim
   install_fh_firewall
   install_doc_sandbox
+  # Changed limits: the core and dashboard restart into them (start step).
+  if install_memory_limits; then changed+=(domovoi-core.service domovoi-web.service); fi
   if [ "${#changed[@]}" -gt 0 ]; then
     printf '%s\n' "${changed[@]}" >>"$UNITS_CHANGED_FILE"
     systemctl daemon-reload

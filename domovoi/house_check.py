@@ -25,6 +25,9 @@ itself keeps:
   (:mod:`domovoi.friend_houses.presence`).
 * **backup** — a slot: "not set up" until a backup module registers its
   status with :func:`set_backup_source`.
+* **memory** — only when there is something to say: Domovoi's AI or
+  another part was stopped for want of memory in the last week, or its
+  memory use can't be limited here (:mod:`domovoi.memory_limits`).
 * **docker names** — only when there is something to say: what
   :func:`domovoi.docker_names.problems` holds (the house's Docker identity
   not known yet and why, a copy of this house found or unclear, Friend
@@ -450,6 +453,28 @@ async def check_docker_names(*, admin: bool) -> Check | None:
                  if tone == ERR else None, problem=problem)
 
 
+async def check_memory(*, admin: bool, now: float | None = None) -> Check | None:
+    """Whether the house ran out of memory lately, or its memory use can't
+    be limited (domovoi/memory_limits.py): None while there is nothing to
+    say."""
+    from domovoi import ai_features, memory_limits
+
+    label = "memory"
+    event = await asyncio.to_thread(memory_limits.recent, now=now)
+    # The household already did what the line asks.
+    if event and not (event.get("ai") and ai_features.turned_off()):
+        what = memory_limits.AI_STOPPED if event.get("ai") else memory_limits.PART_STOPPED
+        at = datetime.fromtimestamp(float(event["at"]), timezone.utc).isoformat(timespec="seconds")
+        return Check("memory_limit", label, WARN, f"{what}. {memory_limits.WHAT_TO_DO}", at=at,
+                     say=f"{what}. An admin can turn AI off, or use a computer with more memory.",
+                     problem=what if event.get("ai") else "p" + what[1:],
+                     fix=("#settings/models", "models") if admin else ("", ""))
+    reason = await asyncio.to_thread(memory_limits.not_limited_reason)
+    if reason:
+        return Check("memory_limit", label, INFO, reason)
+    return None
+
+
 async def _bounded(key: str, label: str, coro: Awaitable[Check | None]) -> Check | None:
     try:
         return await asyncio.wait_for(coro, CHECK_TIMEOUT_SEC)
@@ -547,6 +572,7 @@ async def gather_checks(app: Any, *, admin: bool = False) -> list[Check]:
         _bounded("friend_houses", "Friend Houses", check_friend_houses(admin=admin)),
         _bounded("backup", "last backup", check_backup()),
         _bounded("docker_names", "Domovoi's Docker names", check_docker_names(admin=admin)),
+        _bounded("memory_limit", "memory", check_memory(admin=admin)),
     )
     return [c for c in results if c is not None]
 

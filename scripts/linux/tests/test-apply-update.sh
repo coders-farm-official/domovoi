@@ -849,6 +849,8 @@ run_update() {
   gpu_env+=(DOMOVOI_MANAGE_OLLAMA_ACCESS="${MANAGE_OLLAMA_ACCESS:-0}")
   # Off unless a case asks (the fh_firewall_* cases), the same way.
   gpu_env+=(DOMOVOI_MANAGE_FH_FIREWALL="${MANAGE_FH_FIREWALL:-0}")
+  # Off unless a case asks (the memory_limits_* cases), the same way.
+  gpu_env+=(DOMOVOI_MANAGE_MEMORY_LIMITS="${MANAGE_MEMORY_LIMITS:-0}")
   # Off unless a case asks (the ollama_parallel_* cases), the same way.
   gpu_env+=(DOMOVOI_MANAGE_OLLAMA_PARALLEL="${MANAGE_OLLAMA_PARALLEL:-0}")
   # Unset, EPOCHREALTIME is an ordinary (empty) variable in that shell.
@@ -888,7 +890,7 @@ run_update() {
     -u DOMOVOI_UPSTREAM_URL -u DOMOVOI_UPSTREAM_BRANCH -u DOMOVOI_USE_LOCK -u DOMOVOI_MANAGE_OS_JOBS \
     -u DOMOVOI_MANAGE_GPU_RUNTIME -u DOMOVOI_MANAGE_WAKE_TRAINER -u DOMOVOI_WAKE_TRAINER_IMAGE \
     -u DOMOVOI_MANAGE_JOURNAL -u DOMOVOI_MANAGE_PACKAGES -u DOMOVOI_MANAGE_CACHE_TRIM \
-    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
+    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_MANAGE_MEMORY_LIMITS -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
     DOMOVOI_PROVISION_ROOT="$OSROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 \
     ${venv_env[@]+"${venv_env[@]}"} \
     ${manage_env[@]+"${manage_env[@]}"} \
@@ -2163,6 +2165,47 @@ case_starts_do_not_wait_for_the_cores_ready() {
   # The core is Type=notify: a blocking start would wait for READY=1 up to
   # its TimeoutStartSec, past the health check's own bound.
   check "start does not block" called "systemctl start domovoi-core.service domovoi-web.service --no-block"
+  end_case
+}
+
+# The memory limits (docs/LINUX_HOST.md, "Memory limits"): an update puts
+# them in once, before the services stop; an update that then fails takes
+# the ones it added out again, so the previous code starts as before.
+memory_box() {
+  mkdir -p "$OSROOT/proc" "$OSROOT/etc/systemd/system"
+  printf 'MemTotal:       16384000 kB\n' >"$OSROOT/proc/meminfo"
+}
+
+case_memory_limits_installed_once() {
+  new_case memory_limits_installed_once
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  local units=$OSROOT/etc/systemd/system
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "the slice's limit" grep -qx 'MemoryMax=13952M' "$units/domovoi.slice"
+  check "the core's drop-in" grep -qx 'Slice=domovoi.slice' "$units/domovoi-core.service.d/60-domovoi-memory.conf"
+  check "no Ollama drop-in without our Ollama" test ! -e "$units/ollama.service.d"
+  check "a step says so" grep -q '"memory-limits"' "$UPD/last-result.json"
+  check "systemd reloaded" called "systemctl daemon-reload"
+  : >"$STATE/calls.log"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "second run: status ok" eq "$(field status)" '"ok"'
+  check "nothing to do: no step" eq "$(grep -c '"memory-limits"' "$UPD/last-result.json")" 0
+  end_case
+}
+
+case_memory_limits_removed_when_an_update_fails() {
+  new_case memory_limits_removed_when_an_update_fails
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  memory_box
+  printf 'raise SystemExit("broken")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: broken code")
+  echo "$sha_b" >"$STATE/curl-fail-when-head"
+  MANAGE_MEMORY_LIMITS=1 run_update
+  check "status rolled_back" eq "$(field status)" '"rolled_back"'
+  check "the new limits are out again" test ! -e "$OSROOT/etc/systemd/system/domovoi.slice"
+  check "and the drop-in" test ! -e "$OSROOT/etc/systemd/system/domovoi-core.service.d/60-domovoi-memory.conf"
   end_case
 }
 
@@ -6412,6 +6455,8 @@ CASES=(
   case_journal_restart_failure_is_a_warn
   case_journal_opt_out
   case_cache_trim_installed_once
+  case_memory_limits_installed_once
+  case_memory_limits_removed_when_an_update_fails
   case_fh_firewall_installed_once
   case_fh_firewall_start_failure_is_a_warn
   case_fh_firewall_refuses_a_folder_others_can_write
