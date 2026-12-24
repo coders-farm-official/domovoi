@@ -516,8 +516,9 @@ async def announce_failure(job_id: int) -> None:
 
 
 async def _say_failure(job: dict[str, Any]) -> bool:
-    """Say it, and mark the job ``announced`` only once a room has. False
-    when a call was in the way (worth another try)."""
+    """Say it, and mark the job ``announced``. False, and unmarked, when a
+    call was in the way (worth another try). Any other miss (quiet hours,
+    the room offline) is final: it is not said later."""
     from domovoi.speech_sanitize import sanitize_for_speech
     from domovoi.sdk import speech
 
@@ -525,12 +526,12 @@ async def _say_failure(job: dict[str, Any]) -> bool:
     try:
         busy = speech.room_on_call(job["room_id"])
         reached = await speech.SpeechAPI("core").announce(job["room_id"], sanitize_for_speech(text))
-        if reached:
-            await store.update_job(job["id"], announced=True)
-        elif busy or speech.room_on_call(job["room_id"]):
-            return False
-        else:
-            log.info("printing: couldn't say the failure of job %d in %s", job["id"], job["room_id"])
+        if not reached:
+            if busy or speech.room_on_call(job["room_id"]):
+                return False
+            log.info("printing: couldn't say the failure of job %d in %s (quiet or offline)",
+                     job["id"], job["room_id"])
+        await store.update_job(job["id"], announced=True)
     except Exception as e:  # noqa: BLE001
         log.info("printing: announcing job %d failed: %s", job["id"], e)
     return True
