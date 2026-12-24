@@ -52,11 +52,14 @@ public struct KeptMessage: Codable, Equatable, Sendable, CustomStringConvertible
     public var retryable: Bool
     /// The fingerprint of the house's pinned identity when it was kept.
     public var pin: String?
+    /// The SHA-256 (hex) of the kept picture: checked when it is shown, so a
+    /// picture file swapped for another is never drawn.
+    public var pictureSha: String?
 
     public init(
         house: String, clientId: String, text: String, queuedAt: Int64, chatId: Int64? = nil,
         chatTitle: String? = nil, picture: Bool = false, pictureDropped: Bool = false,
-        writtenAt: Int64? = nil, retryable: Bool = true, pin: String? = nil
+        writtenAt: Int64? = nil, retryable: Bool = true, pin: String? = nil, pictureSha: String? = nil
     ) {
         self.house = house
         self.clientId = clientId
@@ -69,6 +72,7 @@ public struct KeptMessage: Codable, Equatable, Sendable, CustomStringConvertible
         self.writtenAt = writtenAt
         self.retryable = retryable
         self.pin = pin
+        self.pictureSha = pictureSha
     }
 
     public init(from decoder: any Decoder) throws {
@@ -84,6 +88,7 @@ public struct KeptMessage: Codable, Equatable, Sendable, CustomStringConvertible
         writtenAt = try c.decodeIfPresent(Int64.self, forKey: .writtenAt)
         retryable = try c.decodeIfPresent(Bool.self, forKey: .retryable) ?? true
         pin = try c.decodeIfPresent(String.self, forKey: .pin)
+        pictureSha = try c.decodeIfPresent(String.self, forKey: .pictureSha)
     }
 
     public var description: String { "KeptMessage(…)" }
@@ -137,6 +142,11 @@ public final class AwayKeptStore: @unchecked Sendable {
     static let picPrefix = "pic-"
     static let hashChars = 64
     static let folderName = "away-outbox"
+    /// The salt's own Keychain service, in the class of the markers
+    /// (`AfterFirstUnlock`): a wipe made in the background of a locked phone
+    /// still can name its files.
+    static let saltService = "org.codersfarm.domovoi.away-outbox-salt"
+    static let saltAccount = "name-salt"
 
     // MARK: state
 
@@ -145,6 +155,14 @@ public final class AwayKeptStore: @unchecked Sendable {
     private let clock: @Sendable () -> Int64
     private let log: @Sendable (String) -> Void
     private let background: Bool
+    /// Where the per-install salt of the file names is kept (see ``salt()``).
+    private let saltItems: any KeychainItems
+    private let saltBox = Mutex<Data?>(nil)
+    /// How a file is made (a test spies on the attributes it is given).
+    private let createFile: @Sendable (String, Data, [FileAttributeKey: Any]) -> Bool
+    /// Messages the house has, or the person deleted, in this run: a
+    /// write-ahead that lands late for one of them is not written.
+    private let doneIds = Mutex<Set<String>>([])
     private let identityBox = Mutex<@Sendable (String) -> String?>({ _ in nil })
 
     /// Held across a whole read-modify-write (Android's `@Synchronized`).
@@ -183,8 +201,14 @@ public final class AwayKeptStore: @unchecked Sendable {
         identity: @escaping @Sendable (String) -> String? = { _ in nil },
         clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
         log: @escaping @Sendable (String) -> Void = { _ in },
-        background: Bool = false
+        background: Bool = false,
+        saltItems: any KeychainItems = InMemoryKeychain(),
+        createFile: @escaping @Sendable (String, Data, [FileAttributeKey: Any]) -> Bool = {
+            FileManager.default.createFile(atPath: $0, contents: $1, attributes: $2)
+        }
     ) {
+        self.saltItems = saltItems
+        self.createFile = createFile
         self.dir = dir
         self.sealer = sealer
         self.clock = clock
@@ -202,7 +226,8 @@ public final class AwayKeptStore: @unchecked Sendable {
         return AwayKeptStore(
             dir: support.appendingPathComponent(folderName, isDirectory: true),
             sealer: KeychainAwayKeptSealer.forApp(),
-            background: true
+            background: true,
+            saltItems: SystemKeychain(service: saltService)
         )
     }
 
@@ -280,7 +305,7 @@ public final class AwayKeptStore: @unchecked Sendable {
         guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { return }
         let key = Data(bytes)
         do {
-            let wrapped = try sealer.seal(key)
+            let wrapped = try sealer.seal(key, context: Self.aheadKeyContext)
             dataKeyBox.withLock { if $0 == nil { $0 = DataKey(key: key, wrapped: wrapped) } }
         } catch {
             log("away outbox: no write-ahead key (\(type(of: error)))")
@@ -299,6 +324,8 @@ public final class AwayKeptStore: @unchecked Sendable {
         guard Self.idOK(m.clientId), !Self.isBlank(m.text), m.text.utf16.count <= Self.maxTextUnits else { return false }
         let house = ServerCredentials.normalize(m.house)
         guard !house.isEmpty, let pin = identityOf(house) else { return false }
+        // Late (it ran on its own queue): the house has it already, or it was deleted.
+        guard !doneIds.withLock({ $0.contains(m.clientId) }) else { return false }
         var record = m
         record.house = house
         record.pin = pin
@@ -307,7 +334,7 @@ public final class AwayKeptStore: @unchecked Sendable {
         record.pictureDropped = hadPicture
         return markerLock.withLock {
             guard wipes(house) == wipesSeen else { return false }
-            let name = aheadName(house, m.clientId)
+            guard let name = aheadName(house, m.clientId), !exists(goneName(m.clientId)) else { return false }
             do {
                 ensureDir()
                 // Says no try has written it to the house (``load``).
@@ -320,7 +347,8 @@ public final class AwayKeptStore: @unchecked Sendable {
                 var size = UInt32(data.wrapped.count).bigEndian
                 withUnsafeBytes(of: &size) { bytes.append(contentsOf: $0) }
                 bytes.append(data.wrapped)
-                bytes.append(box.combined ?? Data())
+                guard let combined = box.combined else { throw CocoaError(.fileWriteUnknown) }
+                bytes.append(combined)
                 try writeFile(bytes, to: name, sync: false)
                 return true
             } catch {
@@ -329,6 +357,8 @@ public final class AwayKeptStore: @unchecked Sendable {
             }
         }
     }
+
+    static let aheadKeyContext = "ahead-key"
 
     private static func aheadAAD(_ name: String) -> Data {
         KeychainAwayKeptSealer.aad + Data(name.utf8)
@@ -339,7 +369,14 @@ public final class AwayKeptStore: @unchecked Sendable {
     private func readAhead(have: [KeptMessage], markers: Set<String>) -> [KeptMessage] {
         var out = have
         var keys: [Data: Data] = [:]
+        // Houses wiped and not finished: their files go unopened.
+        let wiped = markers.filter { $0.hasPrefix(Self.wipePrefix) && $0 != Self.wipePrefix + "all" }
+            .map { Self.aheadPrefix + String($0.dropFirst(Self.wipePrefix.count)) + "-" }
         for name in names() where name.hasPrefix(Self.aheadPrefix) && !name.hasSuffix(".tmp") {
+            if wiped.contains(where: { name.hasPrefix($0) }) {
+                remove(name)
+                continue
+            }
             do {
                 let bytes = try Data(contentsOf: url(name))
                 guard bytes.count > 4 else { throw AwayKeptSealError.unreadableForGood }
@@ -348,14 +385,14 @@ public final class AwayKeptStore: @unchecked Sendable {
                 let wrapped = bytes.subdata(in: 4..<(4 + size))
                 let key: Data
                 if let known = keys[wrapped] { key = known } else {
-                    key = try sealer.open(wrapped)
+                    key = try sealer.open(wrapped, context: Self.aheadKeyContext)
                     keys[wrapped] = key
                 }
                 let box = try AES.GCM.SealedBox(combined: bytes.subdata(in: (4 + size)..<bytes.count))
                 let plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: Self.aheadAAD(name))
                 let m = try JSONDecoder().decode(KeptMessage.self, from: plain)
                 let wanted = Self.idOK(m.clientId) && name == aheadName(m.house, m.clientId)
-                    && !markers.contains(markerName(m.house)) && !exists(goneName(m.clientId))
+                    && !isWiped(m.house, markers) && !exists(goneName(m.clientId))
                     && !out.contains(where: { $0.clientId == m.clientId }) && out.count < Self.maxMessages
                     && m.text.utf16.count <= Self.maxTextUnits
                     && out.reduce(0, { $0 + $1.text.utf16.count }) + m.text.utf16.count <= Self.maxTotalTextUnits
@@ -377,7 +414,14 @@ public final class AwayKeptStore: @unchecked Sendable {
 
     /// The written-ahead files that now are in the index, or are done with.
     private func dropAhead(_ clientId: String) {
-        for name in names() where name.hasPrefix(Self.aheadPrefix) && name.hasSuffix("-" + clientId) { remove(name) }
+        for name in names() where Self.aheadId(name) == clientId { remove(name) }
+    }
+
+    /// The client id an `ahead-<hash>-<id>` file is for.
+    static func aheadId(_ name: String) -> String? {
+        guard name.hasPrefix(aheadPrefix), !name.hasSuffix(".tmp") else { return nil }
+        let rest = name.dropFirst(aheadPrefix.count + hashChars + 1)
+        return rest.isEmpty ? nil : String(rest)
     }
 
     // MARK: reading
@@ -417,8 +461,12 @@ public final class AwayKeptStore: @unchecked Sendable {
     public func picture(_ clientId: String) -> Data? {
         guard Self.idOK(clientId) else { return nil }
         return lock.withLock {
-            guard let bytes = try? Data(contentsOf: url(Self.picPrefix + clientId)) else { return nil }
-            return try? sealer.open(bytes)
+            guard let record = (read() ?? []).first(where: { $0.clientId == clientId }), record.picture,
+                  let sha = record.pictureSha,
+                  let bytes = try? Data(contentsOf: url(Self.picPrefix + clientId)),
+                  let jpeg = try? sealer.open(bytes, context: Self.picPrefix + clientId),
+                  Self.sha256Hex(jpeg) == sha else { return nil }
+            return jpeg
         }
     }
 
@@ -442,8 +490,10 @@ public final class AwayKeptStore: @unchecked Sendable {
         return lock.withLock {
             // Checked inside the lock: never a copy put back after a wipe.
             if let wipesSeen, wipes(house) != wipesSeen { return .wiped }
-            guard let pin = identityOf(house) else { return .failed }
-            guard let now = read() else { return .failed }
+            // A message the person is told was not kept is not kept later
+            // either: the written-ahead copy goes with every refusal.
+            guard let pin = identityOf(house) else { dropAhead(m.clientId); return .failed }
+            guard let now = read() else { dropAhead(m.clientId); return .failed }
             let old = now.first { $0.clientId == m.clientId }
             let others = now.filter { $0.clientId != m.clientId }
             if (old == nil && others.count >= Self.maxMessages)
@@ -454,9 +504,13 @@ public final class AwayKeptStore: @unchecked Sendable {
             }
             var hasPicture = old?.picture == true
             var dropped = old?.pictureDropped == true
+            var sha = old?.pictureSha
+            var wrotePicture = false
             if let jpeg, !hasPicture {
                 hasPicture = jpeg.count <= AwayWire.maxPicture && others.filter(\.picture).count < Self.maxPictures
                     && writeSealed(jpeg, to: Self.picPrefix + m.clientId)
+                wrotePicture = hasPicture
+                sha = hasPicture ? Self.sha256Hex(jpeg) : nil
                 dropped = !hasPicture
             }
             // No try has written it yet: the marker says so, and is deleted
@@ -471,10 +525,26 @@ public final class AwayKeptStore: @unchecked Sendable {
             next.writtenAt = old?.writtenAt ?? m.writtenAt
             next.picture = hasPicture
             next.pictureDropped = dropped
+            next.pictureSha = hasPicture ? sha : nil
             let list = old == nil ? others + [next] : now.map { $0.clientId == m.clientId ? next : $0 }
-            let saved = save(list)
-            if saved { dropAhead(m.clientId) }
-            return saved ? .kept(pictureKept: hasPicture) : .failed
+            let wasDirty = dirty
+            if save(list) {
+                // A write-ahead that lands late for it writes nothing.
+                doneIds.withLock { _ = $0.insert(m.clientId) }
+                dropAhead(m.clientId)
+                return .kept(pictureKept: hasPicture)
+            }
+            // Not saved: what is in memory is what is on disk, so a later
+            // write can't keep what the person was told wasn't kept.
+            cache = now
+            dirty = wasDirty
+            if wrotePicture { remove(Self.picPrefix + m.clientId) }
+            if old == nil {
+                remove(freshName(m.clientId))
+                dropAhead(m.clientId)
+            }
+            changed()
+            return .failed
         }
     }
 
@@ -526,6 +596,7 @@ public final class AwayKeptStore: @unchecked Sendable {
     /// between doesn't bring the message back.
     public func markDeleted(_ clientId: String) {
         guard Self.idOK(clientId) else { return }
+        doneIds.withLock { _ = $0.insert(clientId) }
         ensureDir()
         makeMarker(goneName(clientId))
     }
@@ -535,21 +606,27 @@ public final class AwayKeptStore: @unchecked Sendable {
     /// read, but if the app closes first it can come back.
     @discardableResult
     public func remove(clientId: String) -> Bool {
-        lock.withLock {
+        guard Self.idOK(clientId) else { return false }
+        doneIds.withLock { _ = $0.insert(clientId) }
+        return lock.withLock {
+            // A delete that can't be written leaves its marker (readable after
+            // first unlock): the next run drops the message instead of
+            // showing a delivered one as "may have been sent".
             guard let now = read() else {
                 removed.insert(clientId)
                 dropAhead(clientId)
+                makeMarker(goneName(clientId))
                 return false
             }
             dropAhead(clientId)
             if !now.contains(where: { $0.clientId == clientId }) {
-                if !dirty { remove(goneName(clientId)) }
+                if !dirty { remove(goneName(clientId)) } else { makeMarker(goneName(clientId)) }
                 return !dirty
             }
             let ok = save(now.filter { $0.clientId != clientId })
             deleteFiles(clientId)
             // Kept while the index still lists it.
-            if ok { remove(goneName(clientId)) }
+            if ok { remove(goneName(clientId)) } else { makeMarker(goneName(clientId)) }
             return ok
         }
     }
@@ -576,13 +653,21 @@ public final class AwayKeptStore: @unchecked Sendable {
             return Array(w.observers.values)
         }
         for f in observers { f() }
-        let marked = markerLock.withLock { () -> Bool in
-            for name in names() where name.hasPrefix(aheadPrefixFor(clean)) { remove(name) }
-            pending.insert(markerName(clean))
-            ensureDir()
-            return makeMarker(markerName(clean))
+        guard let marker = markerName(clean), let aheadPrefix = aheadPrefixFor(clean) else {
+            // The salt can't be read, so the files can't be named: everything goes.
+            markEverything()
+            return
         }
-        if background && marked { submit { $0.applyWipe(clean) } } else { applyWipe(clean) }
+        // The marker FIRST, then the written-ahead files: a kill in between
+        // leaves a marker over files, never files without one.
+        markerLock.withLock {
+            pending.insert(marker)
+            ensureDir()
+            makeMarker(marker)
+            for name in names() where name.hasPrefix(aheadPrefix) { remove(name) }
+        }
+        // On the queue even when the marker couldn't be made: never the caller's thread.
+        if background { submit { $0.applyWipe(clean) } } else { applyWipe(clean) }
     }
 
     /// The phone stops being the person's ("not me"): every house goes.
@@ -592,13 +677,17 @@ public final class AwayKeptStore: @unchecked Sendable {
             return Array(w.observers.values)
         }
         for f in observers { f() }
-        // Written ahead for any house, and what is kept, in one: the marker
-        // is the whole-store wipe's own file.
+        markEverything()
+    }
+
+    /// The whole-store wipe's own marker first, then the written-ahead files
+    /// for any house, then the wipe itself.
+    private func markEverything() {
         markerLock.withLock {
-            for name in names() where name.hasPrefix(Self.aheadPrefix) { remove(name) }
             pending.insert(Self.wipePrefix + "all")
             ensureDir()
             makeMarker(Self.wipePrefix + "all")
+            for name in names() where name.hasPrefix(Self.aheadPrefix) { remove(name) }
         }
         if background { submit { $0.applyWipeAll() } } else { applyWipeAll() }
     }
@@ -606,13 +695,22 @@ public final class AwayKeptStore: @unchecked Sendable {
     private func applyWipeAll() {
         lock.withLock {
             markerLock.withLock { _ = pending.remove(Self.wipePrefix + "all") }
-            wipeAll()
+            // The key goes with the store once it is clean ("not me", an owner
+            // change): the next message is sealed under a fresh one, and the
+            // write-ahead data key (wrapped by the old one) is made anew.
+            if wipeAll() {
+                sealer.dropKey()
+                dataKeyBox.withLock { $0 = nil }
+            }
         }
     }
 
     private func applyWipe(_ clean: String) {
         lock.withLock {
-            let name = markerName(clean)
+            guard let name = markerName(clean) else {
+                wipeAll()
+                return
+            }
             markerLock.withLock { _ = pending.remove(name) }
             guard let now = read() else {
                 wipeAll()
@@ -633,7 +731,8 @@ public final class AwayKeptStore: @unchecked Sendable {
         }
     }
 
-    private func wipeAll() {
+    @discardableResult
+    private func wipeAll() -> Bool {
         let all = names()
         let markers = all.filter { $0.hasPrefix(Self.wipePrefix) }
         var clean = true
@@ -652,6 +751,7 @@ public final class AwayKeptStore: @unchecked Sendable {
         cache = nil
         removed.removeAll()
         changed()
+        return clean
     }
 
     // MARK: the index
@@ -665,9 +765,11 @@ public final class AwayKeptStore: @unchecked Sendable {
         let now = clock()
         // A clock set back must not keep a message for ever.
         let dated = held.map { m -> KeptMessage in
-            guard m.queuedAt > now + Self.clockSlackMs else { return m }
             var c = m
-            c.queuedAt = now
+            if m.queuedAt > now + Self.clockSlackMs { c.queuedAt = now }
+            // Written "in the future": the clock was set back, so how long ago
+            // it was is not known, and it is past the house's memory of ids.
+            if let w = m.writtenAt, w > now + Self.clockSlackMs { c.writtenAt = now - Self.dedupSafeMs - 1 }
             return c
         }
         let live = dated.filter {
@@ -687,19 +789,30 @@ public final class AwayKeptStore: @unchecked Sendable {
 
     private func load() -> [KeptMessage]? {
         let indexURL = url(Self.indexName)
+        // The names of the files need the salt: without it nothing is read.
+        guard salt() != nil else { return nil }
         if !exists(Self.indexName) {
-            // Nothing is kept, so there is nothing left for a marker to drop.
-            markerLock.withLock {
-                for name in names() where name.hasPrefix(Self.wipePrefix) && !pending.contains(name) { remove(name) }
+            let markers = Set(names().filter { $0.hasPrefix(Self.wipePrefix) })
+            if markers.contains(Self.wipePrefix + "all") {
+                wipeAll()
+                return cache ?? []
             }
-            let ahead = readAhead(have: [], markers: []).map(unmarkedIsWritten)
+            // A wipe the last process didn't finish: what it left written
+            // ahead goes unread, and its marker goes only once those files do.
+            let ahead = readAhead(have: [], markers: markers).map(unmarkedIsWritten)
+            markerLock.withLock {
+                for name in markers where !pending.contains(name) {
+                    let prefix = Self.aheadPrefix + String(name.dropFirst(Self.wipePrefix.count)) + "-"
+                    if !names().contains(where: { $0.hasPrefix(prefix) }) { remove(name) }
+                }
+            }
             cache = ahead
             sweep(ahead)
             if !ahead.isEmpty, write(ahead) { for m in ahead { dropAhead(m.clientId) } }
             return ahead
         }
         do {
-            let plain = try sealer.open(try Data(contentsOf: indexURL))
+            let plain = try sealer.open(try Data(contentsOf: indexURL), context: Self.indexName)
             let stored = try JSONDecoder().decode([KeptMessage].self, from: plain)
             // A wipe the last process didn't finish writing.
             let markers = Set(names().filter { $0.hasPrefix(Self.wipePrefix) })
@@ -708,7 +821,7 @@ public final class AwayKeptStore: @unchecked Sendable {
                 return cache ?? []
             }
             // Nor a delete it didn't finish writing.
-            let afterWipe = stored.filter { !markers.contains(markerName($0.house)) }
+            let afterWipe = stored.filter { !isWiped($0.house, markers) }
             let deleted = afterWipe.filter { exists(goneName($0.clientId)) }
             let kept = afterWipe.filter { !exists(goneName($0.clientId)) }
             applied.formUnion(markers)
@@ -760,6 +873,11 @@ public final class AwayKeptStore: @unchecked Sendable {
             }
             let cutoff = Date(timeIntervalSince1970: Double(clock() - Self.keepMs) / 1000)
             for name in names() {
+                // Written ahead for a message that was since sent or deleted.
+                if let id = Self.aheadId(name), exists(goneName(id)) {
+                    remove(name)
+                    continue
+                }
                 let old = ((try? FileManager.default.attributesOfItem(atPath: url(name).path))?[.modificationDate] as? Date)
                     .map { $0 < cutoff } ?? false
                 // A delete's marker may be for a save still queued: it goes
@@ -821,15 +939,14 @@ public final class AwayKeptStore: @unchecked Sendable {
     private func makeMarker(_ name: String) -> Bool {
         ensureDir()
         if exists(name) { return true }
-        return FileManager.default.createFile(
-            atPath: url(name).path, contents: Data(),
-            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        return createFile(
+            url(name).path, Data(), [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         )
     }
 
     private func writeSealed(_ plain: Data, to name: String) -> Bool {
         do {
-            try writeFile(try sealer.seal(plain), to: name, sync: true)
+            try writeFile(try sealer.seal(plain, context: name), to: name, sync: true)
             return true
         } catch {
             log("away outbox: could not write (\(type(of: error)))")
@@ -843,10 +960,7 @@ public final class AwayKeptStore: @unchecked Sendable {
         ensureDir()
         let tmp = url(name + ".tmp")
         try? FileManager.default.removeItem(at: tmp)
-        guard FileManager.default.createFile(
-            atPath: tmp.path, contents: data,
-            attributes: [.protectionKey: FileProtectionType.complete]
-        ) else { throw CocoaError(.fileWriteUnknown) }
+        guard createFile(tmp.path, data, [.protectionKey: FileProtectionType.complete]) else { throw CocoaError(.fileWriteUnknown) }
         if sync {
             let handle = try FileHandle(forWritingTo: tmp)
             try handle.synchronize()
@@ -870,12 +984,49 @@ public final class AwayKeptStore: @unchecked Sendable {
 
     private func freshName(_ id: String) -> String { Self.freshPrefix + id }
     private func goneName(_ id: String) -> String { Self.gonePrefix + id }
-    /// Named by a hash: a file name says no address.
-    private func markerName(_ house: String) -> String { Self.wipePrefix + Self.hashOf(house) }
-    private func aheadPrefixFor(_ house: String) -> String { Self.aheadPrefix + Self.hashOf(house) + "-" }
-    private func aheadName(_ house: String, _ id: String) -> String { aheadPrefixFor(house) + id }
+    /// Named by a salted hash: a file name says no address, and no one
+    /// without the salt can test a guess against it. Nil without the salt.
+    func markerName(_ house: String) -> String? { hashOf(house).map { Self.wipePrefix + $0 } }
+    private func aheadPrefixFor(_ house: String) -> String? { hashOf(house).map { Self.aheadPrefix + $0 + "-" } }
+    private func aheadName(_ house: String, _ id: String) -> String? { aheadPrefixFor(house).map { $0 + id } }
+    private func isWiped(_ house: String, _ markers: Set<String>) -> Bool {
+        markerName(house).map { markers.contains($0) } ?? false
+    }
 
-    static func hashOf(_ house: String) -> String {
-        SHA256.hash(data: Data(house.utf8)).map { String(format: "%02x", $0) }.joined()
+    /// HMAC-SHA256 of the house's address under the install's salt.
+    func hashOf(_ house: String) -> String? {
+        guard let salt = salt() else { return nil }
+        return HMAC<SHA256>.authenticationCode(for: Data(house.utf8), using: SymmetricKey(data: salt))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The per-install random salt of the file names. It is kept in the
+    /// Keychain in the class of the markers (`AfterFirstUnlock`, this device
+    /// only), NOT in the away keys' class (`WhenUnlocked`): a wipe made in the
+    /// background of a locked phone has to name the files it deletes, and it
+    /// is no secret that matters once the phone has been unlocked once. Made
+    /// on first use; nil when the Keychain can't be read (a phone not yet
+    /// unlocked since it started).
+    private func salt() -> Data? {
+        saltBox.withLock { held in
+            if let held { return held }
+            do {
+                if let stored = try saltItems.get(account: Self.saltAccount), stored.count == 32 {
+                    held = stored
+                    return stored
+                }
+                var bytes = [UInt8](repeating: 0, count: 32)
+                guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { return nil }
+                try saltItems.set(Data(bytes), account: Self.saltAccount)
+                held = Data(bytes)
+                return held
+            } catch {
+                return nil
+            }
+        }
+    }
+
+    static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }

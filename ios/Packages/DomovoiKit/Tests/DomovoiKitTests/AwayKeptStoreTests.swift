@@ -27,19 +27,22 @@ final class AwayKeptStoreTests: XCTestCase {
         var failSeal: Bool { get { lock.withLock { _failSeal } } set { lock.withLock { _failSeal = newValue } } }
         var failOpen: Bool { get { lock.withLock { _failOpen } } set { lock.withLock { _failOpen = newValue } } }
         init(_ inner: any AwayKeptSealer) { self.inner = inner }
-        func seal(_ plain: Data) throws -> Data {
+        func seal(_ plain: Data, context: Data) throws -> Data {
             if failSeal { throw AwayKeptSealError.unavailable }
-            return try inner.seal(plain)
+            return try inner.seal(plain, context: context)
         }
-        func open(_ sealed: Data) throws -> Data {
+        func open(_ sealed: Data, context: Data) throws -> Data {
             if failOpen { throw AwayKeptSealError.unavailable }
-            return try inner.open(sealed)
+            return try inner.open(sealed, context: context)
         }
+        func dropKey() { inner.dropKey() }
     }
 
     final class Harness: @unchecked Sendable {
         let dir: URL
         let keychain = InMemoryKeychain()
+        let salts = InMemoryKeychain()
+        let creates = Locked<[(String, [FileAttributeKey: Any])]>([])
         let clockMs = Locked<Int64>(1_800_000_000_000)
         let pins = Locked<[String: String]>([AwayKeptStoreTests.house: "SHA256:aaa", AwayKeptStoreTests.other: "SHA256:bbb"])
         let logs = Locked<[String]>([])
@@ -62,9 +65,18 @@ final class AwayKeptStoreTests: XCTestCase {
                 identity: { [pins] house in pins.withLock { $0[house] } },
                 clock: { [clockMs] in clockMs.withLock { $0 } },
                 log: { [logs] line in logs.withLock { $0.append(line) } },
-                background: background
+                background: background,
+                saltItems: salts,
+                createFile: { [creates] path, data, attributes in
+                    creates.withLock { $0.append((URL(fileURLWithPath: path).lastPathComponent, attributes)) }
+                    return FileManager.default.createFile(atPath: path, contents: data, attributes: attributes)
+                }
             )
         }
+
+        /// The name a house's marker has (it is salted: this install's own).
+        func marker(_ house: String) -> String { store().markerName(house)! }
+        func aheadFiles() -> [String] { files().filter { $0.hasPrefix("ahead-") } }
 
         func files() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted() }
     }
@@ -311,13 +323,14 @@ final class AwayKeptStoreTests: XCTestCase {
 
     // MARK: the failed-write paths
 
-    func testAFailedSaveIsNotKeptAndTheNextReadWritesItAgain() {
+    func testAFailedSaveIsNotKeptNowOrLater() {
         let (h, s) = make()
         h.sealer.failSeal = true
         XCTAssertEqual(s.keep(message("id-1", h: h)), .failed)
         h.sealer.failSeal = false
-        XCTAssertEqual(s.forHouse(Self.house).map(\.clientId), ["id-1"], "still held in this run")
-        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["id-1"], "and now on disk")
+        // The person was told it wasn't kept: it is not shown as kept later.
+        XCTAssertEqual(s.forHouse(Self.house), [])
+        XCTAssertEqual(h.store().forHouse(Self.house), [])
     }
 
     func testADiskThatCantBeWrittenAtAllIsAFailureNotACrash() throws {
@@ -350,7 +363,7 @@ final class AwayKeptStoreTests: XCTestCase {
         s.keep(message("a", h: h))
         s.keep(message("b", house: Self.other, h: h))
         // As if forget() had made the marker and the app died before the disk work.
-        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("wipe-" + AwayKeptStore.hashOf(Self.house)).path, contents: Data())
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(h.marker(Self.house)).path, contents: Data())
         let next = h.store()
         XCTAssertEqual(next.forHouse(Self.house), [])
         XCTAssertEqual(next.forHouse(Self.other).map(\.clientId), ["b"])
@@ -358,9 +371,51 @@ final class AwayKeptStoreTests: XCTestCase {
         XCTAssertFalse(h.files().contains("fresh-a"))
     }
 
-    func testTheMarkerNamesAHashNotTheAddress() {
-        XCTAssertEqual(AwayKeptStore.hashOf(Self.house).count, 64)
-        XCTAssertFalse(AwayKeptStore.hashOf(Self.house).contains("192"))
+    func testTheMarkerNamesASaltedHashNotTheAddress() {
+        let (h, s) = make()
+        let name = s.markerName(Self.house)!
+        XCTAssertEqual(name.count, "wipe-".count + 64)
+        XCTAssertFalse(name.contains("192"))
+        // Not the plain SHA-256 of the address: a guess can't be tested without the salt.
+        XCTAssertNotEqual(name, "wipe-" + AwayKeptStore.sha256Hex(Data(Self.house.utf8)))
+        // The same install names it the same; another install's salt does not.
+        XCTAssertEqual(h.store().markerName(Self.house), name)
+        let other = AwayKeptStore(dir: h.dir, sealer: h.sealer, saltItems: InMemoryKeychain())
+        XCTAssertNotEqual(other.markerName(Self.house), name)
+    }
+
+    func testTheSaltLivesInTheMarkersClassNotTheAwayKeysClass() {
+        // The salt must be readable by a background wipe on a locked phone.
+        XCTAssertEqual(
+            SystemKeychain(service: AwayKeptStore.saltService)
+                .addAttributes(account: AwayKeptStore.saltAccount, secret: Data())[kSecAttrAccessible as String] as? String,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        )
+    }
+
+    func testWithoutTheSaltAWipeTakesTheWholeStore() {
+        let (h, s) = make()
+        s.keep(message("a", h: h))
+        let blind = AwayKeptStore(
+            dir: h.dir, sealer: h.sealer, identity: { _ in "SHA256:aaa" }, clock: { h.now },
+            saltItems: UnreadableKeychain()
+        )
+        blind.forget(Self.house)
+        XCTAssertEqual(h.files().filter { !$0.hasPrefix("wipe-") }, [])
+        XCTAssertNil(blind.markerName(Self.house))
+    }
+
+    func testAForgetRunsItsDiskWorkOnTheQueueEvenWhenTheMarkerCouldntBeMade() async {
+        let h = Harness()
+        let s = AwayKeptStore(
+            dir: h.dir, sealer: h.sealer, identity: { _ in "SHA256:aaa" }, clock: { h.now }, background: true,
+            saltItems: h.salts, createFile: { _, _, _ in false }
+        )
+        s.keep(message("a", h: h))
+        s.forget(Self.house)
+        // On the queue: the store still shows what was there until it ran.
+        await s.submit { _ in () }.value
+        XCTAssertEqual(h.store().forHouse(Self.house), [])
     }
 
     func testAWipeThatCantWriteTheIndexDeletesTheWholeStore() {
@@ -432,6 +487,304 @@ final class AwayKeptStoreTests: XCTestCase {
         XCTAssertEqual(s.keep(message("fresh", h: h), wipesSeen: s.wipes(Self.house)), .kept(pictureKept: false))
     }
 
+    // MARK: security review items
+
+    private final class UnreadableKeychain: KeychainItems, @unchecked Sendable {
+        func set(_ secret: Data, account: String) throws { throw TokenVaultError.keychain(errSecInteractionNotAllowed) }
+        func get(account: String) throws -> Data? { throw TokenVaultError.keychain(errSecInteractionNotAllowed) }
+        func remove(account: String) throws {}
+    }
+
+    private func writeAheadTwo(_ h: Harness, _ s: AwayKeptStore) {
+        s.prepareWriteAhead()
+        XCTAssertTrue(s.writeAhead(message("ah-1", "one", h: h), hadPicture: false, wipesSeen: 0))
+        XCTAssertTrue(s.writeAhead(message("ah-2", "two", h: h), hadPicture: false, wipesSeen: 0))
+        XCTAssertEqual(h.aheadFiles().count, 2)
+    }
+
+    /// MEDIUM-1: a kill after the marker was made and part of the ahead files
+    /// were deleted (no index yet): nothing may come back.
+    func testAKillMidWayThroughAWipeBringsNoWrittenAheadMessageBack() {
+        let (h, s) = make()
+        writeAheadTwo(h, s)
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(h.marker(Self.house)).path, contents: Data())
+        try? FileManager.default.removeItem(at: h.dir.appendingPathComponent(h.aheadFiles()[0]))
+        let next = h.store()
+        XCTAssertEqual(next.forHouse(Self.house), [])
+        XCTAssertEqual(h.aheadFiles(), [], "the other file went unread")
+        XCTAssertFalse(h.files().contains { $0.hasPrefix("wipe-") }, "the marker went after its files did")
+        XCTAssertEqual(h.store().forHouse(Self.house), [])
+    }
+
+    func testTheSameKillWithAnIndexAlreadyThere() {
+        let (h, s) = make()
+        s.keep(message("kept", h: h))
+        writeAheadTwo(h, s)
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(h.marker(Self.house)).path, contents: Data())
+        try? FileManager.default.removeItem(at: h.dir.appendingPathComponent(h.aheadFiles()[0]))
+        XCTAssertEqual(h.store().forHouse(Self.house), [])
+        XCTAssertEqual(h.aheadFiles(), [])
+    }
+
+    func testTheSameKillOfAWipeOfEverything() {
+        let (h, s) = make()
+        writeAheadTwo(h, s)
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("wipe-all").path, contents: Data())
+        try? FileManager.default.removeItem(at: h.dir.appendingPathComponent(h.aheadFiles()[0]))
+        XCTAssertEqual(h.store().forHouse(Self.house), [])
+        XCTAssertEqual(h.aheadFiles(), [])
+        XCTAssertFalse(h.files().contains("wipe-all"))
+    }
+
+    func testAMarkerFileOnlyGoesAfterItsWrittenAheadFilesEvenIfTheyCantBeOpenedYet() {
+        let (h, s) = make()
+        writeAheadTwo(h, s)
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(h.marker(Self.house)).path, contents: Data())
+        // A locked key: the files can't be opened, and must go all the same.
+        h.sealer.failOpen = true
+        XCTAssertEqual(h.store().forHouse(Self.house), [])
+        h.sealer.failOpen = false
+        XCTAssertEqual(h.aheadFiles(), [])
+        XCTAssertEqual(h.store().forHouse(Self.house), [])
+    }
+
+    func testForgetMakesTheMarkerBeforeItDeletesAnAheadFile() {
+        let h = Harness()
+        let s = h.store()
+        writeAheadTwo(h, s)
+        let order = Locked<[String]>([])
+        let spy = AwayKeptStore(
+            dir: h.dir, sealer: h.sealer, identity: { _ in "SHA256:aaa" }, clock: { h.now },
+            saltItems: h.salts, createFile: { path, data, attributes in
+                order.withLock { $0.append("create:" + URL(fileURLWithPath: path).lastPathComponent.prefix(5)) }
+                // Whatever was left when the marker was made.
+                if URL(fileURLWithPath: path).lastPathComponent.hasPrefix("wipe-") {
+                    order.withLock { $0.append("ahead-left:\(h.aheadFiles().count)") }
+                }
+                return FileManager.default.createFile(atPath: path, contents: data, attributes: attributes)
+            }
+        )
+        spy.forget(Self.house)
+        XCTAssertTrue(order.withLock { $0 }.contains("ahead-left:2"), "both files were still there when the marker was made")
+    }
+
+    /// MEDIUM-2.
+    func testASendThatSucceededButWhoseIndexSaveFailedDoesNotComeBack() {
+        let (h, s) = make()
+        s.keep(message("sent-1", h: h))
+        s.keep(message("other", h: h))
+        s.markWritten("sent-1")
+        h.sealer.failSeal = true   // a locked phone: the index can't be rewritten
+        s.markDeleted("sent-1")
+        XCTAssertFalse(s.remove(clientId: "sent-1"))
+        h.sealer.failSeal = false
+        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["other"], "the delivered message is not shown as may-have-been-sent")
+    }
+
+    func testARemoveWhoseSaveFailsLeavesItsOwnTombstone() {
+        let (h, s) = make()
+        s.keep(message("sent-2", h: h))
+        s.keep(message("other", h: h))
+        h.sealer.failSeal = true
+        XCTAssertFalse(s.remove(clientId: "sent-2"))
+        XCTAssertTrue(h.files().contains("gone-sent-2"))
+        h.sealer.failSeal = false
+        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["other"])
+        XCTAssertFalse(h.files().contains("gone-sent-2"), "dropped once the index no longer lists it")
+    }
+
+    func testARemoveThatCantReadTheIndexLeavesATombstoneToo() {
+        let (h, s) = make()
+        s.keep(message("sent-3", h: h))
+        s.keep(message("other", h: h))
+        let next = h.store()
+        h.sealer.failOpen = true
+        XCTAssertFalse(next.remove(clientId: "sent-3"))
+        XCTAssertTrue(h.files().contains("gone-sent-3"))
+        h.sealer.failOpen = false
+        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["other"])
+    }
+
+    /// LOW-1.
+    func testAClockSetBackStillReadsAsPastTheHousesMemory() {
+        let (h, s) = make()
+        s.keep(message("w", h: h))
+        s.markWritten("w")
+        // The phone's clock goes back two days: writtenAt is now "in the future".
+        h.now -= 2 * 24 * 3_600_000
+        let m = s.forHouse(Self.house).first!
+        XCTAssertGreaterThan(h.now - (m.writtenAt ?? h.now), AwayKeptStore.dedupSafeMs)
+        XCTAssertEqual(
+            AwayUnsentRules.headline(mayHaveBeenSent: true, writtenAt: m.writtenAt, now: h.now),
+            AwayStrings.mayBeThere
+        )
+        XCTAssertEqual(h.store().forHouse(Self.house).first?.writtenAt, m.writtenAt, "kept so")
+    }
+
+    /// LOW-2.
+    func testALateWriteAheadForAMessageAlreadyKeptSentOrDeletedWritesNothing() {
+        let (h, s) = make()
+        s.prepareWriteAhead()
+        // Kept, then the write-ahead lands.
+        s.keep(message("late-1", h: h))
+        XCTAssertFalse(s.writeAhead(message("late-1", h: h), hadPicture: false, wipesSeen: 0), "the index has it")
+        s.remove(clientId: "late-1")
+        XCTAssertFalse(s.writeAhead(message("late-1", h: h), hadPicture: false, wipesSeen: 0))
+        // A delete marker from another run.
+        s.markDeleted("late-2")
+        XCTAssertFalse(s.writeAhead(message("late-2", h: h), hadPicture: false, wipesSeen: 0))
+        XCTAssertEqual(h.aheadFiles(), [])
+    }
+
+    func testAStrayAheadFileOfADeletedMessageIsSweptNotShown() {
+        let (h, s) = make()
+        writeAheadTwo(h, s)
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("gone-ah-1").path, contents: Data())
+        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["ah-2"])
+        XCTAssertEqual(h.aheadFiles(), [])
+    }
+
+    func testAnAheadFileOfALongerIdIsNotDroppedForAShorterOne() {
+        let (h, s) = make()
+        s.keep(message("first", h: h))
+        s.prepareWriteAhead()
+        XCTAssertTrue(s.writeAhead(message("x-id", h: h), hadPicture: false, wipesSeen: 0))
+        s.keep(message("id", h: h))
+        XCTAssertEqual(h.aheadFiles().count, 1, "x-id's file stays")
+    }
+
+    /// LOW-3.
+    func testASealedFileMovedToAnotherNameDoesNotOpen() throws {
+        let (h, s) = make()
+        s.keep(message("a", h: h), jpeg: Data(repeating: 7, count: 100))
+        let index = try Data(contentsOf: h.dir.appendingPathComponent("index"))
+        let picture = try Data(contentsOf: h.dir.appendingPathComponent("pic-a"))
+        // A picture file given the index's name (or the reverse) is refused.
+        XCTAssertThrowsError(try h.sealer.open(picture, context: "index"))
+        XCTAssertThrowsError(try h.sealer.open(index, context: "pic-a"))
+        XCTAssertNoThrow(try h.sealer.open(picture, context: "pic-a"))
+    }
+
+    func testASwappedPictureIsNeverShown() throws {
+        let (h, s) = make()
+        s.keep(message("a", h: h), jpeg: Data(repeating: 7, count: 100))
+        s.keep(message("b", h: h), jpeg: Data(repeating: 9, count: 100))
+        XCTAssertEqual(s.picture("a"), Data(repeating: 7, count: 100))
+        // The container's files swapped.
+        let a = h.dir.appendingPathComponent("pic-a"), b = h.dir.appendingPathComponent("pic-b")
+        let da = try Data(contentsOf: a), db = try Data(contentsOf: b)
+        try db.write(to: a)
+        try da.write(to: b)
+        let next = h.store()
+        XCTAssertNil(next.picture("a"))
+        XCTAssertNil(next.picture("b"))
+    }
+
+    func testTheRecordKeepsTheHashOfItsPicture() {
+        let (h, s) = make()
+        let jpeg = Data(repeating: 7, count: 100)
+        s.keep(message("a", h: h), jpeg: jpeg)
+        XCTAssertEqual(s.forHouse(Self.house).first?.pictureSha, AwayKeptStore.sha256Hex(jpeg))
+    }
+
+    /// LOW-4.
+    func testForgetAllMakesAFreshKey() throws {
+        let (h, s) = make()
+        s.keep(message("a", h: h))
+        let before = try h.keychain.get(account: KeychainAwayKeptSealer.account)
+        XCTAssertNotNil(before)
+        s.forgetAll()
+        XCTAssertNil(try h.keychain.get(account: KeychainAwayKeptSealer.account), "the key went with the store")
+        XCTAssertEqual(s.keep(message("b", h: h)), .kept(pictureKept: false))
+        let after = try h.keychain.get(account: KeychainAwayKeptSealer.account)
+        XCTAssertNotNil(after)
+        XCTAssertNotEqual(before, after)
+        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["b"])
+    }
+
+    func testAForgetOfOneHouseKeepsTheKey() throws {
+        let (h, s) = make()
+        s.keep(message("a", h: h))
+        let before = try h.keychain.get(account: KeychainAwayKeptSealer.account)
+        s.forget(Self.house)
+        XCTAssertEqual(try h.keychain.get(account: KeychainAwayKeptSealer.account), before)
+    }
+
+    func testTheWriteAheadKeyIsMadeAnewAfterForgetAll() {
+        let (h, s) = make()
+        s.prepareWriteAhead()
+        s.forgetAll()
+        XCTAssertFalse(s.writeAhead(message("n", h: h), hadPicture: false, wipesSeen: s.wipes(Self.house)), "its key went too")
+        s.prepareWriteAhead()
+        XCTAssertTrue(s.writeAhead(message("n", h: h), hadPicture: false, wipesSeen: s.wipes(Self.house)))
+        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["n"])
+    }
+
+    /// Info: a keep that failed is not kept later.
+    func testAMessageThatCouldntBeSavedIsNotSavedLater() {
+        let (h, s) = make()
+        s.keep(message("ok", h: h))
+        h.sealer.failSeal = true
+        XCTAssertEqual(s.keep(message("nope", h: h), jpeg: Data([1, 2, 3])), .failed)
+        h.sealer.failSeal = false
+        // A later read, a later change, a later run: it never shows.
+        XCTAssertEqual(s.forHouse(Self.house).map(\.clientId), ["ok"])
+        s.markWritten("ok")
+        XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["ok"])
+        XCTAssertFalse(h.files().contains("pic-nope"))
+        XCTAssertFalse(h.files().contains("fresh-nope"))
+    }
+
+    func testAFailedKeepDropsItsWrittenAheadCopyToo() {
+        let (h, s) = make()
+        s.prepareWriteAhead()
+        XCTAssertTrue(s.writeAhead(message("nope", h: h), hadPicture: false, wipesSeen: 0))
+        h.sealer.failSeal = true
+        XCTAssertEqual(s.keep(message("nope", h: h)), .failed)
+        h.sealer.failSeal = false
+        XCTAssertEqual(h.store().forHouse(Self.house), [])
+    }
+
+    func testASealerThatCantMakeABlobThrowsInsteadOfWritingNothing() {
+        // A sealed box always has a combined form: what is returned opens, and is never empty.
+        let sealer = KeychainAwayKeptSealer(items: InMemoryKeychain())
+        let blob = try! sealer.seal(Data("x".utf8), context: "index")
+        XCTAssertGreaterThan(blob.count, 16)
+        XCTAssertEqual(try? sealer.open(blob, context: "index"), Data("x".utf8))
+    }
+
+    // MARK: file attributes
+
+    func testEveryFileIsMadeWithItsProtectionClass() {
+        let (h, s) = make()
+        s.prepareWriteAhead()
+        s.writeAhead(message("p", h: h), hadPicture: false, wipesSeen: 0)
+        s.keep(message("k", h: h), jpeg: Data([1]))
+        s.markDeleted("k")
+        s.forget(Self.house)
+        let made = h.creates.withLock { $0 }
+        XCTAssertFalse(made.isEmpty)
+        for (name, attributes) in made {
+            let want: FileProtectionType = (name.hasPrefix("wipe-") || name.hasPrefix("gone-") || name.hasPrefix("fresh-"))
+                ? .completeUntilFirstUserAuthentication : .complete
+            XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, want, name)
+        }
+        XCTAssertTrue(made.contains { $0.0.hasPrefix("index") })
+        XCTAssertTrue(made.contains { $0.0.hasPrefix("ahead-") })
+        XCTAssertTrue(made.contains { $0.0.hasPrefix("pic-") })
+        XCTAssertTrue(made.contains { $0.0.hasPrefix("gone-") })
+        XCTAssertTrue(made.contains { $0.0.hasPrefix("wipe-") })
+    }
+
+    func testTheFolderIsOutOfBackupsAgainWhenItIsMadeAgain() throws {
+        let (h, s) = make()
+        s.keep(message("a", h: h))
+        XCTAssertEqual(try h.dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        try FileManager.default.removeItem(at: h.dir)
+        XCTAssertEqual(s.keep(message("b", h: h)), .kept(pictureKept: false))
+        XCTAssertEqual(try h.dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
     // MARK: tap-time recovery (write-ahead)
 
     func testAMessageWrittenAheadAndNeverSavedIsRecoveredByTheNextRead() {
@@ -474,7 +827,7 @@ final class AwayKeptStoreTests: XCTestCase {
         XCTAssertTrue(s.writeAhead(message("a", h: h), hadPicture: false, wipesSeen: 0))
         XCTAssertTrue(s.writeAhead(message("b", h: h), hadPicture: false, wipesSeen: 0))
         s.markDeleted("a")
-        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("wipe-" + AwayKeptStore.hashOf(Self.other)).path, contents: Data())
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(h.marker(Self.other)).path, contents: Data())
         XCTAssertEqual(h.store().forHouse(Self.house).map(\.clientId), ["b"])
         // The same message in the index and written ahead: once.
         let (h2, s2) = make()

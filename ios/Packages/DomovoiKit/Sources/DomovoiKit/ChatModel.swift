@@ -399,6 +399,9 @@ public final class ChatModel {
         // Last, because it captures `self`: who asks moved, and nothing read
         // as the last asker may be drawn again.
         container.personScope.observe(self, on: .person) { chat in chat.identityChanged() }
+        // A screen turning shared (or not) moves the list's "not sent" lines
+        // (a title is a person's words): looked at again at once.
+        container.personScope.observe(self, on: .reader) { chat in chat.refreshUnsentChats() }
         wipeWatch.start(
             container.awayKept,
             wiped: { [weak self] in Task { @MainActor in self?.outboxWiped() } },
@@ -1446,6 +1449,8 @@ public final class ChatModel {
         awayWritten = []
         awayStartedMs = [:]
         awayOutboxServer = nil
+        // The other house's "not sent" lines (a title is a person's words).
+        unsentChats = []
         awayReplyDropped = false
         awayRecheck = AwayRecheck()
         threadAiOff = nil
@@ -2356,7 +2361,13 @@ extension ChatModel {
         awayNotes[id] = nil
         awayWrittenAt[id] = nil
         awayKeepJobs[id] = nil
-        container.awayKept.submit { $0.remove(clientId: id) }
+        // The house has it: the marker first (readable after first unlock),
+        // so a delete that can't be written, then a kill, doesn't bring back
+        // a message that was delivered ("may have been sent" -> sent twice).
+        container.awayKept.submit {
+            $0.markDeleted(id)
+            $0.remove(clientId: id)
+        }
     }
 
     /// The person deleted it: the empty marker is made at once (so a kill

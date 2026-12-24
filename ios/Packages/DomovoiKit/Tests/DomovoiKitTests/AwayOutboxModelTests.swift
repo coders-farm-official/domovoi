@@ -55,6 +55,7 @@ final class AwayOutboxModelTests: XCTestCase {
     final class Phone: @unchecked Sendable {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("away-outbox-model-\(UUID().uuidString)", isDirectory: true)
         let keychain = InMemoryKeychain()
+        let salts = InMemoryKeychain()
         let now = Locked<Int64>(1_800_000_000_000)
         let pin = Locked<String?>("SHA256:aaa")
         var clock: Int64 { get { now.withLock { $0 } } set { now.withLock { $0 = newValue } } }
@@ -62,7 +63,7 @@ final class AwayOutboxModelTests: XCTestCase {
         init() { sealer = AwayKeptStoreTests.FlakySealer(KeychainAwayKeptSealer(items: keychain)) }
         deinit { try? FileManager.default.removeItem(at: dir) }
         func store() -> AwayKeptStore {
-            AwayKeptStore(dir: dir, sealer: sealer, identity: { [pin] _ in pin.withLock { $0 } }, clock: { [now] in now.withLock { $0 } })
+            AwayKeptStore(dir: dir, sealer: sealer, identity: { [pin] _ in pin.withLock { $0 } }, clock: { [now] in now.withLock { $0 } }, saltItems: salts)
         }
     }
 
@@ -76,7 +77,8 @@ final class AwayOutboxModelTests: XCTestCase {
     }
 
     /// A chat as the app has it, for `phone`'s kept messages. `open`: chat 5, or a new chat when nil.
-    private func rig(_ phone: Phone = Phone(), link: HouseLink = HouseLink(), open: Int64? = 5, keys: AwayKeyStore = AwayKeyStore()) -> Rig {
+    private func rig(_ phone: Phone = Phone(), link: HouseLink = HouseLink(), open: Int64? = 5, keys: AwayKeyStore = AwayKeyStore(),
+                     shared: Locked<Bool> = Locked(false)) -> Rig {
         let waits = ManualWaits()
         let store = InMemoryShellStore(serverURL: Self.server, token: "household-abc")
         let container = AppContainer(store: store, vault: TokenVault(items: InMemoryKeychain()), lock: HouseholdLock(),
@@ -85,7 +87,7 @@ final class AwayOutboxModelTests: XCTestCase {
         // The pin the house proved (the test container has none of its own).
         container.awayKept.setIdentity { [pin = phone.pin] _ in pin.withLock { $0 } }
         let m = ChatModel(in: container, deviceID: "ios-1", pins: ChatPinBook(place: SavedStateBox()), wait: waits.sleeper,
-                          nowMs: { [phone] in phone.clock })
+                          nowMs: { [phone] in phone.clock }, sharedScreen: { shared.withLock { $0 } })
         m.awayJitter = { 1 }
         m.useAway(link)
         if let open { m.open(thread: open, title: "shopping") } else { m.startNewChat() }
@@ -598,5 +600,35 @@ final class AwayOutboxModelTests: XCTestCase {
         await idle(r)
         XCTAssertTrue(nothingLeft(phone))
         XCTAssertEqual(phone.store().forHouse("http://192.168.1.77:6369"), [], "any saved house, not only the active one")
+    }
+
+    // MARK: review items
+
+    func testAnIdentityChangeEmptiesTheListsNotSentLinesAtOnce() async {
+        let phone = await killedWithTwo()
+        let r = rig(phone, open: nil)
+        r.model.closeChat()
+        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        XCTAssertTrue(shown)
+        r.model.identityChanged()
+        XCTAssertEqual(r.model.unsentChats, [], "a chat's title is a person's words")
+    }
+
+    func testAScreenTurningSharedEmptiesTheLinesAndTurningBackBringsThemBack() async {
+        let phone = await killedWithTwo()
+        let shared = Locked(false)
+        let r = rig(phone, open: nil, shared: shared)
+        r.model.closeChat()
+        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        XCTAssertTrue(shown)
+        r.container.personScope.update(PersonIdentity(server: Self.server, token: "household-abc"))
+        shared.withLock { $0 = true }
+        r.container.personScope.update(PersonIdentity(server: Self.server, token: "household-abc", sharedScreen: true))
+        let hidden = await awayEventually { r.model.unsentChats.isEmpty }
+        XCTAssertTrue(hidden, "a shared screen shows no one's words")
+        shared.withLock { $0 = false }
+        r.container.personScope.update(PersonIdentity(server: Self.server, token: "household-abc"))
+        let back = await awayEventually { r.model.unsentChats.count == 1 }
+        XCTAssertTrue(back)
     }
 }

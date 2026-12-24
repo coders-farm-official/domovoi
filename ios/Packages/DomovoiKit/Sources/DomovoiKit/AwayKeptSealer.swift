@@ -14,13 +14,24 @@ import Synchronization
 /// its own item (its own service and account), so wiping the away keys and
 /// wiping the outbox are separate things.
 public protocol AwayKeptSealer: Sendable {
-    /// `plain`, sealed. Throws ``AwayKeptSealError/unavailable`` when the key
-    /// can't be made or read just now.
-    func seal(_ plain: Data) throws -> Data
+    /// `plain`, sealed, bound to `context` (the file's name: a blob moved to
+    /// another name does not open there). Throws
+    /// ``AwayKeptSealError/unavailable`` when the key can't be made or read
+    /// just now.
+    func seal(_ plain: Data, context: Data) throws -> Data
     /// What ``seal(_:)`` made, opened. ``AwayKeptSealError/unreadableForGood``
     /// when this key did not seal it (or it is cut off); ``AwayKeptSealError/unavailable``
     /// when the key can't be read just now (a locked phone): try again later.
-    func open(_ sealed: Data) throws -> Data
+    func open(_ sealed: Data, context: Data) throws -> Data
+    /// Forget the key (the whole outbox was wiped): a later seal makes a new
+    /// one. Nothing for a sealer that has none.
+    func dropKey()
+}
+
+extension AwayKeptSealer {
+    public func dropKey() {}
+    public func seal(_ plain: Data, context name: String) throws -> Data { try seal(plain, context: Data(name.utf8)) }
+    public func open(_ sealed: Data, context name: String) throws -> Data { try open(sealed, context: Data(name.utf8)) }
 }
 
 public enum AwayKeptSealError: Error, Equatable, Sendable {
@@ -35,9 +46,10 @@ public final class KeychainAwayKeptSealer: AwayKeptSealer {
     public static let service = "org.codersfarm.domovoi.away-outbox"
     static let account = "seal-key"
 
-    /// The associated data of every sealed file: a blob of another kind
-    /// (or another version) does not open here.
-    static let aad = Data("domovoi-away-outbox-v1".utf8)
+    /// The associated data of every sealed file, before its file name: a blob
+    /// of another kind (or another version) does not open here. v2: the file
+    /// name is part of it (v1 was a constant, and never shipped).
+    static let aad = Data("domovoi-away-outbox-v2".utf8)
 
     private let items: any KeychainItems
     private let cached = Mutex<SymmetricKey?>(nil)
@@ -72,29 +84,34 @@ public final class KeychainAwayKeptSealer: AwayKeptSealer {
         }
     }
 
-    public func seal(_ plain: Data) throws -> Data {
+    public func seal(_ plain: Data, context: Data) throws -> Data {
         guard let key = try key(create: true) else { throw AwayKeptSealError.unavailable }
         do {
-            return try AES.GCM.seal(plain, using: key, authenticating: Self.aad).combined ?? Data()
+            // `combined` is only nil for a nonce that isn't 12 bytes: never
+            // an empty blob written as if it were sealed.
+            guard let combined = try AES.GCM.seal(plain, using: key, authenticating: Self.aad + context).combined else {
+                throw AwayKeptSealError.unavailable
+            }
+            return combined
         } catch {
             throw AwayKeptSealError.unavailable
         }
     }
 
-    public func open(_ sealed: Data) throws -> Data {
+    public func open(_ sealed: Data, context: Data) throws -> Data {
         // No key at all: whatever was sealed is gone for good (a restore
         // onto another phone, a Keychain reset), never "try later".
         guard let key = try key(create: false) else { throw AwayKeptSealError.unreadableForGood }
         do {
             let box = try AES.GCM.SealedBox(combined: sealed)
-            return try AES.GCM.open(box, using: key, authenticating: Self.aad)
+            return try AES.GCM.open(box, using: key, authenticating: Self.aad + context)
         } catch {
             throw AwayKeptSealError.unreadableForGood
         }
     }
 
     /// Forget the key (the whole outbox was wiped): a later seal makes a new one.
-    func dropKey() {
+    public func dropKey() {
         cached.withLock { $0 = nil }
         try? items.remove(account: Self.account)
     }
