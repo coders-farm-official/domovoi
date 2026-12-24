@@ -729,40 +729,38 @@ def test_a_cancelled_call_command_leaves_the_call_running(monkeypatch) -> None:
     assert read == 0 and not hung
 
 
-def test_a_wake_heard_in_a_call_does_not_survive_a_mute(monkeypatch) -> None:
+def test_audio_queued_for_the_call_s_wake_word_is_dropped_by_a_mute(monkeypatch) -> None:
+    """The watcher holds frames from before a Mute: none of them may wake."""
     loop = asyncio.new_event_loop()
     try:
-        sat = _call_sat(loop)
+        sat = make_sat(loop)
         sat._mute_count = 0
-        seen = threading.Event()
+        monkeypatch.setattr(client, "_reset_wake_model", lambda oww: None)
+        sat._wake_hit = lambda pred: "hey_jarvis"
+        wake_q: queue.Queue = queue.Queue()
+        for _ in range(12):
+            wake_q.put(FRAME)
+        detected, stop = threading.Event(), threading.Event()
+        oww = types.SimpleNamespace(predict=lambda chunk: {})
+        real_get = wake_q.get
 
-        def watch(oww, q, detected, stop) -> None:
-            detected.set()
-            seen.set()
+        def get(*a, **k):
+            frame = real_get(*a, **k)
+            sat._mute_count = 1          # Mute lands as the first is taken
+            wake_q.get = real_get
+            return frame
 
-        sat._dropin_wake_watch = watch
-        captured: list[int] = []
-        sat._stream_capture = lambda prefix: captured.append(1) or False
-        # The wake is heard, then Mute, before the next relayed frame.
-        event_holder = sat
-
-        t = None
-
-        class _Gate(queue.Queue):
-            def get(self, *a, **k):
-                seen.wait(2)
-                detected = event_holder._call_wake_detected
-                detected.clear()      # what Mute does (pc_engine._set_muted)
-                sat.dropin_active.clear()
-                return super().get(*a, **k)
-
-        sat.raw_q = _Gate()
-        sat.raw_q.put(FRAME)
-        t = _run_call_loop(sat)
-        t.join(timeout=3)
+        wake_q.get = get
+        t = threading.Thread(target=sat._dropin_wake_watch,
+                             args=(oww, wake_q, detected, stop), daemon=True)
+        t.start()
+        time.sleep(0.4)
+        stop.set()
+        t.join(timeout=2)
     finally:
         loop.close()
-    assert captured == []
+    # The one frame in hand is under a chunk; the eleven queued are gone.
+    assert wake_q.empty() and not detected.is_set()
 
 
 # ─── A call that opens under a capture ────────────────────────────────────

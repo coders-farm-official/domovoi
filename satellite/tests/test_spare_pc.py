@@ -740,3 +740,14 @@ def test_mute_after_a_quiet_stream_still_tells_the_server():
     sat._input_stream = Stream()
     sat._set_muted(True)
     assert len(said) == 1
+
+
+def test_mute_forgets_a_wake_heard_in_a_call():
+    import threading
+    sat = pc_sat()
+    sat._input_stream = Stream()
+    sat._voice_input_started = True
+    sat._call_wake_detected = threading.Event()
+    sat._call_wake_detected.set()
+    sat._set_muted(True)
+    assert not sat._call_wake_detected.is_set()
