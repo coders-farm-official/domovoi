@@ -77,11 +77,15 @@ public enum DropInStrings {
     /// refused read is a status code.
     public static let cannotReachTheServer = "couldn't reach the server"
 
-    /// The socket failing before or during a call (`DropinCallClient.kt:186-194`).
-    /// Android has since split this into `DROPIN_NO_CONNECT` and
-    /// `DROPIN_CUT_OFF` (`:261-262`) with longer sentences; this phone's
-    /// short line is unchanged.
-    public static let connectionLost = "connection lost"
+    /// The socket failing before the call connected: Android's
+    /// `DROPIN_NO_CONNECT` (`DropinCallClient.kt:261`, used at `:193`).
+    public static let noConnect =
+        "Couldn't connect the call. Check that this phone is on your home network."
+
+    /// The socket failing during the call: Android's `DROPIN_CUT_OFF`
+    /// (`DropinCallClient.kt:262`, used at `:193`).
+    public static let cutOff =
+        "The call was cut off because this phone lost its connection to the house."
 
     /// `DropinCallClient.kt:73`, the arbiter's fallback when it has no words
     /// of its own.
@@ -108,8 +112,7 @@ public enum DropInStrings {
         return said
     }
 
-    /// `dropinRefusalWords`, `DropinCallClient.kt:284-294`, word for word
-    /// (but ``unauthorized``, below). An unknown code gets ``couldNotConnect``:
+    /// `dropinRefusalWords`, `DropinCallClient.kt:284-294`, word for word. An unknown code gets ``couldNotConnect``:
     /// a raw code is never shown (the house's own sentence, when it sends one,
     /// comes through ``refusal(_:detail:room:)``).
     public static func refusal(_ code: String) -> String {
@@ -121,10 +124,9 @@ public enum DropInStrings {
         case "disabled": return "drop-in is turned off in settings"
         case "log_unavailable", "unavailable": return "the call couldn't start. try again in a moment"
         // `unauthorized` is the core's own code when the upgrade carried no
-        // household token (`phone_dropin.py:44-51`). Android words it its own
-        // way (`DropinCallClient.kt:292`); this phone keeps its own sentence,
-        // because the one thing a person can do about it is re-pair.
-        case "unauthorized": return "this phone isn't paired with the house any more"
+        // household token (`phone_dropin.py:44-51`); Android's words
+        // (`DropinCallClient.kt:292`), so both phones say the same.
+        case "unauthorized": return "the house didn't accept this phone. pair it with the house again"
         case "setup_required": return "the house has no administrator yet — finish setup on the dashboard"
         default: return couldNotConnect
         }

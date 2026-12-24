@@ -661,6 +661,25 @@ final class CallsModelTests: XCTestCase {
         XCTAssertTrue(rig.transport.opened.current.isEmpty)
     }
 
+    /// Android `RingKeyRefusalTest`: a refused ring key is a sentence, never
+    /// the house's code. Same words as `CallsText.BAD_KEY` / `RING_KEY_REFUSED`.
+    func testARefusedRingKeyIsASentenceNotACode() async {
+        XCTAssertEqual(
+            CallsStrings.badKey,
+            "The house couldn’t use this phone’s ring key. Turn “Ring this phone at home” on again to make a new one.")
+        XCTAssertEqual(
+            CallsStrings.ringKeyRefused,
+            "The house couldn’t set up calls for this phone. Try again at home, and update Domovoi on both if it keeps happening.")
+        for (code, want) in [("bad_key", CallsStrings.badKey), ("something_new", CallsStrings.ringKeyRefused)] {
+            let rig = rig(registered: false)
+            rig.house.ringKeyAnswer.set((400, #"{"code":"\#(code)"}"#))
+            await rig.model.turnOn()
+            XCTAssertEqual(rig.model.setupLine, want, code)
+            XCTAssertFalse(rig.model.setupLine?.contains(code) ?? true, code)
+            XCTAssertNil(rig.vault.key(for: server))
+        }
+    }
+
     func testTurningOffForgetsTheKey() async {
         let rig = rig()
         await listening(rig)

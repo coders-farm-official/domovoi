@@ -435,7 +435,7 @@ final class DropInCallModelTests: XCTestCase {
             ("something_new", DropInStrings.couldNotConnect),
             ("log_unavailable", "the call couldn't start. try again in a moment"),
             ("unavailable", "the call couldn't start. try again in a moment"),
-            ("unauthorized", "this phone isn't paired with the house any more"),
+            ("unauthorized", "the house didn't accept this phone. pair it with the house again"),
         ] {
             XCTAssertEqual(DropInStrings.refusal(code), words, "`\(code)`")
         }
@@ -600,7 +600,7 @@ final class DropInCallModelTests: XCTestCase {
     }
 
     /// A clean close from the peer is `ended`, not `failed`
-    /// (`DropinCallClient.kt:135-140`).
+    /// (`DropinCallClient.kt:208-217`).
     func testAPeerClosingIsAnEndingAndNotAFailure() async {
         let rig = rig()
         await liveCall(rig)
@@ -611,7 +611,7 @@ final class DropInCallModelTests: XCTestCase {
     }
 
     /// A failed upgrade's status reaches the client, so a refused socket can
-    /// still raise the pairing screen (`DropinCallClient.kt:128`).
+    /// still raise the pairing screen (`DropinCallClient.kt:187`).
     func testAFailedUpgradeIsReportedAndEndsTheCall() async {
         let rig = rig()
         await rig.model.start(room: "kitchen")
@@ -619,11 +619,28 @@ final class DropInCallModelTests: XCTestCase {
 
         rig.transport.events.current?.failed(403)
         await settleUntil(
-            { rig.model.state == .failed(note: DropInStrings.connectionLost) },
+            { rig.model.state == .failed(note: DropInStrings.noConnect) },
             "the failure was read"
         )
         XCTAssertNil(PlayerMicArbiter.shared.holder())
         XCTAssertFalse(rig.audio.open)
+    }
+
+    /// Android's two sentences, word for word, and each in its own situation
+    /// (`DropinCallClient.kt:190-193`): the socket failing during a call is
+    /// "cut off", before it connected is "couldn't connect".
+    func testTheSocketFailingDuringACallIsCutOff() async {
+        XCTAssertEqual(
+            DropInStrings.noConnect,
+            "Couldn't connect the call. Check that this phone is on your home network.")
+        XCTAssertEqual(
+            DropInStrings.cutOff,
+            "The call was cut off because this phone lost its connection to the house.")
+        let rig = rig()
+        await liveCall(rig)
+        rig.transport.events.current?.failed(nil)
+        await settleUntil({ rig.model.state == .failed(note: DropInStrings.cutOff) }, "the cut was read")
+        XCTAssertNil(PlayerMicArbiter.shared.holder())
     }
 
     // MARK: - the frames and the cutter

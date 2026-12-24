@@ -50,6 +50,12 @@ public enum CallsStrings {
     public static let setUpAtHome = "Calls are set up on your home network. Try again at home."
     public static let fingerprintDiffers =
         "The house answered with a different identity than the one this phone trusts, so calls weren’t turned on."
+    /// Android `CallsText.BAD_KEY` / `RING_KEY_REFUSED`: a refused ring key is
+    /// said in a sentence, never as the house's code.
+    public static let badKey =
+        "The house couldn’t use this phone’s ring key. Turn “Ring this phone at home” on again to make a new one."
+    public static let ringKeyRefused =
+        "The house couldn’t set up calls for this phone. Try again at home, and update Domovoi on both if it keeps happening."
     public static let keychainFailed = "This phone couldn’t keep its ring key. Try again."
 
     // A call.

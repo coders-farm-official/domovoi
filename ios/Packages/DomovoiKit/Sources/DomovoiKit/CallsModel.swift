@@ -356,7 +356,11 @@ public final class CallsModel {
 
     static func setupRefusal(_ error: DomovoiError) -> String {
         if CallsApi.code(error) == "lan_only" { return CallsStrings.setUpAtHome }
+        let code = CallsApi.code(error)
+        if code == "bad_key" { return CallsStrings.badKey }
         if let detail = CallsApi.detail(error) { return detail }
+        // A refusal with a code and no sentence of its own: say so, not the code.
+        if code != nil { return CallsStrings.ringKeyRefused }
         return failureText("Turning calls on", error)
     }
 
