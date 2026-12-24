@@ -1822,9 +1822,13 @@ acked_by, heard_in: [room], summary, deliveries: [{room_id, is_origin,
 outcome, detail, finished_at}]}`. `room_id` is the room it was SET in (null =
 set with no room). `deliveries` lists the origin room first, then the rest
 A→Z; `outcome` is `pending`, `sending`, `spoken`, `interrupted`, `failed`,
-`offline`, `busy_timeout` or `cancelled`; `detail` is a reason code
-(`capturing`, `forced_over:followup`, `acknowledged:kitchen`, …), never
-speech. A call never skips a room: the line waits up to 45 s for the call to
+`offline`, `busy_timeout` (older history only) or `cancelled`; `detail` is a
+reason code (`capturing`, `forced_over:followup`, `acknowledged:kitchen`, …),
+never speech. A busy room is never skipped: after the longest wait it is
+interrupted (`forced_over:recording`, `forced_over:responding`, …), and a
+stuck satellite is passed over for another speaker of its room
+(`other_speaker`) or reconnected (`failed` / `stuck` if that fails too). A
+call never skips a room either: the line waits up to 45 s for the call to
 end, then is said over it with that room's call microphone muted
 (`forced_over:in_call`). `heard_in` is the rooms where it was `spoken` or `interrupted`.
 `summary` is computed by the server and shown verbatim: `heard in garage,

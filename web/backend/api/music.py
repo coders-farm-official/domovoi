@@ -44,6 +44,7 @@ from domovoi.admin_auth import (
     require_device,
 )
 from domovoi.cover_art_writer import cover_cache_file
+from domovoi.doc_extract import safe
 from domovoi.library_cover_version import cover_url
 from domovoi.player_relay import redact as redact_relay
 from web.backend.api import music_search, paging
@@ -725,9 +726,9 @@ _MAX_ZIP_MEMBERS = 5000
 
 # Decompressed-size caps, checked against each member's DECLARED size
 # (``ZipInfo.file_size``, from the central directory) BEFORE anything is
-# inflated — ``archive.read(m)`` materialises the whole member in memory.
-# zipfile stops reading at the declared size and fails the CRC on a
-# mismatch, so the declared size is a hard bound on what ``read`` returns.
+# inflated. The declared size bounds what zipfile RETURNS, not what it holds
+# meanwhile, so members are read through ``safe.read_member`` (Stored and
+# Deflate only, a piece at a time).
 # 1 GiB per member covers any real audio file (an hour of 96 kHz/24-bit
 # WAV is ~1 GB); 4 GiB per archive covers a boxed set. An archive over
 # either cap is refused whole with 413 before a single byte is inflated.
@@ -907,7 +908,9 @@ async def upload_to_library(
                 if Path(_safe_basename(m.filename)).suffix.lower() not in _UPLOAD_AUDIO_EXTENSIONS:
                     continue
                 try:
-                    _write_audio(m.filename, archive.read(m))
+                    # In pieces, never ``archive.read``: that inflates the
+                    # whole part before trimming it to its declared size.
+                    _write_audio(m.filename, safe.read_member(archive, m, _MAX_ZIP_MEMBER_BYTES))
                 except Exception as e:  # noqa: BLE001 — one bad member ≠ fail the batch
                     skipped.append(f"{_safe_basename(m.filename)}: {e}")
         else:

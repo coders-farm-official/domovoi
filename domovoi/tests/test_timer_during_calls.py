@@ -69,17 +69,18 @@ async def test_several_rooms_on_calls_each_hear_it() -> None:
         assert h.outcome(-1, room) == ("spoken", "forced_over:in_call")
 
 
-async def test_a_capture_during_a_long_call_never_becomes_a_drop() -> None:
+@pytest.mark.parametrize("reason", ["responding", "capturing"])
+async def test_something_else_in_the_way_during_a_long_call_is_interrupted(reason) -> None:
     h = House("garage")
     room = h.room("garage")
     room.busy("in_call", True, T0 + 10_000)
-    # Behind the call, a capture holds the room well past the cap.
-    room.busy("capturing", True, T0 + 500)
+    room.busy(reason, True, T0 + 10_000)
     await h.fire(due(1))
-    await h.advance(499.0, step=1.0)
-    assert h.outcome(-1, "garage")[0] == "pending"
-    await h.advance(3.0)
+    await h.advance(td.CALL_WAIT_SEC + settings.timer_announce_max_wait_sec - 1, step=1.0)
+    assert room.heard == []
+    await h.advance(2.0)
     await h.idle()
+    assert len(room.heard) == 1
     assert h.outcome(-1, "garage") == ("spoken", "forced_over:in_call")
 
 
