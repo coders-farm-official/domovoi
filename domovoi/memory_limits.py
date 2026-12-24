@@ -147,16 +147,18 @@ def _vm_capped_by_its_host() -> bool:
 
 def not_limited_reason() -> str | None:
     """Why this house's memory use isn't limited, in one plain sentence, or
-    None when it is, needn't be, or this process wasn't started by systemd
+    None when it is, needn't be, or this isn't the installed core's own unit
     on Linux (a development run)."""
-    if not sys.platform.startswith("linux") or not os.environ.get("INVOCATION_ID"):
+    if not sys.platform.startswith("linux"):
+        return None
+    mine = _read(PROC / "self" / "cgroup") or ""
+    if "/domovoi-core.service" not in mine:
         return None
     if _vm_capped_by_its_host():
         return None
     cannot = "This computer can't limit Domovoi's memory use; Domovoi works as before"
     if not (CGROUP_ROOT / "cgroup.controllers").is_file():
         return cannot
-    mine = _read(PROC / "self" / "cgroup") or ""
     if f"/{SLICE}/" not in mine:
         return "Domovoi's memory use isn't limited on this computer"
     wanted = "\nMemoryMax=" in (_read(UNIT_DIR / SLICE) or "")

@@ -161,11 +161,11 @@ async def test_the_house_check_says_the_ai_was_stopped(cgroups, monkeypatch):
 
 def test_a_house_that_cannot_be_limited_says_so(cgroups, monkeypatch, tmp_path):
     monkeypatch.setattr(memory_limits.sys, "platform", "linux")
-    monkeypatch.setenv("INVOCATION_ID", "x")
     root, proc, etc = memory_limits.CGROUP_ROOT, memory_limits.PROC, memory_limits.UNIT_DIR
+    (proc / "self").mkdir()
+    (proc / "self" / "cgroup").write_text("1:name=systemd:/system.slice/domovoi-core.service\n")
     assert "can't limit" in memory_limits.not_limited_reason()      # cgroup v1
     (root / "cgroup.controllers").write_text("memory\n")
-    (proc / "self").mkdir()
     (proc / "self" / "cgroup").write_text("0::/system.slice/domovoi-core.service\n")
     assert "isn't limited" in memory_limits.not_limited_reason()
     (proc / "self" / "cgroup").write_text("0::/domovoi.slice/domovoi-core.service\n")
@@ -176,10 +176,12 @@ def test_a_house_that_cannot_be_limited_says_so(cgroups, monkeypatch, tmp_path):
     assert memory_limits.not_limited_reason() is None
     # A VM its host caps has no limit of its own, and nothing to say.
     (proc / "sys" / "kernel" / "osrelease").write_text("6.6-microsoft-standard-WSL2\n")
-    (proc / "self" / "cgroup").write_text("0::/system.slice/x\n")
+    (proc / "self" / "cgroup").write_text("0::/system.slice/domovoi-core.service\n")
     assert memory_limits.not_limited_reason() is None
 
 
-def test_a_development_run_says_nothing(monkeypatch):
-    monkeypatch.delenv("INVOCATION_ID", raising=False)
+def test_a_development_run_says_nothing(cgroups, monkeypatch):
+    monkeypatch.setattr(memory_limits.sys, "platform", "linux")
+    (memory_limits.PROC / "self").mkdir()
+    (memory_limits.PROC / "self" / "cgroup").write_text("0::/system.slice/actions.runner.service\n")
     assert memory_limits.not_limited_reason() is None
