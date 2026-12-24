@@ -12,8 +12,8 @@ requires-python = ">=3.11"
 # only once the owner opts in (DOMOVOI_USE_LOCK=1); otherwise, and on any
 # other Python, an update resolves within these floors from the index,
 # unchecked (docs/SECURITY_PRIVACY.md, "Uploads and dependencies").
-# `requirements.lock` is the development set (Python 3.12, with `dev`), not a
-# deployment's (CI's pytest shards install the Linux lock, on 3.14); both locks are regenerated as docs/CONTRIBUTING.md says.
+# `requirements.lock` is the test suite's set (Python 3.12, with `dev`), not a
+# deployment's; both locks are regenerated as docs/CONTRIBUTING.md says.
 dependencies = [
     "fastapi>=0.115",
     # Direct floor on the ASGI toolkit fastapi builds on (fastapi's own
@@ -275,11 +275,6 @@ include = ["domovoi*", "web*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-# With faulthandler_timeout set (CI: 300 s; unset locally, so no limit), a
-# test past it prints every thread's stack and ends its process, so a hung
-# test fails by name (under -n the other workers go on) instead of holding
-# the job until the step's timeout.
-faulthandler_exit_on_timeout = true
 testpaths = ["domovoi/tests", "plugins/radio/tests", "plugins/games/tests", "plugins/cards/tests", "satellite/tests"]
 markers = [
     "spoken_gate: the spoken-name resolver on the frozen held-out audit set (opt-in, DOMOVOI_SPOKEN_GATE_DIR); it measures and never tunes",
