@@ -127,3 +127,16 @@ async def test_another_sites_socket_is_not_charged() -> None:
     assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("192.168.1.30") == 0.0
     assert await admin_auth.check_device_credential(
         _Socket("http://192.168.1.20:6369"), TOKEN) == "ok"
+
+
+@pytest.mark.asyncio
+async def test_the_documents_socket_query_counts_on_the_query_ledger() -> None:
+    from web.backend.api import collab
+
+    ws = _Socket("")
+    ws.query_params = {"device_token": "junk"}
+    for _ in range(FREE + 2):
+        with pytest.raises(Exception):
+            await collab.socket_access(ws, None)
+    assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("192.168.1.30") == 0.0
+    assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("query:192.168.1.30") > 0

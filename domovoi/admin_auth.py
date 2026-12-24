@@ -157,7 +157,8 @@ BACKOFF_CAP_SEC = 300.0
 # charging from the first would put the person who is about to paste the
 # right phrase behind a wait they did nothing to earn. After the grace the
 # doubling is the same 1 s → 5 min ladder the login uses, which caps a
-# source at ~17 tries an hour — nothing against 64 bits.
+# source at ~17 tries an hour per ledger, about 50 across the three
+# (header and sockets, query, cross-site query) — nothing against 64 bits.
 DEVICE_TOKEN_FREE_ATTEMPTS = 5
 # Outbound-fetch tier (add-by-url without an admin session): per-source
 # request budget within the window.
@@ -2216,7 +2217,7 @@ def _from_another_sites_page(conn: Any) -> bool:
         return True
 
 
-def _query_token_ledger(request: Request) -> str:
+def query_token_ledger(request: Any) -> str:
     """Which ledger a ``?device_token=`` is counted on. A picture or a video
     loaded by URL has no ``Origin``; on https and localhost the browser
     still says ``Sec-Fetch-Site: cross-site``, for another site's ``<img>``
@@ -2950,7 +2951,7 @@ async def _device_read_gate(request: Request, *, media_cookie: bool) -> None:
         # Through the classifier, not straight to validate_device_token:
         # the query is a full-strength presentation of the household token
         # and has to sit behind the same backoff as the header.
-        ledger = _query_token_ledger(request)
+        ledger = query_token_ledger(request)
         result = await check_device_credential(request, candidate, ledger=ledger)
         if result in ("ok", "admin", "pre-setup", "cookie-only"):
             return
@@ -3322,9 +3323,9 @@ LOGIN_BACKOFF = LoginBackoff()
 # one address. That trade is worth taking for the admin password, which
 # is the one credential a slow remote guess could plausibly reach; it is
 # not worth taking for a 64-bit phrase whose per-source ladder already
-# caps a guesser at roughly 17 tries an hour. Rotating source addresses
-# does not help an attacker here: a /24 of spoofed peers buys ~4000
-# guesses an hour against 2**64.
+# caps a guesser at roughly 50 tries an hour (three ledgers of 17 each).
+# Rotating source addresses does not help an attacker here: a /24 of spoofed
+# peers buys ~12000 guesses an hour against 2**64.
 DEVICE_TOKEN_BACKOFF = LoginBackoff(
     free_attempts=DEVICE_TOKEN_FREE_ATTEMPTS, global_ceiling=False
 )

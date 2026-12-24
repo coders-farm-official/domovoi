@@ -49,10 +49,17 @@
     let stored = null;
     try { stored = Auth.storedDeviceToken ? Auth.storedDeviceToken() : null; } catch (e) { stored = null; }
     if (t && !stored && typeof Auth !== 'undefined' && Auth.holdDeviceTokenInMemory) {
+      // Held only if the server accepts it, or can't answer just now (the
+      // token is in this page's memory only, never stored).
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), 8000);
       ready = fetch(`${API_BASE}/api/satellites?device_token=${encodeURIComponent(t)}`,
-        { credentials: 'omit', cache: 'no-store' })
+        { credentials: 'omit', cache: 'no-store', signal: stop.signal })
         .then((r) => r.status, () => 0)
-        .then((status) => { if (![401, 403, 429].includes(status)) Auth.holdDeviceTokenInMemory(t); });
+        .then((status) => {
+          clearTimeout(timer);
+          if ((status >= 200 && status < 300) || status === 0 || status >= 500) Auth.holdDeviceTokenInMemory(t);
+        });
     }
     params.delete('device_token');
     try {

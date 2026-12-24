@@ -79,7 +79,8 @@ def picture_blur(src: Path | bytes) -> float | None:
     ``src`` passed the upload's checks. Blocking: the ``pictures`` pool."""
     from PIL import Image
 
-    with Image.open(io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src) as im:
+    with image_safety.open_image(io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src,
+                                 image_safety.PICTURE_FORMATS) as im:
         im.draft("L", (BLUR_EDGE * 2, BLUR_EDGE * 2))
         grey = im.convert("L")
         grey.thumbnail((BLUR_EDGE, BLUR_EDGE), Image.Resampling.BILINEAR)

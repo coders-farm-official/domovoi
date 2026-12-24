@@ -3369,6 +3369,28 @@ class RoomsRepository:
         ).first()
         return row is not None
 
+    async def ensure_known(self, room_id: str) -> bool:
+        """Whether the house has this room, for a write that must not make
+        one up. A room known only by its music player or its pairing (and
+        no device row, which would already have a room) gets its `rooms`
+        row here."""
+        if await self.get(room_id) is not None:
+            return True
+        row = (
+            await self.s.execute(
+                text(
+                    "INSERT INTO rooms (room_id, name) "
+                    "SELECT CAST(:r AS text), CAST(:r AS text) "
+                    "WHERE NOT EXISTS (SELECT 1 FROM satellites WHERE satellite_id = :r) "
+                    "AND (EXISTS (SELECT 1 FROM mpd_rooms WHERE room_id = :r) "
+                    "OR EXISTS (SELECT 1 FROM satellite_pairings WHERE satellite_id = :r)) "
+                    "ON CONFLICT (room_id) DO NOTHING RETURNING 1"
+                ),
+                {"r": room_id},
+            )
+        ).first()
+        return row is not None
+
     async def rename(self, room_id: str, name: str | None) -> bool:
         """Set the room's name; None or blank goes back to its id."""
         row = (
@@ -3725,27 +3747,11 @@ class SatellitesRepository:
     async def set_room_label(self, room_id: str, room_label: str | None) -> bool:
         """Set (or clear, with None) a room's display name. A name never
         makes a room up (CORE-25): False, and nothing written, for an id
-        the house does not have. A room known only by its music player or
-        its pairing (and no device row, which would already have a room)
-        gets its `rooms` row here."""
-        name = (room_label or "").strip() or room_id
-        if await RoomsRepository(self.s).rename(room_id, name):
-            return True
-        row = (
-            await self.s.execute(
-                text(
-                    "INSERT INTO rooms (room_id, name) "
-                    "SELECT CAST(:r AS text), CAST(:n AS text) "
-                    "WHERE NOT EXISTS (SELECT 1 FROM satellites WHERE satellite_id = :r) "
-                    "AND (EXISTS (SELECT 1 FROM mpd_rooms WHERE room_id = :r) "
-                    "OR EXISTS (SELECT 1 FROM satellite_pairings WHERE satellite_id = :r)) "
-                    "ON CONFLICT (room_id) DO UPDATE SET name = EXCLUDED.name, updated_at = now() "
-                    "RETURNING 1"
-                ),
-                {"r": room_id, "n": name},
-            )
-        ).first()
-        return row is not None
+        the house does not have (:meth:`RoomsRepository.ensure_known`)."""
+        rooms = RoomsRepository(self.s)
+        if not await rooms.ensure_known(room_id):
+            return False
+        return await rooms.rename(room_id, room_label)
 
     async def _name_room_of(self, satellite_id: str, room_label: str | None) -> None:
         await self.s.execute(

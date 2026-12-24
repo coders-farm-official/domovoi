@@ -4,6 +4,12 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## Unreleased
+
+* **A reverse proxy under a public name** that rewrites the `Host` header
+  must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
+  pages that carry the household token are answered `401`.
+
 ## 2026-12-19 — 1.6.1
 
 Version 1.6.1: the Android app 1.6.1, released with the server's version
