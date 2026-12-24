@@ -309,7 +309,16 @@ connect). Nothing new on the wire. The accepting house keeps trying, and gives
 the friendship up when it has been refused for 3 days and 50 tries, or
 unreachable for 14 days and 200 tries, and has not heard from the other house:
 it drops the friend, says so on its page and queues the removal notice below.
-A house on an earlier version does neither.
+
+**A peer on an earlier version.** As the accepting house it never gives up: it
+retries its accept until its own request row expires, then stops, and goes on
+listing the other house (nothing tells its admin). As the asking house it
+answers `ACCEPT_OK` to an accept it has no request for and drops it, so the
+accepting house takes the friendship as confirmed and keeps listing it. A house
+before 1.6.0 is never sent the removal notice and can't read it. A 1.6.0 or
+1.6.1 house reads it, and drops its own queued notices after a few failed tries
+(about 40 minutes) rather than 7 days. Removing the house from the list puts
+either side right.
 
 ## Lock order (core's database, not the wire)
 
@@ -335,8 +344,8 @@ already ended (it remembers the last 8); otherwise, a tag that differs
 from the current friendship's included, it is applied, and both tags are
 logged as hash prefixes. A repeat is acknowledged and changes nothing. A
 new friendship drops any notice still queued for that house; retries back
-off (5 minutes doubling to 6 hours) and stop after 40 tries or seven days,
-and a notice that went out once counts as applied when the house then
+off (30 seconds rising to every 6 hours, and every waiting notice is due
+again when the house starts) and go on for the whole seven days, and a notice that went out once counts as applied when the house then
 refuses the sender at the handshake. The receiver acknowledges before its
 listener's files change. A house removed before its `CAPS` came has the
 notice queued waiting for its word: the sender says its own `CAPS`, and
@@ -354,19 +363,11 @@ statement, or pinned) is taken to read the notice: every released Domovoi
 that speaks `DFH2` does, so the notice goes at once instead of waiting for
 the word. A friend's `CAPS` is answered with this house's own whenever
 this house's last went out more than 10 minutes before, so a house waiting
-for a word gets it. A notice that can't reach the house is given up after
-3 unreachable tries in a row once it went out (its ack lost: the house
-most likely applied it and no longer lets this one in), or after 6 when it
-never went (the house stays away), or after 3 tries in a row refused at
-the handshake (its listener no longer knows this house: it removed this
-one too), logged once. Once a house has refused at the handshake, a later
-try that can't reach it counts as refused too (it removed this house and
-then withdrew its key, so its onion is closed to this one), so two houses
-that removed each other both end within minutes (Testing r24: the second
-one ran 6 tries, ~38 minutes). A first try that fails goes again after 30 s and
-90 s, then every 5 minutes doubling to 6 hours. A notice past its seven
-days is dropped with one log line. Every row that goes takes its Tor key
-with it (a reconcile).
+for a word gets it. A notice is
+not given up for failing to reach the house or for being refused: it goes
+when it is delivered, when its seven days are over, or when the two houses
+become friends again. (A removed house can't call this one any more, so the
+tries are this house's own.)
 
 The listener remembers each house's last reported `CAPS` (a repeat is
 reported within 12 an hour); that memory is forgotten whenever the house's

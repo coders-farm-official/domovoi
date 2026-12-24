@@ -461,3 +461,24 @@ def test_the_page_says_when_a_listed_house_asks_again(again) -> None:
                          timeout=120, check=True)
     got = json.loads(out.stdout)["s"]
     assert ("Accept to complete it" in got) is again, got
+
+
+_CARD = """(() => function Wrap() { return React.createElement(FhFriend,
+  { friend: %s, quiet: null, fire: () => {}, onChanged: () => {}, onMessage: () => {}, onShare: () => {},
+    explainer: null, closeFull: false }); })()"""
+
+
+@pytest.mark.parametrize("unconfirmed", [True, False])
+def test_the_page_says_it_is_still_trying_to_reach_them(unconfirmed) -> None:
+    node = shutil.which("node")
+    assert node, "node is required to drive the page"
+    friend = {"id": "f1", "name": "The Smiths", "house": "ab" * 32, "alert": "inbox", "verified": True,
+              "unconfirmed": unconfirmed}
+    sc = {"files": ["web/static/components.jsx", "web/static/friend_houses.jsx"],
+          "component": _CARD % json.dumps(friend), "script": "h.render(); return h.text().join(' ');"}
+    out = subprocess.run([node, str(Path(__file__).with_name("jsx_interact_harness.js")), str(REPO_ROOT),
+                          json.dumps({"s": sc})], capture_output=True, text=True, encoding="utf-8",
+                         timeout=120, check=True)
+    got = json.loads(out.stdout)["s"]
+    assert "__harness_error" not in got, got
+    assert ("Still trying to reach them" in got) is unconfirmed, got

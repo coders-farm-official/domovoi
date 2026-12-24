@@ -937,7 +937,7 @@ const FhBlockDialog = ({ friend, open, onCancel, onBlocked, fire }) => {
     setBusy(true);
     try {
       const r = await apiPost(`${FH_API}/friends/${encodeURIComponent(friend.id)}/block`,
-                              { keep_messages: keep, new_address: move });
+                              { keep_messages: keep, new_address: move, house: friend.house });
       fire(r && r.new_address
         ? `${name} is blocked · this house is moving to a new private address`
         : `${name} is blocked`, { tone: 'ok' });
@@ -1120,6 +1120,11 @@ const FhFriend = ({ friend, quiet, fire, onChanged, onMessage, onShare, explaine
         )}
       </div>
       <FhProtection friend={friend} explainer={explainer} fire={fire} onChanged={onChanged}/>
+      {friend.unconfirmed && (
+        <div style={fhMuted}>
+          Still trying to reach them. If their house never confirms the friendship, they’ll be removed from your friends.
+        </div>
+      )}
       {!friend.verified && friend.code && (
         <div style={fhRow}>
           <FhCode code={friend.code}/>

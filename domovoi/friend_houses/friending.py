@@ -806,13 +806,23 @@ async def decline(request_id: str) -> bool:
     return await drop_friend(unconfirmed, tell=True)
 
 
-#: An accept the asking house never takes is given up, and the friendship
-#: with it, once this house has tried long enough: they took the request
-#: back, it expired, or their house has been gone too long. A refusal (their
-#: house answers and says no) counts sooner than silence. Both a time and a
-#: number of tries: a house that was itself off has tried little.
-GIVE_UP_REFUSED = (3 * 86400, 50)
-GIVE_UP_UNREACHABLE = (14 * 86400, 200)
+# An accept the asking house never takes is given up, and the friendship
+# with it (:func:`give_up`): they took the request back, it expired, or their
+# house is gone. Each limit needs BOTH its time and its number of tries, so a
+# house of ours that was off (and so tried little) gives nothing up.
+
+#: Their house answers and refuses: not waiting for anything. Three days of
+#: unbroken refusals is long enough for a restart, an update or a slow Tor to
+#: have passed.
+GIVE_UP_REFUSED_SEC = 3 * 86400
+#: ...and at least this many tries of it.
+GIVE_UP_REFUSED_TRIES = 50
+#: Silence: a taken-back request usually looks like this, and so does a house
+#: that is just off, so it is given two weeks (a holiday). A house that has
+#: already confirmed the friendship is never given up, however long it is off.
+GIVE_UP_UNREACHABLE_SEC = 14 * 86400
+#: ...and at least this many tries.
+GIVE_UP_UNREACHABLE_TRIES = 200
 
 #: Listed here, and nothing yet shows their house lists this one: their
 #: accept isn't delivered and they have never called here (presence.saw).
@@ -837,7 +847,8 @@ async def give_up(house_key: bytes, *, tries: int | None = None, refused: bool =
     time (``tries``: how often the accept was tried; None: there is no accept
     left to send, so time alone). Its house is sent the removal notice in
     case it does list this one. True when it was given up."""
-    age, needed = GIVE_UP_REFUSED if refused else GIVE_UP_UNREACHABLE
+    age, needed = ((GIVE_UP_REFUSED_SEC, GIVE_UP_REFUSED_TRIES) if refused
+                   else (GIVE_UP_UNREACHABLE_SEC, GIVE_UP_UNREACHABLE_TRIES))
     if tries is not None and tries < needed:
         return False
     # A refusal counts from the first of an unbroken run of refusals.
@@ -1150,13 +1161,17 @@ async def list_friends() -> list[dict[str, Any]]:
     async with _db() as s:
         rows = await store.active_friends(s)
         pins = await hybrid.all_friends_pq(s)
+        unconfirmed = {bytes(r[0]) for r in await s.execute(text(
+            f"SELECT house_key FROM friend_houses_friends WHERE {_UNCONFIRMED}"))}
     by_house = {p.house_key: p for p in pins.values()}
     ready = _pq_ready()
     return [{"id": f.id, "name": f.local_name, "fingerprint": fid.fingerprint(f.house_key),
              "house": f.house_key.hex(), "alert": f.alert, **presence.view(f.last_seen_at),
              "code": f.code, "verified": f.verified_at is not None,
              "added_at": f.added_at.isoformat() if f.added_at else None, "close": f.close,
-             "protection": hybrid.card(by_house.get(f.house_key), ready=ready)} for f in rows]
+             "protection": hybrid.card(by_house.get(f.house_key), ready=ready),
+             # Accepted here, and their house hasn't confirmed it yet (give_up).
+             "unconfirmed": f.house_key in unconfirmed} for f in rows]
 
 
 async def shards_view() -> list[dict[str, Any]]:

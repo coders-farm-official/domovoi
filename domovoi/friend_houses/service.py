@@ -2530,6 +2530,9 @@ async def _retry_loop() -> None:
     # The friend names the voice patterns know ("ask the Smiths …"), read
     # once at start; a turn reads them again when they're a minute old.
     await _after_reconcile(voice.refresh_names)
+    from domovoi.friend_houses import goodbye
+
+    await _after_reconcile(goodbye.try_all_again)
     while True:
         await asyncio.sleep(RETRY_EVERY_SEC)
         _recheck_unknown_key()

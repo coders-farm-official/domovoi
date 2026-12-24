@@ -13,8 +13,9 @@ a way that would otherwise get reported as a bug.
   from a house you accepted but never heard from removes them too. **Block**
   always works at once, and a removal that fails leaves your shares with that
   house as they were. Two houses can still disagree if the other one runs an
-  older Domovoi or can't be reached for the 40 minutes or so after it is
-  removed.
+  older Domovoi or can't be reached for a week after it is removed. A
+  removal notice is now tried for that whole week (it used to be dropped after
+  about 40 minutes).
 
 * **Accepting a friend request from a house you were already half-friends
   with now reaches the other house.** If they had removed you without your

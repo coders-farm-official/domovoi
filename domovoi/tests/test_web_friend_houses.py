@@ -865,11 +865,12 @@ def test_the_page_says_what_blocking_does() -> None:
                   "They won’t be able to reach this house any more. (Block also stops them asking again.)"):
         assert words in src, words
     code = _code(src)
-    # Both choices default to ticked; the block is sent as a body, by id.
+    # Both choices default to ticked; the block is sent as a body, by id and
+    # the house's key (so it lands even if the row just went).
     assert "const [keep, setKeep] = React.useState(true);" in code
     assert "const [move, setMove] = React.useState(true);" in code
     assert ("apiPost(`${FH_API}/friends/${encodeURIComponent(friend.id)}/block`,\n"
-            "                              { keep_messages: keep, new_address: move })") in code
+            "                              { keep_messages: keep, new_address: move, house: friend.house })") in code
     # A blocked preview hides Send request, like the other refusals.
     assert "preview.already_asked || preview.blocked);" in code
     # The blocked list: plain text, hidden when empty, addressed by house key.

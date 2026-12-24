@@ -74,47 +74,60 @@ async def is_blocked(house_key: bytes) -> bool:
 FINISH_AGAIN_SEC = (5.0, 15.0, 60.0, 300.0, 900.0)
 
 
-async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True) -> dict[str, Any]:
-    """Block a friend house. It can never be refused: the block is recorded
+async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True,
+                house: bytes | None = None) -> dict[str, Any]:
+    """Block a friend house. It can never be refused: ``house`` (its key, as
+    the friends list gives it) is blocked whether or not its row is still
+    there (removed or replaced a moment ago), and blocking it again is the
+    same block. The block is recorded
     first, in a transaction of its own that waits for no writer, and the house
     is refused from that moment. The cleanup (shares, mail, its row, the new
     address) follows, and is tried again until it is done."""
     from domovoi.friend_houses import direct_service, plugin_mail, share_transfer
 
-    async def cut_off() -> list[bytes]:
+    async def cut_off() -> tuple[list[str], list[bytes]]:
         async with _db() as s:
             row = (await s.execute(text(
                 "SELECT house_key, local_name FROM friend_houses_friends WHERE id = :i FOR NO KEY UPDATE"),
                 {"i": friend_id})).first()
-            if row is None:
+            key = bytes(row[0]) if row is not None else house
+            if key is None or len(key) != 32:
                 raise BlockError("No such friend house.")
-            house = bytes(row[0])
             await s.execute(text(
                 "INSERT INTO friend_houses_blocked (house_key, name, keep_messages, new_address) "
                 "VALUES (:h, :n, :k, :a) ON CONFLICT (house_key) DO UPDATE SET "
                 "keep_messages = EXCLUDED.keep_messages, new_address = EXCLUDED.new_address"),
-                {"h": house, "n": row[1], "k": keep_messages, "a": new_address})
+                {"h": key, "n": row[1] if row is not None else "A friend house",
+                 "k": keep_messages, "a": new_address})
             # A statement of its own, so a row a replacing accept just made
             # for the same house is cut off too.
-            await s.execute(text("UPDATE friend_houses_friends SET state = 'blocked' WHERE house_key = :h"),
-                            {"h": house})
-            await s.execute(text("DELETE FROM friend_houses_requests WHERE house_key = :h"), {"h": house})
-            return [bytes(r[0]) for r in await s.execute(text(
+            ids = [r[0] for r in await s.execute(text(
+                "UPDATE friend_houses_friends SET state = 'blocked' WHERE house_key = :h RETURNING id"),
+                {"h": key})]
+            await s.execute(text("DELETE FROM friend_houses_requests WHERE house_key = :h"), {"h": key})
+            sids = [bytes(r[0]) for r in await s.execute(text(
                 "SELECT sh.id FROM friend_shares sh JOIN friend_houses_friends f ON f.id = sh.friend_id "
-                "WHERE f.house_key = :h"), {"h": house})]
+                "WHERE f.house_key = :h"), {"h": key})]
+            return ids, sids
 
-    moving = await plugin_mail.retry_transient(cut_off)
+    ids, moving = await plugin_mail.retry_transient(cut_off)
     log.warning("Friend Houses: a friend house was blocked%s",
                 "; moving this house to a new address" if new_address else "")
     for sid in moving:  # nothing more goes to it or comes from it
         share_transfer.stop(sid)
-    direct_service.forget_friend(friend_id)  # an unblock and re-friend starts clean
+    for gone in {friend_id, *ids}:
+        direct_service.forget_friend(gone)  # an unblock and re-friend starts clean
     await _service().apply_soon()  # the listener refuses it from its next frame
-    done = await _finish(friend_id, keep_messages=keep_messages, new_address=new_address)
-    if done is None:
-        _service().spawn(_finish_later(), "friend-houses-finish-blocks")
-        return {"blocked": True, "new_address": False, "messages_deleted": 0, "finishing": True}
-    return {"blocked": True, **done}
+    out: dict[str, Any] = {"blocked": True, "new_address": False, "messages_deleted": 0}
+    for each in ids:
+        done = await _finish(each, keep_messages=keep_messages, new_address=new_address)
+        if done is None:
+            out["finishing"] = True
+            _service().spawn(_finish_later(), "friend-houses-finish-blocks")
+        else:
+            out["new_address"] = out["new_address"] or done["new_address"]
+            out["messages_deleted"] += done["messages_deleted"]
+    return out
 
 
 async def unfinished() -> bool:

@@ -468,8 +468,8 @@ async def _age(days: int) -> None:
                          ids=["refused", "silent"])
 async def test_an_accept_never_taken_is_given_up_in_time(house, monkeypatch, fails, days) -> None:
     a, friend = await _accepted(house, monkeypatch, fails)
-    monkeypatch.setattr(fr, "GIVE_UP_REFUSED", (3 * 86400, 2))
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE", (14 * 86400, 2))
+    monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 2)
+    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_TRIES", 2)
     await fr.deliver_pending()
     await fr.deliver_pending()  # tried enough, but not long enough
     assert await _friend_ids() == [friend]
@@ -488,7 +488,8 @@ async def test_only_a_call_from_them_confirms_a_friendship(house, monkeypatch) -
     from domovoi.friend_houses import presence
 
     a, friend = await _accepted(house, monkeypatch, fc.Unreachable)
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE", (86400, 1))
+    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_SEC", 86400)
+    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_TRIES", 1)
     await presence.saw(a.house_key)  # what every call of ours records
     assert [r[0] is None for r in await _rows("SELECT unconfirmed_since FROM friend_houses_friends")] == [False]
     presence.note_call(a.house_key)  # what their call here does, then records
@@ -506,7 +507,7 @@ async def test_only_a_call_from_them_confirms_a_friendship(house, monkeypatch) -
 @requires_db
 async def test_one_refusal_after_a_long_silence_gives_nothing_up(house, monkeypatch) -> None:
     _, friend = await _accepted(house, monkeypatch, fc.Unreachable)
-    monkeypatch.setattr(fr, "GIVE_UP_REFUSED", (3 * 86400, 1))
+    monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 1)
     await fr.deliver_pending()
     await _age(10)
 
@@ -516,6 +517,66 @@ async def test_one_refusal_after_a_long_silence_gives_nothing_up(house, monkeypa
     monkeypatch.setattr(fc, "open_session", refused)
     await fr.deliver_pending()
     assert await _friend_ids() == [friend]
+
+
+@requires_db
+@pytest.mark.parametrize("how", ["they_called", "they_took_the_accept"])
+async def test_a_confirmed_friend_three_weeks_off_is_never_dropped(house, monkeypatch, how) -> None:
+    """A holiday: offline for weeks, however many tries fail, however old."""
+    from domovoi.friend_houses import presence
+
+    a, friend = await _accepted(house, monkeypatch, fc.Unreachable)
+    if how == "they_called":
+        presence.note_call(a.house_key)
+        await presence.saw(a.house_key)
+    else:
+        await _delivered()
+
+        async def offline(*_a, **_k):
+            raise fc.Unreachable("gone")
+
+        monkeypatch.setattr(fc, "open_session", offline)
+    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_TRIES", 1)
+    monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 1)
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET added_at = now() - interval '22 days', "
+                             "last_seen_at = last_seen_at - interval '22 days'"))
+    for _ in range(3):
+        await fr.deliver_pending()
+    assert await fr.give_up(a.house_key, tries=10_000) is False
+    assert await _friend_ids() == [friend]
+
+
+@requires_db
+async def test_the_friends_list_says_who_is_still_being_tried(house, monkeypatch) -> None:
+    await _accepted(house, monkeypatch, fc.Unreachable)
+    assert [f["unconfirmed"] for f in await fr.list_friends()] == [True]
+    await _delivered()
+    assert [f["unconfirmed"] for f in await fr.list_friends()] == [False]
+
+
+def test_the_give_up_limits() -> None:
+    assert (fr.GIVE_UP_REFUSED_SEC, fr.GIVE_UP_REFUSED_TRIES) == (3 * 86400, 50)
+    assert (fr.GIVE_UP_UNREACHABLE_SEC, fr.GIVE_UP_UNREACHABLE_TRIES) == (14 * 86400, 200)
+    assert goodbye.KEEP_DAYS == 7
+
+
+# ─── block by the house's key ────────────────────────────────────────────
+
+
+@requires_db
+async def test_block_lands_on_a_house_whose_row_just_went_and_twice_is_once(house, monkeypatch) -> None:
+    b, old, _ = await _half_friends(house)
+    monkeypatch.setattr(blocking, "_service", fr._service)
+    assert await fr.unfriend(old) is True  # gone a moment before Block
+    with pytest.raises(blocking.BlockError):  # an app that sends no key
+        await blocking.block(old, new_address=False)
+    for _ in range(2):
+        got = await blocking.block(old, new_address=False, house=b.house_key)
+        assert got["blocked"] is True
+    assert await blocking.is_blocked(b.house_key)
+    assert len(await blocking.blocked()) == 1
+    assert await _friend_ids() == [] and await _way_in() == []
 
 
 @requires_db
@@ -555,7 +616,8 @@ async def test_the_give_up_notice_drops_us_at_a_house_that_did_list_us(house, mo
     never called: our notice takes this house off its list too."""
     a, _ = await _accepted(house, monkeypatch, fc.Unreachable)
     us = fid.load()
-    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE", (0, 1))
+    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_SEC", 0)
+    monkeypatch.setattr(fr, "GIVE_UP_UNREACHABLE_TRIES", 1)
     await fr.deliver_pending()
     envelope = bytes((await _rows("SELECT envelope FROM friend_houses_goodbyes"))[0][0])
     async with fr._db() as s:  # now this database is theirs

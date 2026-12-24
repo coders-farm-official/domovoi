@@ -5767,6 +5767,8 @@ async def admin_friend_houses_leave_list(space: str) -> dict[str, Any]:
 class _FhBlockBody(BaseModel):
     keep_messages: bool = True
     new_address: bool = True
+    # The house's key (hex), so a block still lands when its row just went.
+    house: str | None = None
 
 
 @app.post("/v1/admin/friend-houses/friends/{friend_id}/block", dependencies=_FH_WRITE)
@@ -5777,8 +5779,12 @@ async def admin_friend_houses_block(friend_id: str, body: _FhBlockBody) -> dict[
     from domovoi.friend_houses import blocking
 
     try:
+        house = bytes.fromhex(body.house) if body.house else None
+    except ValueError:
+        house = None
+    try:
         return await blocking.block(friend_id, keep_messages=body.keep_messages,
-                                    new_address=body.new_address)
+                                    new_address=body.new_address, house=house)
     except blocking.BlockError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 
