@@ -66,6 +66,10 @@ async def run(workdir: Workdir, request: dict[str, Any], *, timeout: float) -> d
     (workdir.path / "result.json").unlink(missing_ok=True)
     env = dict(os.environ)
     env.setdefault("PYTHONIOENCODING", "utf-8")
+    # One thread: numpy's OpenBLAS (openpyxl brings it) sets aside memory per
+    # processor, more than a small cap holds on a many-core box.
+    env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
+               NUMEXPR_NUM_THREADS="1")
     async with _gate:
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "domovoi.printing.render_worker", str(workdir.path),

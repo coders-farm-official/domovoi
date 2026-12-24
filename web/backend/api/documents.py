@@ -88,12 +88,16 @@ from __future__ import annotations
 import asyncio
 import codecs
 import csv
+import errno
+import functools
+import glob
 import io
 import logging
 import mimetypes
 import os
 import re
 import tempfile
+import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -133,7 +137,7 @@ from web.backend.api.files_security import (
 )
 from web.backend.api.inline_serve import disposition_for, inert_headers
 from web.backend.api import listing_cache
-from web.backend import sheet_runner
+from web.backend import sheet_queue, sheet_runner
 from web.backend.api import sheet_workbook
 
 log = logging.getLogger(__name__)
@@ -1284,13 +1288,123 @@ def _xlsx_unkept_parts(target: Path) -> bool:
     return False
 
 
-def _replace_atomically(target: Path, write: Callable[[Path], None]) -> None:
+#: :func:`_replace_atomically` without a version to compare.
+_UNCHECKED = "unchecked"
+
+
+def _changed_meanwhile(target: Path, *, grid: bool) -> HTTPException:
+    """409: somebody else wrote the file since this save began. The
+    workbook editor offers to keep its copy (``reason: "changed"``); the
+    grid editors show the sentence as it is. A file that is gone says so
+    (``gone``): there is no other copy to open."""
+    if _sheet_version(target) is None:
+        if grid:
+            return HTTPException(
+                status_code=409,
+                detail="That file was moved or deleted, so nothing was written. Saving again "
+                "makes it anew here.",
+            )
+        return HTTPException(
+            status_code=409,
+            detail={
+                "reason": "changed",
+                "gone": True,
+                "message": "That file was moved or deleted. Keep mine saves it again here.",
+            },
+        )
+    if grid:
+        return HTTPException(
+            status_code=409,
+            detail="Someone else changed this file, so it wasn't saved. Saving again "
+            "replaces their change with your edits.",
+        )
+    return HTTPException(
+        status_code=409,
+        detail={
+            "reason": "changed",
+            "message": f"{target.name} was saved from another device after you "
+            "opened it.",
+        },
+    )
+
+
+#: A save's temporary file older than this belongs to a save that was
+#: stopped (the sheet worker's time limit).
+_STOPPED_SAVE_SEC = 90.0
+
+
+def _sweep_stopped_saves(target: Path) -> None:
+    """Removes what a save stopped by a restart left beside ``target``."""
+    try:
+        for left in target.parent.glob(f".{glob.escape(target.name)}.saving-*"):
+            if time.time() - left.stat().st_mtime > _STOPPED_SAVE_SEC:
+                left.unlink()
+    except OSError:
+        pass
+
+
+_LOCKED_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.ETXTBSY})
+_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)})
+
+
+def _disk_answers(*, grid: bool) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """What the disk refused, said in words, for a save of ``target``.
+    Anything else stays an ``OSError`` (a path the system won't take)."""
+    def wrap(save: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(save)
+        def answered(target: Path, *args: Any) -> Any:
+            try:
+                return save(target, *args)
+            except OSError as e:
+                kept = " Nothing was changed, and your edits are still open."
+                if e.errno in _LOCKED_ERRNOS:
+                    raise HTTPException(
+                        status_code=423,
+                        detail="That file is open in another program or is read-only." + kept,
+                    ) from e
+                if e.errno in _FULL_ERRNOS:
+                    raise HTTPException(status_code=507, detail="The disk is full." + kept) from e
+                if e.errno == errno.ENOENT and not target.exists():
+                    raise _changed_meanwhile(target, grid=grid) from e
+                raise
+
+        return answered
+
+    return wrap
+
+
+def _replace_atomically(
+    target: Path, write: Callable[[Path], None], *, expect: Optional[str] = _UNCHECKED,
+    report: Optional[Callable[[Path, str], None]] = None, grid: bool = True,
+) -> Optional[str]:
     """Write through a temporary file beside ``target`` and swap it in, so
-    a save that fails half way never leaves a truncated spreadsheet."""
+    a save that fails half way never leaves a truncated spreadsheet.
+
+    Returns the version of what it wrote (not of what is there afterwards).
+
+    ``expect`` is the version (:func:`_sheet_version`, None for no file) the
+    save began from: if the file has another one just before the swap, it
+    is left as it is (409). ``report`` is told the finished temporary file
+    and its version before the swap, which keeps both."""
+    _sweep_stopped_saves(target)
     tmp = target.with_name(f".{target.name}.saving-{os.getpid()}")
     try:
         write(tmp)
-        os.replace(tmp, target)
+        if tmp.exists():
+            with open(tmp, "r+b") as fh:
+                os.fsync(fh.fileno())  # on the disk before it takes the name
+        written = _sheet_version(tmp)
+        if report is not None:
+            report(tmp, written)
+        try:
+            if expect != _UNCHECKED and _sheet_version(target) != expect:
+                raise _changed_meanwhile(target, grid=grid)
+            os.replace(tmp, target)
+        except BaseException:
+            if report is not None:
+                report(None, None)  # not swapped in: forget the note
+            raise
+        return written
     finally:
         if tmp.exists():
             try:
@@ -1304,13 +1418,18 @@ def _write_csv_grid(
     rows: list[list[Optional[SheetCell]]],
     max_rows: int = _SHEET_MAX_ROWS,
     max_cols: int = _SHEET_MAX_COLS,
-) -> None:
+    *,
+    grid: bool = True,
+    expect: Optional[str] = _UNCHECKED,
+) -> Optional[str]:
     """Write the grid as CSV. The editor only ever saw the first
     ``max_rows`` x ``max_cols``; anything the file holds beyond that
     window is carried over as it was rather than dropped, and a UTF-8
     byte-order mark the file started with is kept."""
     original: list[list[str]] = []
     bom = False
+    # The caller's own look at the file, when it had one: the older wins.
+    seen = _sheet_version(target) if expect == _UNCHECKED else expect
     _assert_sheet_save_fits(target)
     if target.is_file():
         raw = target.read_bytes()
@@ -1334,7 +1453,7 @@ def _write_csv_grid(
         with path.open("w", encoding="utf-8-sig" if bom else "utf-8", newline="") as fh:
             csv.writer(fh).writerows(out)
 
-    _replace_atomically(target, write)
+    return _replace_atomically(target, write, expect=seen, grid=grid)
 
 
 def _xlsx_grid(target: Path) -> list[list[dict[str, Any]]]:
@@ -1366,15 +1485,24 @@ def _write_xlsx_grid(target: Path, rows: list[list[Optional[SheetCell]]]) -> Non
     first sheet, so formatting, column widths, merges, other sheets and
     everything past the window survive. (This used to build a brand-new
     workbook, which threw all of that away.) A new file starts blank."""
+    seen = _sheet_version(target)  # before anything is read: see _replace_atomically
     if target.is_file() and target.stat().st_size > 0:
         _assert_xlsx_fits(target)
         _assert_sheet_save_fits(target)
         if _xlsx_unkept_parts(target):
             raise HTTPException(status_code=409, detail=_UNKEPT_SAVE.format(name=target.name))
-        sheet_runner.run("save_grid", target,
+        sheet_runner.run("save_grid", target, expect=seen,
                          rows=[[c.model_dump() if c else None for c in r] for r in rows])
         return
-    _apply_grid(target, rows, load=False)  # a new name, or an empty file
+    _apply_grid(target, rows, load=False, expect=seen)  # a new name, or an empty file
+
+
+def _unreadable(target: Path) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=f"{target.name} could not be read as a workbook, so it was not "
+        "saved. Open it in a spreadsheet app.",
+    )
 
 
 def _load_to_save(target: Path) -> Any:
@@ -1384,22 +1512,25 @@ def _load_to_save(target: Path) -> Any:
         wb, lost = sheet_workbook.load_xlsx(target)
     except MemoryError:
         raise
+    except OSError as exc:
+        if exc.errno is not None:  # the disk's refusal (locked, gone): see _disk_answers
+            raise
+        raise _unreadable(target) from exc  # openpyxl's own "no workbook in it"
     except Exception as exc:  # noqa: BLE001 — whatever openpyxl could not read
         # Not a workbook this server can open (an .xls renamed, a damaged
         # file). The old save would have put a brand-new workbook in its
         # place; refusing keeps a file nobody could inspect from being
         # replaced by a grid that was never read from it.
-        raise HTTPException(
-            status_code=409,
-            detail=f"{target.name} could not be read as a workbook, so it was not "
-            "saved. Open it in a spreadsheet app.",
-        ) from exc
+        raise _unreadable(target) from exc
     if lost:
         raise HTTPException(status_code=409, detail=_UNKEPT_SAVE.format(name=target.name))
     return wb
 
 
-def _apply_grid(target: Path, rows: list[list[Optional[SheetCell]]], *, load: bool = True) -> None:
+def _apply_grid(
+    target: Path, rows: list[list[Optional[SheetCell]]], *, load: bool = True,
+    expect: Optional[str] = _UNCHECKED, report: Optional[Callable[[Path, str], None]] = None,
+) -> None:
     from openpyxl import Workbook
     from openpyxl.cell.cell import MergedCell
 
@@ -1424,9 +1555,10 @@ def _apply_grid(target: Path, rows: list[list[Optional[SheetCell]]], *, load: bo
                 continue  # covered by a merge; only its top-left cell holds a value
             ws.cell(row=r, column=c).value = _stored_value(want)
 
-    _replace_atomically(target, lambda path: wb.save(path))
+    _replace_atomically(target, lambda path: wb.save(path), expect=expect, report=report)
 
 
+@_disk_answers(grid=True)
 def _write_sheet_grid(target: Path, rows: list[list[Optional[SheetCell]]]) -> None:
     ext = target.suffix.lower()
     if ext == ".csv":
@@ -1442,16 +1574,18 @@ def _write_sheet_grid(target: Path, rows: list[list[Optional[SheetCell]]]) -> No
 
 
 @router.get("/sheet/{rel_path:path}", dependencies=DAILY)
-async def read_sheet(rel_path: str) -> dict[str, Any]:
+async def read_sheet(request: Request, rel_path: str) -> dict[str, Any]:
     """The grid model for the homegrown sheet editor. 415 for sheet types
     it can't round-trip (.xls/.ods → the UI offers download instead)."""
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
     await _not_received(target)
+    async with sheet_queue.turn(request, wait=sheet_queue.WAIT_SEC):
+        rows = await executors.run("sheets", _read_sheet_grid, target)
     return {
         "rel_path": _rel_of(target),
-        "rows": await executors.run("sheets", _read_sheet_grid, target),
+        "rows": rows,
         "max_rows": _SHEET_MAX_ROWS,
         "max_cols": _SHEET_MAX_COLS,
     }
@@ -1480,7 +1614,8 @@ async def write_sheet(
         raise HTTPException(status_code=413, detail=f"more than {_SHEET_MAX_COLS} columns")
     with _usable_path(rel_path):
         _ensure_parent_dir(target)
-        async with _collab_saving(request, target):
+        async with sheet_queue.turn(request, req.device_id, wait=sheet_queue.WAIT_SEC), \
+                _collab_saving(request, target):
             await executors.run("sheets", _write_sheet_grid, target, req.rows)
         st = target.stat()
     _listing_changed()
@@ -1610,7 +1745,9 @@ def _read_workbook_json(target: Path, rel: str) -> bytes:
         "window": {"rows": sheet_workbook.WINDOW_ROWS, "cols": sheet_workbook.WINDOW_COLS},
         **model,
     }
-    return _json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    # Not escaped: \uXXXX would make non-Latin text several times as long.
+    return _json.dumps(body, separators=(",", ":"), allow_nan=False, ensure_ascii=False).encode(
+        "utf-8", "replace")
 
 
 def _parse_workbook_put(raw: bytes) -> dict[str, Any]:
@@ -1637,6 +1774,7 @@ def _parse_workbook_put(raw: bytes) -> dict[str, Any]:
     return {"workbook": body["workbook"], "base_version": base, "force": force, "device_id": device}
 
 
+@_disk_answers(grid=False)
 def _write_workbook_file(
     target: Path, snapshot: dict[str, Any], base_version: Optional[str], force: bool,
 ) -> Optional[str]:
@@ -1644,21 +1782,14 @@ def _write_workbook_file(
     the version check and the write can't interleave with another save).
     Returns the new version."""
     sheet_workbook.validate_snapshot(snapshot)  # before anything touches openpyxl
-    if not force and _sheet_version(target) != base_version:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "reason": "changed",
-                "message": f"{target.name} was saved from another device after you "
-                "opened it.",
-            },
-        )
+    seen = _sheet_version(target)  # before anything is read: see _replace_atomically
+    if not force and seen != base_version:
+        raise _changed_meanwhile(target, grid=False)
     ext = target.suffix.lower()
     if ext == ".csv":
         rows = sheet_workbook.csv_rows(snapshot)
         grid = [[SheetCell(v=t) if t != "" else None for t in row] for row in rows]
-        _write_csv_grid(target, grid, _WB_CSV_ROWS, _WB_CSV_COLS)
-        return _sheet_version(target)
+        return _write_csv_grid(target, grid, _WB_CSV_ROWS, _WB_CSV_COLS, grid=False, expect=seen)
     if ext != ".xlsx":  # pragma: no cover — _assert_sheet_editor_may_write ran first
         raise HTTPException(status_code=415, detail=f"{ext} isn't editable in the sheet editor")
     if target.is_file() and target.stat().st_size > 0:
@@ -1666,22 +1797,24 @@ def _write_workbook_file(
         _assert_sheet_save_fits(target)
         if _xlsx_unkept_parts(target):
             raise HTTPException(status_code=409, detail=_UNKEPT_SAVE.format(name=target.name))
-        sheet_runner.run("save_workbook", target, snapshot=snapshot)
-    else:
-        _apply_snapshot(target, snapshot, load=False)
-    return _sheet_version(target)
+        # The version of what was written, not of whatever is there now.
+        return sheet_runner.run("save_workbook", target, expect=seen, snapshot=snapshot)
+    return _apply_snapshot(target, snapshot, load=False, expect=seen)
 
 
-def _apply_snapshot(target: Path, snapshot: Any, *, load: bool = True) -> None:
+def _apply_snapshot(
+    target: Path, snapshot: Any, *, load: bool = True,
+    expect: Optional[str] = _UNCHECKED, report: Optional[Callable[[Path, str], None]] = None,
+) -> Optional[str]:
     from openpyxl import Workbook
 
     wb = _load_to_save(target) if load else Workbook()
     sheet_workbook.write_xlsx(wb, snapshot)
-    _replace_atomically(target, lambda path: wb.save(path))
+    return _replace_atomically(target, lambda path: wb.save(path), expect=expect, report=report, grid=False)
 
 
 @router.get("/workbook/{rel_path:path}", dependencies=DAILY)
-async def read_workbook(rel_path: str) -> Response:
+async def read_workbook(request: Request, rel_path: str) -> Response:
     """The whole workbook for the Univer sheet editor (every sheet, values,
     formulas, formatting, merges, sizes, frozen panes), its ``version`` for
     the save's stale check, and whether it may be saved here
@@ -1692,7 +1825,8 @@ async def read_workbook(rel_path: str) -> Response:
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
     await _not_received(target)
     with _usable_path(rel_path):
-        body = await executors.run("sheets", _read_workbook_json, target, _rel_of(target))
+        async with sheet_queue.turn(request):
+            body = await executors.run("sheets", _read_workbook_json, target, _rel_of(target))
     return Response(content=body, media_type="application/json")
 
 
@@ -1711,17 +1845,21 @@ async def write_workbook(request: Request, rel_path: str) -> dict[str, Any]:
     await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     _assert_sheet_editor_may_write(target)
-    raw = await request.body()
-    req = await executors.run("sheets", _parse_workbook_put, raw)
-    await _assert_files_policy(request, req["device_id"])
-    with _usable_path(rel_path):
-        _ensure_parent_dir(target)
-        version = await executors.run(
-            "sheets", _write_workbook_file, target, req["workbook"], req["base_version"], req["force"],
-        )
-        st = target.stat()
-    _listing_changed()
-    ext = target.suffix.lower()
+    # The body first, then the turn: an upload that stalls must not hold one.
+    # The parse still waits for it (it runs in the same one-thread pool).
+    async with sheet_queue.upload(request) as raw:
+        async with sheet_queue.turn(request, sheet_queue.body_device_id(raw)):
+            req = await executors.run("sheets", _parse_workbook_put, raw)
+            await _assert_files_policy(request, req["device_id"])
+            with _usable_path(rel_path):
+                _ensure_parent_dir(target)
+                version = await executors.run(
+                    "sheets", _write_workbook_file, target, req["workbook"], req["base_version"],
+                    req["force"],
+                )
+            st = target.stat()
+        _listing_changed()
+        ext = target.suffix.lower()
     return {
         "rel_path": _rel_of(target), "name": target.stem, "ext": ext,
         "size": st.st_size, "modified_at": st.st_mtime,
@@ -1876,7 +2014,7 @@ _ASCII_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9 ._()-]")
 
 @router.get("/export/sheet/{rel_path:path}", dependencies=MEDIA)
 async def export_sheet(
-    rel_path: str, fmt: Literal["csv", "xlsx"] = Query("csv")
+    request: Request, rel_path: str, fmt: Literal["csv", "xlsx"] = Query("csv")
 ) -> Response:
     """Export a sheet as .csv or .xlsx (attachment), converting through
     the same grid model the editor uses."""
@@ -1884,7 +2022,8 @@ async def export_sheet(
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
     await _not_received(target)
-    data, media, name = await executors.run("sheets", _sheet_export_bytes, target, fmt)
+    async with sheet_queue.turn(request, wait=sheet_queue.WAIT_SEC):
+        data, media, name = await executors.run("sheets", _sheet_export_bytes, target, fmt)
     return Response(
         content=data,
         media_type=media,
