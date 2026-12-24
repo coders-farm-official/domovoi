@@ -70,7 +70,10 @@ INTEGRATION_FILES=(/etc/sudoers.d/domovoi-restart /etc/sudoers.d/domovoi-update
   /etc/systemd/system/docker.service.d/50-domovoi-media.conf
   /etc/systemd/journald.conf.d/50-domovoi.conf '/etc/systemd/system/domovoi-docworker@.service'
   /etc/domovoi/doc-sandbox.required /etc/domovoi/doc-sandbox.unsupported
-  '/etc/systemd/system/domovoi-docworker-check@.service')
+  '/etc/systemd/system/domovoi-docworker-check@.service'
+  # The memory limits (scripts/linux/memory-limits.sh). Ollama's unit stays.
+  /etc/systemd/system/domovoi.slice /etc/systemd/system/ollama.service.d/60-domovoi-memory.conf
+  '/etc/systemd/system/domovoi-docworker@.service.d/60-domovoi-memory.conf')
 INTEGRATION_DIRS=(/usr/local/lib/domovoi-cache-trim /usr/local/lib/domovoi-fh-firewall /usr/local/lib/domovoi-update
   /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel /var/lib/domovoi-cache-trim)
 # Domovoi's records and settings outside the home: kept with the data,

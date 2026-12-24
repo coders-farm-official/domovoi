@@ -82,6 +82,16 @@ One answer turns them all off: **No, keep everything in the house** in Settings 
 
 Full parts list and step-by-step setup: [Satellite Hardware](SATELLITE_HARDWARE.md) and the provisioning checklist in `satellite/PROVISIONING.md`.
 
+## Can Domovoi run my computer out of memory?
+
+On Linux, Domovoi's memory use is limited to what the computer has, less 2 to
+4 GB kept for the system and the desktop. If it needs more than that, part of
+Domovoi is stopped (the AI first) instead of the computer freezing, and Home
+and Settings → System → Health say so. Turning AI off, or a computer with more
+memory, fixes it. In the Windows and Mac installs Domovoi runs in a virtual
+machine of a fixed size, which already can't take the computer's memory. The
+details are in [LINUX_HOST.md](LINUX_HOST.md#memory-limits).
+
 ## Can it run without a GPU?
 
 Yes, with tradeoffs. A server set up by the installers already runs this way: Whisper `small.en` on the processor, and the Qwen3 router sized to its memory. By hand, Whisper's device is a setting (`WHISPER_DEVICE`, choices `cuda` or `cpu` — Settings → System → Advanced → Speech-to-text). On CPU you'll want a smaller Whisper model than the by-hand default `large-v3` (e.g. `small.en` or `medium`), and Ollama will run its models on CPU too, so responses get noticeably slower. The system works; it just stops feeling instant. If you're GPU-less, also prefer the fast-path voice commands (timers, music, announcements) — those never touch the LLM at all.
