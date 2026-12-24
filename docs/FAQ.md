@@ -380,7 +380,9 @@ yourself.
 
 Extract unpacks into a new folder beside the zip, and checks the zip first:
 too big, too many files, a "zip bomb", or a file that would land outside
-that folder, and it refuses with a sentence saying why. Links and hidden
+that folder, and it refuses with a sentence saying why. It also refuses a
+zip made with the rarer BZip2 or LZMA compression: zip it again with the
+normal setting. Links and hidden
 secret files (keys, `.env`) inside a zip are left out. A locked zip can't be
 checked until it's unpacked, so Files marks it "locked, can't be checked";
 Extract asks for its password. Who may zip and unzip is who may upload in

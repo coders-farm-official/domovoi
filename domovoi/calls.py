@@ -769,8 +769,14 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             else:
                 peer.call_log_id = call.log_id
                 peer.call_peer_label = who
+                gone = getattr(peer, "_gave_up", None)
+
+                def still_wanted() -> bool:
+                    # Hung up in the room, or the answering phone has dropped.
+                    return call.outcome != "cancelled" and not (gone is not None and gone())
+
                 refusal = await room._begin_dropin(peer, rooms=((room, call.room_id),),
-                                                   still_wanted=lambda: call.outcome != "cancelled")
+                                                   still_wanted=still_wanted)
                 opened = room.dropin_peer is peer
                 if not opened:
                     if call.outcome != "cancelled":
@@ -843,11 +849,30 @@ class CallAudioSession(PhoneDropinSession):
         self.call_log_id: int | None = call.log_id
         self.call_peer_label: str | None = None
         self.bridged = asyncio.Event()
-        self._gave_up = False
+        # (Not `_gave_up`: that is the phone leg's "did my socket go" check.)
+        self._abandoned = False
 
     def give_up(self) -> None:
-        self._gave_up = True
+        self._abandoned = True
         self.bridged.set()
+
+    async def _until_bridged(self) -> None:
+        """Wait for the ring task, watching this phone's socket meanwhile.
+        Audio that arrives before the call is open is dropped."""
+        bridged = asyncio.ensure_future(self.bridged.wait())
+        try:
+            while not bridged.done():
+                read = self._reading
+                await asyncio.wait({bridged, read}, return_when=asyncio.FIRST_COMPLETED)
+                if bridged.done():
+                    return  # what the read brought is the pump's
+                if self._gave_up():
+                    await bridged
+                    return
+                self._reading = asyncio.ensure_future(self.ws.receive())
+        finally:
+            if not bridged.done():
+                bridged.cancel()
 
     async def run(self) -> None:
         """The socket is open and proven; hand this leg to the ring task
@@ -859,16 +884,21 @@ class CallAudioSession(PhoneDropinSession):
                 await self._safe_send_text({"type": "error", "code": "call_gone"})
                 return
             self.call.leg = self
+            # A read is left open from here, so a phone that drops while the
+            # call is being checked is seen before the room's mic opens.
+            self._reading = asyncio.ensure_future(self.ws.receive())
             self.call.audio.set_result(self)
             try:
-                await asyncio.wait_for(self.bridged.wait(), timeout=AUDIO_OPEN_SEC + 20.0)
+                await asyncio.wait_for(self._until_bridged(), timeout=AUDIO_OPEN_SEC + 20.0)
             except asyncio.TimeoutError:
-                self._gave_up = True
-            if self._gave_up or self.dropin_peer is None:
+                self._abandoned = True
+            if self._abandoned or self.dropin_peer is None:
                 await self._safe_send_text({"type": "dropin_end", "reason": "failed"})
                 return
             await self._pump()
         finally:
+            if self._reading is not None and not self._reading.done():
+                self._reading.cancel()
             peer = self.dropin_peer
             if peer is not None:
                 await peer._end_dropin(ended_by=self.room_id, status="ended")
