@@ -49,6 +49,9 @@ public enum RoomProtocol {
         out.append("sounds")
         if echoCanceller { out.append("dropin_ready") }
         out.append(RoomDisplayFeed.ability)
+        // One turn per wake word (1.5.0, ``WakeClaim``): in a room with
+        // another satellite the phone claims each wake.
+        out.append(WakeClaim.ability)
         return out
     }
 
@@ -121,7 +124,8 @@ public enum RoomProtocol {
     /// barge-in or push-to-talk); kept as conversation_log.wake_word (V063).
     /// `RoomProtocol.kt:80-89`.
     public static func utteranceStart(
-        trigger: String, utt: Int, backlogMS: Int, wakeMS: Int?, wakeScore: Float? = nil, wakeWord: String? = nil
+        trigger: String, utt: Int, backlogMS: Int, wakeMS: Int?, wakeScore: Float? = nil, wakeWord: String? = nil,
+        claim: Int? = nil
     ) -> Frame {
         var f: Frame = [
             "type": .string("utterance_start"),
@@ -130,6 +134,9 @@ public enum RoomProtocol {
             "backlog_ms": .int(Int64(backlogMS)),
         ]
         if let wakeMS { f["wake_ms"] = .int(Int64(wakeMS)) }
+        // The claim this phone owns the turn by (``WakeClaim``), on the
+        // capture it was for only.
+        if let claim, trigger == "wake_word" { f["claim"] = .int(Int64(claim)) }
         if trigger == "wake_word", let wakeScore, wakeScore.isFinite {
             let clamped = min(1.0, max(0.0, Double(wakeScore)))
             f["wake_score"] = .double((clamped * 1000).rounded() / 1000)
@@ -138,6 +145,32 @@ public enum RoomProtocol {
             f["wake_word"] = .string(wakeWord)
         }
         return f
+    }
+
+    /// `wake_claim` (``WakeClaim``): `floorDbfs` is the room's level before
+    /// the wake phrase, or nil (sent as null). The phone never barges in (it
+    /// does not listen while it speaks), so `barge_in` is left out.
+    public static func wakeClaim(claim: Int, word: String, score: Float?, floorDbfs: Double?) -> Frame {
+        var s = 0.0
+        if let score, score.isFinite { s = (Double(min(1, max(0, score))) * 1000).rounded() / 1000 }
+        var floor = RoomJSON.null
+        if let floorDbfs, floorDbfs.isFinite { floor = .double((floorDbfs * 10).rounded() / 10) }
+        return [
+            "type": .string("wake_claim"),
+            "claim": .int(Int64(claim)),
+            "word": .string(word),
+            "score": .double(s),
+            "floor_dbfs": floor,
+        ]
+    }
+
+    public static func quietEnd(claim: Int, frames: Int, reason: String) -> Frame {
+        [
+            "type": .string("quiet_end"),
+            "claim": .int(Int64(claim)),
+            "frames": .int(Int64(frames)),
+            "reason": .string(reason),
+        ]
     }
 
     /// The room's effective wake settings as `config_status` (flat
@@ -186,6 +219,9 @@ public enum RoomProtocol {
         // The room display's controls (``RoomDisplayFeed``): only to a core
         // that said it takes them.
         "room_control": RoomDisplayFeed.ability,
+        // One turn per wake word (``WakeClaim``).
+        "wake_claim": WakeClaim.ability,
+        "quiet_end": WakeClaim.ability,
     ]
 
     /// Whether `frame` may go to a core whose `ready` listed `features`.
@@ -235,7 +271,13 @@ public enum RoomProtocol {
         case setVolume(level: Int)
         case musicStart(streamURL: String?)
         case musicStop
-        case endCapture(utt: Int?)
+        /// `utt`: end that capture early; `claim` (with no `utt`): stop that
+        /// quiet stream (``WakeClaim``).
+        case endCapture(utt: Int?, claim: Int? = nil)
+        /// 1.5.0: the answer to a `wake_claim`.
+        case wakeGrant(RoomWakeGrant)
+        /// 1.5.0: this phone's quiet stream was picked: keep capturing.
+        case captureKeep(claim: Int?)
         /// `saysVoice`: the frame carried `room_voice`.
         case soundsChanged(roomVoice: String?, saysVoice: Bool)
         /// `words` (1.4.0): the room's whole list, `slug` first, cleaned
@@ -308,7 +350,11 @@ public enum RoomProtocol {
         case "music_stop":
             return .musicStop
         case "end_capture":
-            return .endCapture(utt: i("utt"))
+            return .endCapture(utt: i("utt"), claim: i("claim"))
+        case "wake_grant":
+            return .wakeGrant(RoomWakeGrant(claim: i("claim"), quiet: s("role") == "quiet", streamMS: i("stream_ms") ?? 0))
+        case "capture_keep":
+            return .captureKeep(claim: i("claim"))
         case "sounds_changed":
             return .soundsChanged(roomVoice: voice("room_voice"), saysVoice: o["room_voice"] != nil)
         case "set_wake_word":
