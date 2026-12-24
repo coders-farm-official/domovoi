@@ -84,13 +84,22 @@ Full parts list and step-by-step setup: [Satellite Hardware](SATELLITE_HARDWARE.
 
 ## Can Domovoi run my computer out of memory?
 
-On Linux, Domovoi's memory use is limited to what the computer has, less 2 to
-4 GB kept for the system and the desktop. If it needs more than that, part of
-Domovoi is stopped (the AI first) instead of the computer freezing, and Home
-and Settings → System → Health say so. Turning AI off, or a computer with more
-memory, fixes it. In the Windows and Mac installs Domovoi runs in a virtual
-machine of a fixed size, which already can't take the computer's memory. The
-details are in [LINUX_HOST.md](LINUX_HOST.md#memory-limits).
+It is much less likely to. On Linux, Domovoi's services share one memory
+limit: what the computer has, less 2 to 4 GB (a quarter on a computer with
+under 8 GB) kept for the system and the desktop. If they need more than that,
+part of Domovoi is stopped (the AI first) instead of the computer freezing,
+and Home and Settings → System → Health say so. Turning AI off, or a computer
+with more memory, fixes it.
+
+That limit does not cover everything: an Ollama installed or run another way
+(a snap or distro package, another port) is outside it; the containers
+(database, search, chat voice mode, room players) have a ceiling each instead;
+and a computer with less than about 3 GB of memory gets no shared limit.
+
+In the Windows and Mac installs Domovoi runs in a virtual machine of a fixed
+size, which already can't take the whole computer's memory; there is no shared
+limit inside it, only the containers' ceilings. The details are in
+[LINUX_HOST.md](LINUX_HOST.md#memory-limits).
 
 ## Can it run without a GPU?
 
