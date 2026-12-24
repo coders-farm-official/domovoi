@@ -852,7 +852,7 @@ async def test_a_chain_is_taken_apart_back_to_the_person(fh) -> None:  # noqa: F
         groups = [g["group_id"] for g in await F.unnamed_groups(s, more=True)]
         ga, gb, gc = [(await F.name_group(s, g, p))["group_id"]
                       for g, p in zip(groups, (alice, bob, carol))]
-    alices, bobs, carols = await _ids_of(ga), await _ids_of(gb), await _ids_of(gc)
+    alices, carols = await _ids_of(ga), await _ids_of(gc)
     await _merge(ga, gb)
     await _merge(gc, ga)
     assert "notice" not in await _act(F.forget_person, bob)
