@@ -428,12 +428,26 @@ told when you remove it.
 
 ## How many friends can a house have?
 
-150, counting friend requests you've sent and friend files not used yet.
-Each friend's key is listed in your house's private Tor address, and Tor
-limits how big that list can get; past the limit no friend could reach your
-house at all, so Domovoi stops well before it. At 150, adding a friend says
-"This house has reached 150 friends, the most Domovoi supports. Remove a
-friend to add another." A house that had more before 1.6.0 keeps them all.
+42, unless an admin changes it. Friend Houses is for friends and family, not a
+business's contact list. The number counts friends, friend requests you've
+sent and friend files not used yet. At the limit, adding a friend says
+"This house has reached 42 friends, its limit. Remove a friend to add another,
+or change the limit in Settings."
+
+**To change it** (admin): **Settings → Household → Friend Houses**, open
+**Friends and connections**, and set **The most friends** under **This house**.
+
+* Up to 64 (**one address**): nothing changes but the number.
+* 65 to 150 (**several addresses**): you're asked to confirm. The house uses
+  more than one hidden address for friends, so starting up and reaching
+  friends can take longer.
+* Above 150 (**beyond what has been tested**): you're asked twice and have to
+  tick a box. Domovoi hasn't been tested with that many and can't promise it
+  works. The most the software can hold at all is 63,936.
+
+You can't set it below what the house already has, and lowering it never
+removes anyone. A house that had more than 42 when this arrived keeps every
+friend, with its limit set to the number it had.
 
 ## Can I send files to a friend's house?
 
