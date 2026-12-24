@@ -301,6 +301,23 @@ A house restored without its key (from a backup made before 1.6.0) does not quie
 one when friends (or phones) may have pinned the old commitment: it says so, and an admin can make
 a new key, after which those friends friend this house again.
 
+## Accepts nobody is waiting for
+
+A house that took its request back, or whose request expired while its house
+was full, still takes the `ACCEPT` for it (for 31 days; the asked house
+stays in the listener's list as asked, so it may deliver that and nothing
+else). It makes no friendship: it is acknowledged and answered with a removal
+notice, below, whose tag is the friendship the accepting house believes in.
+Nothing new on the wire.
+
+## Lock order (core's database, not the wire)
+
+Every Friend Houses transaction locks in one order (the full list is at the
+top of `domovoi/friend_houses/store.py`): the gate (exclusive for a removal,
+block or replacing accept; shared for messages, lists, albums and shares),
+friend rows, plugin pairs, the plugin sender row, the state row, other rows,
+the settings row.
+
 ## The removal notice: `KIND_UNFRIEND` (1.6.0)
 
 Envelope kind 5. Its body is its version (2) and the 16-byte tag of the

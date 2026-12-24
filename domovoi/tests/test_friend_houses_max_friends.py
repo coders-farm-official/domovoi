@@ -414,3 +414,21 @@ def test_the_page_shows_the_band_and_asks_once_or_twice() -> None:
     assert big["blocked"] and big["unblocked"]
     assert json.loads(big["body"]) == {"max_friends": 1000, "confirm_many_friends": True,
                                        "accept_untested_friends": True}
+
+
+_AGAIN = """(() => function Wrap() { return React.createElement(FhIncoming,
+  { req: %s, fire: () => {}, onChanged: () => {}, full: false }); })()"""
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_the_page_says_when_a_listed_house_asks_again(again) -> None:
+    node = shutil.which("node")
+    assert node, "node is required to drive the page"
+    req = {"id": "r1", "their_name": "The Smiths", "fingerprint": "abcd", "again": again}
+    sc = {"files": ["web/static/components.jsx", "web/static/friend_houses.jsx"],
+          "component": _AGAIN % json.dumps(req), "script": "h.render(); return h.text().join(' ');"}
+    out = subprocess.run([node, str(Path(__file__).with_name("jsx_interact_harness.js")), str(REPO_ROOT),
+                          json.dumps({"s": sc})], capture_output=True, text=True, encoding="utf-8",
+                         timeout=120, check=True)
+    got = json.loads(out.stdout)["s"]
+    assert ("Accept to complete it" in got) is again, got

@@ -6,6 +6,13 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Both houses now agree about a friendship in the odd cases.** If you take
+  back a friend request (or it expires while your house is full) just as the
+  other house accepts it, their house is told to drop yours instead of listing
+  you alone. When a house you already list asks again, the request says that
+  accepting it completes the friendship. A removal that fails now leaves your
+  shares with that house as they were.
+
 * **Accepting a friend request from a house you were already half-friends
   with now reaches the other house.** If they had removed you without your
   house hearing of it and then asked again, accepting showed them as a friend

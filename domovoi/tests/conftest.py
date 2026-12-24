@@ -202,6 +202,7 @@ TABLES_TO_TRUNCATE = [
     "friend_houses_space_items",
     "friend_houses_blocked",
     "friend_houses_ended",  # V129
+    "friend_houses_withdrawn",  # V130
     # V117: no foreign key, so no CASCADE reaches it; a goodbye left by one
     # test made store.address_clash refuse the next test's friend statement
     # (test_pq_hybrid_db, CI on ce87abe32).

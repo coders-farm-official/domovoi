@@ -377,6 +377,7 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
         # room, and the request names that address: the friend made from it
         # stays on it (FRIEND-SHARDS).
         shard = await store.assign_shard(s)
+        await store.forget_withdrawn(s, f.house_key)
         await store.insert_request(
             s, id=request_id, direction="out", state="unsent", house_key=f.house_key,
             session_key=f.session_key, their_name=f.name, local_name=name,
@@ -695,7 +696,7 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
         if already:
             # Both houses imported each other's files and theirs accepted
             # first: already friends (this used to be a 500, R6 FH-11).
-            await store.delete_request(s, request_id)
+            await store.delete_request(s, request_id, states=("waiting",))
     if already:
         raise FriendingError(STILL_FRIENDS)
     from domovoi.friend_houses import plugin_mail
@@ -707,8 +708,9 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
         pairs: list[tuple[str, str]] = []
         async with _db() as s:
             if replaces:
-                # plugin_mail's lock order, up to the state row. Nothing is
+                # The lock order (store.py), up to the state row. Nothing is
                 # counted: one friend goes and one comes.
+                await store.close_gate(s)
                 await plugin_mail.lock_friend_to_remove(s, old_friend.id)
             else:
                 await store.lock_places(s)  # before counting: see store.lock_places
@@ -750,7 +752,10 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
                 await _note_removed(s, old)
         return old, pairs
 
-    old, pairs = await plugin_mail.retry_transient(add)
+    try:
+        old, pairs = await add()
+    except store.GateBusy as e:
+        raise FriendingError(f"{e} Nothing was changed; try again in a moment.") from e
     if replaces:
         log.warning("Friend Houses: a friend house asked to be friends again and was accepted; its old "
                     "friendship here was removed")
@@ -772,6 +777,11 @@ async def withdraw(request_id: str) -> bool:
         row = await store.request(s, request_id)
         if row is None or row["direction"] != "out" or row["state"] not in ("unsent", "sent"):
             return False
+        # Its accept may be on the way: remembered, so it can be answered.
+        # The row is locked first: an accept being taken now wins.
+        await s.execute(text("SELECT 1 FROM friend_houses_requests WHERE id = :i FOR UPDATE"),
+                        {"i": request_id})
+        await store.remember_withdrawn(s, request_id)
         done = await store.delete_request(s, request_id, states=("unsent", "sent"))
     if done:
         await _service().apply_soon()  # their reach key leaves Tor in the background
@@ -856,6 +866,15 @@ def _caps_soon(friend_id: str, *, delay: float = 0.0) -> None:
 # ─── 5. accepted (house B) ────────────────────────────────────────────────
 
 
+async def _tell_removed(house_key: bytes, queued: bool | None) -> None:
+    """After a notice for an accept this house turned down: Tor takes their
+    key, then the notice goes (or first this house's CAPS, for their word)."""
+    from domovoi.friend_houses import goodbye
+
+    await _service().reconcile()
+    await (goodbye.send_now(house_key) if queued else goodbye.say_caps(house_key))
+
+
 async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
     """The listener's ``accepted`` event: the house B asked has accepted.
     True when it is settled (made a friend, a repeat, or dropped on
@@ -878,6 +897,9 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
     if await blocking.is_blocked(statement.house_key):
         log.info("Friend Houses: an accept from a blocked house was dropped")
         return True
+    from domovoi.friend_houses import goodbye
+
+    refused, queued = False, None
     async with _db() as s:
         # The state row, then our request's row (accept's order): a request
         # taken back meanwhile makes no friend.
@@ -888,11 +910,26 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
         if existing is not None:
             return True  # a repeat accept (our ACCEPT_OK was lost): already friends
         row = await store.request_by_house(s, "out", statement.house_key)
+        given_up = None
         if (row is not None and row["expires_at"].timestamp() <= time.time()
                 and await store.is_full(s)):
             # Expired, so it holds no place: taken only while there is room.
-            row = None
-        if row is not None and row["state"] == "unsent" and row["session_key"] == statement.session_key:
+            given_up, row = row, None
+            await store.delete_request(s, given_up["id"])
+        elif row is None:
+            given_up = next((w for w in await store.withdrawn(s)
+                             if w["house_key"] == statement.house_key), None)
+        if given_up is not None and given_up["session_key"] == statement.session_key:
+            # They count this house a friend already: never acknowledged and
+            # forgotten, always answered with the notice that drops it.
+            queued = await goodbye.queue_for(
+                s, statement=statement, reach_private=gift, reach_public=given_up["reach_public"],
+                name=given_up.get("local_name") or given_up.get("name") or "A friend house",
+                code=given_up["code"], shard=given_up["shard"])
+            await store.forget_withdrawn(s, statement.house_key)
+            refused = True
+        if (not refused and row is not None and row["state"] == "unsent"
+                and row["session_key"] == statement.session_key):
             # Our own request is still being sent: the other house saw it and
             # accepted before deliver_request recorded it as sent (retest 6:
             # an accept 0.4 s after the request was seen came about 26 s
@@ -902,30 +939,37 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
             log.info("Friend Houses: an accept came before this house finished sending its "
                      "request; it will be sent again")
             return False
-        if row is None or row["state"] != "sent" or row["session_key"] != statement.session_key:
+        if not refused and (row is None or row["state"] != "sent"
+                            or row["session_key"] != statement.session_key):
             log.info("Friend Houses: an accept that matches no request was dropped")
             return True
-        name = row["local_name"] or row["their_name"] or "A friend house"
-        if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
-            # Not "stored": the accepting house keeps trying, and its page
-            # shows the friendship isn't made yet (R8M-FRIEND-6).
-            log.warning("Friend Houses: an accept naming another friend's address was not taken")
-            return False
-        # The key given to that house sits on the request's shard, and the
-        # request's statement named that shard's onion: the friend stays there.
-        shard = await store.assign_shard(s, preferred=row["shard"], except_request=row["id"])
-        await store.insert_friend(
-            s, id=_new_id("f"), house_key=statement.house_key, session_key=statement.session_key,
-            onion_key=statement.onion_key, statement=statement.to_bytes(),
-            statement_at=statement.issued_at, reach_public=row["reach_public"],
-            reach_private=gift, local_name=name, code=row["code"], added_by="accepted", shard=shard)
-        if shard != row["shard"]:
-            # Never in practice (the place was held): if it happens the friend
-            # knows the other address, so it is told this one.
-            await s.execute(text("UPDATE friend_houses_friends SET announce_needed = TRUE "
-                                 "WHERE house_key = :h"), {"h": statement.house_key})
-        await store.delete_requests_for(s, statement.house_key)  # both directions (R6 FH-11)
-        new_id = (await store.friend_by_house(s, statement.house_key)).id
+        if not refused:
+            name = row["local_name"] or row["their_name"] or "A friend house"
+            if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
+                # Not "stored": the accepting house keeps trying, and its page
+                # shows the friendship isn't made yet (R8M-FRIEND-6).
+                log.warning("Friend Houses: an accept naming another friend's address was not taken")
+                return False
+            # The key given to that house sits on the request's shard, and the
+            # request's statement named that shard's onion: the friend stays there.
+            shard = await store.assign_shard(s, preferred=row["shard"], except_request=row["id"])
+            await store.insert_friend(
+                s, id=_new_id("f"), house_key=statement.house_key, session_key=statement.session_key,
+                onion_key=statement.onion_key, statement=statement.to_bytes(),
+                statement_at=statement.issued_at, reach_public=row["reach_public"],
+                reach_private=gift, local_name=name, code=row["code"], added_by="accepted", shard=shard)
+            if shard != row["shard"]:
+                # Never in practice (the place was held): if it happens the friend
+                # knows the other address, so it is told this one.
+                await s.execute(text("UPDATE friend_houses_friends SET announce_needed = TRUE "
+                                     "WHERE house_key = :h"), {"h": statement.house_key})
+            await store.delete_requests_for(s, statement.house_key)  # both directions (R6 FH-11)
+            new_id = (await store.friend_by_house(s, statement.house_key)).id
+    if refused:
+        log.warning("Friend Houses: an accept for a request this house gave up; that house is told to "
+                    "drop this one")
+        _service().spawn(_tell_removed(statement.house_key, queued), "friend-houses-refused-accept")
+        return True
     if settled is not None:
         await settled()
     await _new_friend(name)
@@ -1112,13 +1156,18 @@ async def dismiss_close_note() -> None:
 async def list_requests() -> list[dict[str, Any]]:
     async with _db() as s:
         rows = await store.requests(s)
+        friends = {f.house_key for f in await store.active_friends(s)}
     return [{"id": r["id"], "direction": r["direction"], "state": r["state"],
              "their_name": r["their_name"], "name": r["local_name"],
              "fingerprint": fid.fingerprint(r["house_key"]), "code": r["code"],
              "created_at": r["created_at"].isoformat(), "expires_at": r["expires_at"].isoformat(),
              "trying": r["direction"] == "out" and r["state"] == "unsent"
              and bool(r["friend_file"]) and r["last_error"] != ff.OLD_FILE,
-             "last_error": r["last_error"]} for r in rows]
+             "last_error": r["last_error"],
+             # A house already listed here asks again: its side doesn't have
+             # the friendship, and accepting this one completes it.
+             "again": r["direction"] == "in" and r["state"] == "waiting" and r["house_key"] in friends}
+            for r in rows]
 
 
 async def mark_verified(friend_id: str) -> bool:
@@ -1132,27 +1181,21 @@ async def rename(friend_id: str, local_name: str) -> bool:
 
 
 async def unfriend(friend_id: str) -> bool:
-    """Remove a friend. The friend's house is told (owner, 2026-12-08:
-    goodbye.py) before anything here is torn down: its shares end and it
-    hears, then the "removed you" notice is tried for a few seconds while
-    its keys are still here (and waits up to a week if it's offline). Then
-    the friend is dropped as before: the listener refuses it from the next
-    connection; Tor's key is withdrawn at the next (batched) reload."""
-    from domovoi.friend_houses import shares
-
-    # Photos and files on the way stop now, and the friend hears it while it
-    # is still a friend (FRIEND-SHARES 3.5).
-    await shares.before_unfriend(friend_id)
+    """Remove a friend. In one transaction its shares end, it is dropped and
+    the "removed you" notice for its house is queued (owner, 2026-12-08:
+    goodbye.py), which ends that house's shares too. The listener refuses it
+    from the next connection; Tor's key is withdrawn at the next (batched)
+    reload."""
     return await drop_friend(friend_id, tell=True)
 
 
 async def _remove_friend(s: Any, friend_id: str, *,
                          keep_request: str | None = None) -> tuple[Any, list[tuple[str, str]]]:
-    """In the caller's transaction: the friend and what hangs on it go (its
-    row locked first). ``keep_request``: a request of that house to keep, the
-    one being accepted in its place. Returns the friend's row (None: there is
+    """In the caller's transaction (which closed the gate): the friend and
+    what hangs on it go, its shares ended first. ``keep_request``: a request
+    of that house to keep, the one being accepted in its place. Returns the friend's row (None: there is
     no such friend) and the closed plugin pairs."""
-    from domovoi.friend_houses import plugin_mail
+    from domovoi.friend_houses import plugin_mail, shares
 
     # The row is deleted below: lock it FOR UPDATE first, so the delete is
     # never an upgrade (plugin_mail's lock order).
@@ -1160,6 +1203,9 @@ async def _remove_friend(s: Any, friend_id: str, *,
     row = await store.friend(s, friend_id)
     if row is None:
         return None, []
+    # Its photo and file shares end and albums become ordinary ones, here so
+    # a removal that fails leaves them as they were.
+    await shares.end_for_removal(s, friend_id)
     # Apps with friends (§6.9): the closure in the same transaction; the
     # friend row's delete then cascades to its pairs, mail and sender.
     pairs = await plugin_mail.close_pairs(s, friend_id=friend_id)
@@ -1198,14 +1244,13 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
     ``tell``: the removal notice (goodbye.py) is queued in the same
     transaction, so the other house hears of it exactly when the friend is
     gone here."""
-    from domovoi.friend_houses import goodbye, messages, plugin_mail, shares
+    from domovoi.friend_houses import goodbye, messages, plugin_mail
 
-    if removed_by_them:
-        await shares.before_unfriend(friend_id, tell=False)
     async def remove() -> tuple[Any, list[tuple[str, str]], bool | None]:
         queued: bool | None = False
         async with _db() as s:
             notice = None
+            await store.close_gate(s)
             if tell:
                 await plugin_mail.lock_friend_to_remove(s, friend_id)
                 notice = await goodbye.prepare(s, friend_id)  # read while it is a friend
@@ -1219,7 +1264,15 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
                         log.warning("Friend Houses: no removal notice could be made (%s)", e)
         return row, pairs, queued
 
-    row, pairs, queued = await plugin_mail.retry_transient(remove)
+    try:
+        row, pairs, queued = await remove()
+    except store.GateBusy as e:
+        raise FriendingError(f"{e} Nothing was changed; try again in a moment.") from e
+    except Exception as e:
+        # A fault in the database (or a bug) while the notice or the removal
+        # was written: rolled back whole.
+        log.exception("Friend Houses: removing a friend failed")
+        raise FriendingError("Couldn't remove that house, so nothing changed. Try again.") from e
     done = row is not None
     if done:
         log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")

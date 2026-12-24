@@ -666,6 +666,11 @@ const FhIncoming = ({ req, fire, onChanged, full }) => {
       <div style={{ fontSize: 13 }}>
         <strong>{String(req.their_name || '')}</strong> <span style={fhMuted}>(calls itself)</span> wants to be friends
       </div>
+      {req.again && (
+        <div style={{ fontSize: 13 }}>
+          They’re already in your friends, but their house doesn’t have the friendship yet. Accept to complete it.
+        </div>
+      )}
       {req.code && (
         <div style={fhRow}>
           <FhCode code={req.code}/>

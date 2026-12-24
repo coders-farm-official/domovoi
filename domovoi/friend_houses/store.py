@@ -3,14 +3,33 @@
 Friend Houses ("serverless messaging and friend system between households").
 SQL through ``text()`` with bound parameters only. The house's private keys
 and the invite secrets are never here (domovoi/friend_houses/identity.py).
+
+LOCK ORDER (every Friend Houses transaction; take in this order, skip levels,
+never go back up):
+
+0. **The gate** (an advisory lock). A transaction that REMOVES a friend (a
+   removal, the other house's notice, a block, a replacing accept) takes it
+   exclusively, first (:func:`close_gate`). Messages, shared lists, shared
+   albums and photo or file shares write rows that hang off a friend in their
+   own order, so each of their transactions holds it shared
+   (:func:`gated_session`). The two never overlap, so those writers can't
+   deadlock with a removal. A removal only TRIES the gate, again and again,
+   so it never queues ahead of a writer and a nested session can't hang.
+1. **Friend rows** (several at once in ``id`` order).
+2. **Plugin pair rows**, 3. the **plugin sender row** (plugin_mail.py).
+4. **The state row** (``friend_houses_state``; :func:`lock_places`).
+5. Request and invite rows; spaces, shares, mail and other child rows.
+6. The **household_settings row** (:func:`lock_settings`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +37,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domovoi.friend_houses import limits
 
 log = logging.getLogger("domovoi.friend_houses")
+
+
+#: The gate's advisory lock (level 0 of the lock order above).
+GATE_KEY = 0x646D76_6668
+#: How long a removal tries for the gate, and waits for any row, before it
+#: gives up with nothing changed.
+GATE_TRIES, GATE_PAUSE_SEC = 300, 0.05
+
+
+class GateBusy(Exception):
+    """A removal couldn't get the gate: nothing was changed."""
+
+
+@asynccontextmanager
+async def gated_session() -> AsyncIterator[AsyncSession]:
+    """``session_scope`` for a writer of rows that hang off a friend: the gate
+    is held shared until the transaction ends."""
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        await s.execute(text("SELECT pg_advisory_xact_lock_shared(:k)"), {"k": GATE_KEY})
+        yield s
+
+
+async def close_gate(s: AsyncSession) -> None:
+    """The gate, exclusively: the first statement of a transaction that
+    removes a friend."""
+    await s.execute(text("SET LOCAL lock_timeout = '10s'"))
+    for _ in range(GATE_TRIES):
+        if (await s.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": GATE_KEY})).scalar():
+            return
+        await asyncio.sleep(GATE_PAUSE_SEC)
+    raise GateBusy("Domovoi is busy with friend houses right now.")
 
 
 def _b(v: Any) -> bytes | None:
@@ -302,6 +354,7 @@ async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_k
     # A new friendship with a house drops any removal notice still queued
     # for it (r20: a resent notice ended the new friendship).
     await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house_key})
+    await forget_withdrawn(s, house_key)
     # A new friend is close while the house has a close slot free. The same
     # lock as set_close, so two friends added at once can't both take the
     # last slot.
@@ -596,8 +649,52 @@ async def session_key_taken(s: AsyncSession, session_key: bytes) -> bool:
 
 
 async def drop_expired(s: AsyncSession) -> int:
+    await remember_withdrawn(s)  # theirs may still accept what expires now
     res = await s.execute(text("DELETE FROM friend_houses_requests WHERE expires_at <= now()"))
-    return int(res.rowcount or 0)
+    old = await s.execute(text("DELETE FROM friend_houses_withdrawn WHERE until <= now()"))
+    return int(res.rowcount or 0) + int(old.rowcount or 0)
+
+
+# ─── requests this house gave up (V130) ───────────────────────────────────
+
+#: How long a request this house gave up (taken back, or expired) keeps the
+#: asked house's way in, for its accept only: a request waits
+#: REQUEST_WAIT_DAYS (30) there, so no accept comes later.
+WITHDRAWN_DAYS = 31
+#: At most this many are remembered (the newest): each holds a key on one of
+#: this house's addresses.
+WITHDRAWN_MAX = 16
+
+
+async def remember_withdrawn(s: AsyncSession, request_id: str | None = None) -> None:
+    """Keep what answering a late accept takes, for this house's own request
+    ``request_id`` (being taken back), or for every expired one (None)."""
+    which = "id = :i" if request_id is not None else "expires_at <= now()"
+    await s.execute(text(
+        "INSERT INTO friend_houses_withdrawn (house_key, session_key, reach_public, code, shard, name, until) "
+        "SELECT house_key, session_key, reach_public, code, shard, COALESCE(local_name, their_name), "
+        "now() + make_interval(days => :d) FROM friend_houses_requests "
+        f"WHERE direction = 'out' AND state IN ('unsent', 'sent') AND reach_public IS NOT NULL AND {which} "
+        "ON CONFLICT (house_key) DO UPDATE SET session_key = EXCLUDED.session_key, "
+        "reach_public = EXCLUDED.reach_public, code = EXCLUDED.code, shard = EXCLUDED.shard, "
+        "name = EXCLUDED.name, until = EXCLUDED.until"),
+        {"d": WITHDRAWN_DAYS, **({"i": request_id} if request_id is not None else {})})
+    await s.execute(text(
+        "DELETE FROM friend_houses_withdrawn WHERE house_key NOT IN "
+        "(SELECT house_key FROM friend_houses_withdrawn ORDER BY until DESC, house_key LIMIT :n)"),
+        {"n": WITHDRAWN_MAX})
+
+
+async def withdrawn(s: AsyncSession) -> list[dict[str, Any]]:
+    rows = await s.execute(text(
+        "SELECT house_key, session_key, reach_public, code, shard, name FROM friend_houses_withdrawn "
+        "WHERE until > now() ORDER BY house_key"))
+    return [{**dict(r), "house_key": bytes(r["house_key"]), "session_key": bytes(r["session_key"]),
+             "reach_public": bytes(r["reach_public"])} for r in rows.mappings()]
+
+
+async def forget_withdrawn(s: AsyncSession, house_key: bytes) -> None:
+    await s.execute(text("DELETE FROM friend_houses_withdrawn WHERE house_key = :h"), {"h": house_key})
 
 
 # ─── household setting (household_settings, key 'friend_houses') ──────────

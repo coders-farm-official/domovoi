@@ -68,11 +68,9 @@ async def is_blocked(house_key: bytes) -> bool:
 async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True) -> dict[str, Any]:
     from domovoi.friend_houses import messages, plugin_mail, shares, store
 
-    # Shares stop at once; a blocked house isn't told anything.
-    await shares.before_unfriend(friend_id, tell=False)
-
     async def remove() -> tuple[Any, list[tuple[str, str]]]:
         async with _db() as s:
+            await store.close_gate(s)  # the lock order (store.py)
             # plugin_mail's lock order: the friend rows first, in id order (the
             # one deleted FOR UPDATE, the others this marks FOR NO KEY UPDATE),
             # before any pair or mail row.
@@ -88,6 +86,9 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
             # Apps with friends (§6.9): the closure in this transaction; the
             # friend row's delete cascades to its pairs, mail and sender.
             pairs = await plugin_mail.close_pairs(s, friend_id=friend_id)
+            # Shares stop with the friendship; a blocked house isn't told.
+            await shares.end_for_removal(s, friend_id)
+            await store.forget_withdrawn(s, friend.house_key)
             await s.execute(text(
                 "INSERT INTO friend_houses_blocked (house_key, name) VALUES (:h, :n) "
                 "ON CONFLICT (house_key) DO NOTHING"), {"h": friend.house_key, "n": friend.local_name})
@@ -102,7 +103,10 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
                     {"sh": sorted({friend.shard, *([] if friend.moving_from is None else [friend.moving_from])})})
         return friend, pairs
 
-    friend, pairs = await plugin_mail.retry_transient(remove)
+    try:
+        friend, pairs = await remove()
+    except store.GateBusy as e:
+        raise BlockError(f"{e} Nothing was changed; try again in a moment.") from e
     await plugin_mail.after_close(pairs)
     from domovoi.friend_houses import direct_service
 

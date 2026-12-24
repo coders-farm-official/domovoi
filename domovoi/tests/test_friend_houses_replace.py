@@ -59,16 +59,16 @@ async def _friend_ids() -> list[str]:
 @pytest.fixture
 def meanwhile(monkeypatch):
     """Run something after accept's first look, before it takes any lock."""
-    real = plugin_mail.lock_friend_to_remove
+    real = store.close_gate
     state: dict = {}
 
-    async def hooked(s, friend_id):
+    async def hooked(s):
         todo = state.pop("do", None)
         if todo is not None:
             await todo()
-        await real(s, friend_id)
+        await real(s)
 
-    monkeypatch.setattr(plugin_mail, "lock_friend_to_remove", hooked)
+    monkeypatch.setattr(store, "close_gate", hooked)
     monkeypatch.setattr(blocking, "_service", fr._service, raising=False)
     return state
 
@@ -256,7 +256,7 @@ async def test_a_removal_and_its_notice_happen_together(house, monkeypatch, fail
             raise RuntimeError("boom")
 
         monkeypatch.setattr(goodbye, fails, boom)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(fr.FriendingError, match="nothing changed"):
             await fr.unfriend(old)
     else:
         assert await fr.unfriend(old) is True
@@ -341,17 +341,172 @@ async def test_a_removal_takes_the_locks_in_plugin_mails_order() -> None:
     assert [next(t for t in tables if t in q) for q in seen] == tables
 
 
-@pytest.mark.parametrize("state, tries", [("40P01", 3), ("23505", 1)])
-async def test_only_a_deadlock_is_tried_again(state, tries) -> None:
-    ran: list[int] = []
+# ─── the two houses agree (review 3 of PR #251) ──────────────────────────
 
-    class Boom(Exception):
-        sqlstate = state
 
-    async def run():
-        ran.append(1)
-        raise Boom()
+@requires_db
+async def test_a_double_accept_never_deletes_the_accept_before_it_is_sent(house, monkeypatch) -> None:
+    fid.create(fid.keys_path())
+    async with fr._db() as s:
+        await store.set_epoch(s, b"\x01" * 8, "marker")
+    b = _other(house.tmp, "b")
+    made = await fr.make_invite()
+    await fr.on_request(_request_event(made["id"], b, code="111111"))
+    request_id = (await fr.list_requests())[0]["id"]
+    real = store.friend_by_house
 
-    with pytest.raises(Boom):
-        await plugin_mail.retry_transient(run)
-    assert len(ran) == tries
+    async def first_accept_lands_between(s, house_key):
+        monkeypatch.setattr(store, "friend_by_house", real)
+        await fr.accept(request_id, local_name="Patels")
+        return await real(s, house_key)
+
+    monkeypatch.setattr(store, "friend_by_house", first_accept_lands_between)
+    with pytest.raises(fr.FriendingError, match="still one of your friend"):
+        await fr.accept(request_id, local_name="Patels")
+    assert (await _rows("SELECT state FROM friend_houses_requests WHERE id = :i", i=request_id))[0][0] == "accepted"
+
+
+@requires_db
+async def test_a_repeat_request_from_a_listed_house_says_so(house) -> None:
+    await _half_friends(house)
+    assert [r["again"] for r in await fr.list_requests() if r["direction"] == "in"] == [True]
+
+
+async def _ask(house, *, state: str = "sent") -> tuple[fid.HouseKeys, fid.HouseKeys]:
+    """This house (A) has asked B and waits. Returns both houses' keys."""
+    a = fid.create(fid.keys_path())
+    b = _other(house.tmp, "b")
+    async with fr._db() as s:
+        await store.set_epoch(s, b"\x01" * 8, "marker")
+        await store.insert_request(
+            s, id="rout", direction="out", state=state, house_key=b.house_key, session_key=b.session_key,
+            their_name="B", local_name="B", code="222222", invite_id="c" * 32, reach_public=b"\x07" * 32,
+            reach_gift=b"\x08" * 32, friend_file="x", days=5, shard=0)
+    return a, b
+
+
+def _their_accept(b: fid.HouseKeys) -> dict:
+    return {"event": "accepted", "house": b.house_key.hex(),
+            "statement": b.address_statement(ONION, int(time.time())).to_bytes().hex(),
+            "reach_private": (b"\x44" * 32).hex()}
+
+
+async def _the_notice_drops_us_there(house, monkeypatch, a: fid.HouseKeys, b: fid.HouseKeys) -> None:
+    """A queued B a removal notice. Now this database is B, which made A a
+    friend when it accepted: the notice takes A off its list."""
+    rows = await _rows("SELECT envelope, reach_private, shard FROM friend_houses_goodbyes WHERE house_key = :h",
+                       h=b.house_key)
+    assert len(rows) == 1 and bytes(rows[0][1]) == b"\x44" * 32
+    envelope = bytes(rows[0][0])
+    async with fr._db() as s:
+        for table in ("friend_houses_requests", "friend_houses_goodbyes", "friend_houses_ended"):
+            await s.execute(text(f"DELETE FROM {table}"))
+    monkeypatch.setattr(fid, "keys_path", lambda: house.tmp / "b" / "house-keys.json")
+    monkeypatch.setattr(goodbye, "_service", fr._service)
+    async with fr._db() as s:
+        await store.insert_friend(
+            s, id="fa", house_key=a.house_key, session_key=a.session_key, onion_key=ONION,
+            statement=a.address_statement(ONION, 1).to_bytes(), statement_at=1, reach_public=b"\x0b" * 32,
+            reach_private=b"\x0c" * 32, local_name="A", code="222222", added_by="t")
+    assert await goodbye.on_event({"event": "unfriend", "house": a.house_key.hex(),
+                                   "envelope": envelope.hex()}) is True
+    assert await fr.list_friends() == []
+
+
+@requires_db
+@pytest.mark.parametrize("state", ["sent", "unsent"])
+async def test_an_accept_for_a_request_taken_back_is_answered_with_a_removal(house, monkeypatch, state) -> None:
+    from domovoi.friend_houses import service as svc
+
+    a, b = await _ask(house, state=state)
+    assert await fr.withdraw("rout") is True
+    peers, _ = await svc._inputs()  # their way in stays, for an accept only
+    assert [(p.house_key, p.pending, p.reach_public) for p in peers] == [(b.house_key, True, b"\x07" * 32)]
+    assert await fr.on_accepted(_their_accept(b)) is True
+    assert await fr.list_friends() == []
+    async with fr._db() as s:
+        assert await store.withdrawn(s) == []
+    assert "friend-houses-refused-accept" in house.calls
+    await _the_notice_drops_us_there(house, monkeypatch, a, b)
+
+
+@requires_db
+async def test_an_accept_for_an_expired_request_at_a_full_house_is_answered_with_a_removal(
+        house, monkeypatch) -> None:
+    a, b = await _ask(house)
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_requests SET expires_at = now() - interval '1 minute'"))
+        await store.patch_settings(s, {"max_friends": limits.CLOSE_MAX})
+        for _ in range(limits.CLOSE_MAX):
+            await store.insert_invite(s, invite_id=os.urandom(16).hex(), label=None, days=3, created_by="t")
+    assert await fr.on_accepted(_their_accept(b)) is True
+    assert await fr.list_friends() == []
+    await _the_notice_drops_us_there(house, monkeypatch, a, b)
+
+
+@requires_db
+async def test_an_expired_request_is_remembered_by_the_sweep(house) -> None:
+    _, b = await _ask(house)
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_requests SET expires_at = now() - interval '1 minute'"))
+        assert await store.drop_expired(s) == 1
+        assert [w["house_key"] for w in await store.withdrawn(s)] == [b.house_key]
+        await s.execute(text("UPDATE friend_houses_withdrawn SET until = now() - interval '1 second'"))
+        assert await store.withdrawn(s) == []
+        assert await store.drop_expired(s) == 1
+        for n in range(store.WITHDRAWN_MAX + 3):
+            await store.insert_request(
+                s, id=f"r{n}", direction="out", state="sent", house_key=bytes([n + 1]) * 32,
+                session_key=bytes([n + 1]) * 32, reach_public=b"\x07" * 32, days=5, shard=0)
+            await store.remember_withdrawn(s, f"r{n}")
+        assert len(await store.withdrawn(s)) == store.WITHDRAWN_MAX
+
+
+@requires_db
+async def test_an_accept_with_another_key_is_not_answered(house) -> None:
+    _, b = await _ask(house)
+    await fr.withdraw("rout")
+    other = _other(house.tmp, "c")
+    event = _their_accept(b)
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_withdrawn SET session_key = :k"), {"k": other.session_key})
+    assert await fr.on_accepted(event) is True
+    assert await _rows("SELECT 1 FROM friend_houses_goodbyes") == []
+
+
+# ─── the gate ─────────────────────────────────────────────────────────────
+
+
+@requires_db
+async def test_a_removal_waits_for_writers_and_gives_up_cleanly(house, monkeypatch) -> None:
+    _, old, _ = await _half_friends(house)
+    async with store.gated_session():  # a share or list write under way
+        removal = asyncio.create_task(fr.unfriend(old))
+        await asyncio.sleep(0.5)
+        assert not removal.done() and await _friend_ids() == [old]
+    assert await asyncio.wait_for(removal, 30) is True
+
+
+@requires_db
+async def test_a_removal_that_cannot_get_the_gate_changes_nothing(house, monkeypatch) -> None:
+    _, old, _ = await _half_friends(house)
+    monkeypatch.setattr(store, "GATE_TRIES", 3)
+    async with store.gated_session():
+        with pytest.raises(fr.FriendingError, match="busy"):
+            await fr.unfriend(old)
+    assert await _friend_ids() == [old]
+    assert await _rows("SELECT 1 FROM friend_houses_goodbyes") == []
+
+
+def test_every_writer_of_a_friends_rows_takes_the_gate() -> None:
+    """Level 0 of the lock order (store.py): these modules' transactions hold
+    it shared, and every path that deletes a friend takes it first."""
+    here = Path(store.__file__).parent
+    for name in ("shares", "shared_albums", "shared_lists", "messages", "direct_service", "share_transfer",
+                 "share_files"):
+        src = (here / f"{name}.py").read_text(encoding="utf-8")
+        assert "return store.gated_session()" in src, name
+    for path in here.glob("*.py"):
+        src = path.read_text(encoding="utf-8")
+        if path.name != "store.py" and "store.delete_friend(" in src:
+            assert "store.close_gate(s)" in src, path.name

@@ -5524,7 +5524,11 @@ async def admin_friend_houses_rename(friend_id: str, body: _FhNameBody) -> dict[
 async def admin_friend_houses_unfriend(friend_id: str) -> dict[str, Any]:
     from domovoi.friend_houses import friending
 
-    if not await friending.unfriend(friend_id):
+    try:
+        removed = await friending.unfriend(friend_id)
+    except friending.FriendingError as e:
+        raise _fh_error(e) from e
+    if not removed:
         raise HTTPException(status_code=404, detail="No such friend house.")
     return {"removed": True}
 

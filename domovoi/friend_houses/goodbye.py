@@ -6,15 +6,15 @@ of kind :data:`domovoi.friend_houses.envelope.KIND_UNFRIEND`, over the
 Friend Houses channel like any envelope, then drops the friend as before.
 The other house drops the friendship on its side and shows "<house>
 removed you as a friend". What already arrived stays at both houses:
-messages, shared photos and files. Live shares end (shares.before_unfriend).
+messages, shared photos and files. Live shares end (shares.end_for_removal).
 
-**Order.** The notice is built and tried while the friend is still a
-friend (its keys and Tor's client key are still there), with a short
-deadline (:data:`SEND_NOW_SEC`); only then is the friend dropped. A friend
-that is offline gets it later: the notice waits in
-``friend_houses_goodbyes`` (V117) with what reaching that one house takes,
-and the retry pass tries again for up to seven days. Never delivered:
-nothing more happens.
+**Order.** The notice is read and built while the house is still a friend and
+queued in the removal's own transaction, so it exists exactly when the friend
+is gone here (:func:`prepare`, :func:`store_notice`); it is sent at once
+afterwards, with a short deadline (:data:`SEND_NOW_SEC`). A friend that is
+offline gets it later: the notice waits in ``friend_houses_goodbyes`` (V117)
+with what reaching that one house takes, and the retry pass tries again for up
+to seven days. Never delivered: nothing more happens.
 
 **Who gets it.** Only a friend whose own CAPS said the feature word
 ``core_unfriend`` (:data:`domovoi.friend_houses.plugin_wire.FEATURE_UNFRIEND`),
@@ -73,6 +73,7 @@ import hashlib
 import logging
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import text
@@ -246,6 +247,25 @@ async def prepare(s: Any, friend_id: str) -> tuple[Any, ...] | None:
         # the notice waited and the other house kept the friendship).
         word = True
     return keys, row, pq, word
+
+
+async def queue_for(s: Any, *, statement: Any, reach_private: bytes, reach_public: bytes, name: str,
+                    code: str | None, shard: int) -> bool | None:
+    """The removal notice for a house this one never listed: it accepted a
+    request this house gave up, so it lists this one. Built from its accept
+    (statement and key to reach it) and what was kept of the request. True
+    or None as :func:`queue` says."""
+    from domovoi.friend_houses import hybrid
+
+    keys = fid.load()
+    row = SimpleNamespace(house_key=statement.house_key, local_name=name, session_key=statement.session_key,
+                          onion_key=statement.onion_key, reach_private=reach_private,
+                          reach_public=reach_public, code=code, known_shard=shard)
+    pins = hybrid.new_friend_columns(statement)
+    pq = SimpleNamespace(pinned=pins["pinned"], pq_commit=pins["pq_commit"],
+                         statement_version=pins["statement_version"])
+    word = bool(pq.pinned or pq.statement_version >= fid.STATEMENT_V2)
+    return await store_notice(s, (keys, row, pq, word))
 
 
 async def store_notice(s: Any, notice: tuple[Any, ...]) -> bool | None:
