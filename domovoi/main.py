@@ -385,6 +385,22 @@ async def _drain_turn_writes(timeout: float) -> None:
         log.warning("shutdown: %d turn write(s) still running were cancelled", late)
 
 
+def _load_held_off_switches() -> None:
+    """At start, before anything reads a setting: hold again what was
+    switched off and never saved, and try to save it now."""
+    from domovoi import egress, internet_profile, off_switches
+
+    saved_answer = egress.read_policy()
+    held = off_switches.load(settings)
+    if not held:
+        return
+    off_switches.save_held(settings)
+    if held.get("internet_access") == "never":
+        # settings was built from the old answer: follow "never" instead.
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        internet_profile.apply_answer(saved_answer, "never")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # A fresh start, then SIGTERM/SIGINT flip the shutdown event the moment
@@ -394,6 +410,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lifecycle.reset()
     install_signal_handlers()
     _register_core_reapply_hooks()
+    # Off switches that never made it into .env stay off (off_switches.py).
+    _load_held_off_switches()
     # Pillow's picture-size limit, set explicitly for this whole process,
     # plugins included (domovoi/image_safety.py; delta review S7, OPS-16).
     from domovoi import image_safety
@@ -544,6 +562,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Serializes web-UI config saves so two concurrent PATCHes can't
     # interleave settings mutation + .env rewrite.
     app.state.config_apply_lock = asyncio.Lock()
+    from domovoi import off_switches as _off
+
+    _off.schedule_retry(app.state.config_apply_lock, settings)
 
     # Ensure the spoken-audio storage dirs exist so the MPD nested
     # bind mounts (podcasts/audiobooks → /music/…) succeed, the podcast
@@ -1327,6 +1348,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # step: a step that overruns is cancelled and left behind, so no
         # plugin or worker can hold the stop open (domovoi/lifecycle.py).
         signal_shutdown("lifespan teardown")  # no-op after a signal
+        from domovoi import off_switches as _off_at_stop
+
+        if _off_at_stop.held_all():
+            _off_at_stop.save_held(settings)  # one more try
         from domovoi.wake_preview import shutdown as wake_preview_shutdown
         from domovoi.wake_trainer_setup import shutdown as wake_trainer_setup_shutdown
         from domovoi.friend_houses.service import shutdown as friend_houses_shutdown
@@ -3822,6 +3847,7 @@ async def admin_snapshot() -> dict[str, Any]:
         # Off switches live but not saved to .env (domovoi/off_switches.py):
         # the web process holds the same values.
         "held_off": off_switches.held_all(),
+        "held_version": off_switches.version(),
         # How long after the admin password was entered a reloaded
         # dashboard tab may take its sign-in back (POST /api/auth/resume on
         # the web, owner decision 2026-10-14). Live here for the same
@@ -4564,6 +4590,11 @@ async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
     return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
 
 
+class _RestartBody(BaseModel):
+    # Yes to restarting with switched-off settings not saved yet.
+    restart_anyway: bool = False
+
+
 @app.post(
     "/v1/admin/version/restart",
     # Security tier: this bounces the host's services. Same gate as the
@@ -4571,7 +4602,7 @@ async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
     # Fails closed (501) until an admin password exists.
     dependencies=[Depends(require_admin_security)],
 )
-async def admin_version_restart() -> dict[str, Any]:
+async def admin_version_restart(body: _RestartBody | None = None) -> dict[str, Any]:
     """Bounce domovoi-core + domovoi-web so pulled code actually loads.
 
     Returns immediately; the restart fires a beat later so this response
@@ -4582,10 +4613,14 @@ async def admin_version_restart() -> dict[str, Any]:
     While the container guard has an open tamper incident, a restart that
     would LOAD something new — pulled code, a staged plugin upgrade — is
     the update's apply step and answers 423 (docs/CONTAINER_GUARD.md); a
-    plain restart with nothing new to load still goes ahead."""
+    plain restart with nothing new to load still goes ahead.
+
+    While a switched-off setting isn't saved to ``.env``
+    (``domovoi/off_switches.py``) it answers ``ok: false`` naming them, with
+    ``needs_confirm`` when ``restart_anyway: true`` may override it."""
     if await container_freeze.is_frozen() and await _restart_would_apply():
         await container_freeze.require_unfrozen("update_apply")
-    return await self_restart.restart()
+    return await self_restart.restart(restart_anyway=bool(body and body.restart_anyway))
 
 
 async def _restart_would_apply() -> bool:
@@ -10485,7 +10520,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     follow the answer again; the response lists them in ``followed``."""
     import time
 
-    from domovoi import ai_features, ai_memory, internet_profile, off_switches
+    from domovoi import ai_features, ai_memory, egress, internet_profile, off_switches
     from domovoi import reapply as reapply_registry
     from domovoi.config_env_writer import write_env_values
     from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
@@ -10551,6 +10586,14 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     # Off, safer or quieter changes applied although .env couldn't take them.
     off_unsaved: list[str] = []
 
+    def _seen_now(name: str) -> Any:
+        """What the readers of ``name`` see now."""
+        if name == "internet_access":
+            return egress.policy() or settings.internet_access
+        if name == "ai_features":
+            return ai_features.enabled() and settings.ai_features
+        return getattr(settings, name)
+
     async with app.state.config_apply_lock:
         for name, raw in (body.changes or {}).items():
             spec = FIELD_BY_NAME.get(name)
@@ -10606,7 +10649,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 for name, value in persist.items():
                     spec = FIELD_BY_NAME[name]
                     if spec.tier == "restart" or not off_switches.is_off(
-                        name, getattr(settings, name), value
+                        name, _seen_now(name), value
                     ):
                         continue
                     off_switches.hold(name, value)
@@ -10652,7 +10695,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                     log.warning("config save: internet answer not saved, .env write failed: %s", e)
                     failure = _env_write_refusal(e)
             off_now = failure is not None and off_switches.is_off(
-                "internet_access", old_answer, internet_answer
+                "internet_access", _seen_now("internet_access"), internet_answer
             )
             if failure is not None and not off_now:
                 rejected["internet_access"] = failure
@@ -10705,6 +10748,9 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             if ran:
                 log.info("config save: reapply hooks ran: %s", ", ".join(ran))
 
+        # The disk takes writes: save what was held before, too.
+        if (persist or internet_saved) and off_switches.held_all() and not off_unsaved:
+            off_switches.save_held(settings)
         off_switches.schedule_retry(app.state.config_apply_lock, settings)
 
         logged = (set(persist) | set(followed) | set(off_unsaved)
@@ -10736,6 +10782,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         "followed": followed,
         # Turned off (or made safer) for this run, not saved yet.
         "off_unsaved": off_unsaved,
+        "held_version": off_switches.version(),
     }
 
 

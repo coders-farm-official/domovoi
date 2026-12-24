@@ -3052,6 +3052,31 @@ reconcile_wake_trainer() {
   return 0
 }
 
+# /run/domovoi for a core or dashboard unit from before it shipped one: the
+# record of off switches that couldn't be saved to .env, kept across restarts
+# of either service (domovoi/off_switches.py). Silent unless it fails; never
+# fatal. A systemd that can't say RuntimeDirectoryPreserve= is left alone.
+reconcile_runtime_dir() {
+  local unit dir preserve want changed=0 t0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  t0=$(now_ms)
+  for unit in "$CORE_UNIT" "$WEB_UNIT"; do
+    preserve=$(systemctl show -p RuntimeDirectoryPreserve --value "$unit" 2>/dev/null || true)
+    [ -n "$preserve" ] || continue
+    dir=$(systemctl show -p RuntimeDirectory --value "$unit" 2>/dev/null || true)
+    case " $dir " in *" domovoi "*) [ "$preserve" = yes ] && continue ;; esac
+    if [ "$unit" = "$CORE_UNIT" ]; then want=$CORE_DROPIN_DIR; else want=$WEB_DROPIN_DIR; fi
+    if mkdir -p "$want" && write_atomic "$want/50-domovoi-runtime-dir.conf" \
+        $'# Written by scripts/linux/apply-update.sh.\n[Service]\nRuntimeDirectory=domovoi\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\n'; then
+      changed=1
+    else
+      add_step runtime-dir warn "$t0" "$unit has no /run/domovoi and the drop-in could not be written, so a switched-off setting that couldn't be saved may not survive a restart"
+    fi
+  done
+  if [ "$changed" = 1 ]; then systemctl daemon-reload || true; fi
+  return 0
+}
+
 # The drop-in reconcile_core_restart writes; "keep-sec" leaves RestartSec=
 # out (the unit sets its own).
 core_restart_dropin() {
@@ -4628,6 +4653,7 @@ main() {
   # aborts or rolls back keeps the verifier the running code goes with
   # (a newer verifier beside an older core that never leaves the signed
   # release's refs would refuse every later stable update).
+  reconcile_runtime_dir
   reconcile_core_restart
   reconcile_short_address
   reconcile_journal

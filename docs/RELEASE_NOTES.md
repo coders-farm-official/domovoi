@@ -9,9 +9,11 @@ a way that would otherwise get reported as a bug.
 * **Off switches work when the settings file can't be written** (a full or
   read-only disk). Turning something off, or choosing something safer or
   quieter (internet: No, Friend Houses, calls, AI), now takes effect at once;
-  Settings says it isn't saved, Domovoi keeps trying, and after a restart the
-  old setting is back if it never could be saved. Turning things on still
-  needs the save.
+  Settings says it isn't saved and Domovoi keeps trying. It stays off through
+  a restart where Domovoi could note it down (it says when it couldn't), and
+  Restart asks first. Turning things on still needs the save.
+* **The memory extractor switch** (Settings → Advanced → Workers) applies at
+  once; it used to need a restart.
 * **Accepting a friend request from a house you were already half-friends
   with now reaches the other house.** If they had removed you without your
   house hearing of it and then asked again, accepting showed them as a friend

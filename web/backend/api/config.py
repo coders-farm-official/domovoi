@@ -457,12 +457,16 @@ async def check_version(request: Request):
     )
 
 
+class RestartRequest(BaseModel):
+    restart_anyway: bool = False
+
+
 @router.post(
     "/config/version/restart",
     # Security tier at both hops: Bearer-only, 501 before setup.
     dependencies=[Depends(require_admin_security)],
 )
-async def restart_version(request: Request):
+async def restart_version(request: Request, body: RestartRequest | None = None):
     """Bounce the Domovoi services so pulled code actually loads, or just
     restart them (Settings → About & updates's "Restart Domovoi"); where
     domovoi-update.service is installed, start it instead: sync, migrate,
@@ -478,7 +482,7 @@ async def restart_version(request: Request):
     return bridge_response(
         *await post_admin(
             "/v1/admin/version/restart",
-            {},
+            {"restart_anyway": True} if body and body.restart_anyway else {},
             headers=auth_forward_headers(request),
         )
     )

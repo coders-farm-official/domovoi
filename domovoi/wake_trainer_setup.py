@@ -882,6 +882,9 @@ def _switch_on() -> None:
         # A hand-written command was there: "Turn on" means the repo's own.
         cmd = default_train_command()
     write_env_values({"wake_word_trainer_enabled": True, "wake_word_train_command": cmd})
+    from domovoi import off_switches
+
+    off_switches.release(["wake_word_trainer_enabled", "wake_word_train_command"])
     settings.wake_word_train_command = cmd
     settings.wake_word_trainer_enabled = True
     _start_worker()
@@ -1163,12 +1166,13 @@ async def turn_off() -> dict[str, Any]:
         not_saved = None
         try:
             write_env_values({"wake_word_trainer_enabled": False, "wake_word_train_command": ""})
-            off_switches.release(["wake_word_trainer_enabled"])
+            off_switches.release(["wake_word_trainer_enabled", "wake_word_train_command"])
         except OSError as e:
             # Off all the same, and still remove the files: that frees the
             # disk. Saved again later (domovoi/off_switches.py).
             log.warning("turning wake-word training off: .env not written: %s", e)
             off_switches.hold("wake_word_trainer_enabled", False)
+            off_switches.hold("wake_word_train_command", "")  # its image is removed
             not_saved = off_switches.words("wake_word_trainer_enabled", False)
         settings.wake_word_trainer_enabled = False
         settings.wake_word_train_command = ""

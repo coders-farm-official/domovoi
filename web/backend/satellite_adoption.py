@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from domovoi import lan_address
+from domovoi import lan_address, off_switches
 from domovoi.config import settings as core_settings
 from satellite import provisioning_protocol as proto
 
@@ -229,6 +229,8 @@ async def snapshot_pending() -> list[dict[str, Any]]:
     changes."""
     global _cache_at, _cache_value
     # The core's live value: this process's copy is what .env said at boot.
+    if off_switches.held("satellite_adoption_enabled") is False:
+        return []
     live = (get_cached_snapshot() or {}).get("satellite_adoption_enabled")
     if not (live if isinstance(live, bool) else core_settings.satellite_adoption_enabled):
         return []

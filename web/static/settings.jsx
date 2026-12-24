@@ -1801,7 +1801,8 @@ const VersionSection = () => {
       const res = await apiPatch('/api/config/editable', { changes: { update_auto_check: !!on } });
       const rejected = (res && res.rejected) || {};
       if ('update_auto_check' in rejected) {
-        fire(`not saved: ${rejected.update_auto_check}`);
+        fire(saveRefusal(res, 'update_auto_check', rejected.update_auto_check));
+        setStatus(null);
       } else {
         fire(on ? 'Domovoi looks by itself once a day now.' : 'Domovoi won’t look by itself now.');
         setStatus(null);
@@ -3157,7 +3158,7 @@ const InternetPanel = () => {
           )}
           {refusedText.length > 0 && (
             <div className="internet-rejected" style={{ fontSize: 12, color: 'var(--err-ink)', marginTop: 8 }}>
-              not saved: {refusedText.map(([k, v]) => `${labelOf(k)} (${v})`).join('; ')}
+              {refusedText.map(([k, v]) => saveRefusal(result, k, `${labelOf(k)} (${v})`)).join('; ')}
             </div>
           )}
           {notes.length > 0 && (

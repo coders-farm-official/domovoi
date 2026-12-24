@@ -683,6 +683,12 @@ const NeedsInternetNote = ({ compact = false }) => (
   </span>
 );
 
+/* What to say for a field a save answered with a reason: a change that is
+ * live but not saved (`off_unsaved`) says so itself; anything else wasn't
+ * saved. */
+const saveRefusal = (res, name, why) => (
+  ((res && res.off_unsaved) || []).includes(name) ? why : `not saved: ${why}`);
+
 /* Was this rejected apiFetch the server refusing because the internet is
  * turned off? 409 with INTERNET_OFF_MESSAGE as the detail — or the plugin
  * installer's coded envelope, code `internet_off`. */
@@ -1842,7 +1848,13 @@ const restartDomovoiServer = async ({ core, fire, question, plain = false, confi
   };
 
   try {
-    const res = await apiPost('/api/config/version/restart', {});
+    let res = await apiPost('/api/config/version/restart', {});
+    // Something is switched off but not saved: the server says what, and
+    // asks before it restarts.
+    if (res && res.needs_confirm) {
+      if (!await askConfirm(res.error, { confirmLabel: 'Restart anyway' })) return false;
+      res = await apiPost('/api/config/version/restart', { restart_anyway: true });
+    }
     if (res && res.ok) {
       underway();
       fire(how.updating ? 'updating…' : 'restarting…');
@@ -5864,6 +5876,7 @@ const SongRowMenu = ({ track, tracks = null, room = null, fire = null, label = n
 
 /* expose to other Babel scripts */
 Object.assign(window, {
+  saveRefusal,
   Icon, DomovoiGlyph, SleepingDomovoi, HeadphonesDomovoi, StatusDot, Pill, PreviewTag, PREVIEW_MEANS, RoomChip, Avatar,
   Card, Empty, Button, IconButton, InfoTip, Sidebar, Topbar, PageHeader, Stat, useToast, Tabs,
   CORE_NAV_ITEMS, NAV_GROUPS, resolveNavTree, NavGroupsStore,

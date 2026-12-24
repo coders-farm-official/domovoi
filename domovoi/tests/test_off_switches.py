@@ -6,6 +6,8 @@ change, still needs the write. No database."""
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -35,15 +37,25 @@ def house(box, monkeypatch):  # noqa: F811
     # The suite pins the internet answer; these tests read it for real.
     monkeypatch.setattr(egress, "_overrides", [])
     monkeypatch.setattr(ai_features, "_overrides", [])
-    monkeypatch.setattr(off_switches, "_HELD", {})
-    monkeypatch.setattr(off_switches, "_retry_task", None)
+    for attr, value in (("_HELD", {}), ("_ENV_AT", {}), ("_SEQ", 0), ("_seen", ("", 0)),
+                        ("_closed", False), ("_owner", False), ("_record_seq", 0), ("_kept", ""),
+                        ("_retry_task", None)):
+        monkeypatch.setattr(off_switches, attr, value)
+    run = box["env"].parent / "run"
+    home = box["env"].parent / "home"
+    run.mkdir()
+    home.mkdir()
+    monkeypatch.setenv("DOMOVOI_HELD_OFF_RUN", str(run))
+    monkeypatch.setenv("DOMOVOI_HELD_OFF_HOME", str(home))
+    box["run"], box["home"] = run, home
     monkeypatch.setattr(off_switches, "RETRY_SEC", 3600.0)
     monkeypatch.setattr(reapply, "_HOOKS", {})
     real = writer.os.replace
     disk = {"full": False}
 
     def replace(src, dst):
-        if disk["full"]:
+        # A full disk; /run is memory and still takes writes.
+        if disk["full"] and Path(dst).parent.name != "run":
             raise OSError("disk full")
         real(src, dst)
 
@@ -78,8 +90,8 @@ async def test_the_off_switch_works_when_the_write_fails(house, name: str) -> No
     assert getattr(settings, name) == off
     assert body["off_unsaved"] == [name]
     assert name in body["applied"]
-    assert "couldn't be saved" in body["rejected"][name]
-    assert "at the next restart" in body["rejected"][name]
+    assert "Not saved yet" in body["rejected"][name]
+    assert "restarts first" in body["rejected"][name]
     assert body["rejected"]["__persist__"] == "couldn't save the settings"
     assert body["restart_required"] == []
     assert off_switches.held_all() == {name: off}
@@ -272,3 +284,251 @@ def test_the_settings_page_says_what_is_off_but_unsaved() -> None:
     words = " ".join(res["alert"])
     assert "Off now" in words and "Nothing changed" not in words
     assert "rejected:" not in res["words"]
+
+
+# ─── The record: held across restarts ─────────────────────────────────────
+
+
+def _restart(monkeypatch) -> None:
+    """A new process: nothing in memory, the files as they are."""
+    for attr, value in (("_HELD", {}), ("_ENV_AT", {}), ("_record_seq", 0), ("_kept", ""),
+                        ("_owner", False), ("_seen", ("", 0))):
+        monkeypatch.setattr(off_switches, attr, value)
+
+
+async def _hold_dropin(house) -> None:
+    off_switches.load(settings)  # the core owns the record
+    _set_up(house, "dropin_enabled", True)
+    await _post({"changes": {"dropin_enabled": False}})
+
+
+@pytest.mark.asyncio
+async def test_a_service_restart_keeps_it_off_and_saves_it_later(house, monkeypatch) -> None:
+    await _hold_dropin(house)
+    # The full disk takes only /run.
+    assert (house["run"] / "held-off.json").is_file()
+    _restart(monkeypatch)
+    settings.dropin_enabled = True  # what .env says
+    assert off_switches.load(settings) == {"dropin_enabled": False}
+    assert settings.dropin_enabled is False
+    from domovoi import house_check
+
+    assert await house_check.check_unsaved_settings(admin=True) is not None
+    house["disk"]["full"] = False
+    assert off_switches.save_held(settings) is True
+    assert _saved(house, "dropin_enabled") == "false" and off_switches.recorded() == {}
+    _restart(monkeypatch)
+    assert off_switches.load(settings) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_reboot_keeps_it_when_a_disk_took_the_record(house, monkeypatch) -> None:
+    await _hold_dropin(house)  # replace() fails for .env and the record alike
+    assert off_switches.kept() == "restart"
+    real = writer.os.replace
+
+    def only_env_fails(src, dst):
+        if str(dst).endswith(".env"):
+            raise OSError("read only")
+        house["disk"]["full"] = False
+        real(src, dst)
+
+    monkeypatch.setattr(writer.os, "replace", only_env_fails)
+    body = await _post({"changes": {"calls_away_enabled": False}})
+    assert off_switches.kept() == "all"
+    assert "through restarts" in body["rejected"]["calls_away_enabled"]
+    (house["run"] / "held-off.json").unlink()  # the reboot
+    _restart(monkeypatch)
+    assert off_switches.load(settings)["dropin_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_with_nowhere_to_note_it_the_answer_says_so(house, monkeypatch) -> None:
+    await _hold_dropin(house)
+    off_switches.release(["dropin_enabled"])
+    monkeypatch.setattr(off_switches, "record_paths", lambda: [])
+    settings.dropin_enabled = True
+    body = await _post({"changes": {"dropin_enabled": False}})
+    assert "if Domovoi or the computer restarts" in body["rejected"]["dropin_enabled"]
+
+
+def test_a_changed_env_line_ends_the_hold(house, monkeypatch) -> None:
+    writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
+    off_switches.load(settings)
+    off_switches.hold("dropin_enabled", False)
+    _restart(monkeypatch)
+    writer.write_env_values({"dropin_enabled": False}, env_path=house["env"])
+    assert off_switches.recorded() == {}
+
+
+@pytest.mark.parametrize("body", [
+    b"not json", b"[]", b'{"seq": "1", "held": {}}', b'{"seq": 1, "held": []}',
+    b'{"seq": 1, "held": {"dropin_enabled": {"value": true, "env": null}}}',
+    b'{"seq": 1, "held": {"database_url": {"value": "x", "env": null}}}',
+    b'{"seq": 1, "held": {"dropin_accept_mode": {"value": ["ring"], "env": null}}}',
+    b'{"seq": 1, "held": {"dropin_enabled": {"value": false, "env": null}}}' + b" " * 5000,
+    b"[" * 4000,
+])
+def test_a_record_only_ever_turns_known_things_off(house, body: bytes) -> None:
+    (house["run"] / "held-off.json").write_bytes(body)
+    assert off_switches.recorded() == {}
+    assert off_switches.load(settings) == {}
+
+
+def test_the_newest_record_wins(house) -> None:
+    old = b'{"seq": 3, "held": {"dropin_enabled": {"value": false, "env": null}}}'
+    (house["home"] / ".domovoi").mkdir()
+    (house["home"] / ".domovoi" / "held-off.json").write_bytes(old)
+    (house["run"] / "held-off.json").write_bytes(b'{"seq": 4, "held": {}}')
+    assert off_switches.recorded() == {}
+
+
+def test_the_update_unit_hears_a_held_no(house, capsys) -> None:
+    writer.write_env_values({"internet_access": "always"}, env_path=house["env"])
+    off_switches.load(settings)
+    off_switches.hold("internet_access", "never")
+    off_switches._HELD.clear()  # another process: only the record
+    assert egress.main(["--print-policy"]) == 0
+    assert capsys.readouterr().out.strip() == "never"
+
+
+# ─── Restart and update while held ────────────────────────────────────────
+
+
+@pytest.fixture
+def systemd(monkeypatch):
+    from domovoi import git_version, self_restart
+
+    spawned: list[str] = []
+
+    async def capable():
+        return True, None
+
+    mode = {"is": "restart"}
+    monkeypatch.setattr(self_restart, "restart_mode", lambda: mode["is"])
+    monkeypatch.setattr(self_restart, "capable_async", capable)
+    monkeypatch.setattr(self_restart, "underway", lambda *a: False)
+    monkeypatch.setattr(self_restart, "_spawn_restart", spawned.append)
+    monkeypatch.setattr(self_restart, "_RESTART_DELAY_SEC", 0.0)
+    monkeypatch.setattr(self_restart, "_REQUEST", None)
+    monkeypatch.setattr(git_version, "read_last_update", lambda: None)
+    return mode
+
+
+@pytest.mark.asyncio
+async def test_a_restart_is_refused_until_confirmed(house, systemd) -> None:
+    from domovoi import self_restart
+
+    await _hold_dropin(house)
+    said = await self_restart.restart()
+    assert said["ok"] is False and said["needs_confirm"] is True
+    assert "Enable drop-in" in said["error"] and "stay as they are" in said["error"]
+    assert (await self_restart.restart(restart_anyway=True))["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_restart_saves_first_when_it_can(house, systemd) -> None:
+    from domovoi import self_restart
+
+    await _hold_dropin(house)
+    house["disk"]["full"] = False
+    assert (await self_restart.restart())["ok"] is True
+    assert _saved(house, "dropin_enabled") == "false" and off_switches.held_all() == {}
+
+
+@pytest.mark.asyncio
+async def test_no_update_past_a_held_no_that_is_on_no_record(house, systemd, monkeypatch) -> None:
+    from domovoi import self_restart
+
+    systemd["is"] = "update"
+    monkeypatch.setattr(off_switches, "record_paths", lambda: [])
+    monkeypatch.setattr(settings, "internet_access", "always")
+    house["disk"]["full"] = True
+    await _post({"changes": {"internet_access": "never"}})
+    said = await self_restart.restart(restart_anyway=True)
+    assert said["ok"] is False and said["needs_confirm"] is False
+    assert "download" in said["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_would_lose_it_says_it_comes_back(house, systemd, monkeypatch) -> None:
+    from domovoi import self_restart
+
+    monkeypatch.setattr(off_switches, "record_paths", lambda: [])
+    _set_up(house, "dropin_enabled", True)
+    await _post({"changes": {"dropin_enabled": False}})
+    said = await self_restart.restart()
+    assert "come back on" in said["error"] and said["needs_confirm"] is True
+
+
+# ─── The web process ──────────────────────────────────────────────────────
+
+
+def test_an_older_snapshot_is_ignored(house) -> None:
+    off_switches.note_answer({"internet_access": "never"}, {
+        "off_unsaved": ["internet_access"], "held_version": ["core-1", 5]})
+    off_switches.replace({}, ["core-1", 4])  # asked before the save
+    assert off_switches.held_all() == {"internet_access": "never"}
+    off_switches.replace({}, ["core-1", 6])
+    assert off_switches.held_all() == {}
+    off_switches.replace({"internet_access": "never"}, ["core-2", 1])  # the core restarted
+    assert off_switches.held_all() == {"internet_access": "never"}
+
+
+def test_the_web_is_closed_until_the_core_answers(house) -> None:
+    off_switches.fail_closed()
+    assert egress.policy() == "never" and ai_features.enabled() is False
+    assert live_env.flag("lookup_always_allow", True) is False
+    off_switches.replace({}, ["core", 0])
+    assert egress.policy() != "never" and ai_features.enabled() is True
+
+
+# ─── Retry beside a save, the trainer, the extractor ──────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_retry_during_a_save_never_writes_the_old_off_back(house, monkeypatch) -> None:
+    monkeypatch.setattr(off_switches, "RETRY_SEC", 0.0)
+    _set_up(house, "dropin_enabled", True)
+    await _post({"changes": {"dropin_enabled": False}})
+    house["disk"]["full"] = False
+    await _post({"changes": {"dropin_enabled": True}})
+    await asyncio.wait_for(off_switches._retry_task, 2)
+    assert settings.dropin_enabled is True and _saved(house, "dropin_enabled") == "true"
+
+
+@pytest.mark.asyncio
+async def test_turning_the_trainer_off_clears_its_command(house, monkeypatch) -> None:
+    from domovoi import wake_trainer_setup as wts
+
+    monkeypatch.setattr(wts, "busy", lambda: False)
+    monkeypatch.setattr(wts, "footprint",
+                        lambda: {"image_present": False, "volume_present": False, "image": "i", "volume": "v"})
+    monkeypatch.setattr(wts, "_run", lambda argv, timeout: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(wts, "_STARTING", False)
+    monkeypatch.setattr(settings, "wake_word_train_command", "run-it")
+    off_switches.load(settings)
+    _set_up(house, "wake_word_trainer_enabled", True)
+    out = await wts.turn_off()
+    assert out["not_saved"].startswith("Off now. Not saved yet")
+    assert off_switches.held_all() == {"wake_word_trainer_enabled": False, "wake_word_train_command": ""}
+    assert settings.wake_word_train_command == ""
+    house["disk"]["full"] = False
+    assert off_switches.save_held(settings) is True
+    assert _saved(house, "wake_word_train_command") == ""
+
+
+def test_the_extractor_switch_applies_without_a_restart() -> None:
+    assert FIELD_BY_NAME["memory_extractor_enabled"].tier == "hot"
+
+
+def test_the_units_keep_run_domovoi_across_restarts() -> None:
+    linux = Path(__file__).resolve().parents[2] / "scripts" / "linux"
+    for unit in ("domovoi-core.service", "domovoi-web.service"):
+        lines = (linux / "units" / unit).read_text(encoding="utf-8").splitlines()
+        assert "RuntimeDirectory=domovoi" in lines, unit
+        assert "RuntimeDirectoryPreserve=yes" in lines, unit
+    # ...and an install from before them gets the same from the update.
+    update = (linux / "apply-update.sh").read_text(encoding="utf-8")
+    assert "\n  reconcile_runtime_dir\n" in update
+    assert "RuntimeDirectoryPreserve=yes\\n" in update

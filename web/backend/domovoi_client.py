@@ -85,7 +85,7 @@ def set_cached_snapshot(snapshot: dict[str, Any] | None) -> None:
     # this process reads some of them from .env too. An unanswered poll
     # keeps what it had.
     if snapshot is not None:
-        off_switches.replace(snapshot.get("held_off"))
+        off_switches.replace(snapshot.get("held_off"), snapshot.get("held_version"))
 
 
 async def post_admin(

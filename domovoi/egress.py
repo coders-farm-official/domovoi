@@ -524,7 +524,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.print_policy:
-        print(policy())
+        # The update unit asks this way: a "no" not yet saved counts.
+        print("never" if off_switches.recorded().get(_HELD_KEY) == "never" else policy())
         return 0
     reason = check_destination(args.check)
     if reason is None:

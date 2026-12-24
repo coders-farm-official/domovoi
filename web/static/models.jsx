@@ -1190,7 +1190,7 @@ const ModelsPanel = () => {
     return res;
   }, (res) => {
     const why = res && res.rejected && res.rejected.ai_features;
-    if (why) return { error: `not saved: ${why}` };
+    if (why) return { error: saveRefusal(res, 'ai_features', why) };
     const failed = Object.entries((res && res.pull_errors) || {});
     if (failed.length) {
       return { error: `AI is on, but not downloaded: ${failed.map(([m, e]) => `${m} (${e})`).join('; ')}` };

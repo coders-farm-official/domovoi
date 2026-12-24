@@ -70,7 +70,7 @@ const SearchSettingsPanel = () => {
     try {
       const res = await apiPatch('/api/config/editable', { changes });
       const rejected = res && res.rejected && Object.keys(res.rejected).length ? res.rejected : null;
-      if (rejected) fire(`not saved: ${Object.values(rejected)[0]}`);
+      if (rejected) fire(saveRefusal(res, Object.keys(rejected)[0], Object.values(rejected)[0]));
       else if (said) fire(said);
       refreshCfg(); refreshSources();
       return !rejected;

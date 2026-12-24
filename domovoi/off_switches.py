@@ -2,17 +2,25 @@
 
 A settings save normally applies nothing unless ``.env`` took it. The one
 exception is a change toward off, safer or quieter (:func:`is_off`): it
-applies at once, is **held** for this run, and the admin is told it was not
-saved. The core tries to save it again every :data:`RETRY_SEC`. A restart
-before that succeeds reads ``.env``, so the saved value comes back.
+applies at once, is **held**, and the admin is told it was not saved. The
+core tries to save it again every :data:`RETRY_SEC`.
 
-A failed write never turns anything on: only the values below qualify.
+**What outlives a restart.** The core also writes what it holds to a small
+record (:func:`record_paths`): in ``/run/domovoi`` (memory, so it survives a
+restart of either service and works on a full disk) and, where the disk
+still allows it, beside ``.env`` and in the service user's ``~/.domovoi``.
+At start both processes read the newest one, so a held switch stays off
+until it is saved. A record only ever turns things off: known names, off
+values, a small regular file owned by this user. A name whose ``.env``
+line changed since it was held is dropped: somebody decided again.
 
-Three settings are read from ``.env`` itself, some of it by the web process
-(the internet answer: :mod:`domovoi.egress`; AI features:
-:mod:`domovoi.ai_features`; "always allow internet":
+Some settings are read from ``.env`` itself, partly by the web process (the
+internet answer: :mod:`domovoi.egress`, also as the update unit's script
+asks it; AI features: :mod:`domovoi.ai_features`; "always allow internet":
 :mod:`domovoi.live_env`). Those readers ask :func:`held` first. The web
-process learns the held values from the core's snapshot (:func:`replace`).
+process learns what the core holds from its snapshot (:func:`replace`), and
+until the first one is closed for what it gates itself
+(:func:`fail_closed`).
 
 Stdlib only at import time.
 """
@@ -20,7 +28,13 @@ Stdlib only at import time.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
+import stat
+import tempfile
+import uuid
+from pathlib import Path
 from typing import Any, Mapping
 
 log = logging.getLogger(__name__)
@@ -30,7 +44,6 @@ log = logging.getLogger(__name__)
 #: restart reads ``.env`` anyway.
 SAFE_BOOL: dict[str, bool] = {
     "ai_features": False,
-    "announce_chime_enabled": False,
     "calls_away_enabled": False,
     "dropin_enabled": False,
     "friend_houses_enabled": False,
@@ -40,8 +53,8 @@ SAFE_BOOL: dict[str, bool] = {
     "lyrics_lrclib_enabled": False,
     "lyrics_search_enabled": False,
     "lyrics_write_lrc": False,
+    "memory_extractor_enabled": False,
     "music_alias_fetch_enabled": False,
-    "music_choice_enabled": False,
     "music_match_enabled": False,
     "music_popularity_enabled": False,
     "music_similar_artists_enabled": False,
@@ -59,13 +72,35 @@ SAFER_ORDER: dict[str, tuple[str, ...]] = {
     "dropin_accept_mode": ("auto", "confirm", "ring"),
     "home_problems_visibility": ("everyone", "summary", "admins"),
 }
+# Cleared with the trainer (what it runs was removed): empty is the off one.
+_CLEARED = "wake_word_train_command"
 # The internet answer: only "never" is an off. "sometimes" is not.
 _INTERNET = "internet_access"
+#: What the web process gates by itself: closed from its start until the
+#: core has said what it holds.
+_WEB_GATES: dict[str, Any] = {
+    _INTERNET: "never",
+    "ai_features": False,
+    "lookup_always_allow": False,
+    "satellite_adoption_enabled": False,
+}
 
 RETRY_SEC = 30.0
+_MAX_BYTES = 4096
+_RUN_DIR = "/run/domovoi"
 
-# name -> the value this run holds that .env doesn't have.
+# name -> the value held that .env doesn't have.
 _HELD: dict[str, Any] = {}
+# name -> the .env line's value when it was held.
+_ENV_AT: dict[str, str | None] = {}
+# Which change of _HELD this is, so the web can drop an older snapshot.
+_EPOCH = uuid.uuid4().hex
+_SEQ = 0
+_seen: tuple[str, int] = ("", 0)  # the web: the newest version taken
+_closed = False                   # the web: nothing heard from the core yet
+_owner = False                    # the core: this process writes the record
+_record_seq = 0
+_kept = ""                        # "all", "restart" or "" (see kept())
 _retry_task: "asyncio.Task[None] | None" = None
 
 
@@ -75,13 +110,15 @@ def _safe(name: str, value: object) -> bool:
         return value is SAFE_BOOL[name]
     if name == _INTERNET:
         return value == "never"
-    return value in SAFER_ORDER.get(name, ())[1:]
+    if name == _CLEARED:
+        return value == ""
+    return isinstance(value, str) and value in SAFER_ORDER.get(name, ())[1:]
 
 
 def is_off(name: str, old: object, new: object) -> bool:
-    """Whether changing ``name`` from ``old`` (live now) to ``new`` only
-    turns something off or makes the house safer or quieter. Asking again
-    for a value already held counts too."""
+    """Whether changing ``name`` from ``old`` (what its readers see now) to
+    ``new`` only turns something off or makes the house safer or quieter.
+    Asking again for a value already held counts too."""
     if name in _HELD and _HELD[name] == new:
         return True
     if not _safe(name, new) or old == new:
@@ -93,21 +130,29 @@ def is_off(name: str, old: object, new: object) -> bool:
 
 
 def words(name: str, value: object) -> str:
-    """What the admin reads for a change that is live but not saved."""
+    """What the admin reads for a change that is live but not saved: what is
+    true now first, then what a restart would do."""
     if name == _INTERNET:
-        now, then = "The internet is off now", "it comes back on"
-    elif SAFE_BOOL.get(name) is False:
-        now, then = "Off now", "it comes back on"
+        now, stays, back = "The internet is off now", "stays off", "comes back on"
     elif SAFE_BOOL.get(name) is True:
-        now, then = "On now", "it turns off again"
+        now, stays, back = "On now", "stays on", "turns off again"
+    elif name in SAFE_BOOL:
+        now, stays, back = "Off now", "stays off", "comes back on"
     else:
-        now, then = "Changed now", "the old choice comes back"
-    return (f"{now}, but it couldn't be saved. Domovoi keeps trying; unless the disk problem "
-            f"is fixed, {then} at the next restart.")
+        now, stays, back = "Changed now", "stays as chosen", "goes back"
+    if _kept == "all":
+        then = f"it {stays} through restarts"
+    elif _kept == "restart":
+        then = f"it {stays} if Domovoi restarts, but {back} if the computer restarts first"
+    else:
+        then = f"it {back} if Domovoi or the computer restarts first"
+    return f"{now}. Not saved yet: Domovoi keeps trying, and {then}."
 
 
 def held(name: str, default: Any = None) -> Any:
     """The unsaved off value of ``name``, else ``default``."""
+    if _closed and name in _WEB_GATES:
+        return _WEB_GATES[name]
     return _HELD.get(name, default)
 
 
@@ -115,24 +160,65 @@ def held_all() -> dict[str, Any]:
     return dict(_HELD)
 
 
+def version() -> list[Any]:
+    return [_EPOCH, _SEQ]
+
+
+def _changed() -> None:
+    global _SEQ
+    _SEQ += 1
+    if _owner:
+        write_record()
+
+
+def _put(name: str, value: object) -> bool:
+    if not _safe(name, value) or (name in _HELD and _HELD[name] == value):
+        return False
+    _HELD[name] = value
+    if _owner and name not in _ENV_AT:
+        _ENV_AT[name] = _env_value(name)
+    return True
+
+
 def hold(name: str, value: object) -> None:
-    if _safe(name, value):
-        _HELD[name] = value
+    if _put(name, value):
+        _changed()
 
 
 def release(names: Any) -> None:
     """``names`` were saved (or decided anew): nothing is held for them."""
-    for name in list(names):
-        _HELD.pop(name, None)
+    gone = [name for name in list(names) if name in _HELD]
+    for name in gone:
+        del _HELD[name]
+        _ENV_AT.pop(name, None)
+    if gone:
+        _changed()
 
 
-def replace(values: object) -> None:
+def _older(version_: object) -> bool:
+    """Take note of ``version_`` (the core's ``[epoch, seq]``); True when it
+    is older than one already taken."""
+    global _seen
+    if not (isinstance(version_, (list, tuple)) and len(version_) == 2
+            and isinstance(version_[0], str) and type(version_[1]) is int):
+        return False
+    if version_[0] == _seen[0] and version_[1] < _seen[1]:
+        return True
+    _seen = (version_[0], version_[1])
+    return False
+
+
+def replace(values: object, version_: object = None) -> None:
     """The web process: hold what the core's snapshot says it holds. Only
-    off values are taken."""
+    off values are taken, and never from a snapshot older than one seen."""
+    global _closed
+    if _older(version_):
+        return
+    _closed = False
     _HELD.clear()
     if isinstance(values, Mapping):
         for name, value in values.items():
-            hold(str(name), value)
+            _put(str(name), value)
 
 
 def note_answer(changes: Mapping[str, Any], answer: object) -> None:
@@ -142,6 +228,7 @@ def note_answer(changes: Mapping[str, Any], answer: object) -> None:
         return
     unsaved = answer.get("off_unsaved") or []
     saved = [*(answer.get("applied") or []), *(answer.get("followed") or [])]
+    _older(answer.get("held_version"))
     release(name for name in saved if name not in unsaved)
     for name in unsaved:
         if name in SAFE_BOOL:
@@ -150,15 +237,163 @@ def note_answer(changes: Mapping[str, Any], answer: object) -> None:
             hold(name, "never" if name == _INTERNET else changes.get(name))
 
 
+def fail_closed() -> None:
+    """The web process, at its start: see :data:`_WEB_GATES`."""
+    global _closed
+    _closed = True
+
+
+# ─── The record ───────────────────────────────────────────────────────────
+
+
+def _home() -> Path:
+    override = os.environ.get("DOMOVOI_HELD_OFF_HOME")
+    if override:
+        return Path(override)
+    try:
+        import pwd
+
+        # The account's home, not $HOME: the update unit runs this through
+        # runuser, whose environment may still name root's.
+        return Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    except (ImportError, KeyError, AttributeError):
+        return Path.home()
+
+
+def record_paths() -> list[tuple[Path, bool]]:
+    """``(file, survives a reboot)``. ``/run/domovoi`` only when systemd made
+    it (``RuntimeDirectory=domovoi``, kept across service restarts)."""
+    from domovoi import config_env_writer
+
+    out: list[tuple[Path, bool]] = []
+    run = Path(os.environ.get("DOMOVOI_HELD_OFF_RUN") or _RUN_DIR)
+    if run.is_dir():
+        out.append((run / "held-off.json", False))
+    out.append((config_env_writer._ENV_FILE.parent / ".held-off.json", True))
+    out.append((_home() / ".domovoi" / "held-off.json", True))
+    return out
+
+
+def _env_value(name: str) -> str | None:
+    from domovoi import config_env_writer
+
+    try:
+        return config_env_writer.get_value(name)
+    except (OSError, ValueError):
+        return None
+
+
+def _read(path: Path) -> tuple[int, dict[str, Any]] | None:
+    """``(seq, held)`` from one record, or None: missing, not a small regular
+    file of this user's, or not what :func:`write_record` writes."""
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
+            return None
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            return None
+        data = json.loads(path.read_bytes()[:_MAX_BYTES])
+        seq, entries = data["seq"], data["held"]
+        if type(seq) is not int or not 0 <= seq < 2**62 or not isinstance(entries, dict):
+            return None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return seq, entries
+
+
+def _newest() -> tuple[int, dict[str, Any]]:
+    found = [r for path, _ in record_paths() if (r := _read(path)) is not None]
+    return max(found, key=lambda r: r[0]) if found else (0, {})
+
+
+def _still_wanted(entries: Mapping[str, Any]) -> dict[str, tuple[Any, str | None]]:
+    out: dict[str, tuple[Any, str | None]] = {}
+    for name, entry in entries.items():
+        if not isinstance(entry, dict) or not _safe(str(name), entry.get("value")):
+            continue
+        before = entry.get("env")
+        now = _env_value(str(name))
+        # Changed since it was held: somebody has decided again.
+        if now is not None and now != before:
+            continue
+        out[str(name)] = (entry["value"], before if isinstance(before, str) else None)
+    return out
+
+
+def recorded() -> dict[str, Any]:
+    """What the newest record holds off; reads only."""
+    return {name: value for name, (value, _) in _still_wanted(_newest()[1]).items()}
+
+
+def write_record() -> None:
+    """Put what is held into every place that takes it. An empty record is
+    written over an existing one, so an older copy elsewhere never wins."""
+    global _record_seq, _kept
+    paths = record_paths()
+    if not _HELD and not any(os.path.lexists(p) for p, _ in paths):
+        _kept = ""
+        return
+    _record_seq = max(_record_seq, _newest()[0]) + 1
+    body = json.dumps({
+        "seq": _record_seq,
+        "held": {n: {"value": v, "env": _ENV_AT.get(n)} for n, v in _HELD.items()},
+    }).encode("utf-8")
+    written: list[bool] = []
+    for path, durable in paths:
+        tmp = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".held.", suffix=".tmp")
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(body)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+            written.append(durable)
+        except OSError as e:
+            log.debug("held settings: %s not written: %s", path.name, e)
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    _kept = "all" if any(written) else "restart" if written else ""
+
+
+def kept() -> str:
+    """How long the last record lasts: ``all`` (a reboot too), ``restart``
+    (the services, not the computer) or ``""`` (nothing was written)."""
+    return _kept
+
+
+def load(settings: Any) -> dict[str, Any]:
+    """The core, at its start: hold again what the newest record holds, put
+    it on ``settings``, and write the record from now on."""
+    global _owner, _record_seq
+    _owner = True
+    _record_seq, entries = _newest()
+    for name, (value, before) in _still_wanted(entries).items():
+        _HELD[name] = value
+        _ENV_AT[name] = before
+        setattr(settings, name, value)
+    if entries:
+        _changed()  # again in every place (/run is empty after a reboot)
+    if _HELD:
+        log.warning("settings: off but not saved to .env, held since before this start: %s",
+                    ", ".join(sorted(_HELD)))
+    return held_all()
+
+
+# ─── Saving it ────────────────────────────────────────────────────────────
+
+
 def save_held(settings: Any) -> bool:
     """One try at writing the held values. True when nothing is left to
     save. A setting changed since it was held is dropped, never written
     back over the newer value."""
     from domovoi import config_env_writer
 
-    for name, value in held_all().items():
-        if getattr(settings, name, None) != value:
-            release([name])
+    release([name for name, value in held_all().items() if getattr(settings, name, None) != value])
     if not _HELD:
         return True
     try:
@@ -167,7 +402,7 @@ def save_held(settings: Any) -> bool:
         log.debug("settings: still not saved: %s", e)
         return False
     log.info("settings: saved now: %s", ", ".join(sorted(_HELD)))
-    _HELD.clear()
+    release(held_all())
     return True
 
 
@@ -186,3 +421,33 @@ def schedule_retry(lock: asyncio.Lock, settings: Any) -> None:
         return
     _retry_task = asyncio.get_running_loop().create_task(
         _retry(lock, settings), name="settings-save-retry")
+
+
+# ─── Restarting ───────────────────────────────────────────────────────────
+
+
+def labels(names: Any) -> str:
+    """The settings' names as the dashboard shows them."""
+    from domovoi.config_schema import FIELD_BY_NAME
+
+    found = ["Internet" if n == _INTERNET else FIELD_BY_NAME[n].label
+             for n in sorted(names) if n in FIELD_BY_NAME]
+    return ", ".join(found)
+
+
+def restart_refusal(mode: str, *, anyway: bool) -> tuple[str, bool] | None:
+    """Why a restart may not go ahead while something is held, and whether
+    "restart anyway" may override it; None to go ahead. ``mode`` is
+    self_restart's: ``update`` runs the update unit, which can download."""
+    if not _HELD:
+        return None
+    on_record = recorded()
+    if mode == "update" and _HELD.get(_INTERNET) == "never" and on_record.get(_INTERNET) != "never":
+        return ("Domovoi can't restart yet: “internet: No” isn't saved, and the update could download "
+                "from the internet. Free up disk space first.", False)
+    if anyway:
+        return None
+    lasts = all(on_record.get(n) == v for n, v in _HELD.items())
+    then = ("They stay as they are through the restart." if lasts
+            else "They will go back to how they were (switched-off things come back on).")
+    return f"Not saved yet: {labels(_HELD)}. {then} Restart anyway?", True
