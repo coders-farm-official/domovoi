@@ -46,7 +46,7 @@ async def test_no_socket_means_the_caller_runs_the_worker(monkeypatch, tmp_path)
 
 
 def test_the_unit_takes_no_path_for_a_file_name(tmp_path):
-    for name in ("../x", "/etc/passwd", ".hidden", "a/b", ""):
+    for name in ("../x", "/etc/passwd", ".hidden", "a/b", "", "a\n"):
         with pytest.raises(ValueError):
             serve.receive(io.BytesIO(b"x"), {"files": [[name, 1]]}, tmp_path)
     with pytest.raises(ValueError):

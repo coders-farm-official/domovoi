@@ -37,7 +37,7 @@ CHECK_IMPORTS = (
     "domovoi.doc_extract.pdf", "domovoi.doc_extract.word", "domovoi.doc_extract.sheets",
     "domovoi.printing.templates", "domovoi.printing.options", "domovoi.richdoc.word",
 )
-NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\Z")
 CHUNK = 1024 * 1024
 
 
