@@ -3979,14 +3979,17 @@ and videos → Recognize faces). The code is
   changed, by number only; deleted within a quarter of an hour after the day
   ends, while the server is running, and all of them with faces off.
 * **Forgetting or deleting someone whose faces were put together with
-  another named person's.** For a day after the merge it is first undone,
-  exactly as the Undo button would, and then their own faces are forgotten
-  ("Forget my face": deleted and put on the forget list) or become unnamed
-  (deleting the person). Unnamed faces that were put together with a person's
-  are that person's, and are forgotten or unnamed with them. **After a day, or if those faces have changed since (renamed,
-  hidden, split, confirmed as someone else), nothing is guessed: only what
-  is still theirs is acted on, and an admin has to split the others off
-  first.** When the merge can't be undone the admin is told.
+  someone else's.** "Forget my face" and deleting a person act on the faces
+  filed under that person now; they do not follow or undo a merge. So
+  **faces that were put together with someone else's are forgotten with
+  that person**, and faces of theirs filed under somebody else stay. For a
+  day after a merge of two named people the house says so: forgetting the
+  person who now holds both warns first and needs a yes, and forgetting or
+  deleting the one merged in says their faces are filed under the other
+  (split them off, name them, forget again). After a day there is no record.
+  Once someone is forgotten or deleted, no merge that names them can be
+  undone. Forgetting someone also removes faces that look very like theirs,
+  which can include a close relative's.
 * **A browser keeps grid thumbnails.** The small pictures in the Photos grid
   are cached by the browser for up to a year, so on a shared computer one can
   stay in that browser's cache after the photo is deleted; clearing the

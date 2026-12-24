@@ -499,14 +499,14 @@ async def delete_person(person_id: int, request: Request) -> Response:
     it (``POST /v1/admin/voice-history/announce-forgets``). If the core is
     down, the delete still succeeds and the core announces it when back.
     """
-    from domovoi.media_understanding.faces import unmerge_person, unname_faces
+    from domovoi.media_understanding.faces import delete_notice, unname_faces
 
     from domovoi import admin_auth
     from web.backend.api import devices as devices_api
 
     async with session_scope() as s:
         await voice_history.delete_person_history(s, person_id)
-        notice = await unmerge_person(s, person_id, forgetting=False)
+        notice = await delete_notice(s, person_id)
         await unname_faces(s, person_id)            # their faces become unnamed
         # Their phones and browsers stop being theirs (the FK sets NULL):
         # an owner change, so admin on them ends first (owner decision

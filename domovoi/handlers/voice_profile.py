@@ -3918,10 +3918,10 @@ class VoiceProfileHandler(Handler):
             # BEFORE the person row (whose delete sets the turns'
             # person_id to NULL). domovoi/voice_history.py.
             await voice_history.delete_person_history(session, person_id)
-            from domovoi.media_understanding.faces import unmerge_person
+            from domovoi.media_understanding.faces import delete_notice
 
-            try:    # for the words below; the delete itself takes them apart too
-                left = await unmerge_person(session, person_id, forgetting=False)
+            try:    # only for the words below
+                left = await delete_notice(session, person_id)
             except Exception as e:  # noqa: BLE001
                 left = None
                 log.warning("forget-me: couldn't check merged faces: %s", type(e).__name__)
@@ -3956,8 +3956,8 @@ class VoiceProfileHandler(Handler):
             text=(
                 f"Okay, I've forgotten you{', ' + name if name else ''}: your voice, your profile, "
                 "everything I remembered about you and what you've said to me."
-                + (" Some of your face pictures are still mixed with someone else's; "
-                   "ask an admin to split them in Photos." if left else "")
+                + (" Some of your face pictures were put together with someone else's earlier today; "
+                   "an admin can sort them out in Photos." if left else "")
             ),
             session_id=ctx.session_id,
             matched_handler=self.name,

@@ -1045,11 +1045,15 @@ const FacesPerson = ({ id, admin, go, fire }) => {
     } catch (e) { fire(`not done: ${facesErr(e)}`, { tone: 'warn' }); }
     finally { setBusy(false); }
   };
-  const forget = useDeleteConfirm(() => call(() => apiPost(`/api/faces/people/${id}/forget`, {}),
-                                             'face forgotten', (out) => {
-                                               if (out && out.notice) fire(out.notice, { tone: 'warn', stay: true, help: false });
-                                               go({ at: 'home' });
-                                             }));
+  // The server's notice, when it has one, is said instead of "forgotten":
+  // some of the faces may not be theirs to remove, or not removed.
+  const forget = useDeleteConfirm((p) => call(
+    () => apiPost(`/api/faces/people/${id}/forget`, p && p.merged_warning ? { confirm_merged: true } : {}),
+    null, (out) => {
+      if (out && out.notice) fire(out.notice, { tone: 'warn', stay: true, help: false });
+      else fire('face forgotten', { tone: 'ok' });
+      go({ at: 'home' });
+    }));
 
   if (!overview) return <div className="photos-muted">loading…</div>;
   if (!person) {
@@ -1133,7 +1137,8 @@ const FacesPerson = ({ id, admin, go, fire }) => {
                             <div>This deletes every saved face of {name} and the groups they are in, and keeps a face pattern tied to nobody, so new photos of them aren’t grouped or suggested again.</div>
                             <div>It’s permanent: {name} stays forgotten even if faces are later turned off and on again (turning faces off keeps the forget list).</div>
                             <div>Their photos and videos stay, and so does {name} in People (voice, memories).</div>
-                            <div>If their faces were put together with another named person’s in the last day, they are taken apart first. After a day, or if those faces have changed since, an admin has to split them first.</div>
+                            {person.merged_warning && <div><strong>{person.merged_warning}</strong></div>}
+                            <div>Faces that were put together with {name}’s are forgotten with {name}. Faces that look very like theirs are removed too, which can include a close relative’s.</div>
                             <div>This can’t be undone.</div>
                           </>
                         ),

@@ -805,94 +805,102 @@ async def _act(fn, *args, **kw):
 
 
 @requires_db
-async def test_forgetting_the_one_merged_in_undoes_first(fh) -> None:  # noqa: F811
-    ga, gb, _alice, bob, a, b = await _alice_and_bob(fh)
+async def test_forget_acts_on_what_is_filed_under_them_and_says_so(fh) -> None:  # noqa: F811
+    ga, gb, alice, bob, _a, _b = await _alice_and_bob(fh)
     alices, bobs = await _ids_of(ga), await _ids_of(gb)
     undo = await _merge(ga, gb)
+    # Bob: nothing is filed under Bob, and it says where his faces are.
     out = await _act(F.forget_person, bob)
-    assert "notice" not in out and out["faces"] == len(bobs)
-    left = {r[0] for r in await _states()}
-    assert left == alices and await _ids_of(ga) == alices
-    assert await _denied_like(b) and await _denied_count() == 1
-    assert not await _denied_like(a)
-    with pytest.raises(F.Refused):
+    assert out["faces"] == 0 and out["denylisted"] == 0
+    assert "were not removed" in out["notice"] and "open FT Alice" in out["notice"]
+    assert await _ids_of(ga) == alices | bobs
+    with pytest.raises(F.Refused):                 # forgotten: never undone
         await _act(F.undo_merge, undo)
+    records = str(await _act(F._setting_list, F.MERGES_KEY, "merges"))
+    assert f"'person_id': {bob}" not in records
+    assert all(f[5] != bob for m in await _act(F._merges) for f in m["faces"])
+    # His faces are still there, so asking again says so again.
+    assert "were not removed" in (await _act(F.forget_person, bob))["notice"]
 
 
 @requires_db
-async def test_forgetting_the_holder_gives_the_others_their_faces_back(fh) -> None:  # noqa: F811
-    ga, gb, alice, bob, a, b = await _alice_and_bob(fh)
-    bobs = await _ids_of(gb)
-    before = [r for r in await _states() if r[0] in bobs]
+async def test_forgetting_the_holder_warns_first_and_needs_a_yes(fh, monkeypatch) -> None:  # noqa: F811
+    from domovoi.tests.auth_testkit import bearer, install_fake_db, web_client
+
+    install_fake_db(monkeypatch, admin=True, sessions={"adm"}, device_token="household")
+    admin = {**bearer("adm"), "X-Requested-With": "t"}
+    ga, gb, alice, _bob, _a, _b = await _alice_and_bob(fh)
     await _merge(ga, gb)
-    assert "notice" not in await _act(F.forget_person, alice)
-    assert await _states() == before                       # Bob's, untouched
-    assert await _denied_like(a) and not await _denied_like(b)
+    async with web_client(headers={}) as c:
+        listed = (await c.get("/api/faces/people", headers=admin)).json()["people"]
+        warned = {p["id"]: p.get("merged_warning") for p in listed}
+        assert "include FT Bob" in warned[alice]
+        r = await c.post(f"/api/faces/people/{alice}/forget", headers=admin, json={})
+        assert r.status_code == 409 and r.json()["detail"] == warned[alice]
+        assert len(await _states()) == 5 and await _denied_count() == 0
+        r = await c.post(f"/api/faces/people/{alice}/forget", headers=admin, json={"confirm_merged": True})
+        assert r.status_code == 200, r.text
+        assert "FT Bob" in r.json()["notice"] and "removed too" in r.json()["notice"]
+    assert await _states() == []
 
 
 @requires_db
-async def test_deleting_takes_apart_and_unnames(fh) -> None:  # noqa: F811
-    ga, gb, _alice, bob, _a, _b = await _alice_and_bob(fh, 0.39)    # just under the grouping line
-    alices, bobs = await _ids_of(ga), await _ids_of(gb)
+async def test_split_off_faces_are_never_said_to_be_forgotten(fh) -> None:  # noqa: F811
+    ga, gb, alice, bob, _a, _b = await _alice_and_bob(fh)
+    bobs = sorted(await _ids_of(gb))
     await _merge(ga, gb)
+    await _act(F.split_faces, bobs)
+    out = await _act(F.forget_person, alice)
+    assert "removed too" not in out.get("notice", "")
+    assert {r[0] for r in await _states()} == set(bobs)
+    out = await _act(F.forget_person, bob)
+    assert "unnamed groups" in out["notice"] and out["faces"] == 0
+
+
+@requires_db
+async def test_delete_unnames_and_says_what_was_mixed(fh) -> None:  # noqa: F811
+    ga, gb, _alice, bob, _a, _b = await _alice_and_bob(fh)
+    await _merge(ga, gb)
+    assert "filed under FT Alice" in await _act(F.delete_notice, bob)
     await _act(F.unname_faces, bob)
-    assert await _ids_of(ga) == alices
-    assert all(r[1] is None and r[2] is None for r in await _states() if r[0] in bobs)
-    assert await _denied_count() == 0
+    assert len(await _ids_of(ga)) == 5
 
 
 @requires_db
-async def test_a_chain_is_taken_apart_back_to_the_person(fh) -> None:  # noqa: F811
-    from domovoi.db.session import session_scope
-    from domovoi.tests.test_media_faces import _person
-
-    a, b, c = _face_base(), _face_base(), _face_base()
-    await _photos(fh, {**{f"a{i}.png": [a] for i in range(3)}, **{f"b{i}.png": [b] for i in range(2)},
-                       "c0.png": [c]})
-    alice, bob, carol = [await _person(f"FT {n}") for n in ("Alice", "Bob", "Carol")]
-    async with session_scope() as s:
-        groups = [g["group_id"] for g in await F.unnamed_groups(s, more=True)]
-        ga, gb, gc = [(await F.name_group(s, g, p))["group_id"]
-                      for g, p in zip(groups, (alice, bob, carol))]
-    alices, carols = await _ids_of(ga), await _ids_of(gc)
-    await _merge(ga, gb)
-    await _merge(gc, ga)
-    assert "notice" not in await _act(F.forget_person, bob)
-    assert {r[0] for r in await _states()} == alices | carols
-    assert await _ids_of(ga) == alices and await _ids_of(gc) == carols
-    assert not await _denied_like(a) and not await _denied_like(c)
-
-
-@requires_db
-@pytest.mark.parametrize("change", ["corrected", "split", "stays"])
-async def test_changed_since_says_so_and_deletes_nothing_extra(fh, change) -> None:  # noqa: F811
+@pytest.mark.parametrize("what", ["nightly", "photo-deleted"])
+async def test_undo_still_works_after_the_house_moved_on(fh, what) -> None:  # noqa: F811
     from sqlalchemy import text
 
     from domovoi.db.session import session_scope
-    from domovoi.tests.test_media_faces import _person
 
-    ga, gb, _alice, bob, _a, b = await _alice_and_bob(fh)
+    ga, gb, _alice, _bob, _a, _b = await _alice_and_bob(fh)
     bobs = sorted(await _ids_of(gb))
-    if change == "corrected":      # nothing of Bob's but the guess stays behind
+    async with session_scope() as s:           # one of Bob's is only a guess
+        await s.execute(text("UPDATE media_faces SET confirmed = false WHERE id = :f"), {"f": bobs[1]})
+    alices = await _ids_of(ga)
+    undo = await _merge(ga, gb)
+    if what == "nightly":
+        async with session_scope() as s:
+            await F.regroup(s, pause=None)
+    else:
         async with session_scope() as s:
             await s.execute(text("DELETE FROM media_faces WHERE id = :f"), {"f": bobs[0]})
-    # One of "Bob's" is only a guess (in truth Carol's face).
-    async with session_scope() as s:
-        await s.execute(text("UPDATE media_faces SET confirmed = false WHERE id = :f"), {"f": bobs[1]})
-    await _merge(ga, gb)
-    if change == "corrected":
-        carol = await _person("FT Carol")
-        await _act(F.confirm_face, bobs[1], carol)
-    elif change == "split":
-        await _act(F.split_faces, bobs)
-    else:       # one corrected, the other still under Alice
-        await _act(F.confirm_face, bobs[1], await _person("FT Carol"))
-    before = await _states()
-    out = await _act(F.forget_person, bob)
-    assert "FT Bob" in out["notice"] and "FT Alice" in out["notice"]
-    # Where to go depends on whether the faces are still with Alice.
-    assert ("split them first" if change == "stays" else "name it FT Bob") in out["notice"]
-    assert out["faces"] == 0 and await _states() == before and await _denied_count() == 0
+    await _act(F.undo_merge, undo)
+    after = {r[0]: r for r in await _states()}
+    assert await _ids_of(ga) >= alices
+    assert not alices & await _ids_of(gb)
+    if what == "nightly":
+        assert after[bobs[0]][1] == gb and after[bobs[0]][3]
+
+
+@requires_db
+async def test_a_friendship_ending_drops_their_records(fh) -> None:  # noqa: F811
+    house = b"h" * 32
+    old = await _act(F._remember_merge, {"admin": False, "target": 1, "faces": [], "left": [None, False],
+                                         "groups": [{"id": 1, "person_id": None, "hidden": False,
+                                                     "house": house.hex()}]})
+    await _act(F.forget_received, house)
+    assert old not in [m["id"] for m in await _act(F._merges)]
 
 
 @requires_db

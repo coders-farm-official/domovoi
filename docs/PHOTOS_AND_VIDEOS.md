@@ -199,10 +199,12 @@ Domovoi to join them itself: **Yes, same person** puts them together,
 night. A pair with a named person in it is shown to an admin only. Two
 faces in the same picture are never asked about.
 
-Forgetting or deleting someone first undoes a merge of the last day with
-another named person. After a day, or if those faces have changed since, an
-admin has to split them apart first. Deleting a person makes their faces
-unnamed; **Forget face** is what removes them.
+Forget and delete act on the faces filed under that person now; they do
+not undo a merge. Faces that were put together with someone else's are
+forgotten with that person, so if two different people were put together,
+press **Undo** (or split them) first. Forgetting someone also removes faces
+that look very like theirs, which can include a close relative's. Deleting a
+person makes their faces unnamed; **Forget face** is what removes them.
 
 ## Places
 

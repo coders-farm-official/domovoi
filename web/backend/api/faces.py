@@ -191,6 +191,10 @@ async def people(more: bool = Query(False)) -> dict[str, Any]:
     async with session_scope() as s:
         await _require_on(s)
         named = await faces.people_with_faces(s)
+        warnings = await faces.holder_warnings(s)
+        for p in named:
+            if p["id"] in warnings:
+                p["merged_warning"] = warnings[p["id"]]
         groups = await faces.unnamed_groups(s, more=more)
     return {"people": named, "groups": groups, "shown_min_faces": faces.SHOWN_MIN_FACES}
 
@@ -539,11 +543,14 @@ async def not_same(request: Request, body: dict[str, Any] = Body(...)) -> dict[s
 
 
 @router.post("/people/{person_id}/forget", dependencies=WRITE)
-async def forget(person_id: int, request: Request) -> dict[str, Any]:
+async def forget(person_id: int, request: Request,
+                 body: dict[str, Any] | None = Body(None)) -> dict[str, Any]:
     """Forget one person's face: an admin, or that person's own claimed
     phone or browser (claim key, not a shared screen, claimed over 10
     minutes ago). Works with faces on or off (off, there is nothing left
-    but the denylist entry it adds when it can)."""
+    but the denylist entry it adds when it can). Where their faces include
+    another named person's, merged in within the day, it answers 409 with
+    that warning until sent ``{"confirm_merged": true}``."""
     from web.backend.api.music_listens import FRESH_CLAIM
 
     admin = await devices_api.caller_is_admin(request)
@@ -574,6 +581,9 @@ async def forget(person_id: int, request: Request) -> dict[str, Any]:
                 {"p": person_id, "f": await faces.former_faces(s, person_id)})).scalar()
             if oldest is None or claimed >= oldest:
                 raise HTTPException(status_code=403, detail=NOT_LONG_CLAIMED_DETAIL.format(name=name))
+        warning = (await faces.holder_warnings(s)).get(person_id)
+        if warning and not (body and body.get("confirm_merged") is True):
+            raise HTTPException(status_code=409, detail=warning)
         out = await faces.forget_person(s, person_id)
     # Again, now it is committed: a picture asked for meanwhile saw the face.
     faces.drop_crops()

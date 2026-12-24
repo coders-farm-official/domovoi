@@ -6336,7 +6336,7 @@
           "faces"
         ],
         "summary": "Forget",
-        "description": "Forget one person's face: an admin, or that person's own claimed\nphone or browser (claim key, not a shared screen, claimed over 10\nminutes ago). Works with faces on or off (off, there is nothing left\nbut the denylist entry it adds when it can).",
+        "description": "Forget one person's face: an admin, or that person's own claimed\nphone or browser (claim key, not a shared screen, claimed over 10\nminutes ago). Works with faces on or off (off, there is nothing left\nbut the denylist entry it adds when it can). Where their faces include\nanother named person's, merged in within the day, it answers 409 with\nthat warning until sent ``{\"confirm_merged\": true}``.",
         "operationId": "forget_api_faces_people__person_id__forget_post",
         "parameters": [
           {
@@ -6349,6 +6349,24 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
