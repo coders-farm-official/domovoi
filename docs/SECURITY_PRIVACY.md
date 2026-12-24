@@ -4201,6 +4201,25 @@ person taps **Send now**, and it goes with the id it first had, so the
 house stores it once (the house remembers ids for 24 hours; after that the
 phone warns that it may already be in the chat). Nothing from it is logged.
 
+**Messages that haven't reached the house (iPhone).** The iPhone keeps
+them the same way, with the same rules. A message sent from away is kept on
+the phone until the house says it has it, sealed (AES-256-GCM) under a key
+of its own in the Keychain, in the class of the away keys (this phone only,
+never synchronised), in the app's private storage, which is left out of
+every backup. Each is kept for which house and which chat it was for; at
+most 50 messages and 5 pictures are kept, each for 7 days. A kept message
+is **never sent by itself**: it shows as not sent, after the app was
+closed too, until the person taps **Send now** (or **Send all**), and it
+goes with the id it first had. After 23 hours it says "May already be in
+the chat", and **Send all** leaves it out. They are wiped when the house is
+forgotten, chat from away is turned off, the phone is unpaired or its
+access is removed or the token changes, the person starts over, or the
+phone changes hands ("not me"); a changed identity for the house drops
+them too. As on Android, a revoke made while the app was closed takes
+effect only when the phone next hears of it: until then they stay until
+they expire. If the phone is locked when a message is sent, it is still
+sent, but it may say "not kept". Nothing from a message is logged.
+
 **Logs.** Nothing from a message's text or a picture is logged, by the
 listener, the core or the dashboard process: device ids, request kinds and
 error codes only.
