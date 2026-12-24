@@ -27,6 +27,7 @@ import hmac
 import ipaddress
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Any
@@ -146,7 +147,8 @@ def claimed_address(conn: Any) -> str | None:
     client = getattr(conn, "client", None)
     if client is None or not _wsl() or not _loopback(client.host):
         return None
-    forwarded = (conn.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+    values = _values(conn, "x-forwarded-for")
+    forwarded = values[-1].split(",")[-1].strip() if values else ""
     return forwarded[:64] or None
 
 
@@ -159,15 +161,48 @@ def forwarded_for(conn: Any) -> str:
     return f"{claimed}, {conn.client.host}" if claimed else conn.client.host
 
 
+def _values(conn: Any, name: str) -> list[str]:
+    """Every instance of a request header: a proxy may add its own line
+    after one the caller sent."""
+    getlist = getattr(conn.headers, "getlist", None)
+    if getlist is not None:
+        return list(getlist(name))
+    value = conn.headers.get(name)
+    return [] if value is None else [value]
+
+
+def _forwarded_for_names(value: str) -> list[str]:
+    """The addresses a ``Forwarded`` header's ``for=`` parts name."""
+    names = []
+    for part in re.split("[,;]", value):
+        key, sep, name = part.partition("=")
+        if not sep or key.strip().lower() != "for":
+            continue
+        name = name.strip().strip('"')
+        if name.startswith("["):
+            name = name[1:].partition("]")[0]
+        elif name.count(":") == 1:
+            name = name.partition(":")[0]
+        names.append(name)
+    return names
+
+
 def home_caller(conn: Any) -> bool:
     """For the core's "home network only" routes: is this caller at home?
-    :func:`domovoi.net_safety.is_home_peer` of its address, and on WSL also:
+    :func:`domovoi.net_safety.is_home_peer` of its address, and on WSL, for
+    what arrives from loopback or through the dashboard, also of every
+    address the request names:
 
-    * a loopback caller without the dashboard's proof is NOT at home. Nothing
-      at home reaches the core that way, but a tunnel or proxy on the PC does,
-      for anyone on the internet;
-    * a request the dashboard proved is at home only if every address it
-      names is, so one relayed through such a tunnel isn't."""
+    * a loopback caller that names nobody (no ``X-Forwarded-For``,
+      ``Forwarded``, ``X-Real-IP`` or ``X-Forwarded-Host``) is home, as
+      before. Nothing has shown that every house's LAN phones arrive with
+      their own address, so refusing it could lock a household out;
+    * a loopback caller that a proxy or tunnel on the PC labels is at home
+      only if it has an ``X-Forwarded-For`` whose every entry is, and no
+      ``Forwarded`` or ``X-Real-IP`` names an address that isn't. Anything
+      unreadable is not home;
+    * a request the dashboard proved is at home only if every
+      ``X-Forwarded-For`` entry is."""
     from domovoi import net_safety
 
     client = getattr(conn, "client", None)
@@ -176,10 +211,44 @@ def home_caller(conn: Any) -> bool:
         return False
     if not _wsl():
         return True
-    if not (getattr(conn, "scope", None) or {}).get(SCOPE_KEY):
-        return not _loopback(peer)
-    named = (conn.headers.get("x-forwarded-for") or "").split(",")
-    return all(net_safety.is_home_peer(a.strip()) for a in named if a.strip())
+    proved = bool((getattr(conn, "scope", None) or {}).get(SCOPE_KEY))
+    if not proved and not _loopback(peer):
+        return True
+    forwarded = _values(conn, "x-forwarded-for")
+    named = [a.strip() for value in forwarded for a in value.split(",")]
+    if proved:
+        return all(net_safety.is_home_peer(a) for a in named if a)
+    others = _values(conn, "forwarded")
+    real = _values(conn, "x-real-ip")
+    if not (forwarded or others or real or _values(conn, "x-forwarded-host")):
+        return True
+    if not forwarded:
+        return False
+    named += [a.strip() for value in real for a in value.split(",")]
+    named += [a for value in others for a in _forwarded_for_names(value)]
+    return all(net_safety.is_home_peer(a) for a in named)
+
+
+_lan_seen = False
+
+
+def note_lan_caller(conn: Any) -> None:
+    """On WSL, say once per core start that a socket arrived from an address
+    that isn't loopback: the evidence that mirrored networking hands the
+    core LAN callers' own addresses, which would let :func:`home_caller`
+    refuse every unproven loopback caller. No address is logged."""
+    global _lan_seen
+    if _lan_seen or not _wsl() or (getattr(conn, "scope", None) or {}).get(SCOPE_KEY):
+        return
+    client = getattr(conn, "client", None)
+    if client is None or _loopback(client.host):
+        return
+    try:
+        ipaddress.ip_address(client.host)
+    except ValueError:
+        return
+    _lan_seen = True
+    log.info("LAN callers reach this house with their own addresses")
 
 
 def hop_headers(core_url: str) -> dict[str, str]:

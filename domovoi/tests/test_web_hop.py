@@ -191,15 +191,79 @@ def _refusal(monkeypatch, path: str, peer: str, headers: dict[str, str] | None =
 
 
 @pytest.mark.parametrize("path", _SOCKETS)
-def test_on_wsl_a_tunnel_on_the_pc_is_not_home(secret_dir, monkeypatch, path):
+def test_on_wsl_a_tunnel_that_labels_an_outside_caller_is_not_home(secret_dir, monkeypatch, path):
     _host(monkeypatch, "wsl")
     proof = web_hop.hop_headers("http://localhost:6370")
-    for headers in ({}, {"X-Forwarded-For": _PUBLIC}, {"X-Forwarded-For": _LAN},
-                    {"X-Forwarded-For": f"{_PUBLIC}, 127.0.0.1", **proof},
-                    {"X-Forwarded-For": _PUBLIC, **proof}):
+    outside = [
+        {"X-Forwarded-For": _PUBLIC},                                 # cloudflared, tailscale serve
+        {"X-Forwarded-For": f"{_LAN}, {_PUBLIC}"},
+        {"X-Forwarded-For": f"{_PUBLIC}, {_LAN}"},
+        {"X-Forwarded-For": "unknown"},
+        {"X-Forwarded-For": ""},
+        {"X-Forwarded-For": f"{_LAN}:443"},
+        {"X-Real-IP": _LAN},                                          # a label, but no X-Forwarded-For
+        {"Forwarded": f"for={_LAN}"},
+        {"X-Forwarded-Host": "house.example.com"},
+        {"X-Forwarded-For": _LAN, "X-Real-IP": _PUBLIC},
+        {"X-Forwarded-For": _LAN, "Forwarded": f'for="{_PUBLIC}:4711";proto=https'},
+        {"X-Forwarded-For": _LAN, "Forwarded": "for=_hidden"},
+        {"X-Forwarded-For": f"{_PUBLIC}, 127.0.0.1", **proof},
+        {"X-Forwarded-For": _PUBLIC, **proof},
+    ]
+    for headers in outside:
         assert _refusal(monkeypatch, path, "127.0.0.1", headers) == "not_home_network", headers
-    assert _refusal(monkeypatch, path, "::1") == "not_home_network"
+    assert _refusal(monkeypatch, path, "::1", {"X-Forwarded-For": _PUBLIC}) == "not_home_network"
     assert _refusal(monkeypatch, path, _PUBLIC) == "not_home_network"
+
+
+@pytest.mark.parametrize("path", _SOCKETS)
+def test_on_wsl_an_unlabelled_loopback_caller_is_home_as_before(secret_dir, monkeypatch, path):
+    """Nothing has shown that every house's LAN phones arrive with their own
+    address, so this must not be able to lock a household out."""
+    _host(monkeypatch, "wsl")
+    assert _refusal(monkeypatch, path, "127.0.0.1") == "setup_required"
+    assert _refusal(monkeypatch, path, "::1") == "setup_required"
+    for headers in ({"X-Forwarded-For": _LAN},
+                    {"X-Forwarded-For": f"{_LAN}, 10.0.0.2", "X-Real-IP": _LAN,
+                     "Forwarded": f"for={_LAN};proto=https", "X-Forwarded-Host": "domovoi.local"}):
+        assert _refusal(monkeypatch, path, "127.0.0.1", headers) == "setup_required", headers
+
+
+def test_every_forwarded_for_line_is_read(secret_dir, monkeypatch):
+    """A proxy may add its own line after one the caller sent."""
+    _host(monkeypatch, "wsl")
+
+    def conn(*values: str, scope: dict | None = None) -> Request:
+        return Request({"type": "http", "client": ("127.0.0.1", 1), **(scope or {}),
+                        "headers": [(b"x-forwarded-for", v.encode()) for v in values]})
+
+    for proved in ({}, {web_hop.SCOPE_KEY: True}):
+        assert web_hop.home_caller(conn(_LAN, "10.0.0.2", scope=proved))
+        assert not web_hop.home_caller(conn(_LAN, _PUBLIC, scope=proved))
+        assert not web_hop.home_caller(conn(_PUBLIC, _LAN, scope=proved))
+    assert web_hop.claimed_address(conn(_LAN, _PUBLIC)) == _PUBLIC
+
+
+def test_the_first_lan_socket_is_logged_once_and_without_its_address(monkeypatch, caplog):
+    def conn(host: str, **scope) -> Request:
+        return Request({"type": "http", "client": (host, 1), "headers": [], **scope})
+
+    _host(monkeypatch, "wsl")
+    monkeypatch.setattr(web_hop, "_lan_seen", False)
+    caplog.set_level("INFO", logger="domovoi.web_hop")
+    for quiet in (conn("127.0.0.1"), conn("::1"), conn("testclient"),
+                  conn(_LAN, **{web_hop.SCOPE_KEY: True})):
+        web_hop.note_lan_caller(quiet)
+    assert not caplog.records
+    web_hop.note_lan_caller(conn(_LAN))
+    web_hop.note_lan_caller(conn("10.0.0.2"))
+    assert [r.getMessage() for r in caplog.records] == [
+        "LAN callers reach this house with their own addresses"]
+    monkeypatch.setattr(web_hop, "_lan_seen", False)
+    _host(monkeypatch, "linux")
+    caplog.clear()
+    web_hop.note_lan_caller(conn(_LAN))
+    assert not caplog.records
 
 
 @pytest.mark.parametrize("path", _SOCKETS)

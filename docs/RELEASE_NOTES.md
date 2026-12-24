@@ -13,8 +13,9 @@ a way that would otherwise get reported as a bug.
   card helper now takes only zips the Domovoi on the PC signed.
 * **Windows installs: a proxy or tunnel on the server PC** no longer gets a
   caller's address believed. Everyone who comes through one shares one
-  sign-in throttle, and one that forwards straight to the core (port 6370)
-  can't use calls or kids' room listen-in.
+  sign-in throttle. For calls and kids' room listen-in, one that labels its
+  callers (`X-Forwarded-For`) can't make an outside caller look at home; one
+  that adds no header behaves as before this update.
 
 ## 2026-12-19 — 1.6.1
 

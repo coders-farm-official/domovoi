@@ -11847,6 +11847,7 @@ async def stream(ws: WebSocket, room_id: str) -> None:
             )
             return
         session = StreamSession(ws, room_id)
+        web_hop.note_lan_caller(ws)
         await session.run()
     finally:
         if source is not None:
@@ -12063,7 +12064,8 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
         )
         return
     # Fail closed (R8-KIDS-3): an empty or unreadable address is not home,
-    # and on WSL neither is a bare loopback caller (web_hop.home_caller).
+    # and on WSL neither is a caller a proxy on the PC says is outside
+    # (web_hop.home_caller).
     if not web_hop.home_caller(ws):
         await _refuse_ws(ws, "not_home_network", f"/v1/kids-listen/{room_id} from a public address")
         return
@@ -12162,6 +12164,7 @@ async def _calls_gate(ws: WebSocket, what: str) -> tuple[str, Any] | None:
     if calls.registry(ws.app).limiter.locked_for(dev.device_id) > 0:
         await _refuse_ws(ws, "too_many_tries", f"{what}: locked out after failed proofs")
         return None
+    web_hop.note_lan_caller(ws)
     return verdict, dev
 
 
