@@ -1527,6 +1527,7 @@ public final class ShellModel {
             // app, so no callback is missed and `connected` *is* believable.
             // The re-mint earns its cost only against a frozen app.
             let returning = departed
+            container.heldAnnouncements.resume()
             if departed {
                 departed = false
                 // Before `refresh()`, because `connected` is **not to be
@@ -1580,6 +1581,7 @@ public final class ShellModel {
             // real departure.
             if phase == .background, was != .background {
                 departed = true
+                container.heldAnnouncements.pause()
                 container.appBackgrounded()
                 // Listening history waiting in the outbox goes when the app
                 // leaves the screen (`MainActivity.onStop`).
