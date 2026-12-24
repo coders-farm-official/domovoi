@@ -136,6 +136,20 @@ async def is_full(s: AsyncSession, *, except_house: bytes | None = None, invites
     return await friend_count(s, except_house=except_house, invites=invites) >= await friend_max(s)
 
 
+async def save_friend_max(s: AsyncSession, value: Any) -> None:
+    """The one writer of the household's friend limit."""
+    import json
+
+    await s.execute(
+        text(
+            "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
+            "ON CONFLICT (key) DO UPDATE SET value = household_settings.value || EXCLUDED.value, "
+            "updated_at = now()"
+        ),
+        {"k": SETTINGS_KEY, "v": json.dumps({"max_friends": value})},
+    )
+
+
 async def friend_max(s: AsyncSession) -> int:
     """The most friends this household takes on: what an admin chose, else
     :data:`limits.DEFAULT_MAX_FRIENDS`. This is the total; each address still
@@ -594,15 +608,19 @@ async def household_settings(s: AsyncSession) -> dict[str, Any]:
 
 
 async def save_household_settings(s: AsyncSession, value: dict[str, Any]) -> None:
-    """Set the given settings, keeping the others (one atomic merge, so two
-    settings saved at once don't undo each other)."""
+    """Replace the settings (a key left out is removed), except
+    ``max_friends``: the stored one is always kept, so a caller writing back
+    what it read a moment ago never undoes an admin's new limit. Only
+    :func:`save_friend_max` changes it."""
     import json
 
     await s.execute(
         text(
             "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
-            "ON CONFLICT (key) DO UPDATE SET value = household_settings.value || EXCLUDED.value, "
-            "updated_at = now()"
+            "ON CONFLICT (key) DO UPDATE SET value = (EXCLUDED.value - 'max_friends') || "
+            "CASE WHEN jsonb_exists(household_settings.value, 'max_friends') "
+            "THEN jsonb_build_object('max_friends', household_settings.value -> 'max_friends') "
+            "ELSE jsonb_build_object() END, updated_at = now()"
         ),
         {"k": SETTINGS_KEY, "v": json.dumps(value)},
     )

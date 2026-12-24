@@ -177,8 +177,21 @@ async def test_the_floor_is_what_the_house_has_and_never_under_the_close_friends
 async def test_a_damaged_stored_value_falls_back_or_is_clamped(house) -> None:
     for stored, want in (("lots", 42), (True, 42), (None, 42), (1, 8), (10**9, limits.HARD_MAX_FRIENDS)):
         async with presence._db() as s:
-            await store.save_household_settings(s, {"max_friends": stored})
+            await store.save_friend_max(s, stored)
         assert await _most() == want, stored
+
+
+@requires_db
+async def test_other_settings_writes_keep_the_limit_and_still_remove_their_own_keys(house) -> None:
+    await _put(max_friends=50)
+    async with presence._db() as s:
+        stale = {"notice": {"kind": "x"}, "max_friends": 200}  # read before the admin chose 50
+        await store.save_household_settings(s, stale)
+    assert await _most() == 50
+    await fr.dismiss_notice()
+    async with presence._db() as s:
+        assert "notice" not in await store.household_settings(s)
+    assert await _most() == 50
 
 
 # ─── the update (V128) ────────────────────────────────────────────────────

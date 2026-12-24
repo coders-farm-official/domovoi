@@ -183,7 +183,7 @@ async def set_max_friends(value: int, *, confirmed: bool = False, untested_ok: b
                 raise ConfirmManyFriends(limits.many_friends_words())
             if value > limits.TESTED_MAX_FRIENDS and not untested_ok:
                 raise ConfirmManyFriends(limits.untested_words(value))
-        await store.save_household_settings(s, {"max_friends": value})
+        await store.save_friend_max(s, value)
     await _service().apply_soon()  # the listener's "full" answer follows
     log.info("Friend Houses: the most friends is now %d", value)
     return value
@@ -201,7 +201,9 @@ async def invite_days_default() -> int:
 async def set_invite_days_default(days: int) -> int:
     days = _days(days)
     async with _db() as s:
-        await store.save_household_settings(s, {"invite_days": days})
+        current = await store.household_settings(s)
+        current["invite_days"] = days
+        await store.save_household_settings(s, current)
     return days
 
 
@@ -299,7 +301,9 @@ async def house_name() -> str:
 async def set_house_name(name: str) -> str:
     cleaned = _local_name(name)[: ff.NAME_MAX_BYTES]
     async with _db() as s:
-        await store.save_household_settings(s, {"house_name": cleaned})
+        current = await store.household_settings(s)
+        current["house_name"] = cleaned
+        await store.save_household_settings(s, current)
     return cleaned
 
 
