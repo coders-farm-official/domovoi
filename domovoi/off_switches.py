@@ -135,6 +135,21 @@ def replace(values: object) -> None:
             hold(str(name), value)
 
 
+def note_answer(changes: Mapping[str, Any], answer: object) -> None:
+    """The web process, straight after it forwarded a save: hold or let go
+    as the core's ``answer`` says, without waiting for the next snapshot."""
+    if not isinstance(answer, Mapping):
+        return
+    unsaved = answer.get("off_unsaved") or []
+    saved = [*(answer.get("applied") or []), *(answer.get("followed") or [])]
+    release(name for name in saved if name not in unsaved)
+    for name in unsaved:
+        if name in SAFE_BOOL:
+            hold(name, SAFE_BOOL[name])
+        else:
+            hold(name, "never" if name == _INTERNET else changes.get(name))
+
+
 def save_held(settings: Any) -> bool:
     """One try at writing the held values. True when nothing is left to
     save. A setting changed since it was held is dropped, never written

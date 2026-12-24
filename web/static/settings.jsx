@@ -4212,8 +4212,9 @@ const WakeTrainerCard = ({ status, error, refresh, fire }) => {
     try {
       const r = await apiPost('/api/wake-words/trainer/disable', {});
       const errs = (r && r.errors) || [];
-      fire((r && r.not_saved) || (errs.length ? `turned off; not everything was removed: ${errs.join('; ')}`
-                                              : 'wake-word training turned off; the space is free'));
+      const removed = errs.length ? `turned off; not everything was removed: ${errs.join('; ')}`
+                                  : 'wake-word training turned off; the space is free';
+      fire(r && r.not_saved ? `${r.not_saved}${errs.length ? ` ${removed}` : ''}` : removed);
       setOffAsk(null);
     } catch (e) {
       fire(`couldn’t turn it off: ${apiErrorText(e, 0)}`);

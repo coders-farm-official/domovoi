@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 # Imported at module top on purpose: the web import guard refuses a NEW
 # domovoi.* import once startup is done (web/backend/plugin_host.py).
-from domovoi import admin_auth, egress, local_peer
+from domovoi import admin_auth, egress, local_peer, off_switches
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -150,6 +150,9 @@ async def patch_editable_config(body: ConfigUpdateRequest, request: Request):
         payload,
         headers=auth_forward_headers(request),
     )
+    if status == 200 and not body.plugin:
+        # This process reads some of these from .env too (off_switches).
+        off_switches.note_answer(body.changes or {}, answer)
     return bridge_response(status, answer)
 
 

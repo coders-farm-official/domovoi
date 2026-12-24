@@ -59,7 +59,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import admin_auth, ai_features, ai_memory, egress, net_safety, whisper_cache
+from domovoi import admin_auth, ai_features, ai_memory, egress, net_safety, off_switches, whisper_cache
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -769,6 +769,7 @@ async def set_ai_features(body: AiFeaturesBody, request: Request):
     if status != 200 or not isinstance(payload, dict):
         return bridge_response(status, payload)
     out: dict[str, Any] = {**payload, "pulls": [], "pull_errors": {}}
+    off_switches.note_answer({"ai_features": body.enabled}, payload)
     if "ai_features" in (payload.get("rejected") or {}):
         return out
     if body.enabled and body.install:

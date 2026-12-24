@@ -4274,7 +4274,13 @@ const InternetFirstRunStep = ({ onClose }) => {
     try {
       const res = await apiPatch('/api/config/editable', { changes: { internet_access: choice } });
       const refused = res && res.rejected && res.rejected.internet_access;
-      if (refused) { setErr(`not saved — ${refused}`); setBusy(false); return; }
+      if (refused) {
+        // "No" that couldn't be saved is off all the same: say so, and the
+        // pages follow it.
+        const unsaved = (res.off_unsaved || []).includes('internet_access');
+        if (unsaved) announceInternetChange(choice);
+        setErr(unsaved ? refused : `not saved — ${refused}`); setBusy(false); return;
+      }
       announceInternetChange(choice);
       onClose();
     } catch (e) {

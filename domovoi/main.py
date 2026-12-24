@@ -10669,7 +10669,12 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 reapply_fields.append("internet_access")
                 outcome = internet_profile.apply_answer(old_answer, internet_answer)
                 applied.extend(n for n in outcome.applied if n not in applied)
-                # Unsaved: a restart reads the old answer, so nothing waits on one.
+                # Unsaved: a restart reads the old answer, so nothing waits on
+                # one; say what only a restart would have changed.
+                if off_now and "internet_access" in outcome.notes:
+                    normalized["internet_access"] = (
+                        "the speech models keep their download checks until this is saved "
+                        "and Domovoi restarts")
                 if not off_now:
                     restart_required.extend(
                         n for n in outcome.restart_required if n not in restart_required
@@ -10689,7 +10694,6 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 for name in body.follow_internet:
                     rejected[name] = _env_write_refusal(e)
             else:
-                off_switches.release(followed)
                 rejected.update(refused)
                 restart_required.extend(n for n in follow_restart if n not in restart_required)
 

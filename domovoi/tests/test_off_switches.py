@@ -191,6 +191,49 @@ def test_the_retry_never_writes_over_a_newer_value(house) -> None:
     assert off_switches.held_all() == {} and _saved(house, "dropin_enabled") is None
 
 
+@pytest.mark.asyncio
+async def test_the_web_process_holds_it_as_soon_as_it_forwards_the_save(house, monkeypatch) -> None:
+    from web.backend.api import config as config_api
+
+    async def post_admin(path, body, **kw):
+        return 200, {"applied": ["internet_access"], "off_unsaved": ["internet_access"]}
+
+    writer.write_env_values({"internet_access": "always"}, env_path=house["env"])
+    monkeypatch.setattr(config_api, "post_admin", post_admin)
+    monkeypatch.setattr(config_api, "auth_forward_headers", lambda r: {})
+    body = config_api.ConfigUpdateRequest(changes={"internet_access": "never"})
+    await config_api.patch_editable_config(body, request=None)
+    assert egress.policy() == "never"
+    # ...and lets go as soon as a later save is taken.
+    off_switches.note_answer({}, {"applied": ["internet_access"], "off_unsaved": []})
+    assert egress.policy() == "always"
+
+
+@pytest.mark.asyncio
+async def test_a_new_internet_answer_leaves_a_held_off_switch_off(house, monkeypatch) -> None:
+    name = "music_popularity_enabled"
+    monkeypatch.setattr(settings, "internet_access", "always")
+    monkeypatch.setattr(settings, name, True)
+    house["disk"]["full"] = True
+    await _post({"changes": {name: False}})
+    house["disk"]["full"] = False  # back, before the retry has run
+    await _post({"changes": {"internet_access": "sometimes"}})
+    assert getattr(settings, name) is False
+    assert off_switches.save_held(settings) is True and _saved(house, name) == "false"
+
+
+@pytest.mark.asyncio
+async def test_the_house_check_keeps_saying_it(house) -> None:
+    from domovoi import house_check
+
+    assert await house_check.check_unsaved_settings(admin=True) is None
+    off_switches.hold("friend_houses_enabled", False)
+    check = await house_check.check_unsaved_settings(admin=True)
+    assert check.tone == house_check.WARN and "Friend Houses" in check.text
+    member = await house_check.check_unsaved_settings(admin=False)
+    assert "Friend Houses" not in member.text
+
+
 def test_the_web_process_takes_only_off_values(house) -> None:
     from web.backend import domovoi_client
 
