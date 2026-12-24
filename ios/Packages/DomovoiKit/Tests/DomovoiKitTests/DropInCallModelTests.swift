@@ -423,7 +423,7 @@ final class DropInCallModelTests: XCTestCase {
     // MARK: - refusals and endings
 
     /// Each of the core's feasibility codes is a sentence
-    /// (`DropinCallClient.kt:247-254`), and an unknown one still reaches the
+    /// (`DropinCallClient.kt:284-294`), and an unknown one still reaches the
     /// person rather than being flattened.
     func testEachRefusalCodeIsASentence() async {
         for (code, words) in [
@@ -432,9 +432,93 @@ final class DropInCallModelTests: XCTestCase {
             ("target_busy", "that room is already in a call"),
             ("initiator_busy", "this phone is already in a call"),
             ("disabled", "drop-in is turned off in settings"),
-            ("something_new", "refused: something_new"),
+            ("something_new", DropInStrings.couldNotConnect),
+            ("log_unavailable", "the call couldn't start. try again in a moment"),
+            ("unavailable", "the call couldn't start. try again in a moment"),
+            ("unauthorized", "the house didn't accept this phone. pair it with the house again"),
         ] {
             XCTAssertEqual(DropInStrings.refusal(code), words, "`\(code)`")
+        }
+    }
+
+    /// The house's own `detail` wins; without it (an older house) known codes
+    /// keep their words and unknown ones, `log_unavailable` too, get the
+    /// generic sentence. A raw code is never shown.
+    func testTheHousesDetailSentenceWinsAndTheFallbacksNeverShowACode() {
+        let said = "The call didn't connect, because it couldn't be saved in the call log."
+        XCTAssertEqual(said, DropInStrings.refusal("log_unavailable", detail: said, room: "kitchen"))
+        XCTAssertEqual(said, DropInStrings.refusal("something_new", detail: "  \(said) \n", room: nil))
+        XCTAssertEqual("the house couldn't start the call", DropInStrings.couldNotConnect)
+        XCTAssertEqual("the call couldn't start. try again in a moment", DropInStrings.refusal("log_unavailable", detail: nil, room: "kitchen"))
+        XCTAssertEqual("the call couldn't start. try again in a moment", DropInStrings.refusal("unavailable", detail: "  ", room: nil))
+        XCTAssertEqual(DropInStrings.couldNotConnect, DropInStrings.refusal("something_new", detail: "  ", room: nil))
+        XCTAssertEqual("that room is already in a call", DropInStrings.refusal("target_busy", detail: nil, room: nil))
+        for code in ["log_unavailable", "unavailable", "something_new"] {
+            XCTAssertFalse(DropInStrings.refusal(code, detail: nil, room: nil).contains(code))
+        }
+    }
+
+    /// Android's rule (`houseRefusalSentence`, `DropinCallClient.kt:271`): a
+    /// non-blank string of 200 characters or fewer that does not read like a
+    /// program's error.
+    func testTheHousesSentenceIsShownOnlyUnderAndroidsRule() {
+        let at200 = String(repeating: "a", count: 200)
+        XCTAssertEqual(at200, DropInStrings.houseRefusalSentence(at200))
+        XCTAssertNil(DropInStrings.houseRefusalSentence(at200 + "a"), "201 characters")
+        XCTAssertEqual(at200, DropInStrings.houseRefusalSentence("  " + at200 + " \n"), "trimmed first")
+        for blank in [nil, "", "   ", "\n\t"] {
+            XCTAssertNil(DropInStrings.houseRefusalSentence(blank))
+        }
+        for technical in [
+            "error: timeout", "MPD error: No such song", "KeyError", "java.io.IOException",
+            "Traceback (most recent call last)", "[Errno 111] Connection refused",
+        ] {
+            XCTAssertNil(DropInStrings.houseRefusalSentence(technical), technical)
+        }
+        XCTAssertEqual("That room is asleep.", DropInStrings.houseRefusalSentence("That room is asleep."))
+    }
+
+    func testARefusalFrameWithATooLongOrTechnicalOrBlankDetailKeepsThePerCodeWords() async {
+        for (detail, expected) in [
+            (String(repeating: "a", count: 201), "that room is already in a call"),
+            ("ConnectionRefusedError: [Errno 111]", "that room is already in a call"),
+            ("   ", "that room is already in a call"),
+        ] {
+            let rig = rig()
+            await rig.model.start(room: "kitchen")
+            await settleUntil({ rig.transport.events.current != nil }, "the socket opened")
+            rig.transport.events.current?.text(#"{"type":"error","code":"target_busy","detail":"\#(detail)"}"#)
+            await settleUntil({ rig.model.state == .failed(note: expected) }, "the refusal was read")
+        }
+        // A detail that is not a string is not a sentence.
+        let rig = rig()
+        await rig.model.start(room: "kitchen")
+        await settleUntil({ rig.transport.events.current != nil }, "the socket opened")
+        rig.transport.events.current?.text(#"{"type":"error","code":"target_busy","detail":42}"#)
+        await settleUntil({ rig.model.state == .failed(note: "that room is already in a call") }, "the refusal was read")
+    }
+
+    func testAnErrorFrameDecodesWithAndWithoutDetail() {
+        let with = DropInFrame.parse(#"{"type":"error","code":"log_unavailable","detail":"Nope."}"#)
+        XCTAssertEqual("Nope.", with?.detail)
+        XCTAssertEqual("log_unavailable", with?.code)
+        let without = DropInFrame.parse(#"{"type":"error","code":"target_busy"}"#)
+        XCTAssertNil(without?.detail)
+    }
+
+    func testALogUnavailableFrameShowsTheHousesSentenceOrTheGenericOne() async {
+        let said = "The call didn't connect, because it couldn't be saved in the call log."
+        for (frame, expected) in [
+            (#"{"type":"error","code":"log_unavailable","detail":"\#(said)"}"#, said),
+            (#"{"type":"error","code":"log_unavailable"}"#, "the call couldn't start. try again in a moment"),
+            (#"{"type":"error","code":"unavailable"}"#, "the call couldn't start. try again in a moment"),
+            (#"{"type":"error","code":"brand_new"}"#, "the house couldn't start the call"),
+        ] {
+            let rig = rig()
+            await rig.model.start(room: "kitchen")
+            await settleUntil({ rig.transport.events.current != nil }, "the socket opened")
+            rig.transport.events.current?.text(frame)
+            await settleUntil({ rig.model.state == .failed(note: expected) }, "the refusal was read")
         }
     }
 
@@ -516,7 +600,7 @@ final class DropInCallModelTests: XCTestCase {
     }
 
     /// A clean close from the peer is `ended`, not `failed`
-    /// (`DropinCallClient.kt:135-140`).
+    /// (`DropinCallClient.kt:208-217`).
     func testAPeerClosingIsAnEndingAndNotAFailure() async {
         let rig = rig()
         await liveCall(rig)
@@ -527,7 +611,7 @@ final class DropInCallModelTests: XCTestCase {
     }
 
     /// A failed upgrade's status reaches the client, so a refused socket can
-    /// still raise the pairing screen (`DropinCallClient.kt:128`).
+    /// still raise the pairing screen (`DropinCallClient.kt:187`).
     func testAFailedUpgradeIsReportedAndEndsTheCall() async {
         let rig = rig()
         await rig.model.start(room: "kitchen")
@@ -535,11 +619,28 @@ final class DropInCallModelTests: XCTestCase {
 
         rig.transport.events.current?.failed(403)
         await settleUntil(
-            { rig.model.state == .failed(note: DropInStrings.connectionLost) },
+            { rig.model.state == .failed(note: DropInStrings.noConnect) },
             "the failure was read"
         )
         XCTAssertNil(PlayerMicArbiter.shared.holder())
         XCTAssertFalse(rig.audio.open)
+    }
+
+    /// Android's two sentences, word for word, and each in its own situation
+    /// (`DropinCallClient.kt:190-193`): the socket failing during a call is
+    /// "cut off", before it connected is "couldn't connect".
+    func testTheSocketFailingDuringACallIsCutOff() async {
+        XCTAssertEqual(
+            DropInStrings.noConnect,
+            "Couldn't connect the call. Check that this phone is on your home network.")
+        XCTAssertEqual(
+            DropInStrings.cutOff,
+            "The call was cut off because this phone lost its connection to the house.")
+        let rig = rig()
+        await liveCall(rig)
+        rig.transport.events.current?.failed(nil)
+        await settleUntil({ rig.model.state == .failed(note: DropInStrings.cutOff) }, "the cut was read")
+        XCTAssertNil(PlayerMicArbiter.shared.holder())
     }
 
     // MARK: - the frames and the cutter

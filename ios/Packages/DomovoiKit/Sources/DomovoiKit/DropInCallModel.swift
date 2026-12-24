@@ -33,7 +33,7 @@ import Synchronization
 /// * **No ringing of a second room, and no transfer.** Neither exists on the
 ///   wire for a phone peer.
 /// * **No reconnect.** Android has none either: `onFailure` ends the call
-///   (`DropinCallClient.kt:127-133`). A call that silently came back after a
+///   (`DropinCallClient.kt:186-195`). A call that silently came back after a
 ///   gap would have opened the room's microphone again without anyone there
 ///   being told, which is the one thing this whole socket's tier is about.
 /// * **No background call.** `UIBackgroundModes` is `audio` only
@@ -66,7 +66,7 @@ public final class DropInCallModel {
 
         /// Whether a call is under way at all — Android's
         /// `Connecting || Live` guard against a second `start()`
-        /// (`DropinCallClient.kt:72`), with `ringing` counted in because the
+        /// (`DropinCallClient.kt:68`), with `ringing` counted in because the
         /// room has already been disturbed by then.
         public var isBusy: Bool {
             switch self {
@@ -231,11 +231,11 @@ public final class DropInCallModel {
             return
         }
         // Playback is opened before the socket, as Android's `startPlayback()`
-        // is (`DropinCallClient.kt:91`): the first thing down the wire is a
+        // is (`DropinCallClient.kt:133`): the first thing down the wire is a
         // chime, and a track that was not ready yet would swallow it.
         do {
             // The box and not `self`: see ``outbound``. "Send exactly what was
-            // read — the bridge relays verbatim" (`DropinCallClient.kt:206`).
+            // read — the bridge relays verbatim" (`DropinCallClient.kt:121`).
             try audio.start { [outbound] frame in outbound.sendBinary(frame) }
         } catch let failed as DropInAudioFailed {
             session.setCategory(.music)
@@ -283,7 +283,7 @@ public final class DropInCallModel {
     }
 
     /// The upgrade was accepted. Android starts the microphone here
-    /// (`DropinCallClient.kt:96-98`); this model has it open already — see
+    /// (`DropinCallClient.kt:138-142`); this model has it open already — see
     /// ``start(room:)``'s note on the chime — so there is nothing to do but
     /// wait for the server to say whether the call is live or rung.
     private func opened(_ mine: Int) {
@@ -307,7 +307,7 @@ public final class DropInCallModel {
             state = .ended(reason: frame.reason ?? "ended")
         case "error":
             tearDown()
-            state = .failed(note: DropInStrings.refusal(frame.code ?? "refused", room: roomName ?? DropInStrings.spoken(room)))
+            state = .failed(note: DropInStrings.refusal(frame.code ?? "refused", detail: frame.detail, room: roomName ?? DropInStrings.spoken(room)))
         default:
             // A frame this app does not know is not a failure. The server may
             // grow one, and a call that ended on an unread word would be the
@@ -316,20 +316,24 @@ public final class DropInCallModel {
         }
     }
 
-    /// The upgrade or the socket failed (`DropinCallClient.kt:127-133`).
+    /// The upgrade or the socket failed (`DropinCallClient.kt:186-195`).
     ///
     /// The status is handed to the client exactly as Android hands the
-    /// response to `notePossiblePairingRefusal` (`:128`), so a `403` on this
+    /// response to `notePossiblePairingRefusal` (`:187`), so a `403` on this
     /// socket can still raise the pairing screen.
     private func lost(_ status: Int?, _ mine: Int) {
         guard mine == attempt else { return }
         if let status { client.notePossiblePairingRefusal(status: status, body: nil) }
         guard state.isBusy else { return }
+        // Android `DropinCallClient.kt:190-193`: cut off during the call, or
+        // never connected. Two sentences, as there. (`ringing` is a call the
+        // room has not answered, so it never got as far as Live.)
+        let live = state.isLive
         tearDown()
-        state = .failed(note: DropInStrings.connectionLost)
+        state = .failed(note: live ? DropInStrings.cutOff : DropInStrings.noConnect)
     }
 
-    /// The peer closed cleanly (`DropinCallClient.kt:135-140`). Android
+    /// The peer closed cleanly (`DropinCallClient.kt:208-217`). Android
     /// reports this only from `Live`; a close during `connecting` is a refusal
     /// the `error` frame has already said more about.
     private func closed(_ mine: Int) {
@@ -345,7 +349,7 @@ public final class DropInCallModel {
         audio.setMuted(muted)
     }
 
-    /// Tell the room, then put everything down (`DropinCallClient.kt:216-220`).
+    /// Tell the room, then put everything down (`DropinCallClient.kt:236-241`).
     public func hangUp() {
         outbound.sendText(DropInFrame.endFrame)
         let failed: Bool = {
@@ -377,7 +381,7 @@ public final class DropInCallModel {
         reset()
     }
 
-    /// Back to nothing (`DropinCallClient.kt:222-225`), which is what closing
+    /// Back to nothing (`DropinCallClient.kt:243-246`), which is what closing
     /// the sheet does.
     public func reset() {
         tearDown()
@@ -401,7 +405,7 @@ public final class DropInCallModel {
         }
     }
 
-    /// `teardown()` (`DropinCallClient.kt:227-245`): the microphone, the
+    /// `teardown()` (`DropinCallClient.kt:248-257`): the microphone, the
     /// engine, the socket and the audio session, in that order, and the lease
     /// last so nothing can take the mic while this call still holds hardware.
     private func tearDown() {
@@ -434,7 +438,7 @@ public final class DropInCallModel {
 /// `domovoi_host` is **null** when the core is on the same box as the web
 /// backend, and the route says what that means: "localhost means 'same host
 /// as this web backend' — the phone should substitute the host it reached us
-/// on" (`:1549-1551`). Android does exactly that (`DropinCallClient.kt:147`).
+/// on" (`:1549-1551`). Android does exactly that (`DropinCallClient.kt:228`).
 public struct DropInPhoneInfo: Decodable, Equatable, Sendable {
 
     public let roomID: String?
@@ -443,7 +447,7 @@ public struct DropInPhoneInfo: Decodable, Equatable, Sendable {
 
     /// Read but **not used to build the URL**. The server computes it as
     /// `/v1/dropin/{room_id}` and nothing else (`satellites.py:1555`), and
-    /// Android builds the path itself (`DropinCallClient.kt:151`); taking a
+    /// Android builds the path itself (`DropinCallClient.kt:227-228`); taking a
     /// path from a payload would let a read decide where this phone's
     /// microphone connects. Kept so a mismatch is visible in a log rather
     /// than invisible.
@@ -478,7 +482,7 @@ public struct DropInPhoneInfo: Decodable, Equatable, Sendable {
 }
 
 /// The socket's address, as `resolveWsUrl` builds it
-/// (`DropinCallClient.kt:145-152`).
+/// (`DropinCallClient.kt:222-230`).
 ///
 /// `wss` when the house is `https`, the core's port from the read (6370 when
 /// it says nothing, which is the core's own default), and the host the phone
@@ -543,16 +547,20 @@ public struct DropInFrame: Equatable, Sendable {
     public let peerRoom: String?
     public let reason: String?
     public let code: String?
+    /// The house's plain-language sentence on an `error` frame; nil from an
+    /// older house.
+    public let detail: String?
 
-    public init(type: String, peerRoom: String? = nil, reason: String? = nil, code: String? = nil) {
+    public init(type: String, peerRoom: String? = nil, reason: String? = nil, code: String? = nil, detail: String? = nil) {
         self.type = type
         self.peerRoom = peerRoom
         self.reason = reason
         self.code = code
+        self.detail = detail
     }
 
     /// `{"type":"dropin_end"}` — the hang-up Android sends
-    /// (`DropinCallClient.kt:217`).
+    /// (`DropinCallClient.kt:238`).
     public static let endFrame = #"{"type":"dropin_end"}"#
 
     /// Nil when the text is not an object, or carries no `type`.
@@ -566,7 +574,8 @@ public struct DropInFrame: Equatable, Sendable {
             type: type,
             peerRoom: object["peer_room"] as? String,
             reason: object["reason"] as? String,
-            code: object["code"] as? String
+            code: object["code"] as? String,
+            detail: object["detail"] as? String
         )
     }
 }

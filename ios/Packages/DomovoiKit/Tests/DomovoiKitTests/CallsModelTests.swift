@@ -106,8 +106,9 @@ final class CallsProofTests: XCTestCase {
             .answered(callID: id, audioPath: "/v1/calls/\(id)/audio", openWithinSec: 10)
         )
         XCTAssertEqual(CallsFrames.parse(#"{"type":"error","code":"already_answered","call_id":"\#(id)"}"#),
-                       .error(code: "already_answered", callID: id))
-        XCTAssertEqual(CallsFrames.parse(#"{"type":"error","code":"too_many_tries"}"#), .error(code: "too_many_tries", callID: nil))
+                       .error(code: "already_answered", callID: id, detail: nil))
+        XCTAssertEqual(CallsFrames.parse(#"{"type":"error","code":"too_many_tries"}"#), .error(code: "too_many_tries", callID: nil, detail: nil))
+        XCTAssertEqual(CallsFrames.parse(#"{"type":"error","code":"unavailable","detail":"Nope."}"#), .error(code: "unavailable", callID: nil, detail: "Nope."))
         XCTAssertEqual(CallsFrames.parse(#"{"type":"pong"}"#), .pong)
         XCTAssertEqual(CallsFrames.parse(#"{"type":"later"}"#), .other("later"))
         // A ring with a call id that isn't one, a frame over 1 KiB, not JSON.
@@ -606,6 +607,33 @@ final class CallsModelTests: XCTestCase {
         XCTAssertEqual(rig.model.call?.phase, .ended(CallsStrings.roomHungUp))
     }
 
+    /// An answered call's audio socket says why in the house's own words when
+    /// it sent a plain sentence (Android: the same `houseRefusalSentence`);
+    /// otherwise the answer-lost words stay.
+    func testTheAudioSocketsErrorFrameShowsAPlainSentenceElseTheAnswerLostWords() async {
+        let long = String(repeating: "a", count: 201)
+        let cases: [(String, String)] = [
+            (#"{"type":"error","code":"unavailable","detail":"The room can't take the call right now."}"#,
+             "The room can't take the call right now."),
+            (#"{"type":"error","code":"call_gone","detail":"The room hung up."}"#, "The room hung up."),
+            (#"{"type":"error","code":"unavailable","detail":"\#(long)"}"#, CallsStrings.couldntOpen),
+            (#"{"type":"error","code":"unavailable","detail":"KeyError: 'x'"}"#, CallsStrings.couldntOpen),
+            (#"{"type":"error","code":"call_gone","detail":"  "}"#, CallsStrings.roomHungUp),
+            (#"{"type":"error","code":"unavailable"}"#, CallsStrings.couldntOpen),
+        ]
+        for (frame, said) in cases {
+            let rig = rig()
+            await listening(rig)
+            await ring(rig)
+            await rig.model.answer()
+            house(rig, #"{"type":"answered","call_id":"\#(callID)","audio_path":"/v1/calls/\#(callID)/audio"}"#)
+            await settle({ rig.transport.opened.current.count == 2 }, "the audio socket opened")
+            house(rig, frame, socket: 1)
+            await settle({ rig.model.call?.isOver == true }, "the call ended")
+            XCTAssertEqual(rig.model.call?.phase, .ended(said), frame)
+        }
+    }
+
     // MARK: - turning it on
 
     /// On: the house proves itself first, the key is registered, and kept
@@ -631,6 +659,25 @@ final class CallsModelTests: XCTestCase {
         XCTAssertNil(rig.vault.key(for: server))
         XCTAssertEqual(rig.model.setupLine, CallsStrings.fingerprintDiffers)
         XCTAssertTrue(rig.transport.opened.current.isEmpty)
+    }
+
+    /// Android `RingKeyRefusalTest`: a refused ring key is a sentence, never
+    /// the house's code. Same words as `CallsText.BAD_KEY` / `RING_KEY_REFUSED`.
+    func testARefusedRingKeyIsASentenceNotACode() async {
+        XCTAssertEqual(
+            CallsStrings.badKey,
+            "The house couldn’t use this phone’s ring key. Turn “Ring this phone at home” on again to make a new one.")
+        XCTAssertEqual(
+            CallsStrings.ringKeyRefused,
+            "The house couldn’t set up calls for this phone. Try again at home, and update Domovoi on both if it keeps happening.")
+        for (code, want) in [("bad_key", CallsStrings.badKey), ("something_new", CallsStrings.ringKeyRefused)] {
+            let rig = rig(registered: false)
+            rig.house.ringKeyAnswer.set((400, #"{"code":"\#(code)"}"#))
+            await rig.model.turnOn()
+            XCTAssertEqual(rig.model.setupLine, want, code)
+            XCTAssertFalse(rig.model.setupLine?.contains(code) ?? true, code)
+            XCTAssertNil(rig.vault.key(for: server))
+        }
     }
 
     func testTurningOffForgetsTheKey() async {

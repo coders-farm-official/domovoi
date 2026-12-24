@@ -338,7 +338,7 @@ final class ShellFoldTests: XCTestCase {
         let folded = ShellHeaderFold.forHeader(drawn: true, isAccessibilitySize: true)
         XCTAssertEqual("domovoi / home", folded.navigationTitle(crumb: "domovoi / home"))
         XCTAssertEqual(
-            "Away from home",
+            "Away",
             folded.navigationTitle(crumb: ShellStrings.localTitleSpacing + ShellStrings.awayTitle),
             "the local shell's title keeps the bar's leading spaces"
         )

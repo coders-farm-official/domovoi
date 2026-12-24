@@ -296,8 +296,8 @@ struct RoomsOverviewView: View {
     ///
     /// **The row's own gate is Android's, term for term**:
     /// ``roomsPhoneDropInEnabled(_:callIsBusy:)`` is
-    /// `s.online && s.full_duplex && s.in_call_with == null`
-    /// (`PhoneDropinCall.kt:81`) plus this phone's own call state, which the
+    /// `s.online && s.full_duplex && s.in_call_with == null && !s.ringing_person`
+    /// (`PhoneDropinCall.kt:91`) plus this phone's own call state, which the
     /// roster lags by a second. Review round 1 found the version that gated
     /// only on this phone's call: a room already in a drop-in with a third
     /// party offered a button whose every press could only get `target_busy`.
@@ -343,6 +343,19 @@ struct RoomsOverviewView: View {
                     .font(.footnote)
                     .foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
+            case .ringingPerson:
+                // The room is ringing someone's phone: the dashboard's
+                // `calling someone…` with `hang up` (`satellites.jsx`), the
+                // same route as a call's.
+                Text(RoomsStrings.callingSomeone)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.warnInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(RoomsStrings.hangUp) {
+                    model.hangUp(room)
+                }
+                .buttonStyle(InkOutlineButtonStyle(ink: .errInk))
+                .font(.subheadline)
             case .noAec:
                 // A fact about the hardware: the core would answer
                 // `target_no_aec` (`phone_dropin.py:84-85`), so this is the

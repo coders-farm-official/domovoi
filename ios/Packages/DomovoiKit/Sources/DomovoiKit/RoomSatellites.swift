@@ -689,6 +689,7 @@ public func satelliteDeviceRow(_ sat: HouseSatellite, rows: [RoomsSatellite]) ->
         version: sat.version ?? own?.version,
         fullDuplex: own?.fullDuplex ?? false,
         inCallWith: own?.inCallWith,
+        ringingPerson: own?.ringingPerson ?? false,
         timersOwnOnly: own?.timersOwnOnly ?? false,
         upgrade: own?.upgrade,
         supports: supports,
