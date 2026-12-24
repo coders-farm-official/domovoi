@@ -1133,7 +1133,7 @@ const FacesPerson = ({ id, admin, go, fire }) => {
                             <div>This deletes every saved face of {name} and the groups they are in, and keeps a face pattern tied to nobody, so new photos of them aren’t grouped or suggested again.</div>
                             <div>It’s permanent: {name} stays forgotten even if faces are later turned off and on again (turning faces off keeps the forget list).</div>
                             <div>Their photos and videos stay, and so does {name} in People (voice, memories).</div>
-                            <div>If their faces were put together with someone else’s in the last day, they are taken apart first. After a day, or if those faces have changed since, an admin has to split them first.</div>
+                            <div>If their faces were put together with another named person’s in the last day, they are taken apart first. After a day, or if those faces have changed since, an admin has to split them first.</div>
                             <div>This can’t be undone.</div>
                           </>
                         ),

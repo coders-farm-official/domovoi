@@ -64,7 +64,7 @@ const ConfirmForget = ({ person, sessionCount, turnCount, open, onClose, onConfi
             <li><span className="mono" style={{ color: 'var(--fg)' }}>{person.voice_profile_count}</span> voice profile{person.voice_profile_count === 1 ? '' : 's'}</li>
             <li>what they said: <span className="mono" style={{ color: 'var(--fg)' }}>{turnCount}{turnCount >= PERSON_TURNS_FETCHED ? '+' : ''}</span> conversation turn{turnCount === 1 ? '' : 's'}{sessionCount > 0 && <> in <span className="mono" style={{ color: 'var(--fg)' }}>{sessionCount}</span> session{sessionCount === 1 ? '' : 's'}</>}, with Domovoi's answers</li>
             <li>their memories, favorites and preferences</li>
-            <li>their name on faces in Photos: the faces stay, unnamed (faces put together with someone else’s in the last day are taken apart first; older or changed ones stay with that person until an admin splits them). To delete the face data too, use Forget face on their page in Photos first.</li>
+            <li>their name on faces in Photos: their faces become unnamed, they are not removed. To remove them, use Forget face on their page in Photos first. (If their faces were put together with another named person’s in the last day, they are taken apart first; older or changed ones stay with that person until an admin splits them.)</li>
             <li>their photo hearts and their “Only me” photo albums (the albums only: the photos stay in Pictures; albums they made for everyone at home stay)</li>
           </ul>
           <p style={{ margin: 0, marginBottom: 12, fontSize: 12, color: 'var(--fg-muted)' }}>

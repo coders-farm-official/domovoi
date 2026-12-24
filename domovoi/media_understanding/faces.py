@@ -1074,16 +1074,18 @@ def _built_on(later: dict[str, Any], earlier: dict[str, Any]) -> bool:
 
 async def unmerge_person(s: Any, person_id: int, *, forgetting: bool) -> str | None:
     """Before someone is forgotten or deleted: undo, exactly as the button
-    would, every merge of the last day that put their faces with somebody
-    else's (or somebody else's with theirs), so that only their own are
-    acted on. A merge that can't be undone any more (its faces changed
-    since) is left as it is, nothing is guessed from the record, and the
-    answer says so in words for the admin."""
+    would, every merge of the last day between them and another NAMED
+    person, so that only their own faces are acted on. Unnamed faces put
+    together with theirs are theirs, and go or stay with them. A merge that
+    can't be undone any more (its faces changed since) is left as it is,
+    nothing is guessed from the record, and the answer says so in words for
+    the admin."""
     await _lock(s, MERGES_KEY)
     chains: list[list[dict[str, Any]]] = []
     for m in await _merges(s):
         linked = [c for c in chains if any(_built_on(m, e) for e in c)]
-        if linked or _merge_names(m, person_id):
+        two_people = len({g["person_id"] for g in m["groups"]} - {None}) > 1
+        if linked or (two_people and _merge_names(m, person_id)):
             joined = sorted((e for c in linked for e in c), key=lambda e: e["at"])
             chains = [c for c in chains if c not in linked] + [[*joined, m]]
     notes: list[str] = []

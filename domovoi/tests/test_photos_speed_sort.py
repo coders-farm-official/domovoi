@@ -917,3 +917,21 @@ async def test_many_answers_never_push_an_admins_merge_out(fh, monkeypatch) -> N
     old = await _act(F._remember_merge, {"admin": True, "groups": [], "faces": [], "target": 1})
     with pytest.raises(F.Refused):
         await _act(F.undo_merge, old)
+
+
+@requires_db
+async def test_unnamed_faces_put_with_someone_are_forgotten_with_them(fh) -> None:  # noqa: F811
+    from domovoi.db.session import session_scope
+    from domovoi.tests.test_media_faces import _person
+
+    a = _face_base()
+    b = _lean(a, 0.35)     # asked about, and too unlike for the look-alike sweep
+    await _photos(fh, {**{f"a{i}.png": [a] for i in range(3)}, **{f"b{i}.png": [b] for i in range(2)}})
+    alice = await _person("FT Alice")
+    async with session_scope() as s:
+        big, small = [g["group_id"] for g in await F.unnamed_groups(s, more=True)]
+        ga = (await F.name_group(s, big, alice))["group_id"]
+    await _merge(ga, small)
+    out = await _act(F.forget_person, alice)
+    assert "notice" not in out and out["faces"] == 5
+    assert await _states() == []

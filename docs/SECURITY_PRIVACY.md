@@ -3965,10 +3965,11 @@ and videos → Recognize faces). The code is
   changed, by number only; deleted within a quarter of an hour after the day
   ends, while the server is running, and all of them with faces off.
 * **Forgetting or deleting someone whose faces were put together with
-  another person's.** For a day after the merge it is first undone, exactly
-  as the Undo button would, and then their own faces are forgotten ("Forget
-  my face": deleted and put on the forget list) or unnamed (deleting the
-  person). **After a day, or if those faces have changed since (renamed,
+  another named person's.** For a day after the merge it is first undone,
+  exactly as the Undo button would, and then their own faces are forgotten
+  ("Forget my face": deleted and put on the forget list) or become unnamed
+  (deleting the person). Unnamed faces that were put together with a person's
+  are that person's, and are forgotten or unnamed with them. **After a day, or if those faces have changed since (renamed,
   hidden, split, confirmed as someone else), nothing is guessed: only what
   is still theirs is acted on, and an admin has to split the others off
   first.** When the merge can't be undone the admin is told.
