@@ -113,7 +113,7 @@ EOF
 # without "export", quotes, a "# comment" or trailing spaces. Status 1: the
 # file is there but can't be read.
 read_url() {
-  local text line value="" re='^[[:space:]]*(export[[:space:]]+)?OLLAMA_URL[[:space:]]*=[[:space:]]*(.*)$'
+  local text line value="" open="" begins=$'^[^#=]*=[[:space:]]*(["\'])(.*)$' re='^[[:space:]]*(export[[:space:]]+)?OLLAMA_URL[[:space:]]*=[[:space:]]*(.*)$'
   local -a as=()
   [ -n "$ENV_FILE" ] && [ -e "$ENV_FILE" ] || return 0
   # A pipe or a device put there must not hold the update.
@@ -123,6 +123,14 @@ read_url() {
   shopt -s nocasematch
   while IFS= read -r line; do
     line=${line%$'\r'}
+    # Inside another key's value that runs over several lines, nothing counts.
+    if [ -n "$open" ]; then [[ $line != *"$open"* ]] || open=""; continue; fi
+    if [[ $line =~ $begins ]] && [[ ${BASH_REMATCH[2]} != *"${BASH_REMATCH[1]}"* ]]; then
+      open=${BASH_REMATCH[1]}
+      continue
+    fi
+    # A longer line is no address, and trimming one takes minutes.
+    [ "${#line}" -le 2048 ] || continue
     [[ $line =~ $re ]] || continue
     value=${BASH_REMATCH[2]}
     case $value in
@@ -346,7 +354,11 @@ do_remove() {
     fi
   done
   # Also for a remove that was cut short: the live limit may still be there.
-  if [ "$removed" = 0 ]; then unlimit_live; echo "in place"; return 0; fi
+  if [ "$removed" = 0 ]; then
+    if [ -f "$CGROUP/$SLICE/memory.max" ]; then reload || true; unlimit_live; fi
+    echo "in place"
+    return 0
+  fi
   reload || true
   unlimit_live
   [ "$ollama" = 0 ] || restart_ollama

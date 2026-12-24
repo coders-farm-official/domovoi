@@ -229,7 +229,9 @@ def test_apply_and_remove_take_full_effect(tmp_path, monkeypatch):
     assert (live / "memory.max").read_text() == "1000\n"
     # A remove cut short (files gone, limit still there) is finished.
     answer.write_text("infinity\n", newline="\n")
+    log.write_text("")
     assert _run("remove", units, proc).strip() == "in place"
+    assert "daemon-reload" in log.read_text()
     assert (live / "memory.max").read_text() == "max\n"
     # A VM gets no limit: apply lifts one left on the live slice.
     (live / "memory.max").write_text("1000\n", newline="\n")
@@ -253,6 +255,21 @@ def test_the_address_is_read_one_way(tmp_path, systemd, line):
     env.write_bytes(line.encode() + b"\n")
     _script("apply", units, proc, env)
     assert (tmp_path / "state" / "ollama").read_text() == "remote\n"
+
+
+# What the service user writes there never holds up root's run, and a line
+# inside another value is not the address.
+@requires_bash
+def test_a_long_line_and_a_value_over_several_lines(tmp_path, systemd):
+    units, proc = _box(tmp_path, 15900)
+    env = tmp_path / "env"
+    env.write_text("OLLAMA_URL=http://localhost:11434\n"
+                   'NOTE="first line\nOLLAMA_URL=http://192.0.2.7:11434\nlast"\n'
+                   "OLLAMA_URL=x" + " " * 60000 + "\n", encoding="utf-8", newline="\n")
+    started = time.monotonic()
+    _script("apply", units, proc, env)
+    assert time.monotonic() - started < 30
+    assert (tmp_path / "state" / "ollama").read_text() == "own\n"
 
 
 @requires_bash
