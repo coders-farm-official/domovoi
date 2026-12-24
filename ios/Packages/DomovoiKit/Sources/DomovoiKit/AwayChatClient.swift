@@ -125,6 +125,12 @@ public actor AwaySession {
     /// What this phone has pinned about the house's DAC2, read at each connect.
     private let pin: @Sendable () throws -> AwayPqPin?
     private let ownClose = AwayOwnClose()
+    /// The house sent `revoked` on one of this session's connections: it has
+    /// removed this phone (an `away.leave`, or it was revoked), so nothing is
+    /// dialled again from this session. A later request, or a connect that
+    /// was queued behind the leave, would only open Tor to be refused.
+    /// New keys mean a new session, which starts clean.
+    private let revoked = AwayOwnClose()
     /// A DAC2 handshake completed (the caller pins the house). False: the
     /// pin couldn't be stored, so the session is closed and not used.
     private let hybridCompleted: @Sendable () -> Bool
@@ -163,7 +169,9 @@ public actor AwaySession {
         self.clock = clock
         self.handshakeTimeout = handshakeTimeout
         let gate = stretch
+        let revoked = revoked
         self.closedSink = { why in
+            if why == .bye("revoked") { revoked.set() }
             if gate.swallows(why) { return }
             closed(why)
         }
@@ -177,6 +185,7 @@ public actor AwaySession {
     /// The open connection, or a new one.
     public func connection() async throws -> AwayConnection {
         if stopped { throw AwayClosed.closedHere }
+        if revoked.isSet { throw AwayClosed.bye("revoked") }
         if let current {
             var open = await current.isOpen
             // A hybrid connection older than 24 h is closed so this request
