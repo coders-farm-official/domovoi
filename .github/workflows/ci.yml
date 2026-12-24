@@ -451,10 +451,13 @@ jobs:
             sleep 1
           done
       - name: Migrate the test database (Flyway, as the compose file's flyway-test)
+        timeout-minutes: 20
         run: |
+          # Pulled first, with retries and a mirror (scripts/dev/ci_pull.sh).
+          image=$(bash scripts/dev/ci_pull.sh flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949) || exit 1
           docker run --rm --network host \
             -v "$GITHUB_WORKSPACE/domovoi/db/migrations:/flyway/sql:ro" \
-            flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949 \
+            "$image" \
             -url=jdbc:postgresql://127.0.0.1:5432/domovoi_test -user=domovoi -password=domovoi \
             -connectRetries=20 migrate
       - name: The database is there (no requires_db test may skip quietly)

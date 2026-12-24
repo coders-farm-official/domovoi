@@ -1016,7 +1016,7 @@ const CoverArt = ({ src, size = 40, radius = 'var(--r-sm)', icon = 'music',
  * misclick from the row they meant. Clicking the backdrop cancels,
  * except while the delete is in flight. */
 const DeleteConfirmDialog = ({ open = true, title = 'Delete?', busy = false, confirmLabel = 'Delete',
-                               icon = 'trash-2', onCancel, onConfirm, children }) => {
+                               icon = 'trash-2', onCancel, onConfirm, confirmDisabled = false, children }) => {
   if (!open) return null;
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(0,0,0,0.45)',
@@ -1038,7 +1038,7 @@ const DeleteConfirmDialog = ({ open = true, title = 'Delete?', busy = false, con
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 16px',
                       borderTop: '1px solid var(--border-soft)' }}>
           <Button icon="x" disabled={busy} onClick={onCancel}>Cancel</Button>
-          <Button variant="primary" icon={icon} disabled={busy} onClick={onConfirm}
+          <Button variant="primary" icon={icon} disabled={busy || confirmDisabled} onClick={onConfirm}
                   style={{ background: 'var(--danger)', borderColor: 'var(--danger)',
                            color: 'var(--danger-fg)' }}>
             {busy ? 'Deleting…' : confirmLabel}
