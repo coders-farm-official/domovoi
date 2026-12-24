@@ -164,16 +164,16 @@ async def claim(routine_id: int, was: datetime, then: datetime | None) -> bool:
 async def record_run(
     routine_id: int, *, trigger: str, room_id: str | None, scheduled_for: datetime | None,
     started_at: datetime, result: str, detail: str, steps: list[dict[str, Any]],
-) -> None:
+) -> int:
     """Log one run, keep the newest :data:`RUNS_KEPT`, and note it on the
     routine for the list."""
     async with session_scope() as s:
-        await s.execute(text(
+        run_id = int((await s.execute(text(
             "INSERT INTO routine_runs (routine_id, trigger_kind, room_id, scheduled_for, started_at, "
             "finished_at, result, detail, steps) VALUES (:r, :t, :room, :sf, :st, now(), :res, :d, "
-            "CAST(:steps AS jsonb))"
+            "CAST(:steps AS jsonb)) RETURNING id"
         ), {"r": routine_id, "t": trigger, "room": room_id, "sf": scheduled_for, "st": started_at,
-            "res": result, "d": detail or None, "steps": json.dumps(steps)})
+            "res": result, "d": detail or None, "steps": json.dumps(steps)})).scalar_one())
         await s.execute(text(
             "DELETE FROM routine_runs WHERE routine_id = :r AND id NOT IN ("
             "SELECT id FROM routine_runs WHERE routine_id = :r ORDER BY started_at DESC, id DESC LIMIT :k)"
@@ -181,6 +181,36 @@ async def record_run(
         await s.execute(text(
             "UPDATE routines SET last_run_at = :st, last_result = :res, last_detail = :d WHERE id = :r"
         ), {"r": routine_id, "st": started_at, "res": result, "d": detail or None})
+    return run_id
+
+
+async def held_step_ended(run_id: int, step: int, ref: str, *, said: bool, line: str) -> None:
+    """A line step ``step`` held for a call was said, or never will be:
+    the step, the run and (if it is the newest) the routine say so."""
+    from domovoi.routines.runner import summarise
+
+    async with session_scope() as s:
+        row = (await s.execute(text(
+            "SELECT routine_id, started_at, steps FROM routine_runs WHERE id = :i FOR UPDATE"),
+            {"i": run_id})).first()
+        if row is None:
+            return  # pruned, or the routine was deleted
+        steps = row[2] if not isinstance(row[2], str) else json.loads(row[2])
+        entry = next((e for e in steps if e.get("n") == step), None)
+        if entry is None or ref not in (entry.get("held") or {}):
+            return
+        before = entry["held"].pop(ref)
+        entry["detail"] = (entry.get("detail") or "").replace(before, line, 1)
+        if not said:
+            entry["other_failed"] = True
+        entry["status"] = "ok" if not entry["held"] and not entry.get("other_failed") else "failed"
+        result, detail = summarise(steps)
+        await s.execute(text(
+            "UPDATE routine_runs SET result = :res, detail = :d, steps = CAST(:steps AS jsonb) "
+            "WHERE id = :i"), {"res": result, "d": detail or None, "steps": json.dumps(steps), "i": run_id})
+        await s.execute(text(
+            "UPDATE routines SET last_result = :res, last_detail = :d WHERE id = :r AND last_run_at = :st"),
+            {"res": result, "d": detail or None, "r": row[0], "st": row[1]})
 
 
 async def runs(routine_id: int) -> list[dict[str, Any]]:

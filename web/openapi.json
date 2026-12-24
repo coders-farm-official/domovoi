@@ -12608,6 +12608,52 @@
         }
       }
     },
+    "/api/satellites/announcements/held": {
+      "get": {
+        "tags": [
+          "satellites"
+        ],
+        "summary": "Held Announcements",
+        "description": "What became of announcements that waited for a room's call: the refs\nthe announce routes gave in ``held``. ``state`` is waiting, said,\nnot_said (``notice`` is the sentence to show) or unknown.",
+        "operationId": "held_announcements_api_satellites_announcements_held_get",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 50,
+              "default": [],
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/satellites/pending": {
       "get": {
         "tags": [

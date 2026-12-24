@@ -48,6 +48,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -744,7 +745,7 @@ def build_router(ctx: Any) -> APIRouter:
         forwarded to the core's gate. 409 under ``INTERNET_ACCESS=never``."""
         if egress.internet_turned_off():
             raise egress.http_exception("FCC station import")
-        path = "fcc-import" + (f"?state={state}" if state else "")
+        path = "fcc-import" + (f"?{urlencode({'state': state})}" if state else "")
         return await ctx.core.post_admin(path, request=request)
 
     @router.get("/fcc-import")

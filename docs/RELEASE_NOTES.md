@@ -6,6 +6,13 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Announcements that wait for a call now report back.** If one is never
+  said (the call ran past 30 minutes, too many were waiting, quiet hours, a
+  restart), whoever sent it is told: the dashboard shows a notice, a room or
+  phone that asked by voice or chat hears or reads "Your message for the
+  kitchen wasn't said: …", and a routine's run log is updated. Needs the
+  V127 migration. The words of the announcement are not stored, so a restart
+  drops it (you are told).
 * **A reverse proxy under a public name** that rewrites the `Host` header
   must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
   pages that carry the household token are answered `401`.
@@ -23,6 +30,11 @@ a way that would otherwise get reported as a bug.
   sign-in throttle. For calls and kids' room listen-in, one that labels its
   callers (`X-Forwarded-For`) can't make an outside caller look at home; one
   that adds no header behaves as before this update.
+* **Plugin settings are in each plugin's card** on the Plugins page, for an
+  admin. Radio (1.5.5) picks your state from a list, and Import FCC FM asks
+  for it.
+* **Radio's SDR listener address** refuses every spelling of "all
+  interfaces" (`0.0.0.0`, `::0`, ...).
 
 ## 2026-12-19 — 1.6.1
 
