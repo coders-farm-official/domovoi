@@ -49,6 +49,25 @@ def bind_active_sessions(provider: Callable[[], dict[str, Any]]) -> None:
     _active_sessions_provider = provider
 
 
+def room_on_call(room_id: str | None = None) -> bool:
+    """Whether ``room_id`` (None: any connected room) can't be reached now
+    because of a call: its speaker is on one, or it is still saying what was
+    held during one. Worth another try later."""
+    try:
+        sessions = (_active_sessions_provider() or {}) if _active_sessions_provider else {}
+        for room, sess in list(sessions.items()):
+            if room_id is not None and room != room_id:
+                continue
+            if getattr(sess, "dropin_peer", None) is not None:
+                return True
+            state = getattr(getattr(getattr(sess, "ws", None), "app", None), "state", None)
+            if room in (getattr(state, "held_announcements", None) or {}):
+                return True
+    except Exception:  # noqa: BLE001 — a hint for retrying only
+        return False
+    return False
+
+
 def bind_room_voices(provider: Callable[[], dict[str, str]]) -> None:
     """Called once by core startup with a live view of
     ``app.state.satellite_voice`` (room_id -> the voice the room speaks
@@ -186,13 +205,21 @@ class SpeechAPI:
         between the check and the play), so callers branch on the
         returned list, not on exceptions. A room in its quiet hours
         (domovoi/quiet_hours.py) is not reached: nothing is spoken there,
-        then or later."""
+        then or later. Nor is a room on a call, or still saying what a call
+        held back (``room_on_call``)."""
+        reached, _ = await self._announce_reporting(room_id, text)
+        return reached
+
+    async def _announce_reporting(self, room_id: str | None, text: Any) -> tuple[list[str], set[str]]:
+        """:meth:`announce`, with why any room wasn't reached (core only:
+        the ``AnnounceNotStarted`` reasons, ``interrupted`` or ``error``)."""
+        missed: set[str] = set()
         text = await self._said(text)
         if not (text or "").strip():
-            return []
+            return [], missed
         if _active_sessions_provider is None:
             log.debug("speech.announce before binding — no satellites reachable")
-            return []
+            return [], missed
         sessions = _active_sessions_provider() or {}
         if room_id is None:
             targets = list(sessions.values())
@@ -206,11 +233,22 @@ class SpeechAPI:
                 # Always a notice: quiet hours (domovoi/quiet_hours.py) hold
                 # a plugin's announcement back, and no plugin can say
                 # otherwise.
-                await sess.announce(text, kind="notice")
+                # Never held for a call: "reached" means it was said, and a
+                # caller that must be heard keeps its own copy and retries.
+                await sess.announce(text, kind="notice", hold=False)
                 reached.append(sess.room_id)
             except Exception as e:  # noqa: BLE001 — per-room isolation
-                log.warning(
-                    "speech.announce (plugin %s) failed for room=%s: %s",
+                reason = getattr(e, "reason", None)
+                if type(e).__name__ == "AnnounceInterrupted":
+                    reason = "interrupted"
+                missed.add(reason or "error")
+                # A busy room is ordinary, and some callers try again
+                # every few seconds.
+                level = (logging.DEBUG if reason == "in_call"
+                         else logging.INFO if reason in ("responding", "capturing")
+                         else logging.WARNING)
+                log.log(
+                    level, "speech.announce (plugin %s) failed for room=%s: %s",
                     self.slug, getattr(sess, "room_id", "?"), e,
                 )
-        return reached
+        return reached, missed

@@ -483,7 +483,7 @@ class _Room:
         self.room_id = room_id
         self.said: list[str] = []
 
-    async def announce(self, text, kind="notice"):
+    async def announce(self, text, kind="notice", **_kw):
         self.said.append(text)
 
 

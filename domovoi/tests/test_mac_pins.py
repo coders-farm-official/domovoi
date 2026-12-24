@@ -1,10 +1,9 @@
 """mac/installer/pins.conf against the pins it must agree with.
 
-The Mac side runs the same Ollama release as the Linux side (mac-installer
-PLAN 4.3: "Mac and Linux keep one Ollama version, bumped together"), and
-"use the Ollama already on this Mac" accepts the oldest version the core
-runs on. The Swift tests (mac/tests) hold the same lines on the Mac; this
-one runs on every pytest, so a bump on one side alone fails here.
+"Use the Ollama already on this Mac" accepts the oldest version the core
+runs on, and every download is pinned. That the Mac runs the same Ollama
+release as the Linux side is in ``test_version_copies.py``, which also runs on
+a docs-only change (docs/LINUX_HOST.md holds the Linux pin).
 
 DB-free.
 """
@@ -30,14 +29,6 @@ def _pins() -> dict[str, str]:
         assert key not in out, f"{key} given twice in pins.conf"
         out[key] = value
     return out
-
-
-def test_the_mac_ollama_is_the_linux_one():
-    doc = (REPO_ROOT / "docs" / "LINUX_HOST.md").read_text(encoding="utf-8")
-    linux = re.search(r"^OLLAMA_VERSION=([0-9.]+)$", doc, re.M).group(1)
-    pins = _pins()
-    assert pins["OLLAMA_VERSION"] == linux
-    assert f"/v{linux}/ollama-darwin.tgz" in pins["OLLAMA_URL"]
 
 
 def test_the_mac_minimum_is_the_cores():

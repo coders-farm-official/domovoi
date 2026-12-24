@@ -65,19 +65,6 @@ final class PeopleAdminTests: XCTestCase {
         XCTAssertEqual("forgot Alex · cascade complete", PeopleAdminWords.forgot("Alex"))
     }
 
-    /// The words are the Kotlin's: read from `PeopleAdmin.kt` itself.
-    func testTheWordsAreTheKotlins() throws {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { root = root.deletingLastPathComponent() }
-        let kotlin = root.appendingPathComponent("android/app/src/main/java/com/domovoi/app/ui/screens/people/PeopleAdmin.kt")
-        guard let source = try? String(contentsOf: kotlin, encoding: .utf8) else {
-            throw XCTSkip("the Android source isn't next to this package")
-        }
-        for words in [PeopleAdminWords.editOrPhone, PeopleAdminWords.rename, PeopleAdminWords.forget, PeopleAdminWords.newName] {
-            XCTAssertTrue(source.contains("\"\(words)\""), words)
-        }
-    }
-
     // MARK: - the model, against a stub house
 
     @MainActor

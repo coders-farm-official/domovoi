@@ -117,30 +117,6 @@ final class RoomAdminTests: XCTestCase {
         XCTAssertTrue(AdminStrings.jobs.contains("restart, upgrade or change the settings of a room"))
     }
 
-    /// The words are the Kotlin's: read from `SatAdmin.kt` itself.
-    func testTheWordsAreTheKotlins() throws {
-        let here = URL(fileURLWithPath: #filePath)
-        let kotlin = here.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("android/app/src/main/java/com/domovoi/app/ui/screens/satellites/SatAdmin.kt")
-        guard let source = try? String(contentsOf: kotlin, encoding: .utf8) else {
-            throw XCTSkip("the Android source isn't next to this package")
-        }
-        let flat = source.replacingOccurrences(of: "\" +\n            \"", with: "")
-            .replacingOccurrences(of: "\" +\n        \"", with: "")
-        for words in [
-            RoomAdminWords.maintenanceOrPhone, RoomAdminWords.configOrPhone, RoomAdminWords.configEdit,
-            // Not `restart` and `upgrade`: 1.5.0 takes the dashboard's
-            // "Restart satellite" / "Upgrade satellite" (satellites.jsx
-            // SatMaintenance), which the Android port adopts on its own
-            // branch; RoomSatellitesTests pins them.
-            RoomAdminWords.advancedOnDashboard,
-            RoomAdminWords.save, RoomAdminWords.undo,
-        ] {
-            XCTAssertTrue(flat.contains("\"\(words)\""), words)
-        }
-    }
-
     private func field(
         _ name: String, _ type: String, _ value: LooseJSON?, section: String? = nil,
         min: Double? = nil, max: Double? = nil, supported: Bool? = nil

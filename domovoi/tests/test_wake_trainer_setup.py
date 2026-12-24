@@ -79,6 +79,7 @@ def box(monkeypatch, tmp_path):
     monkeypatch.setattr(rt.WORKERS, "start_worker", lambda o, n: started.append((o, n)) or True)
     monkeypatch.setattr(wts, "_docker_info", docker_info)
     monkeypatch.setattr(wts, "_host_gpus", host_gpus)
+    monkeypatch.setattr(wts, "_other_gpu_note", lambda: "")   # this machine's own card never counts
     monkeypatch.setattr(wts, "_image_label", lambda image: state["image"])
     monkeypatch.setattr(wts, "source_tree_id", lambda: "a" * 40)
     monkeypatch.setattr(wts, "_disk_free_gb", lambda info: (state["free_gb"], "/var/lib/docker"))

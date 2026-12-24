@@ -209,12 +209,12 @@ namespace Domovoi.Windows.Tray
             catch (InvalidOperationException) { return null; }
         }
 
-        // The server identity's fingerprint the dashboard reports (the
-        // open /api/health), or null when it doesn't answer.
-        public static string ServerFingerprint(string webUrl)
+        // The server identity the dashboard reports (the open /api/health:
+        // fingerprint and public key), or null when it doesn't answer.
+        public static ServerKey ServerIdentity(string webUrl)
         {
             Dictionary<string, object> health = GetJson(Loopback(webUrl.TrimEnd('/')) + "/api/health", HealthTimeoutMs);
-            return Json.Str(Json.Obj(health, "identity"), "fingerprint");
+            return ServerKey.From(Json.Obj(health, "identity"));
         }
 
         public static ServiceFact ServiceState(string name)

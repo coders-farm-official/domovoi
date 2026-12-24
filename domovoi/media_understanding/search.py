@@ -379,6 +379,22 @@ def parse_query(q: str, *, today: date | None = None) -> Query:
 
 # ─── searching ────────────────────────────────────────────────────────────
 
+#: A list's own order: ``best`` (a search's ranking, newest first without
+#: words), or by the date taken whatever the words.
+SORTS = {
+    "best": "score DESC, taken DESC NULLS LAST, m.id DESC",
+    "newest": "taken DESC NULLS LAST, m.id DESC",
+    "oldest": "taken ASC NULLS LAST, m.id ASC",
+}
+
+
+def thumb_version(size_bytes: Any, mtime: Any) -> str:
+    """What a listed picture's thumbnail URL carries as ``v=``: it changes
+    with the file, and ``/api/images/thumb`` works the same words out of
+    the file it opens, so only a thumbnail of exactly that file is told to
+    be kept for good."""
+    return f"{int(size_bytes):x}-{int(float(mtime) * 1000):x}"
+
 WHEN_SQL = "coalesce(m.taken_at, to_timestamp(m.mtime))"
 
 
@@ -403,7 +419,8 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
                  end: datetime | None = None, limit: int = 40, offset: int = 0,
                  only_ids: list[int] | None = None,
                  home: tuple[float, float] | None = None,
-                 places: bool = True, understood: bool = True, towns: bool = True) -> dict[str, Any]:
+                 places: bool = True, understood: bool = True, towns: bool = True,
+                 sort: str = "best") -> dict[str, Any]:
     """One page of hits for ``query`` (filters: ``kind``, ``start``/``end``
     as UTC instants on top of the query's own time, and ``only_ids``: only
     these items, the person filter of :mod:`.ask`).
@@ -422,7 +439,9 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     ``understood`` False ("Understand photos and videos" off, owner
     2026-12-03): words match the file and folder names, and the photo's
     town while locations are on (``towns``; no AI: EXIF and the offline town list),
-    never what a model worked out (captions, tags, text, transcripts)."""
+    never what a model worked out (captions, tags, text, transcripts).
+
+    ``sort``: one of :data:`SORTS`."""
     from domovoi import household_time
     from domovoi.media_understanding import geocode
 
@@ -515,7 +534,7 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
             score = f"({name_score})"
     place_col = "m.place_name" if places else "NULL AS place_name"
     sql = (
-        f"SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, {place_col}, "
+        f"SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, m.size_bytes, {place_col}, "
         f"{WHEN_SQL} AS taken, {score} AS score, {near} AS near_home, "
         "f.caption, f.tags, f.has_text, f.ocr_text "
         "FROM media_items m "
@@ -523,7 +542,7 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
         "LEFT JOIN media_frames f ON f.item_id = m.id AND f.idx = 0 AND f.at_s IS NULL "
         + place_join
         + ("WHERE " + " AND ".join(f"({w})" for w in where) + " " if where else "")
-        + "ORDER BY score DESC, taken DESC NULLS LAST, m.id DESC LIMIT :limit OFFSET :offset"
+        + f"ORDER BY {SORTS[sort]} LIMIT :limit OFFSET :offset"
     )
     params.setdefault("q", "")
     rows = (await s.execute(text(sql), params)).mappings().all()
@@ -572,4 +591,5 @@ def hit(r: Any) -> dict[str, Any]:
         "place": r["place_name"] or None,
         "near_home": r["near_home"],
         "score": round(float(r["score"] or 0), 4),
+        "v": thumb_version(r["size_bytes"], r["mtime"]),
     }

@@ -584,6 +584,12 @@ const sheetSnapshotForSave = (fWorkbook, origins) => {
   return out;
 };
 
+// How long after a "busy with other spreadsheets" answer to save again.
+const SHEET_BUSY_RETRY_MS = 15000;
+// Opening tries a busy server this many more times, this far apart.
+const SHEET_OPEN_TRIES = 4;
+const SHEET_OPEN_RETRY_MS = 3000;
+
 const sheetIsDark = () => document.documentElement.getAttribute('data-theme') === 'dark';
 
 /* `inApp`: opened by the phone app (sheet.html in a WebView), which has
@@ -608,6 +614,7 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
   const timerRef = React.useRef(null);
   const savingRef = React.useRef(false);
   const againRef = React.useRef(false);
+  const busyRef = React.useRef(false);   // a save is waiting to be tried again
   const blockedRef = React.useRef(blocked);
   blockedRef.current = blocked;
   const sessionRef = React.useRef(`s-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`);
@@ -642,6 +649,7 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
       meta.origins = origins;
       meta.lastSaved = JSON.stringify(sheetSnapshotForSave(fWorkbook, origins));
       meta.conflict = false;
+      busyRef.current = false;
       setRefused(null);
       setSaveState('saved');
       return true;
@@ -653,14 +661,26 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
       const body = e && e.detail && e.detail.detail;
       if (e && e.status === 409 && body && body.reason === 'changed') {
         meta.conflict = true;
+        meta.gone = body.gone ? body.message : null;
+        busyRef.current = false;
         setSaveState('conflict');
         return false;
       }
       // A dismissed sign-in reads as cancelled (the sheet is untouched),
       // and the prompt speaks for itself while it is up.
+      // Busy with other sheets, or the upload stalled: try again, and keep
+      // one notice up however often that takes.
+      const again = !!(e && (e.status === 429 || e.status === 408));
       const msg = mutationErrorText(e);
-      if (msg && fire) fire(msg);
+      if (msg && fire) fire(msg, again ? { key: 'sheet-save-busy' } : undefined);
       setSaveState('error');
+      busyRef.current = again;
+      // Nothing else would try again until the next edit, and closing
+      // before then would lose this one.
+      if (again) {
+        clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => onSaveRef.current(), SHEET_BUSY_RETRY_MS);
+      }
       return false;
     } finally {
       savingRef.current = false;
@@ -706,16 +726,25 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
     let disposeFns = [];
     (async () => {
       try {
-        const [lib, r] = await Promise.all([
-          loadSheetUniver(),
-          fetch(`${API_BASE}/api/documents/workbook/${enc}`,
-            { cache: 'no-store', credentials: 'include', headers: apiHeaders() }),
-        ]);
+        // A busy answer is tried again a few times before it is shown.
+        const open = async () => {
+          for (let tries = 0; ; tries += 1) {
+            const res = await fetch(`${API_BASE}/api/documents/workbook/${enc}`,
+              { cache: 'no-store', credentials: 'include', headers: apiHeaders() });
+            if (res.status !== 429 || tries >= SHEET_OPEN_TRIES || cancelled) return res;
+            await new Promise((done) => setTimeout(done, SHEET_OPEN_RETRY_MS));
+          }
+        };
+        const [lib, r] = await Promise.all([loadSheetUniver(), open()]);
         if (r.status === 415) {
           if (!cancelled) setState({ status: 'unsupported' });
           return;
         }
-        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+        if (!r.ok) {
+          // The server's sentence (busy, too big, took too long), if it sent one.
+          const why = await r.json().then((b) => b && b.detail, () => null);
+          throw new Error(typeof why === 'string' && why ? why : `${r.status} ${r.statusText}`);
+        }
         const j = await r.json();
         if (cancelled || !holderRef.current) return;
         await sheetEnsureFonts(sheetFamiliesIn(j.workbook));
@@ -835,7 +864,7 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
   // Saving on the way out of the page, too.
   React.useEffect(() => {
     const onHide = () => {
-      if (document.visibilityState === 'hidden' && saveState === 'dirty') {
+      if (document.visibilityState === 'hidden' && (saveState === 'dirty' || busyRef.current)) {
         clearTimeout(timerRef.current);
         onSaveRef.current();
       }
@@ -844,9 +873,25 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
     return () => document.removeEventListener('visibilitychange', onHide);
   }, [saveState]);
 
+  // Leaving the page with edits the server doesn't have asks first.
+  React.useEffect(() => {
+    if (!dirty) return undefined;
+    const before = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', before);
+    return () => window.removeEventListener('beforeunload', before);
+  }, [dirty]);
+
   // The conflict's two answers: throw this copy away and open theirs, or
   // write this copy over theirs.
-  const reloadTheirs = () => {
+  const reloadTheirs = async () => {
+    // This copy goes only once theirs can be opened: it may be the only one.
+    const there = await fetch(`${API_BASE}/api/documents/workbook/${enc}`,
+      { cache: 'no-store', credentials: 'include', headers: apiHeaders() })
+      .then((r) => r.ok, () => false);
+    if (!there) {
+      if (fire) fire('Their version can’t be opened right now. Your copy is still here.');
+      return;
+    }
     metaRef.current.conflict = false;
     clearTimeout(timerRef.current);
     setSaveState('saved');
@@ -877,6 +922,10 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
       if (await onSave()) { onClose(); return; }
     }
     if (dirty && !await askConfirm('You have unsaved changes. Discard them and close?')) return;
+    // The save just failed, but `dirty` is from before an edit made a moment
+    // ago: ask then too. A blocked sheet with nothing typed goes quietly.
+    if (!dirty && !blockedRef.current
+        && !await askConfirm('You have unsaved changes. Discard them and close?')) return;
     onClose();
   };
 
@@ -947,10 +996,10 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
         <div role="alert" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap',
                       padding: '8px 14px', borderBottom: '1px solid var(--border)',
                       background: 'var(--err-soft)', color: 'var(--fg)', fontSize: 12 }}>
-          <span>This sheet was saved from another device while you were editing.
-            Your changes aren’t saved yet.</span>
+          <span>{meta.gone || ('This sheet was saved from another device while you were editing. '
+            + 'Your changes aren’t saved yet.')}</span>
           <span style={{ flex: 1 }}/>
-          <Button onClick={reloadTheirs}>Load their version</Button>
+          {!meta.gone && <Button onClick={reloadTheirs}>Load their version</Button>}
           <Button variant="primary" onClick={keepMine}>Keep mine</Button>
         </div>
       )}

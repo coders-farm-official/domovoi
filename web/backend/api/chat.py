@@ -3904,7 +3904,7 @@ def _picture_blur(path: Path) -> float | None:
     (:func:`_check_picture`) when it was stored."""
     from PIL import Image
 
-    with Image.open(path) as im:
+    with image_safety.open_image(path, image_safety.PICTURE_FORMATS) as im:
         im.draft("L", (BLUR_EDGE * 2, BLUR_EDGE * 2))
         grey = im.convert("L")
         grey.thumbnail((BLUR_EDGE, BLUR_EDGE), Image.Resampling.BILINEAR)

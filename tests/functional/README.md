@@ -96,6 +96,10 @@ hand-written RSS), so a run does not need the internet.
 Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`,
 `internet`, `chat-tool`.
 
+`logs --from web|core|listener` picks the log (`web` by default). The Friend
+Houses listener container keeps no Docker logs, so `listener` shows the lines
+the core logged from it.
+
 `down` (`--clean-env`: see "One checkout per concurrent throwaway" above)
 stops the processes `up` recorded, then whatever still listens on
 the lane's own web, feed and core ports, until they are free. Under a venv

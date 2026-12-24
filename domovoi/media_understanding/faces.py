@@ -62,9 +62,13 @@ rest rather than left behind.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import secrets
+import shutil
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
@@ -74,7 +78,7 @@ from typing import Any, Iterable
 import numpy as np
 from sqlalchemy import text
 
-from domovoi.media_understanding import face_models, switches
+from domovoi.media_understanding import face_models, search, switches
 from domovoi.media_understanding.face_engine import EMBED_DIM, FaceEngine, Found, load_picture, unit
 
 log = logging.getLogger(__name__)
@@ -547,6 +551,20 @@ async def forget_received(s: Any, house: bytes) -> int:
         "DELETE FROM media_faces WHERE item_id IN (SELECT item_id FROM friend_shared_photos "
         "WHERE direction = 'in' AND house_key = :h AND item_id IS NOT NULL)"), {"h": house})).rowcount or 0)
     await s.execute(text("DELETE FROM face_groups WHERE from_house = :h"), {"h": house})
+    # Nothing of theirs is put back by an Undo: their groups go from the
+    # records. What one says about the household's own people stays.
+    await _lock(s, MERGES_KEY)
+    records = await _setting_list(s, MERGES_KEY, "merges")
+    out: list[dict[str, Any]] = []
+    for m in records:
+        groups = [g for g in m["groups"] if g.get("house") != house.hex()]
+        if len(groups) == len(m["groups"]):
+            out.append(m)
+        elif any(f[2] is not None for f in m["faces"]):
+            out.append({**m, "groups": groups, "left": None, "spent": True})
+    if out != records:
+        await _save_setting_list(s, MERGES_KEY, "merges", out)
+    drop_crops()
     return n
 
 
@@ -919,6 +937,8 @@ async def merge_groups(s: Any, target: int, sources: list[int]) -> dict[str, Any
     sources = [x for x in dict.fromkeys(sources) if x != target]
     if not sources:
         raise Refused("pick at least one other group", 422)
+    # First, as undo and forget take it first: never a group's row then this.
+    await _lock(s, MERGES_KEY)
     t = await _group(s, target)
     srcs = [await _group(s, x) for x in sources]
     persons = {g["person_id"] for g in [t, *srcs] if g["person_id"] is not None}
@@ -926,9 +946,27 @@ async def merge_groups(s: Any, target: int, sources: list[int]) -> dict[str, Any
     if t["person_id"] is None and len(persons) > 1:
         raise Refused("merge into one of the named people, not into an unnamed group")
     hidden = bool(t["hidden"]) and all(g["hidden"] for g in srcs)
+    everyone = [target, *sources]
+    groups_before = [dict(g) for g in (await s.execute(text(
+        "SELECT id, person_id, hidden, encode(from_house, 'hex') AS house FROM face_groups "
+        "WHERE id = ANY(:g)"), {"g": everyone})).mappings().all()]
+    faces_before = await _face_states(s, "group_id = ANY(:v)", everyone)
     rows = (await s.execute(text(
         "SELECT id, rejected_person_ids FROM media_faces WHERE group_id = ANY(:g)"), {"g": sources})).all()
     leave = [int(r[0]) for r in rows if pid is not None and pid in (r[1] or [])]
+    # Someone said these are one person: that is a confirmation, so the
+    # nightly re-group (which moves every face nobody confirmed, and would
+    # undo a merge below its own thresholds) leaves them together. It covers
+    # an unnamed group's faces, which are what was asked about, and a named
+    # group's confirmed ones: that person's unchecked guesses were not part
+    # of the question, whichever side of the merge they were on. A named
+    # group with nothing confirmed has only its guesses to hold it together.
+    pinned: list[int] = []
+    for g in [t, *srcs]:
+        mine = [fid for fid, f in faces_before.items() if f[0] == g["id"]]
+        if g["person_id"] is not None:
+            mine = [fid for fid in mine if faces_before[fid][2]] or mine
+        pinned += [fid for fid in mine if fid not in set(leave)]
     await s.execute(text(
         "UPDATE media_faces SET group_id = :t, person_id = :p WHERE group_id = ANY(:g) AND NOT (id = ANY(:l))"),
         {"t": target, "p": pid, "g": sources, "l": leave})
@@ -939,12 +977,262 @@ async def merge_groups(s: Any, target: int, sources: list[int]) -> dict[str, Any
         await s.execute(text(
             "UPDATE media_faces SET group_id = NULL, person_id = NULL, confirmed = false WHERE id = ANY(:ids)"),
             {"ids": leave})
+    await s.execute(text("UPDATE media_faces SET confirmed = true WHERE id = ANY(:ids)"), {"ids": pinned})
     await s.execute(text("UPDATE face_groups SET person_id = :p, hidden = :h WHERE id = :t"),
                     {"p": pid, "h": hidden, "t": target})
     await s.execute(text("DELETE FROM face_groups WHERE id = ANY(:g)"), {"g": sources})
     await refresh(s, [target])
     await _assign_loose(s, leave)
-    return {"group_id": target, "person_id": pid, "merged": len(sources)}
+    after = await _face_states(s, "id = ANY(:v)", list(faces_before))
+    undo = await _remember_merge(s, {
+        "admin": any(g["person_id"] is not None or g["hidden"] for g in groups_before),
+        "target": target, "groups": groups_before, "left": [pid, hidden],
+        # Only what changed: what Undo puts back.
+        "faces": [[fid, *was, *after[fid]] for fid, was in faces_before.items()
+                  if fid in after and after[fid] != was]})
+    return {"group_id": target, "person_id": pid, "merged": len(sources), "undo": undo}
+
+
+#: The merges that can still be undone: how many, and for how long.
+MERGES_KEY = "media_faces_merges"
+#: Of each kind: merges that touch a named or hidden group, and the rest, so
+#: a household's answers can't push an admin's out.
+MERGES_MAX = 200
+MERGE_UNDO_SEC = 24 * 3600
+MERGE_CHANGED = ("these faces have changed since they were put together, so that can't be undone "
+                 "any more; open the group and split the faces off instead")
+
+
+async def _face_states(s: Any, where: str, value: Any) -> dict[int, tuple[int | None, int | None, bool]]:
+    """``{face id: (group, person, confirmed)}`` (``where`` is this
+    module's own SQL, never a caller's)."""
+    rows = (await s.execute(text(
+        f"SELECT id, group_id, person_id, confirmed FROM media_faces WHERE {where}"), {"v": value})).all()
+    return {int(r[0]): (r[1], r[2], bool(r[3])) for r in rows}
+
+
+async def _lock(s: Any, key: str) -> None:
+    """One writer at a time for a settings list, until the transaction ends."""
+    await s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
+
+
+async def _setting_list(s: Any, key: str, field: str) -> list[Any]:
+    v = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"), {"k": key})).scalar()
+    if isinstance(v, str):
+        v = json.loads(v)
+    out = v.get(field) if isinstance(v, dict) else None
+    return out if isinstance(out, list) else []
+
+
+async def _save_setting_list(s: Any, key: str, field: str, value: list[Any]) -> None:
+    await s.execute(text(
+        "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"), {"k": key, "v": json.dumps({field: value})})
+
+
+async def _merges(s: Any) -> list[dict[str, Any]]:
+    cut = time.time() - MERGE_UNDO_SEC
+    return [m for m in await _setting_list(s, MERGES_KEY, "merges") if m.get("at", 0) >= cut]
+
+
+async def _remember_merge(s: Any, record: dict[str, Any]) -> str:
+    """Keep what a merge changed (ids only, no face data) so it can be undone."""
+    await _lock(s, MERGES_KEY)
+    record = {**record, "id": secrets.token_hex(8), "at": time.time()}
+    records = [*await _merges(s), record]
+    keep = {m["id"] for admin in (True, False)
+            for m in [r for r in records if bool(r["admin"]) is admin][-MERGES_MAX:]}
+    await _save_setting_list(s, MERGES_KEY, "merges", [m for m in records if m["id"] in keep])
+    return record["id"]
+
+
+async def prune_merges(s: Any) -> int:
+    """Delete the undo records past their day (the sweep's job): how many."""
+    await _lock(s, MERGES_KEY)
+    kept, all_ = await _merges(s), await _setting_list(s, MERGES_KEY, "merges")
+    if len(kept) != len(all_):
+        await _save_setting_list(s, MERGES_KEY, "merges", kept)
+    return len(all_) - len(kept)
+
+
+def _merge_names(record: dict[str, Any], person_id: int) -> bool:
+    return any(g["person_id"] == person_id for g in record["groups"])
+
+
+async def _forget_merges(s: Any, person_id: int, *, still_elsewhere: Iterable[int] = ()) -> None:
+    """After someone is forgotten or deleted, Undo must never bring them
+    back: a record naming them can't be undone any more and loses their id.
+    Kept only: that a face in ``still_elsewhere`` (forgetting didn't reach
+    it) was theirs, so asking again is still answered truthfully, and what
+    it says about other people."""
+    await _lock(s, MERGES_KEY)
+    records = await _setting_list(s, MERGES_KEY, "merges")
+    keep = {int(f) for f in still_elsewhere}
+    out: list[dict[str, Any]] = []
+    changed = False
+    for m in records:
+        if not (_merge_names(m, person_id) or any(person_id in (f[2], f[5]) for f in m["faces"])):
+            out.append(m)
+            continue
+        changed = True
+        groups = [g for g in m["groups"] if g["person_id"] != person_id]
+        faces = [[f[0], f[1], None if f[2] == person_id and f[0] not in keep else f[2], f[3], f[4],
+                  None if f[5] == person_id else f[5], f[6]] for f in m["faces"]]
+        if any(g["person_id"] is not None for g in groups) or any(f[2] is not None for f in faces):
+            out.append({**m, "groups": groups, "faces": faces, "left": None, "spent": True})
+    if changed:
+        await _save_setting_list(s, MERGES_KEY, "merges", out)
+
+
+# ─── faces of two named people put together: what to say ─────────────────
+#
+# Forget and delete act on the faces filed under a person NOW. They never
+# follow a merge (that is its own story); they say what a merge of the last
+# day means for them, worked out from where the faces really are.
+
+
+async def _mixed(s: Any) -> list[tuple[int, int, int | None]]:
+    """``(face, whose it was, whose it is now)`` for every face a kept merge
+    took from one named person that still exists and is still where a merge
+    left it, or unnamed. One a person has since said is somebody else's is
+    nobody's business but theirs."""
+    records = await _merges(s)
+    was = [(int(f[0]), int(f[2])) for m in records for f in m["faces"] if f[2] is not None]
+    if not was:
+        return []
+    left: dict[int, set[Any]] = {}
+    for m in records:
+        for f in m["faces"]:
+            left.setdefault(int(f[0]), {None}).add(f[5])
+    now = await _face_states(s, "id = ANY(:v)", sorted({f for f, _p in was}))
+    return sorted({(f, p, now[f][1]) for f, p in was
+                   if f in now and now[f][1] != p and now[f][1] in left[f]},
+                  key=lambda x: (x[0], x[1]))
+
+
+async def _names(s: Any, ids: Iterable[int]) -> str:
+    rows = (await s.execute(text("SELECT name FROM people WHERE id = ANY(:i) ORDER BY name"),
+                            {"i": sorted({int(i) for i in ids})})).all()
+    return " and ".join(str(r[0]) for r in rows) or "someone else"
+
+
+async def holder_warnings(s: Any) -> dict[int, str]:
+    """For each person whose faces include another named person's, merged
+    in within the day: what forgetting them would also remove."""
+    others: dict[int, set[int]] = {}
+    for _face, was, now in await _mixed(s):
+        if now is not None:
+            others.setdefault(now, set()).add(was)
+    out: dict[int, str] = {}
+    for pid, theirs in others.items():
+        me, them = await _names(s, [pid]), await _names(s, theirs)
+        out[pid] = (f"{me}\u2019s faces include {them}\u2019s, put together in the last day. Forgetting {me} removes "
+                    f"those too, and the forget list may then remember {them}\u2019s face instead of {me}\u2019s. "
+                    f"If they are different people, open {me} and split {them}\u2019s off first (or Undo, if its "
+                    "message is still on screen). Do this in the dashboard: Photos, People.")
+    return out
+
+
+async def _left_behind(s: Any, person_id: int, *, forgetting: bool) -> list[str]:
+    """What stays filed elsewhere of the faces that were ``person_id``'s."""
+    mine = await _names(s, [person_id])
+    where = {now for _f, was, now in await _mixed(s) if was == person_id}
+    out = []
+    for now in sorted(where - {None}):
+        them = await _names(s, [now])
+        out.append(f"{mine}\u2019s faces were put together with {them}\u2019s in the last day, so they are filed under "
+                   f"{them}" + (f" and were not removed. To remove them, open {them} and split them off as {mine}, "
+                                f"then forget {mine} again." if forgetting else "."))
+    if None in where and forgetting:
+        out.append(f"Some of {mine}\u2019s faces are in unnamed groups now and were not removed. To remove them, "
+                   f"name that group {mine}, then forget {mine} again.")
+    return out
+
+
+async def delete_notice(s: Any, person_id: int) -> str | None:
+    """What to tell an admin deleting a person (before :func:`unname_faces`):
+    None unless a merge of the last day mixed their faces with another
+    named person's."""
+    out = await _left_behind(s, person_id, forgetting=False)
+    theirs = {was for _f, was, now in await _mixed(s) if now == person_id}
+    if theirs:
+        out.append(f"{await _names(s, [person_id])}\u2019s faces included {await _names(s, theirs)}\u2019s, put together "
+                   "in the last day; they are all unnamed now.")
+    return " ".join(out) or None
+
+
+async def former_faces(s: Any, person_id: int) -> list[int]:
+    """The faces confirmed as ``person_id``'s before a merge of the last day
+    moved them: for the "own phone" age check only, never to delete by."""
+    return sorted({int(f[0]) for m in await _merges(s) for f in m["faces"] if f[2] == person_id and f[3]})
+
+
+async def merge_needs_admin(s: Any, undo: str) -> bool:
+    record = next((m for m in await _merges(s) if m["id"] == undo), None)
+    if record is None:
+        raise Refused(MERGE_CHANGED)
+    return bool(record["admin"])
+
+
+async def undo_merge(s: Any, undo: str) -> dict[str, Any]:
+    """Put the groups of one merge back as they were, confirmed flags and
+    all. Refused once a face the merge confirmed has been changed since. A
+    face that is gone (its photo deleted) is skipped, and an unchecked guess
+    the merge only carried along, moved since by the nightly re-group or by
+    someone, stays where it is."""
+    await _lock(s, MERGES_KEY)
+    records = await _merges(s)
+    record = next((m for m in records if m["id"] == undo), None)
+    if record is None or record.get("spent") or not record.get("left"):
+        raise Refused(MERGE_CHANGED)          # "left": an older build's record
+    faces = {int(f[0]): ((f[1], f[2], bool(f[3])), (f[4], f[5], bool(f[6]))) for f in record["faces"]}
+    now = await _face_states(s, "id = ANY(:v)", list(faces))
+    if any(now[fid] != after for fid, (_was, after) in faces.items() if after[2] and fid in now):
+        raise Refused(MERGE_CHANGED)
+    back = {fid: was for fid, (was, after) in faces.items() if now.get(fid) == after}
+    # A guess since confirmed in the merged group, as someone that group
+    # won't be once undone, would be left confirmed in the wrong place.
+    owner = next((g["person_id"] for g in record["groups"] if g["id"] == record["target"]), None)
+    if any(fid not in back and at[2] and at[0] == record["target"] and at[1] != owner for fid, at in now.items()):
+        raise Refused(MERGE_CHANGED)
+    # Hidden or renamed since: putting the old state back would undo that
+    # too, and showing a hidden group again is an admin's.
+    left = (await s.execute(text("SELECT person_id, hidden FROM face_groups WHERE id = :g FOR UPDATE"),
+                            {"g": record["target"]})).first()
+    if left is not None and [left[0], bool(left[1])] != [record["left"][0], bool(record["left"][1])]:
+        raise Refused(MERGE_CHANGED)
+    # Nobody on the forget list comes back.
+    deny = await _denylist(s)
+    embs = (await s.execute(text("SELECT embedding FROM media_faces WHERE id = ANY(:f)"),
+                            {"f": list(back)})).all()
+    if any((v := from_bytes(r[0])) is not None and denied(deny, unit(v)) for r in embs):
+        raise Refused(MERGE_CHANGED)
+    for g in record["groups"]:
+        if g["person_id"] is not None and not await _person_exists(s, g["person_id"]):
+            raise Refused(MERGE_CHANGED)
+        there = (await s.execute(text("SELECT 1 FROM face_groups WHERE id = :g FOR UPDATE"),
+                                 {"g": g["id"]})).first() is not None
+        if there and g["id"] != record["target"]:
+            raise Refused(MERGE_CHANGED)
+        values = {"g": g["id"], "p": g["person_id"], "h": g["hidden"], "m": MODEL,
+                  "f": bytes.fromhex(g["house"]) if g["house"] else None}
+        if there:
+            await s.execute(text("UPDATE face_groups SET person_id = :p, hidden = :h WHERE id = :g"),
+                            {k: values[k] for k in ("p", "h", "g")})
+        else:
+            await s.execute(text(
+                "INSERT INTO face_groups (id, person_id, hidden, from_house, model) "
+                "VALUES (:g, :p, :h, :f, :m)"), values)
+    if back:
+        await s.execute(text("UPDATE media_faces SET group_id = :g, person_id = :p, confirmed = :c WHERE id = :f"),
+                        [{"f": fid, "g": was[0], "p": was[1], "c": was[2]} for fid, was in back.items()])
+    # A guess that stayed in a group whose person just changed back.
+    for g in record["groups"]:
+        await s.execute(text("UPDATE media_faces SET person_id = :p WHERE group_id = :g AND NOT confirmed"),
+                        {"p": g["person_id"], "g": g["id"]})
+    await refresh(s, [g["id"] for g in record["groups"]] + [after[0] for _was, after in faces.values()])
+    await _save_setting_list(s, MERGES_KEY, "merges", [m for m in records if m["id"] != undo])
+    return {"group_id": record["target"], "groups": [g["id"] for g in record["groups"]]}
 
 
 async def split_faces(s: Any, face_ids: list[int]) -> dict[str, Any]:
@@ -981,6 +1269,15 @@ async def split_faces(s: Any, face_ids: list[int]) -> dict[str, Any]:
             "UPDATE media_faces SET group_id = :g, person_id = NULL, confirmed = true, "
             "rejected_person_ids = :r WHERE id = :f"), {"g": new, "r": rej, "f": int(r[0])})
     await refresh(s, [new, src["id"]])
+    if pid is None:
+        # Just told apart by a person: don't ask whether they are one.
+        other = (await s.execute(text("SELECT id FROM media_faces WHERE group_id = :g LIMIT 1"),
+                                 {"g": src["id"]})).scalar()
+        if other is not None:
+            try:
+                await not_same(s, int(rows[0][0]), int(other))
+            except Refused as e:
+                log.warning("faces: the split halves may be asked about: %s", e)
     return {"group_id": new, "from_group_id": src["id"], "faces": len(ids)}
 
 
@@ -1001,11 +1298,14 @@ async def _assign_loose(s: Any, face_ids: list[int]) -> None:
 # ─── forget, and faces off ───────────────────────────────────────────────
 
 
-async def forget_person(s: Any, person_id: int) -> dict[str, int]:
+async def forget_person(s: Any, person_id: int) -> dict[str, Any]:
     """Forget one person's face: their face rows and groups go, one
     averaged embedding (tied to nobody) goes on the denylist, and any
-    other face that matches it goes too. Their photos and their ``people``
-    row stay."""
+    other face that matches it goes too. These are the faces filed under
+    them now; ``notice`` says what a merge of the last day means for that
+    (:func:`holder_warnings` warns before). Their photos and their
+    ``people`` row stay."""
+    theirs = {f: was for f, was, now in await _mixed(s) if now == person_id}
     rows = (await s.execute(text(
         "SELECT embedding, confirmed FROM media_faces WHERE person_id = :p AND model = :m"),
         {"p": person_id, "m": MODEL})).all()
@@ -1031,7 +1331,18 @@ async def forget_person(s: Any, person_id: int) -> dict[str, int]:
             await s.execute(text("DELETE FROM media_faces WHERE id = ANY(:ids)"), {"ids": [h[0] for h in hit]})
             await refresh(s, [h[1] for h in hit])
             look_alikes = len(hit)
-    return {"faces": deleted + look_alikes, "groups": groups, "denylisted": int(sig is not None)}
+    strays = [f for f, was, _now in await _mixed(s) if was == person_id]
+    notes = await _left_behind(s, person_id, forgetting=True)
+    if theirs:
+        still = await _face_states(s, "id = ANY(:v)", sorted(theirs))
+        if gone := {was for f, was in theirs.items() if f not in still}:
+            notes.append(f"{await _names(s, gone)}\u2019s faces, which had been put together with "
+                         f"{name or 'theirs'}\u2019s, were removed too.")
+    notice = " ".join(notes)
+    await _forget_merges(s, person_id, still_elsewhere=strays)
+    drop_crops()
+    out: dict[str, Any] = {"faces": deleted + look_alikes, "groups": groups, "denylisted": int(sig is not None)}
+    return {**out, "notice": notice} if notice else out
 
 
 async def unname_faces(s: Any, person_id: int) -> int:
@@ -1039,11 +1350,13 @@ async def unname_faces(s: Any, person_id: int) -> int:
     their faces become unnamed faces, grouped again by the nightly pass,
     and their face groups go. Without this the confirmations would stay
     on rows tied to nobody (V078's ``ON DELETE SET NULL``; security
-    review 2026-11-23, L47)."""
+    review 2026-11-23, L47). The faces filed under them now, whatever was
+    merged (a caller tells the admin with :func:`delete_notice`)."""
     r = await s.execute(text(
         "UPDATE media_faces SET person_id = NULL, group_id = NULL, confirmed = false, "
         "rejected_person_ids = array_remove(rejected_person_ids, :p) WHERE person_id = :p"), {"p": person_id})
     await s.execute(text("DELETE FROM face_groups WHERE person_id = :p"), {"p": person_id})
+    await _forget_merges(s, person_id)
     return int(r.rowcount or 0)
 
 
@@ -1054,8 +1367,10 @@ async def delete_all(s: Any) -> dict[str, int]:
     n = int((await s.execute(text("DELETE FROM media_faces"))).rowcount or 0)
     g = int((await s.execute(text("DELETE FROM face_groups"))).rowcount or 0)
     await s.execute(text(f"DELETE FROM media_item_stages WHERE analyser = '{ANALYSER}'"))
-    await s.execute(text("DELETE FROM household_settings WHERE key = :k"), {"k": STATE_KEY})
+    await s.execute(text("DELETE FROM household_settings WHERE key = ANY(:k)"),
+                    {"k": [STATE_KEY, NOT_SAME_KEY, MERGES_KEY]})
     await strip_chat_results(s)
+    drop_crops()
     return {"faces": n, "groups": g}
 
 
@@ -1088,7 +1403,15 @@ async def people_with_faces(s: Any) -> list[dict[str, Any]]:
         "min(g.id) AS group_id FROM face_groups g JOIN people p ON p.id = g.person_id "
         "LEFT JOIN media_faces f ON f.group_id = g.id WHERE g.model = :m "
         "GROUP BY p.id, p.name ORDER BY p.name"), {"m": MODEL})).mappings().all()
-    return [dict(r) for r in rows]
+    out = [dict(r) for r in rows]
+    # Someone whose faces a merge of the last day filed under another is
+    # still listed, so "Forget my face" can be asked and answered.
+    merged = {was for _f, was, _now in await _mixed(s)} - {r["id"] for r in out}
+    if merged:
+        out += [{"id": int(i), "name": n, "faces": 0, "confirmed": 0, "group_id": None} for i, n in (
+            await s.execute(text("SELECT id, name FROM people WHERE id = ANY(:i)"), {"i": sorted(merged)})).all()]
+        out.sort(key=lambda r: str(r["name"]))
+    return await _with_covers(s, out)
 
 
 async def unnamed_groups(s: Any, *, more: bool = False, hidden: bool = False) -> list[dict[str, Any]]:
@@ -1105,7 +1428,145 @@ async def unnamed_groups(s: Any, *, more: bool = False, hidden: bool = False) ->
         "GROUP BY g.id, g.hidden HAVING count(f.id) >= :min "
         "ORDER BY (g.from_house IS NOT NULL), count(f.id) DESC, g.id"),
         {"m": MODEL, "h": hidden, "min": 1 if (more or hidden) else SHOWN_MIN_FACES})).mappings().all()
-    return [dict(r) for r in rows]
+    return await _with_covers(s, [dict(r) for r in rows])
+
+
+# ─── "same person?" ──────────────────────────────────────────────────────
+
+#: Two groups whose centres are at least this alike may be one person:
+#: below :data:`GROUP_MATCH`, so it is asked, never done.
+SUGGEST_MATCH = 0.30
+#: Questions at once, unnamed groups compared, and "no" answers kept.
+SUGGEST_MOST = 6
+SUGGEST_GROUPS_MAX = 500
+NOT_SAME_KEY = "media_faces_not_same"
+NOT_SAME_MAX = 2000
+
+
+async def _not_same(s: Any) -> list[list[int]]:
+    return await _setting_list(s, NOT_SAME_KEY, "pairs")
+
+
+async def _groups_of(s: Any, face_ids: Iterable[int]) -> dict[int, int]:
+    rows = (await s.execute(text(
+        "SELECT id, group_id FROM media_faces WHERE id = ANY(:f) AND group_id IS NOT NULL"),
+        {"f": sorted({int(x) for x in face_ids})})).all()
+    return {int(f): int(g) for f, g in rows}
+
+
+async def not_same(s: Any, face_a: int, face_b: int) -> dict[str, Any]:
+    """Remember "no, two different people" by a face of each: faces keep
+    their ids when the nightly pass regroups them, groups may not. One
+    answer a pair of groups. Nothing kept is ever pushed out: when the list
+    is full of answers that still mean something, the new one is refused."""
+    await _lock(s, NOT_SAME_KEY)
+    said = await _not_same(s)
+    where = await _groups_of(s, [face_a, face_b, *(x for p in said for x in p)])
+    mine = {where.get(face_a), where.get(face_b)}
+    if any({where.get(a), where.get(b)} == mine for a, b in said):
+        return {"faces": [face_a, face_b]}
+    if len(said) >= NOT_SAME_MAX:
+        said = [[a, b] for a, b in said if a in where and b in where and where[a] != where[b]]
+    if len(said) >= NOT_SAME_MAX:
+        raise Refused("Domovoi can't remember any more of these answers", 409)
+    await _save_setting_list(s, NOT_SAME_KEY, "pairs", [*said, [face_a, face_b]])
+    return {"faces": [face_a, face_b]}
+
+
+async def _askable(s: Any, named: bool) -> tuple[list[Any], list[tuple[float, int, int]]]:
+    """The groups a "same person?" may be about and every pair of them it
+    may be asked about, as ``(likeness, i, j)``."""
+    rows = (await s.execute(text(
+        "SELECT g.id, g.person_id, g.centroid, count(f.id) AS faces, p.name FROM face_groups g "
+        "JOIN media_faces f ON f.group_id = g.id JOIN media_items i ON i.id = f.item_id "
+        "LEFT JOIN people p ON p.id = g.person_id "
+        "WHERE g.model = :m AND g.centroid IS NOT NULL AND NOT g.hidden AND g.from_house IS NULL "
+        "GROUP BY g.id, p.name HAVING (g.person_id IS NOT NULL OR count(f.id) >= :min) "
+        # A face in a video has no picture of its own to show.
+        "AND count(*) FILTER (WHERE i.kind = 'image' AND i.missing_since IS NULL) > 0 "
+        "ORDER BY (g.person_id IS NULL), count(f.id) DESC, g.id LIMIT :l"),
+        {"m": MODEL, "min": SHOWN_MIN_FACES, "l": SUGGEST_GROUPS_MAX})).all()
+    groups = [(int(r[0]), r[1], v, int(r[3]), r[4]) for r in rows
+              if (v := from_bytes(r[2])) is not None and (named or r[1] is None)]
+    if len(groups) < 2:
+        return groups, []
+    E = np.stack([unit(g[2]) for g in groups])
+    sims = E @ E.T
+    pairs = [(float(sims[i, j]), int(i), int(j))
+             for i, j in zip(*np.nonzero(np.triu(sims >= SUGGEST_MATCH, 1)))
+             if groups[i][1] is None or groups[j][1] is None]
+    if not pairs:
+        return groups, []
+    ids = [g[0] for g in groups]
+    together = {(int(a), int(b)) for a, b in (await s.execute(text(
+        "SELECT DISTINCT a.group_id, b.group_id FROM media_faces a JOIN media_faces b "
+        "ON b.item_id = a.item_id AND b.group_id <> a.group_id AND b.at_s IS NOT DISTINCT FROM a.at_s "
+        "WHERE a.group_id = ANY(:g) AND b.group_id = ANY(:g)"), {"g": ids})).all()}
+    rejected = {(int(g), int(p)) for g, p in (await s.execute(text(
+        "SELECT DISTINCT group_id, unnest(rejected_person_ids) FROM media_faces WHERE group_id = ANY(:g)"),
+        {"g": ids})).all()}
+    said = await _not_same(s)
+    if said:
+        where = await _groups_of(s, [x for p in said for x in p])
+        for a, b in said:
+            if a in where and b in where:
+                together.add((where[a], where[b]))
+
+    def may(i: int, j: int) -> bool:
+        a, b = groups[i], groups[j]
+        if (a[0], b[0]) in together or (b[0], a[0]) in together:
+            return False
+        return not any(x[1] is not None and (y[0], int(x[1])) in rejected for x, y in ((a, b), (b, a)))
+
+    return groups, [p for p in pairs if may(p[1], p[2])]
+
+
+async def is_askable(s: Any, face_a: int, face_b: int, *, named: bool) -> bool:
+    """Whether "same person?" may be asked about these two faces' groups:
+    never a hidden group, a friend's faces, or a group People doesn't show."""
+    where = await _groups_of(s, [face_a, face_b])
+    want = {where.get(face_a), where.get(face_b)}
+    groups, pairs = await _askable(s, named)
+    return any({groups[i][0], groups[j][0]} == want for _sim, i, j in pairs)
+
+
+async def suggestions(s: Any, *, named: bool) -> list[dict[str, Any]]:
+    """Pairs of groups to ask "same person?" about, likest first: two
+    unnamed groups People shows, or one and a named person (``named``:
+    only an admin may merge those). Never two named people, a hidden
+    group, received faces, two groups that are together in one picture
+    (two people), a person a face was said not to be, or a pair answered
+    "no" before. Each unnamed group is in one question at most."""
+    groups, pairs = await _askable(s, named)
+    used: set[int] = set()
+    chosen: list[tuple[int, int]] = []
+    for _sim, i, j in sorted(pairs, key=lambda p: -p[0]):
+        a, b = groups[i], groups[j]
+        # The named one, else the bigger, is what the other joins.
+        if b[1] is not None or (a[1] is None and b[3] > a[3]):
+            i, j, a, b = j, i, b, a
+        if b[0] in used or (a[1] is None and a[0] in used):
+            continue
+        used.add(b[0])
+        if a[1] is None:
+            used.add(a[0])
+        chosen.append((i, j))
+        if len(chosen) >= SUGGEST_MOST:
+            break
+    covers = await best_faces(s, [groups[k][0] for pair in chosen for k in pair])
+
+    def side(k: int) -> dict[str, Any]:
+        gid, pid, _c, n, name = groups[k]
+        return {"group_id": gid, "person_id": pid, "name": name, "faces": n, "cover": covers.get(gid)}
+
+    return [{"into": side(i), "other": side(j)} for i, j in chosen]
+
+
+async def _with_covers(s: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    best = await best_faces(s, [r["group_id"] for r in rows])
+    for r in rows:
+        r["cover"] = best.get(r["group_id"])
+    return rows
 
 
 FACE_COLUMNS = ("f.id AS face_id, f.item_id, i.library_id, i.rel_path, i.kind, f.at_s, f.end_s, f.box, f.quality, "
@@ -1117,6 +1578,78 @@ def _face_row(r: Any) -> dict[str, Any]:
     d["box"] = [float(x) for x in (d.get("box") or [])]
     d["suggested"] = d.get("person_id") is not None and not d.get("confirmed")
     return d
+
+
+def crop_key(library_id: str, rel: str, size_bytes: Any, mtime: Any, box: Iterable[float]) -> str:
+    """The cache name of one face's picture: the photo's file and where the
+    face is in it."""
+    at = ",".join(f"{float(x):.5f}" for x in box)
+    raw = f"{library_id}|{rel}|{int(size_bytes)}|{float(mtime)!r}|{at}"
+    return hashlib.sha1(raw.encode()).hexdigest()
+
+
+async def best_faces(s: Any, group_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Each group's best face (one in a photo first, which has a picture of
+    its own; then confirmed, then quality): the People page's tiles, in one
+    query instead of one request a tile."""
+    group_ids = [g for g in group_ids if g is not None]    # merged away: none
+    if not group_ids:
+        return {}
+    rows = (await s.execute(text(
+        f"SELECT DISTINCT ON (f.group_id) {FACE_COLUMNS} FROM media_faces f JOIN media_items i ON i.id = f.item_id "
+        "WHERE f.group_id = ANY(:g) ORDER BY f.group_id, (i.kind <> 'image' OR i.missing_since IS NOT NULL), "
+        "f.confirmed DESC, f.quality DESC NULLS LAST, f.id"),
+        {"g": [int(g) for g in group_ids]})).mappings().all()
+    return {int(r["group_id"]): _face_row(r) for r in rows}
+
+
+def crops_dir() -> Path:
+    """Where the face tiles' small pictures are cached."""
+    from domovoi.config import settings
+
+    return Path(settings.image_thumbs_dir).expanduser() / "faces"
+
+
+def drop_crops() -> None:
+    """Delete every cached face picture: faces were forgotten or turned
+    off. They are a cache, made again as People is looked at."""
+    folder = crops_dir()
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        log.warning("faces: some cached face pictures could not be deleted yet")
+
+
+#: A file this new may still be being written.
+_CROP_SWEEP_MIN_AGE_SEC = 60.0
+
+
+async def sweep_crops(s: Any) -> int:
+    """Delete the cached face pictures no face has any more: a photo
+    deleted, excluded, changed or looked at again, a face forgotten while
+    its picture was being made, or faces off. How many files went."""
+    folder = crops_dir()
+    if not folder.is_dir():
+        return 0
+    live: set[str] = set()
+    if (await switches.read(s))["faces"]:
+        rows = (await s.execute(text(
+            "SELECT i.library_id, i.rel_path, i.size_bytes, i.mtime, f.box FROM media_faces f "
+            "JOIN media_items i ON i.id = f.item_id WHERE i.kind = 'image' AND i.missing_since IS NULL"))).all()
+        live = {crop_key(*r) for r in rows}
+
+    def sweep() -> int:
+        gone = 0
+        old = time.time() - _CROP_SWEEP_MIN_AGE_SEC
+        for p in folder.iterdir():
+            try:
+                if p.name.split(".", 1)[0] not in live and p.stat().st_mtime <= old:
+                    p.unlink()
+                    gone += 1
+            except OSError:
+                continue
+        return gone
+
+    return await asyncio.to_thread(sweep)
 
 
 async def group_faces(s: Any, gid: int, *, limit: int = 200, offset: int = 0) -> dict[str, Any]:
@@ -1143,7 +1676,7 @@ async def items_for_person(s: Any, person_id: int, *, confirmed_only: bool = Fal
         "SELECT i.id AS item_id, i.library_id, i.rel_path, i.kind, i.taken_at, "
         "array_agg(f.at_s ORDER BY f.at_s) FILTER (WHERE f.at_s IS NOT NULL) AS moments, "
         "array_agg(COALESCE(f.end_s, f.at_s) ORDER BY f.at_s) FILTER (WHERE f.at_s IS NOT NULL) AS ends, "
-        "bool_and(f.confirmed) AS confirmed, count(f.id) AS faces "
+        "bool_and(f.confirmed) AS confirmed, count(f.id) AS faces, i.size_bytes, i.mtime "
         "FROM media_faces f JOIN media_items i ON i.id = f.item_id "
         "WHERE f.person_id = :p AND (NOT :c OR f.confirmed) AND (CAST(:k AS TEXT) IS NULL OR i.kind = :k) "
         # One photo, one hit: only the member Photos shows (V116).
@@ -1157,6 +1690,7 @@ async def items_for_person(s: Any, person_id: int, *, confirmed_only: bool = Fal
         ends = [float(x) for x in (d.pop("ends") or [])]
         d["appearances"] = [{"at_s": a, "end_s": max(a, e)} for a, e in zip(d["moments"], ends)]
         d["taken_at"] = d["taken_at"].isoformat() if d["taken_at"] else None
+        d["v"] = search.thumb_version(d.pop("size_bytes"), d.pop("mtime"))
         out.append(d)
     return out
 

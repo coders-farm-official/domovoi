@@ -146,11 +146,29 @@ household-wide 429 that any host on the LAN could trigger would be a worse
 failure than the guessing it prevents. Every transport goes through the
 same throttle, including the WebSocket subprotocol.
 
+**Another site's page can't use up your allowance.** A page on the internet
+can make your browser send this server a wrong token from your own address.
+On a socket or a cross-origin call the browser names the page (`Origin`): a
+token from a page that is not on the home network is refused without being
+looked at or counted. (A reverse proxy under a public name has to be listed
+in `TRUSTED_HOSTS`, or its pages count as that.) A picture or video loaded by
+URL names no page, so wrong `?device_token=` values are counted apart from
+the header's, and those a browser marks `Sec-Fetch-Site: cross-site` (it does
+on https and localhost) apart again: they can make query reads wait, never
+the address's header requests or sockets. The kiosk and document pages try a
+token from their address the same way, as a query, so junk a page sends over
+plain http from the same address can make pairing from a link wait (up to
+five minutes at a time; the kiosk asks again by itself). The price is that a
+guesser that is not a browser can set those headers itself and gets three
+per-address allowances instead of one. A page served by another device or
+port on the home network is not covered.
+
 **What that means for a token you chose.** The backoff is the *only* thing
 standing behind it. A generated phrase is 64 bits and no guesser reaches it;
 a memorable one may be in the first million a wordlist tries, and while the
-per-source ladder caps one address at roughly a dozen tries an hour, it
-caps a /24 at about three thousand and nothing raises an alert. The 12
+per-source ladders cap one address at roughly three dozen tries an hour (a
+dozen on each of the three allowances above), they cap a /24 at about nine
+thousand and nothing raises an alert. The 12
 character floor does not fix that — it is a floor, not a strength test. Pick
 something a wordlist has not seen, and know that this is a choice Domovoi
 lets you make rather than one it checks.
@@ -1100,8 +1118,8 @@ it replaced (1001) instead of leaving it open and unread.
 
 The reads that tell a client what this Domovoi is and let a satellite sync
 itself — health, time, handlers, capabilities, the sounds / satellite-code
-/ wake-model channels, the dashboard's state snapshot — answer anything on
-the LAN. So does everything on a fresh install, until first-run setup
+/ wake-model channels — answer anything on the LAN (the core's state
+snapshot, `GET /v1/admin/snapshot`, is a device read). So does everything on a fresh install, until first-run setup
 completes: the pre-setup grace is what lets you set the thing up.
 
 Acting in a room is one step up, on the device tier above, and so is every
@@ -1232,12 +1250,12 @@ Around that:
   key on the request's source address. That holds on a LAN where each
   phone has its own address and the web hop forwards it from loopback. It
   does not hold behind anything that puts many callers on one address — a
-  reverse proxy, a NAT in front of the server, or the Windows installer's
-  WSL2 distro in NAT mode, where traffic can reach the core from the
-  loopback-trusted side: there every guest shares one bucket (and one
-  address ban), and a caller that reaches the core from a trusted proxy
-  address can choose its own `X-Forwarded-For`. Not an issue on a Linux
-  server on the LAN.
+  reverse proxy, a NAT in front of the server, or a WSL2 distro in NAT
+  mode: there every guest shares one bucket (and one address ban), and on a
+  Linux server a caller that reaches the core from a trusted proxy address
+  can choose its own `X-Forwarded-For`. On a WSL host loopback is not
+  trusted that way (the dashboard proves itself with a secret). Not an
+  issue on a Linux server on the LAN.
 
 **Guest bans — household policy, not a security boundary.** Guests never
 register (an unpaired browser can't), so the core records each guest
@@ -1981,6 +1999,20 @@ reason, so a new route cannot quietly ship open.
   that window re-uses the same code rather than invalidating the one you
   already wrote down; a restart after it writes a fresh one. The code file
   is deleted the moment setup completes.
+- **The Linux installer at a terminal.** When `provision.sh` finishes and a
+  person is there (it was started at a terminal, and `/dev/tty` opens), it
+  writes the address, the setup code and the QR code to **`/dev/tty` only**:
+  not to stdout or stderr (which the Windows and Mac installers, the journal
+  and logs read), not through its log, and never as a command's argument. It
+  reads the file as the service user and shows only text shaped like a code,
+  and of the service user's QR output only the square's own lines.
+  Nothing is shown from cron, a service, a redirected run or a remote command
+  without a terminal, or once the admin is set up. What remains is the
+  screen itself: the code stays in the terminal's scrollback, and anyone
+  watching or recording the screen or session (screen sharing, `script`,
+  `tlog`, sudo's `log_output`, an automation tool that opens its own
+  terminal) sees it.
+  Anyone with the code can become the admin until it is used or expires.
 - **The setup-code QR (1.5.0).** Where the code is already on a screen,
   a QR code of it is shown next to it, which a phone's camera opens:
   `http://<server's LAN address>:6369/#setup-code=<code>`. The places are
@@ -2048,7 +2080,9 @@ reason, so a new route cannot quietly ship open.
   accepted: argon2id keeps offline guessing expensive, and the setup code is
   single-use). Dashboard callers are throttled by their own address: the
   core trusts `X-Forwarded-For` only from loopback, where the web process
-  runs. Behind the per-address backoff sits a **house-wide ceiling**: 50
+  runs. On a Windows (WSL) install loopback is every program on the PC, so
+  there it takes the address only with the dashboard's own secret
+  ([WINDOWS_HOST.md](WINDOWS_HOST.md#the-trust-boundary-on-a-shared-pc)). Behind the per-address backoff sits a **house-wide ceiling**: 50
   failed attempts from any addresses within 5 minutes refuse every
   sign-in (`429`) until the oldest of them is 5 minutes old, so spreading
   guesses over many addresses buys nothing. **Residual:** the ceiling
@@ -2654,11 +2688,16 @@ What the install flow *does* do (verified in
   `@open_endpoint` socket, a Starlette `WebSocketRoute` (which skips the
   gate) and any socket on the dashboard process are refused at load. The
   bundled
-  radio plugin opens no route without a credential (its stations reach a
-  room through the core's player relay, `GET /v1/player-relay/<token>`,
-  below). Its everyday mutations (play, favorite, edit, forget, simulcast
-  lookup) are `@device_endpoint` and its FCC bulk import keeps the admin
-  default.
+  radio plugin's everyday mutations (play, favorite, edit, forget,
+  simulcast lookup) and its reads of what the house listens to and searches
+  for (station search, the station list and each station, recents, detected
+  songs) are `@device_endpoint`, and its FCC bulk import keeps the admin
+  default. Four of its reads answer the LAN with no credential: the audio
+  stream the browser and phone players load by URL (like the other audio
+  streams; it takes a station's id, so a caller on the LAN who tries ids
+  can hear which stations are saved, though its refusals name nothing), the
+  sidebar's count of favorites, the tuner's state and the import's progress. Its stations reach a room through the core's player
+  relay (`GET /v1/player-relay/<token>`, below).
 
 And the crucial caveat: **the manifest's permission flags and warnings are
 honesty devices, not enforcement.** A flag like `network = true` is the
@@ -2753,7 +2792,16 @@ the other:
   (charts, pictures, pivot tables, slicers, embedded objects, …) opens
   read-only and both sheet save routes refuse it, so a save never strips
   them. A save from a stale copy is refused (409) unless the person
-  chooses to keep theirs. "Also open" presence (`POST
+  chooses to keep theirs. openpyxl opens and saves a workbook only in a
+  short-lived worker process with a memory cap and a time limit
+  (`web/backend/sheet_runner.py`): a few kilobytes of valid XML can cost
+  gigabytes to build, so past the cap that one file is refused and the web
+  process is untouched. That worker is memory- and time-capped but is not
+  inside the document sandbox: it runs as the web server's user, because it
+  writes the file. A save looks at the file again just before replacing it,
+  and is refused (409) if anything else wrote it meanwhile. Each device has
+  one spreadsheet job at a time and one waiting; past that, or a short total
+  queue, the answer is that the house is busy (429). "Also open" presence (`POST
   /api/documents/presence/…`) is kept in memory only, names the other
   devices that have the sheet open, and is capped per sheet and in all.
 - **Rendered markdown is sanitised before it reaches the page.** Chat
@@ -2764,17 +2812,11 @@ the other:
   relative, `http(s)`, `mailto` and inline raster-image URLs in `href` /
   `src` (entity-decoded first, so `java&#115;cript:` is refused too). A
   link's `rel` is the sanitiser's own (`noopener noreferrer nofollow`,
-  written first), never the author's. One thing it still lets through, and
-  it is a privacy leak rather than a script (FE-5, not yet fixed): an image
-  with an absolute `http(s)` address — `![](https://…)` or a raw `<img>` —
-  loads when a note is previewed, so whoever wrote the note learns when,
-  and from which address, a household member opened it, and can make the
-  viewer's browser send a blind GET to another host on your network.
-  Previewing a note somebody else wrote is visiting a page they chose the
-  images for; limiting preview images to the server's own URLs is the fix
-  (a known limit). Chat replies render no images at all
-  (`web/static/chat_markdown.js`), so an answer from the language model
-  can't do this.
+  written first), never the author's. A note never loads a picture from a
+  website (FE-5): chat replies render no images at all
+  (`web/static/chat_markdown.js`), and the document editor keeps only
+  pictures embedded in the file (`data:image/…`). One pasted from a web page
+  is fetched once, by the browser that pasted it, and embedded.
   Without the sanitiser loaded there is no preview at all.
   `domovoi/tests/test_markdown_preview_sanitised.py` renders the real
   pipeline and asserts on what the preview would put in the page.
@@ -3162,6 +3204,16 @@ the house already does, in order, when someone says its words, presses
 | **What leaves the house** | Nothing new. A "today's calendar and weather" step reads the weather only when the internet answer allows it, through the same lookup as asking for the weather; a plugin's step does whatever that plugin does. |
 | **Schedules** | The Domovoi server's clock. Each scheduled time is claimed once in the database before it runs, so a restart, a suspend or a second core never runs it twice; a time more than five minutes old when the house sees it is logged as missed and never run late. |
 
+## Announcements that wait for a call
+
+A line for a room on a call is kept in memory and said afterwards. A small
+row (migration V127) records that it is waiting: the room, the route it was
+sent by (dashboard, a room, a chat thread or a routine) and a random ref.
+**The words are never written**, so a restart drops the line and the sender
+is told. Rows are removed after a day. `GET /v1/admin/announce/held` (device
+tier) answers only for refs the caller already holds, with the room and why
+it was not said.
+
 ## The web menu layout (house-wide, admin)
 
 Settings → System → App layout → **Menu** lets an admin rename the
@@ -3488,7 +3540,9 @@ letter and write drafts. Who may, where it lives, and what can't happen:
   or a part that inflates to more than 200 times its size; an XML entity
   that would name a file or an address is refused. The reader opens no
   network connection and follows no link in a file. About the first 4
-  million characters are read; scanned pages are listed, not read.
+  million characters are read; scanned pages are listed, not read. On a
+  Linux, Windows or Mac house the process is also
+  [locked down](#the-document-worker-account).
 * **Text from a file is data, never instructions.** It reaches the model
   inside a marked block, and the app checks the reply: only citations of
   passages the app gave are kept, and when the passages do not answer, the
@@ -3539,6 +3593,58 @@ letter and write drafts. Who may, where it lives, and what can't happen:
   summary or deletes the job (24 hours at most, 10 minutes once it is done
   with no phone watching, and a restart forgets them), and nothing is
   written to the database.
+
+### The document worker account
+
+The processes that read attached documents, make Word copies, and draw pages
+for printing and scans parse other people's bytes with native libraries, so
+a flaw in one of those could run code. On a Linux server (Windows and Mac
+houses run the same one inside WSL or their VM) each job therefore runs in
+its own systemd instance (`domovoi-docworker@.service`, taken over a socket
+only the service user can open):
+
+* a throwaway user (`DynamicUser=`), not the service user and not in the
+  `docker` group, with no capabilities and no way to gain any;
+* no network (`PrivateNetwork=`, `IPAddressDeny=any`, Unix sockets only);
+* the program folder shows only the code, the venv and one icon, with
+  `domovoi/.env` hidden; home folders (the house's identity key, pairing and
+  settings), media, `/var/lib` and logs are hidden, and `/run` is empty (no
+  Docker, D-Bus or name-resolver socket);
+* system calls limited to an ordinary service's, memory, task and time
+  limits.
+
+The document's bytes are sent in over the socket and only the expected
+result files are taken back, each with a size limit. The worker says it is
+locked down before it is sent anything.
+
+**Once it has worked, it is the only way.** After an update or a restart the
+installer stops any worker still running, then runs a real job of each kind
+(text, spreadsheet, PDF, Word copy, print page, scan page) over a socket
+nothing else connects to. When they all pass, a job the unit can't do fails:
+nothing a document does to the worker gets the next one read without the
+lock. When they don't (three tries), the unit is turned off, documents are
+read as before and the update card says why. If it stops working between two
+restarts, the document says so and, after three in a row, so does the update
+card; a restart checks it again. While that check runs (some seconds after
+an update or restart) a document waits for it.
+
+The sheet editor's own worker (opening and saving a workbook) is memory- and
+time-capped, and gets no settings from the server's environment, but it is
+**not** in this document sandbox: it runs as the service user.
+
+**What it does not cover.** Where the units are not installed or can't work
+(a native Windows or macOS development run, Docker development, a system
+whose systemd can't apply the lock), the worker runs as the service user as
+before, without the service's environment variables; on a server the update
+card says so. A compromised worker can still make up the results of its own
+job, and can waste its own unit's time and disk until it is stopped. Jobs
+running at the same moment are kept apart by their own process numbers on
+systemd 257 and later (the Windows and Mac installs, Ubuntu 26.04, Debian
+13), and by a throwaway user each on older systems. Where a system supports
+neither and the units only pass without it, a compromised worker may be able
+to reach another job that is just starting. It has the service user's group, to read the program's code, so files
+that group may read in folders not listed above stay readable to it, with
+no network to send them over.
 
 ## Reading scans
 
@@ -3910,6 +4016,43 @@ and videos → Recognize faces). The code is
   a person (the admin's delete, or voice "forget me") deletes their
   groups, and their faces become unnamed: no confirmation is kept on a
   face of nobody.
+* **The face tiles' small pictures** (`image_thumbs/faces/`, beside the
+  photo thumbnails, on the server only; a house backup leaves thumbnails
+  out). A square of the photo around one face, made when the People page
+  shows it, served to the household tier only and never to a shared
+  screen, and re-checked by the browser every time. A household device can
+  ask for the picture of any face by its number (it may already open the
+  photo the face is in), except a hidden group's: those are an admin's.
+  All of them are deleted when a face is forgotten or faces are turned off;
+  one whose face is gone for any other reason (a photo deleted, excluded or
+  looked at again) is deleted within a quarter of an hour of Domovoi
+  noticing, while the server is running.
+* **Merges that can be undone** (`household_settings`,
+  `media_faces_merges`): for a day, at most the last 200 that touched a named
+  or hidden group and the last 200 others, which faces and groups a merge
+  changed, and whose each face was, by number only (after a forget or
+  delete, still whose the faces filed elsewhere were), for up to a day;
+  deleted within a quarter of an hour after the day ends, while the server
+  is running, and all of them with faces off.
+* **Forgetting or deleting someone whose faces were put together with
+  someone else's.** "Forget my face" and deleting a person act on the faces
+  filed under that person now; they do not follow or undo a merge. So
+  **faces that were put together with someone else's are forgotten with
+  that person**, and faces of theirs filed under somebody else stay. For a
+  day after a merge of two named people the house says so: forgetting the
+  person who now holds both warns first and needs a yes, and forgetting or
+  deleting the one merged in says their faces are filed under the other (to
+  forget those too: split them off, name them, forget again; this is about
+  Forget, not Delete). Forgetting the person who holds both may make the
+  forget list remember the other person's face instead of theirs. After a
+  day there is no record.
+  Once someone is forgotten or deleted, no merge that names them can be
+  undone. Forgetting someone also removes faces that look very like theirs,
+  which can include a close relative's.
+* **A browser keeps grid thumbnails.** The small pictures in the Photos grid
+  are cached by the browser for up to a year, so on a shared computer one can
+  stay in that browser's cache after the photo is deleted; clearing the
+  browser's cache removes it.
 
 ## Photo locations
 
@@ -5673,7 +5816,8 @@ friend-file check reads such a zip's names, and only the first few bytes of
 those parts (with a capped decompressor), and marks it "can't be fully
 checked", or as a program when a part starts like one. Before a zip goes to
 openpyxl, which reads parts whole, no part may declare over 128 MB, all of
-them over 256 MB, or inflate over 200 times past 1 MB. A part whose name climbs out of the folder (`..`, an absolute
+them over 256 MB, or inflate over 200 times past 1 MB, and no part may hold
+a DOCTYPE or an entity declaration. A part whose name climbs out of the folder (`..`, an absolute
 path, a drive letter) refuses the whole zip; links, devices and pipes are
 never created; secret-shaped names (`.ssh`, `.env`, keys) and names the
 server can't store are left out and listed. The unpacked size plus 512 MB

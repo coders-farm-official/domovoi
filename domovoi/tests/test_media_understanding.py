@@ -928,6 +928,7 @@ ROUTES = [
     ("PUT", "/api/media-understanding/settings", {"places": True}, "admin"),
     ("POST", "/api/media-understanding/pause", {"paused": True}, "admin"),
     ("POST", "/api/media-understanding/run-now", {}, "admin"),
+    ("POST", "/api/media-understanding/small-pictures", {"paused": False}, "admin"),
     ("POST", "/api/media-understanding/excluded", {"library_id": "core:pictures", "prefix": "Work"}, "admin"),
     ("DELETE", "/api/media-understanding/excluded?library_id=core:pictures&prefix=Work", None, "admin"),
 ]

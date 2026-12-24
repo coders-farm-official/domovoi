@@ -37,6 +37,13 @@ static partial class Tests
         return goldens;
     }
 
+    // The server's own signed zip (domovoi/tests/test_card_zip_signature.py).
+    static Dictionary<string, object> SignatureVector()
+    {
+        string path = Path.Combine(Path.GetDirectoryName(GoldensPath()), "card-signature.json");
+        return Json.ParseObject(File.ReadAllText(path, Encoding.UTF8));
+    }
+
     static byte[] B64(object o) { return Convert.FromBase64String((string)o); }
 
     static string Utf(byte[] b) { return new UTF8Encoding(false).GetString(b); }
@@ -160,6 +167,37 @@ static partial class Tests
         public string Flags = "portal";
         public List<KeyValuePair<string, byte[]>> Extra = new List<KeyValuePair<string, byte[]>>();
         public HashSet<string> Skip = new HashSet<string>();
+        public bool Unsigned;       // no manifest, as a zip from before 1.6
+    }
+
+    // A stand-in for the house's Ed25519 key (the helper only verifies;
+    // "card signature" below runs the real verifier over the server's own
+    // signature): the "signature" is the message's SHA-256.
+    static ServerKey TestKey(string fingerprint)
+    {
+        return new ServerKey
+        {
+            Fingerprint = fingerprint,
+            Signed = delegate (byte[] message, byte[] sig) { return Convert.ToBase64String(sig) == Convert.ToBase64String(Sha(message)); },
+        };
+    }
+
+    static byte[] Sha(byte[] b)
+    {
+        using (var h = System.Security.Cryptography.SHA256.Create()) return h.ComputeHash(b);
+    }
+
+    // What overlay.py's sign_card_zip adds, with TestKey's "signature".
+    static void Sign(List<KeyValuePair<string, byte[]>> files, HashSet<string> skip)
+    {
+        var listed = new Dictionary<string, object>();
+        foreach (var f in files)
+            if (f.Key != "README.txt" && !skip.Contains(f.Key)) listed[f.Key] = CardZip.Sha256Hex(f.Value);
+        byte[] manifest = Encoding.UTF8.GetBytes(Json.Serialize(new Dictionary<string, object> { { "schema", 1 }, { "files", listed } }));
+        var message = new List<byte>(Encoding.ASCII.GetBytes(CardZip.SignContext));
+        message.AddRange(manifest);
+        files.Add(new KeyValuePair<string, byte[]>(CardZip.ManifestJson, manifest));
+        files.Add(new KeyValuePair<string, byte[]>(CardZip.ManifestSig, Encoding.ASCII.GetBytes(Convert.ToBase64String(Sha(message.ToArray())) + "\n")));
     }
 
     static string MakeZip(string dir, ZipSpec s)
@@ -181,13 +219,20 @@ static partial class Tests
             new KeyValuePair<string, byte[]>("domovoi/server-identity.json", Encoding.UTF8.GetBytes("{\"fingerprint\": \"ab:cd\"}")),
         };
         files.AddRange(s.Extra);
+        if (!s.Unsigned) Sign(files, s.Skip);
+        WriteZip(path, files, s.Skip);
+        return path;
+    }
+
+    static void WriteZip(string path, List<KeyValuePair<string, byte[]>> files, HashSet<string> skip)
+    {
+        if (File.Exists(path)) File.Delete(path);
         using (ZipArchive zip = ZipFile.Open(path, ZipArchiveMode.Create))
             foreach (var f in files)
             {
-                if (s.Skip.Contains(f.Key)) continue;
+                if (skip.Contains(f.Key)) continue;
                 using (Stream w = zip.CreateEntry(f.Key).Open()) w.Write(f.Value, 0, f.Value.Length);
             }
-        return path;
     }
 
     static void Refused(string path, string needle)
@@ -279,14 +324,80 @@ static partial class Tests
                 Refused(MakeZip(d, s2), "twice");
             }
         });
-        Run("card zip: built by this PC's Domovoi, another server's, or can't tell", delegate
+        Run("card zip: only one this PC's Domovoi signed is accepted", delegate
         {
             CardPackage p = CardZip.Open(MakeZip(TempDir("zip-origin"), new ZipSpec()));
             Eq("ab:cd", p.ServerFingerprint, "the zip's server identity");
-            Eq(CardZip.Origin.ThisServer, CardZip.FromThisServer("ab:cd", "ab:cd"), "same");
-            Eq(CardZip.Origin.OtherServer, CardZip.FromThisServer("ab:cd", "ef:01"), "another server");
-            Eq(CardZip.Origin.Unknown, CardZip.FromThisServer("ab:cd", null), "this PC's Domovoi not answering");
-            Eq(CardZip.Origin.Unknown, CardZip.FromThisServer(null, "ab:cd"), "a zip without an identity");
+            Eq(CardZip.Origin.ThisServer, CardZip.Check(p, TestKey("ab:cd")), "signed here");
+            Eq(CardZip.Origin.Unknown, CardZip.Check(p, null), "this PC's Domovoi not answering");
+            CardPackage bare = CardZip.Open(MakeZip(TempDir("zip-unsigned"), new ZipSpec { Unsigned = true }));
+            Eq(CardZip.Origin.Unsigned, CardZip.Check(bare, TestKey("ab:cd")), "no signature, the fingerprint copied");
+            Eq(CardZip.Origin.OtherServer, CardZip.Check(bare, TestKey("ef:01")), "no signature, another server's");
+            var spec = new ZipSpec { Unsigned = true };
+            spec.Skip.Add("domovoi/server-identity.json");
+            Eq(CardZip.Origin.Unsigned, CardZip.Check(CardZip.Open(MakeZip(TempDir("zip-anon"), spec)), TestKey("ab:cd")), "no signature and no identity");
+        });
+        Run("card signature: the server's own signature, checked by the helper's verifier", delegate
+        {
+            string d = TempDir("zip-signed");
+            Dictionary<string, object> v = SignatureVector();
+            ServerKey real = ServerKey.From(v);
+            Func<List<KeyValuePair<string, byte[]>>> files = delegate
+            {
+                return Json.Obj(v, "files").Select(kv => new KeyValuePair<string, byte[]>(kv.Key, Convert.FromBase64String((string)kv.Value))).ToList();
+            };
+            Func<List<KeyValuePair<string, byte[]>>, CardZip.Origin> check = delegate (List<KeyValuePair<string, byte[]>> list)
+            {
+                string path = Path.Combine(d, "domovoi-satellite-overlay.zip");
+                WriteZip(path, list, new HashSet<string>());
+                return CardZip.Check(CardZip.Open(path), real);
+            };
+            Eq(CardZip.Origin.ThisServer, check(files()), "as the server wrote it");
+            List<KeyValuePair<string, byte[]>> l = files();
+            int hook = l.FindIndex(f => f.Key == "domovoi/firstrun.sh");
+            l[hook] = new KeyValuePair<string, byte[]>("domovoi/firstrun.sh", Encoding.ASCII.GetBytes("#!/bin/sh\necho other\n"));
+            Eq(CardZip.Origin.Altered, check(l), "another first-boot script");
+            l = files();
+            l.Add(new KeyValuePair<string, byte[]>("domovoi/extra.sh", new byte[] { 1 }));
+            Eq(CardZip.Origin.Altered, check(l), "a file added");
+            l = files();
+            l.RemoveAll(f => f.Key == "userconf.txt");
+            Eq(CardZip.Origin.Altered, check(l), "a file taken out");
+            l = files();
+            int m = l.FindIndex(f => f.Key == CardZip.ManifestJson);
+            l[m] = new KeyValuePair<string, byte[]>(CardZip.ManifestJson, l[m].Value.Concat(new byte[] { 32 }).ToArray());
+            Eq(CardZip.Origin.Altered, check(l), "the manifest changed");
+            l = files();
+            l.RemoveAll(f => f.Key == CardZip.ManifestSig);
+            Eq(CardZip.Origin.Unsigned, check(l), "the signature taken out");
+            byte[] other = Convert.FromBase64String(Json.Str(v, "public_key"));
+            other[0] ^= 1;
+            WriteZip(Path.Combine(d, "domovoi-satellite-overlay.zip"), files(), new HashSet<string>());
+            ServerKey wrong = ServerKey.From(new Dictionary<string, object> { { "fingerprint", Json.Str(v, "fingerprint") }, { "public_key", Convert.ToBase64String(other) } });
+            Eq(CardZip.Origin.Altered, CardZip.Check(CardZip.Open(Path.Combine(d, "domovoi-satellite-overlay.zip")), wrong), "another key");
+            True(ServerKey.From(new Dictionary<string, object> { { "fingerprint", "x" } }) == null, "an identity without a key");
+        });
+        Run("card signature: a zip swapped after the check never gets its files onto the card", delegate
+        {
+            string zipDir = TempDir("swap-zip");
+            CardPackage p = CardZip.Open(MakeZip(zipDir, new ZipSpec { Transport = "usb", Flags = "usb" }));
+            Eq(CardZip.Origin.ThisServer, CardZip.Check(p, TestKey("ab:cd")), "checked");
+            var swapped = new ZipSpec { Transport = "usb", Flags = "usb" };
+            string path = MakeZip(zipDir, swapped);
+            // Same size, other bytes.
+            using (ZipArchive zip = ZipFile.Open(path, ZipArchiveMode.Update))
+            {
+                zip.GetEntry("domovoi/firstrun.sh").Delete();
+                byte[] evil = Encoding.ASCII.GetBytes("#!/bin/sh\necho stage X\n");
+                using (Stream w = zip.CreateEntry("domovoi/firstrun.sh").Open()) w.Write(evil, 0, evil.Length);
+            }
+            string card = FlashedCard("swap-card", "dtparam=audio=on\n", "console=tty1 rootwait\n");
+            string said = null;
+            try { CardWriter.Write(p, card, null, null); }
+            catch (CardWriteException e) { said = e.Message; }
+            True(said != null && said.Contains("changed"), "refused: " + said);
+            True(!File.Exists(Path.Combine(card, "domovoi", "firstrun.sh")), "the other script isn't left on the card");
+            True(!File.ReadAllText(Path.Combine(card, "cmdline.txt")).Contains("firstrun"), "no boot hook");
         });
         Run("card zip: the setup password's rules (overlay.py's alphabet and length)", delegate
         {
@@ -887,7 +998,7 @@ static partial class Tests
         f.Drives.Add(D(@"E:\", true, "FAT32", true));
         f.Boot(@"E:\", false, true);
         f.Disks[@"E:\"] = 32000000000L;
-        var w = new CardWizard("http://127.0.0.1:1", f, TempDir("key-downloads"), delegate { }, delegate { return "ab:cd"; }, keys, ask);
+        var w = new CardWizard("http://127.0.0.1:1", f, TempDir("key-downloads"), delegate { }, delegate { return TestKey("ab:cd"); }, keys, ask);
         IntPtr h = w.Handle;   // the list's selection needs its window
         w.SetZip(zip);
         True(w.Key == null, "nothing fetched before the card");

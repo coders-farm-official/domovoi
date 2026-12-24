@@ -4996,6 +4996,52 @@
         }
       }
     },
+    "/api/media-understanding/small-pictures": {
+      "post": {
+        "tags": [
+          "media-understanding"
+        ],
+        "summary": "Small Pictures",
+        "description": "Pause or resume making the newest photos' small pictures ahead.",
+        "operationId": "small_pictures_api_media_understanding_small_pictures_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Small Pictures Api Media Understanding Small Pictures Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/media-understanding/pause": {
       "post": {
         "tags": [
@@ -5293,6 +5339,17 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(best|newest|oldest)$",
+              "default": "best",
+              "title": "Sort"
             }
           }
         ],
@@ -5611,6 +5668,29 @@
         }
       }
     },
+    "/api/faces/suggestions": {
+      "get": {
+        "tags": [
+          "faces"
+        ],
+        "summary": "Suggestions",
+        "operationId": "suggestions_api_faces_suggestions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Suggestions Api Faces Suggestions Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/faces/groups/{group_id}": {
       "get": {
         "tags": [
@@ -5774,6 +5854,66 @@
                   "additionalProperties": true,
                   "title": "Response Person Items Api Faces People  Person Id  Items Get"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/faces/face/{face_id}/thumb": {
+      "get": {
+        "tags": [
+          "faces"
+        ],
+        "summary": "Face Thumb",
+        "description": "``204`` with ``no-store`` until the picture is made\n(``media_thumbs.ready`` then names ``{\"kind\": \"face\", \"path\": \"<id>\"}``).\nNever kept for good: the browser asks each time (``304`` while it is\nthe same), so a forgotten face or faces off stops being shown.\n\nOnly the database and the server's own cache folder are touched here:\nthe photo's drive is read by the job, off the event loop.",
+        "operationId": "face_thumb_api_faces_face__face_id__thumb_get",
+        "parameters": [
+          {
+            "name": "face_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 4611686018427387904,
+              "minimum": 1,
+              "title": "Face Id"
+            }
+          },
+          {
+            "name": "k",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "K"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -6055,6 +6195,51 @@
         }
       }
     },
+    "/api/faces/merge/undo": {
+      "post": {
+        "tags": [
+          "faces"
+        ],
+        "summary": "Undo Merge",
+        "operationId": "undo_merge_api_faces_merge_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Undo Merge Api Faces Merge Undo Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/faces/split": {
       "post": {
         "tags": [
@@ -6100,13 +6285,58 @@
         }
       }
     },
+    "/api/faces/not-same": {
+      "post": {
+        "tags": [
+          "faces"
+        ],
+        "summary": "Not Same",
+        "operationId": "not_same_api_faces_not_same_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Not Same Api Faces Not Same Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/faces/people/{person_id}/forget": {
       "post": {
         "tags": [
           "faces"
         ],
         "summary": "Forget",
-        "description": "Forget one person's face: an admin, or that person's own claimed\nphone or browser (claim key, not a shared screen, claimed over 10\nminutes ago). Works with faces on or off (off, there is nothing left\nbut the denylist entry it adds when it can).",
+        "description": "Forget one person's face: an admin, or that person's own claimed\nphone or browser (claim key, not a shared screen, claimed over 10\nminutes ago). Works with faces on or off (off, there is nothing left\nbut the denylist entry it adds when it can). Where their faces include\nanother named person's, merged in within the day, it answers 409 with\nthat warning until sent ``{\"confirm_merged\": true}``.",
         "operationId": "forget_api_faces_people__person_id__forget_post",
         "parameters": [
           {
@@ -6119,6 +6349,24 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -6266,6 +6514,17 @@
               "minimum": 1,
               "default": 40,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(newest|oldest)$",
+              "default": "newest",
+              "title": "Sort"
             }
           }
         ],
@@ -12367,6 +12626,52 @@
         }
       }
     },
+    "/api/satellites/announcements/held": {
+      "get": {
+        "tags": [
+          "satellites"
+        ],
+        "summary": "Held Announcements",
+        "description": "What became of announcements that waited for a room's call: the refs\nthe announce routes gave in ``held``. ``state`` is waiting, said,\nnot_said (``notice`` is the sentence to show) or unknown.",
+        "operationId": "held_announcements_api_satellites_announcements_held_get",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 50,
+              "default": [],
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/satellites/pending": {
       "get": {
         "tags": [
@@ -18107,7 +18412,7 @@
           "wake-words"
         ],
         "summary": "Create Wake Word",
-        "description": "Register a new wake word in the ``recording`` status. The slug is\nderived from the name (``wake_slug``: ``voice_slug``, never a Windows\ndevice name, which no satellite would sync) and is the load-bearing\nruntime identifier; a name OR slug collision raises ``IntegrityError`` \u2192\n409.",
+        "description": "Register a new wake word in the ``recording`` status. The slug is\nderived from the name (``household_slug``: ``wake_slug``, never a Windows\ndevice name, which no satellite would sync) and is the load-bearing\nruntime identifier; a name OR slug collision raises ``IntegrityError`` \u2192\n409.",
         "operationId": "create_wake_word_api_wake_words_post",
         "requestBody": {
           "content": {
@@ -30187,10 +30492,10 @@
                   "type": "null"
                 }
               ],
-              "description": "The thumbnail's cache key: makes the answer immutable",
+              "description": "The thumbnail's cache key, or the `v` a list gave with the file: makes the answer immutable",
               "title": "V"
             },
-            "description": "The thumbnail's cache key: makes the answer immutable"
+            "description": "The thumbnail's cache key, or the `v` a list gave with the file: makes the answer immutable"
           }
         ],
         "responses": {
@@ -36242,6 +36547,19 @@
             "type": "array",
             "maxItems": 16,
             "title": "Follow Internet"
+          },
+          "plugin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plugin"
           }
         },
         "type": "object",
