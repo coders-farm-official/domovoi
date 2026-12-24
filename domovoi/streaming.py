@@ -944,6 +944,20 @@ CALL_ALARM_TAIL_SEC = 0.5
 # long afterwards a wake-word recording does not hold the line back.
 ALARM_CANCEL_WAIT_SEC = 2.0
 ALARM_OVER_RECORDING_SEC = 15.0
+# One sentence of an announcement gets this long to synthesize (Piper has
+# no limit of its own); past it the announcement failed for TTS, not for
+# the satellite.
+ANNOUNCE_SYNTH_TIMEOUT_SEC = 30.0
+# Said after the timer or reminder that took the place of a command.
+ALARM_LOST_COMMAND_LINE = "I didn't hear your request. Please say it again."
+# That line is dropped if the alarm hasn't got through this long after.
+ALARM_LOST_LINE_KEEP_SEC = 120.0
+# In a call, the dropped capture's microphone stays off the far end until the
+# satellite says the capture ended; never longer than this.
+ALARM_DROPPED_MUTE_SEC = 30.0
+# How long after a wake-word recording's last clip the satellite is asked
+# for the ones a timer spoiled (its clip loop ends 0.6 s after that clip).
+WAKE_REASK_DELAY_SEC = 1.5
 
 #: How long a line about a call waits for a room that is busy.
 CALL_LINE_WAIT_SEC = 20.0
@@ -1230,6 +1244,12 @@ class WakeRecordingState:
     clip_seconds: float
     target_count: int
     clips_written: int = 0
+    # The clips of the request now running that arrived, and how many of
+    # them a timer spoiled (they are asked for again, `_count_clip`).
+    # ``batch`` 0: the first request, of `target_count`.
+    batch: int = 0
+    clips_in: int = 0
+    clips_spoiled: int = 0
     # Takes APPEND (2026-11): the number the next clip is written under.
     # 0 = work it out from the folder at the first clip
     # (wake_clip_quality.next_clip_number: after the highest clip there).
@@ -2332,6 +2352,18 @@ class StreamSession:
         # A timer or reminder interrupted a wake-word recording at this time
         # (`make_way_for_alarm`); 0 when none has.
         self._alarm_over_recording_at: float = 0.0
+        # A timer dropped a command capture here (`make_way_for_alarm`),
+        # until the next one: its stray `noisy_capture` is not answered; the
+        # satellite is still owed an end to that turn; and the person has
+        # not yet been told the command was not heard.
+        self._timer_took_capture: bool = False
+        self._timer_owes_reply: bool = False
+        self._timer_owes_line: bool = False
+        self._timer_took_at: float = 0.0
+        # In a call: the dropped capture is still arriving, not to be relayed.
+        self._timer_mic_muted_until: float = 0.0
+        # Announcement sentences being synthesized right now.
+        self._announce_synths: int = 0
         # ── Conversational chat mode (Feature 8) ─────────────────────
         # In-memory mirror of sessions.context["conversational_mode"], refreshed
         # at the top of every turn so the tool bridge + watchdog can read it
@@ -2802,7 +2834,7 @@ class StreamSession:
             if gate > -120.0 and _pcm_dbfs(data) < gate:
                 return
             self._dropin_last_audio = asyncio.get_running_loop().time()
-            if now < self._call_mic_muted_until:
+            if now < max(self._call_mic_muted_until, self._timer_mic_muted_until):
                 return  # an alarm is being said in this room
             if self._neighbour_speaking(now):
                 return  # another satellite here is answering someone
@@ -4726,6 +4758,10 @@ class StreamSession:
         if t == "utterance_start":
             self._dup_capture = False
             self._dropped_followup_utt = None
+            # Speaking again: nothing to say about a command a timer took.
+            self._timer_took_capture = False
+            self._timer_owes_reply = self._timer_owes_line = False
+            self._timer_mic_muted_until = 0.0
             if self.dropin_peer is not None and ctrl.get("trigger") == "followup":
                 # A follow-up listen during a call (a question's flag left
                 # armed on the satellite from before the call): the call
@@ -4806,6 +4842,9 @@ class StreamSession:
             # — never the unknown-type error, which ends the turn on a Pi.
             self._on_speech_hint(t, ctrl)
             return
+        if t in ("utterance_end", "noisy_capture"):
+            # The capture a timer dropped is over on the satellite.
+            self._timer_mic_muted_until = 0.0
         if t == "utterance_end":
             if self._dup_capture:
                 self._dup_capture = False
@@ -4825,6 +4864,14 @@ class StreamSession:
                     # other device with the bare end that answers a blank
                     # capture.
                     self._dropped_followup_utt = None
+                    if self._timer_owes_reply and self._announce_lock.locked():
+                        return  # the timer being said is the answer
+                    if self._timer_took_capture and self.dropin_peer is None:
+                        # Outside a call the alarm itself was the answer:
+                        # anything more would cut into it.
+                        await self._end_turn_taken_by_timer()
+                        return
+                    self._timer_owes_reply = False
                     if self._needs_reply_release():
                         await self._release_reply_wait_in_call()
                     else:
@@ -4860,8 +4907,12 @@ class StreamSession:
             # never route it.
             if trigger == "wake_clip":
                 rec = self.wake_recording
-                if rec is not None and not self._alarm_spoiled_clip(rec):
-                    await self._save_wake_clip(pcm)
+                if rec is not None:
+                    spoiled = self._alarm_spoiled_clip(rec)
+                    if not spoiled:
+                        await self._save_wake_clip(pcm)
+                    if isinstance(rec, WakeRecordingState):
+                        self._count_clip(rec, spoiled)
                 return
             # Exactly which frame was the last word, when that can be known,
             # and whether this utterance's early transcript covers it.
@@ -5105,6 +5156,12 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
+            if self._timer_took_capture and not self.utterance_active:
+                # The capture a timer dropped, ending as too noisy (the
+                # timer itself, into its mic): no apology over the timer.
+                if not self._announce_lock.locked():
+                    await self._end_turn_taken_by_timer()
+                return
             # Pi-side noise-gate auto-tune detected an unusually loud
             # capture and bailed before sending utterance_end. We don't
             # have audio worth transcribing — instead, kick a static
@@ -8890,29 +8947,48 @@ class StreamSession:
             return "capturing"
         return None
 
-    async def make_way_for_alarm(self) -> bool:
+    async def make_way_for_alarm(self, *, over_call: bool = False) -> bool:
         """A timer or reminder has waited long enough
         (domovoi/timer_delivery.py): stop what is in its way, so the
         `announce` that follows goes out. A call is not ended here
         (``over_call``). False when the reply being made will not stop.
+        ``AnnounceNotStarted``, with nothing touched, when `announce` would
+        refuse this device anyway (a call, or it takes no announcements).
 
-        A live command capture is thrown away unheard, so the alarm's own
-        words are never taken for a command. A wake-word recording carries
-        on; the clip the line lands in is not kept. Audio already queued on
-        the satellite can't be recalled: the line plays after it."""
+        A live command capture is ended on the satellite and thrown away
+        unheard, so the alarm's own words are never taken for a command;
+        the person is told after the alarm. A wake-word recording carries
+        on; a clip the line lands in is asked for again. Audio already
+        queued on the satellite can't be recalled: the line plays after
+        it."""
+        if not self.abilities.allows("announce_after_session_end"):
+            raise AnnounceNotStarted(
+                f"room {self.room_id} did not declare announcements",
+                reason="unsupported",
+            )
+        if self._room_has_call() and (
+            not over_call or (self.dropin_peer is not None and self._dropin_awaiting_ready)
+        ):
+            raise AnnounceNotStarted(f"room {self.room_id} is in a call", reason="in_call")
         now = time.monotonic()
         if self.wake_recording is not None:
             self._alarm_over_recording_at = now
         if self.utterance_active and self._utterance_trigger != "wake_clip":
-            if self.dropin_peer is not None:
-                # As a call taking the mic does: its utterance_end is
-                # answered without a turn.
-                self._dropped_followup_utt = self._utt_id or "?"
+            # A capture that went quiet with no utterance_end is over
+            # already, and another device's duplicate was never a command:
+            # neither is anything the person needs telling about.
+            # In a call a Wi-Fi gap is not the end of a command.
+            fresh = (self._quiet_capture_over_sec() if self.dropin_peer is not None
+                     else ANNOUNCE_CAPTURE_FRESH_SEC)
+            live = now - self._last_audio_at < fresh and not self._dup_capture
+            utt = self._utt_id
             log.info("room %s: command capture dropped for a timer", self.room_id)
             self.utterance_active = False
             self.audio_buf.clear()
+            self.dropped_overflow = False
             self._utterance_trigger = None
             self._utterance_in_call = False
+            self._commit_on = False
             self._spec_on = False
             self._pause_detector = None
             self._discard_speculation()
@@ -8920,6 +8996,22 @@ class StreamSession:
             self._fastlane = fast_lane.close(self._fastlane)
             if self.owner_claim is not None:
                 wake_claims.arbiter(self.ws.app).forget(self)
+            if live:
+                self._timer_took_capture = True
+                self._timer_owes_reply = self._timer_owes_line = True
+                self._dropped_followup_utt = utt if utt is not None else "?"
+                if self.dropin_peer is not None:
+                    # The rest of the sentence is not for the far end.
+                    self._timer_mic_muted_until = now + ALARM_DROPPED_MUTE_SEC
+                self._timer_took_at = now
+                if self._capture_control and utt is not None:
+                    try:
+                        await asyncio.wait_for(
+                            self._safe_send_text({"type": "end_capture", "utt": utt}),
+                            ALARM_CANCEL_WAIT_SEC,
+                        )
+                    except TimeoutError:
+                        return False  # its socket takes nothing: stuck
         self._followup_hold_until = 0.0
         self._cut_announcement()
         task = self._response_task
@@ -8930,6 +9022,44 @@ class StreamSession:
         self._cut_room_speech()
         await asyncio.wait({task}, timeout=ALARM_CANCEL_WAIT_SEC)
         return task.done()
+
+    async def _end_turn_taken_by_timer(self) -> None:
+        """The satellite whose command a timer dropped is still waiting for
+        that turn, and no announcement is going to end it: end it here."""
+        if not self._timer_owes_reply:
+            return
+        self._timer_owes_reply = False
+        if self.dropin_peer is not None and self._needs_reply_release():
+            await self._release_reply_wait_in_call()
+            return
+        await self._safe_send_text({
+            "type": "response_end", "interrupted": False, "expect_followup": False,
+        })
+
+    def _count_clip(self, rec: WakeRecordingState, spoiled: bool) -> None:
+        """The satellite counts every clip it sends as recorded, so once it
+        has sent all it was asked for, ask again for the ones a timer
+        spoiled: the take ends with as many as were wanted."""
+        rec.clips_in += 1
+        rec.clips_spoiled += spoiled
+        if rec.clips_in < (rec.batch or rec.target_count) or not rec.clips_spoiled:
+            return
+        rec.batch, rec.clips_in, rec.clips_spoiled = rec.clips_spoiled, 0, 0
+        _detached(self._ask_for_clips(rec, rec.batch), name=f"wake-reask-{self.room_id}")
+
+    async def _ask_for_clips(self, rec: WakeRecordingState, count: int) -> None:
+        await asyncio.sleep(WAKE_REASK_DELAY_SEC)
+        if self.wake_recording is not rec:
+            return  # stopped meanwhile
+        log.info("wake recording: asking %s for %d more clip(s) in place of ones "
+                 "a timer spoiled", self.room_id, count)
+        await self._safe_send_text({
+            "type": "start_wake_recording",
+            "wake_word_id": rec.wake_word_id,
+            "slug": rec.slug,
+            "clip_seconds": rec.clip_seconds,
+            "target_count": count,
+        })
 
     def _alarm_spoiled_clip(self, rec: WakeRecordingState) -> bool:
         """Whether the wake-word clip arriving now was being recorded while
@@ -9070,8 +9200,43 @@ class StreamSession:
                 text, defer_to_capture, voice, pi_action, pi_action_arg, kind, question,
                 over_call,
             )
+        except AnnounceInterrupted:
+            if kind == "alarm":
+                self._timer_owes_reply = self._timer_owes_line = False
+            raise
+        except BaseException:
+            # Nothing was said: don't leave the satellite waiting. The line
+            # about its command stays owed for the next try.
+            if kind == "alarm":
+                await self._end_turn_taken_by_timer()
+            raise
+        else:
+            if kind == "alarm":
+                self._timer_owes_line = False
+                if self.dropin_peer is not None:
+                    # A line on the call path has no response frames.
+                    await self._end_turn_taken_by_timer()
+                self._timer_owes_reply = False
         finally:
             self._announce_callers -= 1
+
+    async def _synth_for_announce(
+        self, tts: Any, text: str, engine: Any, voice: Any,
+    ) -> bytes:
+        """``tts.synthesize`` with a time limit, counted while it runs: the
+        timer delivery does not take that time for a stuck satellite."""
+        self._announce_synths += 1
+        try:
+            return await asyncio.wait_for(
+                tts.synthesize(text, engine=engine, voice=voice),
+                ANNOUNCE_SYNTH_TIMEOUT_SEC,
+            )
+        finally:
+            self._announce_synths -= 1
+
+    @property
+    def announce_synthesizing(self) -> bool:
+        return self._announce_synths > 0
 
     async def _announce(
         self,
@@ -9109,6 +9274,9 @@ class StreamSession:
 
             tts = get_tts_client()
             sentences = _split_sentences(text) or [text]
+            if (kind == "alarm" and self._timer_owes_line
+                    and time.monotonic() - self._timer_took_at < ALARM_LOST_LINE_KEEP_SEC):
+                sentences = [*sentences, ALARM_LOST_COMMAND_LINE]
             # Announce in this room's own voice, like its normal responses.
             a_engine, a_voice = await resolve_voice(
                 voice or self.ws.app.state.satellite_voice.get(self.room_id)
@@ -9118,7 +9286,7 @@ class StreamSession:
                 return
             try:
                 first_pcm, sr = _wav_to_pcm(
-                    await tts.synthesize(sentences[0], engine=a_engine, voice=a_voice)
+                    await self._synth_for_announce(tts, sentences[0], a_engine, a_voice)
                 )
             except Exception as e:
                 log.warning("intercom: TTS synth failed for room=%s: %s", self.room_id, e)
@@ -9264,7 +9432,7 @@ class StreamSession:
         for i, sentence in enumerate(sentences):
             try:
                 part, sr = _wav_to_pcm(
-                    await tts.synthesize(sentence, engine=a_engine, voice=a_voice)
+                    await self._synth_for_announce(tts, sentence, a_engine, a_voice)
                 )
             except Exception as e:  # noqa: BLE001
                 log.warning("intercom: TTS synth failed for room=%s: %s", self.room_id, e)
@@ -9372,7 +9540,7 @@ class StreamSession:
         for sentence in sentences[1:]:
             try:
                 pcm, _sr = _wav_to_pcm(
-                    await tts.synthesize(sentence, engine=a_engine, voice=a_voice)
+                    await self._synth_for_announce(tts, sentence, a_engine, a_voice)
                 )
             except Exception as e:
                 log.warning(

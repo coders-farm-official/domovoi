@@ -218,6 +218,52 @@ def test_the_nat_lab_runs_as_root_from_hash_pinned_core_imports() -> None:
     assert "fh-natlab" in jobs["ci-ok"]["needs"]
 
 
+def test_the_pytest_shards_run_the_python_houses_run() -> None:
+    """A bug only CPython 3.14 had went unseen while CI tested 3.12: the six
+    shards run the installers' Python and the server lock, one more job runs
+    3.13 (Pi satellites, the Friend Houses containers), and both gate
+    `ci passed`."""
+    job = _ci()["jobs"]["python"]
+    matrix = job["strategy"]["matrix"]
+    manifest = (REPO_ROOT / "scripts" / "linux" / "provision-manifest.conf").read_text(encoding="utf-8")
+    shipped = re.search(r"^python_version=(\d+\.\d+)\.", manifest, re.M).group(1)
+    assert matrix["shard"] == [1, 2, 3, 4, 5, 6] and matrix["python"] == [shipped]
+    assert shipped.replace(".", "") in "requirements-linux-py314.lock"
+    assert matrix["include"] == [{"shard": "satellites-friends", "python": "3.13"}]
+    (setup,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/setup-python@")]
+    assert setup["with"]["python-version"] == "${{ matrix.python }}"
+    assert job["if"] == "needs.changes.outputs.code == 'true'"
+    assert "python" in _ci()["jobs"]["ci-ok"]["needs"]
+
+
+def test_the_313_job_takes_friend_houses_and_the_quick_satellite_tests() -> None:
+    from scripts.dev import ci_shard
+
+    job = _ci()["jobs"]["python"]
+    assert any("ci_shard.py --satellites-friends" in str(s.get("run", "")) for s in job["steps"])
+    files = [Path(p) for p in (
+        "domovoi/tests/test_friend_shares.py", "domovoi/tests/test_fh_direct_wire.py",
+        "domovoi/tests/test_admin.py", "satellite/tests/test_quick.py",
+        "satellite/tests/test_new.py", "satellite/tests/test_slow.py")]
+    times = {"satellite/tests/test_quick.py": 3.0, "satellite/tests/test_slow.py": 90.0,
+             "domovoi/tests/test_friend_shares.py": 90.0}
+    assert [f.name for f in ci_shard.satellites_friends(files, times)] == [
+        "test_friend_shares.py", "test_fh_direct_wire.py", "test_quick.py", "test_new.py"]
+
+
+def test_lock_stanzas_takes_pins_with_their_hashes() -> None:
+    from scripts.dev.lock_stanzas import stanzas
+
+    lock = "# head\na-b==1 \\\n    --hash=sha256:aa\n    # via x\nc==2 \\\n    --hash=sha256:cc\n"
+    assert stanzas(lock, ["A_b"]) == "a-b==1 \\\n    --hash=sha256:aa\n"
+    with pytest.raises(ValueError, match="nope"):
+        stanzas(lock, ["c", "nope"])
+    real = (REPO_ROOT / "requirements.lock").read_text(encoding="utf-8")
+    ci = CI_YML.read_text(encoding="utf-8")
+    names = re.search(r"lock_stanzas\.py requirements\.lock ([\w -]+?) >", ci).group(1).split()
+    assert "--hash=sha256:" in stanzas(real, names)
+
+
 def test_scorecard_sees_the_fuzzer() -> None:
     """OpenSSF Scorecard's Fuzzing check finds Python fuzzing by a *.py file
     with a line matching ``import atheris`` (checks/raw/fuzzing.go)."""

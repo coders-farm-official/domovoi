@@ -29,11 +29,13 @@ The pieces:
   just finished) are honoured for ``timer_announce_busy_wait_sec``. A busy
   room is never skipped: after ``timer_announce_max_wait_sec`` it is
   interrupted (``StreamSession.make_way_for_alarm``: the reply or other
-  announcement is stopped, an open command capture is thrown away unheard,
-  a wake-word recording carries on without the clip the line lands in) and
-  told. A satellite that is stuck (it cannot be interrupted, or the line
-  does not go out within ``ANNOUNCE_STUCK_SEC``) is passed over for another
-  speaker of the same room; with none, its connection is closed once and
+  announcement is stopped, an open command capture is ended and thrown away
+  unheard, with a line after the alarm saying so, a wake-word recording
+  asks again for the clip the line lands in) and told. A device that would
+  refuse the line anyway is left alone. A satellite that is stuck (it cannot
+  be interrupted, or the line does not go out within ``ANNOUNCE_STUCK_SEC``,
+  speech synthesis not counted: that fails as TTS) has its connection closed
+  and another speaker of the same room says it; with none,
   the line is said when it comes back. A call is its own case: the fire
   waits ``CALL_WAIT_SEC`` for it to end, then is said over it
   (``announce(over_call=True)``), and time spent in a call does not count
@@ -1405,7 +1407,7 @@ class TimerDelivery:
         errors pass through."""
         if interrupt:
             make_way = getattr(sess, "make_way_for_alarm", None)
-            if make_way is not None and not await make_way():
+            if make_way is not None and not await make_way(over_call=over_call):
                 raise _Stuck
         extra = {"over_call": True} if over_call else {}
         # defer_to_capture: a capture, a call or a wake-word recording that
@@ -1416,9 +1418,15 @@ class TimerDelivery:
         )
         task.add_done_callback(_retrieve)
         try:
-            done, _ = await asyncio.wait({task}, timeout=ANNOUNCE_STUCK_SEC)
-            if not done:
-                raise _Stuck
+            # Only time the satellite can be blamed for counts: speech being
+            # synthesized has its own limit and fails as TTS.
+            waited, step = 0.0, min(1.0, ANNOUNCE_STUCK_SEC / 5)
+            while not task.done():
+                done, _ = await asyncio.wait({task}, timeout=step)
+                if not done and not getattr(sess, "announce_synthesizing", False):
+                    waited += step
+                    if waited >= ANNOUNCE_STUCK_SEC:
+                        raise _Stuck
             task.result()
         finally:
             if not task.done():
@@ -1600,6 +1608,8 @@ class TimerDelivery:
                         self._coming.discard((fid, room_id))
                         await self._finish(fire, room_id, "spoken", "other_speaker",
                                            line, retry_until=_end_budget())
+                        # Fresh for the next one, not waited on again.
+                        await self._reset_satellite(room_id, sess)
                         return
                     if back_by is None:
                         await _release("stuck", False)

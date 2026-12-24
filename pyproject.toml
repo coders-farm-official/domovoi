@@ -12,8 +12,8 @@ requires-python = ">=3.11"
 # only once the owner opts in (DOMOVOI_USE_LOCK=1); otherwise, and on any
 # other Python, an update resolves within these floors from the index,
 # unchecked (docs/SECURITY_PRIVACY.md, "Uploads and dependencies").
-# `requirements.lock` is the test suite's set (Python 3.12, with `dev`), not a
-# deployment's; both locks are regenerated as docs/CONTRIBUTING.md says.
+# `requirements.lock` is the development set (Python 3.12, with `dev`), not a
+# deployment's (CI's pytest shards install the Linux lock, on 3.14); both locks are regenerated as docs/CONTRIBUTING.md says.
 dependencies = [
     "fastapi>=0.115",
     # Direct floor on the ASGI toolkit fastapi builds on (fastapi's own

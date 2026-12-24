@@ -2,6 +2,7 @@
 
     python scripts/dev/ci_shard.py 3 6     # the files of shard 3 of 6, one per line
     python scripts/dev/ci_shard.py --summary 6   # every shard's file count and weight
+    python scripts/dev/ci_shard.py --satellites-friends     # the 3.13 job's files
     python scripts/dev/ci_shard.py --record DIR [DIR ...]   # new timings
 
 Every test file under the ``testpaths`` in pyproject.toml (pytest's default
@@ -87,6 +88,26 @@ def times_from_junit(dirs: list[Path], repo: Path = REPO) -> dict[str, float]:
     return {name: round(statistics.median(v), 1) for name, v in sorted(runs.items())}
 
 
+#: A satellite test file heavier than this stays out of the Python 3.13 job.
+REDUCED_SATELLITE_SECONDS = 30.0
+
+
+def satellites_friends(files: list[Path], times: dict[str, float] | None = None) -> list[Path]:
+    """The Python 3.13 job's files (ci.yml): every Friend Houses and
+    fast-transfer test, and the satellite tests except the slow ones, so the
+    job takes about as long as one shard. A file with no recorded time is in.
+    The six shards run every file."""
+    times = recorded_times() if times is None else times
+    out = []
+    for f in files:
+        name = f.as_posix()
+        if name.startswith(("domovoi/tests/test_friend_", "domovoi/tests/test_fh_")):
+            out.append(f)
+        elif name.startswith("satellite/tests/") and times.get(name, 0.0) <= REDUCED_SATELLITE_SECONDS:
+            out.append(f)
+    return out
+
+
 def shards(files: list[Path], n: int, repo: Path = REPO) -> list[list[Path]]:
     """``files`` split into ``n`` lists of about equal weight (seconds)."""
     if n < 1:
@@ -110,7 +131,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="which shard (1-based) and how many shards")
     ap.add_argument("--record", type=Path, nargs="+", metavar="DIR",
                     help="rewrite ci_shard_times.json from these runs' JUnit reports")
+    ap.add_argument("--satellites-friends", action="store_true", help="list the Python 3.13 job's files")
     args = ap.parse_args(argv)
+    if args.satellites_friends:
+        for f in satellites_friends(test_files()):
+            print(f.as_posix())
+        return 0
     if args.record:
         times = times_from_junit(args.record)
         if not times:
