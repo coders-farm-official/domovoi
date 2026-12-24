@@ -2956,6 +2956,12 @@ details. Who sees the problems follows the same setting as Home's rows.
   that fixes it ("open rooms").
 - "the Domovoi server isn't answering": an admin presses **Restart the
   core** on that row. See [Restarting](#node:restart).
+- "AI was stopped because this computer ran out of memory" (or "Part of
+  Domovoi was stopped…"): it shows for a week. An admin can turn AI off in
+  [Settings → Chat & AI → Models](#settings/models), or use a computer with
+  more memory. A Linux server limits Domovoi's memory so that this happens
+  instead of the whole computer freezing.
+  [More detail](docs/FAQ.md#can-domovoi-run-my-computer-out-of-memory)
 - **Containers:** Domovoi watches the containers it runs. If one goes
   missing, stops, or is replaced from outside Domovoi, it opens an
   incident and shows a banner. A sign of tampering pauses risky changes
