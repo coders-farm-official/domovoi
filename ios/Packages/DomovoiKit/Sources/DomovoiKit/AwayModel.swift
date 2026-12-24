@@ -66,6 +66,12 @@ public final class AwayChatController {
     public private(set) var pqTick = 0
 
     public private(set) var chatOpen = false
+    /// The chat on screen is the one for messages written away and still
+    /// unsent, opened while the phone is at home (the home chat list shows
+    /// them). The engine runs for it over Tor as it does away, so a "Send
+    /// now" goes with the message's own client id to the same house (the
+    /// house's 24-hour memory of ids applies); nothing is sent by opening it.
+    public private(set) var unsentAtHome = false
     public private(set) var atHome = true
     public private(set) var active = true
     /// An `away.leave` is on its way: the engine runs for it.
@@ -139,8 +145,14 @@ public final class AwayChatController {
     /// The away link's call requests, while a session exists.
     public var callLink: (any AwayCallSignalling)? { client }
 
-    /// The engine may run now.
-    public var wanted: Bool { (((chatOpen || leaving || callsWanted) && active) || callInProgress) && awayPath }
+    /// The engine may run now. Away: for the chat, a leave, calls. At home:
+    /// only for the unsent chat (``chatOpenedForUnsentAtHome()``), and only
+    /// while there are keys.
+    public var wanted: Bool {
+        let away = (((chatOpen || leaving || callsWanted) && active) || callInProgress) && awayPath
+        let unsentHome = chatOpen && unsentAtHome && active && atHome && enrolment != nil
+        return away || unsentHome
+    }
 
     /// Whether the engine is running (a session exists).
     public var running: Bool { session != nil }
@@ -169,8 +181,17 @@ public final class AwayChatController {
         reconcile()
     }
 
+    /// The unsent chat is open at home: the engine runs for it (see
+    /// ``unsentAtHome``). A phone with no keys for this house has no engine.
+    public func chatOpenedForUnsentAtHome() {
+        unsentAtHome = true
+        chatOpen = true
+        reconcile()
+    }
+
     public func chatClosed() {
         chatOpen = false
+        unsentAtHome = false
         reconcile()
     }
 

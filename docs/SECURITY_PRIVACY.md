@@ -4209,7 +4209,10 @@ storage, which is left out of every backup. Each is kept for the house and
 chat it was for; at most 50 messages and 5 pictures are kept, each for 7
 days. A kept message is **never sent by itself**: it shows as not sent,
 after the app was closed too, until the person taps **Send now** (or **Send
-all**), and it goes with the id it first had. After 23 hours it says "May
+all**), and it goes with the id it first had. At home the chat list shows
+the same "not sent" line; opening it reaches the house the way chat from
+away does (over Tor, not the home network), so the id and the house's
+24-hour memory of it still apply, and nothing is sent by opening it. After 23 hours it says "May
 already be in the chat", and **Send all** leaves it out. A kept message is
 removed when the person deletes it, when the house answers that chat is
 off, and when the house is forgotten, chat from away is turned off **on this

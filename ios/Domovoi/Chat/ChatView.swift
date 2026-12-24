@@ -105,6 +105,11 @@ struct ChatView: View {
 
     @State private var chat: ChatModel?
 
+    /// The "Not sent" line that was opened: messages written away that never
+    /// reached the house, opened here at home over the away link
+    /// (``AwayChatView/atHomeOpening``).
+    @State private var unsentOpen: AwayUnsentChat?
+
     /// `onAppear`/`onDisappear`, for ``FilesView``'s reason: this screen is
     /// inside the workspace's `NavigationStack`, so a pushed destination
     /// fires `onDisappear` while this view stays in the hierarchy.
@@ -112,7 +117,9 @@ struct ChatView: View {
 
     var body: some View {
         Group {
-            if let chat {
+            if let open = unsentOpen {
+                AwayChatView(model: model, onBack: { unsentOpen = nil }, atHomeOpening: open)
+            } else if let chat {
                 // **The assistant item's one hook into Chat** (M1): the phone
                 // as a second place. ``AssistantPlaceSwitch`` draws the place
                 // picker and either this screen or the phone's own list — and
@@ -281,12 +288,49 @@ struct ChatView: View {
             // The head of the screen is not a list of things, so it carries
             // no separators.
             .listRowSeparator(.hidden)
+            unsentLines(chat)
             Section {
                 rows(chat)
             }
         }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// One line per chat with messages written away that never reached the
+    /// house (the away list's line, here at home). Tapping one opens that chat
+    /// over the away link, where the messages were written; nothing is sent by
+    /// that. A phone with no away keys for this house has no link: the line
+    /// says so and does not open.
+    @ViewBuilder
+    private func unsentLines(_ chat: ChatModel) -> some View {
+        if !chat.unsentChats.isEmpty {
+            Section {
+                ForEach(chat.unsentChats) { unsent in
+                    Button {
+                        if model.away.enrolled { unsentOpen = unsent }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(AwayStrings.unsentLine(count: unsent.count, title: unsent.title))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.errInk)
+                            Text(unsent.preview)
+                                .font(.caption)
+                                .foregroundStyle(Color.fgMuted)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                }
+                Text(model.away.enrolled ? AwayStrings.unsentHint : AwayStrings.unsentNotSetUpHint)
+                    .font(.caption)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var header: some View {

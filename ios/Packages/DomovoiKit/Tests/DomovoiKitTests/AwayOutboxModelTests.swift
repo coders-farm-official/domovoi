@@ -78,7 +78,7 @@ final class AwayOutboxModelTests: XCTestCase {
 
     /// A chat as the app has it, for `phone`'s kept messages. `open`: chat 5, or a new chat when nil.
     private func rig(_ phone: Phone = Phone(), link: HouseLink = HouseLink(), open: Int64? = 5, keys: AwayKeyStore = AwayKeyStore(),
-                     shared: Locked<Bool> = Locked(false)) -> Rig {
+                     shared: Locked<Bool> = Locked(false), atHome: Bool = false) -> Rig {
         let waits = ManualWaits()
         let store = InMemoryShellStore(serverURL: Self.server, token: "household-abc")
         let container = AppContainer(store: store, vault: TokenVault(items: InMemoryKeychain()), lock: HouseholdLock(),
@@ -89,8 +89,10 @@ final class AwayOutboxModelTests: XCTestCase {
         let m = ChatModel(in: container, deviceID: "ios-1", pins: ChatPinBook(place: SavedStateBox()), wait: waits.sleeper,
                           nowMs: { [phone] in phone.clock }, sharedScreen: { shared.withLock { $0 } })
         m.awayJitter = { 1 }
-        m.useAway(link)
-        if let open { m.open(thread: open, title: "shopping") } else { m.startNewChat() }
+        if !atHome {
+            m.useAway(link)
+            if let open { m.open(thread: open, title: "shopping") } else { m.startNewChat() }
+        }
         return Rig(phone: phone, container: container, link: link, waits: waits, model: m)
     }
 
@@ -630,5 +632,121 @@ final class AwayOutboxModelTests: XCTestCase {
         r.container.personScope.update(PersonIdentity(server: Self.server, token: "household-abc"))
         let back = await awayEventually { r.model.unsentChats.count == 1 }
         XCTAssertTrue(back)
+    }
+
+    // MARK: at home
+
+    func testAtHomeTheListShowsTheLineForAHouseWithKeptNotes() async {
+        let phone = await killedWithTwo()
+        // The home chat: no away link at all.
+        let r = rig(phone, atHome: true)
+        r.model.start()
+        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        XCTAssertTrue(shown)
+        XCTAssertFalse(r.model.onAway)
+        XCTAssertEqual(r.model.unsentChats.first?.count, 2)
+        XCTAssertEqual(r.model.unsentChats.first?.chatID, 5)
+        XCTAssertEqual(r.link.attempts.count, 0, "listing sends nothing")
+    }
+
+    func testAtHomeAHouseWithNothingKeptShowsNoLine() async {
+        // Never anything kept: no line.
+        let empty = rig(Phone(), atHome: true)
+        empty.model.start()
+        await idle(empty)
+        XCTAssertTrue(empty.model.unsentChats.isEmpty)
+        // Kept, then gone (sent, deleted or wiped): the line goes with it.
+        let phone = await killedWithTwo()
+        let r = rig(phone, atHome: true)
+        r.model.start()
+        let shown = await awayEventually { r.model.unsentChats.count == 1 }
+        XCTAssertTrue(shown)
+        r.kept.forget(Self.server)
+        let gone = await awayEventually { r.model.unsentChats.isEmpty }
+        XCTAssertTrue(gone)
+    }
+
+    func testAtHomeOpeningTheLineOpensTheAwayConversationAndSendsNothing() async {
+        let phone = await killedWithTwo()
+        let r = rig(phone, atHome: true)
+        r.model.start()
+        _ = await awayEventually { r.model.unsentChats.count == 1 }
+        // What the screen does once the engine's link is up: follow it, then open the line.
+        guard let line = r.model.unsentChats.first else { return XCTFail("no line") }
+        r.model.useAway(r.link)
+        r.model.openUnsent(line)
+        let shown = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        XCTAssertTrue(shown)
+        XCTAssertTrue(r.model.onAway)
+        XCTAssertEqual(r.model.transcript.messages.map(\.content), ["first note", "second note"])
+        r.model.awayTrigger(.activation, headerFailed: false)
+        await idle(r)
+        XCTAssertEqual(r.link.attempts.count, 0, "opening it at home never sends")
+    }
+
+    func testAtHomeSendNowSendsTheKeptNoteUnderItsOriginalClientIdExactlyOnce() async {
+        let phone = await killedWithTwo()
+        let ids = phone.store().forHouse(Self.server).sorted { $0.queuedAt < $1.queuedAt }.map(\.clientId)
+        let link = HouseLink()
+        link.up = true
+        let r = rig(phone, link: link, atHome: true)
+        r.model.start()
+        _ = await awayEventually { r.model.unsentChats.count == 1 }
+        guard let line = r.model.unsentChats.first else { return XCTFail("no line") }
+        r.model.useAway(link)
+        r.model.openUnsent(line)
+        _ = await awayEventually { r.model.transcript.messages.filter { $0.notSent != nil }.count == 2 }
+        let first = mine(r.model, "first note")!
+        XCTAssertTrue(r.model.retryUnsent(first))
+        let done = await awayEventually { link.delivered == ["first note"] && !r.model.sending }
+        XCTAssertTrue(done)
+        XCTAssertEqual(link.attempts.map(\.id), [ids[0]], "its own id, sent once")
+        // Send all sends the one left, under its own id; the first is not sent again.
+        XCTAssertTrue(r.model.sendAll())
+        let all = await awayEventually { link.delivered == ["first note", "second note"] && !r.model.sending }
+        XCTAssertTrue(all)
+        XCTAssertEqual(link.attempts.map(\.id), ids)
+        await idle(r)
+        let left = await kept(r)
+        XCTAssertEqual(left, [])
+    }
+
+    // MARK: the engine at home
+
+    private func enrolled() async -> (AwayKeyStore, AwayChatController, OrderedTransport) {
+        let house = FakeAwayHouse()
+        let keys = AwayKeyStore()
+        keys.keep(await fakeEnrolment(house: house, server: Self.server))
+        let transport = OrderedTransport(house: house)
+        let c = AwayChatController(keys: keys, transport: transport, version: "1.6.0", server: { Self.server },
+                                   stopDelay: 0.05)
+        return (keys, c, transport)
+    }
+
+    func testAtHomeTheEngineRunsOnlyForTheUnsentChatAndStopsWhenItCloses() async {
+        let (_, c, _) = await enrolled()
+        XCTAssertTrue(c.atHome)
+        // The ordinary away chat is not for home.
+        c.chatOpened()
+        XCTAssertFalse(c.running)
+        c.chatClosed()
+        // The unsent chat is: it gets a link and a connection.
+        c.chatOpenedForUnsentAtHome()
+        XCTAssertTrue(c.running)
+        XCTAssertNotNil(c.link)
+        let ready = await awayEventually { c.phase == .ready }
+        XCTAssertTrue(ready)
+        c.chatClosed()
+        let stopped = await awayEventually { !c.running }
+        XCTAssertTrue(stopped, "closing it at home stops the engine at once")
+    }
+
+    func testAtHomeAPhoneWithoutKeysHasNoEngineForIt() async {
+        let keys = AwayKeyStore()
+        let c = AwayChatController(keys: keys, transport: OrderedTransport(house: FakeAwayHouse()), version: "1.6.0",
+                                   server: { Self.server })
+        c.chatOpenedForUnsentAtHome()
+        XCTAssertFalse(c.running)
+        XCTAssertNil(c.link)
     }
 }
