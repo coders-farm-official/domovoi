@@ -372,7 +372,9 @@ SECURITY_TIER_ROUTES = [
     # ...and "Turn off and free the space": two settings off, Docker's
     # image and volume removed.
     ("core", "POST", "/v1/admin/wake/trainer/disable"),
+    ("core", "POST", "/v1/admin/held-off/dismiss"),
     ("web", "POST", "/api/wake-words/trainer/disable"),
+    ("web", "POST", "/api/config/held-off/dismiss"),
     # "Delete all listening history" (V051, Up next P1, 2026-11-12):
     # everyone's songs, the household's too, like "Delete all voice history".
     ("web", "POST", "/api/music/listens/delete-all"),

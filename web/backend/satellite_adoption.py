@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from domovoi import lan_address
+from domovoi import lan_address, off_switches
 from domovoi.config import settings as core_settings
 from satellite import provisioning_protocol as proto
 
@@ -43,6 +43,7 @@ from web.backend.api.files_security import (
     drive_token,
     removable_drives_visible,
 )
+from web.backend.domovoi_client import get_cached_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -227,7 +228,11 @@ async def snapshot_pending() -> list[dict[str, Any]]:
     time-stripped-stable so the realtime differ only fires on real
     changes."""
     global _cache_at, _cache_value
-    if not core_settings.satellite_adoption_enabled:
+    # The core's live value: this process's copy is what .env said at boot.
+    if off_switches.held("satellite_adoption_enabled") is False:
+        return []
+    live = (get_cached_snapshot() or {}).get("satellite_adoption_enabled")
+    if not (live if isinstance(live, bool) else core_settings.satellite_adoption_enabled):
         return []
     if not removable_drives_visible() and _scan_dirs_override() is None:
         # The SCAN_DIRS dev harness still works here: it reads plain

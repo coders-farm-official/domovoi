@@ -16,6 +16,16 @@ a way that would otherwise get reported as a bug.
   …?"). The words you said stay in the house: LRCLIB gets a guessed title and
   artist (a title can be a line of the song). With the AI switch off there
   are no guesses. It needs three words or more and may take a few seconds.
+
+* **Off switches work when the settings file can't be written** (a full or
+  read-only disk). Turning something off, or choosing something safer or
+  quieter (internet: No, Friend Houses, calls, AI), now takes effect at once;
+  Settings says it isn't saved and Domovoi keeps trying. It stays off through
+  a restart where Domovoi could note it down (it says when it couldn't), and
+  Restart asks first. If a restart did put one back, Health says which until an
+  admin dismisses it. Turning things on still needs the save.
+* **The memory extractor switch** (Settings → Advanced → Workers) applies at
+  once; it used to need a restart.
 * **Friendships that were never completed are cleared up.** If you accept a
   request the other house has since taken back, or that expired, your house
   notices it can't deliver the answer (3 days if refused, 14 if their house is
