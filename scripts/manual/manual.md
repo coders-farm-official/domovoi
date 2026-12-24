@@ -978,10 +978,9 @@ see [Chat on the phone](#node:phone-chat).
   [Settings → System → Chat from away](#settings/away-chat) has a **Calls from
   away** card. It says whether phones can call rooms from away, and if not, the
   thing to fix first. No phone needs to be set up to see it.
-- **App, from away: a message that didn't get home**: the Android app keeps it
-  on the phone for 7 days, even if the app is closed or the phone restarts.
-  Chat's list says "not sent"; open it and tap **Send now**, or **Delete**. It
-  is never sent by itself after the app was closed.
+- **App: a message that couldn't reach the house** is kept on the phone for
+  up to 7 days and shows as **Not sent**, at home or away; it goes only when
+  you tap **Send now** or **Send all**.
 
 **If something's wrong**
 

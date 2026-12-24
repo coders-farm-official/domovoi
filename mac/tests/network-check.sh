@@ -56,7 +56,7 @@ L() { sudo -n -u _domovoi /usr/bin/env LIMA_HOME="$LIMA_HOME" HOME="$AS/home" PA
     echo "default routes:"; L ip -4 route show default
     echo "fence:"; L sudo nft list table inet domovoi_vm_guard
     echo "lan.json:"; L cat /var/lib/domovoi-mac/lan.json
-    echo "the core reads:"; L sudo -u domovoi sh -c 'cd /opt/domovoi && set -a && . domovoi/.env && set +a && .venv/bin/python -c "from domovoi import lan_address; print(lan_address.host_lan_ipv4())"'
+    echo "the core reads:"; L sudo -u domovoi sh -c 'cd /opt/domovoi && .venv/bin/python -c "from domovoi import lan_address; print(lan_address.host_lan_ipv4())"'
     echo "client addresses the dashboard and core saw (last 15):"
     L sudo journalctl -u domovoi-web -u domovoi-core -n 400 --no-pager -o cat | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]+ - "[A-Z]+ [^"]*"' | tail -n 15
     echo "media changes the core was told about (last 10):"

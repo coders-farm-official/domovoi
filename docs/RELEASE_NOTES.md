@@ -6,6 +6,12 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **A settings save that can't be written changes nothing.** Domovoi used to
+  apply the new values at once and lose them at the next restart; now it says
+  they weren't saved. A setting's text is limited to 4096 characters.
+* **Two satellites in one room:** one whose answer to the wake word arrived
+  late no longer leaves the server waiting on it. Existing satellites need
+  "Upgrade satellite".
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with
   "couldn't be drawn for printing".
 
