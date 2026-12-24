@@ -374,7 +374,7 @@ def length_line(sp: Spoken) -> str:
 async def load(rel: str, root: Path | None = None) -> Spoken:
     """The document at ``rel`` (Documents-relative) made speakable. Raises
     :class:`ReadRefused` with what to say when it can't be read."""
-    from domovoi import doc_extract
+    from domovoi import doc_extract, doc_sandbox
     from domovoi.doc_extract import runner
     from domovoi.printing import lookup
 
@@ -400,6 +400,9 @@ async def load(rel: str, root: Path | None = None) -> Spoken:
         from domovoi.doc_qa import notes as doc_notes
 
         said = str(e)
+        if said in (doc_sandbox.BUSY_MESSAGE, doc_sandbox.DOWN_MESSAGE):
+            # Not this document's fault (and not a file path to read aloud).
+            raise ReadRefused("I can't open documents right now. Try again in a moment.") from None
         if said == doc_notes.NO_TEXT_SCANNED:
             raise ReadRefused("That document is a scan with no text in it, so I can't read it aloud.") from None
         if said == doc_notes.NO_TEXT:

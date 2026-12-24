@@ -3596,7 +3596,12 @@ nothing a document does to the worker gets the next one read without the
 lock. When they don't (three tries), the unit is turned off, documents are
 read as before and the update card says why. If it stops working between two
 restarts, the document says so and, after three in a row, so does the update
-card; a restart checks it again.
+card; a restart checks it again. While that check runs (some seconds after
+an update or restart) a document waits for it.
+
+The sheet editor's own worker (opening and saving a workbook) is memory- and
+time-capped, and gets no settings from the server's environment, but it is
+**not** in this document sandbox: it runs as the service user.
 
 **What it does not cover.** Where the units are not installed or can't work
 (a native Windows or macOS development run, Docker development, a system

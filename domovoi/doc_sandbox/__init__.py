@@ -29,6 +29,7 @@ import logging
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -57,6 +58,18 @@ DOWN_MESSAGE = ("Documents can't be opened right now. Restart Domovoi from Setti
 TROUBLE_AFTER = 3
 TROUBLE_ENV = "DOMOVOI_DOCWORKER_TROUBLE"  # tests
 
+#: What a person is told while the installer's check outlasts the wait.
+BUSY_MESSAGE = "Domovoi is still starting up. Try again in a moment."
+#: Present while doc-sandbox.sh is checking the unit (a few seconds after an
+#: update or restart): a required job waits for it instead of failing.
+CHECKING_PATH = "/run/domovoi-docworker.checking"
+CHECKING_ENV = "DOMOVOI_DOCWORKER_CHECKING"  # with SOCKET_ENV: tests
+CHECK_WAIT_SEC = 90.0
+#: A flag older than this was left by a script that was killed.
+CHECK_FLAG_MAX_AGE_SEC = 900.0
+#: A worker ended by one of these was stopped from outside (serve.py).
+_STOPPED = (-15, -2, -1)
+
 #: Set by the installer's check (__main__): never fall back.
 checking = False
 
@@ -65,8 +78,12 @@ class SandboxDown(Exception):
     """The locked-down unit is required and could not do the job; ``str()``
     is a sentence for people."""
 
-    def __init__(self) -> None:
-        super().__init__(DOWN_MESSAGE)
+    def __init__(self, message: str = DOWN_MESSAGE) -> None:
+        super().__init__(message)
+
+
+class _Fault(Exception):
+    """The unit, not the document, failed a job."""
 
 #: What a worker run by the service user itself still gets from the
 #: environment: enough to start Python and find fonts, no settings.
@@ -106,6 +123,33 @@ def required() -> bool:
         return False
     path = _marker()
     return bool(path) and os.path.exists(path)
+
+
+def _check_running() -> bool:
+    path = os.environ.get(CHECKING_ENV, "") if SOCKET_ENV in os.environ else CHECKING_PATH
+    if not path:
+        return False
+    try:
+        return time.time() - os.stat(path).st_mtime < CHECK_FLAG_MAX_AGE_SEC
+    except OSError:
+        return False
+
+
+async def _wait_for_check() -> None:
+    """While the installer checks the unit its socket is off: wait for it.
+    Raises :class:`SandboxDown` when that takes longer than a job may wait."""
+    deadline = time.monotonic() + CHECK_WAIT_SEC
+    while required() and _check_running():
+        if time.monotonic() > deadline:
+            raise SandboxDown(BUSY_MESSAGE)
+        await asyncio.sleep(0.25)
+
+
+def _checked_at() -> float:
+    try:
+        return os.stat(_marker()).st_mtime
+    except OSError:
+        return 0.0
 
 
 def _trouble_file() -> Path:
@@ -250,6 +294,39 @@ async def _exchange(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
     return int(reply.get("rc", -1))
 
 
+async def _run_once(worker: str, send: Mapping[str, Path], receive: Mapping[str, tuple[Path, int]],
+                    timeout: float, bind: Mapping[str, str]) -> int | None:
+    path = socket_path()
+    conn = await _connect(path) if path is not None else None
+    if conn is None:
+        if checking or required():
+            raise _Fault("it is not answering")
+        return None
+    reader, writer = conn
+    try:
+        present = {n: Path(p) for n, p in send.items() if Path(p).exists()}
+        rc = await asyncio.wait_for(
+            _exchange(reader, writer, worker, present, bind, receive), timeout=timeout)
+    except asyncio.TimeoutError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as e:
+        log.warning("the locked-down document worker failed a job: %s", type(e).__name__)
+        if checking or required():
+            raise _Fault("it stopped answering (%s)" % type(e).__name__) from None
+        return -1
+    finally:
+        # Closing ends the unit's worker, if it is still running.
+        writer.close()
+    if rc == NOT_STARTED or rc in _STOPPED:
+        if checking or required():
+            raise _Fault("its worker did not load" if rc == NOT_STARTED else "its worker was stopped")
+        return -1
+    # A crash (another signal) is the document's: neither trouble nor proof.
+    if rc >= 0 and required():
+        _count_success()
+    return rc
+
+
 async def run(worker: str, *, send: Mapping[str, Path], receive: Mapping[str, tuple[Path, int]],
               timeout: float, bind: Mapping[str, str] | None = None) -> int | None:
     """One job in the locked-down unit.
@@ -263,35 +340,22 @@ async def run(worker: str, *, send: Mapping[str, Path], receive: Mapping[str, tu
     what happened, as with a local worker), or None when there is no unit to
     take the job and the caller may run it. Raises :class:`SandboxDown` when
     the unit is :func:`required` and could not do the job, and
-    :class:`asyncio.TimeoutError` when the job runs over ``timeout``."""
-    path = socket_path()
-    conn = await _connect(path) if path is not None else None
-    if conn is None:
-        if checking or required():
-            _down("it is not answering")
-        return None
-    reader, writer = conn
-    try:
-        present = {n: Path(p) for n, p in send.items() if Path(p).exists()}
-        rc = await asyncio.wait_for(
-            _exchange(reader, writer, worker, present, bind or {}, receive), timeout=timeout)
-    except asyncio.TimeoutError:
-        raise
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as e:
-        log.warning("the locked-down document worker failed a job: %s", type(e).__name__)
-        if checking or required():
-            _down("it stopped answering (%s)" % type(e).__name__)
-        return -1
-    finally:
-        # Closing ends the unit's worker, if it is still running.
-        writer.close()
-    if rc == NOT_STARTED:
-        if checking or required():
-            _down("its worker did not load")
-        return -1
-    if required():
-        _count_success()
-    return rc
+    :class:`asyncio.TimeoutError` when the job runs over ``timeout``.
+
+    While the installer is checking the unit a required job waits, and one
+    the check cut off is run once more."""
+    for attempt in (1, 2):
+        await _wait_for_check()
+        before = _checked_at()
+        try:
+            return await _run_once(worker, send, receive, timeout, bind or {})
+        except _Fault as e:
+            # Only root makes a check happen, so no document can earn a
+            # second try this way.
+            if attempt == 1 and not checking and (_check_running() or _checked_at() != before):
+                continue
+            _down(str(e))
+    return None  # not reached
 
 
 def _down(why: str) -> None:

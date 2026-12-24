@@ -14,8 +14,10 @@
 # (domovoi/doc_sandbox). When they can't on this system it takes the marker
 # away, turns the socket off (documents are then read by the service user, as
 # before) and exits 3. When an earlier worker can't be stopped, nothing was
-# proven either way: the marker stays as it was and it exits 4. The reason is
-# the last line.
+# proven either way: with a marker it stays and it exits 4; without one the
+# socket stays off and it exits 3. The reason is the last line. On success
+# the last line is "installed", "in place", or "shared" when the jobs only
+# went through without being kept apart from each other.
 set -u
 
 SOCKET=domovoi-docworker.socket
@@ -23,6 +25,9 @@ TEMPLATE=domovoi-docworker@.service
 CHECK_SOCKET=domovoi-docworker-check.socket
 CHECK_TEMPLATE=domovoi-docworker-check@.service
 CHECK_PATH=/run/domovoi-docworker-check.sock
+# While it is there a job waits for the check instead of failing
+# (domovoi/doc_sandbox, CHECKING_PATH).
+CHECKING=/run/domovoi-docworker.checking
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 UNITS=/etc/systemd/system
 REPO="" VENV="" SVC=""
@@ -82,9 +87,12 @@ turn_off() {
 # Nothing was proven either way: the lock stays as it was.
 fighting() {
   systemctl stop "$CHECK_SOCKET" >/dev/null 2>&1 || true
-  systemctl enable --now "$SOCKET" >/dev/null 2>&1 || true
-  printf '%s\n' "an earlier document worker could not be stopped, so the lock was not checked again; restart Domovoi once more"
-  exit 4
+  if [ -f /etc/domovoi/doc-sandbox.required ]; then
+    systemctl enable --now "$SOCKET" >/dev/null 2>&1 || true
+    printf '%s\n' "an earlier document worker could not be stopped, so the lock was not checked again; restart Domovoi once more"
+    exit 4
+  fi
+  die "an earlier document worker could not be stopped, so the locked-down account was not set up; restart Domovoi once more"
 }
 
 # put UNIT TEXT: the unit file, replaced in one step when it differs. A
@@ -109,6 +117,7 @@ try_units() {
   put "$CHECK_SOCKET" "${socket_text//\/run\/domovoi-docworker.sock/$CHECK_PATH}" \
     && put "$CHECK_TEMPLATE" "$unit_text" || return 1
   systemctl daemon-reload || { WHY="systemd did not reload"; return 1; }
+  : >"$CHECKING" && chmod 0644 "$CHECKING"
   # Stopped for the check (a changed socket unit is only read by a socket
   # started again).
   systemctl stop "$SOCKET" "$CHECK_SOCKET" >/dev/null 2>&1 || true
@@ -140,7 +149,9 @@ try_thrice() {
 }
 
 install_units() {
+  local shared=0
   CHANGED=0 WHY=""
+  trap 'rm -f /run/domovoi-docworker.checking' EXIT
   FAIL_OFF=1
   [ -x "$VENV/bin/python" ] || die "there is no Python in $VENV"
   [ -f "$REPO/domovoi/doc_sandbox/serve.py" ] || die "this code has no document worker"
@@ -154,12 +165,15 @@ install_units() {
       mkdir -p /etc/domovoi && : >/etc/domovoi/doc-sandbox.unsupported
       die "it did not work on this system: ${WHY:-the check could not run}"
     fi
+    shared=1
   fi
   rm -f /etc/domovoi/doc-sandbox.unsupported
   # Rewritten each time: failures noted before this moment no longer count.
   mkdir -p /etc/domovoi && : >/etc/domovoi/doc-sandbox.required \
     && chmod 0644 /etc/domovoi/doc-sandbox.required || die "/etc/domovoi could not be written"
-  if [ "$CHANGED" = 1 ]; then echo "installed"; else echo "in place"; fi
+  if [ "$shared" = 1 ]; then echo "shared"
+  elif [ "$CHANGED" = 1 ]; then echo "installed"
+  else echo "in place"; fi
 }
 
 remove_units() {

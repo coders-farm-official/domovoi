@@ -170,6 +170,90 @@ async def test_once_required_a_job_is_never_worked_around(monkeypatch, tmp_path)
 
 
 @linux_only
+async def test_a_stopped_worker_is_the_units_fault_and_a_crash_is_not(monkeypatch, tmp_path):
+    marker = tmp_path / "required"
+    marker.write_text("")
+    monkeypatch.setenv(doc_sandbox.REQUIRED_ENV, str(marker))
+    monkeypatch.setenv(doc_sandbox.TROUBLE_ENV, str(tmp_path / "trouble"))
+    for rc, stopped in ((-15, True), (-11, False), (-9, False)):
+        sock = tmp_path / f"s{-rc}"
+        monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(sock))
+        server = await _fake_unit(sock, {"ready": True}, b'{"rc": %d, "files": []}\n' % rc)
+        async with server:
+            if stopped:
+                with pytest.raises(doc_sandbox.SandboxDown):
+                    await doc_sandbox.run("read", send={}, receive={}, timeout=5)
+            else:
+                assert await doc_sandbox.run("read", send={}, receive={}, timeout=5) == rc
+
+
+@linux_only
+async def test_a_job_waits_for_the_check_and_one_it_cut_off_runs_again(monkeypatch, tmp_path):
+    marker, flag, sock = tmp_path / "required", tmp_path / "checking", tmp_path / "s"
+    marker.write_text("")
+    flag.write_text("")
+    for name, path in ((doc_sandbox.REQUIRED_ENV, marker), (doc_sandbox.CHECKING_ENV, flag),
+                       (doc_sandbox.TROUBLE_ENV, tmp_path / "trouble"), (doc_sandbox.SOCKET_ENV, sock)):
+        monkeypatch.setenv(name, str(path))
+    monkeypatch.setattr(doc_sandbox, "CHECK_WAIT_SEC", 0.3)
+    with pytest.raises(doc_sandbox.SandboxDown, match="Try again in a moment"):
+        await doc_sandbox.run("read", send={}, receive={}, timeout=5)
+
+    monkeypatch.setattr(doc_sandbox, "CHECK_WAIT_SEC", 10.0)
+    ok = await _fake_unit(tmp_path / "ok", {"ready": True}, b'{"rc": 0, "files": []}\n')
+
+    async def finish_check():
+        await asyncio.sleep(0.4)
+        (tmp_path / "ok").rename(sock)
+        flag.unlink()
+
+    async with ok:
+        task = asyncio.ensure_future(finish_check())
+        assert await doc_sandbox.run("read", send={}, receive={}, timeout=5) == 0
+        await task
+
+    # Cut off by a check that started meanwhile: once more, after it.
+    calls = []
+
+    async def once(*_a):
+        calls.append(1)
+        if len(calls) == 1:
+            flag.write_text("")
+            asyncio.get_running_loop().call_later(0.3, flag.unlink)
+            raise doc_sandbox._Fault("stopped")
+        return 0
+
+    monkeypatch.setattr(doc_sandbox, "_run_once", once)
+    assert await doc_sandbox.run("read", send={}, receive={}, timeout=5) == 0 and len(calls) == 2
+    assert not (tmp_path / "trouble").exists()
+
+
+async def test_a_scan_the_worker_cannot_draw_is_set_aside_not_failed(monkeypatch):
+    from types import SimpleNamespace
+
+    from domovoi.scan_reader import runner as scans
+
+    updates: list[dict] = []
+
+    async def update(_id, **cols):
+        updates.append(cols)
+
+    async def down(*_a, **_k):
+        raise doc_sandbox.SandboxDown()
+
+    monkeypatch.setattr(scans, "_update", update)
+    monkeypatch.setattr(scans, "SANDBOX_RETRY_SEC", 0.0)
+    reader = scans.Runner(vision=object(), ocr_fn=down)
+    monkeypatch.setattr(reader, "_read", down)
+    job = SimpleNamespace(id="abcdef12-0000", attempts=1)
+    for n in range(scans.SANDBOX_TRIES):
+        assert reader.set_aside() == [], n
+        await reader.run_job(job)
+    assert reader.set_aside() == [job.id]
+    assert all(u["state"] == "queued" and u["attempts"] == 0 and u["started_at"] is None for u in updates)
+
+
+@linux_only
 async def test_the_installers_check_never_runs_a_job_here(monkeypatch, tmp_path):
     monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(tmp_path / "gone"))
     monkeypatch.setattr(doc_sandbox, "checking", True)
@@ -226,8 +310,17 @@ def test_both_installers_run_the_helper():
 
 def test_the_check_runs_every_kind_of_job():
     text = (REPO / "domovoi" / "doc_sandbox" / "__main__.py").read_text(encoding="utf-8")
-    for call in ('"txt"', '"xlsx"', '"pdf"', "to_docx(", "render.prepare(", "render.output(", "pages.render("):
+    for call in ('"txt"', '"xlsx"', '"pdf"', '"docx"', '"odt"', '"image"', '"table"', '"markdown"', "to_docx(",
+                 "render.prepare(", "render.output(", "pages.render("):
         assert call in text, call
+
+
+async def test_the_checks_opendocument_file_is_readable(tmp_path):
+    from domovoi.doc_extract import extract
+    from domovoi.doc_sandbox.__main__ import WORD, make_odt
+
+    make_odt(tmp_path / "a.odt")
+    assert WORD in str(extract(tmp_path / "a.odt", "odt")["parts"])
 
 
 def test_the_unit_keeps_numpy_to_one_thread():
@@ -349,6 +442,37 @@ async def test_real_units_read_documents_and_keep_everything_else_shut(monkeypat
         assert again.returncode == 0, again.stdout + again.stderr
         assert instances() == "" and Path(doc_sandbox.REQUIRED_PATH).is_file()
         held.close()
+
+        # An instance stopped in the middle of a job (an update pressed
+        # during a long scan) is the unit's fault, never the document's.
+        many = tmp_path / "many.txt"
+        many.write_text("a line\n" * 6000)
+        with render.Workdir() as w:
+            w.input().write_bytes(many.read_bytes())
+            await render.prepare(w, kind="text", paper=[612, 792], title="t", pages=None, thumbs=False)
+            job = asyncio.ensure_future(render.output(w, format="pwg", pages=None, dpi=600,
+                                                      paper=[612, 792], gray=False))
+
+            def busy() -> str | None:
+                for unit_name in _sudo("systemctl", "list-units", "--no-legend", "--plain", "--state=active",
+                                       "domovoi-docworker@*").stdout.split():
+                    if not unit_name.startswith("domovoi-docworker@"):
+                        continue
+                    main = _sudo("systemctl", "show", "-p", "MainPID", "--value", unit_name).stdout.strip()
+                    if main not in ("", "0") and _sudo("pgrep", "-P", main).returncode == 0:
+                        return unit_name
+                return None
+
+            unit_name = None
+            for _ in range(100):
+                unit_name = await asyncio.to_thread(busy)
+                if unit_name or job.done():
+                    break
+                await asyncio.sleep(0.1)
+            assert unit_name and not job.done(), "the job was over before it could be stopped"
+            await asyncio.to_thread(_sudo, "systemctl", "stop", unit_name)
+            with pytest.raises(render.RenderFailed, match="Restart Domovoi"):
+                await job
 
         # What that same lock lets a compromised worker reach: the unit's own
         # settings, running a probe instead of the worker.

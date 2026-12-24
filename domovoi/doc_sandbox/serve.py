@@ -34,6 +34,12 @@ WORKERS: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 #: The exit code of a worker that could not even load.
 NOT_STARTED = 71
+#: Signals that mean the unit is being stopped, not that a document broke its
+#: worker: no answer is given, so the caller tries again.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT) + ((signal.SIGHUP,) if hasattr(signal, "SIGHUP") else ())
+#: The forked worker's pid while there is one (for :func:`_stopped`).
+_worker: list[int] = []
+
 NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\Z")
 CHUNK = 1024 * 1024
 
@@ -129,10 +135,24 @@ def answer(out, rc: int, d: Path, names: tuple[str, ...], before: dict) -> None:
     out.flush()
 
 
+def _stopped(_signum=None, _frame=None) -> None:
+    """The unit is being stopped: end the worker and hang up without a word.
+    With PrivatePIDs= this process is PID 1, which ignores a signal it has no
+    handler for, and would otherwise answer for the worker that died."""
+    for pid in _worker:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(1)
+
+
 def _child(sock: socket.socket, module: str, d: Path) -> None:
     """The worker, in the forked child; never returns."""
     rc = NOT_STARTED
     try:
+        for sig in STOP_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):  # a library's own error text could quote the file
             os.dup2(null, fd)
@@ -151,10 +171,15 @@ def work(sock: socket.socket, module: str, d: Path) -> int:
     pid = os.fork()
     if pid == 0:
         _child(sock, module, d)
+    _worker[:] = [pid]
     while True:
         done, status = os.waitpid(pid, os.WNOHANG)
         if done:
-            return os.waitstatus_to_exitcode(status)
+            _worker.clear()
+            rc = os.waitstatus_to_exitcode(status)
+            if -rc in STOP_SIGNALS:  # the stop reached the worker first
+                _stopped()
+            return rc
         readable, _w, _x = select.select([sock], [], [], 0.1)
         if readable and not sock.recv(1, socket.MSG_PEEK):
             os.kill(pid, signal.SIGKILL)
@@ -164,6 +189,8 @@ def work(sock: socket.socket, module: str, d: Path) -> int:
 
 def main() -> int:
     set_undumpable()
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, _stopped)
     sock = socket.socket(fileno=os.dup(0))
     rfile, out = sock.makefile("rb"), sock.makefile("wb")
     package = Path(__file__).resolve().parents[1]

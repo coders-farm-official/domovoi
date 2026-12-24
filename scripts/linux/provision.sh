@@ -6712,6 +6712,8 @@ install_doc_sandbox() {
   out=$(printf '%s\n' "$out" | tail -n 1)
   if [ "$rc" -ne 0 ]; then
     warn "documents and printing work, but they are not read in a separate locked-down account: $out"
+  elif [ "$out" = shared ]; then
+    warn "documents are read in the locked-down account, but jobs running at the same moment are not kept apart on this system"
   elif [ "$out" = installed ]; then
     log "installed the locked-down document worker (domovoi-docworker.socket)"
   fi

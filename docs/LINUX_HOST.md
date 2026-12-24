@@ -1698,8 +1698,11 @@ Once the units have worked, a document they can't take fails rather than
 being read without the lock: it says documents can't be opened right now.
 Restart Domovoi from Settings. The restart runs a real job of each kind
 again, and if they no longer work it goes back to reading documents as
-before and says so on the update card. Nothing needs a terminal (the marker
-is `/etc/domovoi/doc-sandbox.required`).
+before and says so on the update card. If only some documents fail and the
+restart's check still passes, an update is how a fix arrives. The last
+resort, for someone with a terminal, is `DOMOVOI_MANAGE_DOC_SANDBOX=0`
+(below) followed by a restart. The marker is
+`/etc/domovoi/doc-sandbox.required`.
 
 Where the units can't work (a system whose systemd can't apply the lock),
 documents and printing carry on as before, read by the service user with a

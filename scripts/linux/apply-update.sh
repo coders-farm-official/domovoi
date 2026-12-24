@@ -3487,6 +3487,9 @@ reconcile_doc_sandbox() {
   elif [ "$rc" -ne 0 ]; then
     add_step doc-sandbox warn "$t0" "$(trunc "Documents and printing still work, but they are not read in a separate locked-down account: $out" 600)"
     log "step doc-sandbox: $out; not fatal, the run goes on"
+  elif [ "$out" = shared ]; then
+    add_step doc-sandbox warn "$t0" "Documents are read in the locked-down account, but on this system jobs running at the same moment are not kept apart from each other"
+    log "step doc-sandbox: without per-job separation"
   elif [ "$out" = installed ]; then
     add_step doc-sandbox ok "$t0" "documents and pages are now read by a separate account with no network and no view of your files or settings"
     log "step doc-sandbox: installed"
