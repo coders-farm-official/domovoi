@@ -168,6 +168,7 @@ extension RoomsModel {
                     let answer = try await HomeApi.announceAllAnswer(client, message: message)
                     guard let self, self.stillHome(epoch) else { return }
                     self.broadcasting = false
+                    self.container.heldAnnouncements.track(answer.held)
                     self.say(announceToast(
                         delivered: answer.announcedTo,
                         afterCall: answer.afterCall,
@@ -216,6 +217,7 @@ extension RoomsModel {
                 guard let self, self.stillHome(epoch) else { return }
                 let reads = self.reads(for: roomID)
                 reads.busy = nil
+                self.container.heldAnnouncements.track(answer.held)
                 self.say(
                     answer.afterCall.contains(roomID)
                         ? HomeToastStrings.roomOnACall(roomID)

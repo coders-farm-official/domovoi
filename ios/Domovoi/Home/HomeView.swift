@@ -537,6 +537,7 @@ struct HomeView: View {
                         model.container.client,
                         message: message
                     )
+                    model.container.heldAnnouncements.track(answer.held)
                     // **The rooms that took it, not the 200**: "a 200 can
                     // still mean dead connections under the server's
                     // active-sessions map".

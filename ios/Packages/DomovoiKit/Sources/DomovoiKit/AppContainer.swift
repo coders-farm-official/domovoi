@@ -534,6 +534,9 @@ public final class AppContainer: Sendable {
     /// all at once when it moves. Not ``identity``, which is the SERVER's key.
     public let personScope = PersonScope()
 
+    /// The watch on announcements held for a call (``HeldAnnouncements``).
+    public let heldAnnouncements: HeldAnnouncements
+
     /// When this phone last saw each room online (``RoomsSeenOnline``): in
     /// memory for the app's life, per server, so Home's "last seen" survives
     /// leaving the screen while the core is down.
@@ -706,6 +709,11 @@ public final class AppContainer: Sendable {
         }
         self.probeClient = graph.probe
         self.client = graph.app
+        self.heldAnnouncements = HeldAnnouncements(
+            client: graph.app,
+            server: { store.serverURL },
+            scope: personScope
+        )
         self.identity = graph.gate
         self.lock = lock
         let adminSession = AdminSession(
