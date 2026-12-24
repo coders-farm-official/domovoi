@@ -204,9 +204,8 @@ async def test_a_routine_line_held_for_a_call_is_not_a_success(quiet):
     await kitchen._end_dropin(ended_by="kitchen")
 
 
-async def test_a_print_failure_waits_for_the_call_and_is_marked_only_when_said(quiet, monkeypatch):
-    app, kitchen, _office = await _in_a_call()
-    _plugin_sees(monkeypatch, kitchen)
+def _print_job(monkeypatch) -> tuple[dict, list[dict]]:
+    """A failed voice job, id 7, and what was written back to it."""
     job = {"id": 7, "source": "voice", "room_id": "kitchen", "error": "Out of paper.",
            "announced": False}
     marked: list[dict] = []
@@ -220,6 +219,13 @@ async def test_a_print_failure_waits_for_the_call_and_is_marked_only_when_said(q
     monkeypatch.setattr(print_jobs.store, "get_job", get_job)
     monkeypatch.setattr(print_jobs.store, "update_job", update_job)
     monkeypatch.setattr(print_jobs, "ANNOUNCE_CALL_RETRY_SEC", 0.02)
+    return job, marked
+
+
+async def test_a_print_failure_waits_for_the_call_and_is_marked_only_when_said(quiet, monkeypatch):
+    app, kitchen, _office = await _in_a_call()
+    _plugin_sees(monkeypatch, kitchen)
+    _job, marked = _print_job(monkeypatch)
     await print_jobs.announce_failure(7)
     await print_jobs.announce_failure(7)   # the next tick: one wait, not two
     await asyncio.sleep(0.1)
@@ -233,6 +239,36 @@ async def test_a_print_failure_waits_for_the_call_and_is_marked_only_when_said(q
     await _until(said)
     assert marked == [{"announced": True}] and len(_lines(kitchen)) == 1
     await _until(lambda: not print_jobs._saying)
+
+
+async def test_a_print_failure_waits_for_a_room_that_is_speaking(quiet, monkeypatch):
+    """Just after a hang-up: no call, but the room isn't free yet."""
+    app = make_app()
+    kitchen = _room(app, "kitchen")
+    _plugin_sees(monkeypatch, kitchen)
+    job, marked = _print_job(monkeypatch)
+    kitchen._response_task = asyncio.create_task(asyncio.sleep(60))
+    await print_jobs.announce_failure(7)
+    await asyncio.sleep(0.1)
+    assert not marked
+    kitchen._response_task.cancel()
+    await _until(lambda: bool(marked))
+    assert len(_lines(kitchen)) == 1
+    await _until(lambda: not print_jobs._saying)
+
+
+async def test_stopping_the_server_logs_what_was_never_said(quiet, monkeypatch, caplog):
+    app, kitchen, _office = await _in_a_call()
+    _plugin_sees(monkeypatch, kitchen)
+    _print_job(monkeypatch)
+    await kitchen.announce("Dinner.", kind="user")
+    await print_jobs.announce_failure(7)
+    await streaming.drop_held_announcements(app)
+    await print_jobs.cancel_retries()
+    assert "NOT said (a person's" in caplog.text and "server stopping" in caplog.text
+    assert "print-say-7 NOT said" in caplog.text
+    assert not app.state.held_announcements and not print_jobs._saying
+    await kitchen._end_dropin(ended_by="kitchen")
 
 
 async def test_a_satellite_that_keeps_waking_cannot_keep_a_call_quiet(quiet, monkeypatch):

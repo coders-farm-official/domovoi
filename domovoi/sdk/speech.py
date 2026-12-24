@@ -207,12 +207,19 @@ class SpeechAPI:
         (domovoi/quiet_hours.py) is not reached: nothing is spoken there,
         then or later. Nor is a room on a call, or still saying what a call
         held back (``room_on_call``)."""
+        reached, _ = await self._announce_reporting(room_id, text)
+        return reached
+
+    async def _announce_reporting(self, room_id: str | None, text: Any) -> tuple[list[str], set[str]]:
+        """:meth:`announce`, with why any room wasn't reached (core only:
+        the ``AnnounceNotStarted`` reasons, ``interrupted`` or ``error``)."""
+        missed: set[str] = set()
         text = await self._said(text)
         if not (text or "").strip():
-            return []
+            return [], missed
         if _active_sessions_provider is None:
             log.debug("speech.announce before binding — no satellites reachable")
-            return []
+            return [], missed
         sessions = _active_sessions_provider() or {}
         if room_id is None:
             targets = list(sessions.values())
@@ -231,8 +238,17 @@ class SpeechAPI:
                 await sess.announce(text, kind="notice", hold=False)
                 reached.append(sess.room_id)
             except Exception as e:  # noqa: BLE001 — per-room isolation
-                log.warning(
-                    "speech.announce (plugin %s) failed for room=%s: %s",
+                reason = getattr(e, "reason", None)
+                if type(e).__name__ == "AnnounceInterrupted":
+                    reason = "interrupted"
+                missed.add(reason or "error")
+                # A busy room is ordinary, and some callers try again
+                # every few seconds.
+                level = (logging.DEBUG if reason == "in_call"
+                         else logging.INFO if reason in ("responding", "capturing")
+                         else logging.WARNING)
+                log.log(
+                    level, "speech.announce (plugin %s) failed for room=%s: %s",
                     self.slug, getattr(sess, "room_id", "?"), e,
                 )
-        return reached
+        return reached, missed

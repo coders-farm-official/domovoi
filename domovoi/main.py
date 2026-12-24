@@ -1316,6 +1316,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from domovoi.wake_preview import shutdown as wake_preview_shutdown
         from domovoi.wake_trainer_setup import shutdown as wake_trainer_setup_shutdown
         from domovoi.friend_houses.service import shutdown as friend_houses_shutdown
+        from domovoi.printing.jobs import cancel_retries as cancel_print_notices
+        from domovoi.streaming import drop_held_announcements
 
         teardown_started = asyncio.get_running_loop().time()
         await lifecycle.run_teardown(
@@ -1342,6 +1344,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                  _STOP_WORKERS_SEC + 1.0),
                 ("core workers", lambda: WORKERS.stop_owner("core", timeout=_STOP_WORKERS_SEC),
                  _STOP_WORKERS_SEC + 1.0),
+                # Lines still waiting for a room are logged as never said.
+                ("held announcements", lambda: drop_held_announcements(app), 1.0),
+                ("print notices", cancel_print_notices, 1.0),
                 # A "Turn on wake-word training" job still building or
                 # downloading: stop its docker child and container.
                 ("wake-word training setup", wake_trainer_setup_shutdown, 3.0),

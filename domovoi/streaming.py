@@ -4408,8 +4408,16 @@ class StreamSession:
         left = WAKE_ACK_BUDGET_SEC - sum(end - start for start, end in spans)
         if left <= 0:
             self._wake_ack_until = 0.0
-            log.warning("room %s: too many wake words; the call here is no longer muted for them",
-                        self.room_id)
+            state = self.ws.app.state
+            warned = getattr(state, "wake_ack_warned", None)
+            if warned is None:
+                warned = state.wake_ack_warned = {}
+            key = getattr(self, "satellite_id", None) or self.room_id
+            last = warned.get(key)
+            if last is None or now - last >= WAKE_ACK_WINDOW_SEC:
+                warned[key] = now
+                log.warning("room %s: too many wake words; the call here is no longer muted for them",
+                            self.room_id)
             return
         self._wake_ack_until = now + min(WAKE_ACK_HOLD_SEC, left)
         spans.append([now, self._wake_ack_until])
@@ -9271,7 +9279,7 @@ class StreamSession:
         # still to come (`_restart_music_after_announce`).
         self._announce_callers += 1
         try:
-            return await self._announce(
+            held = await self._announce(
                 text, defer_to_capture, voice, pi_action, pi_action_arg, kind, question,
                 over_call, during_call, hold,
             )
@@ -9292,6 +9300,7 @@ class StreamSession:
                     # A line on the call path has no response frames.
                     await self._end_turn_taken_by_timer()
                 self._timer_owes_reply = False
+            return held
         finally:
             self._announce_callers -= 1
 
@@ -9501,8 +9510,12 @@ class StreamSession:
         queue = held.get(self.room_id)
         if queue is None:
             queue = held[self.room_id] = deque()
-            _detached(_say_held_announcements(self.ws.app, self.room_id),
-                      name=f"announce-held-{self.room_id}")
+            tasks = getattr(state, "held_announcement_tasks", None)
+            if tasks is None:
+                tasks = state.held_announcement_tasks = {}
+            tasks[self.room_id] = _detached(
+                _say_held_announcements(self.ws.app, self.room_id),
+                name=f"announce-held-{self.room_id}")
         person = extra["kind"] == "user"
         alike = [i for i in queue if (i["extra"]["kind"] == "user") is person]
         if len(alike) >= (HELD_ANNOUNCE_MAX if person else HELD_NOTICE_MAX):
@@ -11206,6 +11219,25 @@ def _held_not_said(room_id: str, item: dict[str, Any], why: str) -> None:
     who = "a person's" if item["extra"]["kind"] == "user" else "a server notice"
     log.warning("intercom: room=%s held announcement NOT said (%s, held %d s): %s",
                 room_id, who, int(time.monotonic() - item["at"]), why)
+
+
+async def drop_held_announcements(app: Any) -> None:
+    """The server is stopping: what is still held is never said, and each
+    line is logged as such."""
+    held = getattr(app.state, "held_announcements", None) or {}
+    tasks = getattr(app.state, "held_announcement_tasks", None) or {}
+    stopping = []
+    for room_id, queue in list(held.items()):
+        for item in queue:
+            _held_not_said(room_id, item, "server stopping")
+        task = tasks.get(room_id)
+        if task is not None and not task.done():
+            task.cancel()
+            stopping.append(task)
+    held.clear()
+    tasks.clear()
+    if stopping:
+        await asyncio.wait(stopping)
 
 
 async def _say_held_announcements(app: Any, room_id: str) -> None:
