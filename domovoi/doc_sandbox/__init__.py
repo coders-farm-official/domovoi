@@ -9,10 +9,12 @@ instance (:mod:`.serve`): a throwaway user, no network, the household's
 folders hidden. The parent sends the bytes over the socket and gets the
 result files back; the worker never opens a file of the house's.
 
-:func:`run` returns None when the unit can't take the job, and the caller
-then runs the worker itself, as before. That is only ever decided BEFORE a
-byte of the document is sent: a document that crashes or hangs the locked
-down worker fails, it is never read again without the lock.
+Once the installer has seen the unit work it leaves a root-owned marker
+(:data:`REQUIRED_PATH`), and from then on a job the unit can't take FAILS:
+a hostile document that breaks the unit must not get the next one read
+without the lock. Without the marker (not installed, or it doesn't work on
+this system, or the check itself) :func:`run` returns None and the caller
+runs the worker itself, as before.
 
 The unit's answers are not trusted: only the file names the caller expects
 are written, each under a size limit.
@@ -34,6 +36,9 @@ log = logging.getLogger(__name__)
 SOCKET_PATH = "/run/domovoi-docworker.sock"
 #: Tests (and nothing else) point this somewhere else.
 SOCKET_ENV = "DOMOVOI_DOCWORKER_SOCKET"
+#: Written by doc-sandbox.sh once a job has been through the unit.
+REQUIRED_PATH = "/etc/domovoi/doc-sandbox.required"
+REQUIRED_ENV = "DOMOVOI_DOCWORKER_REQUIRED"  # with SOCKET_ENV: tests
 #: How long the unit has to start and say it is locked down.
 READY_TIMEOUT_SEC = 30.0
 #: A file handed to a worker is never larger than this (each worker has its
@@ -70,6 +75,14 @@ def socket_path() -> str | None:
     return path if path and os.path.exists(path) else None
 
 
+def required() -> bool:
+    """Whether a job may only run in the unit on this box."""
+    if not sys.platform.startswith("linux"):
+        return False
+    path = os.environ.get(REQUIRED_ENV, "") if SOCKET_ENV in os.environ else REQUIRED_PATH
+    return bool(path) and os.path.exists(path)
+
+
 _warned: set[str] = set()
 #: Why the last job was not taken (for the installer's check).
 last_why = ""
@@ -80,8 +93,7 @@ def _unavailable(why: str) -> None:
     last_why = why
     if why not in _warned:
         _warned.add(why)
-        log.warning("the locked-down document worker didn't take a job (%s); documents are read by the "
-                    "service user as before", why)
+        log.warning("the locked-down document worker didn't take a job (%s)", why)
 
 
 async def _connect(path: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
@@ -100,7 +112,7 @@ async def _connect(path: str) -> tuple[asyncio.StreamReader, asyncio.StreamWrite
             return reader, writer
         if isinstance(hello, dict) and hello.get("why"):
             why = str(hello["why"])[:200]
-    except (OSError, ValueError, asyncio.TimeoutError) as e:
+    except (OSError, ValueError, RecursionError, asyncio.TimeoutError) as e:
         why = "it didn't start (%s)" % type(e).__name__
     except BaseException:
         if writer is not None:
@@ -173,7 +185,7 @@ async def _exchange(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
 
 
 async def run(worker: str, *, send: Mapping[str, Path], receive: Mapping[str, tuple[Path, int]],
-              timeout: float, bind: Mapping[str, str] | None = None) -> int | None:
+              timeout: float, bind: Mapping[str, str] | None = None, check: bool = False) -> int | None:
     """One job in the locked-down unit.
 
     ``send`` names the files the worker finds in its own folder (missing
@@ -183,14 +195,17 @@ async def run(worker: str, *, send: Mapping[str, Path], receive: Mapping[str, tu
 
     Returns the worker's exit code (-1 when it vanished: the result files
     say what happened, as with a local worker), or None when there is no
-    unit to take the job. Raises :class:`asyncio.TimeoutError` when the job
-    runs over ``timeout``."""
+    unit to take the job and the caller may run it (never once the unit is
+    :func:`required`: then -1; ``check`` is the installer asking). Raises
+    :class:`asyncio.TimeoutError` when the job runs over ``timeout``."""
     path = socket_path()
-    if path is None:
-        return None
-    conn = await _connect(path)
+    conn = await _connect(path) if path is not None else None
     if conn is None:
-        return None
+        if check or not required():
+            return None
+        log.error("a document was not read: the locked-down worker is not answering. Restart Domovoi "
+                  "from Settings to have it checked again.")
+        return -1
     reader, writer = conn
     try:
         present = {n: Path(p) for n, p in send.items() if Path(p).exists()}
@@ -198,7 +213,7 @@ async def run(worker: str, *, send: Mapping[str, Path], receive: Mapping[str, tu
             _exchange(reader, writer, worker, present, bind or {}, receive), timeout=timeout)
     except asyncio.TimeoutError:
         raise
-    except (OSError, ValueError, KeyError, TypeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
         log.warning("the locked-down document worker failed a job: %s", type(e).__name__)
         return -1
     finally:

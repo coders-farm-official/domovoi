@@ -3571,22 +3571,29 @@ only the service user can open):
 * a throwaway user (`DynamicUser=`), not the service user and not in the
   `docker` group, with no capabilities and no way to gain any;
 * no network (`PrivateNetwork=`, `IPAddressDeny=any`, Unix sockets only);
-* the program folder shows only the code and the venv, with
+* the program folder shows only the code, the venv and one icon, with
   `domovoi/.env` hidden; home folders (the house's identity key, pairing and
-  settings), media, `/var/lib`, logs, Docker's socket and D-Bus are hidden;
+  settings), media, `/var/lib` and logs are hidden, and `/run` is empty (no
+  Docker, D-Bus or name-resolver socket);
 * system calls limited to an ordinary service's, memory, task and time
   limits.
 
 The document's bytes are sent in over the socket and only the expected
 result files are taken back, each with a size limit. The worker says it is
-locked down before it is sent anything.
+locked down before it is sent anything. Once the installer has seen it work,
+a job it can't take fails: nothing a document does to the worker gets the
+next one read without the lock. Restarting from Settings checks it again,
+and turns it off (with a warning on the update card) if it no longer works.
 
 **What it does not cover.** Where the units are not installed or can't work
 (a native Windows or macOS development run, Docker development, a system
 whose systemd can't apply the lock), the worker runs as the service user as
 before, without the service's environment variables; on a server the update
 card says so. A compromised worker can still make up the results of its own
-job. It has the service user's group, to read the program's code, so files
+job. Jobs running at the same moment share one throwaway user: each has its
+own process numbers on systemd 257 and later, but on older systems (Ubuntu
+24.04 bases) a compromised one may be able to reach another that is just
+starting. It has the service user's group, to read the program's code, so files
 that group may read in folders not listed above stay readable to it, with
 no network to send them over.
 

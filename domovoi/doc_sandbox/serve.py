@@ -50,7 +50,8 @@ def set_undumpable() -> None:
         ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE
 
 
-def not_locked_down(peer_uid: int, env_file: Path, net_dev: Path = Path("/proc/net/dev")) -> str:
+def not_locked_down(peer_uid: int, env_file: Path, net_dev: Path = Path("/proc/net/dev"),
+                    hidden: tuple[Path, ...] = ()) -> str:
     """Why this process is not isolated, or "" when it is."""
     if os.getuid() in (0, peer_uid):
         return "it runs as the service user"
@@ -61,6 +62,10 @@ def not_locked_down(peer_uid: int, env_file: Path, net_dev: Path = Path("/proc/n
         return "its network could not be checked"
     if others:
         return "it can reach the network"
+    # Only the unit's mounts hide these (permissions alone would not).
+    for path in hidden:
+        if os.path.lexists(path):
+            return "it can see files and sockets outside its lock"
     try:
         with open(env_file, "rb") as f:
             if f.read(1):
@@ -148,8 +153,10 @@ def main() -> int:
     set_undumpable()
     sock = socket.socket(fileno=os.dup(0))
     rfile, out = sock.makefile("rb"), sock.makefile("wb")
-    env_file = Path(__file__).resolve().parents[1] / ".env"
-    why = not_locked_down(_peer_uid(sock), env_file)
+    package = Path(__file__).resolve().parents[1]
+    why = not_locked_down(
+        _peer_uid(sock), package / ".env",
+        hidden=(package.parent / "pyproject.toml", Path("/run/dbus"), Path("/run/systemd/resolve")))
     if why:
         _say(out, {"ready": False, "why": why})
         return 0

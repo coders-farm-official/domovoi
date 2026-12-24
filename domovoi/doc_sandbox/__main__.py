@@ -17,7 +17,7 @@ async def check() -> str:
     if doc_sandbox.socket_path() is None:
         return "its socket is not there"
     try:
-        rc = await doc_sandbox.run("check", send={}, receive={}, timeout=90)
+        rc = await doc_sandbox.run("check", send={}, receive={}, timeout=90, check=True)
     except asyncio.TimeoutError:
         return "it took too long to answer"
     if rc is None:

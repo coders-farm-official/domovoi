@@ -4443,6 +4443,8 @@ rollback() {
   if run_step rollback-health wait_healthy; then
     # Back on the previous SHA, whatever loaded before the update loads again.
     run_step rollback-plugins check_plugins || rb_failed rollback-plugins
+    # The units are checked against the code that is back.
+    reconcile_doc_sandbox
   else
     rb_failed rollback-health
   fi

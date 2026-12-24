@@ -1686,12 +1686,17 @@ from anywhere. They are read by short-lived worker processes, and
 * a user systemd makes for the run (`DynamicUser=`), not the service user
   and not in the `docker` group;
 * no network at all;
-* of the program folder only the code and the venv, with `domovoi/.env`
-  hidden; no home folders, media folders, data, logs or Docker socket.
+* of the program folder only the code, the venv and one icon, with
+  `domovoi/.env` hidden; no home folders, media folders, data, logs, and an
+  empty `/run` (so no Docker or other sockets).
 
 The core and the dashboard send the document's bytes over the socket and get
 the results back. `provision.sh` installs the two units, and so does the
 first update on an older install: there is nothing to do by hand.
+
+Once the units have worked, a document they can't take fails rather than
+being read without the lock; a restart from Settings checks them again (the
+marker is `/etc/domovoi/doc-sandbox.required`).
 
 Where the units can't work (a system whose systemd can't apply the lock),
 documents and printing carry on as before, read by the service user with a

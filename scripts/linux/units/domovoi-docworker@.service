@@ -19,26 +19,33 @@ ExecStart=/opt/domovoi/.venv/bin/python -m domovoi.doc_sandbox.serve
 DynamicUser=yes
 SupplementaryGroups=domovoi
 UMask=0077
-# No network at all, and no way back to this socket, Docker or D-Bus.
+# No network at all.
 PrivateNetwork=yes
 IPAddressDeny=any
 RestrictAddressFamilies=AF_UNIX
-# Of the checkout, only the code and the venv, with the settings file hidden;
-# no homes, media, data, logs or other sockets.
+# Of the checkout, only the code, the venv and the icon printed pages carry,
+# with the settings file hidden; no homes, media, data or logs. An empty /run:
+# a socket there is a way out that PrivateNetwork= doesn't close (the name
+# resolver's would send DNS), and Docker's is there too.
 ProtectSystem=strict
 ProtectHome=tmpfs
 TemporaryFileSystem=/opt/domovoi:ro
 BindReadOnlyPaths=/opt/domovoi/domovoi /opt/domovoi/.venv
+BindReadOnlyPaths=-/opt/domovoi/web/static/assets/icon-192.png
+TemporaryFileSystem=/run:ro
 InaccessiblePaths=-/opt/domovoi/domovoi/.env
 InaccessiblePaths=-/srv -/mnt -/media -/run/media -/root
 InaccessiblePaths=-/var/lib -/var/log -/var/backups -/var/cache
 InaccessiblePaths=-/etc/domovoi -/etc/default/domovoi-update
-InaccessiblePaths=-/run/docker.sock -/run/docker -/run/containerd -/run/dbus -/run/systemd/private
-InaccessiblePaths=-/run/domovoi-docworker.sock -/dev/shm -/run/lock
+InaccessiblePaths=-/dev/shm
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateIPC=yes
 ProtectProc=invisible
+# Jobs running at once share the throwaway user: each in its own process
+# numbers, so none can see, signal or read another (systemd 257+; older
+# systemd ignores the line).
+PrivatePIDs=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -58,6 +65,7 @@ SystemCallFilter=~@privileged
 # Limits: the worker caps itself too (domovoi/doc_extract/limits.py).
 MemoryMax=3G
 TasksMax=64
+LimitFSIZE=4G
 RuntimeMaxSec=20min
 TimeoutStopSec=5
 KillMode=control-group

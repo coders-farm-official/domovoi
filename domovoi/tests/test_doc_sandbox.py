@@ -80,6 +80,8 @@ def test_the_unit_refuses_to_work_unlocked(tmp_path):
     assert serve.not_locked_down(other, env_file, lo) == "it can read the settings file"
     env_file.write_text("")
     assert serve.not_locked_down(other, env_file, lo) == ""
+    assert serve.not_locked_down(other, env_file, lo, hidden=(tmp_path / "gone",)) == ""
+    assert "outside its lock" in serve.not_locked_down(other, env_file, lo, hidden=(lo,))
 
 
 async def _fake_unit(path: Path, hello: dict, reply: bytes = b""):
@@ -129,6 +131,22 @@ async def test_only_a_unit_that_never_took_the_job_is_worked_around(monkeypatch,
             await doc_sandbox.run("read", send=send, receive=receive, timeout=0.3)
 
 
+@linux_only
+async def test_once_required_a_job_is_never_worked_around(monkeypatch, tmp_path):
+    marker = tmp_path / "required"
+    marker.write_text("")
+    monkeypatch.setenv(doc_sandbox.REQUIRED_ENV, str(marker))
+    # No socket at all, then a unit that says it is not locked down.
+    monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(tmp_path / "gone"))
+    assert await doc_sandbox.run("read", send={}, receive={}, timeout=5) == -1
+    assert await doc_sandbox.run("check", send={}, receive={}, timeout=5, check=True) is None
+    sock = tmp_path / "s"
+    monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(sock))
+    server = await _fake_unit(sock, {"ready": False, "why": "x"})
+    async with server:
+        assert await doc_sandbox.run("read", send={}, receive={}, timeout=5) == -1
+
+
 @posix_bash
 def test_the_units_are_written_for_this_box():
     def render(unit, repo="/srv/dv", venv="/srv/dv/.venv", user="nobody"):
@@ -148,7 +166,7 @@ def test_the_unit_keeps_its_lock():
     text = (UNITS / "domovoi-docworker@.service").read_text(encoding="utf-8")
     for line in ("DynamicUser=yes", "PrivateNetwork=yes", "IPAddressDeny=any", "ProtectSystem=strict",
                  "ProtectHome=tmpfs", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
-                 "RestrictAddressFamilies=AF_UNIX"):
+                 "RestrictAddressFamilies=AF_UNIX", "TemporaryFileSystem=/run:ro", "PrivatePIDs=yes"):
         assert f"\n{line}\n" in text, line
     assert "docker" not in "".join(l for l in text.splitlines() if l.startswith("SupplementaryGroups="))
     assert "\nSocketMode=0600\n" in (UNITS / "domovoi-docworker.socket").read_text(encoding="utf-8")
@@ -189,6 +207,8 @@ print("env", tried(lambda: (open(repo + "/domovoi/.env").read(1) or (_ for _ in 
 print("home", tried(lambda: open(home_file).read()))
 print("repo-file", tried(lambda: open(repo + "/pyproject.toml").read()))
 print("docker", tried(lambda: socket.socket(socket.AF_UNIX).connect("/run/docker.sock")))
+print("resolver", tried(lambda: os.stat("/run/systemd/resolve")))
+print("dbus", tried(lambda: os.stat("/run/dbus")))
 print("net", tried(lambda: socket.create_connection(("1.1.1.1", 443), 3)))
 print("local", tried(lambda: socket.create_connection(("127.0.0.1", 5432), 3)))
 print("write", tried(lambda: open(repo + "/domovoi/x", "w")))
@@ -218,6 +238,8 @@ async def test_real_units_read_documents_and_keep_everything_else_shut(monkeypat
         got = _sudo("bash", str(SCRIPT), "install", *args)
         journal = _sudo("journalctl", "-n", "60", "--no-pager", "-u", "domovoi-docworker*").stdout
         assert got.returncode == 0, got.stdout + got.stderr + journal
+        assert Path(doc_sandbox.REQUIRED_PATH).is_file()
+        monkeypatch.setenv(doc_sandbox.REQUIRED_ENV, doc_sandbox.REQUIRED_PATH)
         monkeypatch.setenv(doc_sandbox.SOCKET_ENV, doc_sandbox.SOCKET_PATH)
 
         async def not_here(*_a, **_k):
@@ -259,7 +281,7 @@ async def test_real_units_read_documents_and_keep_everything_else_shut(monkeypat
         seen = dict(line.split(" ", 1) for line in probe.stdout.splitlines())
         assert seen.pop("uid", None) not in (None, "0", str(os.getuid())), probe.stdout + probe.stderr
         assert seen.pop("code", None) == "OPEN"
-        assert seen == {k: "shut" for k in ("env", "home", "repo-file", "docker", "net", "local", "write")}, seen
+        assert seen == {k: "shut" for k in ("env", "home", "repo-file", "docker", "resolver", "dbus", "net", "local", "write")}, seen
     finally:
         _sudo("bash", str(SCRIPT), "remove")
         secret.unlink(missing_ok=True)

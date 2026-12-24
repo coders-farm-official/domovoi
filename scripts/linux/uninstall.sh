@@ -68,7 +68,8 @@ UNITS=(domovoi-web.service domovoi-core.service domovoi-db.service domovoi-updat
 # go too: a new install decides the number afresh.
 INTEGRATION_FILES=(/etc/sudoers.d/domovoi-restart /etc/sudoers.d/domovoi-update
   /etc/systemd/system/docker.service.d/50-domovoi-media.conf
-  /etc/systemd/journald.conf.d/50-domovoi.conf '/etc/systemd/system/domovoi-docworker@.service')
+  /etc/systemd/journald.conf.d/50-domovoi.conf '/etc/systemd/system/domovoi-docworker@.service'
+  /etc/domovoi/doc-sandbox.required)
 INTEGRATION_DIRS=(/usr/local/lib/domovoi-cache-trim /usr/local/lib/domovoi-fh-firewall /usr/local/lib/domovoi-update
   /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel /var/lib/domovoi-cache-trim)
 # Domovoi's records and settings outside the home: kept with the data,
