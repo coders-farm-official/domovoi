@@ -1613,6 +1613,10 @@ const QueueTab = ({ rooms, nowPlaying, npError, npLoading = false, fire, room: p
   (typeof useQueueFollow === 'function' ? useQueueFollow : () => {})(playingRef,
     playingAt >= 0 ? (order || queue.items)[playingAt].song_id : null, playingAt, dragFrom);
 
+  // Casting to this room, the player bar shows an edit made here at once.
+  const playback = typeof usePlayback === 'function' ? usePlayback() : null;
+  const tellPlayer = () => { if (playback && playback.rereadRoom) playback.rereadRoom(room); };
+
   // No rooms is three states: now-playing hasn't answered yet, it came
   // back empty (nothing provisioned) or it never came back at all.
   if (!room) {
@@ -1676,6 +1680,7 @@ const QueueTab = ({ rooms, nowPlaying, npError, npLoading = false, fire, room: p
         song_ids: [item.song_id], device_id: deviceId,
       });
       fire(`removed "${item.title || 'track'}"`);
+      tellPlayer();
       refresh();
     } catch (e) {
       refused('remove', e);
@@ -1689,6 +1694,7 @@ const QueueTab = ({ rooms, nowPlaying, npError, npLoading = false, fire, room: p
     try {
       await roomPlayEntry(room, item.song_id, send);
       fire(`playing "${item.title || 'track'}" in ${room}`);
+      tellPlayer();
       refresh();
     } catch (e) {
       refused('play', e);

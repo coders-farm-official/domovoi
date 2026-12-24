@@ -73,6 +73,7 @@ import com.domovoi.app.player.CoverArt
 import com.domovoi.app.player.LyricsResult
 import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.PlayTarget
+import com.domovoi.app.player.roomCoverPath
 import com.domovoi.app.player.showsLive
 import com.domovoi.app.ui.components.CoverImage
 import com.domovoi.app.ui.components.Pill
@@ -211,7 +212,8 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
             val controls: @Composable () -> Unit = {
                 Column {
                     // ── Now playing header ────────────────────────────────
-                    SheetHead(current, isRemote, target, remote?.title, remote?.artist, remote?.state)
+                    val roomCover = room?.let { r -> roomCoverPath(queue, remote?.takeIf { it.roomId == r.roomId }) }
+                    SheetHead(current, isRemote, target, remote?.title, remote?.artist, remote?.state, roomCover)
                     // ── Seek ──────────────────────────────────────────────
                     SheetSeek(current, isRemote)
                     // ── Transport ─────────────────────────────────────────
@@ -387,15 +389,18 @@ private fun SheetHead(
     remoteTitle: String?,
     remoteArtist: String?,
     remoteState: String?,
+    roomCover: String?,
 ) {
     val app = LocalApp.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        // On this phone the box is always there, so the title never moves,
-        // and it keeps the last song's picture until this one's has loaded.
-        if (!isRemote) {
-            CoverImage(CoverArt.model(current?.coverPath, app.api::absolute), 56.dp, holdLast = true)
-            Spacer(Modifier.width(14.dp))
-        }
+        // The box is always there, so the title never moves, and it keeps the
+        // last song's picture until this one's has loaded. Casting, it is the
+        // room's song.
+        CoverImage(
+            CoverArt.model(if (isRemote) roomCover else current?.coverPath, app.api::absolute),
+            56.dp, holdLast = true,
+        )
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 (if (isRemote) remoteTitle else current?.title) ?: "nothing playing",

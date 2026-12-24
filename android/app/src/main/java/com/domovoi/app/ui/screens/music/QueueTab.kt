@@ -244,6 +244,8 @@ internal fun rememberRoomQueue(
                         if (app.prefs.serverUrl.value != at || sel.room != r) return@onSuccess
                         done(it)?.let(toast)
                         queueState.refresh()
+                        // Casting there, the player shows it without waiting.
+                        app.player.rereadRoom(r)
                     }
                     .onFailure {
                         if (app.prefs.serverUrl.value == at) toast("$failLabel failed: ${apiErrorText(it)}")

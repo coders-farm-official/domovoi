@@ -914,6 +914,18 @@ const PlaybackProvider = ({ children }) => {
   // newest applied (or before a row was picked) is dropped.
   const roomReadRef = React.useRef({ asked: 0, applied: 0 });
   const rereadRoomRef = React.useRef(() => {});
+  // A button for the room: readings asked before the press, or before the
+  // room had done it, are not shown; then it is read once at once.
+  const dropRoomReads = () => { roomReadRef.current.applied = roomReadRef.current.asked; };
+  const rereadRoom = React.useCallback((roomId) => {
+    if (targetRef.current.kind !== 'room' || targetRef.current.roomId !== roomId) return;
+    dropRoomReads();
+    rereadRoomRef.current();
+  }, []);
+  const roomDid = (verb, roomId) => {
+    dropRoomReads();
+    apiPost(`/api/music/${verb}/${encodeURIComponent(roomId)}`).then(() => rereadRoom(roomId)).catch(() => {});
+  };
   const stationRef = React.useRef(null);        // { uid, file }: a cast station's stream
   // While casting, everything shown is the song in the room's reading.
   const roomNp = target.kind === 'room' && remoteNp && remoteNp.room_id === target.roomId ? remoteNp : null;
@@ -1671,18 +1683,18 @@ const PlaybackProvider = ({ children }) => {
   }, [queue, loadAndPlay, target]);
 
   function play() {
-    if (target.kind === 'room') { apiPost(`/api/music/resume/${encodeURIComponent(target.roomId)}`).catch(() => {}); return; }
+    if (target.kind === 'room') { roomDid('resume', target.roomId); return; }
     const el = activeEl();
     if (el) { el.play().then(() => setStatus('playing')).catch(() => {}); }
     else if (current) loadAndPlay(current);
   }
   function pause() {
-    if (target.kind === 'room') { apiPost(`/api/music/pause/${encodeURIComponent(target.roomId)}`).catch(() => {}); return; }
+    if (target.kind === 'room') { roomDid('pause', target.roomId); return; }
     const el = activeEl();
     if (el) { el.pause(); setStatus('paused'); saveSpokenPosition(true); }
   }
   function stop() {
-    if (target.kind === 'room') { apiPost(`/api/music/stop/${encodeURIComponent(target.roomId)}`).catch(() => {}); setStatus('stopped'); return; }
+    if (target.kind === 'room') { roomDid('stop', target.roomId); setStatus('stopped'); return; }
     const g = graphRef.current;
     if (g) g.els.forEach((el) => { try { el.pause(); } catch {} });
     ListenLog.close();
@@ -1711,10 +1723,7 @@ const PlaybackProvider = ({ children }) => {
     // While casting: the room's next song. The core follows the queue the
     // room was cast (since 2026-10-01; before, skip swapped it for one
     // random library track).
-    if (target.kind === 'room') {
-      apiPost(`/api/music/skip/${encodeURIComponent(target.roomId)}`).then(() => rereadRoomRef.current()).catch(() => {});
-      return;
-    }
+    if (target.kind === 'room') { roomDid('skip', target.roomId); return; }
     ListenLog.skip();
     const ni = index + 1;
     if (ni < queue.length) advanceTo(ni, { crossfade: false });
@@ -1728,10 +1737,7 @@ const PlaybackProvider = ({ children }) => {
     // previoustrack all land here. It used to post skip — previous moved the
     // room FORWARD — and then did nothing while there was no previous
     // route. Same as the Android app (PlayerController.prev).
-    if (target.kind === 'room') {
-      apiPost(`/api/music/previous/${encodeURIComponent(target.roomId)}`).then(() => rereadRoomRef.current()).catch(() => {});
-      return;
-    }
+    if (target.kind === 'room') { roomDid('previous', target.roomId); return; }
     // Restart current if >3s in, else go to previous.
     const el = activeEl();
     if (el && el.currentTime > 3) { el.currentTime = 0; return; }
@@ -2168,7 +2174,7 @@ const PlaybackProvider = ({ children }) => {
     setVolume, toggleMute,
     setEqBand, resetEq, setEqEnabled, setPlaybackRate,
     setSleep, cancelSleep,
-    castTo, getAnalyser,
+    castTo, rereadRoom, getAnalyser,
     offline: OfflineCache,
     // Spoken audio (podcasts / audiobooks).
     playSpoken, jumpToChapter, spoken: SpokenAudio,

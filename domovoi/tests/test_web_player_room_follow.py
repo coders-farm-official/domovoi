@@ -104,6 +104,21 @@ SCENARIOS = {
         "await playing(q, 0, 0); set(room(1)); await castTo({ kind: 'room', roomId: 'office' }); await poll();"
         "set(room(1, { song_id: 555 })); await poll(); return P().playingIndex;"
     ),
+    # Pause: the room is read at once, and a reading asked before the press
+    # that lands afterwards is not shown.
+    "pause": _scenario(
+        "await casting(0); W().__holdNext = true; const old = W().__poll();"
+        "set(room(1, { state: 'pause' })); P().pause(); await step(); await step(); const atOnce = P().status;"
+        "W().__release([room(1)]); await old; await step(); return { atOnce, later: P().status };"
+    ),
+    "resume": _scenario(
+        "await casting(0); set(room(1, { state: 'pause' })); await poll(); set(room(1));"
+        "P().play(); await step(); await step(); return P().status;"
+    ),
+    "edited_in_the_room_queue": _scenario(
+        "await casting(0); set(room(3)); P().rereadRoom('den'); await step(); const other = shown().title;"
+        "P().rereadRoom('office'); await step(); await step(); return [other, shown().title];"
+    ),
     "close_while_casting": _scenario(
         "await casting(0); await P().closePlayer(); await poll(); return { current: P().current };"
     ),
@@ -203,3 +218,12 @@ def test_a_station_sent_to_a_room_stays_named_until_the_room_leaves_it(driven) -
 
 def test_no_row_is_marked_playing_for_a_song_the_queue_does_not_hold(driven) -> None:
     assert _ok(driven, "rows") == 0
+
+
+def test_pause_and_resume_show_at_once_without_flicking_back(driven) -> None:
+    assert _ok(driven, "pause") == {"atOnce": "paused", "later": "paused"}
+    assert _ok(driven, "resume") == "playing"
+
+
+def test_the_player_rereads_only_the_room_it_is_casting_to(driven) -> None:
+    assert _ok(driven, "edited_in_the_room_queue") == ["Track 1", "Track 3"]

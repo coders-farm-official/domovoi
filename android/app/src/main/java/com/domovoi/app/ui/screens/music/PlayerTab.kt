@@ -61,6 +61,7 @@ import com.domovoi.app.player.CoverArt
 import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.PlayKind
 import com.domovoi.app.player.PlayTarget
+import com.domovoi.app.player.roomCoverPath
 import com.domovoi.app.player.showsLive
 import com.domovoi.app.ui.components.CoverImage
 import com.domovoi.app.ui.components.EmptyState
@@ -258,8 +259,10 @@ private fun PlayerHead(current: PlayItem?, roomTarget: PlayTarget.Room?, rooms: 
     val app = LocalApp.current
     val playing by app.player.showsPause.collectAsState()
     val remote by app.player.remote.collectAsState()
+    val queue by app.player.queue.collectAsState()
 
     val isRemote = roomTarget != null
+    val roomCover = roomTarget?.let { t -> roomCoverPath(queue, remote?.takeIf { it.roomId == t.roomId }) }
     val effPlaying = if (isRemote) remote?.state == "play" else playing
 
     Column(
@@ -279,7 +282,7 @@ private fun PlayerHead(current: PlayItem?, roomTarget: PlayTarget.Room?, rooms: 
             // Server covers are paths; on-device covers are already content://
             // URIs (CoverArt.model). No cover, or a 404, keeps the gradient.
             CoverImage(
-                CoverArt.model(if (isRemote) null else current?.coverPath, app.api::absolute), 112.dp,
+                CoverArt.model(if (isRemote) roomCover else current?.coverPath, app.api::absolute), 112.dp,
                 corner = 10.dp,
                 placeholder = Brush.linearGradient(listOf(Color(0xFFF2CD8C), Color(0xFFDD8A2E))),
                 iconTint = Color.White.copy(alpha = 0.85f), iconSize = 44.dp,
