@@ -180,20 +180,28 @@ public struct HomeAnnounceResult: Equatable, Sendable, Decodable {
     /// answer with nothing held.
     public let afterCall: [String]
 
-    public init(announcedTo: [String] = [], afterCall: [String] = []) {
+    /// `held`: room → ref for each room whose line is held, to ask
+    /// ``HeldAnnouncements`` about. Absent on an older server.
+    public let held: [String: String]
+
+    public init(announcedTo: [String] = [], afterCall: [String] = [], held: [String: String] = [:]) {
         self.announcedTo = announcedTo
         self.afterCall = afterCall
+        self.held = held
     }
 
     enum CodingKeys: String, CodingKey {
         case announcedTo = "announced_to"
         case afterCall = "after_call"
+        case held
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         announcedTo = try c.decodeIfPresent([String].self, forKey: .announcedTo) ?? []
         afterCall = try c.decodeIfPresent([String].self, forKey: .afterCall) ?? []
+        // Tolerant: a `held` of another shape is no refs, not a failed announce.
+        held = (try? c.decodeIfPresent([String: String].self, forKey: .held)) ?? [:]
     }
 }
 
