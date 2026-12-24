@@ -1356,6 +1356,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         if _off_at_stop.held_all():
             _off_at_stop.save_held(settings)  # one more try
+        _off_at_stop.stop_retry()
         from domovoi.wake_preview import shutdown as wake_preview_shutdown
         from domovoi.wake_trainer_setup import shutdown as wake_trainer_setup_shutdown
         from domovoi.friend_houses.service import shutdown as friend_houses_shutdown

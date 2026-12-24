@@ -43,6 +43,26 @@ def no_live_domovoi_ports():
         )
 
 
+@pytest.fixture(autouse=True)
+def _nothing_held_off():
+    """Unsaved off switches (domovoi/off_switches.py) are process state: each
+    test, plugins' too, starts with none and the dashboard open. A dashboard
+    started by a test would otherwise stay closed for every later one, there
+    being no core to answer it (test_off_switches.py tests that state).
+    Its own MonkeyPatch, like the fixture above."""
+    from domovoi import off_switches
+
+    patcher = pytest.MonkeyPatch()
+    for attr, value in (("_HELD", {}), ("_ENV_AT", {}), ("_seen", ("", 0)), ("_closed", False),
+                        ("_owner", False), ("_record_seq", 0), ("_kept", ""), ("_retry_task", None)):
+        patcher.setattr(off_switches, attr, value)
+    patcher.setattr(off_switches, "fail_closed", lambda: None)
+    try:
+        yield
+    finally:
+        patcher.undo()
+
+
 @pytest.hookimpl(trylast=True)  # after xdist has taken its workers down
 def pytest_sessionfinish(session):
     home_isolation.check_guard(session)

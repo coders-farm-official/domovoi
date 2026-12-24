@@ -465,6 +465,14 @@ def schedule_retry(lock: asyncio.Lock, settings: Any) -> None:
         _retry(lock, settings), name="settings-save-retry")
 
 
+def stop_retry() -> None:
+    """At shutdown: no background try outlives the app."""
+    global _retry_task
+    task, _retry_task = _retry_task, None
+    if task is not None and not task.done():
+        task.cancel()
+
+
 # ─── Restarting ───────────────────────────────────────────────────────────
 
 

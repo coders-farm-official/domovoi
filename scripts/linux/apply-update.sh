@@ -3057,9 +3057,8 @@ reconcile_wake_trainer() {
 # of either service (domovoi/off_switches.py). Silent unless it fails; never
 # fatal. A systemd that can't say RuntimeDirectoryPreserve= is left alone.
 reconcile_runtime_dir() {
-  local unit dir preserve want changed=0 t0
+  local unit dir preserve want changed=0
   command -v systemctl >/dev/null 2>&1 || return 0
-  t0=$(now_ms)
   for unit in "$CORE_UNIT" "$WEB_UNIT"; do
     preserve=$(systemctl show -p RuntimeDirectoryPreserve --value "$unit" 2>/dev/null || true)
     [ -n "$preserve" ] || continue
@@ -3070,7 +3069,7 @@ reconcile_runtime_dir() {
         $'# Written by scripts/linux/apply-update.sh.\n[Service]\nRuntimeDirectory=domovoi\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\n'; then
       changed=1
     else
-      add_step runtime-dir warn "$t0" "$unit has no /run/domovoi and the drop-in could not be written, so a switched-off setting that couldn't be saved may not survive a restart"
+      add_step runtime-dir warn "$(now_ms)" "$unit has no /run/domovoi and the drop-in could not be written, so a switched-off setting that couldn't be saved may not survive a restart"
     fi
   done
   if [ "$changed" = 1 ]; then systemctl daemon-reload || true; fi

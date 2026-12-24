@@ -16943,12 +16943,39 @@
         "summary": "Restart Version",
         "description": "Bounce the Domovoi services so pulled code actually loads, or just\nrestart them (Settings \u2192 About & updates's \"Restart Domovoi\"); where\ndomovoi-update.service is installed, start it instead: sync, migrate,\nrestart, roll back on failure, and with nothing new to apply only the\nrestart and its health check.\n\nAdmin-gated at both hops. The response comes back before the restart\nfires, so a client that then sees the connection drop should treat that\nas the restart succeeding, not as an error. Hosts without the sudoers\ngrant return ``ok: false`` with the reason instead, and so does a press\nwhile a restart or update is already under way (``in_progress: true``):\nthe client follows that one rather than reporting a failure.",
         "operationId": "restart_version_api_config_version_restart_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RestartRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -44260,6 +44287,17 @@
           "member_ids"
         ],
         "title": "ResolveBody"
+      },
+      "RestartRequest": {
+        "properties": {
+          "restart_anyway": {
+            "type": "boolean",
+            "title": "Restart Anyway",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "RestartRequest"
       },
       "RestoreRequest": {
         "properties": {

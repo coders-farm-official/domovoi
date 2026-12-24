@@ -475,8 +475,8 @@ def test_an_older_snapshot_is_ignored(house) -> None:
     assert off_switches.held_all() == {"internet_access": "never"}
 
 
-def test_the_web_is_closed_until_the_core_answers(house) -> None:
-    off_switches.fail_closed()
+def test_the_web_is_closed_until_the_core_answers(house, monkeypatch) -> None:
+    monkeypatch.setattr(off_switches, "_closed", True)  # what fail_closed() does
     assert egress.policy() == "never" and ai_features.enabled() is False
     assert live_env.flag("lookup_always_allow", True) is False
     off_switches.replace({}, ["core", 0])
@@ -570,3 +570,8 @@ async def test_the_speech_watchdog_can_still_restart(house, systemd) -> None:
 
     await _hold_dropin(house)
     assert (await self_restart.restart(restart_anyway=True))["ok"] is True
+
+
+def test_the_dashboard_closes_at_its_start(monkeypatch) -> None:
+    source = (Path(__file__).resolve().parents[2] / "web" / "backend" / "main.py").read_text(encoding="utf-8")
+    assert "off_switches.fail_closed()" in source
