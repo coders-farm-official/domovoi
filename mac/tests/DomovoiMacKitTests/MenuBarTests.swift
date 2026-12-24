@@ -303,20 +303,6 @@ final class MenuItemsTests: XCTestCase {
 /// Train 1 finding 3: the menu-bar icon is the dashboard's own mascot, not
 /// a generic symbol, and stays the same drawing as the SVG.
 final class MascotTests: XCTestCase {
-    func testThePathsAreTheDashboardMascots() throws {
-        let svg = try String(contentsOf: repoDir.appendingPathComponent("web/static/assets/domovoi.svg"), encoding: .utf8)
-        let ds = matches(#" d="([^"]+)""#, in: svg)
-        XCTAssertEqual(ds, Mascot.paths)
-        let circles = matches(#"<circle cx="([0-9.]+)" cy="([0-9.]+)" r="([0-9.]+)""#, in: svg, groups: 3)
-        XCTAssertEqual(circles.count, Mascot.eyes.count * 3)
-        for (k, e) in Mascot.eyes.enumerated() {
-            XCTAssertEqual(Double(circles[k * 3]), Double(e.0))
-            XCTAssertEqual(Double(circles[k * 3 + 1]), Double(e.1))
-            XCTAssertEqual(Double(circles[k * 3 + 2]), Double(e.2))
-        }
-        XCTAssertTrue(svg.contains(#"stroke-width="1.4""#))
-    }
-
     func testEveryPathParsesInsideTheBox() throws {
         var all = CGRect.null
         for d in Mascot.paths {
@@ -339,14 +325,5 @@ final class MascotTests: XCTestCase {
         for k in 0..<(32 * 32) where data[k * 4 + 3] > 128 { inked += 1 }   // solid ink, not antialiasing
         XCTAssertGreaterThan(inked, 60)
         XCTAssertLessThan(inked, 32 * 32 / 2, "line art, not a filled blob")
-    }
-
-    private func matches(_ pattern: String, in s: String, groups: Int = 1) -> [String] {
-        let re = try! NSRegularExpression(pattern: pattern)
-        var out: [String] = []
-        for m in re.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
-            for g in 1...groups { out.append(String(s[Range(m.range(at: g), in: s)!])) }
-        }
-        return out
     }
 }

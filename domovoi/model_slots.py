@@ -69,8 +69,11 @@ where Ollama runs:
   WSL are the VM's): one slot per 4 physical cores while the models run on
   the processor, so an 8-core, 16-thread mini PC gets 2;
 * GPU memory (``nvidia-smi``) instead of RAM when ``/api/ps`` says the
-  voice models sit on the graphics card. A check that finds the voice
-  models unloaded can't tell where they live and never lowers the number.
+  voice models sit on the graphics card. A voice model that isn't loaded
+  then must still fit beside the loaded one (its weights and its windows),
+  or the number comes down: otherwise the two would swap on every turn. A
+  check that finds the voice models unloaded can't tell where they live and
+  never lowers the number.
 
 A new number waits for :data:`CONFIRM_CHECKS` checks in a row that agree
 (no flip-flop), and Ollama is restarted at most once every
@@ -755,9 +758,18 @@ def decide(m: Measurement, *, cap: int = AUTO_MAX) -> Decision:
     while n > 1:
         reserve = KEEP_RESERVE_MIB if n <= server else RAISE_RESERVE_MIB
         if on_gpu:
-            if n <= server:
+            if m.unloaded_weights_mib and m.gpu_free_mib is not None:
+                # One voice model sits on the card and the other isn't
+                # loaded: it needs its weights and one window a slot there
+                # too, or the two swap in and out on every turn. Fewer
+                # slots also shrink the loaded one's windows.
+                window = m.slot_mib // 2  # one model's window
+                free = m.gpu_free_mib - (n - server) * window
+                if free - (m.unloaded_weights_mib + n * window) >= reserve:
+                    break
+            elif n <= server:
                 break  # already allocated on the cards
-            if m.gpu_free_mib is not None and m.gpu_free_mib - (n - server) * m.slot_mib >= reserve:
+            elif m.gpu_free_mib is not None and m.gpu_free_mib - (n - server) * m.slot_mib >= reserve:
                 break
         else:
             extra = m.unloaded_weights_mib + (n - server) * m.slot_mib

@@ -61,14 +61,16 @@ OTHER_HOUSE=0
 # Domovoi's own units (scripts/linux/units, install-update-unit.sh, the
 # vm guard), the order they are stopped in.
 UNITS=(domovoi-web.service domovoi-core.service domovoi-db.service domovoi-update.service
-  domovoi-cache-trim-now.path domovoi-cache-trim.timer domovoi-cache-trim.service domovoi-fh-firewall.service domovoi-vm-guard.service
+  domovoi-cache-trim-now.path domovoi-cache-trim.timer domovoi-cache-trim.service domovoi-fh-firewall.service domovoi-docworker.socket domovoi-docworker-check.socket domovoi-vm-guard.service
   domovoi-ollama-parallel.path domovoi-ollama-parallel.service)
 # Files that only wire Domovoi into the system: removed either way. The
 # answers-at-once helper's request and state (/var/lib/domovoi-ollama-parallel)
 # go too: a new install decides the number afresh.
 INTEGRATION_FILES=(/etc/sudoers.d/domovoi-restart /etc/sudoers.d/domovoi-update
   /etc/systemd/system/docker.service.d/50-domovoi-media.conf
-  /etc/systemd/journald.conf.d/50-domovoi.conf)
+  /etc/systemd/journald.conf.d/50-domovoi.conf '/etc/systemd/system/domovoi-docworker@.service'
+  /etc/domovoi/doc-sandbox.required /etc/domovoi/doc-sandbox.unsupported
+  '/etc/systemd/system/domovoi-docworker-check@.service')
 INTEGRATION_DIRS=(/usr/local/lib/domovoi-cache-trim /usr/local/lib/domovoi-fh-firewall /usr/local/lib/domovoi-update
   /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel /var/lib/domovoi-cache-trim)
 # Domovoi's records and settings outside the home: kept with the data,

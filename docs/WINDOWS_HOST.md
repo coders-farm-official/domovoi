@@ -120,7 +120,9 @@ signature, before it runs it.
    Voice commands, music, timers and everything else work either way;
    speech recognition, Domovoi's voices, the wake word and Ollama itself
    are installed either way, so you can turn AI on later in the dashboard,
-   **Settings > Chat & AI > Models**, which downloads the models then. The download
+   **Settings > Chat & AI > Models**, which downloads the models then. AI needs
+   a PC with at least 16 GB of memory, which every PC Setup installs on has
+   (it refuses a smaller one at the check before this). The download
    sizes on the pages after this one follow the answer.
    **Run again on an install** (a repair or an upgrade), the page starts at
    the answer the home has now, never at a Yes that would download the
@@ -685,9 +687,12 @@ card's files as a zip and the icon's card helper puts them on the card:
    card helper**. Keep the setup network password it shows on screen.
 3. **Prepare a room's SD card...** in the icon's menu. It picks the newest
    `domovoi-satellite-overlay*.zip` in Downloads (or **Browse**), checks it
-   (its shape, the payload against its SHA-256, and that it was built by
-   the Domovoi on this PC: the server identity it carries against the one
-   the dashboard reports), lists only removable
+   (its shape, the payload against its SHA-256, and that the Domovoi on
+   this PC signed it: every file in the zip is listed in a manifest signed
+   with the house's identity key, checked against the key the dashboard
+   reports), and **refuses** anything else: a zip from elsewhere, one that
+   was changed, one built before this signing (build it again), or any zip
+   while Domovoi isn't answering (**Check again**). Then it lists only removable
    drives that look like a freshly flashed Raspberry Pi card (never a hard
    disk or the Windows drive), asks for the setup network password, writes
    the card, reads everything back to check it, and offers **Eject**.
@@ -1149,14 +1154,26 @@ On a dedicated Linux box, "this computer" means the server alone. Here it
 means everyone who signs in to this PC. With WSL's mirrored networking,
 **every program of every Windows account on the PC** can reach the
 services the distro keeps to itself: Postgres on 6432 (password-protected),
-Ollama on 11434, and each room's MPD control port from 6650 (neither
-needs a password), and the core trusts requests from `127.0.0.1` more than
-requests from the network (the login throttle).
+Ollama on 11434, each room's MPD control port from 6650 and the web search
+service on 6888 (none of those three needs a password).
 
-Until that is closed (planned: the core stops trusting loopback on a WSL
-host, and Ollama and MPD move to an address Windows can't reach), treat **every account on this PC as inside your
-household's trust boundary**. Don't install this build on a PC that
-people outside the household sign in to.
+The core and the dashboard don't trust such a program more than a device
+on your network: an `X-Forwarded-For` from `127.0.0.1` is ignored, so it
+can't pose as other addresses to get around the sign-in throttle. The
+dashboard proves its own requests to the core with a secret it keeps in
+the service account's `~/.domovoi/web-hop-secret`, made by itself the
+first time it's needed; there is nothing to set up. A proxy or tunnel you
+run on this PC in front of the dashboard isn't told apart from the PC
+itself: everyone who comes through it shares one sign-in throttle. Calls
+and kids' room listen-in are for the home network only: a proxy or tunnel on
+this PC that labels its callers (`X-Forwarded-For`, as most HTTP ones do)
+can't make an outside caller look at home; one that adds no header behaves as
+before this update.
+
+Ollama, MPD and web search are **still open to every account** (planned:
+move them to an address Windows can't reach). So treat every account on
+this PC as inside your household's trust boundary, and don't install this
+build on a PC that people outside the household sign in to.
 
 ## When something goes wrong
 

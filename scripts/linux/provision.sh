@@ -159,7 +159,8 @@
 #                /usr/local/lib/domovoi-fh-firewall/fh-firewall.sh and
 #                domovoi-fh-firewall.service, enabled and started: the Tor
 #                container's network reaches the internet only;
-#                DOMOVOI_MANAGE_FH_FIREWALL=0 leaves it alone); on WSL with media folders, Docker
+#                DOMOVOI_MANAGE_FH_FIREWALL=0 leaves it alone); the locked-down
+#                document worker (scripts/linux/doc-sandbox.sh); on WSL with media folders, Docker
 #                ordered after their mounts
 #                (docker.service.d/50-domovoi-media.conf, Wants= and
 #                After=, a daemon-reload, never a Docker restart)
@@ -177,7 +178,9 @@
 #                hash-pinned lock re-syncs from it on every update too; and
 #                DOMOVOI_UPSTREAM_BRANCH="stable main" there, so updates
 #                follow one of the two release channels and nothing else
-#   finish       result, setup-code presence (never its content), the GPUs
+#   finish       result, setup-code presence (never its content), the GPUs;
+#                then, for a person at the terminal only, the setup code on
+#                the terminal's own device (show_setup_code)
 #
 # Nothing of the checkout runs or is read as root but its commit's own
 # files: right after the checkout step, every run (a re-run too, when that
@@ -375,6 +378,20 @@ GPU_JSON=null
 # settled (decide_ai), empty before; AI_WHY says where the answer came from.
 AI=""
 AI_WHY=""
+# THE ONE RULE for AI's memory (owner, 2026-12-24): AI chat and questions
+# need a computer with at least this much memory. "GB:MiB": what people are
+# told, then the cut-off on the memory as the system reports it. MemTotal
+# reads under the label: a 16 GB PC shows about 15,700 MiB, and one whose
+# graphics chip borrows 2 GB about 13,900; a 12 GB one never passes 12,288.
+# This line is the only copy: the server (domovoi/ai_memory.py) reads it
+# from this file. Windows Setup and the Mac installer refuse to install at
+# all under 16 GB, so their computers are never under this line
+# (domovoi/tests/test_ai_memory.py holds them to that).
+AI_MIN_MEM=16:13000
+# --ai-any-memory: include AI on a computer under the line all the same.
+AI_ANY_MEMORY=0
+# 1 when the answer was "no" because of the memory.
+AI_SHORT=0
 # 1 when AI came from domovoi/.env (no option, no question): the household's
 # answer, which the env step then never records as the script's own.
 AI_FROM_ENV=0
@@ -797,6 +814,12 @@ feeds.
                         and takes yes when it can't ask. Either option
                         leaves an answer changed in Settings as it is, and
                         the models are pulled only when that answer is on
+  --ai-any-memory       include AI chat and questions on a computer with
+                        less memory than they need (AI_MIN_MEM, 16 GB
+                        today). The models may not fit and answers may be
+                        very slow. Without it such a computer installs
+                        without AI (and --ai-models stops the run). Not
+                        needed when --ollama-url points to another computer
   --no-vision-model     don't pull the tier's vision model, which reads
                         pictures in chat (about 1.9 GB, part of the sizes
                         above). It is still the one configured: chat then
@@ -913,7 +936,7 @@ while [ $# -gt 0 ]; do
         --restore-identity) RESTORE_IDENTITY=$val ;;
       esac
       ;;
-    --wsl|--no-wsl|--skip-models|--no-vision-model|--ai-models|--no-ai-models|--host-stt-shares-gpu|--dry-run|--keep-downloads|-h|--help)
+    --wsl|--no-wsl|--skip-models|--no-vision-model|--ai-models|--no-ai-models|--ai-any-memory|--host-stt-shares-gpu|--dry-run|--keep-downloads|-h|--help)
       [ "$has_val" = 0 ] || usage_error "$opt takes no value"
       case $opt in
         --wsl) WSL_OPT=yes ;;
@@ -923,6 +946,7 @@ while [ $# -gt 0 ]; do
           a=yes; [ "$opt" = --ai-models ] || a=no
           [ -z "$AI_FLAG" ] || [ "$AI_FLAG" = "$a" ] || usage_error "--ai-models and --no-ai-models: give one of them, not both"
           AI_FLAG=$a ;;
+        --ai-any-memory) AI_ANY_MEMORY=1 ;;
         --no-vision-model) PULL_VISION=0 ;;
         --host-stt-shares-gpu) HOST_STT_SHARES_GPU=1 ;;
         --dry-run) DRY_RUN=1 ;;
@@ -1991,8 +2015,8 @@ do_preflight() {
     # The models load in the Ollama at --ollama-url (the Mac host's), not in
     # this machine's memory, so this machine's MemTotal says nothing about them.
     log "the models run in the Ollama at $OLLAMA_API, outside this machine's memory"
-  elif [ "${MEM_MIB:-0}" -lt 9000 ]; then
-    warn "less than about 9 GB of memory: the models may not fit (the Windows floor is a 16 GB PC)"
+  elif [ "$AI" = yes ] && [ "${MEM_MIB:-0}" -lt 9000 ]; then
+    warn "less than about 9 GB of memory: the AI models may not fit (AI needs a computer with at least ${AI_MIN_MEM%:*} GB)"
   fi
   STEP_DONE_MSG="This machine can take Domovoi"
 }
@@ -4239,6 +4263,8 @@ env_keys() {
   echo "OLLAMA_VISION_MODEL=$(tier_vision)"
   # AI chat and questions, the household's answer (decide_ai).
   if [ "$AI" = no ]; then echo "AI_FEATURES=false"; else echo "AI_FEATURES=true"; fi
+  # For the server's own check when Settings turns AI on (domovoi/ai_memory.py).
+  if [ "$AI_ANY_MEMORY" = 1 ]; then echo "AI_ANY_MEMORY=true"; fi
   if [ "$WSL" = 1 ]; then
     # WSL sees no removable drives, so USB adoption has nothing to scan.
     echo "SATELLITE_ADOPTION_ENABLED=false"
@@ -4253,13 +4279,13 @@ env_keys() {
 # this script creates has the template's value of each recorded as the
 # script's own, so a later run with another option still replaces it.
 ENV_MANAGED_KEYS=(WHISPER_MODEL WHISPER_DEVICE WHISPER_COMPUTE_TYPE WHISPER_REMOTE_URL WHISPER_REMOTE_MODEL WHISPER_REMOTE_SHARES_GPU OLLAMA_URL OLLAMA_KEEP_ALIVE LETTA_OLLAMA_BASE_URL OLLAMA_MODEL
-  OLLAMA_TOOL_MODEL OLLAMA_TOOL_THINK OLLAMA_VISION_MODEL AI_FEATURES SATELLITE_ADOPTION_ENABLED MPD_HTTP_BASE
+  OLLAMA_TOOL_MODEL OLLAMA_TOOL_THINK OLLAMA_VISION_MODEL AI_FEATURES AI_ANY_MEMORY SATELLITE_ADOPTION_ENABLED MPD_HTTP_BASE
   MUSIC_DIR PICTURES_DIR DOCUMENTS_DIR AUDIOBOOKS_DIR PODCASTS_DIR VIDEOS_DIR)
 # Keys a checkout older than this script may have no setting for (an older
 # release installed with --ref, or stable before the release that has it):
 # its core ignores them (Settings reads .env with extra="ignore"), so the
 # verify step names them instead of failing.
-ENV_NEWER_KEYS=(AI_FEATURES LETTA_OLLAMA_BASE_URL WHISPER_REMOTE_URL WHISPER_REMOTE_MODEL WHISPER_REMOTE_SHARES_GPU)
+ENV_NEWER_KEYS=(AI_FEATURES AI_ANY_MEMORY LETTA_OLLAMA_BASE_URL WHISPER_REMOTE_URL WHISPER_REMOTE_MODEL WHISPER_REMOTE_SHARES_GPU)
 # The record's marker that a --ollama-url run wrote OLLAMA_KEEP_ALIVE and
 # LETTA_OLLAMA_BASE_URL (left only by such a run), and the keep-alive the
 # core uses without one (domovoi/config.py ollama_keep_alive).
@@ -4563,6 +4589,8 @@ do_env() {
           else
             log "domovoi/.env: AI_FEATURES written for a later core (this checkout's core has no such setting yet)"
           fi ;;
+        # Read from .env by domovoi/ai_memory.py, not a setting.
+        "not-in-this-core AI_ANY_MEMORY") ;;
         "not-in-this-core "*) log "domovoi/.env: ${line#not-in-this-core } written for a later core (this checkout's core has no such setting yet)" ;;
         ?*) printf '%s\n' "$line" ;;
       esac
@@ -6669,6 +6697,56 @@ docker_media_dropin_text() {
 # Where the units step puts it (beside any drop-in of the household's own).
 DOCKER_MEDIA_DROPIN=$UNIT_DIR/docker.service.d/50-domovoi-media.conf
 
+# The locked-down document worker (DOC-2; scripts/linux/doc-sandbox.sh,
+# docs/LINUX_HOST.md, "The document worker"): documents are read and pages
+# drawn by a throwaway user with no network. The update unit installs the
+# same (apply-update.sh, reconcile_doc_sandbox). Where it can't work the
+# step only warns: documents are then read by the service user, as before.
+# DOMOVOI_MANAGE_DOC_SANDBOX=0 leaves it out.
+DOC_SANDBOX_UNITS=(domovoi-docworker.socket domovoi-docworker@.service)
+manage_doc_sandbox() {
+  local v
+  v=$(update_default DOMOVOI_MANAGE_DOC_SANDBOX)
+  case ${v,,} in 0|false|no|off) return 1 ;; esac
+  return 0
+}
+# The test harness's root has no systemd to install into.
+doc_sandbox_applies() { [ -z "$ROOT" ] && manage_doc_sandbox && systemd_running; }
+doc_sandbox_inputs() {
+  local u
+  if ! manage_doc_sandbox; then echo "document worker: left out"; return 0; fi
+  cat "$(src_file scripts/linux/doc-sandbox.sh)" 2>/dev/null
+  for u in "${DOC_SANDBOX_UNITS[@]}"; do cat "$(src_file "scripts/linux/units/$u")" 2>/dev/null; done
+}
+doc_sandbox_in_place() {
+  local u
+  doc_sandbox_applies || return 0
+  # Tried and found unable to work here: not tried again until its files change.
+  [ ! -f /etc/domovoi/doc-sandbox.unsupported ] || return 0
+  for u in "${DOC_SANDBOX_UNITS[@]}"; do
+    bash "$(src_file scripts/linux/doc-sandbox.sh)" render "$u" --repo "$CHECKOUT" --venv "$CHECKOUT/.venv" \
+      --user "$SVC_USER" | sed -E '/^(PrivatePIDs|User)=/d' \
+      | cmp -s - <(sed -E '/^(PrivatePIDs|User)=/d' "$UNIT_DIR/$u" 2>/dev/null) \
+      || return 1
+  done
+  systemctl is-enabled --quiet domovoi-docworker.socket 2>/dev/null
+}
+install_doc_sandbox() {
+  local out rc=0
+  doc_sandbox_applies || return 0
+  out=$(bash "$(src_file scripts/linux/doc-sandbox.sh)" install --repo "$CHECKOUT" --venv "$CHECKOUT/.venv" \
+    --user "$SVC_USER" 2>&1) || rc=$?
+  out=$(printf '%s\n' "$out" | tail -n 1)
+  if [ "$rc" -ne 0 ]; then
+    warn "documents and printing work, but they are not read in a separate locked-down account: $out"
+  elif [ "$out" = shared ]; then
+    warn "documents are read in the locked-down account, but jobs running at the same moment are not kept apart on this system"
+  elif [ "$out" = installed ]; then
+    log "installed the locked-down document worker (domovoi-docworker.socket)"
+  fi
+  return 0
+}
+
 inputs_units() {
   local u
   for u in "${SHIPPED_UNITS[@]}"; do unit_text "$u"; done
@@ -6679,6 +6757,7 @@ inputs_units() {
   if manage_journal; then cat "$(journald_dropin_src)" 2>/dev/null; else echo "journal: left alone"; fi
   cache_trim_inputs
   fh_firewall_inputs
+  doc_sandbox_inputs
 }
 check_units() {
   local u d
@@ -6696,6 +6775,7 @@ check_units() {
   if manage_journal; then cmp -s "$(journald_dropin_src)" "$JOURNALD_DROPIN" || return 1; fi
   cache_trim_in_place || return 1
   fh_firewall_in_place || return 1
+  doc_sandbox_in_place || return 1
 }
 plan_units() {
   printf '%s\n' "${SHIPPED_UNITS[@]/#//etc/systemd/system/}"
@@ -6709,6 +6789,8 @@ plan_units() {
   else echo "the file-cache trim left as it is (DOMOVOI_MANAGE_CACHE_TRIM in /etc/default/domovoi-update)"; fi
   if manage_fh_firewall; then echo "/usr/local/lib/domovoi-fh-firewall/fh-firewall.sh and $FH_FIREWALL_UNIT (Friend Houses' firewall), enabled and started"
   else echo "Friend Houses' firewall left as it is (DOMOVOI_MANAGE_FH_FIREWALL in /etc/default/domovoi-update)"; fi
+  if manage_doc_sandbox; then echo "domovoi-docworker.socket and domovoi-docworker@.service (documents read in a locked-down account), the socket enabled"
+  else echo "the locked-down document worker left out (DOMOVOI_MANAGE_DOC_SANDBOX in /etc/default/domovoi-update)"; fi
 }
 do_units() {
   local u d out changed=() reload=0
@@ -6758,6 +6840,7 @@ do_units() {
   install_journald_dropin
   install_cache_trim
   install_fh_firewall
+  install_doc_sandbox
   if [ "${#changed[@]}" -gt 0 ]; then
     printf '%s\n' "${changed[@]}" >>"$UNITS_CHANGED_FILE"
     systemctl daemon-reload
@@ -7203,7 +7286,7 @@ do_finish() {
   compute_restart_required
   code_file=$SVC_HOME/.domovoi/setup-code.txt
   if [ -s "$ROOT$code_file" ]; then
-    log "the setup code is in $code_file (root and $SVC_USER can read it; it is never printed here)"
+    log "the setup code is in $code_file (root and $SVC_USER can read it; it is never printed to this log)"
   else
     log "no setup code file at $code_file: the admin is already claimed, or the core has not written it yet"
   fi
@@ -7225,6 +7308,108 @@ do_finish() {
   if [ "$RESTART_REQUIRED" = true ]; then
     log "restart required: /etc/wsl.conf changed. Run 'wsl --terminate <this distro>' and start it again."
   fi
+}
+
+# ─── the setup code, to the person at the terminal ───────────────────────
+#
+# The code claims the house's admin. It goes to the controlling terminal's
+# own device and nowhere else: never stdout or stderr (Windows Setup, the
+# Mac installer, the journal and any log read those), never log(), never an
+# argument of a command. Only when a person is there: the run was started
+# interactively (stdin and stderr are terminals: a pipe or a file means
+# something else drives or reads it) and /dev/tty opens (cron, services and
+# a remote command without a terminal have none). The test harness's
+# terminal is the file $ROOT/dev/tty, never the real one.
+
+person_at_terminal() {
+  if [ -n "$ROOT" ]; then
+    [ -f "$ROOT/dev/tty" ] && [ "${DOMOVOI_PROVISION_TEST_TTY:-}" = 1 ]
+    return
+  fi
+  [ -t 0 ] && [ -t 2 ] && (: >>/dev/tty) 2>/dev/null
+}
+
+admin_claimed() {
+  curl -fsS --max-time 5 http://127.0.0.1:6369/api/auth/status 2>/dev/null \
+    | grep -q '"setup_complete"[[:space:]]*:[[:space:]]*true'
+}
+
+# Where the dashboard is, from another device on the network.
+dashboard_address() {
+  local ip=$LAN_IP unknown="<the address of this computer>"
+  if [ -z "$ip" ] && [ "$WSL" = 1 ]; then printf '%s' "$DASHBOARD_URL"; return 0; fi
+  [ -n "$ip" ] || ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1) || ip=""
+  [ -n "$ip" ] || ip=$(hostname -I 2>/dev/null | awk '{print $1}') || ip=""
+  printf 'http://%s:6369' "${ip:-$unknown}"
+}
+
+# The QR square, from the checkout's own python, as the service user: it
+# reads the code itself. A checkout without it draws nothing.
+PY_SETUP_QR='#provision:setup-qr
+from domovoi import admin_auth, setup_qr
+code = admin_auth.read_setup_code()
+print((setup_qr.terminal_block(code) if code else None) or "")'
+
+# The QR square's own lines and nothing else: it comes from the service
+# user's files, so no other escape sequence or text reaches the terminal.
+qr_square() {
+  local line inner n=0 on=$'\e[30;47m' off=$'\e[0m'
+  while IFS= read -r line; do
+    [[ $line == "$on"*"$off" ]] || continue
+    inner=${line#"$on"}; inner=${inner%"$off"}
+    inner=${inner//' '/}; inner=${inner//$'\xe2\x96\x88'/}; inner=${inner//$'\xe2\x96\x80'/}; inner=${inner//$'\xe2\x96\x84'/}
+    [ -z "$inner" ] || continue
+    printf '%s\n' "$line"
+    n=$((n + 1))
+    [ "$n" -lt 80 ] || break
+  done < <(cd "$CHECKOUT" 2>/dev/null && as_svc timeout 20 "$VENV_PY" -c "$PY_SETUP_QR" </dev/null 2>/dev/null | head -c 100000)
+  [ "$n" = 0 ] || printf 'Or scan this with a phone on the same network: it fills the code in.\n'
+}
+
+# show_setup_code: after the result line. Never fails the run.
+show_setup_code() {
+  local - code="" code_file tries=30 url said=0
+  set +x
+  person_at_terminal || return 0
+  # The install is done: Ctrl-C here only stops the showing.
+  trap 'exit 0' INT
+  code_file=$SVC_HOME/.domovoi/setup-code.txt
+  # The core writes the file at its first start; wait a little for it.
+  while :; do
+    if admin_claimed; then
+      log "the admin account is already set up: there is no setup code to show"
+      return 0
+    fi
+    # Read as the service user, whose file it is: root never follows a link
+    # there. Only a code of the shape the core writes is put on a terminal.
+    # (timeout: a pipe put there instead of a file can't hold the run.)
+    code=$(as_svc timeout 5 head -c 200 "$ROOT$code_file" 2>/dev/null | tr -d '\r\n') || code=""
+    [[ $code =~ ^[a-z]+(-[a-z]+){7}$ ]] && break
+    code=""
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || return 0
+    [ "$said" = 1 ] || log "waiting up to a minute for Domovoi to write the setup code (Ctrl-C skips; the install is done)"
+    said=1
+    sleep 2
+  done
+  if [ -n "$(as_svc find "$ROOT$code_file" -mmin +1440 2>/dev/null)" ]; then
+    log "the setup code is more than a day old: sudo systemctl restart domovoi-core.service gets a new one"
+    return 0
+  fi
+  url=$(dashboard_address)
+  # Let a reader of this run's output (install.sh's filter) finish first.
+  [ -t 1 ] || sleep 0.5
+  {
+    printf '\n============================================================\n'
+    printf 'Domovoi is ready. Now set up the admin account:\n\n'
+    printf '  1. On a phone or computer on your network, open\n\n         %s\n\n' "$url"
+    printf '  2. Enter this setup code:\n\n         %s\n\n' "$code"
+    printf 'Anyone with this code can become the admin until it is used. Do not share\n'
+    printf 'it or your screen, and clear this window when you are done.\n\n'
+    qr_square || true
+    printf '============================================================\n'
+  } >>"$ROOT/dev/tty" 2>/dev/null || return 0
+  log "shown on this terminal only, and not written to this log: how to claim the admin account"
 }
 
 # ─── Main ────────────────────────────────────────────────────────────────
@@ -7267,6 +7452,62 @@ stdin_is_tty() {
   [ -n "$ROOT" ] && [ "${DOMOVOI_PROVISION_TEST_TTY:-}" = 1 ]
 }
 
+# ai_models_elsewhere: the models load in an Ollama on another computer
+# (--ollama-url at anything but this one), so this memory says nothing about
+# them.
+ai_models_elsewhere() {
+  [ "$OLLAMA_EXTERNAL" = 1 ] || return 1
+  case $(url_host "$OLLAMA_API") in 127.*|localhost|::1|0.0.0.0) return 1 ;; esac
+  return 0
+}
+
+# ai_memory_mib: the memory the rule compares, in MiB, or 0 when it can't be
+# known: MemTotal, except on WSL, where MemTotal is the virtual machine's cap
+# (10 GB on a 16 GB PC), not the PC's memory, and Windows Setup has already
+# refused a PC under 16 GB.
+ai_memory_mib() {
+  local m
+  if [ "$WSL" = 1 ]; then printf 0; return 0; fi
+  m=$(awk '/^MemTotal:/ {printf "%d", $2 / 1024}' "$PROC/meminfo" 2>/dev/null) || m=0
+  printf '%s' "${m:-0}"
+}
+
+# ai_memory_short: this computer is under the line (never when unknown).
+ai_memory_short() {
+  local m
+  [ "$AI_ANY_MEMORY" = 0 ] || return 1
+  ! ai_models_elsewhere || return 1
+  m=$(ai_memory_mib)
+  [ "$m" -gt 0 ] && [ "$m" -lt "${AI_MIN_MEM#*:}" ]
+}
+
+# What a short computer is told, the same words on every path.
+ai_short_reason() {
+  printf 'AI chat and questions need a computer with at least %s GB of memory. This one has about %s GB.' \
+    "${AI_MIN_MEM%:*}" "$((($(ai_memory_mib) + 1023) / 1024))"
+}
+
+AI_WITHOUT="Without AI, Domovoi can't answer questions or chat, voice commands work only on their usual phrases, and your news briefing is read without a summary. Music, photos, rooms, calls, timers and the rest still work."
+
+# ask_ai_short: the same question on a computer under the line. "Yes" is not
+# offered and is not taken; Enter (or the end of input) goes on without AI.
+ask_ai_short() {
+  local ans
+  printf '\n%s\n%s So Domovoi will be installed without AI.\n%s\n%s\n' \
+    "Include AI chat and questions?" "$(ai_short_reason)" "$AI_WITHOUT" \
+    "To use AI you need a computer with more memory. After adding memory, turn it on in Settings > Models." >&2
+  while :; do
+    printf '%s ' "Press Enter to install without AI." >&2
+    if ! IFS= read -r ans; then printf '\n' >&2; return 0; fi
+    [ -t 0 ] || printf '\n' >&2
+    ans=${ans//[[:space:]]/}
+    case ${ans,,} in
+      y|yes) printf '%s\n' "AI can't be turned on here: $(ai_short_reason)" >&2 ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
 # ask_ai: the one question this script asks, on stderr (stdout carries the
 # progress lines). Status 0 for yes (Enter, y, yes, or the end of input),
 # 1 for no (n, no); anything else asks again.
@@ -7296,21 +7537,49 @@ ask_ai() {
 # question, when it can be asked; else yes.
 decide_ai() {
   local prev=""
-  if [ -n "$AI_FLAG" ]; then
-    AI=$AI_FLAG
-    if [ "$AI" = yes ]; then AI_WHY=--ai-models; else AI_WHY=--no-ai-models; fi
-    return 0
-  fi
   if [ "$(id -u)" = 0 ] && [ -f "$CHECKOUT/domovoi/.env" ]; then
     prev=$(dotenv_get AI_FEATURES 2>/dev/null) || prev=""
   fi
+  if [ -n "$AI_FLAG" ]; then
+    AI=$AI_FLAG
+    if [ "$AI" = yes ]; then
+      AI_WHY=--ai-models
+      # Asked for by name on a computer under the line: stop, unless this
+      # home already has AI on (a repair never takes it away).
+      case ${prev,,} in
+        true|1|yes|on) ;;
+        *) if ai_memory_short; then
+             refuse 1 failed "$(ai_short_reason) Nothing was changed. Run it with --no-ai-models to install without AI, or with --ai-any-memory to include it all the same."
+           fi ;;
+      esac
+    else
+      AI_WHY=--no-ai-models
+    fi
+    return 0
+  fi
   case ${prev,,} in
-    true|1|yes|on) AI=yes; AI_WHY="AI_FEATURES=true in domovoi/.env"; AI_FROM_ENV=1; return 0 ;;
+    true|1|yes|on)
+      AI=yes; AI_WHY="AI_FEATURES=true in domovoi/.env"; AI_FROM_ENV=1
+      if ai_memory_short; then
+        warn "AI is on in this home's settings, and it stays on. $(ai_short_reason) To turn it off: Settings > Models."
+      fi
+      return 0 ;;
     false|0|no|off) AI=no; AI_WHY="AI_FEATURES=false in domovoi/.env"; AI_FROM_ENV=1; return 0 ;;
   esac
   if kit && ! kit_includes ai; then
     AI=no
     AI_WHY="the offline kit has no AI models"
+    return 0
+  fi
+  if ai_memory_short; then
+    AI=no
+    AI_SHORT=1
+    AI_WHY="this computer has too little memory"
+    if ! dry && stdin_is_tty; then
+      ask_ai_short
+    else
+      warn "$(ai_short_reason) Domovoi is installed without AI. $AI_WITHOUT"
+    fi
     return 0
   fi
   if ! dry && stdin_is_tty; then
@@ -7386,6 +7655,7 @@ if [ -n "$TIMEZONE_IGNORED" ]; then
   warn "--timezone $TIMEZONE_IGNORED is ignored on WSL: the distro's zone follows Windows, which WSL sets at every distro start (change it in Windows' settings)"
 fi
 if [ "$AI" = yes ]; then log "AI chat and questions: included ($AI_WHY)"
+elif [ "$AI_SHORT" = 1 ]; then log "AI chat and questions: left out. $(ai_short_reason) After adding memory, turn them on in Settings, Models, or run this again with --ai-models"
 else log "AI chat and questions: left out ($AI_WHY); Ollama is still installed, so they can be turned on later in Settings, Models"; fi
 if dry; then
   log "dry run, either answer: --ai-models pulls the tier's AI models and writes AI_FEATURES=true; --no-ai-models skips the models step and writes AI_FEATURES=false (Whisper, the voices and Ollama are installed either way)"
@@ -7457,4 +7727,5 @@ emit start "${STEP_TITLE[finish]}"
 do_finish
 CUM_PCT=100
 final_line ok 0 "$([ "$RESTART_REQUIRED" = true ] && echo "Domovoi is running; restart the distro to apply /etc/wsl.conf" || echo "Domovoi is running")"
+show_setup_code || true
 exit 0

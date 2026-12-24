@@ -829,8 +829,7 @@ def caller_key(headers: Any, client_host: str | None) -> str:
         scheme, _, value = auth.partition(" ")
         cred = value.strip() if scheme.lower() == "bearer" else auth
         return "b" + hashlib.sha256(cred.encode()).hexdigest()[:16]
-    fwd = get("x-forwarded-for").split(",")[0].strip()
-    return "a" + (fwd or client_host or "?")
+    return "a" + (client_host or "?")
 
 
 __all__ = [

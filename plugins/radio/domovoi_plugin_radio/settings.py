@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import dataclasses
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from domovoi.sdk import FieldSpec
+
+from domovoi_plugin_radio.clients.rtl_sdr import is_wildcard_host
 
 
 def _range(lo: float | None = None, hi: float | None = None) -> dict:
@@ -24,10 +27,38 @@ def _range(lo: float | None = None, hi: float | None = None) -> dict:
     return {k: v for k, v in (("min", lo), ("max", hi)) if v is not None and k in names}
 
 
+def _without_wildcard_bind(source):
+    """A stored or environment ``sdr_bind_host`` that means every interface
+    is read as unset (what the tuner does with it), so an old line can't
+    stop the plugin loading. A value being SAVED is refused instead."""
+    def read():
+        values = source()
+        if is_wildcard_host(str(values.get("sdr_bind_host") or "")):
+            values = {k: v for k, v in values.items() if k != "sdr_bind_host"}
+        return values
+
+    return read
+
+
 class RadioSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="RADIO_", env_file_encoding="utf-8", extra="ignore"
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings,
+    ):
+        return (init_settings, _without_wildcard_bind(env_settings),
+                _without_wildcard_bind(dotenv_settings), file_secret_settings)
+
+    @field_validator("sdr_bind_host")
+    @classmethod
+    def _one_interface(cls, value: str) -> str:
+        if is_wildcard_host(value):
+            raise ValueError(
+                "use one address of this computer, not every interface; or leave it empty")
+        return value
 
     # ── Passive detection: audio sampler ───────────────────────────────
     sampler_enabled: bool = True
@@ -91,6 +122,15 @@ class RadioSettings(BaseSettings):
     fingerprinter_timeout_sec: float = 300.0
 
 
+# The states the FCC lists FM stations for (the Stations page's picker has
+# the same codes, with their names). "" is "not set".
+US_STATE_CODES = tuple(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO "
+    "MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY "
+    "AS GU MP PR VI".split()
+)
+
+
 # The three worker switches (sampler, ICY poller, fingerprinter) are hot:
 # the worker runtime reads a worker's enabled_setting every pass, so a save
 # stops or starts it within a tick (Testing's plugin board, 2026-12-05: they
@@ -130,9 +170,10 @@ RADIO_FIELDSPECS: list[FieldSpec] = [
         group="FM market", kind="text",
     ),
     FieldSpec(
-        name="market_state", label="Market state",
-        help="Two-letter state the FCC import loads and frequency lookups filter to.",
-        group="FM market", kind="text",
+        name="market_state", label="Your state",
+        help="For FM radio in the US: the stations Import FCC FM loads, and which one "
+             "'play 97.5 FM' means.",
+        group="FM market", kind="select", choices=("", *US_STATE_CODES),
     ),
     FieldSpec(
         name="fcc_import_on_boot", label="FCC import on boot",

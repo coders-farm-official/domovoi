@@ -17,6 +17,7 @@ from domovoi_plugin_radio.clients import shazam_stream
 from domovoi_plugin_radio.clients.fcc_fm import FccFmStubClient
 from domovoi_plugin_radio.clients.radio_browser import RadioBrowserStubClient
 from domovoi_plugin_radio.clients.rtl_sdr import SdrTuner
+from domovoi_plugin_radio.settings import RadioSettings
 from domovoi_plugin_radio.clients.shazam_stream import (
     ShazamStreamStubClient,
     TrackIdentity,
@@ -501,6 +502,70 @@ def test_the_tuner_hands_ffmpeg_the_bound_address_not_the_wildcard() -> None:
     assert tuner.stream_url == "http://192.168.1.10:6391/fm.mp3"
     src = inspect.getsource(rtl_sdr.SdrTuner._start_locked)
     assert "0.0.0.0" not in src
-    assert "{self.listen_host}:{self._http_port}" in src
+    assert "{_in_url(self.listen_host)}:{self._http_port}" in src
     probe = inspect.getsource(rtl_sdr.SdrTuner._wait_for_listener_bound)
     assert "0.0.0.0" not in probe
+
+
+@pytest.mark.parametrize("spelled", [
+    "0.0.0.0", "0", "0.0", "0x0", "00.00.00.00", "::", "::0", "0::", "0:0:0:0:0:0:0:0",
+    "[::]", "[::0]", "::%1", "::0.0.0.0", "::ffff:0.0.0.0", "::ffff:0:0", "[::ffff:0.0.0.0]",
+    " 0.0.0.0 ", "*",
+])
+def test_every_spelling_of_the_wildcard_is_refused(spelled) -> None:
+    from domovoi_plugin_radio.clients.rtl_sdr import is_wildcard_host, listener_host
+
+    def never(name):
+        raise AssertionError(f"looked up {name!r}")
+
+    assert is_wildcard_host(spelled)
+    assert listener_host("http://192.168.1.10", spelled, resolve=never) == "127.0.0.1"
+    if ":" not in spelled.strip() or spelled.startswith("["):
+        assert listener_host(f"http://{spelled.strip()}:80", resolve=never) == "127.0.0.1"
+
+
+def test_a_name_that_resolves_to_the_wildcard_is_refused() -> None:
+    from domovoi_plugin_radio.clients.rtl_sdr import listener_host
+
+    for answer in ("0.0.0.0", "::"):
+        assert listener_host("http://everything.lan", resolve=lambda n, a=answer: a) == "127.0.0.1"
+    assert listener_host("http://[", resolve=lambda n: "0.0.0.0") == "127.0.0.1"
+
+
+@pytest.mark.parametrize("spelled,bound", [
+    ("::1", "::1"), ("[fd00::5]", "fd00::5"), ("::ffff:192.168.1.10", "192.168.1.10"),
+    ("127.1", "127.0.0.1"),
+])
+def test_one_address_is_bound_as_itself(spelled, bound) -> None:
+    from domovoi_plugin_radio.clients.rtl_sdr import listener_host
+
+    assert listener_host("http://192.168.1.10", spelled) == bound
+
+
+@pytest.mark.parametrize("spelled", ["0.0.0.0", "::0", "[::]", "0", "::ffff:0.0.0.0", "*"])
+def test_saving_a_wildcard_listener_address_is_refused(tmp_path, spelled) -> None:
+    from domovoi.plugins_runtime.config_bridge import PluginConfigRegistry
+    from domovoi_plugin_radio.settings import RADIO_FIELDSPECS
+
+    env = tmp_path / "radio.env"
+    registry = PluginConfigRegistry()
+    registry.register("radio", RadioSettings, RADIO_FIELDSPECS, env_file=env)
+    with pytest.raises(ValueError, match="not every interface"):
+        registry.write_values("radio", {"sdr_bind_host": spelled})
+    assert not env.exists()
+
+
+def test_an_old_saved_wildcard_still_loads_and_other_settings_still_save(
+        tmp_path, monkeypatch) -> None:
+    from domovoi.plugins_runtime.config_bridge import PluginConfigRegistry
+    from domovoi_plugin_radio.settings import RADIO_FIELDSPECS
+
+    env = tmp_path / "radio.env"
+    env.write_text("RADIO_SDR_BIND_HOST=0.0.0.0\nRADIO_MARKET_CITY=Denver\n", encoding="utf-8")
+    registry = PluginConfigRegistry()
+    live = registry.register("radio", RadioSettings, RADIO_FIELDSPECS, env_file=env)
+    assert (live.sdr_bind_host, live.market_city) == ("", "Denver")
+    registry.write_values("radio", {"market_city": "Boulder"})
+    assert live.market_city == "Boulder"
+    monkeypatch.setenv("RADIO_SDR_BIND_HOST", "::")
+    assert RadioSettings().sdr_bind_host == ""

@@ -42,13 +42,16 @@ from sqlalchemy import text  # noqa: E402
 
 from domovoi import admin_auth as admin_auth_mod  # noqa: E402
 from domovoi import git_version  # noqa: E402
+from domovoi import doc_sandbox  # noqa: E402
 from domovoi import update_notice  # noqa: E402
 from domovoi import self_restart  # noqa: E402
 from domovoi import local_peer, windows_side  # noqa: E402
 from domovoi import voice_activity  # noqa: E402
 from domovoi import chat_access  # noqa: E402
+from domovoi import held_announcements  # noqa: E402
 from domovoi import turn_watchdog  # noqa: E402
 from domovoi import join_problems, server_identity  # noqa: E402
+from domovoi import web_hop  # noqa: E402
 from domovoi import room_ids  # noqa: E402
 from domovoi.room_devices import require_id_paths  # noqa: E402
 from domovoi import crypto_backend  # noqa: E402
@@ -1296,6 +1299,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # startup (or while the server was down) waits for its rooms to
     # reconnect, and its grace window counts from now.
     app.state.timer_delivery.set_accepting()
+    # What the last run was still holding for a call, or waiting to say
+    # about a failed print: its senders are told, and the print failures
+    # are tried again. Telling runs in the background.
+    from domovoi.printing.jobs import resume_failure_notices
+
+    for name, step in (("held announcements", held_announcements.close_open(app)),
+                       ("print notices", resume_failure_notices())):
+        try:
+            await asyncio.wait_for(step, 5.0)
+        except Exception as e:  # noqa: BLE001 — never blocks startup
+            log.warning("%s from the last run not read: %s", name, type(e).__name__)
     # Startup is done: the loop watchdog (installed by main(), never by a
     # test) starts watching this loop, and systemd hears READY=1
     # (domovoi/loop_watchdog.py).
@@ -1316,6 +1330,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from domovoi.wake_preview import shutdown as wake_preview_shutdown
         from domovoi.wake_trainer_setup import shutdown as wake_trainer_setup_shutdown
         from domovoi.friend_houses.service import shutdown as friend_houses_shutdown
+        from domovoi.printing.jobs import cancel_retries as cancel_print_notices
+        from domovoi.streaming import drop_held_announcements
 
         teardown_started = asyncio.get_running_loop().time()
         await lifecycle.run_teardown(
@@ -1342,6 +1358,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                  _STOP_WORKERS_SEC + 1.0),
                 ("core workers", lambda: WORKERS.stop_owner("core", timeout=_STOP_WORKERS_SEC),
                  _STOP_WORKERS_SEC + 1.0),
+                # Lines still waiting for a room are logged as never said.
+                ("held announcements", lambda: drop_held_announcements(app), 1.0),
+                ("held announcement records", held_announcements.settle, 2.0),
+                ("print notices", cancel_print_notices, 1.0),
                 # A "Turn on wake-word training" job still building or
                 # downloading: stop its docker child and container.
                 ("wake-word training setup", wake_trainer_setup_shutdown, 3.0),
@@ -1383,6 +1403,9 @@ app.add_middleware(LanHostMiddleware)
 # CORE-7. Added last, so it wraps the host check: the cheapest possible
 # refusal for a body nobody is going to read anyway.
 app.add_middleware(BodyLimitMiddleware)
+# Outermost (added last): the dashboard's hop on a WSL host, where the
+# caller's address is taken only with its secret (domovoi/web_hop.py).
+app.add_middleware(web_hop.WebHopMiddleware)
 
 
 @app.exception_handler(RequestValidationError)
@@ -1749,7 +1772,7 @@ async def phone_lookup(body: _LookupBody, request: Request) -> Any:
         raise egress.http_exception("a lookup")
     # Paced only when something would leave the house: for the house and for
     # each caller (a local-only search costs nobody's minute).
-    key = lookup_web.caller_key(request.headers, request.client.host if request.client else None)
+    key = lookup_web.caller_key(request.headers, admin_auth_mod.request_source(request))
     if needs_internet and not lookup_web.PACE.allow(key=key):
         return JSONResponse(status_code=429, content={"detail": "Too many lookups this minute. Try again shortly.",
                                                       "code": "too_many"})
@@ -1885,7 +1908,8 @@ def _room_device_source(conn: Any) -> str | None:
     try:
         if conn is None or conn.client is None:
             return None
-        if (conn.client.host in admin_auth_mod.TRUSTED_PROXIES
+        if ((conn.client.host in admin_auth_mod.LOOPBACK_PEERS
+                or conn.client.host in admin_auth_mod.TRUSTED_PROXIES)
                 and not conn.headers.get("x-forwarded-for")):
             return None
         return admin_auth_mod.request_source(conn)
@@ -3836,7 +3860,10 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
     `StreamSession.announce` — the same path IntercomHandler uses for
     voice-driven intercom — so a Pi mid-response gets skipped (its
     in-flight TTS would clip the announcement) and resumable music is
-    auto-restored after the announcement plays.
+    auto-restored after the announcement plays. A room whose speaker is on
+    a call hears it afterwards: it is in ``announced_to`` and ``after_call``,
+    and ``held`` maps it to a ref the caller reads at
+    ``GET /v1/admin/announce/held`` to learn whether it was said.
 
     503 when no satellites are connected at all; 404 when a specific
     `room_id` isn't in the active session map.
@@ -3861,13 +3888,30 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
             raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
     announced: list[str] = []
+    after_call: list[str] = []
+    refs: dict[str, str] = {}
     for sess in targets:
         try:
-            await sess.announce(body.message, kind="user")
+            origin = held_announcements.Origin("dashboard")
+            held = await sess.announce(body.message, kind="user", origin=origin)
             announced.append(sess.room_id)
+            if held is True:
+                after_call.append(sess.room_id)
+                if origin.records:
+                    refs[sess.room_id] = origin.records[0].ref
         except Exception as e:
             log.warning("admin announce to room=%s failed: %s", sess.room_id, e)
-    return {"announced_to": announced}
+    # `after_call`: rooms on a call, which hear it once the call is over.
+    return {"announced_to": announced, "after_call": after_call, "held": refs}
+
+
+@app.get("/v1/admin/announce/held", dependencies=[Depends(require_device)])
+async def admin_announce_held(
+    ref: list[str] = Query(default=[], max_length=held_announcements.STATUS_MAX_REFS),
+) -> dict[str, Any]:
+    """What became of announcements that waited for a call: the refs
+    ``POST /v1/admin/announce`` gave in ``held``. Never the words."""
+    return {"announcements": await held_announcements.status(ref)}
 
 
 class _AdminDropInStartBody(BaseModel):
@@ -4325,6 +4369,9 @@ async def admin_version(request: Request = None) -> dict[str, Any]:  # type: ign
     # openssl, signing}; domovoi/crypto_backend.py): "pure" with signing
     # false is an install missing its cryptography package.
     state["crypto"] = crypto_backend.info()
+    # The locked-down document worker (domovoi/doc_sandbox): a sentence while
+    # it keeps failing jobs, else null.
+    state["document_worker_trouble"] = doc_sandbox.trouble()
     # A Windows install's other half (domovoi/windows_side.py): the Windows
     # side's version as DomovoiHost reported it, the release this code
     # includes, whether the Windows step is needed, the dashboard's request,
@@ -6513,7 +6560,8 @@ async def _wake_name_problem(repo, name: str, slug: str) -> str | None:
     from domovoi import wake_default, wake_model_card
 
     if wake_default.is_reserved_slug(slug):
-        return f"“{name}” is the name of a wake word rooms already have; pick another name."
+        return (f"“{name}” is already in the list of wake words rooms can use; pick it there, "
+                "or pick another name.")
     if await repo.get_by_slug(slug) or await repo.get_by_name(name):
         return f"You already have a wake word called “{name}”; pick another name."
     folder = wake_model_card.models_dir()
@@ -6531,14 +6579,14 @@ async def admin_wake_import_check(request: Request) -> dict[str, Any]:
     ``422`` with one sentence for a file that isn't a plain wake word, ``413``
     for one too big."""
     from domovoi import wake_import
-    from domovoi.canned_sounds import wake_slug
     from domovoi.db.repositories import WakeWordsRepository
+    from domovoi.wake_default import household_slug
 
     bundle = await _read_wake_zip(request)
     phrase = wake_import.suggested_phrase(bundle)
     name = (phrase or bundle.stem.replace("_", " "))[:80].strip().title()
     async with session_scope() as s:
-        problem = await _wake_name_problem(WakeWordsRepository(s), name, wake_slug(name))
+        problem = await _wake_name_problem(WakeWordsRepository(s), name, household_slug(name))
     return {
         "name": name,
         "phrase": phrase,
@@ -6571,8 +6619,8 @@ async def admin_wake_import(
     import re
 
     from domovoi import wake_model_card
-    from domovoi.canned_sounds import wake_slug
     from domovoi.db.repositories import WakeWordsRepository
+    from domovoi.wake_default import household_slug
 
     name, phrase = name.strip(), phrase.strip()
     if not name or not name.isprintable():
@@ -6583,7 +6631,7 @@ async def admin_wake_import(
             detail="Write what people say using letters, numbers, spaces and , . ' - only.",
         )
     bundle = await _read_wake_zip(request)
-    slug = wake_slug(name)
+    slug = household_slug(name)
     mdir = wake_model_card.models_dir()
     files = [(mdir / f"{slug}.onnx", bundle.model)]
     if bundle.config is not None:
@@ -7892,12 +7940,15 @@ async def admin_set_satellite_label(
 ) -> dict[str, Any]:
     """Set (or clear, with null) a satellite's display room label — the
     grouping tag for several satellites sharing a physical room. Cosmetic
-    metadata, daily-tier like volume/restart."""
+    metadata, daily-tier like volume/restart. 404 for a room the house
+    does not have: a label never creates one (CORE-25)."""
     from domovoi.db.repositories import SatellitesRepository
 
     label = body.room_label.strip() if body.room_label else None
     async with session_scope() as s:
-        await SatellitesRepository(s).set_room_label(room_id, label or None)
+        found = await SatellitesRepository(s).set_room_label(room_id, label or None)
+    if not found:
+        raise HTTPException(status_code=404, detail=f"there is no room named {room_id!r}")
     return {"room_id": room_id, "room_label": label or None}
 
 
@@ -7936,7 +7987,7 @@ class _MergeRoomsBody(BaseModel):
 def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
                     upgrades: dict[str, Any] | None = None,
                     sample_at: dict[str, Any] | None = None) -> dict[str, Any]:
-    from domovoi import room_devices, room_health
+    from domovoi import link_history, room_devices, room_health
 
     reg = room_devices.registry(app)
     sid = row["satellite_id"]
@@ -7999,6 +8050,10 @@ def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
         "version": synced,
         "last_seen_at": last_seen.isoformat() if last_seen is not None else None,
         "health": health,
+        # How a connected device gets the room's music, and when its voice
+        # socket last closed (domovoi/link_history.py; memory only).
+        "music": link_history.music_path(app, live, sid, row["room_id"]),
+        "last_close": link_history.last_close(app, sid),
     }
 
 
@@ -10408,7 +10463,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     follow the answer again; the response lists them in ``followed``."""
     import time
 
-    from domovoi import ai_features, internet_profile
+    from domovoi import ai_features, ai_memory, internet_profile
     from domovoi import reapply as reapply_registry
     from domovoi.config_env_writer import write_env_values
     from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
@@ -10425,7 +10480,11 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         # Plugin-config write path (§4.6): the config bridge owns
         # validation, live apply, per-plugin .env persistence, and the
         # reapply-hook registry. Secrets never echo in errors.
-        from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG, ConfigFieldRejected
+        from domovoi.plugins_runtime.config_bridge import (
+            PLUGIN_CONFIG,
+            ConfigFieldRejected,
+            ConfigNotSaved,
+        )
 
         async with app.state.config_apply_lock:
             try:
@@ -10444,6 +10503,12 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                     status_code=404,
                     detail=f"plugin {body.plugin!r} has no registered config",
                 )
+            except ConfigNotSaved as e:
+                # The env file wasn't written, so nothing was applied.
+                return {
+                    "applied": [], "restart_required": [],
+                    "rejected": {"__persist__": str(e)},
+                }
             except ConfigFieldRejected as e:
                 # Under the field's name, as a core setting's refusal is (the
                 # dashboard keeps that edit and shows why); nothing applied.
@@ -10479,6 +10544,14 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             except ValueError as e:
                 rejected[name] = str(e)
                 continue
+            if name == "ai_features" and coerced and ai_features.turned_off():
+                # Turning AI on needs the memory for it (domovoi/ai_memory.py),
+                # unless the same save points at models elsewhere.
+                short = ai_memory.refusal(
+                    str((body.changes or {}).get("ollama_url", settings.ollama_url)))
+                if short:
+                    rejected[name] = short
+                    continue
             if name == "internet_access":
                 # Saved on its own below, once the other changes are in
                 # .env (so a follower pinned in this same write stays put).
@@ -11076,9 +11149,11 @@ async def admin_hardware() -> dict[str, Any]:
     ``--vm-guard``; then ``{loaded, unit}``, and Health flags a fence that
     isn't loaded (``domovoi/vm_guard.py``).
     """
-    from domovoi.handlers.homelab import _query_gpus
+    from domovoi.handlers.homelab import _query_gpus, other_gpu_note, other_gpu_vendors
 
     gpus_raw = await _query_gpus()
+    # A card nvidia-smi can't see (AMD, Intel): said, not silently "no GPU".
+    other_gpu = "" if gpus_raw else other_gpu_note(await asyncio.to_thread(other_gpu_vendors))
     gpus = [
         {
             "name": g.name,
@@ -11135,7 +11210,8 @@ async def admin_hardware() -> dict[str, Any]:
     # ``host_kind`` (domovoi/host_kind.py): on "mac" the page says the
     # readout is the Mac installer's VM, not the Mac (Train 1 finding 13).
     return {"gpus": gpus, "cpu": cpu, "ram": ram, "disk": disk, "stt": stt_status(),
-            "vm_guard": await asyncio.to_thread(vm_guard.status), "host_kind": host_kind()}
+            "vm_guard": await asyncio.to_thread(vm_guard.status), "host_kind": host_kind(),
+            "other_gpu_note": other_gpu or None}
 
 
 class _AdminPlayPlaylistBody(BaseModel):
@@ -11835,6 +11911,7 @@ async def stream(ws: WebSocket, room_id: str) -> None:
             )
             return
         session = StreamSession(ws, room_id)
+        web_hop.note_lan_caller(ws)
         await session.run()
     finally:
         if source is not None:
@@ -12038,7 +12115,7 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
     While it runs, every 30 s, the credential that opened it AND the
     listener's right to this room are read again; either failing ends it.
     """
-    from domovoi import kids_room, net_safety
+    from domovoi import kids_room
     from domovoi.kids_listen import KidsListenSession
 
     if not room_ids.is_room_id(room_id):
@@ -12050,9 +12127,10 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
             f"/v1/kids-listen/{room_id} from Origin {ws.headers.get('origin')!r}",
         )
         return
-    peer = ws.client.host if ws.client else ""
-    # Fail closed (R8-KIDS-3): an empty or unreadable address is not home.
-    if not net_safety.is_home_peer(peer):
+    # Fail closed (R8-KIDS-3): an empty or unreadable address is not home,
+    # and on WSL neither is a caller a proxy on the PC says is outside
+    # (web_hop.home_caller).
+    if not web_hop.home_caller(ws):
         await _refuse_ws(ws, "not_home_network", f"/v1/kids-listen/{room_id} from a public address")
         return
     verdict = await admin_auth_mod.live_mic_websocket_admission(ws)
@@ -12118,14 +12196,14 @@ async def _calls_gate(ws: WebSocket, what: str) -> tuple[str, Any] | None:
     device not being locked out for failed proofs. Returns ``(verdict,
     device)`` or None when refused. ``what`` is the log's name for the
     socket: never a device id or a call id."""
-    from domovoi import calls, calls_store, net_safety
+    from domovoi import calls, calls_store
 
     if not origin_allowed(ws.headers.get("origin")):
         await _refuse_ws(ws, "cross_origin", f"{what} from another Origin")
         return None
     # Fails closed: an address that can't be read isn't home. The web's
     # ring-key route uses the same rule (net_safety.is_home_peer).
-    if not net_safety.is_home_peer(ws.client.host if ws.client else None):
+    if not web_hop.home_caller(ws):
         await _refuse_ws(ws, "not_home_network", f"{what} not from the home network")
         return None
     verdict = await admin_auth_mod.live_mic_websocket_admission(ws)
@@ -12150,6 +12228,7 @@ async def _calls_gate(ws: WebSocket, what: str) -> tuple[str, Any] | None:
     if calls.registry(ws.app).limiter.locked_for(dev.device_id) > 0:
         await _refuse_ws(ws, "too_many_tries", f"{what}: locked out after failed proofs")
         return None
+    web_hop.note_lan_caller(ws)
     return verdict, dev
 
 
@@ -12342,6 +12421,9 @@ def main() -> None:
 
     loop_watchdog.install(settings)
 
+    # WSL only: this run's secret for the dashboard's hop (domovoi/web_hop.py).
+    web_hop.renew()
+
     # From a SIGTERM on, the process gets shutdown_deadline_sec to be gone,
     # whatever hangs (domovoi/lifecycle.py) — below the unit's
     # TimeoutStopSec, so the journal gets the stacks, not a bare SIGKILL.
@@ -12374,6 +12456,9 @@ def main() -> None:
             # 16 MiB): a satellite's frames are audio, small JSON and 128 KiB
             # log chunks, and a plugin socket is closed over the body limit.
             ws_max_size=ws_max_message_bytes(),
+            # Off on a WSL host: WebHopMiddleware takes the dashboard's
+            # forwarded address instead (domovoi/web_hop.py).
+            proxy_headers=web_hop.proxy_headers_enabled(),
         )
 
 

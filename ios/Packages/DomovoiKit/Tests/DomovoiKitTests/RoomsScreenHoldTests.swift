@@ -6,34 +6,16 @@ import XCTest
 /// drop-in call survives the screen being **covered**, and `open(_:)` is
 /// idempotent across a cover again.
 ///
-/// ### Why one of these cases reads source text
-///
-/// The defect was not in this package. It was two statements on a view's
-/// `onDisappear` (`ios/Domovoi/Rooms/RoomsDetailView.swift`), and
-/// `onDisappear` is delivered for a **cover** as well as for a destruction —
-/// so `release()` there took the holder count to zero under the drop-in sheet
-/// the same screen presents, `RoomsModel.stop()` ran a hop later, and
-/// `stop()` calls `DropInCallModel.abandon()`. No package test could see it:
-/// `release()` → `stop()` → a hung-up call is *correct* for a real pop, which
-/// is what `DropInCallModelTests.testPoppingARoomDoesNotStopTheModel` pins.
-/// The bug is **which event** it was attached to.
-///
-/// `ShellFoldViewBodyTests` established that reading the app target's source
-/// from a package test is how this track gets a verdict on a view body
-/// without a Simulator (it caught review 2's two recorded sabotages, which
-/// nothing else did), and its scanner is reused here. The cases below are
-/// therefore in two halves:
-///
-///  * ``testTheRoomScreenWritesNothingOnItsWayOut()`` reads the screen. It is
-///    the case that fails on the pre-fix source, and the only one that can.
-///  * the rest drive ``RoomsScreenHold`` and
-///    ``RoomsModel/roomScreenGone(_:)`` — the lifetime the screen now hands
-///    to an object, where a model test can reach it.
-///
-/// What neither half can do is prove SwiftUI delivers `onDisappear` on sheet
-/// presentation; that is a runtime fact and `testRooms_DropInFromThisPhoneIsHeardAndHungUp`
-/// is where it is read. The point of the fix is that the screen no longer
-/// depends on the answer.
+/// The defect was two statements on a view's `onDisappear`
+/// (`ios/Domovoi/Rooms/RoomsDetailView.swift`), and `onDisappear` is delivered
+/// for a **cover** as well as for a destruction — so `release()` there took
+/// the holder count to zero under the drop-in sheet the same screen presents,
+/// and `stop()` hung the call up. That the screen no longer does it is read
+/// off its source by `domovoi/tests/test_ios_source_rules.py`; these cases
+/// drive ``RoomsScreenHold`` and ``RoomsModel/roomScreenGone(_:)``, the
+/// lifetime the screen now hands to an object. Whether SwiftUI delivers
+/// `onDisappear` on sheet presentation is
+/// `testRooms_DropInFromThisPhoneIsHeardAndHungUp`'s to read.
 @MainActor
 final class RoomsScreenHoldTests: XCTestCase {
 
@@ -48,118 +30,6 @@ final class RoomsScreenHoldTests: XCTestCase {
     override func tearDown() {
         StubURLProtocol.reset()
         super.tearDown()
-    }
-
-    // MARK: - the screen, as text
-
-    /// This file is at `ios/Packages/DomovoiKit/Tests/DomovoiKitTests/`, so
-    /// the repository root is six directories up — the same hop
-    /// `ShellFoldViewBodyTests` and `AlertsStringsTests` make.
-    private static let roomScreenPath =
-        "ios/Domovoi/Rooms/RoomsDetailView.swift"
-
-    private static func source(_ relativePath: String) -> String {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { url = url.deletingLastPathComponent() }
-        return (try? String(
-            contentsOf: url.appendingPathComponent(relativePath),
-            encoding: .utf8
-        )) ?? ""
-    }
-
-    /// `RoomsDetailView.swift`'s code, with its comments and string literals
-    /// removed by ``ShellFoldViewBodyTests/code(in:)`` — which matters more
-    /// here than anywhere: that file's doc comments quote every symbol the
-    /// case below bans, several times, because they are the account of why it
-    /// is banned.
-    private static let roomScreen = ShellFoldViewBodyTests.code(
-        in: RoomsScreenHoldTests.source(RoomsScreenHoldTests.roomScreenPath)
-    )
-
-    /// **The guard that stops the case below passing vacuously.** A renamed
-    /// file reads as an empty string, and every ban over it is then satisfied
-    /// by nothing.
-    func testTheRoomScreenIsWhereThisFileLooksForIt() {
-        XCTAssertFalse(
-            Self.roomScreen.isEmpty,
-            "\(Self.roomScreenPath) read as empty — the file moved or was "
-                + "renamed, and until this is fixed the reading below passes on "
-                + "nothing"
-        )
-        XCTAssertTrue(
-            Self.roomScreen.contains("struct RoomsRoomScreen"),
-            "\(Self.roomScreenPath) has no `RoomsRoomScreen` in it, so this is "
-                + "the wrong file"
-        )
-    }
-
-    /// **Nothing the pushed room screen is sent on its way out writes
-    /// anything** — because it is no longer sent anything.
-    ///
-    /// The three readings, each one of the pre-fix lines:
-    ///
-    /// 1. no `.onDisappear` in the file at all. The screen's was the only
-    ///    one, and it is the event that cannot tell a cover from a pop.
-    /// 2. no `release()` call. On that callback it took the holder count to
-    ///    **zero** — the room screen is the only holder while it is up — and
-    ///    `stop()` one hop later hangs a live call up.
-    /// 3. no `close()` call. On that callback it cleared
-    ///    ``RoomsModel/openRoomID`` between a cover and its uncover, so the
-    ///    `onAppear` that followed found ``RoomsModel/open(_:)`` no longer a
-    ///    no-op and reset the tab strip under whoever was reading it.
-    ///
-    /// And the shape that replaces them: one ``RoomsScreenHold``, built in
-    /// the `onAppear`, whose `deinit` is the release — a `@State` object's
-    /// life is the view's **identity**, which is the one thing in SwiftUI
-    /// that tells a cover from a destruction.
-    ///
-    /// Its limit, stated as `ShellFoldViewBodyTests` states its own: this is
-    /// a shape reading and not a compiler. It cannot catch a `release()`
-    /// reached through another name, or a hold given back by something other
-    /// than the `deinit`. It catches the three lines that were there.
-    func testTheRoomScreenWritesNothingOnItsWayOut() {
-        let code = Self.roomScreen
-        XCTAssertFalse(
-            code.contains(".onDisappear"),
-            "\(Self.roomScreenPath) has an `.onDisappear` again. A covered view "
-                + "goes on receiving it while it is still mounted — that is the "
-                + "whole reason `RoomsModel.holders` is a count — so it cannot "
-                + "mean the screen has gone, and the two statements that used to "
-                + "be on it hung up a live drop-in call and reset the tab strip"
-        )
-        XCTAssertFalse(
-            code.contains("release()"),
-            "\(Self.roomScreenPath) calls `release()`. The pushed room screen is "
-                + "the only holder while it is up (`RoomsView` released when the "
-                + "room was pushed), so a release from this file takes the count "
-                + "to zero and `RoomsModel.stop()` runs one hop later — "
-                + "`call?.abandon()`, a microphone shut off under a sheet that "
-                + "says the call is live. `RoomsScreenHold`'s `deinit` is where "
-                + "this belongs"
-        )
-        XCTAssertFalse(
-            code.contains("close()"),
-            "\(Self.roomScreenPath) calls `close()`. It clears "
-                + "`RoomsModel.openRoomID`, which is the property "
-                + "`RoomsModel.open(_:)`'s idempotence is measured on, so a "
-                + "cover followed by an uncover puts the tab strip back to "
-                + "`overview` and re-issues the overview's reads. "
-                + "`RoomsModel.roomScreenGone(_:)` is where this belongs"
-        )
-        XCTAssertTrue(
-            code.contains("@State private var hold: RoomsScreenHold?"),
-            "\(Self.roomScreenPath) no longer holds a `RoomsScreenHold` in "
-                + "`@State`. That object's life IS the screen's identity, which "
-                + "is the only thing that tells a cover from a destruction; a "
-                + "hold driven from a callback cannot"
-        )
-        XCTAssertTrue(
-            code.contains("RoomsScreenHold(model, roomID: open.roomID"),
-            "\(Self.roomScreenPath) does not build its hold for the room it was "
-                + "pushed for. `RoomsModel.roomScreenGone(_:)` is guarded on "
-                + "that id, so a hold built for the wrong room would close "
-                + "another screen's"
-        )
     }
 
     // MARK: - the hold itself

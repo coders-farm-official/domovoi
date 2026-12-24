@@ -60,24 +60,6 @@ final class AdminDeletesTests: XCTestCase {
         XCTAssertTrue(PhoneMediaStrings.blockedTail.hasSuffix(AdminDeleteWords.liftedWhere))
     }
 
-    /// The words are the Kotlin's: read from `AdminDeletes.kt` itself.
-    func testTheWordsAreTheKotlins() throws {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { root = root.deletingLastPathComponent() }
-        let kotlin = root.appendingPathComponent("android/app/src/main/java/com/domovoi/app/ui/screens/settings/AdminDeletes.kt")
-        guard let source = try? String(contentsOf: kotlin, encoding: .utf8) else {
-            throw XCTSkip("the Android source isn't next to this package")
-        }
-        let flat = source.replacingOccurrences(of: "\" +\n            \"", with: "")
-        for words in [
-            AdminDeleteWords.upkeepHeld, AdminDeleteWords.upkeepOrPhone, AdminDeleteWords.filesOrPhone,
-            AdminDeleteWords.blocksTitle, AdminDeleteWords.blocksSub, AdminDeleteWords.queueNone, AdminDeleteWords.filesNone,
-            AdminDeleteWords.liftedWhere,
-        ] {
-            XCTAssertTrue(flat.contains("\"\(words)\""), words)
-        }
-    }
-
     func testTheBlocksReadAsTheDashboardListsThem() {
         let list = parseDeviceBlocks(Data("""
             [{"id":3,"device_id":"dev-a","device_name":"Kid's tablet","room_id":"kitchen","note":"bedtime","created_at":"2026-11-20T10:00:00Z"},

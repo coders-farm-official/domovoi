@@ -38,7 +38,8 @@ installed natively on Windows the dongle needs a one-time driver swap with
 Zadig; a server installed with the Windows installer can't see USB
 devices, so FM needs a Linux server. Then say "play 97.5 FM".
 FM works with no internet at all. **Import FCC FM** on the Stations page
-loads the FM stations for your state.
+asks for your state and loads its FM stations. The radio's other settings
+are under Plugins → Radio → settings (admin sign-in).
 
 ## Why does a station not play?
 

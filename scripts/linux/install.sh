@@ -81,7 +81,7 @@ PYTHON=python3
 # provision.sh's options, passed through as given (a test keeps these
 # lists in step with provision.sh's own).
 PASS_VALUE_OPTS=" --checkout-dir --user --tier --lan-ip --ollama-url --host-stt-url --host-stt-model --vm-guard --vm-guard-dns --vm-guard-lan --media --health-timeout --allowed-signers --stop-before --restore-identity "
-PASS_FLAG_OPTS=" --wsl --no-wsl --skip-models --no-vision-model --ai-models --no-ai-models --host-stt-shares-gpu --dry-run --keep-downloads "
+PASS_FLAG_OPTS=" --wsl --no-wsl --skip-models --no-vision-model --ai-models --no-ai-models --ai-any-memory --host-stt-shares-gpu --dry-run --keep-downloads "
 # Chosen here from the checked release, never passed through.
 OWN_OPTS=" --repo-url --ref --track-branch --offline-kit "
 
@@ -120,7 +120,8 @@ Debian 13, or Linux Mint 22 / Pop!_OS 24.04).
   curl -fsSL https://raw.githubusercontent.com/coders-farm-official/domovoi/stable/scripts/linux/install.sh | sudo bash
 
 It asks whether this server will have internet and its time zone, checks
-the latest release, then installs it (and asks whether to include AI chat).
+the latest release, then installs it (and asks whether to include AI chat;
+a computer with too little memory for AI installs without it).
 
 Options (after "sudo bash -s --" when piped):
   --internet ANSWER   always | sometimes | never: answer without being asked
@@ -835,8 +836,9 @@ run_provision() {
   say ""
   say "    http://$(lan_ip):$DASHBOARD_PORT"
   say ""
-  say "and claim it with the setup code. To see the code on this computer:"
-  say "    sudo cat ${home:-/home/$SVC_USER}/.domovoi/setup-code.txt"
+  say "and claim it with the setup code (shown above when you run this at a"
+  say "terminal, until the admin is set up). To see the code on this computer:"
+  say "    sudo -u $SVC_USER cat ${home:-/home/$SVC_USER}/.domovoi/setup-code.txt"
   say "Or show it with a QR code a phone on this network can scan (it opens"
   say "the dashboard with the code filled in):"
   say "    sudo -u $SVC_USER -H $CHECKOUT/.venv/bin/python -m domovoi.setup_qr"
