@@ -5699,6 +5699,45 @@ const QueueSectionHead = ({ children, className = '' }) => (
   <div className={`q-sec${className ? ` ${className}` : ''}`}>{children}</div>
 );
 
+/* ── The player's queue follows the song playing ────────────────────────
+ * The same rule as the Android app (PlayerSheetLayout.queueFollows): when
+ * the song changes and its row is out of view, the list moves to it, one
+ * row kept above. Never once the person has scrolled the list themselves
+ * (until the list is shown again), nor while they hold a row. Only the
+ * list's own box scrolls: scrollIntoView would move the whole player and
+ * push the buttons off a phone's screen. */
+const QUEUE_SCROLL_BOXES = '.q-panel-body, .q-panel .q-room-view, .mp-panel';
+const _QUEUE_SCROLL_KEYS = ['PageUp', 'PageDown', 'Home', 'End'];
+const useQueueFollow = (rowRef, playingKey, playingRow, dragFrom) => {
+  const scrolled = React.useRef(false);
+  const watched = React.useRef(null);   // { box, off }
+  React.useEffect(() => () => { if (watched.current) watched.current.off(); }, []);
+  React.useEffect(() => {
+    const row = rowRef.current;
+    if (playingKey == null || !row || typeof row.closest !== 'function') return;
+    const box = row.closest(QUEUE_SCROLL_BOXES);
+    if (!box) return;
+    if (!watched.current || watched.current.box !== box) {
+      if (watched.current) watched.current.off();
+      const mark = () => { scrolled.current = true; };
+      // A press on the box itself is a press on its scrollbar.
+      const press = (e) => { if (e.target === box) mark(); };
+      const key = (e) => { if (_QUEUE_SCROLL_KEYS.includes(e.key)) mark(); };
+      const on = [['wheel', mark], ['touchmove', mark], ['pointerdown', press], ['keydown', key]];
+      on.forEach(([type, fn]) => box.addEventListener(type, fn, { passive: true }));
+      watched.current = { box, off: () => on.forEach(([type, fn]) => box.removeEventListener(type, fn)) };
+    }
+    if (scrolled.current || dragFrom.current != null) return;
+    const b = box.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (r.top >= b.top && r.bottom <= b.bottom) return;
+    // The rects are scaled while the player is still opening.
+    const scale = (box.offsetHeight && b.height / box.offsetHeight) || 1;
+    // Near the top the list goes to the top, head and all.
+    box.scrollTop = playingRow <= 2 ? 0 : box.scrollTop + (r.top - b.top - r.height) / scale;
+  }, [playingKey, playingRow]); // eslint-disable-line
+};
+
 /* ── A failed add to a queue, in words a person can read (1.5.0) ────────
  * The house's own sentence (`{detail: "…"}`, `{detail: {code, message}}`,
  * `{detail: {error: {message}}}`) is said alone, with no "Couldn't add X:"
@@ -5888,5 +5927,5 @@ Object.assign(window, {
   DeviceTokenNotice, deviceTokenNoticeText, tokenWaitClock,
   VoiceMatchLine, voiceMatchText,
   upNextBasis, roomQueuePath, roomPlayEntry, roomUpNextRows, roomUpNextBasis, roomUpNextLine, roomSaveNote,
-  QueueGrip, QueueSectionHead, SongRowMenu,
+  QueueGrip, QueueSectionHead, useQueueFollow, SongRowMenu,
 });
