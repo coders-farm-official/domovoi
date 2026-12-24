@@ -10,9 +10,10 @@ the suite drives :func:`domovoi.smart_memory.tick` directly.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
-from domovoi import smart_memory
+from domovoi import memory_limits, smart_memory
 from domovoi.workers.base import Worker
 
 
@@ -23,4 +24,6 @@ class SmartMemoryWorker(Worker):
     stub_suppressed = True
 
     async def tick(self) -> dict[str, Any]:
+        # Kept while the kernel's counter still says it (a reboot clears it).
+        await asyncio.to_thread(memory_limits.observe)
         return await smart_memory.tick()

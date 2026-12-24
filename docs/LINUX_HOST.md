@@ -1556,6 +1556,62 @@ the core no longer restarts Ollama; a box that never had it doesn't get
 it, and Ollama keeps the number in its unit. What a run did: `journalctl
 -u domovoi-ollama-parallel` and the state file.
 
+### Memory limits
+
+A house must not be able to take the whole computer down. The installer and
+every update put Domovoi's services into one systemd slice,
+`domovoi.slice`, with a memory limit sized from the computer, so running out
+of memory ends part of Domovoi (the AI first) and the computer, `sshd` and
+the desktop keep running.
+
+The limit is the computer's memory less a reserve of one eighth of it, at
+least 2 GB, at most 4 GB, and never more than a quarter. Swap for the house
+is capped at a quarter of memory, at most 4 GB, so a house that is out of
+memory can't keep the disk busy for long.
+
+| Computer | Memory the kernel reports (about) | The house may use | Swap for the house | Left for the system and desktop |
+| --- | --- | --- | --- | --- |
+| 8 GB | 7,800 MiB | 5,850 MiB | 1,950 MiB | 1,950 MiB |
+| 16 GB | 15,900 MiB | 13,852 MiB | 3,975 MiB | 2,048 MiB |
+| 32 GB | 31,900 MiB | 27,913 MiB | 4,096 MiB | 3,987 MiB |
+| 64 GB | 64,200 MiB | 60,104 MiB | 4,096 MiB | 4,096 MiB |
+
+What is in the slice, and the order the kernel ends things in when memory
+runs out (`OOMScoreAdjust`, higher goes first):
+
+| Unit | Score | Notes |
+| --- | --- | --- |
+| `ollama.service` (Domovoi's own) | 800 | The model's process is ended alone and Ollama stays up (`OOMPolicy=continue`). If Ollama itself keeps failing, the wait before a restart grows to 5 minutes. |
+| `domovoi-docworker@` | 500 | Also capped at 3 GB each, as before. |
+| `domovoi-core.service` | 300 | With what it runs (ffmpeg, printing). The wait between restarts grows to a minute. |
+| `domovoi-web.service` | 100 | The dashboard goes last, so it can say what happened. |
+
+`sshd` and the desktop's programs score lower than all of these. The
+containers are outside the slice and have their own ceilings: the database
+2 GB, the search helper 1 GB, chat voice mode's Letta 2 GB, each room's
+player 1 GB, Friend Houses' 192 to 256 MB; wake-word training already
+limits itself to what the computer can spare.
+
+**When the limit bites**, the house says so for a week, on Home and in
+Settings → System → Health: "AI was stopped because this computer ran out of
+memory", with what to do (turn AI off in Settings → Chat & AI → Models, or
+use a computer with more memory). A computer that lost power or reset keeps
+no record to read.
+
+**In a virtual machine that its host already caps** (the Windows installer's
+WSL distro, the Mac's VM) there is no limit of its own, so nothing there is
+tighter than before; only the order and the restart delays apply.
+
+**Changing it.** Add a later drop-in, for example
+`/etc/systemd/system/domovoi.slice.d/90-local.conf` with `[Slice]` and
+`MemoryMax=12G`, then `sudo systemctl daemon-reload`; updates leave it alone.
+`DOMOVOI_MANAGE_MEMORY_LIMITS=0` in `/etc/default/domovoi-update` takes the
+limits out at the next update. On a system that can't apply a memory limit
+(cgroup version 1), Domovoi runs as before and Health says so.
+
+`systemctl status domovoi.slice` shows what the house uses now;
+`cat /sys/fs/cgroup/domovoi.slice/memory.events` what the kernel has done.
+
 ### The file-cache trim
 
 Linux keeps every file it read in memory (the page cache) until a program

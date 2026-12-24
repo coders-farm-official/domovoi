@@ -28,6 +28,12 @@ services:
     # postgres:16 as of 2026-10-07 (16.15 on Debian trixie).
     image: postgres:16.15-trixie@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d
     container_name: domovoi-postgres
+    # A ceiling, not a reservation (docs/LINUX_HOST.md, "Memory limits"):
+    # far above what Domovoi's database uses, so a runaway query can't take
+    # the computer's memory. The three containers below that stay up each
+    # have one; the room players' and Friend Houses' are set where the core
+    # makes them.
+    mem_limit: 2g
     environment:
       POSTGRES_DB: domovoi
       POSTGRES_USER: domovoi
@@ -127,6 +133,9 @@ services:
   searxng:
     image: searxng/searxng:2026.5.6-a9909c497@sha256:34d13094b1150bba739e16c95b7334040a524aadb557fbdbc41a42827aae5f8b
     container_name: domovoi-searxng
+    mem_limit: 1g
+    # Out of memory, the search helper goes before the database.
+    oom_score_adj: 500
     ports:
       - "127.0.0.1:6888:8080"
     # Read-only, and FORCE_OWNERSHIP off: the image's entrypoint runs as
@@ -190,6 +199,8 @@ services:
     # letta/letta:latest as of 2026-10-07 (0.34.4).
     image: letta/letta:0.34.4@sha256:8ee7fb697e7f08b121a487b48315d45c64b195c12418264b091371c9e8ab3a5c
     container_name: domovoi-letta
+    mem_limit: 2g
+    oom_score_adj: 500
     # Compose profile so a bare `docker compose up` (postgres + flyway) NEVER
     # starts Letta — it only comes up with `docker compose --profile chat up -d
     # letta` (or by explicit name). A structural guarantee, not just operator

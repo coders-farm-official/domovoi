@@ -274,6 +274,14 @@
 # the group. A step only when something changed (ok) or failed (warn);
 # never fatal. DOMOVOI_MANAGE_OLLAMA_ACCESS=0 leaves it alone.
 #
+# Every run also keeps the memory limits (reconcile_memory_limits,
+# scripts/linux/memory-limits.sh; docs/LINUX_HOST.md, "Memory limits"):
+# domovoi.slice and a drop-in each for Ollama, the core, the dashboard and
+# the document workers. Before the services stop, so they start inside the
+# limit. A step only when something changed (ok) or could not (warn); never
+# fatal, and a run that fails takes newly added limits out again.
+# DOMOVOI_MANAGE_MEMORY_LIMITS=0 removes them.
+#
 # Every run ends by writing last-result.json into DOMOVOI_UPDATE_DIR, which
 # the core serves as `last_update` from GET /v1/admin/version.
 #
@@ -456,6 +464,12 @@ OLLAMA_PARALLEL_UNIT_DIR=$TEST_ROOT/etc/systemd/system
 OLLAMA_PARALLEL_UNITS=(domovoi-ollama-parallel.service domovoi-ollama-parallel.path)
 OLLAMA_PARALLEL_PATH_UNIT=domovoi-ollama-parallel.path
 OLLAMA_PARALLEL_STATE_DIR=$TEST_ROOT/var/lib/domovoi-ollama-parallel
+# The memory limits (reconcile_memory_limits, scripts/linux/memory-limits.sh).
+MANAGE_MEMORY_LIMITS=${DOMOVOI_MANAGE_MEMORY_LIMITS:-1}
+MEMORY_LIMITS=$SCRIPT_DIR/memory-limits.sh
+MEMORY_LIMITS_UNIT_DIR=$TEST_ROOT/etc/systemd/system
+# 1 when this run put the limits in: a run that then fails takes them out.
+MEMORY_LIMITS_NEW=0
 # Friend Houses' firewall (reconcile_fh_firewall): the root-owned copy of
 # the script and its unit, under the harness's root in the tests.
 MANAGE_FH_FIREWALL=${DOMOVOI_MANAGE_FH_FIREWALL:-1}
@@ -3324,6 +3338,46 @@ install_if_changed() {
   return 2
 }
 
+# The memory limits (docs/LINUX_HOST.md, "Memory limits"): the house's slice
+# and its services' drop-ins, so a house out of memory ends its own biggest
+# user and never takes the computer down. Before the services stop, so the
+# core and dashboard start in the slice. DOMOVOI_MANAGE_MEMORY_LIMITS=0
+# removes them. Never fatal.
+reconcile_memory_limits() {
+  local t0 out rc=0 had=0
+  [ -f "$MEMORY_LIMITS" ] || return 0
+  if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then log "not root: the memory limits left as they are"; return 0; fi
+  command -v systemctl >/dev/null 2>&1 || return 0
+  case "$(printf '%s' "$MANAGE_MEMORY_LIMITS" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+      bash "$MEMORY_LIMITS" remove --units "$MEMORY_LIMITS_UNIT_DIR" >/dev/null 2>&1 || true
+      log "the memory limits are turned off (DOMOVOI_MANAGE_MEMORY_LIMITS)"
+      return 0 ;;
+  esac
+  [ -f "$MEMORY_LIMITS_UNIT_DIR/domovoi.slice" ] && had=1
+  t0=$(now_ms)
+  out=$(bash "$MEMORY_LIMITS" apply --units "$MEMORY_LIMITS_UNIT_DIR" --proc "$TEST_ROOT/proc" 2>&1) || rc=$?
+  out=$(printf '%s\n' "$out" | tail -n 1)
+  if [ "$had" = 0 ] && [ -f "$MEMORY_LIMITS_UNIT_DIR/domovoi.slice" ]; then MEMORY_LIMITS_NEW=1; fi
+  if [ "$rc" != 0 ]; then
+    add_step memory-limits warn "$t0" "$(trunc "$out" 600)"
+    log "step memory-limits: $out; not fatal, the run goes on"
+  elif [ "$out" = installed ]; then
+    add_step memory-limits ok "$t0" "Domovoi's memory use is limited now, so running out of memory stops part of Domovoi and not the computer"
+    log "step memory-limits: installed"
+  fi
+  return 0
+}
+
+# A run that fails after putting the limits in takes them out again, so they
+# can never be why the previous code doesn't start.
+drop_new_memory_limits() {
+  [ "$MEMORY_LIMITS_NEW" = 1 ] || return 0
+  MEMORY_LIMITS_NEW=0
+  bash "$MEMORY_LIMITS" remove --units "$MEMORY_LIMITS_UNIT_DIR" >/dev/null 2>&1 || true
+  log "took the new memory limits out again"
+}
+
 # See the header. A step only when it installed something (ok) or could not
 # (warn); everything already in place is nothing to do.
 reconcile_fh_firewall() {
@@ -4199,6 +4253,11 @@ plain_restart() {
     reconcile_wake_trainer || true
     finish ok
   else
+    # Nothing to roll back to: the services, without the limits this run added.
+    if [ "$MEMORY_LIMITS_NEW" = 1 ]; then
+      drop_new_memory_limits
+      systemctl restart "$CORE_UNIT" "$WEB_UNIT" --no-block || true
+    fi
     finish failed "$LAST_ERROR"
   fi
 }
@@ -4444,6 +4503,7 @@ rollback() {
     rb_failed rollback-checkout
   fi
   run_step rollback-migrate restart_db || rb_failed rollback-migrate
+  drop_new_memory_limits
   run_step rollback-start start_services || rb_failed rollback-start
   SERVICES_STOPPED=0
   if run_step rollback-health wait_healthy; then
@@ -4552,6 +4612,7 @@ main() {
   reconcile_fh_firewall
   reconcile_docker_media_order
   reconcile_ollama_access
+  reconcile_memory_limits
 
   if [ "$PREV_SHA" = "$HEAD_SHA" ]; then
     plain_restart
