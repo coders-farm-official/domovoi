@@ -1048,7 +1048,9 @@ const FacesPerson = ({ id, admin, go, fire }) => {
   // The server's notice, when it has one, is said instead of "forgotten":
   // some of the faces may not be theirs to remove, or not removed.
   const forget = useDeleteConfirm((p) => call(
-    () => apiPost(`/api/faces/people/${id}/forget`, p && p.merged_warning ? { confirm_merged: true } : {}),
+    // A 409 carries a warning this page didn't have yet: read People again.
+    () => apiPost(`/api/faces/people/${id}/forget`, p && p.merged_warning ? { confirm_merged: true } : {})
+      .catch((e) => { if (e && e.status === 409) refresh(); throw e; }),
     null, (out) => {
       if (out && out.notice) fire(out.notice, { tone: 'warn', stay: true, help: false });
       else fire('face forgotten', { tone: 'ok' });
@@ -1138,7 +1140,7 @@ const FacesPerson = ({ id, admin, go, fire }) => {
                             <div>It’s permanent: {name} stays forgotten even if faces are later turned off and on again (turning faces off keeps the forget list).</div>
                             <div>Their photos and videos stay, and so does {name} in People (voice, memories).</div>
                             {person.merged_warning && <div><strong>{person.merged_warning}</strong></div>}
-                            <div>Faces that were put together with {name}’s are forgotten with {name}. Faces that look very like theirs are removed too, which can include a close relative’s.</div>
+                            <div>Faces filed under {name} are forgotten, including any of someone else’s put together with them. Faces that look very like theirs are removed too, which can include a close relative’s.</div>
                             <div>This can’t be undone.</div>
                           </>
                         ),

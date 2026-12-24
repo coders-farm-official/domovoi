@@ -943,3 +943,57 @@ async def test_unnamed_faces_put_with_someone_are_forgotten_with_them(fh) -> Non
     out = await _act(F.forget_person, alice)
     assert "notice" not in out and out["faces"] == 5
     assert await _states() == []
+
+
+@requires_db
+async def test_a_face_since_said_to_be_a_third_persons_is_not_called_the_others(fh) -> None:  # noqa: F811
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+    from domovoi.tests.test_media_faces import _person
+
+    ga, gb, alice, bob, _a, _b = await _alice_and_bob(fh)
+    guess = sorted(await _ids_of(gb))[1]
+    async with session_scope() as s:
+        await s.execute(text("UPDATE media_faces SET confirmed = false WHERE id = :f"), {"f": guess})
+    await _merge(ga, gb)
+    carol = await _person("FT Carol")
+    await _act(F.confirm_face, guess, carol)
+    warned = await _act(F.holder_warnings)
+    assert carol not in warned and "FT Bob" in warned[alice] and "dashboard: Photos, People" in warned[alice]
+    out = await _act(F.forget_person, bob)
+    assert "FT Carol" not in out["notice"] and "FT Alice" in out["notice"]
+
+
+@requires_db
+async def test_undo_is_refused_over_a_guess_since_confirmed_in_the_merged_group(fh) -> None:  # noqa: F811
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    ga, gb, _alice, bob, _a, _b = await _alice_and_bob(fh)
+    async with session_scope() as s:            # an unnamed group takes Bob in
+        await s.execute(text("UPDATE face_groups SET person_id = NULL WHERE id = :g"), {"g": ga})
+        await s.execute(text("UPDATE media_faces SET person_id = NULL, confirmed = false WHERE group_id = :g"),
+                        {"g": ga})
+    guess = sorted(await _ids_of(gb))[1]
+    async with session_scope() as s:
+        await s.execute(text("UPDATE media_faces SET confirmed = false WHERE id = :f"), {"f": guess})
+    undo = await _merge(ga, gb)
+    await _act(F.confirm_face, guess, bob)
+    before = await _states()
+    with pytest.raises(F.Refused):
+        await _act(F.undo_merge, undo)
+    assert await _states() == before
+
+
+@requires_db
+async def test_a_friendship_ending_keeps_what_is_about_the_household(fh) -> None:  # noqa: F811
+    house = b"h" * 32
+    kept = await _act(F._remember_merge, {
+        "admin": True, "target": 1, "left": [1, False], "faces": [[9, 2, 8, True, 1, 7, True]],
+        "groups": [{"id": 1, "person_id": 7, "hidden": False, "house": None},
+                   {"id": 3, "person_id": None, "hidden": False, "house": house.hex()}]})
+    await _act(F.forget_received, house)
+    [record] = [m for m in await _act(F._merges) if m["id"] == kept]
+    assert record["spent"] and [g["id"] for g in record["groups"]] == [1]

@@ -3976,8 +3976,10 @@ and videos → Recognize faces). The code is
 * **Merges that can be undone** (`household_settings`,
   `media_faces_merges`): for a day, at most the last 200 that touched a named
   or hidden group and the last 200 others, which faces and groups a merge
-  changed, by number only; deleted within a quarter of an hour after the day
-  ends, while the server is running, and all of them with faces off.
+  changed, and whose each face was, by number only (after a forget or
+  delete, still whose the faces filed elsewhere were), for up to a day;
+  deleted within a quarter of an hour after the day ends, while the server
+  is running, and all of them with faces off.
 * **Forgetting or deleting someone whose faces were put together with
   someone else's.** "Forget my face" and deleting a person act on the faces
   filed under that person now; they do not follow or undo a merge. So
@@ -3985,8 +3987,11 @@ and videos → Recognize faces). The code is
   that person**, and faces of theirs filed under somebody else stay. For a
   day after a merge of two named people the house says so: forgetting the
   person who now holds both warns first and needs a yes, and forgetting or
-  deleting the one merged in says their faces are filed under the other
-  (split them off, name them, forget again). After a day there is no record.
+  deleting the one merged in says their faces are filed under the other (to
+  forget those too: split them off, name them, forget again; this is about
+  Forget, not Delete). Forgetting the person who holds both may make the
+  forget list remember the other person's face instead of theirs. After a
+  day there is no record.
   Once someone is forgotten or deleted, no merge that names them can be
   undone. Forgetting someone also removes faces that look very like theirs,
   which can include a close relative's.

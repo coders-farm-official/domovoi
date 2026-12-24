@@ -3956,7 +3956,7 @@ class VoiceProfileHandler(Handler):
             text=(
                 f"Okay, I've forgotten you{', ' + name if name else ''}: your voice, your profile, "
                 "everything I remembered about you and what you've said to me."
-                + (" Some of your face pictures were put together with someone else's earlier today; "
+                + (" Some of your face pictures were put together with someone else's in the last day; "
                    "an admin can sort them out in Photos." if left else "")
             ),
             session_id=ctx.session_id,

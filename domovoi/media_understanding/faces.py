@@ -551,12 +551,19 @@ async def forget_received(s: Any, house: bytes) -> int:
         "DELETE FROM media_faces WHERE item_id IN (SELECT item_id FROM friend_shared_photos "
         "WHERE direction = 'in' AND house_key = :h AND item_id IS NOT NULL)"), {"h": house})).rowcount or 0)
     await s.execute(text("DELETE FROM face_groups WHERE from_house = :h"), {"h": house})
-    # Nothing of theirs is put back by an Undo.
+    # Nothing of theirs is put back by an Undo: their groups go from the
+    # records. What one says about the household's own people stays.
     await _lock(s, MERGES_KEY)
     records = await _setting_list(s, MERGES_KEY, "merges")
-    kept = [m for m in records if not any(g.get("house") == house.hex() for g in m["groups"])]
-    if len(kept) != len(records):
-        await _save_setting_list(s, MERGES_KEY, "merges", kept)
+    out: list[dict[str, Any]] = []
+    for m in records:
+        groups = [g for g in m["groups"] if g.get("house") != house.hex()]
+        if len(groups) == len(m["groups"]):
+            out.append(m)
+        elif any(f[2] is not None for f in m["faces"]):
+            out.append({**m, "groups": groups, "left": None, "spent": True})
+    if out != records:
+        await _save_setting_list(s, MERGES_KEY, "merges", out)
     drop_crops()
     return n
 
@@ -1086,12 +1093,20 @@ async def _forget_merges(s: Any, person_id: int, *, still_elsewhere: Iterable[in
 
 async def _mixed(s: Any) -> list[tuple[int, int, int | None]]:
     """``(face, whose it was, whose it is now)`` for every face a kept merge
-    took from one named person that still exists."""
-    was = [(int(f[0]), int(f[2])) for m in await _merges(s) for f in m["faces"] if f[2] is not None]
+    took from one named person that still exists and is still where a merge
+    left it, or unnamed. One a person has since said is somebody else's is
+    nobody's business but theirs."""
+    records = await _merges(s)
+    was = [(int(f[0]), int(f[2])) for m in records for f in m["faces"] if f[2] is not None]
     if not was:
         return []
+    left: dict[int, set[Any]] = {}
+    for m in records:
+        for f in m["faces"]:
+            left.setdefault(int(f[0]), {None}).add(f[5])
     now = await _face_states(s, "id = ANY(:v)", sorted({f for f, _p in was}))
-    return sorted({(f, p, now[f][1]) for f, p in was if f in now and now[f][1] != p},
+    return sorted({(f, p, now[f][1]) for f, p in was
+                   if f in now and now[f][1] != p and now[f][1] in left[f]},
                   key=lambda x: (x[0], x[1]))
 
 
@@ -1111,9 +1126,10 @@ async def holder_warnings(s: Any) -> dict[int, str]:
     out: dict[int, str] = {}
     for pid, theirs in others.items():
         me, them = await _names(s, [pid]), await _names(s, theirs)
-        out[pid] = (f"{me}\u2019s faces include {them}\u2019s, put together earlier today. Forgetting {me} removes "
-                    f"those too. If they are different people, press Undo on that merge first, or open {me} "
-                    f"and split {them}\u2019s off.")
+        out[pid] = (f"{me}\u2019s faces include {them}\u2019s, put together in the last day. Forgetting {me} removes "
+                    f"those too, and the forget list may then remember {them}\u2019s face instead of {me}\u2019s. "
+                    f"If they are different people, open {me} and split {them}\u2019s off first (or Undo, if its "
+                    "message is still on screen). Do this in the dashboard: Photos, People.")
     return out
 
 
@@ -1124,7 +1140,7 @@ async def _left_behind(s: Any, person_id: int, *, forgetting: bool) -> list[str]
     out = []
     for now in sorted(where - {None}):
         them = await _names(s, [now])
-        out.append(f"{mine}\u2019s faces were put together with {them}\u2019s earlier today, so they are filed under "
+        out.append(f"{mine}\u2019s faces were put together with {them}\u2019s in the last day, so they are filed under "
                    f"{them}" + (f" and were not removed. To remove them, open {them} and split them off as {mine}, "
                                 f"then forget {mine} again." if forgetting else "."))
     if None in where and forgetting:
@@ -1141,7 +1157,7 @@ async def delete_notice(s: Any, person_id: int) -> str | None:
     theirs = {was for _f, was, now in await _mixed(s) if now == person_id}
     if theirs:
         out.append(f"{await _names(s, [person_id])}\u2019s faces included {await _names(s, theirs)}\u2019s, put together "
-                   "earlier today; they are all unnamed now.")
+                   "in the last day; they are all unnamed now.")
     return " ".join(out) or None
 
 
@@ -1174,6 +1190,11 @@ async def undo_merge(s: Any, undo: str) -> dict[str, Any]:
     if any(now[fid] != after for fid, (_was, after) in faces.items() if after[2] and fid in now):
         raise Refused(MERGE_CHANGED)
     back = {fid: was for fid, (was, after) in faces.items() if now.get(fid) == after}
+    # A guess since confirmed in the merged group, as someone that group
+    # won't be once undone, would be left confirmed in the wrong place.
+    owner = next((g["person_id"] for g in record["groups"] if g["id"] == record["target"]), None)
+    if any(fid not in back and at[2] and at[0] == record["target"] and at[1] != owner for fid, at in now.items()):
+        raise Refused(MERGE_CHANGED)
     # Hidden or renamed since: putting the old state back would undo that
     # too, and showing a hidden group again is an admin's.
     left = (await s.execute(text("SELECT person_id, hidden FROM face_groups WHERE id = :g FOR UPDATE"),
