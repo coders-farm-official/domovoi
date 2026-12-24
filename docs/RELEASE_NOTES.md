@@ -6,6 +6,16 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **"Play the song that goes …" can now find songs your library's lyrics
+  don't have.** When nothing matches, the house's own AI model guesses up to
+  three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a
+  guess counts only if LRCLIB's words for that song really hold what you
+  said. A song you have then plays; one you don't have is named, or, if the
+  house can stream songs, offered. With LRCLIB off or the internet answer
+  No, a guess that is in your library is only asked about ("Did you mean
+  …?"). The words you said stay in the house: LRCLIB gets a guessed title and
+  artist (a title can be a line of the song). With the AI switch off there
+  are no guesses. It needs three words or more and may take a few seconds.
 * **Friendships that were never completed are cleared up.** If you accept a
   request the other house has since taken back, or that expired, your house
   notices it can't deliver the answer (3 days if refused, 14 if their house is
