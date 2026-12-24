@@ -860,8 +860,9 @@ async def test_a_call_that_starts_and_ends_mid_capture_is_never_kept(turn, monke
     assert sess.dropin_peer is caller
     sess.dropin_peer = caller.dropin_peer = None   # and hung up again
     await sess._on_control({"type": "utterance_end", **END})
-    await sess._response_task
-    assert turn["routed"] == 1
+    # The call took the command: neither answered nor kept.
+    assert sess._response_task is None
+    assert turn["routed"] == 0
     assert cc.list_captures() == []
 
 
