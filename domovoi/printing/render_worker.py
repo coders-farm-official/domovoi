@@ -81,6 +81,12 @@ def _table_rows(path: Path, ext: str) -> list[list[str]]:
         return rows
     from openpyxl import load_workbook
 
+    from domovoi.doc_extract import safe
+
+    try:
+        safe.check_for_library(path, "spreadsheet")   # openpyxl reads parts whole
+    except safe.Refused as e:
+        raise Refused(str(e)) from e
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
         ws = wb.active

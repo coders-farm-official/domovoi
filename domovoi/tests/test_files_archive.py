@@ -321,7 +321,8 @@ def test_strong_encryption_is_refused(tmp_path):
         safe.SafeZip(z, "zip", limits=safe.EXTRACT_LIMITS, allow_encrypted=True)
 
 
-_METHODS = [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA]
+#: BZip2 and LZMA are refused outright (test_zip_memory.py).
+_METHODS = [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED]
 _TEXT = b"zipcrypto " * 300
 
 
