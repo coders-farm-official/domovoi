@@ -10463,7 +10463,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     follow the answer again; the response lists them in ``followed``."""
     import time
 
-    from domovoi import ai_features, internet_profile
+    from domovoi import ai_features, ai_memory, internet_profile
     from domovoi import reapply as reapply_registry
     from domovoi.config_env_writer import write_env_values
     from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
@@ -10544,6 +10544,14 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             except ValueError as e:
                 rejected[name] = str(e)
                 continue
+            if name == "ai_features" and coerced and ai_features.turned_off():
+                # Turning AI on needs the memory for it (domovoi/ai_memory.py),
+                # unless the same save points at models elsewhere.
+                short = ai_memory.refusal(
+                    str((body.changes or {}).get("ollama_url", settings.ollama_url)))
+                if short:
+                    rejected[name] = short
+                    continue
             if name == "internet_access":
                 # Saved on its own below, once the other changes are in
                 # .env (so a follower pinned in this same write stays put).

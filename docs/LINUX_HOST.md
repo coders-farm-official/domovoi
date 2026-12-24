@@ -344,6 +344,29 @@ and how to read the setup code to claim it with
 ([SETUP_RUNBOOK.md, Step 3](SETUP_RUNBOOK.md#step-3--claim-admin-and-configure-for-your-hardware)),
 including the command that shows it as a QR code a phone can scan
 (`python -m domovoi.setup_qr`, as the service user, in a terminal).
+
+**Run at a terminal, it also shows the setup code itself** when it is done:
+the address to open, the code and the QR code. They are written to your
+terminal only (`/dev/tty`), never to the script's output, the journal or a
+log. It does this only when the run was started at a terminal (its input and
+error output are terminals and `/dev/tty` opens), so not from cron, with
+`--yes` and no terminal to type at, with output redirected (`2>file`),
+`ssh server command` without `-t`, or from the Windows and Mac installers. Once the admin is set up
+there is no code, and it says so. Anyone with the code can become the admin
+until it is used, and it stays in the terminal's scrollback: clear the
+window when you are done, and don't run the installer while sharing your
+screen.
+
+To see it again later (Ubuntu and Debian, as installed by this script):
+
+```bash
+sudo -u domovoi cat /home/domovoi/.domovoi/setup-code.txt
+cd /opt/domovoi && sudo -u domovoi -H /opt/domovoi/.venv/bin/python -m domovoi.setup_qr
+```
+
+A code is good for a day; `sudo systemctl restart domovoi-core.service`
+writes a new one if it has expired.
+
 If it stops, run the same command again: finished steps are skipped.
 
 **How it checks the download, before running any of it.** The commit it
@@ -557,7 +580,35 @@ is installed either way, so AI can be turned on later on the dashboard
 script doesn't ask again: it keeps the answer `domovoi/.env` holds (yours,
 if you changed it in Settings since). An answer changed in Settings also
 stays over `--ai-models` or `--no-ai-models`, with a warning, and the AI
-models are downloaded only when it is on. What it checks:
+models are downloaded only when it is on.
+
+**AI needs a computer with at least 16 GB of memory.** On a smaller one the
+script still asks, says how much memory the computer has, and installs
+without AI: Enter goes on, and `y` is not taken. Without AI, Domovoi can't
+answer questions or chat, voice commands work only on their usual phrases
+and the news briefing is read without a summary; music, photos, rooms,
+calls, timers and the rest still work. With no terminal it installs without
+AI and warns; `--ai-models` stops the run (exit 1) before anything changes.
+The same applies from an offline kit. After adding memory, turn AI on in
+Settings → Chat & AI → Models, or run the script again with `--ai-models`.
+Settings refuses, with the reason, while the computer is still too small.
+
+- **The cut-off** is 13,000 MiB of `MemTotal` (`AI_MIN_MEM=16:13000` at the
+  top of `provision.sh`, the one place it is written). A 16 GB computer
+  reports about 15,700 MiB, or about 13,900 when its graphics chip borrows
+  2 GB; a 12 GB computer never reports more than 12,288. One whose graphics
+  chip takes 4 GB of 16 is treated as too small: lower the share in the
+  BIOS, or use the override.
+- **Models on another computer** (`--ollama-url` or `OLLAMA_URL` at another
+  machine): the rule does not apply.
+- **Override:** `--ai-any-memory` includes AI all the same (kept as
+  `AI_ANY_MEMORY=true` in `domovoi/.env`). The models may not fit, and
+  answers may be very slow.
+- **A home that already has AI on keeps it** on a re-run, with a warning.
+- **WSL:** `MemTotal` there is the virtual machine's cap, so the script does
+  not judge it; [Windows Setup](WINDOWS_HOST.md) refuses a PC under 16 GB.
+
+What it checks:
 
 - **Against a pin, stopping on a mismatch:** every Python package (the
   lock's hashes), the Ollama release pinned under [By hand](#by-hand)
