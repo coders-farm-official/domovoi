@@ -10,7 +10,6 @@ from domovoi.clients.voice_embedder import EMBEDDING_DIM, StubVoiceEmbedder
 from domovoi.db.repositories import (
     PeopleRepository,
     RoomsRepository,
-    SatellitesRepository,
     SessionRepository,
     VoiceProfilesRepository,
 )
