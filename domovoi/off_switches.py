@@ -10,11 +10,13 @@ record (:func:`record_paths`): in ``/run/domovoi`` (memory, so it survives a
 restart of either service and works on a full disk), where the disk still
 allows it beside ``.env`` and in the service user's ``~/.domovoi``, and in
 the database (``household_settings`` key ``held_off``). At start the core
-reads the newest one, so a held switch stays off until it is saved. A record
-only ever turns things off: known names, off values (and a file must be a
-small regular one owned by this user). It is stamped with ``.env`` as it was:
-one whose line, or whose file, changed since is ignored, and every write of
-``.env`` here ends the hold on what it wrote (:func:`env_written`).
+reads the newest file and the database, taking the stricter value of the two,
+so a held switch stays off until it is saved. A record only ever turns things
+off: known names, off values (and a file must be a small regular one owned by
+this user). Each entry is stamped with its own ``.env`` line: one whose line
+changed since is ignored. Every write of ``.env`` here ends the hold on what
+it wrote (:func:`env_written`), and the records say so, so an older copy
+elsewhere doesn't bring it back.
 
 **Marks.** Each held setting also leaves an empty file (a full disk usually
 still takes a name), removed only when the setting is saved or decided again.
@@ -123,6 +125,9 @@ _kept = ""                        # "all", "restart" or "" (see kept())
 _db_ok = False                    # the database holds the current record
 _db_dirty = False                 # ...or has not been told of a change
 _db_unread = False                # its copy hasn't been read since the start
+_db_garbled = False               # its copy was there and made no sense
+# Held once, decided since: an older copy that still has them is wrong.
+_released: set[str] = set()
 _settings: Any = None             # the core's, from load()
 #: The core's: called with the names a late read of the database held.
 on_late_hold: Any = None
@@ -212,6 +217,7 @@ def _put(name: str, value: object) -> bool:
         return False
     _HELD[name] = value
     if _owner:
+        _released.discard(name)
         if name not in _ENV_AT:
             _ENV_AT[name] = _env_value(name)
         _mark(name, value)
@@ -230,7 +236,11 @@ def release(names: Any) -> None:
     for name in gone:
         del _HELD[name]
         _ENV_AT.pop(name, None)
-    if gone:
+    # With the database's copy unread, it may hold what this process doesn't.
+    decided = gone if not _db_unread else [name for name in names if name in _mark_names()]
+    if _owner:
+        _released.update(decided)
+    if gone or (_owner and decided):
         _changed()
     if _owner:  # decided again: nothing to tell about these any more
         for name in names:
@@ -327,15 +337,6 @@ def record_paths() -> list[tuple[Path, bool]]:
     return out
 
 
-def _env_mtime() -> int | None:
-    from domovoi import config_env_writer
-
-    try:
-        return os.stat(config_env_writer._ENV_FILE).st_mtime_ns
-    except OSError:
-        return None
-
-
 def _env_value(name: str) -> str | int | None:
     from domovoi import config_env_writer
 
@@ -353,17 +354,18 @@ def _decided_again(name: str, before: object) -> bool:
     return before != _UNKNOWN and now != _UNKNOWN and now != before
 
 
-def _parse(data: object) -> tuple[int, dict[str, Any], int | None] | None:
-    """``(seq, held, env_mtime)`` from a record's JSON, or None."""
+def _parse(data: object) -> tuple[int, dict[str, Any], set[str]] | None:
+    """``(seq, held, released)`` from a record's JSON, or None."""
     if not isinstance(data, dict):
         return None
-    seq, entries, mtime = data.get("seq"), data.get("held"), data.get("env_mtime")
+    seq, entries, released = data.get("seq"), data.get("held"), data.get("released", [])
     if type(seq) is not int or not 0 <= seq < 2**62 - 2**20 or not isinstance(entries, dict):
         return None
-    return seq, entries, mtime if type(mtime) is int else None
+    names = {n for n in released if isinstance(n, str)} if isinstance(released, list) else set()
+    return seq, entries, names
 
 
-def _read(path: Path) -> tuple[int, dict[str, Any], int | None] | None:
+def _read(path: Path) -> tuple[int, dict[str, Any], set[str]] | None:
     """One record file, or None: missing, not a small regular file of this
     user's, or not what :func:`write_record` writes."""
     try:
@@ -377,15 +379,12 @@ def _read(path: Path) -> tuple[int, dict[str, Any], int | None] | None:
         return None
 
 
-def _newest() -> tuple[int, dict[str, Any], int | None]:
+def _newest() -> tuple[int, dict[str, Any], set[str]]:
     found = [r for path, _ in record_paths() if (r := _read(path)) is not None]
-    return max(found, key=lambda r: r[0]) if found else (0, {}, None)
+    return max(found, key=lambda r: r[0]) if found else (0, {}, set())
 
 
-def _still_wanted(entries: Mapping[str, Any], mtime: int | None = None,
-                  ) -> dict[str, tuple[Any, str | int | None]]:
-    now = _env_mtime()
-    rewritten = mtime is not None and now is not None and mtime != now
+def _still_wanted(entries: Mapping[str, Any]) -> dict[str, tuple[Any, str | int | None]]:
     out: dict[str, tuple[Any, str | int | None]] = {}
     for name, entry in entries.items():
         if not isinstance(entry, dict) or not _safe(str(name), entry.get("value")):
@@ -393,7 +392,7 @@ def _still_wanted(entries: Mapping[str, Any], mtime: int | None = None,
         before = entry.get("env")
         if not (before is None or isinstance(before, str)):
             before = _UNKNOWN
-        if _decided_again(str(name), before) or (rewritten and before != _UNKNOWN):
+        if _decided_again(str(name), before):
             log.info("settings: %s changed in .env since it was held; the file decides", name)
             continue
         out[str(name)] = (entry["value"], before)
@@ -402,14 +401,13 @@ def _still_wanted(entries: Mapping[str, Any], mtime: int | None = None,
 
 def recorded() -> dict[str, Any]:
     """What the newest record holds off; reads only."""
-    _, entries, mtime = _newest()
-    return {name: value for name, (value, _) in _still_wanted(entries, mtime).items()}
+    return {name: value for name, (value, _) in _still_wanted(_newest()[1]).items()}
 
 
 def _body(seq: int) -> str:
     return json.dumps({
         "seq": seq,
-        "env_mtime": _env_mtime(),
+        "released": sorted(_released),
         "held": {n: {"value": v, "env": _ENV_AT.get(n)} for n, v in _HELD.items()},
     })
 
@@ -419,7 +417,7 @@ def write_record() -> None:
     written over an existing one, so an older copy elsewhere never wins."""
     global _record_seq, _kept
     paths = record_paths()
-    if not _HELD and not any(os.path.lexists(p) for p, _ in paths):
+    if not _HELD and not _released and not any(os.path.lexists(p) for p, _ in paths):
         _kept = ""
         return
     _record_seq = max(_record_seq, _newest()[0]) + 1
@@ -488,38 +486,53 @@ async def save_db() -> None:
         return
     if seq == _SEQ:  # nothing changed while it was being written
         _db_ok, _db_dirty = bool(_HELD), False
+        _released.clear()  # the database's copy is right again
+
+
+def _stricter(name: str, value: object, than: object) -> bool:
+    order = SAFER_ORDER.get(name)
+    return bool(order) and value in order and than in order and order.index(str(value)) > order.index(str(than))
 
 
 async def load_db(settings: Any) -> None:
-    """The core, once the database answers: hold what its copy holds as well.
-    Both copies only turn things off, and a stale entry is dropped by its
-    stamp, so they are added together."""
-    global _record_seq, _db_dirty, _db_unread
+    """The core, once the database answers: hold what its copy holds as well,
+    and its value where it is the stricter one. A stale entry is dropped by
+    its stamp, or because a file says it was decided since."""
+    global _record_seq, _db_dirty, _db_unread, _db_garbled
     if not _owner:
         return
     try:
         row = await asyncio.wait_for(
             _db_run("SELECT value FROM household_settings WHERE key = :k", {"k": _DB_KEY}), _DB_TIMEOUT_SEC)
-        value = row[0] if row else None
-        parsed = _parse(json.loads(value) if isinstance(value, str) else value)
     except Exception as e:  # noqa: BLE001 - read again at the next try
         log.debug("held settings: the database's copy couldn't be read: %s", e)
         _db_unread = True
         return
     late, _db_unread = _db_unread, False
+    parsed = None
+    if row is not None:
+        value = row[0]
+        try:
+            parsed = _parse(json.loads(value) if isinstance(value, str) else value)
+        except (ValueError, TypeError, RecursionError):
+            parsed = None
+        if parsed is None:
+            _db_garbled = True
+            log.warning("held settings: the database's copy (household_settings %r) makes no sense "
+                        "and is not used; it is written over", _DB_KEY)
     added: list[str] = []
     if parsed is not None:
         _record_seq = max(_record_seq, parsed[0])
-        for name, (off, before) in _still_wanted(parsed[1], parsed[2]).items():
-            if name in _HELD:
+        for name, (off, before) in _still_wanted(parsed[1]).items():
+            if name in _released or (name in _HELD and not _stricter(name, off, _HELD[name])):
                 continue
             _HELD[name] = off
-            _ENV_AT[name] = before
+            _ENV_AT.setdefault(name, before)
             _mark(name, off)
             setattr(settings, name, off)
             added.append(name)
         for name, entry in parsed[1].items():  # held once, dropped: say so
-            if name not in _HELD and isinstance(entry, dict):
+            if name not in _HELD and name not in _released and isinstance(entry, dict):
                 _mark(str(name), entry.get("value"))
     if added:
         _changed()
@@ -528,6 +541,11 @@ async def load_db(settings: Any) -> None:
     await save_db()
     if added and late and on_late_hold is not None:
         on_late_hold(added)
+
+
+def copy_unreadable() -> bool:
+    """The database's copy was there at this start and made no sense."""
+    return _db_garbled
 
 
 # ─── Marks ────────────────────────────────────────────────────────────────
@@ -562,6 +580,10 @@ def _unmark(name: str) -> None:
 def _mark(name: str, value: object) -> None:
     if name not in _mark_names() or not _safe(name, value):
         return
+    # A mark for a stricter value stays: that one isn't decided yet.
+    if any(_stricter(name, other, value) and any(os.path.lexists(p) for p in _mark_paths(name, other))
+           for other in _mark_values(name)):
+        return
     _unmark(name)
     for path in _mark_paths(name, str(value) if name in SAFER_ORDER else ""):
         try:
@@ -580,11 +602,10 @@ def _looser(name: str, now: object, marked: str) -> bool:
 
 
 def lost(settings: Any) -> list[str]:
-    """Held once and not now, while the setting is more open than it was
-    held at: it is back."""
+    """Settings that are more open than they were once held at: back."""
     return sorted(
         name for name in _mark_names()
-        if name not in _HELD and any(
+        if any(
             any(os.path.lexists(p) for p in _mark_paths(name, value))
             and _looser(name, getattr(settings, name, None), value)
             for value in _mark_values(name))
@@ -634,8 +655,10 @@ def load(settings: Any) -> dict[str, Any]:
     it on ``settings``, and write the record from now on."""
     global _owner, _record_seq, _settings
     _owner, _settings = True, settings
-    _record_seq, entries, mtime = _newest()
-    wanted = _still_wanted(entries, mtime)
+    _record_seq, entries, released = _newest()
+    _released.clear()
+    _released.update(released)
+    wanted = _still_wanted(entries)
     for name, (value, before) in wanted.items():
         _HELD[name] = value
         _ENV_AT[name] = before
@@ -667,6 +690,8 @@ def save_held(settings: Any) -> bool:
              or (name in _ENV_AT and _decided_again(name, _ENV_AT[name]))])
     if not _HELD:
         return True
+    if _db_unread:  # its copy may be stricter: read it before anything is written
+        return False
     saving = held_all()
     try:
         config_env_writer.write_env_values(saving)
@@ -684,14 +709,16 @@ async def before_restart(settings: Any) -> None:
     """The core, ahead of any restart: save what is held, else note it in
     every place that takes it."""
     if _owner:
+        await save_db()  # reads an unread copy first
         save_held(settings)
         await save_db()
 
 
 async def _retry(lock: asyncio.Lock, settings: Any) -> None:
-    while _HELD or _db_unread:
+    while _HELD or _db_unread or (_owner and _db_dirty):
         await asyncio.sleep(RETRY_SEC)
         async with lock:
+            await save_db()  # reads an unread copy first
             save_held(settings)
             await save_db()
 
@@ -699,7 +726,7 @@ async def _retry(lock: asyncio.Lock, settings: Any) -> None:
 def schedule_retry(lock: asyncio.Lock, settings: Any) -> None:
     """Keep trying to save the held values, under the config lock."""
     global _retry_task
-    if not (_HELD or _db_unread) or (_retry_task is not None and not _retry_task.done()
+    if not (_HELD or _db_unread or (_owner and _db_dirty)) or (_retry_task is not None and not _retry_task.done()
                      and _retry_task.get_loop() is asyncio.get_running_loop()):
         return
     _retry_task = asyncio.get_running_loop().create_task(

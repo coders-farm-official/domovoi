@@ -6,7 +6,6 @@ change, still needs the write. No database."""
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +17,7 @@ from domovoi.config import Settings, settings
 from domovoi.config_schema import FIELD_BY_NAME
 from domovoi.tests.test_internet_config_api import TOKEN, _core, _post, _web, box  # noqa: F401 (fixture)
 from domovoi.tests.auth_testkit import bearer
+from domovoi.tests.conftest import requires_db
 from domovoi.tests.test_web_acoustid_key import COMPONENTS, SETTINGS, _editable, _READ, _setup
 from domovoi.tests.test_web_plugin_settings import _run
 
@@ -65,8 +65,9 @@ def house(box, monkeypatch):  # noqa: F811
         return None
 
     monkeypatch.setattr(off_switches, "_db_run", db_run)
-    for attr in ("_db_ok", "_db_dirty", "_db_unread"):
+    for attr in ("_db_ok", "_db_dirty", "_db_unread", "_db_garbled"):
         monkeypatch.setattr(off_switches, attr, False)
+    monkeypatch.setattr(off_switches, "_released", set())
     monkeypatch.setattr(off_switches, "on_late_hold", None)
     box["db"] = db
     monkeypatch.setattr(off_switches, "RETRY_SEC", 3600.0)
@@ -313,7 +314,8 @@ def test_the_settings_page_says_what_is_off_but_unsaved() -> None:
 def _restart(monkeypatch) -> None:
     """A new process: nothing in memory, the files as they are."""
     for attr, value in (("_HELD", {}), ("_ENV_AT", {}), ("_record_seq", 0), ("_kept", ""),
-                        ("_owner", False), ("_seen", ("", 0)), ("_db_ok", False), ("_db_dirty", False), ("_db_unread", False)):
+                        ("_owner", False), ("_seen", ("", 0)), ("_db_ok", False), ("_db_dirty", False), ("_db_unread", False),
+                        ("_db_garbled", False), ("_released", set())):
         monkeypatch.setattr(off_switches, attr, value)
 
 
@@ -667,21 +669,21 @@ def test_saving_it_on_by_any_path_ends_every_record(house) -> None:
     writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
     assert off_switches.held_all() == {} and off_switches.recorded() == {}
     for path, _ in off_switches.record_paths():
-        assert not path.is_file() or b"dropin" not in path.read_bytes()
+        assert not path.is_file() or b'"held": {}' in path.read_bytes()
 
 
-def test_a_record_older_than_the_env_file_is_ignored(house, monkeypatch) -> None:
+def test_only_the_held_keys_own_line_ends_a_hold(house, monkeypatch) -> None:
     writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
     off_switches.load(settings)
     off_switches.hold("dropin_enabled", False)
     _restart(monkeypatch)
-    # An older release saves it on: the same line, a newer file.
-    st = house["env"].stat()
-    os.utime(house["env"], ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    # A hand edit of another line, a script, a touch: the hold stays.
+    with house["env"].open("a", encoding="utf-8") as fh:
+        fh.write("BOT_NAME=Jeeves\n")
+    assert off_switches.recorded() == {"dropin_enabled": False}
+    writer_line = house["env"].read_text(encoding="utf-8").replace("DROPIN_ENABLED=true", "DROPIN_ENABLED=1")
+    house["env"].write_text(writer_line, encoding="utf-8")
     assert off_switches.recorded() == {}
-    settings.dropin_enabled = True
-    off_switches.load(settings)
-    assert off_switches.held_all() == {} and off_switches.lost(settings) == ["dropin_enabled"]
 
 
 def test_the_core_keeps_its_hold_across_its_own_other_saves(house) -> None:
@@ -786,8 +788,7 @@ async def test_a_hold_only_the_database_had_is_said_when_dropped(house, monkeypa
     writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
     await _hold_dropin(house)
     _reboot(house, monkeypatch)
-    st = house["env"].stat()
-    os.utime(house["env"], ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    house["env"].write_text("DROPIN_ENABLED=1\n", encoding="utf-8")  # its own line, by hand
     off_switches.load(settings)
     await off_switches.load_db(settings)
     assert settings.dropin_enabled is True and off_switches.lost(settings) == ["dropin_enabled"]
@@ -824,3 +825,153 @@ def test_what_the_database_held_late_takes_effect(house, monkeypatch) -> None:
     monkeypatch.setattr(main, "_follow_held_never", followed.append)
     main._apply_held(["friend_houses_enabled", "internet_access"], "always")
     assert ran == ["friend houses"] and followed == ["always"]
+
+
+# ─── Sources that disagree ───────────────────────────────────────────────
+
+CHOICES = [("dropin_accept_mode", "auto", "confirm", "ring"),
+           ("home_problems_visibility", "everyone", "summary", "admins")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "open_", "middle", "strict"), CHOICES)
+async def test_the_stricter_choice_wins_over_an_older_file(house, monkeypatch, name, open_, middle, strict) -> None:
+    off_switches.load(settings)
+    _set_up(house, name, open_)
+    house["disk"]["full"] = True
+    # The first choice reaches the files and the database.
+    real = writer.os.replace
+
+    def only_env_fails(src, dst):
+        if str(dst).endswith(".env"):
+            raise OSError("read only")
+        house["disk"]["full"] = False
+        real(src, dst)
+
+    monkeypatch.setattr(writer.os, "replace", only_env_fails)
+    await _post({"changes": {name: middle}})
+    # Then the files stop taking writes: only /run and the database get the next.
+    monkeypatch.setattr(writer.os, "replace", real)
+    house["disk"]["full"] = True
+    await _post({"changes": {name: strict}})
+    _reboot(house, monkeypatch)
+    setattr(settings, name, open_)
+    off_switches.load(settings)
+    assert off_switches.lost(settings) == [name]  # said until the database is read
+    await off_switches.load_db(settings)
+    assert getattr(settings, name) == strict and off_switches.held_all() == {name: strict}
+    assert f'"{strict}"' in house["db"]["row"] and off_switches.lost(settings) == []
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_written_to_env_before_the_database_is_read(house, monkeypatch) -> None:
+    writer.write_env_values({"calls_away_enabled": True}, env_path=house["env"])
+    writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
+    off_switches.load(settings)
+    settings.dropin_enabled = settings.calls_away_enabled = True
+    house["disk"]["full"] = True
+    await _post({"changes": {"dropin_enabled": False, "calls_away_enabled": False}})
+    old = (b'{"seq": 1, "held": {"dropin_enabled": {"value": false, "env": "true"}}}')
+    _reboot(house, monkeypatch)
+    (house["home"] / ".domovoi").mkdir(exist_ok=True)
+    (house["home"] / ".domovoi" / "held-off.json").write_bytes(old)
+    house["disk"]["full"] = False  # the disk is fine again
+    house["db"]["down"] = True
+    settings.calls_away_enabled = True
+    off_switches.load(settings)
+    await off_switches.load_db(settings)
+    assert off_switches.save_held(settings) is False and _saved(house, "dropin_enabled") == "true"
+    house["db"]["down"] = False
+    await off_switches.save_db()
+    assert settings.calls_away_enabled is False
+    assert off_switches.save_held(settings) is True
+    assert _saved(house, "calls_away_enabled") == "false"
+
+
+@pytest.mark.asyncio
+async def test_on_again_while_the_database_is_down_is_not_undone_or_reported(house, monkeypatch) -> None:
+    writer.write_env_values({"dropin_enabled": True}, env_path=house["env"])
+    await _hold_dropin(house)
+    assert "row" in house["db"]
+    house["disk"]["full"], house["db"]["down"] = False, True
+    await _post({"changes": {"dropin_enabled": True}})  # the same line as before
+    _restart(monkeypatch)
+    house["db"]["down"] = False
+    settings.dropin_enabled = True
+    off_switches.load(settings)
+    await off_switches.load_db(settings)
+    assert settings.dropin_enabled is True and off_switches.lost(settings) == []
+    assert "row" not in house["db"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_is_tried_again(house, monkeypatch) -> None:
+    monkeypatch.setattr(off_switches, "RETRY_SEC", 0.01)
+    await _hold_dropin(house)
+    house["disk"]["full"], house["db"]["down"] = False, True
+    await _post({"changes": {"dropin_enabled": True}})
+    assert "row" in house["db"]
+    house["db"]["down"] = False
+    await asyncio.wait_for(off_switches._retry_task, 2)
+    assert "row" not in house["db"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", ["junk", "[]", '{"seq": "x"}'])
+async def test_a_garbled_database_copy_is_said(house, caplog, row: str) -> None:
+    from domovoi import house_check
+
+    house["db"]["row"] = row
+    off_switches.load(settings)
+    await off_switches.load_db(settings)
+    assert off_switches.copy_unreadable() and "makes no sense" in caplog.text
+    assert await house_check.check_held_copy(admin=True) is not None
+    assert await house_check.check_held_copy(admin=False) is None
+    assert "row" not in house["db"]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_databases_copy_against_postgres(db_session, tmp_path, monkeypatch) -> None:
+    """The real SELECT, upsert and DELETE (the rest use a stand-in)."""
+    from sqlalchemy import text
+
+    async def row():
+        await db_session.rollback()
+        return (await db_session.execute(
+            text("SELECT value FROM household_settings WHERE key = 'held_off'"))).first()
+
+    monkeypatch.setattr(writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("DOMOVOI_HELD_OFF_HOME", str(tmp_path))
+    fake = SimpleNamespace(dropin_accept_mode="auto")
+    try:
+        off_switches.load(fake)
+        off_switches.hold("dropin_accept_mode", "ring")
+        await off_switches.save_db()
+        stored = (await row())[0]
+        assert stored["held"]["dropin_accept_mode"]["value"] == "ring"
+        await off_switches.save_db()  # nothing changed
+        off_switches.hold("dropin_enabled", False)
+        await off_switches.save_db()  # the upsert's second half
+        assert (await row())[0]["held"]["dropin_enabled"]["value"] is False
+
+        for record, _ in off_switches.record_paths():
+            record.unlink(missing_ok=True)
+        monkeypatch.setattr(off_switches, "_HELD", {})
+        monkeypatch.setattr(off_switches, "_ENV_AT", {})
+        await off_switches.load_db(fake)
+        assert fake.dropin_accept_mode == "ring" and fake.dropin_enabled is False
+
+        off_switches.release(off_switches.held_all())
+        await off_switches.save_db()
+        assert await row() is None
+
+        await db_session.execute(text(
+            "INSERT INTO household_settings (key, value) VALUES ('held_off', CAST('\"junk\"' AS jsonb))"))
+        await db_session.commit()
+        await off_switches.load_db(fake)
+        assert off_switches.copy_unreadable() and await row() is None
+    finally:
+        await db_session.rollback()
+        await db_session.execute(text("DELETE FROM household_settings WHERE key = 'held_off'"))
+        await db_session.commit()
