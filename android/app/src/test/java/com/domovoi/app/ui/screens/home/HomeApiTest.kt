@@ -149,12 +149,21 @@ class HomeApiTest {
         assertEquals("broadcast partial — 2/3 reached (kitchen, office)", announceToast(heard.announced_to, 3))
         assertEquals("broadcasted to 1 room", announceToast(listOf("kitchen"), 1))
         assertEquals("broadcast queued but no rooms accepted it (dead connections?)", announceToast(emptyList(), 2))
+        // A held room is in both lists: not "heard now", and not missing.
         assertEquals(
-            "broadcasted to 2 rooms. On a call, so it will be said there after the call, within 30 minutes: office",
-            announceToast(listOf("kitchen", "office"), 2, listOf("office", "office")),
+            "broadcasted to 1 room. It will be said in den when the call ends, within 30 minutes",
+            announceToast(listOf("kitchen", "den"), 2, listOf("den", "den")),
         )
         assertEquals(
-            "kitchen is on a call. It will be said there after the call, within 30 minutes",
+            "on a call in kitchen, den. It will be said there when the call ends, within 30 minutes",
+            announceToast(listOf("kitchen", "den"), 2, listOf("kitchen", "den")),
+        )
+        assertEquals(
+            "broadcast partial — 1/2 reached (kitchen). It will be said in den when the call ends, within 30 minutes",
+            announceToast(listOf("kitchen", "den"), 3, listOf("den")),
+        )
+        assertEquals(
+            "kitchen is on a call. It will be said there when the call ends, within 30 minutes",
             announceRoomToast("kitchen", listOf("kitchen"), listOf("kitchen")),
         )
         assertEquals("announced to kitchen", announceRoomToast("kitchen", listOf("kitchen"), emptyList()))

@@ -121,24 +121,40 @@ internal fun stopAllToast(total: Int, outcome: StopOutcome): String {
 /** After a room's name: its speaker is on a call, and the server holds the
  *  line until the call ends (at most 30 minutes; `after_call`). */
 internal const val ANNOUNCE_ROOM_ON_CALL =
-    "is on a call. It will be said there after the call, within 30 minutes"
+    "is on a call. It will be said there when the call ends, within 30 minutes"
 
-/** Before the list of such rooms, after a broadcast's own toast. */
-internal const val ANNOUNCE_ROOMS_ON_CALL =
-    "On a call, so it will be said there after the call, within 30 minutes:"
+/** Before the rooms' names: every room that took it is on a call. */
+internal const val ANNOUNCE_ALL_ON_CALL = "on a call in"
 
-/** An honest announce toast: a 200 can still mean dead connections under
- *  the server's active-sessions map, so it reads the rooms that took it,
- *  and names those that hear it after their call ([afterCall]; an older
- *  server sends none). */
+/** After those names. */
+internal const val ANNOUNCE_ALL_ON_CALL_END =
+    "It will be said there when the call ends, within 30 minutes"
+
+/** After a broadcast's own toast, before the names of the rooms held. */
+internal const val ANNOUNCE_SOME_ON_CALL = "It will be said in"
+
+/** After those names. */
+internal const val ANNOUNCE_SOME_ON_CALL_END = "when the call ends, within 30 minutes"
+
+/**
+ * An honest announce toast: a 200 can still mean dead connections under the
+ * server's active-sessions map, so it reads the rooms that took it. A room in
+ * [afterCall] is also in [delivered] but hears it when its call ends: it is
+ * named as such, and is neither "heard now" nor missing. An older server
+ * sends no [afterCall].
+ */
 internal fun announceToast(delivered: List<String>, onlineCount: Int, afterCall: List<String> = emptyList()): String {
+    val later = afterCall.distinct().filter { it in delivered }
+    val now = delivered.filterNot { it in later }
+    val rooms = later.joinToString(", ")
+    if (later.isNotEmpty() && now.isEmpty()) return "$ANNOUNCE_ALL_ON_CALL $rooms. $ANNOUNCE_ALL_ON_CALL_END"
+    val online = onlineCount - later.size
     val said = when {
-        delivered.isEmpty() -> return "broadcast queued but no rooms accepted it (dead connections?)"
-        delivered.size < onlineCount ->
-            "broadcast partial — ${delivered.size}/$onlineCount reached (${delivered.joinToString(", ")})"
-        else -> "broadcasted to ${plural(delivered.size, "room")}"
+        now.isEmpty() -> "broadcast queued but no rooms accepted it (dead connections?)"
+        now.size < online -> "broadcast partial — ${now.size}/$online reached (${now.joinToString(", ")})"
+        else -> "broadcasted to ${plural(now.size, "room")}"
     }
-    return if (afterCall.isEmpty()) said else "$said. $ANNOUNCE_ROOMS_ON_CALL ${afterCall.distinct().joinToString(", ")}"
+    return if (later.isEmpty()) said else "$said. $ANNOUNCE_SOME_ON_CALL $rooms $ANNOUNCE_SOME_ON_CALL_END"
 }
 
 /** One room's announce toast. */
