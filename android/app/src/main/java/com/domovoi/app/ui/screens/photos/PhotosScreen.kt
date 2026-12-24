@@ -1,6 +1,20 @@
 package com.domovoi.app.ui.screens.photos
 
 import androidx.activity.compose.BackHandler
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import com.domovoi.app.ui.components.DomovoiCard
+import com.domovoi.app.net.ServerChangedException
+import com.domovoi.app.data.ServerCredentials
+import com.domovoi.app.LocalToast
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -106,6 +120,26 @@ fun PhotosScreen() {
     val adminState by app.admin.state.collectAsState()
     val admin = adminState is AdminSession.State.SignedIn
     val ready = rememberThumbReady(app)
+    val server by app.prefs.serverUrl.collectAsState()
+    val identity = app.prefs.personScope.observed
+    val adminHeld = adminState !is AdminSession.State.SignedOut
+    val storedSort by app.prefs.photosSort.collectAsState()
+    val sort = PhotosSort.of(storedSort)
+    val scope = rememberCoroutineScope()
+    val toast = LocalToast.current
+    // The faces' pictures: in memory only, gone with the screen.
+    val crops = remember {
+        FaceCrops(scope, app::houseKey, { id, at -> app.api.picture(facePicturePath(id), onlyTo = at)?.let(::decodeFace) })
+    }
+    // "Same person?" and its Undo, kept while Photos is up.
+    val same = remember {
+        SamePerson(
+            keyNow = app::houseKey,
+            now = System::currentTimeMillis,
+            launch = { block -> app.scope.launch { block() } },
+            send = { path, body, at -> app.api.post(path, body, onlyTo = at) },
+        )
+    }
     // Admin kept today asks for the fingerprint or face here (a delete, a
     // forget): this screen is where the prompt shows.
     val context = LocalContext.current
@@ -149,23 +183,28 @@ fun PhotosScreen() {
     val month = runCatching { YearMonth.parse(monthAt) }.getOrNull()
     val totals = totals(mu.data)
     val listReady = mu.data != null && totals.total > 0
-    val timeline = rememberPager<MediaHit>(asked, month, listReady, pageSize = PHOTOS_PAGE_SIZE, keyOf = { it.id ?: "${it.library_id}/${it.path}" }) { a, req ->
+    val timeline = rememberPager<MediaHit>(asked, month, sort, listReady, pageSize = PHOTOS_PAGE_SIZE, keyOf = { it.id ?: "${it.library_id}/${it.path}" }) { a, req ->
         if (!listReady) com.domovoi.app.net.Page(emptyList(), 0, false, null)
         // The Timeline by date taken; the search by what matched best.
-        else a.api.get(Paging.path(if (asked.isBlank()) timelinePath(month) else searchPath(asked), req))
+        else a.api.get(Paging.path(if (asked.isBlank()) timelinePath(month, sort) else searchPath(asked), req))
             .toPage("items", loadedBefore = req.offset)
     }
     val sel = remember { PhotoSelection() }
 
     val openItem: (PhotoItem) -> Unit = { item -> if (item.video) playing = item to (item.atS ?: 0.0) else open = item }
     val info: (PhotoItem) -> Unit = { open = it }
+    // The face pictures go on leaving People (or a person or group page), on
+    // another house or asker, and when admin is signed out.
+    val inPeople = facesOn && (personId != null || groupId != null || tab == PhotosTab.People)
+    DisposableEffect(inPeople, server, identity) { onDispose { crops.clear() } }
+    DisposableEffect(adminHeld) { onDispose { if (adminHeld) crops.clear() } }
     val pickTab: (PhotosTab) -> Unit = { t ->
         tabName = t.label
         personId = null; groupId = null; albumId = null; placeAt = null; similarOf = null
         sel.stop()
     }
 
-    CompositionLocalProvider(LocalThumbReady provides ready) {
+    CompositionLocalProvider(LocalThumbReady provides ready, LocalFaceCrops provides crops) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
@@ -194,6 +233,7 @@ fun PhotosScreen() {
                         }
                     }
                 }
+                HouseNoticeCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 val person = personId
                 val group = groupId
                 val album = albumId
@@ -216,7 +256,7 @@ fun PhotosScreen() {
                     album != null -> SubPage("all albums", onBack = { albumId = null; sel.stop() }) {
                         AlbumPage(album, albumsVersion, openItem, info, onChanged = albumsChanged, onGone = { albumId = null })
                     }
-                    tab == PhotosTab.People -> PeopleOverview({ personId = it }, { groupId = it }, faces.data)
+                    tab == PhotosTab.People -> PeopleOverview({ personId = it }, { groupId = it }, faces.data, same)
                     tab == PhotosTab.Favorites -> FavoritesTab(likedBy, { likedBy = it }, albumsVersion, openItem, info)
                     tab == PhotosTab.Albums -> AlbumsTab(albumsVersion, onAlbum = { albumId = it }, onChanged = albumsChanged)
                     tab == PhotosTab.Places -> {
@@ -237,6 +277,8 @@ fun PhotosScreen() {
                         query = query, onQuery = { query = it.take(PHOTOS_QUERY_MAX) },
                         asked = asked, onAsk = { asked = query.trim(); sel.stop() }, onClear = { query = ""; asked = "" },
                         month = month, onMonth = { monthAt = it?.let(::monthParam).orEmpty() },
+                        sort = sort, onSort = { app.prefs.setPhotosSort(it.key) },
+                        smallAdmin = adminHeld && !shared, toast = toast,
                         sel = sel, albumsVersion = albumsVersion, onAlbumsChanged = albumsChanged,
                         onOpen = openItem, onInfo = info,
                     )
@@ -307,6 +349,11 @@ private fun Timeline(
     onClear: () -> Unit,
     month: YearMonth?,
     onMonth: (YearMonth?) -> Unit,
+    sort: PhotosSort,
+    onSort: (PhotosSort) -> Unit,
+    /** Pause and Resume of the small pictures: admin's. */
+    smallAdmin: Boolean,
+    toast: (String) -> Unit,
     sel: PhotoSelection,
     albumsVersion: Int,
     onAlbumsChanged: () -> Unit,
@@ -315,6 +362,13 @@ private fun Timeline(
 ) {
     val data = mu.data
     val searching = asked.isNotBlank()
+    val small = data?.small_pictures
+    LaunchedEffect(smallPolls(small)) {
+        while (smallPolls(small)) {
+            delay(SMALL_POLL_MS)
+            mu.refresh()
+        }
+    }
     // The month jump, "On this day", and whether this phone may add to albums.
     val months = rememberApi("photos-months", data != null) {
         if (data == null) null else runCatching { it.api.get(MONTHS_PATH).decode<PhotoMonths>().months }.getOrNull()
@@ -353,6 +407,9 @@ private fun Timeline(
         modifier = Modifier.fillMaxSize(),
     ) {
         progressLine(data, admin)?.let { line -> item(key = "progress", span = { GridItemSpan(maxLineSpan) }) { Muted(line) } }
+        if (smallShown(small) && small != null) item(key = "small", span = { GridItemSpan(maxLineSpan) }) {
+            SmallPicturesRow(small, smallAdmin, toast, mu.refresh)
+        }
         item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
             OutlinedTextField(
                 value = query,
@@ -368,6 +425,8 @@ private fun Timeline(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+        // The order is the Timeline's: a search is best match first.
+        if (!searching) item(key = "order", span = { GridItemSpan(maxLineSpan) }) { SortControl(sort, onSort) }
         if (!searching) {
             item(key = "memories", span = { GridItemSpan(maxLineSpan) }) { MemoriesStrip(compact = false, memories.data, onOpen) }
             val ms = months.data.orEmpty()
@@ -425,5 +484,72 @@ private fun MonthJump(months: List<PhotoMonth>, month: YearMonth?, onMonth: (Yea
                 }
             }
         }
+    }
+}
+
+/** "Order": newest or oldest first, remembered on this phone. */
+@Composable
+private fun SortControl(sort: PhotosSort, onSort: (PhotosSort) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Muted(SORT_HEADING)
+        Box {
+            TextButton(onClick = { menu = true }, modifier = Modifier.semantics { contentDescription = "$SORT_SPOKEN, ${sort.label}" }) {
+                Text(sort.label, color = Domovoi.colors.brand)
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Domovoi.colors.raised) {
+                PhotosSort.entries.forEach { o ->
+                    DropdownMenuItem(text = { Text(o.label) }, onClick = { menu = false; onSort(o) })
+                }
+            }
+        }
+    }
+}
+
+/** "Preparing small pictures: N of M", why it waits, and an admin's Pause or
+ *  Resume, said only once the server answered. */
+@Composable
+private fun SmallPicturesRow(small: SmallPictures, admin: Boolean, toast: (String) -> Unit, refresh: () -> Unit) {
+    val app = LocalApp.current
+    var busy by remember { mutableStateOf(false) }
+    Column {
+        Muted("${smallLine(small)} ${smallReason(small)}")
+        if (admin) TextButton(enabled = !busy, onClick = {
+            busy = true
+            val key = app.houseKey()
+            app.scope.launch {
+                try {
+                    app.admin.act { h, srv ->
+                        if (ServerCredentials.normalize(srv) != ServerCredentials.normalize(key.server)) throw ServerChangedException()
+                        app.api.post(SMALL_PICTURES_PATH, buildJsonObject { put("paused", !small.paused) }, h, onlyTo = srv)
+                    }
+                    if (app.houseKey() == key) {
+                        toast(smallDone(small))
+                        refresh()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (app.houseKey() == key) toast("not saved: ${whyNot(e, "save")}")
+                } finally {
+                    busy = false
+                }
+            }
+        }) { Text(smallButton(small), color = Domovoi.colors.brand) }
+    }
+}
+
+/** The server's notice after a forget or a delete: plain text, until
+ *  dismissed, and only at the house it was said at. */
+@Composable
+internal fun HouseNoticeCard(modifier: Modifier = Modifier) {
+    val app = LocalApp.current
+    val held by app.houseNotice.collectAsState()
+    val server by app.prefs.serverUrl.collectAsState()
+    val notice = held?.takeIf { it.key == HouseKey(server, app.prefs.personScope.observed) } ?: return
+    DomovoiCard(modifier.fillMaxWidth()) {
+        Text(notice.text, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        TextButton(onClick = { app.houseNotice.value = null }) { Text("dismiss", color = Domovoi.colors.brand) }
     }
 }

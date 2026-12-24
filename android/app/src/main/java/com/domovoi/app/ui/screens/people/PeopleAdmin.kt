@@ -26,6 +26,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.data.ServerCredentials
+import com.domovoi.app.net.ServerChangedException
+import com.domovoi.app.ui.screens.photos.HouseNotice
+import com.domovoi.app.ui.screens.photos.noticeFrom
 import com.domovoi.app.net.AdminSession
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.ApiException
@@ -132,9 +136,9 @@ class PeopleAdminApi(private val api: ApiClient) {
         api.patch("/api/people/$id", buildJsonObject { put("name", name) }, headers, onlyTo = onlyTo)
     }
 
-    suspend fun forget(id: Long, headers: Map<String, String>, onlyTo: String) {
-        api.delete("/api/people/$id", null, headers, onlyTo = onlyTo)
-    }
+    /** The server's notice about their faces, when it has one (null: a `204`). */
+    suspend fun forget(id: Long, headers: Map<String, String>, onlyTo: String): String? =
+        noticeFrom(api.delete("/api/people/$id", null, headers, onlyTo = onlyTo))
 }
 
 /** The name with a rename beside it (admin held): the box, save, cancel. */
@@ -240,15 +244,24 @@ internal fun PersonForget(person: Person, sessionCount: Int, turnCount: Int, onF
             TextButton(enabled = ok && !busy, onClick = {
                 asking = false
                 busy = true
+                // The house this person was read from: nowhere else.
+                val key = app.houseKey()
                 scope.launch {
                     try {
-                        app.admin.act { h, srv -> api.forget(person.id, h, srv) }
-                        toast(PeopleAdminWords.forgot(person.name))
-                        onForgotten()
+                        val notice = app.admin.act { h, srv ->
+                            if (ServerCredentials.normalize(srv) != ServerCredentials.normalize(key.server)) throw ServerChangedException()
+                            api.forget(person.id, h, srv)
+                        }
+                        if (app.houseKey() == key) {
+                            // The notice is said instead of "forgot …", until dismissed.
+                            if (notice != null) app.houseNotice.value = HouseNotice(key, notice)
+                            else toast(PeopleAdminWords.forgot(person.name))
+                            onForgotten()
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        toast(peopleProblem("forget", e))
+                        if (app.houseKey() == key) toast(peopleProblem("forget", e))
                     } finally {
                         busy = false
                     }

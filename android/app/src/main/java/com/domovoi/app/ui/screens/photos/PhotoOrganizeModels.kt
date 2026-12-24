@@ -193,8 +193,11 @@ private fun query(vararg parts: Pair<String, String?>): String =
 internal fun monthParam(m: YearMonth): String = String.format(Locale.US, "%04d-%02d", m.year, m.monthValue)
 
 /** The Timeline, from the end of [month] when one is picked (the paging adds the cursor). */
-internal fun timelinePath(month: YearMonth?): String =
-    "/api/photos/timeline" + query("month" to month?.let(::monthParam))
+internal fun timelinePath(month: YearMonth?, sort: PhotosSort = PhotosSort.Newest): String =
+    "/api/photos/timeline" + query(
+        "month" to month?.let(::monthParam),
+        "sort" to PhotosSort.Oldest.key.takeIf { sort == PhotosSort.Oldest },
+    )
 
 internal const val MONTHS_PATH = "/api/photos/months"
 

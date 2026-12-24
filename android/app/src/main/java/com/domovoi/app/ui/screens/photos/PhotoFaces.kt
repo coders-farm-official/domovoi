@@ -39,15 +39,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import com.domovoi.app.data.ServerCredentials
+import com.domovoi.app.net.ServerChangedException
 import com.domovoi.app.AppContainer
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.net.AdminSession
-import com.domovoi.app.net.ApiException
 import com.domovoi.app.net.Paging
 import com.domovoi.app.net.claimHeaders
 import com.domovoi.app.net.decode
-import com.domovoi.app.net.failureText
 import com.domovoi.app.net.rememberApi
 import com.domovoi.app.net.toPage
 import com.domovoi.app.ui.components.ConfirmDialog
@@ -80,35 +86,42 @@ import kotlinx.serialization.json.put
  * and the small groups (mostly strangers) stay folded away.
  */
 
-/** A faces change, said and refused in the server's words. */
+/**
+ * A faces change, said and refused in the server's words. The house and the
+ * asker are read before it is sent: it goes to that house only, and when
+ * either moved before the answer, nothing is said and null comes back.
+ */
 private suspend fun facesCall(
     app: AppContainer,
     toast: (String) -> Unit,
     said: String?,
     asAdmin: Boolean,
     asOwner: Boolean = false,
+    key: HouseKey = app.houseKey(),
     send: suspend (headers: Map<String, String>, server: String) -> JsonElement,
-): JsonElement? = try {
-    val out = when {
-        // An admin's call goes with the admin session (only to its server).
-        asAdmin -> app.admin.act { h, srv -> send(h, srv) }
-        // The person's own phone proves it with its claim key.
-        asOwner -> {
-            val srv = app.prefs.serverUrl.value
-            send(claimHeaders(app.prefs.deviceIdFor(srv), app.prefs.claimKeyFor(srv)), srv)
+): JsonElement? {
+    if (app.houseKey() != key) return null
+    return try {
+        val out = when {
+            // An admin's call goes with the admin session, and only when that
+            // session is for the house the screen was read from.
+            asAdmin -> app.admin.act { h, srv ->
+                if (ServerCredentials.normalize(srv) != ServerCredentials.normalize(key.server)) throw ServerChangedException()
+                send(h, srv)
+            }
+            // The person's own phone proves it with its claim key.
+            asOwner -> send(claimHeaders(app.prefs.deviceIdFor(key.server), app.prefs.claimKeyFor(key.server)), key.server)
+            else -> send(emptyMap(), key.server)
         }
-        else -> send(emptyMap(), app.prefs.serverUrl.value)
+        if (app.houseKey() != key) return null
+        said?.let(toast)
+        out
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (app.houseKey() == key) toast("not done: ${whyNot(e)}")
+        null
     }
-    said?.let(toast)
-    out
-} catch (e: CancellationException) {
-    throw e
-} catch (e: Exception) {
-    val why = (e as? ApiException)?.let { refusalDetail(it.body) }
-        ?: (e as? AdminSession.AdminUnavailable)?.message
-        ?: failureText("change it", e)
-    toast("not done: $why")
-    null
 }
 
 /** A person's or group's best face (the server lists confirmed, then by quality). */
@@ -122,7 +135,15 @@ private fun GroupFace(groupId: Long?, size: androidx.compose.ui.unit.Dp) {
 
 /** The People tab's first page: named people, unnamed groups. */
 @Composable
-internal fun PeopleOverview(onPerson: (Long) -> Unit, onGroup: (Long) -> Unit, status: FacesStatus?) {
+internal fun PeopleOverview(
+    onPerson: (Long) -> Unit,
+    onGroup: (Long) -> Unit,
+    status: FacesStatus?,
+    same: SamePerson,
+) {
+    val suggestions = rememberApi("faces-suggestions", eventTypes = setOf("media_understanding.changed")) {
+        it.api.get(SUGGESTIONS_PATH).decode<FaceSuggestions>()
+    }
     var more by rememberSaveable { mutableStateOf(false) }
     val data = rememberApi("faces-people", more, eventTypes = setOf("media_understanding.changed")) {
         it.api.get("/api/faces/people" + if (more) "?more=true" else "").decode<FacesOverview>()
@@ -140,6 +161,16 @@ internal fun PeopleOverview(onPerson: (Long) -> Unit, onGroup: (Long) -> Unit, s
             o == null && data.error != null -> full("err") { ErrorState("couldn’t load faces: ${data.error}", data.refresh) }
             o == null -> full("loading") { LoadingState() }
             else -> {
+                val changed = {
+                    suggestions.refresh()
+                    data.refresh()
+                }
+                if (same.said != null) full("same-said") { SameSaid(same, changed) }
+                val pairs = askable(suggestions.data?.suggestions.orEmpty())
+                if (pairs.isNotEmpty()) {
+                    full("same-h") { CardHead(SAME_TITLE, SAME_SUB) }
+                    pairs.forEach { pair -> full("same-${pair.key}") { SamePair(pair, same, changed) } }
+                }
                 full("people-h") { CardHead("people", "named in your photos and videos") }
                 if (o.people.isEmpty()) full("people-none") { Muted("nobody named yet") }
                 items(o.people, key = { "p${it.id}" }) { p ->
@@ -159,6 +190,40 @@ internal fun PeopleOverview(onPerson: (Long) -> Unit, onGroup: (Long) -> Unit, s
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/** What the last "Yes" or Undo said, with Undo while it is on offer; it
+ *  stays until dismissed. */
+@Composable
+private fun SameSaid(same: SamePerson, changed: () -> Unit) {
+    val said = same.said ?: return
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(said, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg,
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        if (same.undo != null) TextButton(enabled = !same.busy, onClick = { same.undoMerge(changed) }) {
+            Text(UNDO, color = Domovoi.colors.brand)
+        }
+        IconButton(onClick = same::dismiss) {
+            Icon(Icons.Filled.Close, contentDescription = "dismiss", tint = Domovoi.colors.fgMuted)
+        }
+    }
+}
+
+/** One "same person?" pair (FacesSameCard). */
+@Composable
+private fun SamePair(pair: FaceSuggestion, same: SamePerson, changed: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FaceCropImage(pair.into.cover, 96.dp)
+            FaceCropImage(pair.other.cover, 96.dp)
+        }
+        FlowRow2 {
+            Button(enabled = !same.busy, onClick = { same.yes(pair, changed) }) { Text(SAME_YES) }
+            OutlinedButton(enabled = !same.busy && notSameBody(pair) != null, onClick = { same.no(pair, changed) }) {
+                Text(SAME_NO, color = Domovoi.colors.fg)
             }
         }
     }
@@ -199,6 +264,16 @@ private fun LazyGridScope.full(key: String, content: @Composable () -> Unit) {
     item(key = key, span = { GridItemSpan(maxLineSpan) }) { content() }
 }
 
+/** What the forget confirmation was opened for: the house and asker then,
+ *  and the warning the dialog shows. */
+internal data class ForgetAsk(val key: HouseKey, val mine: Boolean, val name: String, val warning: String?)
+
+/** The forget's body: `confirm_merged` only when the dialog showed a
+ *  warning and it is still the current one. */
+internal fun forgetRequest(ask: ForgetAsk, warningNow: String?): JsonObject =
+    if (ask.warning != null && ask.warning == warningNow) JsonObject(mapOf("confirm_merged" to JsonPrimitive(true)))
+    else JsonObject(emptyMap())
+
 /**
  * A named person (FacesPerson): their photos and videos, the faces to check
  * ("yes, Sarah" / "not this person"), and Forget my face for an admin or
@@ -232,7 +307,8 @@ internal fun PersonPage(
     }
     val paged by pager.state.collectAsState()
     var busy by remember { mutableStateOf(false) }
-    var askForget by remember { mutableStateOf(false) }
+    var askForget by remember { mutableStateOf<ForgetAsk?>(null) }
+    val crops = LocalFaceCrops.current
     val grid = rememberLazyGridState()
     LoadMoreNearEnd(grid, pager)
 
@@ -240,8 +316,9 @@ internal fun PersonPage(
             send: suspend (Map<String, String>, String) -> JsonElement) {
         if (busy) return
         busy = true
+        val key = app.houseKey()
         app.scope.launch {
-            facesCall(app, toast, said, asAdmin, asOwner, send)?.let(after)
+            facesCall(app, toast, said, asAdmin, asOwner, key, send)?.let(after)
             busy = false
         }
     }
@@ -312,26 +389,44 @@ internal fun PersonPage(
                     Spacer(Modifier.size(4.dp))
                     Muted("Deletes every saved face of $name. Their photos and videos stay.")
                     Spacer(Modifier.size(8.dp))
-                    OutlinedButton(enabled = !busy, onClick = { askForget = true }) {
+                    OutlinedButton(enabled = !busy, onClick = {
+                        askForget = ForgetAsk(app.houseKey(), mine, name, person.merged_warning)
+                    }) {
                         Text(if (mine) "Forget my face" else "Forget $name’s face", color = Domovoi.colors.err)
                     }
                 }
             }
         }
     }
-    if (askForget && person != null) {
-        val mine = owner == personId
+    askForget?.let { ask ->
         ConfirmDialog(
-            title = forgetTitle(mine, person.name),
-            body = forgetBody(person.name),
+            title = forgetTitle(ask.mine, ask.name),
+            body = forgetBody(ask.name, serverText(ask.warning)),
             confirmLabel = "Forget face",
             destructive = true,
             onConfirm = {
-                act("face forgotten", asAdmin = admin, asOwner = !admin && mine, after = { onGone() }) { h, srv ->
-                    app.api.post("/api/faces/people/$personId/forget", JsonObject(emptyMap()), h, onlyTo = srv)
+                // Read again at the press: the warning may have changed.
+                val body = forgetRequest(ask, person?.merged_warning)
+                if (!busy) {
+                    busy = true
+                    app.scope.launch {
+                        val out = facesCall(app, toast, said = null, asAdmin = admin, asOwner = !admin && ask.mine, key = ask.key) { h, srv ->
+                            app.api.post("/api/faces/people/$personId/forget", body, h, onlyTo = srv)
+                        }
+                        if (out != null) {
+                            crops?.clear()
+                            val notice = noticeFrom(out)
+                            if (notice != null) app.houseNotice.value = HouseNotice(ask.key, notice) else toast("face forgotten")
+                            onGone()
+                        } else {
+                            // A 409 carries a warning this page didn't have yet: read People again.
+                            tick++
+                        }
+                        busy = false
+                    }
                 }
             },
-            onDismiss = { askForget = false },
+            onDismiss = { askForget = null },
         )
     }
 }
@@ -358,8 +453,9 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
     fun act(said: String?, after: (JsonElement) -> Unit = { tick++ }, send: suspend (Map<String, String>, String) -> JsonElement) {
         if (busy) return
         busy = true
+        val key = app.houseKey()
         app.scope.launch {
-            facesCall(app, toast, said, asAdmin = false, send = send)?.let(after)
+            facesCall(app, toast, said, asAdmin = false, key = key, send = send)?.let(after)
             busy = false
         }
     }

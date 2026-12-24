@@ -1,9 +1,11 @@
 package com.domovoi.app.ui.screens.photos
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -37,14 +39,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -54,10 +56,10 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.flow.filter
-import kotlin.math.roundToInt
 
 /*
- * Tiles and thumbnails. Every picture comes through Coil's one image loader
+ * Tiles and thumbnails. Every picture but a face's ([FaceCrops], memory only)
+ * comes through Coil's one image loader
  * (DomovoiApplication), so it is kept in its memory cache while the app runs
  * and on disk between runs, both bounded there; the server's thumbnail
  * carries an ETag, so a picture kept on disk is asked about, not fetched
@@ -218,9 +220,22 @@ internal fun PhotoTile(
     }
 }
 
+/** The screen's face pictures (PhotosParity.kt); null outside Photos. */
+internal val LocalFaceCrops = compositionLocalOf<FaceCrops<ImageBitmap>?> { null }
+
+/** A face picture's bytes as a bitmap; null when they aren't a small picture. */
+internal fun decodeFace(bytes: ByteArray): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth !in 1..FACE_EDGE_MAX || bounds.outHeight !in 1..FACE_EDGE_MAX) return null
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+}
+
+private const val FACE_EDGE_MAX = 1024
+
 /**
- * One face, cut from its photo's thumbnail by its box with a margin round it
- * (FacesCrop); a face in a video shows the video's poster (no frame to cut
+ * One face: the server's own square picture of it (held in memory only,
+ * [FaceCrops]); a face in a video shows the video's poster (no frame to cut
  * from). [face] null: an empty square while the face is read.
  */
 @Composable
@@ -234,15 +249,20 @@ internal fun FaceCropImage(face: FaceRow?, size: Dp, modifier: Modifier = Modifi
             Thumb(face.library_id, face.rel_path, video = true, modifier = Modifier.fillMaxSize())
             return@Box
         }
-        val crop = faceCrop(face.box)
-        Thumb(
-            face.library_id, face.rel_path, video = false, size = "l", contentScale = ContentScale.FillBounds,
-            modifier = Modifier.layout { m, c ->
-                val w = c.maxWidth
-                val h = c.maxHeight
-                val p = m.measure(Constraints.fixed((w * crop.scaleX).roundToInt(), (h * crop.scaleY).roundToInt()))
-                layout(w, h) { p.place(-(crop.offsetX * w).roundToInt(), -(crop.offsetY * h).roundToInt()) }
-            },
-        )
+        val crops = LocalFaceCrops.current ?: return@Box
+        val id = face.face_id
+        val ready = LocalThumbReady.current[faceIdent(id)] ?: 0
+        // Asked again after a drop: by then nothing is known of this face.
+        val known = crops.knows(id)
+        LaunchedEffect(id, ready, known, crops.epoch) { crops.want(id, ready) }
+        val picture = crops.picture(id)
+        if (picture != null) {
+            Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Icon(
+                Icons.Outlined.Image, contentDescription = null, tint = Domovoi.colors.fgFaint,
+                modifier = Modifier.align(Alignment.Center).size(22.dp),
+            )
+        }
     }
 }
