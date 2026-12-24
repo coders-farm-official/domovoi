@@ -68,8 +68,9 @@ entirely on deterministic stubs (`USE_STUBS=true`), no GPU, no Ollama, no
 audio hardware.
 
 **Pinned installs.** Two hash-pinned locks sit at the repo root.
-`requirements.lock` is the set the suite is run against (core + `dev`,
-Python 3.12):
+`requirements.lock` is the development set (core + `dev`,
+Python 3.12; CI's pytest shards run the Linux lock below on 3.14, as a
+house does):
 
 ```bash
 pip install --require-hashes -r requirements.lock
@@ -527,7 +528,8 @@ Markdown (and pictures under `docs/`) alone runs the docs gates only.
 | docs gates | ubuntu | `build_manual.py --check` and the file-only gate tests (privacy, licences, version copies, mermaid, the manual, the workflow pins); every push |
 | ruff (lint) | ubuntu | `ruff check` ([Linting](#linting)) |
 | gradle wrapper | ubuntu | `gradle/actions/wrapper-validation`: `android/gradle/wrapper/gradle-wrapper.jar` against Gradle's published checksums; every push |
-| pytest 1/6 … 6/6 | ubuntu | the whole suite (all three test trees), split by `scripts/dev/ci_shard.py` into six shards of whole files (balanced by each file's test seconds in `scripts/dev/ci_shard_times.json`), each `pytest -n 4 --cov` on its own migrated Postgres; a test still running after 300 s ends its worker and fails by name |
+| pytest 1 … 6 (Python 3.14) | ubuntu | the whole suite (all three test trees), split by `scripts/dev/ci_shard.py` into six shards of whole files (balanced by each file's test seconds in `scripts/dev/ci_shard_times.json`), each `pytest -n 4 --cov` on its own migrated Postgres; a test still running after 300 s ends its worker and fails by name. They run what a house's server runs: CPython 3.14 (every installer's) and `requirements-linux-py314.lock` |
+| pytest satellites-friends (Python 3.13) | ubuntu | the satellite tests (without the slowest files) and the Friend Houses tests on the Python of Raspberry Pi satellites and of the Debian containers |
 | coverage (report) | ubuntu | the shards' coverage combined: the total and a per-package table in the job summary ([Coverage](#coverage)); not required by `ci passed` |
 | fuzz (atheris) | ubuntu | every fuzz target under Atheris for 20 s from its seed files; a failing input is the `fuzz-findings` artifact ([Fuzz and property tests](#fuzz-and-property-tests)). Not required by `ci passed`: a random search can reach an old bug on any pull request, and the same targets' deterministic property tests already run in the shards |
 | web | ubuntu | `node scripts/dev/jsxcheck.js` (every `.jsx` compiles with the vendored Babel; no two dashboard scripts share a top-level name), then `web/openapi.json` and `web/static/manual-content.json` regenerated and diffed against the commit |
@@ -550,7 +552,7 @@ runner.
 Reading a red run: open it from the README's CI badge or the Actions tab
 and pick the red job. For a pytest shard, the end of its log has the
 `known failures: N new, M known` block: only `NEW` lines fail the job,
-and the `pytest-junit-<n>` artifact has the whole report. To run that
+and the `pytest-junit-<n>` artifact (`py313-junit-…` for the 3.13 job) has the whole report. To run that
 shard's files locally: `python scripts/dev/ci_shard.py <n> 6` lists them.
 A web job failure names the file that is out of date and the command that
 rebuilds it. **Re-running:** "Re-run failed jobs" on the run's page
@@ -615,7 +617,7 @@ actions in that job, no `run` steps, no write permission at the top);
 **CodeQL** (`.github/workflows/codeql.yml`) scans the Python, JavaScript and workflow code on pushes to `main`,
 pull requests into it and weekly (Security → Code scanning, admins only), skipping the vendored code listed in
 `.github/codeql/codeql-config.yml`. What CI installs beyond `requirements.lock` is hash-pinned in
-`.github/ci-extra-requirements.txt`, `.github/ci-test-tools-requirements.txt` (hypothesis, coverage, pytest-cov) and
+`.github/ci-test-tools-requirements.txt` (hypothesis, coverage, pytest-cov) and
 `.github/ci-fuzz-requirements.txt` (Atheris) (`pip install --require-hashes`); bump them by hand with the new version's PyPI hashes.
 
 **sherpa-onnx rebuild** (`.github/workflows/sherpa-onnx-rebuild.yml`)
