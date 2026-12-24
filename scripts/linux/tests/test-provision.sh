@@ -685,6 +685,10 @@ case $url in
       || { echo "curl: (7)" >&2; exit 7; } ;;
   http://127.0.0.1:6369/api/health)
     active domovoi-web.service || { echo "curl: (7)" >&2; exit 7; } ;;
+  http://127.0.0.1:6369/api/auth/status)
+    active domovoi-web.service || { echo "curl: (7)" >&2; exit 7; }
+    if [ -f "$SHIM_STATE/setup-complete" ]; then echo '{"setup_complete":true}'
+    else echo '{"setup_complete":false}'; fi ;;
   *) echo "curl shim: unexpected URL $url" >&2; exit 6 ;;
 esac
 exit 0
@@ -1247,6 +1251,9 @@ if [ "${1-}" = -c ]; then
   tag=$(printf '%s\n' "$2" | head -n 1)
   case $tag in
     "#provision:import-check") [ ! -f "$SHIM_STATE/import-fail" ] || { echo "import failures: torch"; exit 1; }; echo "imports OK"; exit 0 ;;
+    "#provision:setup-qr")
+      printf '\033[30;47m \342\226\210\342\226\200 \033[0m\n'
+      printf '\033]52;c;eA==\007NOT-THE-SQUARE\n'; exit 0 ;;
     "#provision:env-read")
       # The last KEY= line of each name asked for, quotes stripped.
       for k in $PROVISION_ENV_NAMES; do
@@ -1682,6 +1689,64 @@ case_dry_run_changes_nothing() {
   end_case
 }
 
+# The setup code goes to a person's terminal ($ROOT/dev/tty here) and to
+# nothing that is kept: not the output, the progress lines, result.json or
+# anything handed to a command.
+THE_CODE=amber-basil-cedar-delta-ember-fable-grove-hazel
+with_a_code() {
+  mkdir -p "$ROOT/home/domovoi/.domovoi" "$ROOT/dev"
+  echo "$THE_CODE" >"$ROOT/home/domovoi/.domovoi/setup-code.txt"
+  : >"$ROOT/dev/tty"
+}
+code_nowhere_kept() {
+  check "not in the output" not_said "$THE_CODE"
+  check "not in the progress lines" eq "$(grep -cF "$THE_CODE" "$CASE/progress.jsonl")" 0
+  check "not in any command" eq "$(grep -cF "$THE_CODE" "$STATE/calls.log")" 0
+  check "not in the state folder" eq "$(grep -rlF "$THE_CODE" "$ROOT/var" | wc -l | tr -d ' ')" 0
+}
+case_setup_code_shown_on_the_terminal_only() {
+  new_case setup_code_shown_on_the_terminal_only --bare
+  with_a_code
+  PROV_TTY=1 run_prov "${wsl_args[@]}" --skip-models --no-ai-models --lan-ip 192.168.1.20
+  check "exit 0" eq "$RC" 0
+  check "on the terminal: the code" grep -qF "$THE_CODE" "$ROOT/dev/tty"
+  check "on the terminal: the address" grep -qF "http://192.168.1.20:6369" "$ROOT/dev/tty"
+  check "on the terminal: the warning" grep -qF "can become the admin until it is used" "$ROOT/dev/tty"
+  check "on the terminal: the QR" grep -qF "Or scan this with a phone" "$ROOT/dev/tty"
+  check "and nothing else the checkout printed" eq "$(grep -cF "NOT-THE-SQUARE" "$ROOT/dev/tty")" 0
+  check "says it was shown" said "shown on this terminal only, and not written to this log"
+  code_nowhere_kept
+  end_case
+}
+case_setup_code_not_shown_without_a_person() {
+  new_case setup_code_not_shown_without_a_person --bare
+  with_a_code
+  run_prov "${wsl_args[@]}" --skip-models --no-ai-models
+  check "exit 0" eq "$RC" 0
+  check "nothing on the terminal" eq "$(wc -c <"$ROOT/dev/tty" | tr -d ' ')" 0
+  check "today's line" said "the setup code is in /home/domovoi/.domovoi/setup-code.txt"
+  check "the status never asked" not_called "/api/auth/status"
+  code_nowhere_kept
+  end_case
+}
+case_setup_code_not_shown_once_claimed_or_odd() {
+  new_case setup_code_not_shown_once_claimed_or_odd --bare
+  with_a_code
+  : >"$STATE/setup-complete"
+  PROV_TTY=1 run_prov "${wsl_args[@]}" --skip-models --no-ai-models
+  check "claimed: exit 0" eq "$RC" 0
+  check "claimed: nothing on the terminal" eq "$(wc -c <"$ROOT/dev/tty" | tr -d ' ')" 0
+  check "claimed: says so" said "the admin account is already set up"
+  code_nowhere_kept
+  # A file that doesn't hold a code (an escape sequence) is never put on a terminal.
+  rm -f "$STATE/setup-complete"
+  printf '\033]0;x\007 not-a-code\n' >"$ROOT/home/domovoi/.domovoi/setup-code.txt"
+  no_wait_sleep
+  PROV_TTY=1 run_prov "${wsl_args[@]}" --skip-models --no-ai-models
+  check "odd file: exit 0" eq "$RC" 0
+  check "odd file: nothing on the terminal" eq "$(wc -c <"$ROOT/dev/tty" | tr -d ' ')" 0
+  end_case
+}
 case_full_run_wsl() {
   new_case full_run_wsl
   # As if the core had written its setup code: it must never be printed.
@@ -4708,6 +4773,96 @@ AI_PULLS=('"model":"llama3.2:3b-instruct-q4_K_M"' '"model":"qwen3:8b-q4_K_M"' '"
 WHISPER_BIN_REL=home/domovoi/.cache/huggingface/hub/models--Systran--faster-whisper-small.en/snapshots/d1d751a5f8271d482d14ca55d9e2deeebbae577f/model.bin
 AI_QUESTION="Include AI chat and questions? It downloads about 6.4 GB of AI models (about 9.1 GB on a box with 24 GB of memory or more)."
 
+# AI needs a computer with 16 GB (AI_MIN_MEM in provision.sh; owner,
+# 2026-12-24). An 8 GB box, at a terminal: asked, "y" not taken, Enter goes
+# on without AI.
+small_box() { printf 'MemTotal:       %s kB\nMemFree:  1 kB\n' "$1" >"$ROOT/proc/meminfo"; }
+case_ai_needs_memory_question() {
+  new_case ai_needs_memory_question --bare
+  local envf=$CHECKOUT/domovoi/.env
+  small_box 8000000
+  printf 'y\n\n' >"$CASE/answers"
+  PROV_TTY=1 PROV_STDIN=$CASE/answers run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  check "progress format" progress_ok
+  check "still asked" said "Include AI chat and questions?"
+  check "says why" said "AI chat and questions need a computer with at least 16 GB of memory. This one has about 8 GB."
+  check "goes on without" said "So Domovoi will be installed without AI."
+  check "no yes offered" not_said "[Y/n]"
+  check "y is refused" said "AI can't be turned on here:"
+  check "Enter goes on" said "Press Enter to install without AI."
+  check ".env: AI_FEATURES=false" has_line "$envf" "AI_FEATURES=false"
+  check "the final line says AI is off" eq "$(final_field ai)" false
+  check "says how later" said "After adding memory, turn them on in Settings, Models"
+  end_case
+}
+case_ai_needs_memory_unattended() {
+  new_case ai_needs_memory_unattended --bare
+  local envf=$CHECKOUT/domovoi/.env
+  # A "12 GB" computer as Linux reports it.
+  small_box 12100000
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  check "not asked" not_said "Include AI chat and questions?"
+  check "warned, plainly" said "Domovoi is installed without AI."
+  check "rounded to 12" said "This one has about 12 GB."
+  check ".env: AI_FEATURES=false" has_line "$envf" "AI_FEATURES=false"
+  # A "16 GB" computer whose graphics chip borrows 2 GB is not refused.
+  rm -f "$envf"
+  small_box 14200000
+  run_prov "${wsl_args[@]}" --skip-models
+  check "16 GB: exit 0" eq "$RC" 0
+  check "16 GB: AI on" has_line "$envf" "AI_FEATURES=true"
+  end_case
+}
+case_ai_needs_memory_flag_refused() {
+  new_case ai_needs_memory_flag_refused --bare
+  small_box 8000000
+  local sig; sig=$(tree_sig)
+  run_prov "${wsl_args[@]}" --ai-models
+  check "exit 1" eq "$RC" 1
+  check "says why" said "at least 16 GB of memory"
+  check "names the way round" said "--ai-any-memory"
+  check "nothing changed" eq "$(tree_sig)" "$sig"
+  check "no pull" not_called "/api/pull"
+  end_case
+}
+case_ai_needs_memory_override() {
+  new_case ai_needs_memory_override --bare
+  local envf=$CHECKOUT/domovoi/.env
+  small_box 8000000
+  run_prov "${wsl_args[@]}" --ai-models --ai-any-memory --skip-models
+  check "exit 0" eq "$RC" 0
+  check ".env: AI_FEATURES=true" has_line "$envf" "AI_FEATURES=true"
+  check ".env: the override kept" has_line "$envf" "AI_ANY_MEMORY=true"
+  end_case
+}
+case_ai_needs_memory_keeps_an_ai_home() {
+  new_case ai_needs_memory_keeps_an_ai_home --bare
+  local envf=$CHECKOUT/domovoi/.env
+  run_prov "${wsl_args[@]}" --skip-models
+  check "first run exit 0" eq "$RC" 0
+  check "AI on" has_line "$envf" "AI_FEATURES=true"
+  # The memory shrank under the line (or an older installer chose AI).
+  small_box 8000000
+  run_prov "${wsl_args[@]}" --skip-models
+  check "no option exit 0" eq "$RC" 0
+  check "stays on" has_line "$envf" "AI_FEATURES=true"
+  check "and says so" said "AI is on in this home's settings, and it stays on."
+  run_prov "${wsl_args[@]}" --ai-models --skip-models
+  check "--ai-models on an AI home exit 0" eq "$RC" 0
+  end_case
+}
+case_ai_memory_of_the_computer_under_a_vm() {
+  # WSL's MemTotal is the VM's cap (10 GB on a 16 GB PC): never judged.
+  new_case ai_memory_of_the_computer_under_a_vm
+  local envf=$CHECKOUT/domovoi/.env
+  small_box 10000000
+  run_prov "${wsl_args[@]}" --skip-models
+  check "WSL: exit 0" eq "$RC" 0
+  check "WSL: AI on" has_line "$envf" "AI_FEATURES=true"
+  end_case
+}
 case_ai_models_left_out() {
   new_case ai_models_left_out
   local envf=$CHECKOUT/domovoi/.env rec=$ROOT/var/lib/domovoi-provision/env-written m
@@ -6547,6 +6702,9 @@ CASES=(
   case_not_root_refuses
   case_dry_run_changes_nothing
   case_full_run_wsl
+  case_setup_code_shown_on_the_terminal_only
+  case_setup_code_not_shown_without_a_person
+  case_setup_code_not_shown_once_claimed_or_odd
   case_ollama_foreign_listener_on_wsl
   case_ollama_foreign_listener_names_the_process
   case_ollama_own_unit_wrong_version
@@ -6710,6 +6868,12 @@ CASES=(
   case_os_jobs_never_leaves_the_box_degraded
   case_vision_model_pull_is_optional
   case_vision_model_respects_the_household
+  case_ai_needs_memory_question
+  case_ai_needs_memory_unattended
+  case_ai_needs_memory_flag_refused
+  case_ai_needs_memory_override
+  case_ai_needs_memory_keeps_an_ai_home
+  case_ai_memory_of_the_computer_under_a_vm
   case_ai_models_left_out
   case_ai_models_by_default
   case_ai_models_turned_on_later
