@@ -185,9 +185,12 @@ struct PhotoTileView: View {
     }
 }
 
-/// One face, cut from its photo's thumbnail by its box with a margin round it
-/// (``PhotosRules/faceCrop(_:)``); a face in a video shows the video's poster
-/// (no frame to cut from). Nil: an empty circle while the face is read.
+/// One face, as the server cuts it (`GET /api/faces/face/{id}/thumb`): the
+/// phone does no cropping of its own. A face in a video shows the video's
+/// poster (no frame to cut from). A crop the server hasn't made yet
+/// (`204`) is a quiet circle until `media_thumbs.ready` names it. Nil: an
+/// empty circle while the face is read. Crops are held in memory only, and
+/// dropped on a forget (``PhotoThumbStore/dropFaces()``).
 struct PhotoFaceView: View {
     let face: FaceRow?
     let size: CGFloat
@@ -200,17 +203,50 @@ struct PhotoFaceView: View {
                 if face.kind == "video" {
                     PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: true, thumbs: thumbs)
                         .frame(width: size, height: size)
-                } else {
-                    let crop = PhotosRules.faceCrop(face.box)
-                    PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: false, size: "l", thumbs: thumbs)
-                        .frame(width: size * crop.scaleX, height: size * crop.scaleY)
-                        .offset(x: -crop.offsetX * size, y: -crop.offsetY * size)
+                } else if PhotosRules.hasServerCrop(face) {
+                    PhotoFaceCropView(faceID: face.faceID, thumbs: thumbs)
+                        .frame(width: size, height: size)
                 }
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityLabel(Text("a face"))
+    }
+}
+
+/// The server's crop of one face, asked for when it is laid out.
+struct PhotoFaceCropView: View {
+    let faceID: Int64
+    let thumbs: PhotoThumbStore
+
+    private var path: String { PhotosRules.faceThumbPath(faceID) }
+
+    var body: some View {
+        ZStack {
+            Color(.secondarySystemBackground)
+            switch thumbs.thumb(path) {
+            case .image(let data):
+                if let picture = PhotoImageCache.image(path, data) {
+                    Image(uiImage: picture).resizable().scaledToFill()
+                } else {
+                    placeholder
+                }
+            case .waiting, .failed:
+                placeholder
+            case .loading, nil:
+                EmptyView()
+            }
+        }
+        .clipped()
+        .onAppear { thumbs.want(path, ident: PhotosRules.faceThumbIdent(faceID)) }
+        .accessibilityHidden(true)
+    }
+
+    private var placeholder: some View {
+        Image(systemName: "person.crop.circle")
+            .font(.title3)
+            .foregroundStyle(Color.fgMuted.opacity(0.6))
     }
 }
 

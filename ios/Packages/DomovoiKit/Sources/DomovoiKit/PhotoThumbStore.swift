@@ -149,6 +149,21 @@ public final class PhotoThumbStore {
         }
     }
 
+    /// Let go of every face crop held. A face is personal data and the
+    /// server never keeps a crop for good (a forgotten face stops being
+    /// shown), so a forget, or leaving People, does not leave them here.
+    public func dropFaces() {
+        let faces = thumbs.keys.filter { $0.hasPrefix(Self.facePrefix) }
+        for path in faces {
+            bytes -= Self.size(thumbs[path])
+            thumbs.removeValue(forKey: path)
+            idents.removeValue(forKey: path)
+        }
+        order.removeAll { $0.hasPrefix(Self.facePrefix) }
+    }
+
+    static let facePrefix = "/api/faces/face/"
+
     /// The app moved house: every picture held is the old server's.
     public func serverChanged() {
         thumbs = [:]

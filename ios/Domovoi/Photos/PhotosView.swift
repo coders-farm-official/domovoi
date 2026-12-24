@@ -52,6 +52,20 @@ struct PhotosView: View {
             photos?.setSharedScreen(shared)
             photos?.start()
         }
+        // Some small pictures left (nothing pushes their count): read the
+        // progress again every so often, until they are done or paused.
+        .task(id: photos?.pollsSmallPictures ?? false) {
+            guard photos?.pollsSmallPictures == true else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(SmallPicturesRules.pollSeconds))
+                if Task.isCancelled { break }
+                photos?.understanding.refresh()
+            }
+        }
+        .onChange(of: photos?.said) { _, said in
+            guard said != nil, let text = photos?.takeSaid() else { return }
+            model.showToast(text)
+        }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
@@ -196,10 +210,16 @@ struct PhotosView: View {
     @ViewBuilder
     private func timelineList(_ photos: PhotosModel) -> some View {
         if let line = photos.progressLine(admin: adminSignedIn) { PhotoMuted(line) }
+        if photos.showsSmallPictures, let small = photos.smallPictures {
+            smallPictures(small, photos)
+        }
         searchBox(photos)
         if photos.asked.isEmpty {
             PhotoMemoriesStrip(memories: photos.memories, thumbs: photos.thumbs, onOpen: photos.tapped)
-            monthJump(photos)
+            HStack(spacing: 16) {
+                monthJump(photos)
+                sortMenu(photos)
+            }
         }
         PhotoSelectBar(
             selection: photos.selection,
@@ -279,6 +299,45 @@ struct PhotosView: View {
         .padding(.horizontal, 10)
         .frame(minHeight: 44)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// "Preparing small pictures: 1,200 of 2,000", and why it waits, with
+    /// Pause (Resume) for an admin: the server refuses anyone else, so the
+    /// button is there only with admin held. The dashboard's words.
+    @ViewBuilder
+    private func smallPictures(_ small: SmallPictures, _ photos: PhotosModel) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PhotoMuted(SmallPicturesRules.line(small) + " " + SmallPicturesRules.reason(small))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: SmallPicturesRules.spoken(small)))
+            if adminHeld && !shared {
+                Button(SmallPicturesRules.buttonLabel(small)) { photos.toggleSmallPictures() }
+                    .buttonStyle(InkOutlineButtonStyle())
+                    .frame(minHeight: 44)
+                    .disabled(photos.smallBusy)
+            }
+        }
+    }
+
+    /// "Order": newest or oldest first, remembered on this phone. Not while
+    /// searching (the best match first).
+    @ViewBuilder
+    private func sortMenu(_ photos: PhotosModel) -> some View {
+        if photos.offersSort {
+            HStack(spacing: 6) {
+                Text(verbatim: PhotosSort.heading).font(.footnote).foregroundStyle(Color.fgMuted)
+                Picker(
+                    PhotosSort.spokenLabel,
+                    selection: Binding(get: { photos.sort }, set: { photos.pick(sort: $0) })
+                ) {
+                    ForEach(PhotosSort.allCases, id: \.self) { Text(verbatim: $0.label).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .tint(Color.brandInk)
+                .frame(minHeight: 44)
+                .accessibilityLabel(Text(verbatim: PhotosSort.spokenLabel))
+            }
+        }
     }
 
     /// "Jump to": the months that have photos, newest first, and "Newest"

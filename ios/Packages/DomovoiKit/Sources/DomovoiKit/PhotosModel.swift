@@ -5,7 +5,7 @@ import Synchronization
 /// What the timeline asks for: the search, and whether the house has any
 /// photo to list yet. Read from the pager's `@Sendable` fetch.
 final class PhotosQueryBox: Sendable {
-    private struct Value { var asked = ""; var ready = false; var month: PhotoMonth? }
+    private struct Value { var asked = ""; var ready = false; var month: PhotoMonth?; var sort = PhotosSort.newest }
     private let value = Mutex(Value())
     var asked: String { value.withLock { $0.asked } }
     var ready: Bool { value.withLock { $0.ready } }
@@ -17,14 +17,15 @@ final class PhotosQueryBox: Sendable {
         }
     }
     func set(month: PhotoMonth?) { value.withLock { $0.month = month } }
+    func set(sort: PhotosSort) { value.withLock { $0.sort = sort } }
 
     /// The Timeline by date taken (`/api/photos/timeline`, from a month when
-    /// one was picked); a search by what matched best (`/api/media/search`,
+    /// one was picked, oldest first when that order is chosen); a search by what matched best (`/api/media/search`,
     /// photos only). Neither has a photos/videos choice.
     var path: String {
         value.withLock { v in
             v.asked.isEmpty
-                ? PhotosOrganizeRules.timelinePath(month: v.month)
+                ? PhotosOrganizeRules.timelinePath(month: v.month, sort: v.sort)
                 : PhotosRules.searchPath(v.asked)
         }
     }
@@ -91,6 +92,8 @@ public final class PhotosModel {
     public private(set) var asked = ""
     /// The month the Timeline starts at (the month jump), nil for the newest.
     public private(set) var month: PhotoMonth?
+    /// The Timeline's order, as this phone remembers it (``PhotosSortStore``).
+    public private(set) var sort = PhotosSort.newest
     /// The album open (from Albums, or a photo's details).
     public private(set) var albumID: Int64?
     /// The place open, on the Places tab.
@@ -120,8 +123,13 @@ public final class PhotosModel {
     private let sharedBox = PhotosSharedBox()
     private var eventSink: Int?
 
-    public init(container: AppContainer) {
+    private let sortStore: PhotosSortStore
+
+    public init(container: AppContainer,
+                sortPlace: any SavedState = UserDefaultsSavedState(key: PhotosSort.storageKey)) {
         self.container = container
+        let store = PhotosSortStore(place: sortPlace)
+        sortStore = store
         let client = container.client
         let box = queryBox
         let sharedBox = sharedBox
@@ -146,6 +154,8 @@ public final class PhotosModel {
         memories = PhotoMemoriesModel(in: container)
         albumFlags = ApiRead(in: container) { try? await client.get(PhotosOrganizeRules.albumsPath, as: PhotoAlbums.self) }
         understanding.onValue = { [weak self] in self?.understandingLanded() }
+        sort = store.sort
+        box.set(sort: store.sort)
     }
 
     // MARK: - what is drawn
@@ -210,6 +220,57 @@ public final class PhotosModel {
         queryBox.set(month: next)
         timeline.reset()
     }
+
+    /// "Order": newest or oldest first. Remembered on this phone, and the
+    /// Timeline starts again from page one in that order. A search stays best
+    /// match first, and the control is not offered while searching.
+    public func pick(sort next: PhotosSort) {
+        guard next != sort else { return }
+        sort = next
+        sortStore.sort = next
+        queryBox.set(sort: next)
+        timeline.reset()
+    }
+
+    /// The order control is offered on the Timeline, not on a search.
+    public var offersSort: Bool { asked.isEmpty }
+
+    // MARK: small pictures
+
+    /// "Preparing small pictures", read from the progress answer.
+    public var smallPictures: SmallPictures? { understanding.data?.smallPictures }
+
+    /// The line is shown while some are left (and while paused: that is
+    /// where Resume is).
+    public var showsSmallPictures: Bool { SmallPicturesRules.shown(smallPictures) }
+
+    /// Read again on a timer while some are left.
+    public var pollsSmallPictures: Bool { SmallPicturesRules.shouldPoll(smallPictures) }
+
+    /// Pause or resume making them ahead: an admin's (the server refuses
+    /// anyone else, and the control is offered only with admin held). Said
+    /// only once the server answered; a refusal says why instead.
+    public func toggleSmallPictures() {
+        guard let small = smallPictures, !smallBusy else { return }
+        smallBusy = true
+        let caller = PhotoFacesCaller(container: container)
+        let body = SmallPicturesRules.body(pause: !small.paused)
+        Task { @MainActor [weak self] in
+            let out = await caller.post(SmallPicturesRules.path, body: body, as: .admin)
+            guard let self else { return }
+            self.smallBusy = false
+            switch out {
+            case .success: self.said = SmallPicturesRules.done(from: small)
+            case .failure(let refusal): self.said = refusal.said
+            }
+            self.understanding.refresh()
+        }
+    }
+
+    public private(set) var smallBusy = false
+    /// A line for the shell's toast.
+    public private(set) var said: String?
+    public func takeSaid() -> String? { defer { said = nil }; return said }
 
     public func openAlbum(_ id: Int64) {
         open = nil

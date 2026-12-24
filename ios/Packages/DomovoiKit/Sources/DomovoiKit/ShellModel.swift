@@ -1426,14 +1426,17 @@ public final class ShellModel {
     /// Raise a toast. It goes away by itself after ``ShellStrings/toastMs``,
     /// on the same injected `tick` the countdown uses, so a test does not
     /// wait on real time.
-    public func showToast(_ text: String) {
+    ///
+    /// - Parameter notice: the server's own notice, kept up for
+    ///   ``ShellStrings/noticeMs``.
+    public func showToast(_ text: String, notice: Bool = false) {
         toastGeneration += 1
         let generation = toastGeneration
         toast = ShellToast(id: generation, text: text)
         toastTask?.cancel()
         toastTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            do { try await self.tick(ShellStrings.toastMs) } catch { return }
+            do { try await self.tick(notice ? ShellStrings.noticeMs : ShellStrings.toastMs) } catch { return }
             // Only the toast this task raised: a later one owns the slot now.
             if self.toastGeneration == generation { self.toast = nil }
         }

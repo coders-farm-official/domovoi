@@ -33,6 +33,7 @@ struct PhotoPeopleOverview: View {
     let model: ShellModel
 
     @State private var people: PhotoPeopleModel?
+    @State private var same: PhotoSameModel?
     @State private var sink: Int?
 
     private let columns = [GridItem(.adaptive(minimum: 112), spacing: 10)]
@@ -43,15 +44,28 @@ struct PhotoPeopleOverview: View {
         }
         .task {
             if people == nil { people = PhotoPeopleModel(in: photos.container) }
+            if same == nil {
+                let made = PhotoSameModel(in: photos.container)
+                made.onChanged = { people?.overview.refresh() }
+                same = made
+            }
             people?.start()
+            same?.start()
             if sink == nil {
                 sink = photos.container.onStateEvent { event in
                     Task { @MainActor in people?.received(event) }
                 }
             }
         }
+        .onChange(of: same?.said) { _, said in
+            guard said != nil, let text = same?.takeSaid() else { return }
+            model.showToast(text)
+        }
         .onDisappear {
             people?.stop()
+            same?.stop()
+            // No face crop is kept once People is left.
+            photos.thumbs.dropFaces()
             if let sink { photos.container.removeStateEventSink(sink) }
             sink = nil
         }
@@ -60,6 +74,7 @@ struct PhotoPeopleOverview: View {
     @ViewBuilder
     private func content(_ people: PhotoPeopleModel) -> some View {
         if let line = PhotoPeopleModel.modelsLine(photos.facesStatus.data ?? nil) { PhotoMuted(line) }
+        if let same { PhotoSameCard(same: same, photos: photos) }
         let read = people.overview
         if let o = read.data {
             PhotoHeading("people", sub: "named in your photos and videos")
@@ -133,10 +148,17 @@ struct PhotoPersonPage: View {
         }
         .onDisappear { page?.stop() }
         .onChange(of: page?.said) { _, said in
-            guard said != nil, let text = page?.takeSaid() else { return }
-            model.showToast(text)
+            guard said != nil, let line = page?.takeSaidWithKind() else { return }
+            // The server's notice (after a forget) is said instead of
+            // "face forgotten", and stays up longer.
+            model.showToast(line.text, notice: line.isNotice)
         }
-        .onChange(of: page?.gone) { _, gone in if gone == true { photos.closePerson() } }
+        .onChange(of: page?.gone) { _, gone in
+            guard gone == true else { return }
+            // A forgotten face is not kept: no crop of it is held here.
+            photos.thumbs.dropFaces()
+            photos.closePerson()
+        }
     }
 
     @ViewBuilder
@@ -250,7 +272,7 @@ struct PhotoPersonPage: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(verbatim: PhotosRules.forgetBody(person.name))
+                Text(verbatim: PhotosRules.forgetBody(person.name, warning: person.mergedWarning))
             }
         }
     }
@@ -353,5 +375,73 @@ struct PhotoGroupPage: View {
                 .frame(minHeight: 44)
                 .disabled(page.busy)
         }
+    }
+}
+
+/// "Same person?": pairs the house isn't sure enough to group itself, each
+/// answered in one tap, and Undo after a merge (photos.jsx `FacesSameCard`
+/// and `facesMerge`). Nothing at all when there is nothing to ask and no
+/// Undo to offer. Everything shown is plain text.
+struct PhotoSameCard: View {
+    let same: PhotoSameModel
+    let photos: PhotosModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let offer = same.undoOffer {
+                undoRow(offer)
+            }
+            if !same.pairs.isEmpty {
+                PhotoHeading(SamePersonRules.title, sub: SamePersonRules.sub)
+                ForEach(same.pairs) { pair in pairRow(pair) }
+            }
+        }
+    }
+
+    /// "put together", Undo, and a way to dismiss it.
+    private func undoRow(_ offer: MergeUndo) -> some View {
+        HStack(spacing: 8) {
+            Text(verbatim: SamePersonRules.putTogether).font(.subheadline)
+            Spacer(minLength: 0)
+            Button(SamePersonRules.undoLabel) { same.undoMerge() }
+                .buttonStyle(InkOutlineButtonStyle())
+                .frame(minHeight: 44)
+                .disabled(same.busy)
+            Button { same.dismissUndo() } label: {
+                Image(systemName: "xmark")
+                    .foregroundStyle(Color.fgMuted)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: SamePersonRules.dismissLabel))
+        }
+        .padding(.horizontal, 12)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func pairRow(_ pair: FaceSuggestion) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                PhotoFaceView(face: pair.into.cover, size: 96, thumbs: photos.thumbs)
+                PhotoFaceView(face: pair.other.cover, size: 96, thumbs: photos.thumbs)
+            }
+            if let name = pair.into.name, !name.isEmpty {
+                Text(verbatim: SamePersonRules.isThis(name)).font(.subheadline)
+            }
+            HStack(spacing: 8) {
+                Button(SamePersonRules.yes) { same.yes(pair) }
+                    .buttonStyle(InkOutlineButtonStyle())
+                    .frame(minHeight: 44)
+                    .disabled(same.busy)
+                Button(SamePersonRules.no) { same.no(pair) }
+                    .buttonStyle(InkOutlineButtonStyle())
+                    .frame(minHeight: 44)
+                    .disabled(same.busy || SamePersonRules.notSameBody(pair) == nil)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .contain)
     }
 }

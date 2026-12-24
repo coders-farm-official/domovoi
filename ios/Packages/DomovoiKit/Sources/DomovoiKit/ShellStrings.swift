@@ -425,6 +425,11 @@ public enum ShellStrings {
     /// auto-dismissed after ``toastMs``.
     public static let toastMs: Int64 = 2400
 
+    /// A server's notice (after a forget or a delete) stays longer: it is
+    /// something to read, and the dashboard's stays until it is dismissed. A
+    /// tap on the pill dismisses it here.
+    public static let noticeMs: Int64 = 15_000
+
     /// Forgetting the **active** server leaves the app with none and asks for
     /// the list. **em dash.**
     public static func forgotActive(address: String) -> String { "forgot \(address) — pick a server" }
