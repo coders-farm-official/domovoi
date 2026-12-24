@@ -44,7 +44,7 @@ from fastapi import APIRouter, Depends, Request
 from starlette.requests import ClientDisconnect
 from fastapi.responses import JSONResponse
 
-from domovoi import ai_features, executors, image_safety
+from domovoi import ai_features, executors, image_safety, off_switches
 from domovoi.admin_auth import require_device, require_device_read
 from domovoi.clients import ollama as ollama_client
 from domovoi.config import settings as core_settings
@@ -202,7 +202,7 @@ async def letter_events(
             if handwritten:
                 found = _headsup.findings(_headsup.Request(
                     mode="picture", question=question, where="server", picture={"handwritten": True},
-                    ai_on=ai_features.stated_enabled()))
+                    ai_on=not (ai_features.turned_off() and not off_switches.unreached())))
                 decision = _headsup.decide(found, shown=shown, skip=skip, off=off, chosen=chosen)
                 if decision.card is not None:
                     card = decision.card
@@ -355,7 +355,7 @@ async def letters_ready() -> dict[str, Any]:
     features on and its picture model installed (``vision``; null when
     Ollama couldn't be asked). The phone offers "a letter for the home
     server" only when both are true."""
-    ai = ai_features.stated_enabled()
+    ai = not (ai_features.turned_off() and not off_switches.unreached())
     vision = _vision_model()
     installed: bool | None = False
     if not ai:

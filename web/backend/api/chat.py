@@ -139,7 +139,7 @@ from domovoi.profile_context import build_profile_prefix
 # The router's pure planning (plan_route, goes_to_the_tool_model) for the
 # typed send's house-command hop. Imported here, at load: the web process's
 # import guard (plugin_host) refuses a domovoi.* import made later.
-from domovoi import router as core_router
+from domovoi import off_switches, router as core_router
 from domovoi import typed_chat
 from domovoi.handlers.shared import house_names
 from domovoi.away import keys as away_keys
@@ -204,7 +204,7 @@ def ai_off_fields() -> dict[str, Any]:
     """What the thread list and a thread's messages say about the AI
     switch, for the apps' notice: ``ai_off`` (bool) and ``ai_off_notice``
     (:data:`CHAT_AI_OFF_TEXT` while AI is off, else null)."""
-    off = not ai_features.stated_enabled()
+    off = ai_features.turned_off() and not off_switches.unreached()
     return {"ai_off": off, "ai_off_notice": CHAT_AI_OFF_TEXT if off else None}
 
 
@@ -3023,6 +3023,12 @@ def _ai_turned_off() -> bool:
     return ai_features.turned_off()
 
 
+def _house_ai_off() -> bool:
+    """AI off as the house chose it, to show or store: not the dashboard's
+    own holding back before it has heard from the core."""
+    return _ai_turned_off() and not off_switches.unreached()
+
+
 def _auto_titles_on() -> bool:
     on = (not core_settings.use_stubs) if AUTO_TITLES is None else AUTO_TITLES
     return on and not _ai_turned_off()
@@ -3377,7 +3383,7 @@ async def _ai_off_first_reply(thread_id: int, row: Any) -> Any:
     apps and away chat read it too. Once a thread: only the thread's first
     assistant row, and never twice. Returns the row as it reads now."""
     # Stored in the chat: only for what the house chose.
-    if row is None or ai_features.stated_enabled():
+    if row is None or not _house_ai_off():
         return row
     async with session_scope() as s:
         marked = (await s.execute(text(
@@ -3974,7 +3980,7 @@ async def _picture_heads_up(thread_id: int, user_row_id: int | None, question: s
         return None
     prefs = prefs or _docs.HeadsUpPrefs()
     found = _headsup.findings(_headsup.Request(mode="picture", question=question, where="server",
-                                               picture={"blur": min(blurs)}, ai_on=ai_features.stated_enabled()))
+                                               picture={"blur": min(blurs)}, ai_on=not _house_ai_off()))
     decision = _headsup.decide(found, shown=await _docs.shown_kinds(thread_id), skip=prefs.skip, off=prefs.off,
                                chosen=prefs.chosen)
     if decision.card is None:

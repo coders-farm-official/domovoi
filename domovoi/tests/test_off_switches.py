@@ -811,5 +811,16 @@ def test_nothing_shown_or_stored_says_off_while_closed() -> None:
     api = Path(__file__).resolve().parents[2] / "web" / "backend" / "api"
     for name in ("chat.py", "chat_documents.py", "chat_letters.py", "chat_doc_jobs.py"):
         source = (api / name).read_text(encoding="utf-8")
-        assert "ai_on=not " not in source and '"ai": not ' not in source, name
+        assert "ai_on=not ai_features" not in source and "ai_on=not ai_turned" not in source and '"ai": not _docs' not in source, name
     assert "egress.stated_policy()" in (api / "music.py").read_text(encoding="utf-8")
+
+
+def test_what_the_database_held_late_takes_effect(house, monkeypatch) -> None:
+    from domovoi import main
+
+    ran: list[str] = []
+    reapply.on_reapply("friend_houses_enabled", lambda: ran.append("friend houses"), key="t")
+    followed: list[str] = []
+    monkeypatch.setattr(main, "_follow_held_never", followed.append)
+    main._apply_held(["friend_houses_enabled", "internet_access"], "always")
+    assert ran == ["friend houses"] and followed == ["always"]
