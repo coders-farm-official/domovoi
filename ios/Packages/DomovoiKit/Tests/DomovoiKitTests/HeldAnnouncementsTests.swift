@@ -473,4 +473,11 @@ final class HeldAnnouncementsTests: XCTestCase {
         let saved = try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved))
         XCTAssertEqual([7], saved.map(\.person))
     }
+
+    /// Android's `HELD_NOTICE_DISMISS` (`HeldAnnouncementNotice.kt:19`). No test
+    /// here reads that Kotlin file: it is not on `wf/ios-store-1` yet, and
+    /// `ShellStringsTests` is where the Kotlin-reading pattern lives.
+    func testTheDismissButtonSaysWhatAndroidsSays() {
+        XCTAssertEqual("dismiss", HeldAnnouncementStrings.dismiss)
+    }
 }

@@ -68,14 +68,27 @@ struct AppShellView: View {
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
                     ForEach(model.container.heldAnnouncements.notices) { notice in
-                        Text(notice.text)
-                            .font(.footnote)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 14))
-                            .onTapGesture { model.container.heldAnnouncements.dismiss(notice.id) }
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityHint("Dismiss")
+                        // The server's words, then a visible "dismiss" (Android's
+                        // `HeldAnnouncementNotice.kt:49`). A tap on the words
+                        // dismisses too; VoiceOver reads the words, then a button.
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(notice.text)
+                                .font(.footnote)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .onTapGesture { model.container.heldAnnouncements.dismiss(notice.id) }
+                            Button(HeldAnnouncementStrings.dismiss) {
+                                model.container.heldAnnouncements.dismiss(notice.id)
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color.brandInk)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 9)
+                        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 14))
+                        .accessibilityElement(children: .contain)
                     }
                 }
                 .padding(.top, 8)

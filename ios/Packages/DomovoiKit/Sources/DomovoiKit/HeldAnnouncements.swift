@@ -313,6 +313,15 @@ public final class HeldAnnouncements {
     }
 }
 
+/// The words on the held-announcement notice that are the app's own (the
+/// notice text itself is the server's, shown as it came).
+public enum HeldAnnouncementStrings {
+    /// The notice's visible button: `HELD_NOTICE_DISMISS = "dismiss"`
+    /// (`android/app/src/main/java/com/domovoi/app/ui/shell/HeldAnnouncementNotice.kt:19`,
+    /// on `wf/batch-162-android`).
+    public static let dismiss = "dismiss"
+}
+
 /// `GET /api/satellites/announcements/held?ref=…` (the dashboard route for core's
 /// `GET /v1/admin/announce/held`), `ref` repeated, at most 50.
 public enum HeldAnnouncementsApi {
