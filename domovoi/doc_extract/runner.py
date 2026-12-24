@@ -120,6 +120,8 @@ async def _extract_now(path: Path, kind: str, timeout: float, single_pass: int |
                 timeout=timeout), b""
             if returncode is None:
                 returncode, err = await _run_here(work, timeout)
+        except doc_sandbox.SandboxDown as e:
+            raise ExtractFailed(str(e)) from None
         except asyncio.TimeoutError:
             log.warning("document read of %s took over %.0f s; stopped", Path(path).name, timeout)
             raise ExtractFailed("Reading that document took too long, so Domovoi stopped.")

@@ -92,6 +92,8 @@ async def to_docx(markup: str, title: str = "", *, timeout: float | None = None,
                     timeout=timeout), b""
                 if returncode is None:
                     returncode, err = await _run_here(work, timeout)
+            except doc_sandbox.SandboxDown as e:
+                raise ConvertFailed(str(e)) from None
             except asyncio.TimeoutError:
                 log.warning("Word conversion took over %.0f s; stopped", timeout)
                 raise ConvertFailed("Making the Word copy took too long, so Domovoi stopped.") from None

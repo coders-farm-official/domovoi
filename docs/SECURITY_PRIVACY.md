@@ -3580,20 +3580,29 @@ only the service user can open):
 
 The document's bytes are sent in over the socket and only the expected
 result files are taken back, each with a size limit. The worker says it is
-locked down before it is sent anything. Once the installer has seen it work,
-a job it can't take fails: nothing a document does to the worker gets the
-next one read without the lock. Restarting from Settings checks it again,
-and turns it off (with a warning on the update card) if it no longer works.
+locked down before it is sent anything.
+
+**Once it has worked, it is the only way.** After an update or a restart the
+installer stops any worker still running, then runs a real job of each kind
+(text, spreadsheet, PDF, Word copy, print page, scan page) over a socket
+nothing else connects to. When they all pass, a job the unit can't do fails:
+nothing a document does to the worker gets the next one read without the
+lock. When they don't (three tries), the unit is turned off, documents are
+read as before and the update card says why. If it stops working between two
+restarts, the document says so and, after three in a row, so does the update
+card; a restart checks it again.
 
 **What it does not cover.** Where the units are not installed or can't work
 (a native Windows or macOS development run, Docker development, a system
 whose systemd can't apply the lock), the worker runs as the service user as
 before, without the service's environment variables; on a server the update
 card says so. A compromised worker can still make up the results of its own
-job. Jobs running at the same moment share one throwaway user: each has its
-own process numbers on systemd 257 and later, but on older systems (Ubuntu
-24.04 bases) a compromised one may be able to reach another that is just
-starting. It has the service user's group, to read the program's code, so files
+job, and can waste its own unit's time and disk until it is stopped. Jobs
+running at the same moment are kept apart by their own process numbers on
+systemd 257 and later (the Windows and Mac installs, Ubuntu 26.04, Debian
+13), and by a throwaway user each on older systems. Where a system supports
+neither and the units only pass without it, a compromised worker may be able
+to reach another job that is just starting. It has the service user's group, to read the program's code, so files
 that group may read in folders not listed above stay readable to it, with
 no network to send them over.
 

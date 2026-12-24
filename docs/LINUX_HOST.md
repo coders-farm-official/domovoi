@@ -1695,8 +1695,11 @@ the results back. `provision.sh` installs the two units, and so does the
 first update on an older install: there is nothing to do by hand.
 
 Once the units have worked, a document they can't take fails rather than
-being read without the lock; a restart from Settings checks them again (the
-marker is `/etc/domovoi/doc-sandbox.required`).
+being read without the lock: it says documents can't be opened right now.
+Restart Domovoi from Settings. The restart runs a real job of each kind
+again, and if they no longer work it goes back to reading documents as
+before and says so on the update card. Nothing needs a terminal (the marker
+is `/etc/domovoi/doc-sandbox.required`).
 
 Where the units can't work (a system whose systemd can't apply the lock),
 documents and printing carry on as before, read by the service user with a

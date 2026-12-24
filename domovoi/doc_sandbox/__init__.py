@@ -9,12 +9,13 @@ instance (:mod:`.serve`): a throwaway user, no network, the household's
 folders hidden. The parent sends the bytes over the socket and gets the
 result files back; the worker never opens a file of the house's.
 
-Once the installer has seen the unit work it leaves a root-owned marker
-(:data:`REQUIRED_PATH`), and from then on a job the unit can't take FAILS:
-a hostile document that breaks the unit must not get the next one read
-without the lock. Without the marker (not installed, or it doesn't work on
-this system, or the check itself) :func:`run` returns None and the caller
-runs the worker itself, as before.
+Once the installer has seen real jobs go through the unit it leaves a
+root-owned marker (:data:`REQUIRED_PATH`), and from then on a job the unit
+can't take FAILS (:class:`SandboxDown`): a hostile document that breaks the
+unit must not get the next one read without the lock. A restart from
+Settings runs those jobs again, and takes the marker away if they no longer
+work. Without the marker :func:`run` returns None and the caller runs the
+worker itself, as before.
 
 The unit's answers are not trusted: only the file names the caller expects
 are written, each under a size limit.
@@ -46,6 +47,26 @@ READY_TIMEOUT_SEC = 30.0
 MAX_SEND_BYTES = 2 * 1024 ** 3
 CHUNK = 1024 * 1024
 LINE_LIMIT = 64 * 1024
+#: The worker's exit code when it could not even load (serve.py).
+NOT_STARTED = 71
+
+#: What a person is told when the unit, not their document, is the trouble.
+DOWN_MESSAGE = ("Documents can't be opened right now. Restart Domovoi from Settings; if that "
+                "doesn't help, see \u201cThe document worker\u201d in docs/LINUX_HOST.md.")
+#: After this many jobs in a row the unit couldn't do, Settings says so.
+TROUBLE_AFTER = 3
+TROUBLE_ENV = "DOMOVOI_DOCWORKER_TROUBLE"  # tests
+
+#: Set by the installer's check (__main__): never fall back.
+checking = False
+
+
+class SandboxDown(Exception):
+    """The locked-down unit is required and could not do the job; ``str()``
+    is a sentence for people."""
+
+    def __init__(self) -> None:
+        super().__init__(DOWN_MESSAGE)
 
 #: What a worker run by the service user itself still gets from the
 #: environment: enough to start Python and find fonts, no settings.
@@ -75,12 +96,54 @@ def socket_path() -> str | None:
     return path if path and os.path.exists(path) else None
 
 
+def _marker() -> str:
+    return os.environ.get(REQUIRED_ENV, "") if SOCKET_ENV in os.environ else REQUIRED_PATH
+
+
 def required() -> bool:
     """Whether a job may only run in the unit on this box."""
     if not sys.platform.startswith("linux"):
         return False
-    path = os.environ.get(REQUIRED_ENV, "") if SOCKET_ENV in os.environ else REQUIRED_PATH
+    path = _marker()
     return bool(path) and os.path.exists(path)
+
+
+def _trouble_file() -> Path:
+    """Shared by the core and the dashboard: both run as the service user."""
+    return Path(os.environ.get(TROUBLE_ENV) or Path.home() / ".domovoi" / "doc_sandbox_trouble")
+
+
+def _count_failure() -> None:
+    try:
+        path = _trouble_file()
+        # Only failures since the last check that passed (it rewrites the marker).
+        fresh = path.exists() and path.stat().st_mtime >= os.stat(_marker()).st_mtime
+        count = int(path.read_text() or 0) if fresh else 0
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(min(count + 1, 1000)))
+    except (OSError, ValueError) as e:
+        log.debug("document worker trouble not noted: %s", type(e).__name__)
+
+
+def _count_success() -> None:
+    try:
+        _trouble_file().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def trouble() -> str | None:
+    """For Settings: :data:`DOWN_MESSAGE` while the required unit keeps
+    failing jobs, else None."""
+    try:
+        if not required():
+            return None
+        path = _trouble_file()
+        if path.stat().st_mtime < os.stat(_marker()).st_mtime or int(path.read_text()) < TROUBLE_AFTER:
+            return None
+    except (OSError, ValueError):
+        return None
+    return DOWN_MESSAGE
 
 
 _warned: set[str] = set()
@@ -139,6 +202,9 @@ def _open_regular(path: Path) -> tuple[Any, int] | None:
 async def _exchange(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, worker: str,
                     send: Mapping[str, Path], bind: Mapping[str, str],
                     receive: Mapping[str, tuple[Path, int]]) -> int:
+    """The worker's exit code; -1 when the file couldn't be sent or the
+    answer was not one to keep. Raises OSError or ValueError when the unit
+    stopped answering."""
     opened: list[tuple[str, Any, int]] = []
     try:
         for name, path in send.items():
@@ -163,7 +229,7 @@ async def _exchange(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
             f.close()
     reply = json.loads(await reader.readline() or b"null")
     if not isinstance(reply, dict):
-        return -1
+        raise ValueError("no answer")
     for name, size in reply.get("files") or []:
         dest, most = receive[name]  # a name nobody asked for: KeyError, a failed job
         if not isinstance(size, int) or not 0 <= size <= most:
@@ -185,7 +251,7 @@ async def _exchange(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
 
 
 async def run(worker: str, *, send: Mapping[str, Path], receive: Mapping[str, tuple[Path, int]],
-              timeout: float, bind: Mapping[str, str] | None = None, check: bool = False) -> int | None:
+              timeout: float, bind: Mapping[str, str] | None = None) -> int | None:
     """One job in the locked-down unit.
 
     ``send`` names the files the worker finds in its own folder (missing
@@ -193,29 +259,46 @@ async def run(worker: str, *, send: Mapping[str, Path], receive: Mapping[str, tu
     worker's path of a name; ``receive`` names the result files taken back,
     each with where to put it and its size limit.
 
-    Returns the worker's exit code (-1 when it vanished: the result files
-    say what happened, as with a local worker), or None when there is no
-    unit to take the job and the caller may run it (never once the unit is
-    :func:`required`: then -1; ``check`` is the installer asking). Raises
+    Returns the worker's exit code (-1 when it failed: the result files say
+    what happened, as with a local worker), or None when there is no unit to
+    take the job and the caller may run it. Raises :class:`SandboxDown` when
+    the unit is :func:`required` and could not do the job, and
     :class:`asyncio.TimeoutError` when the job runs over ``timeout``."""
     path = socket_path()
     conn = await _connect(path) if path is not None else None
     if conn is None:
-        if check or not required():
-            return None
-        log.error("a document was not read: the locked-down worker is not answering. Restart Domovoi "
-                  "from Settings to have it checked again.")
-        return -1
+        if checking or required():
+            _down("it is not answering")
+        return None
     reader, writer = conn
     try:
         present = {n: Path(p) for n, p in send.items() if Path(p).exists()}
-        return await asyncio.wait_for(
+        rc = await asyncio.wait_for(
             _exchange(reader, writer, worker, present, bind or {}, receive), timeout=timeout)
     except asyncio.TimeoutError:
         raise
-    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as e:
         log.warning("the locked-down document worker failed a job: %s", type(e).__name__)
+        if checking or required():
+            _down("it stopped answering (%s)" % type(e).__name__)
         return -1
     finally:
         # Closing ends the unit's worker, if it is still running.
         writer.close()
+    if rc == NOT_STARTED:
+        if checking or required():
+            _down("its worker did not load")
+        return -1
+    if required():
+        _count_success()
+    return rc
+
+
+def _down(why: str) -> None:
+    global last_why
+    last_why = last_why or why
+    if not checking:
+        log.error("the locked-down document worker could not do a job: %s. Restart Domovoi from "
+                  "Settings to have it checked again.", why)
+        _count_failure()
+    raise SandboxDown()

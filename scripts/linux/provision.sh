@@ -6694,9 +6694,12 @@ doc_sandbox_inputs() {
 doc_sandbox_in_place() {
   local u
   doc_sandbox_applies || return 0
+  # Tried and found unable to work here: not tried again until its files change.
+  [ ! -f /etc/domovoi/doc-sandbox.unsupported ] || return 0
   for u in "${DOC_SANDBOX_UNITS[@]}"; do
     bash "$(src_file scripts/linux/doc-sandbox.sh)" render "$u" --repo "$CHECKOUT" --venv "$CHECKOUT/.venv" \
-      --user "$SVC_USER" | sed '/^PrivatePIDs=/d' | cmp -s - <(sed '/^PrivatePIDs=/d' "$UNIT_DIR/$u" 2>/dev/null) \
+      --user "$SVC_USER" | sed -E '/^(PrivatePIDs|User)=/d' \
+      | cmp -s - <(sed -E '/^(PrivatePIDs|User)=/d' "$UNIT_DIR/$u" 2>/dev/null) \
       || return 1
   done
   systemctl is-enabled --quiet domovoi-docworker.socket 2>/dev/null

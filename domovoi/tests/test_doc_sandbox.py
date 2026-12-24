@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -136,28 +137,71 @@ async def test_once_required_a_job_is_never_worked_around(monkeypatch, tmp_path)
     marker = tmp_path / "required"
     marker.write_text("")
     monkeypatch.setenv(doc_sandbox.REQUIRED_ENV, str(marker))
-    # No socket at all, then a unit that says it is not locked down.
+    monkeypatch.setenv(doc_sandbox.TROUBLE_ENV, str(tmp_path / "trouble"))
+    (tmp_path / "request.json").write_text("{}")
+    send = {"request.json": tmp_path / "request.json"}
+    receive = {"result.json": (tmp_path / "result.json", 10)}
+    # No socket at all.
     monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(tmp_path / "gone"))
-    assert await doc_sandbox.run("read", send={}, receive={}, timeout=5) == -1
-    assert await doc_sandbox.run("check", send={}, receive={}, timeout=5, check=True) is None
-    sock = tmp_path / "s"
+    with pytest.raises(doc_sandbox.SandboxDown, match="Restart Domovoi from Settings"):
+        await doc_sandbox.run("read", send=send, receive=receive, timeout=5)
+    assert doc_sandbox.trouble() is None  # not after one
+    # Not locked down; died before answering; its worker did not load.
+    for i, (hello, reply) in enumerate([({"ready": False, "why": "x"}, b""), ({"ready": True}, b""),
+                                        ({"ready": True}, b'{"rc": 71, "files": []}\n')]):
+        sock = tmp_path / f"s{i}"
+        monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(sock))
+        server = await _fake_unit(sock, hello, reply)
+        async with server:
+            with pytest.raises(doc_sandbox.SandboxDown):
+                await doc_sandbox.run("read", send=send, receive=receive, timeout=5)
+    assert doc_sandbox.trouble() == doc_sandbox.DOWN_MESSAGE
+    # A check that passes rewrites the marker: what failed before it is old.
+    later = (tmp_path / "trouble").stat().st_mtime + 5
+    os.utime(marker, (later, later))
+    assert doc_sandbox.trouble() is None
+    # One job that goes through clears the count.
+    sock = tmp_path / "ok"
     monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(sock))
-    server = await _fake_unit(sock, {"ready": False, "why": "x"})
+    server = await _fake_unit(sock, {"ready": True}, b'{"rc": 0, "files": []}\n')
     async with server:
-        assert await doc_sandbox.run("read", send={}, receive={}, timeout=5) == -1
+        assert await doc_sandbox.run("read", send=send, receive=receive, timeout=5) == 0
+    assert not (tmp_path / "trouble").exists()
+
+
+@linux_only
+async def test_the_installers_check_never_runs_a_job_here(monkeypatch, tmp_path):
+    monkeypatch.setenv(doc_sandbox.SOCKET_ENV, str(tmp_path / "gone"))
+    monkeypatch.setattr(doc_sandbox, "checking", True)
+    with pytest.raises(doc_sandbox.SandboxDown):
+        await doc_sandbox.run("read", send={}, receive={}, timeout=5)
+
+
+@linux_only
+def test_a_worker_that_does_not_load_says_so(tmp_path):
+    import socket
+
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        assert serve.work(ours, "domovoi.no_such_worker", tmp_path) == serve.NOT_STARTED
+    assert serve.NOT_STARTED == doc_sandbox.NOT_STARTED
 
 
 @posix_bash
 def test_the_units_are_written_for_this_box():
-    def render(unit, repo="/srv/dv", venv="/srv/dv/.venv", user="nobody"):
+    def render(unit, repo="/srv/dv", venv="/srv/dv/.venv", user="nobody", systemd="259"):
         return subprocess.run(["bash", str(SCRIPT), "render", unit, "--repo", repo, "--venv", venv, "--user", user],
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "DOC_SANDBOX_SYSTEMD": systemd})
 
     text = render("domovoi-docworker@.service", venv="/opt/venvs/x").stdout
     assert "ExecStart=/opt/venvs/x/bin/python -m domovoi.doc_sandbox.serve" in text
     assert "BindReadOnlyPaths=/srv/dv/domovoi /opt/venvs/x" in text
     assert "InaccessiblePaths=-/srv/dv/domovoi/.env" in text and "/opt/domovoi" not in text.split("[Service]")[1]
     assert "SocketUser=nobody" in render("domovoi-docworker.socket").stdout
+    # Below 257 (no PrivatePIDs=) each instance gets a user of its own.
+    assert "User=dj-%i" not in text
+    assert "\nDynamicUser=yes\nUser=dj-%i\n" in render("domovoi-docworker@.service", systemd="255").stdout
     bad = render("domovoi-docworker.socket", repo="/srv/a b")
     assert bad.returncode == 3 and not bad.stdout.startswith("[Unit]")
 
@@ -180,9 +224,21 @@ def test_both_installers_run_the_helper():
     assert "doc-sandbox" in git_version._WARN_DETAIL_STEPS
 
 
+def test_the_check_runs_every_kind_of_job():
+    text = (REPO / "domovoi" / "doc_sandbox" / "__main__.py").read_text(encoding="utf-8")
+    for call in ('"txt"', '"xlsx"', '"pdf"', "to_docx(", "render.prepare(", "render.output(", "pages.render("):
+        assert call in text, call
+
+
+def test_the_unit_keeps_numpy_to_one_thread():
+    text = (UNITS / "domovoi-docworker@.service").read_text(encoding="utf-8")
+    assert "OPENBLAS_NUM_THREADS=1" in text and "OMP_NUM_THREADS=1" in text
+    assert "/var/spool -/var/snap" in text
+
+
 # ── the real thing, on CI ────────────────────────────────────────────────
 
-def _sudo(*args: str, timeout: float = 180) -> subprocess.CompletedProcess:
+def _sudo(*args: str, timeout: float = 400) -> subprocess.CompletedProcess:
     return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=timeout)
 
 
@@ -238,6 +294,14 @@ async def test_real_units_read_documents_and_keep_everything_else_shut(monkeypat
         got = _sudo("bash", str(SCRIPT), "install", *args)
         journal = _sudo("journalctl", "-n", "60", "--no-pager", "-u", "domovoi-docworker*").stdout
         assert got.returncode == 0, got.stdout + got.stderr + journal
+        assert got.stdout.strip().splitlines()[-1] == "installed", got.stdout
+        installed = _sudo("cat", "/etc/systemd/system/domovoi-docworker@.service").stdout
+        version = int(_sudo("systemctl", "--version").stdout.split()[1].split(".")[0])
+        kept = "\nPrivatePIDs=yes\n" in installed
+        own_user = "\nUser=dj-%i\n" in installed
+        warnings.warn(f"DOC-2 real units: systemd {version}, PrivatePIDs {'kept' if kept else 'dropped'}, "
+                      f"a user per job: {own_user}")
+        assert (kept and not own_user) if version >= 257 else own_user, installed
         assert Path(doc_sandbox.REQUIRED_PATH).is_file()
         monkeypatch.setenv(doc_sandbox.REQUIRED_ENV, doc_sandbox.REQUIRED_PATH)
         monkeypatch.setenv(doc_sandbox.SOCKET_ENV, doc_sandbox.SOCKET_PATH)
@@ -267,11 +331,30 @@ async def test_real_units_read_documents_and_keep_everything_else_shut(monkeypat
         assert png.read_bytes()[:4] == b"\x89PNG"
         assert (await docx_runner.to_docx("<p>hello</p>"))[:2] == b"PK"
 
+        # A worker left over, stopped so it never notices the hang-up (what a
+        # hostile document could do to itself), is ended before the check.
+        import socket
+
+        held = socket.socket(socket.AF_UNIX)
+        held.connect(doc_sandbox.SOCKET_PATH)
+        assert b'"ready": true' in held.recv(200)
+
+        def instances() -> str:
+            return _sudo("systemctl", "list-units", "--no-legend", "--plain", "--state=active",
+                         "domovoi-docworker@*").stdout.strip()
+
+        name = instances().split()[0]
+        _sudo("systemctl", "kill", "--signal=STOP", name)
+        again = _sudo("bash", str(SCRIPT), "install", *args, timeout=600)
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert instances() == "" and Path(doc_sandbox.REQUIRED_PATH).is_file()
+        held.close()
+
         # What that same lock lets a compromised worker reach: the unit's own
         # settings, running a probe instead of the worker.
         unit = _sudo("cat", "/etc/systemd/system/domovoi-docworker@.service").stdout
-        skip = ("Type", "StandardInput", "StandardOutput", "StandardError", "ExecStart", "RuntimeMaxSec",
-                "TimeoutStopSec", "KillMode")
+        skip = ("Type", "User", "StandardInput", "StandardOutput", "StandardError", "ExecStart", "RuntimeMaxSec",
+                "TimeoutStopSec", "KillMode", "OOMPolicy")
         props: list[str] = []
         for line in unit.split("[Service]", 1)[1].splitlines():
             if "=" in line and not line.startswith("#") and line.split("=", 1)[0] not in skip:

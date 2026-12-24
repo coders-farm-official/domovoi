@@ -1,28 +1,87 @@
 """``python -m domovoi.doc_sandbox``: does the locked-down unit work here?
 
-Run as the service user by scripts/linux/doc-sandbox.sh after it installs the
-unit. Exit 0 when a job would be taken and the workers' libraries load
-there; otherwise 1, with the reason on one line.
+Run as the service user by scripts/linux/doc-sandbox.sh, against the check's
+own socket (``DOMOVOI_DOCWORKER_SOCKET``). It runs one tiny REAL job of each
+kind the unit serves, through the same code the house uses: a pass is what
+makes the house refuse to read any other way. Exit 0 when they all work;
+otherwise 1, with the reason on one line.
 """
 
 from __future__ import annotations
 
 import asyncio
 import sys
+import tempfile
+from pathlib import Path
 
 from domovoi import doc_sandbox
+
+#: For all the jobs together.
+TIMEOUT_SEC = 180.0
+WORD = "boiler"
+
+
+async def jobs(d: Path, step: list[str]) -> None:
+    """The jobs; ``step[0]`` names the one under way. Raises when one fails."""
+    from openpyxl import Workbook
+
+    from domovoi.doc_extract import runner as reader
+    from domovoi.printing import render
+    from domovoi.richdoc import runner as word
+    from domovoi.scan_reader import pages
+
+    async def no_scan_text(_path: Path) -> None:
+        return None
+
+    reader.scan_text = no_scan_text  # no database for a made-up file
+
+    step[0] = "reading a text file"
+    (d / "a.txt").write_text(WORD + "\n", encoding="utf-8")
+    assert WORD in str((await reader.extract(d / "a.txt", "txt"))["parts"])
+
+    step[0] = "reading a spreadsheet"
+    book = Workbook()
+    book.active.append(["item", WORD])
+    book.save(d / "a.xlsx")
+    assert WORD in str((await reader.extract(d / "a.xlsx", "xlsx"))["parts"])
+
+    step[0] = "making a Word copy"
+    assert (await word.to_docx("<p>%s</p>" % WORD))[:2] == b"PK"
+
+    step[0] = "drawing a page to print"
+    with render.Workdir() as w:
+        w.input().write_text(WORD + "\n", encoding="utf-8")
+        made = await render.prepare(w, kind="text", paper=[612, 792], title="check", pages=None)
+        assert made["pages_total"] == 1 and made["thumbs"]
+        await render.output(w, format="pwg", pages=None, dpi=75, paper=[612, 792], gray=True)
+        assert w.output().stat().st_size > 0
+
+        step[0] = "reading a PDF"
+        (d / "a.pdf").write_bytes((w.path / "doc.pdf").read_bytes())
+    assert WORD in str((await reader.extract(d / "a.pdf", "pdf"))["parts"])
+
+    step[0] = "drawing a scan page"
+    assert await pages.count(d / "a.pdf") == 1
+    png = await pages.render(d / "a.pdf", 1, d / "page.png", dpi=72)
+    assert png.read_bytes()[:4] == b"\x89PNG"
 
 
 async def check() -> str:
     if doc_sandbox.socket_path() is None:
         return "its socket is not there"
-    try:
-        rc = await doc_sandbox.run("check", send={}, receive={}, timeout=90, check=True)
-    except asyncio.TimeoutError:
-        return "it took too long to answer"
-    if rc is None:
-        return doc_sandbox.last_why or "it didn't start"
-    return "" if rc == 0 else "the libraries it reads documents with don't load there"
+    doc_sandbox.checking = True
+    step = ["starting"]
+    with tempfile.TemporaryDirectory(prefix="domovoi-doccheck-") as tmp:
+        try:
+            await asyncio.wait_for(jobs(Path(tmp), step), timeout=TIMEOUT_SEC)
+        except asyncio.TimeoutError:
+            return "%s took too long" % step[0]
+        except Exception as e:  # noqa: BLE001 — any failure means "not here"
+            why = doc_sandbox.last_why or "%s: %s" % (type(e).__name__, str(e)[:120])
+            return "%s did not work (%s)" % (step[0], " ".join(why.split()))
+        finally:
+            doc_sandbox.checking = False
+    return ""
 
 
 def main() -> int:

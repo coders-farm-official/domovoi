@@ -57,7 +57,7 @@ from typing import Any, Awaitable, Callable, Protocol
 
 from sqlalchemy import text
 
-from domovoi import ai_features
+from domovoi import ai_features, doc_sandbox
 from domovoi.config import settings
 from domovoi.db.session import session_scope
 from domovoi.scan_reader import ocr, pages, store
@@ -67,6 +67,8 @@ log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 IDLE_POLL_SEC = 2.0
+#: How long a read waits after the locked-down worker could not draw.
+SANDBOX_RETRY_SEC = 60.0
 #: The longest a read may run, counted from its first start (a 500-page
 #: scan read by OCR takes about an hour on a small server).
 MAX_READ_SEC = 4 * 3600
@@ -432,6 +434,12 @@ class Runner(VoiceFirst):
             if await self._stop_requested(job):
                 raise _Cancelled()
             await self._end(job, "done")
+        except doc_sandbox.SandboxDown:
+            # Not the scan's fault: nothing about its pages is saved, and the
+            # read waits for the worker (a restart checks it again).
+            await asyncio.sleep(SANDBOX_RETRY_SEC)
+            await _update(job.id, state="queued", waiting_for_voice=False,
+                          attempts=max(0, job.attempts - 1))
         except _Cancelled:
             await self._end(job, "cancelled")
         except _Gone:
@@ -559,7 +567,7 @@ async def read_now(read_id: str, *, budget_sec: float = 20.0, runner: Runner | N
             await _update(job.id, state="done", waiting_for_voice=False)
             async with session_scope() as s:
                 await s.execute(text("UPDATE scan_reads SET finished_at = now() WHERE id = :id"), {"id": job.id})
-    except (ReadFailed, _Gone):
+    except (ReadFailed, _Gone, doc_sandbox.SandboxDown):
         return
     finally:
         shutil.rmtree(work, ignore_errors=True)

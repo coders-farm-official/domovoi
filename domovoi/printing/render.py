@@ -96,6 +96,8 @@ async def run(workdir: Workdir, request: dict[str, Any], *, timeout: float) -> d
                 timeout=timeout), b""
             if returncode is None:
                 returncode, err = await _run_here(d, timeout)
+        except doc_sandbox.SandboxDown as e:
+            raise RenderFailed(str(e)) from None
         except asyncio.TimeoutError:
             raise RenderFailed("Drawing the pages took too long, so the job was stopped.")
     try:

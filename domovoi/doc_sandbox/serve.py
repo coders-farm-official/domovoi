@@ -4,7 +4,8 @@ systemd accepts the connection and hands it to this process on standard
 input, as a throwaway user with no network and the household's folders
 hidden (scripts/linux/units/domovoi-docworker@.service). It first looks
 that the lock is really on and says so; only then does the caller send
-anything. The worker itself runs as a child, ended when the caller hangs up.
+anything. The worker itself runs in a forked child, ended when the caller hangs
+up.
 
 Standard library only: this is what stands between the socket and the
 worker.
@@ -17,9 +18,9 @@ import json
 import os
 import re
 import select
+import signal
 import socket
 import struct
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -31,12 +32,8 @@ WORKERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "scanpage": ("domovoi.scan_reader.page_worker", ("result.json", "page.png")),
     "docx": ("domovoi.richdoc.worker", ("out.docx", "error.json")),
 }
-#: What the workers load, imported by the installer's check.
-CHECK_IMPORTS = (
-    "pypdfium2", "PIL.Image", "openpyxl", "docx", "reportlab",
-    "domovoi.doc_extract.pdf", "domovoi.doc_extract.word", "domovoi.doc_extract.sheets",
-    "domovoi.printing.templates", "domovoi.printing.options", "domovoi.richdoc.word",
-)
+#: The exit code of a worker that could not even load.
+NOT_STARTED = 71
 NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\Z")
 CHUNK = 1024 * 1024
 
@@ -132,20 +129,36 @@ def answer(out, rc: int, d: Path, names: tuple[str, ...], before: dict) -> None:
     out.flush()
 
 
+def _child(sock: socket.socket, module: str, d: Path) -> None:
+    """The worker, in the forked child; never returns."""
+    rc = NOT_STARTED
+    try:
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):  # a library's own error text could quote the file
+            os.dup2(null, fd)
+        os.close(sock.fileno())
+        loaded = importlib.import_module(module)
+        rc = 1
+        rc = loaded.main([module, str(d)])
+    finally:
+        os._exit(rc)
+
+
 def work(sock: socket.socket, module: str, d: Path) -> int:
-    """Run the worker, ending it if the caller goes away."""
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "domovoi.doc_sandbox.child", module, str(d)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """Run the worker, ending it if the caller goes away. Forked, not
+    started afresh: a new program is open to another process of this user
+    until it has closed itself again (:func:`set_undumpable`)."""
+    pid = os.fork()
+    if pid == 0:
+        _child(sock, module, d)
     while True:
-        try:
-            return proc.wait(timeout=0.05)
-        except subprocess.TimeoutExpired:
-            pass
-        readable, _w, _x = select.select([sock], [], [], 0.15)
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return os.waitstatus_to_exitcode(status)
+        readable, _w, _x = select.select([sock], [], [], 0.1)
         if readable and not sock.recv(1, socket.MSG_PEEK):
-            proc.kill()
-            proc.wait()
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
             raise SystemExit(0)
 
 
@@ -165,11 +178,6 @@ def main() -> int:
     if not line:
         return 0
     head = json.loads(line)
-    if head.get("worker") == "check":
-        for name in CHECK_IMPORTS:
-            importlib.import_module(name)
-        _say(out, {"rc": 0, "files": []})
-        return 0
     module, names = WORKERS[head["worker"]]
     # The unit's own /var/tmp (PrivateTmp=): on disk, where /tmp is often in
     # memory and a large print job would count against MemoryMax=.

@@ -3481,7 +3481,10 @@ reconcile_doc_sandbox() {
   t0=$(now_ms)
   out=$(bash "$helper" install --repo "$REPO_DIR" --venv "$VENV_DIR" --user "$SERVICE_USER" 2>&1) || rc=$?
   out=$(printf '%s\n' "$out" | tail -n 1)
-  if [ "$rc" -ne 0 ]; then
+  if [ "$rc" = 4 ]; then
+    add_step doc-sandbox warn "$t0" "$(trunc "Documents stay in the locked-down account: $out" 600)"
+    log "step doc-sandbox: $out"
+  elif [ "$rc" -ne 0 ]; then
     add_step doc-sandbox warn "$t0" "$(trunc "Documents and printing still work, but they are not read in a separate locked-down account: $out" 600)"
     log "step doc-sandbox: $out; not fatal, the run goes on"
   elif [ "$out" = installed ]; then
