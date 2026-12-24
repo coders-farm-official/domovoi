@@ -1539,6 +1539,7 @@ async def best_faces(s: Any, group_ids: list[int]) -> dict[int, dict[str, Any]]:
     """Each group's best face (one in a photo first, which has a picture of
     its own; then confirmed, then quality): the People page's tiles, in one
     query instead of one request a tile."""
+    group_ids = [g for g in group_ids if g is not None]    # merged away: none
     if not group_ids:
         return {}
     rows = (await s.execute(text(

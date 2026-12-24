@@ -715,6 +715,7 @@ async def test_undo_never_brings_back_what_changed_meanwhile(fh, how) -> None:  
         async with session_scope() as s:
             one = (await F.group_faces(s, loose))["faces"][0]["face_id"]
             source = (await F.split_faces(s, [one]))["group_id"]
+    moved = sorted(await _ids_of(source))
     async with session_scope() as s:
         undo = (await F.merge_groups(s, target, [source]))["undo"]
     async with session_scope() as s:
@@ -723,9 +724,10 @@ async def test_undo_never_brings_back_what_changed_meanwhile(fh, how) -> None:  
         elif how == "unname":
             await F.unname_faces(s, bob)
         elif how == "denylist":
+            # One of the faces the merge moved.
             await s.execute(text("INSERT INTO face_denylist (embedding, model) "
-                                 "SELECT embedding, model FROM media_faces WHERE group_id = :g LIMIT 1"),
-                            {"g": target})
+                                 "SELECT embedding, model FROM media_faces WHERE id = ANY(:f) LIMIT 1"),
+                            {"f": moved})
         else:
             await F.hide_group(s, target, True)
     left = await _states()
