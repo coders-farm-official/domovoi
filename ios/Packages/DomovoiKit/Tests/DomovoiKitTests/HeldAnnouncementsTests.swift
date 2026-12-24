@@ -276,6 +276,7 @@ final class HeldAnnouncementsTests: XCTestCase {
     func testRefsSurviveARelaunchAndTheLastReadStillShowsALateNotice() async throws {
         let place = SavedStateBox()
         let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house)))
         first.model.keep(in: place)
         first.model.track(["den": "n", "hall": "w"])
         let written = String(decoding: try XCTUnwrap(place.saved), as: UTF8.self)
@@ -289,6 +290,7 @@ final class HeldAnnouncementsTests: XCTestCase {
         first.now.advance(40 * 60 * 1000)
         let second = relaunch(first, allowance: 0)
         second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house)))
         await settleOnWall({ !second.model.notices.isEmpty }, "the last read after the relaunch")
         XCTAssertEqual(["Your announcement for the den wasn't said: the call ran too long."], second.model.notices.map(\.text))
         XCTAssertTrue(second.model.entries.isEmpty, "both are past the bound and were read once")
@@ -299,11 +301,13 @@ final class HeldAnnouncementsTests: XCTestCase {
     func testARefStillInsideTheBoundKeepsBeingAskedAfterARelaunch() async {
         let place = SavedStateBox()
         let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house)))
         first.model.keep(in: place)
         first.model.track(["den": "w"])
         first.now.advance(5 * 60 * 1000)
         let second = relaunch(first, allowance: 0)
         second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house)))
         await settleOnWall({ second.house.requests.count >= 1 }, "the read on launch")
         XCTAssertEqual(["w"], second.model.entries.map(\.ref))
         XCTAssertEqual(["den"], second.model.entries.map(\.room))
@@ -313,11 +317,13 @@ final class HeldAnnouncementsTests: XCTestCase {
     func testARefADayOldIsDroppedUnreadAndOffTheDisk() async throws {
         let place = SavedStateBox()
         let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house)))
         first.model.keep(in: place)
         first.model.track(["den": "old"])
         first.now.advance(HeldAnnouncements.keepMs)
         let second = relaunch(first)
         second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house)))
         XCTAssertTrue(second.model.entries.isEmpty)
         XCTAssertTrue(second.house.requests.isEmpty, "no read for a day-old ref")
         let left = try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved))
@@ -344,6 +350,7 @@ final class HeldAnnouncementsTests: XCTestCase {
     func testTheFirstIdentityALaunchLearnsDoesNotWipeWhatWasKept() async {
         let place = SavedStateBox()
         let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house)))
         first.model.keep(in: place)
         first.model.track(["den": "w"])
         let second = relaunch(first)
@@ -358,6 +365,7 @@ final class HeldAnnouncementsTests: XCTestCase {
     func testADismissedNoticeDoesNotComeBackAfterARelaunch() async {
         let place = SavedStateBox()
         let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house)))
         first.model.keep(in: place)
         first.model.track(["den": "n"])
         first.house.answer(HeldAnnouncementItem(ref: "n", roomID: "den", state: "not_said", notice: "x"))
@@ -367,6 +375,7 @@ final class HeldAnnouncementsTests: XCTestCase {
         let before = first.house.requests.count
         let second = relaunch(first)
         second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house)))
         for _ in 0..<500 { await Task.yield() }
         XCTAssertTrue(second.model.notices.isEmpty)
         XCTAssertTrue(second.model.entries.isEmpty)
@@ -376,11 +385,13 @@ final class HeldAnnouncementsTests: XCTestCase {
     func testARefKeptUnderAnotherServerIsIgnoredAfterARelaunch() async {
         let place = SavedStateBox()
         let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house)))
         first.model.keep(in: place)
         first.model.track(["den": "w"])
         first.server.set("http://other.test:6369/")
         let second = relaunch(first)
         second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house)))
         XCTAssertTrue(second.model.entries.isEmpty)
         for _ in 0..<500 { await Task.yield() }
         XCTAssertTrue(second.house.requests.isEmpty, "never asked of the other house")
@@ -389,12 +400,77 @@ final class HeldAnnouncementsTests: XCTestCase {
     func testTheSpellingOfTheServerIsNotAHouseChange() async {
         let place = SavedStateBox()
         let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house)))
         first.model.keep(in: place)
         first.model.track(["den": "w"])
         first.server.set(house + "/")
         let second = relaunch(first)
         second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house)))
         XCTAssertEqual(["w"], second.model.entries.map(\.ref))
         second.model.pause()
+    }
+
+    // MARK: - whose refs they are
+
+    func testAPersonSwitchedWhileTheAppWasQuitSeesNothingAndNothingIsAsked() async throws {
+        let place = SavedStateBox()
+        let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house, person: 3)))
+        first.model.keep(in: place)
+        first.model.track(["den": "n"])
+        first.house.answer(HeldAnnouncementItem(ref: "n", roomID: "den", state: "not_said", notice: "x"))
+        let before = first.house.requests.count
+        let second = relaunch(first)
+        second.model.keep(in: place)
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertEqual(before, second.house.requests.count, "nothing is asked before the phone knows who it is")
+        XCTAssertTrue(second.scope.update(identity(house, person: 4)), "somebody else's phone now")
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertTrue(second.model.entries.isEmpty)
+        XCTAssertTrue(second.model.notices.isEmpty)
+        XCTAssertEqual(before, second.house.requests.count, "and still nothing asked")
+        let left = try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved))
+        XCTAssertTrue(left.isEmpty, "the other person's ref is off the disk too")
+    }
+
+    func testTheSamePersonStillSeesTheirNoticeAfterARelaunch() async {
+        let place = SavedStateBox()
+        let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house, person: 3)))
+        first.model.keep(in: place)
+        first.model.track(["den": "n"])
+        first.house.answer(HeldAnnouncementItem(ref: "n", roomID: "den", state: "not_said", notice: "x"))
+        let second = relaunch(first)
+        second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house, person: 3)))
+        await settleOnWall({ !second.model.notices.isEmpty }, "the notice")
+        XCTAssertEqual(["x"], second.model.notices.map(\.text))
+    }
+
+    func testARefSavedWithNoPersonIsDroppedWhenTheIdentityIsKnown() async throws {
+        let place = SavedStateBox()
+        let first = rig()
+        XCTAssertTrue(first.scope.update(identity(house, person: nil)))
+        first.model.keep(in: place)
+        first.model.track(["den": "w"])
+        XCTAssertEqual(1, first.model.entries.count)
+        let before = first.house.requests.count
+        let second = relaunch(first)
+        second.model.keep(in: place)
+        XCTAssertTrue(second.scope.update(identity(house, person: 3)))
+        XCTAssertTrue(second.model.entries.isEmpty)
+        XCTAssertEqual(before, second.house.requests.count)
+        XCTAssertTrue(try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved)).isEmpty)
+    }
+
+    func testTheKeptRefCarriesThePersonOnDisk() throws {
+        let place = SavedStateBox()
+        let r = rig()
+        XCTAssertTrue(r.scope.update(identity(house, person: 7)))
+        r.model.keep(in: place)
+        r.model.track(["den": "w"])
+        let saved = try JSONDecoder().decode([HeldAnnouncements.Entry].self, from: try XCTUnwrap(place.saved))
+        XCTAssertEqual([7], saved.map(\.person))
     }
 }

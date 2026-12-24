@@ -19,6 +19,9 @@ import Observation
 /// - Backgrounding pauses the polling and keeps the refs; coming back asks at
 ///   once. A change of house, person or sign-in drops every ref and notice
 ///   (``PersonScope``), because the answer is about somebody else's send.
+/// - Each ref is kept with the person who sent it. A launch asks nothing until
+///   it knows who the phone is, then drops every ref kept for someone else (or
+///   for no one), so a shared phone never shows another person's notice.
 /// - Refs are kept on the phone for a day (``keepMs``), as the dashboard keeps
 ///   them in the browser, so a notice still shows after the app was quit.
 ///   What is written is `{ref, room, server, keptAt}` per ref and never the
@@ -61,6 +64,10 @@ public final class HeldAnnouncements {
         /// ``ServerCredentials/normalize(_:)``d.
         let server: String
         let keptAt: Int64
+        /// Whose send it was (``PersonIdentity/personID``). nil: nobody was
+        /// signed in as a person, and such a ref is dropped when a launch
+        /// learns who the phone is.
+        let person: Int?
     }
 
     /// The refs still being watched.
@@ -73,6 +80,9 @@ public final class HeldAnnouncements {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var joinedScope = false
     @ObservationIgnored private var lastIdentity: PersonIdentity = .nobody
+    /// Refs were read back from disk before the phone knew who it is: nothing
+    /// is asked until ``keepOnly(person:)`` has dropped the other people's.
+    @ObservationIgnored private var awaitingIdentity = false
 
     private let fetch: @Sendable ([String]) async throws -> HeldAnnouncementsAnswer
     private let server: @Sendable () -> String
@@ -123,7 +133,8 @@ public final class HeldAnnouncements {
         let at = now()
         for (room, ref) in held.sorted(by: { $0.value < $1.value }) where !ref.isEmpty
             && !entries.contains(where: { $0.ref == ref }) {
-            entries.append(Entry(ref: ref, room: room, server: house, keptAt: at))
+            entries.append(Entry(ref: ref, room: room, server: house, keptAt: at,
+                                 person: scope.current.personID))
         }
         if entries.count > Self.maxRefsPerRequest {
             entries.removeFirst(entries.count - Self.maxRefsPerRequest)
@@ -149,6 +160,23 @@ public final class HeldAnnouncements {
             entries.removeFirst(entries.count - Self.maxRefsPerRequest)
         }
         if fresh.count != kept.count || !entries.isEmpty { save() }
+        if scope.current == .nobody {
+            // Who this phone is is not known yet: ask nothing until it is, so
+            // a person switched while the app was quit never has their
+            // predecessor's refs read, let alone shown.
+            awaitingIdentity = true
+        } else {
+            keepOnly(person: scope.current.personID)
+        }
+    }
+
+    /// The phone has learned who it is: refs kept for anyone else, or for no
+    /// one, go (memory and disk), and what is left is asked about at once.
+    private func keepOnly(person: Int?) {
+        awaitingIdentity = false
+        let before = entries.count
+        entries.removeAll { $0.person == nil || $0.person != person }
+        if entries.count != before { save() }
         startLoop(immediately: true)
     }
 
@@ -162,7 +190,10 @@ public final class HeldAnnouncements {
             // survive that, and only a real move wipes them.
             let before = held.lastIdentity
             held.lastIdentity = held.scope.current
-            if before == .nobody { return }
+            if before == .nobody {
+                held.keepOnly(person: held.scope.current.personID)
+                return
+            }
             held.dropEverything()
         }
     }
@@ -209,7 +240,7 @@ public final class HeldAnnouncements {
     }
 
     private func startLoop(immediately: Bool) {
-        guard loop == nil, !paused, !entries.isEmpty else { return }
+        guard loop == nil, !paused, !awaitingIdentity, !entries.isEmpty else { return }
         let mine = generation
         loop = Task { @MainActor [weak self] in
             var first = immediately
