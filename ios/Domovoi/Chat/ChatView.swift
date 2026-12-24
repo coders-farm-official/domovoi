@@ -207,9 +207,10 @@ struct ChatView: View {
         // another house, keys turned off or set up again, a rebuilt shell or
         // another person closes it.
         .onChange(of: model.inputs.serverURL) { _, _ in
-            if unsentOpen != nil { model.away.controller.serverChanged(); unsentOpen = nil }
+            if unsentOpen != nil { model.away.controller.serverMovedAtHome(); unsentOpen = nil }
         }
         .onChange(of: model.away.enrolled) { _, _ in unsentOpen = nil }
+        .onChange(of: model.away.controller.keysEpoch) { _, _ in unsentOpen = nil }
         .onChange(of: model.rebuildEpoch) { _, _ in unsentOpen = nil }
         .onChange(of: model.inputs.serverURL) { _, _ in
             guard visible else { return }

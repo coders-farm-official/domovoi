@@ -76,6 +76,9 @@ public final class AwayChatController {
     /// runs for it only while that is still the saved house, so a switch to
     /// another house never starts Tor for it on the old screen's account.
     private var unsentHouse: String?
+    /// Moves on every ``keysChanged()`` (keys turned off, wiped, replaced or
+    /// set up again, even at the same house), for a screen to watch.
+    public private(set) var keysEpoch = 0
     public private(set) var atHome = true
     public private(set) var active = true
     /// An `away.leave` is on its way: the engine runs for it.
@@ -206,7 +209,7 @@ public final class AwayChatController {
     }
 
     /// The saved house changed: an at-home screen for the old one is over.
-    public func serverChanged() {
+    public func serverMovedAtHome() {
         guard unsentAtHome else { return }
         chatClosed()
     }
@@ -226,6 +229,7 @@ public final class AwayChatController {
     /// The keys came or went (turned off, wiped, set up again).
     public func keysChanged() {
         pqTick += 1
+        keysEpoch += 1
         // Keys turned off, wiped or set up again: the at-home screen is over.
         if unsentAtHome { chatOpen = false; unsentAtHome = false; unsentHouse = nil }
         if session != nil {

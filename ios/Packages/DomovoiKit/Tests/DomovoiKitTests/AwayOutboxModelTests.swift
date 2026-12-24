@@ -784,7 +784,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertTrue(c.running)
         saved.withLock { $0 = Self.otherServer }
         await keepOther(keys)   // the other house has keys of its own
-        c.serverChanged()
+        c.serverMovedAtHome()
         XCTAssertFalse(c.unsentAtHome)
         let stopped = await awayEventually { !c.running }
         XCTAssertTrue(stopped)
@@ -829,5 +829,20 @@ final class AwayOutboxModelTests: XCTestCase {
         let stopped = await awayEventually { !c.running }
         XCTAssertTrue(stopped, "at home the away chat's open doesn't want the engine")
         c.chatClosed()
+    }
+
+    func testAtHomeKeysReplacedAtTheSameHouseCloseTheScreenAndMoveTheEpoch() async {
+        let (keys, c, _) = await twoHouses()
+        c.chatOpenedForUnsentAtHome()
+        XCTAssertTrue(c.running)
+        let before = c.keysEpoch
+        // Set up again at the same house: enrolled stays true, the keys are new.
+        keys.keep(await fakeEnrolment(house: FakeAwayHouse(), server: Self.server))
+        c.keysChanged()
+        XCTAssertEqual(c.keysEpoch, before + 1, "the screen watches this")
+        XCTAssertFalse(c.unsentAtHome)
+        XCTAssertFalse(c.wanted)
+        let stopped = await awayEventually { !c.running }
+        XCTAssertTrue(stopped)
     }
 }
