@@ -94,6 +94,10 @@ async def _extract_now(path: Path, kind: str, timeout: float, single_pass: int |
         (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
+        # openpyxl brings numpy, whose OpenBLAS sets aside memory per processor:
+        # more than a small cap holds on a many-core box.
+        env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
+                   NUMEXPR_NUM_THREADS="1")
         proc = await asyncio.create_subprocess_exec(
             *worker_argv(work),
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,

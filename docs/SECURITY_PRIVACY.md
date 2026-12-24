@@ -2782,7 +2782,12 @@ the other:
   short-lived worker process with a memory cap and a time limit
   (`web/backend/sheet_runner.py`): a few kilobytes of valid XML can cost
   gigabytes to build, so past the cap that one file is refused and the web
-  process is untouched. "Also open" presence (`POST
+  process is untouched. That worker is memory- and time-capped but is not
+  inside the document sandbox: it runs as the web server's user, because it
+  writes the file. A save looks at the file again just before replacing it,
+  and is refused (409) if anything else wrote it meanwhile. Each device has
+  one spreadsheet job at a time and one waiting; past that, or a short total
+  queue, the answer is that the house is busy (429). "Also open" presence (`POST
   /api/documents/presence/…`) is kept in memory only, names the other
   devices that have the sheet open, and is capped per sheet and in all.
 - **Rendered markdown is sanitised before it reaches the page.** Chat
@@ -3184,6 +3189,16 @@ the house already does, in order, when someone says its words, presses
 | **Who reads them** | The household tier (`require_device_read`): the household token, an admin Bearer or the dashboard cookie. Don't put anything private in a routine you wouldn't want every paired device to read. |
 | **What leaves the house** | Nothing new. A "today's calendar and weather" step reads the weather only when the internet answer allows it, through the same lookup as asking for the weather; a plugin's step does whatever that plugin does. |
 | **Schedules** | The Domovoi server's clock. Each scheduled time is claimed once in the database before it runs, so a restart, a suspend or a second core never runs it twice; a time more than five minutes old when the house sees it is logged as missed and never run late. |
+
+## Announcements that wait for a call
+
+A line for a room on a call is kept in memory and said afterwards. A small
+row (migration V127) records that it is waiting: the room, the route it was
+sent by (dashboard, a room, a chat thread or a routine) and a random ref.
+**The words are never written**, so a restart drops the line and the sender
+is told. Rows are removed after a day. `GET /v1/admin/announce/held` (device
+tier) answers only for refs the caller already holds, with the room and why
+it was not said.
 
 ## The web menu layout (house-wide, admin)
 
