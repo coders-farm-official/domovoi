@@ -272,7 +272,7 @@ const StationSearch = ({ onFavorite, onPlay, fire, internetOff = false }) => {
   return (
     <Card>
       {/* Scope selector */}
-      <div style={{ padding: '10px 16px', display: 'flex', gap: 6, alignItems: 'center',
+      <div style={{ padding: '10px 16px', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap',
                     borderBottom: '1px solid var(--border-soft)' }}>
         {[
           { id: 'online', label: 'online stations', sub: 'station directory' },
@@ -298,9 +298,9 @@ const StationSearch = ({ onFavorite, onPlay, fire, internetOff = false }) => {
       </div>
 
       <form onSubmit={onSubmit}
-            style={{ padding: '12px 16px', display: 'flex', gap: 10, alignItems: 'center',
+            style={{ padding: '12px 16px', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap',
                      borderBottom: results.length || loading || submitted ? '1px solid var(--border-soft)' : 'none' }}>
-        <div style={{ position: 'relative', flex: '1 1 320px' }}>
+        <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 0 }}>
           <input value={q} onChange={e => setQ(e.target.value)}
                  placeholder={scope === 'online'
                    ? 'search stations — name, callsign, network…'
@@ -308,7 +308,7 @@ const StationSearch = ({ onFavorite, onPlay, fire, internetOff = false }) => {
                  style={{ font: 'inherit', fontSize: 13, width: '100%', height: 32,
                           padding: '0 10px 0 30px', borderRadius: 'var(--r-sm)',
                           border: '1px solid var(--border)', background: 'var(--card)',
-                          color: 'var(--fg)', boxShadow: 'var(--inner-highlight)' }}/>
+                          color: 'var(--fg)', boxShadow: 'var(--inner-highlight)', boxSizing: 'border-box' }}/>
           <span style={{ position: 'absolute', left: 9, top: 9, color: 'var(--fg-subtle)', pointerEvents: 'none' }}>
             <Icon name="search" size={14}/>
           </span>
@@ -384,21 +384,22 @@ const StationSearch = ({ onFavorite, onPlay, fire, internetOff = false }) => {
       )}
 
       {results.length > 0 && (
+        <div className="radio-results">
         <table className="tbl">
           <thead><tr>
             <th></th>
             {scope === 'online' ? (
               <>
                 <th>name</th>
-                <th>country</th>
-                <th>tags</th>
+                <th className="radio-wide">country</th>
+                <th className="radio-wide">tags</th>
               </>
             ) : (
               <>
                 <th>call sign</th>
                 <th>freq</th>
-                <th>station</th>
-                <th>market</th>
+                <th className="radio-wide">station</th>
+                <th className="radio-wide">market</th>
               </>
             )}
             <th className="actions"></th>
@@ -411,6 +412,7 @@ const StationSearch = ({ onFavorite, onPlay, fire, internetOff = false }) => {
             ))}
           </tbody>
         </table>
+        </div>
       )}
 
       {submitted && (hasPrev || hasNext) && (
@@ -550,8 +552,8 @@ const SearchResultRow = ({ hit, scope, onFavorite, onPlay, fire, internetOff = f
               </div>
             )}
           </td>
-          <td className="mono" style={{ fontSize: 11 }}>{hit.country_code || '—'}</td>
-          <td>
+          <td className="mono radio-wide" style={{ fontSize: 11 }}>{hit.country_code || '—'}</td>
+          <td className="radio-wide">
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
               {(hit.tags || []).slice(0, 3).map(t => (
                 <span key={t} style={{ fontSize: 10, padding: '2px 6px', borderRadius: 'var(--r-full)',
@@ -568,8 +570,8 @@ const SearchResultRow = ({ hit, scope, onFavorite, onPlay, fire, internetOff = f
           <td className="mono" style={{ fontSize: 12 }}>
             {hit.frequency_mhz != null ? `${hit.frequency_mhz} FM` : '—'}
           </td>
-          <td style={{ fontSize: 13 }}>{hit.name || '—'}</td>
-          <td className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
+          <td className="radio-wide" style={{ fontSize: 13 }}>{hit.name || '—'}</td>
+          <td className="mono radio-wide" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
             {[hit.market_city, hit.market_state].filter(Boolean).join(', ') || '—'}
           </td>
         </>
@@ -810,7 +812,7 @@ const FavoriteRow = ({ s, active, onSelect, onPlay, onDelete, refresh, fire, int
       </div>
 
       {active && (
-        <div style={{ padding: '0 14px 12px 14px', display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ padding: '0 14px 12px 14px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {editing ? (
             <>
               <input type="number" min={30} max={86400} value={intervalDraft}
@@ -998,9 +1000,10 @@ const StreamUrlEditor = ({ s, fire, internetOff = false }) => {
 const StationDetail = ({ s, fire, internetOff = false, rooms = [], onPlayInRoom = null }) => (
   <Card>
     <div style={{ padding: '20px 16px', borderBottom: '1px solid var(--border-soft)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <Icon name={s.source === 'fm' ? 'radio-tower' : 'radio'} size={18}/>
-        <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: '-0.005em' }}>{s.name}</h2>
+        <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: '-0.005em',
+                     minWidth: 0, overflowWrap: 'anywhere' }}>{s.name}</h2>
         {s.last_sampled_at && (
           <span className="mono" style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--fg-muted)' }}>
             last sampled {relTime(s.last_sampled_at)}
@@ -1034,7 +1037,7 @@ const StationDetail = ({ s, fire, internetOff = false, rooms = [], onPlayInRoom 
         )}
       </div>
     )}
-    <div style={{ padding: '12px 16px', display: 'grid', gridTemplateColumns: '110px 1fr', rowGap: 8,
+    <div style={{ padding: '12px 16px', display: 'grid', gridTemplateColumns: '80px minmax(0, 1fr)', rowGap: 8,
                   fontSize: 12, borderBottom: '1px solid var(--border-soft)' }}>
       <div className="label">stream</div>
       <div><StreamUrlEditor s={s} fire={fire} internetOff={internetOff}/></div>
@@ -1062,9 +1065,70 @@ const StationDetail = ({ s, fire, internetOff = false, rooms = [], onPlayInRoom 
 );
 
 /* ---- FCC import button (async job — POST then poll) ------------- */
+/* The FCC list is per US state, so the button asks which one (and keeps
+ * the answer as the plugin's "Your state" setting, which "play 97.5 FM"
+ * reads too). Both the save and the import are admin actions: apiPatch /
+ * apiPost ask for the sign-in. */
+const RADIO_STATES = ('AL Alabama|AK Alaska|AZ Arizona|AR Arkansas|CA California|CO Colorado|'
+  + 'CT Connecticut|DE Delaware|DC District of Columbia|FL Florida|GA Georgia|HI Hawaii|ID Idaho|'
+  + 'IL Illinois|IN Indiana|IA Iowa|KS Kansas|KY Kentucky|LA Louisiana|ME Maine|MD Maryland|'
+  + 'MA Massachusetts|MI Michigan|MN Minnesota|MS Mississippi|MO Missouri|MT Montana|NE Nebraska|'
+  + 'NV Nevada|NH New Hampshire|NJ New Jersey|NM New Mexico|NY New York|NC North Carolina|'
+  + 'ND North Dakota|OH Ohio|OK Oklahoma|OR Oregon|PA Pennsylvania|RI Rhode Island|'
+  + 'SC South Carolina|SD South Dakota|TN Tennessee|TX Texas|UT Utah|VT Vermont|VA Virginia|'
+  + 'WA Washington|WV West Virginia|WI Wisconsin|WY Wyoming|AS American Samoa|GU Guam|'
+  + 'MP Northern Mariana Islands|PR Puerto Rico|VI U.S. Virgin Islands')
+  .split('|').map((s) => [s.slice(0, 2), s.slice(3)]);
+
+/* The saved state, when this browser may read the settings (an admin). */
+const savedMarketState = (editable) => {
+  const row = ((editable && editable.plugin_fields) || [])
+    .find((f) => f.plugin === 'radio' && f.name === 'market_state');
+  const code = String((row && row.value) || '').trim().toUpperCase();
+  return RADIO_STATES.some(([c]) => c === code) ? code : '';
+};
+
+const StatePicker = ({ onPick, onClose }) => {
+  const admin = useAdminSignedIn();
+  const { data } = useApiObject(admin ? '/api/config/editable' : null, { quiet: true });
+  const [picked, setPicked] = React.useState(null);   // null: not touched yet
+  const value = picked === null ? savedMarketState(data) : picked;
+  return (
+    <div className="cal-modal-bg" onClick={onClose}>
+      <div className="cal-modal" role="dialog" aria-label="Which state are you in?"
+           onClick={(e) => e.stopPropagation()} style={{ width: 420, maxWidth: '94vw' }}>
+        <div className="cal-modal-head">
+          <div className="ttl">Which state are you in?</div>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
+        </div>
+        <div className="cal-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 13 }}>
+            Domovoi loads the FM stations for your state from the FCC (US stations only),
+            and remembers the state.
+          </div>
+          <select value={value} aria-label="state" onChange={(e) => setPicked(e.target.value)}
+                  style={{ font: 'inherit', fontSize: 14, height: 34, padding: '0 8px', maxWidth: '100%',
+                           borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
+                           background: 'var(--card)', color: 'var(--fg)' }}>
+            <option value="">choose a state…</option>
+            {RADIO_STATES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+          </select>
+        </div>
+        <div className="cal-modal-foot">
+          <Button onClick={onClose}>cancel</Button>
+          <Button variant="primary" icon="download" disabled={!value} onClick={() => onPick(value)}>
+            import stations
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const FccImportButton = ({ fire, internetOff = false }) => {
   // The FCC catalog is on the internet.
   const [running, setRunning] = React.useState(false);
+  const [asking, setAsking] = React.useState(false);
 
   const poll = async (attempts) => {
     for (let i = 0; i < attempts; i++) {
@@ -1073,8 +1137,8 @@ const FccImportButton = ({ fire, internetOff = false }) => {
         const st = await apiGet(`${RADIO_API}/fcc-import`);
         if (st?.state === 'done') {
           const r = st.result || {};
-          if (!r.state) {
-            fire('fcc import: no market state configured (set RADIO_MARKET_STATE)');
+          if (!r.inserted && !r.updated) {
+            fire(`no FM stations came back for ${r.state || 'that state'}. Check the internet connection and try again.`);
           } else {
             fire(`fcc ${r.state}: ${r.inserted} new, ${r.updated} updated`);
           }
@@ -1092,14 +1156,27 @@ const FccImportButton = ({ fire, internetOff = false }) => {
     fire('fcc import still running — it will finish in the background');
   };
 
-  const start = async () => {
+  const start = async (state) => {
+    setAsking(false);
     if (running) return;
     setRunning(true);
-    fire('fcc import started…');
     try {
+      let saved = null;
+      try {
+        saved = await apiPatch('/api/config/editable',
+                               { plugin: 'radio', changes: { market_state: state } });
+      } catch (e) {
+        // 501: no admin password yet, so settings can't be saved. The
+        // import itself is still open then, and takes the state.
+        if (!(e && e.status === 501)) throw e;
+        fire('set an admin password to have your state remembered');
+      }
+      const refused = Object.values((saved && saved.rejected) || {});
+      if (refused.length) { fire(`your state wasn't saved: ${refused[0]}`); return; }
+      fire('fcc import started…');
       // The import runs as a background job on the core — this POST
       // returns immediately and we poll for the outcome.
-      await apiPost(`${RADIO_API}/fcc-import`, {});
+      await apiPost(`${RADIO_API}/fcc-import?state=${encodeURIComponent(state)}`, {});
       await poll(45);
     } catch (e) {
       if (isInternetOffError(e)) fire(INTERNET_OFF_MESSAGE);
@@ -1112,13 +1189,29 @@ const FccImportButton = ({ fire, internetOff = false }) => {
   return (
     <>
       {internetOff && <NeedsInternetNote compact/>}
-      <Button icon="download" onClick={start} disabled={running || internetOff}
+      <Button icon="download" onClick={() => setAsking(true)} disabled={running || internetOff}
               title={internetOff ? NEEDS_INTERNET_TEXT : undefined}>
         {running ? 'importing…' : 'Import FCC FM'}
       </Button>
+      {asking && <StatePicker onPick={start} onClose={() => setAsking(false)}/>}
     </>
   );
 };
+
+/* On a phone the search results drop their less telling columns and the
+ * table scrolls inside its card rather than pushing the page sideways. */
+const RADIO_CSS = `
+.radio-cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.radio-cols > * { min-width: 0; }
+.radio-side { flex: 1 1 320px; display: flex; flex-direction: column; gap: 16px; }
+.radio-detail { flex: 999 1 380px; }
+@media (max-width: 760px) {
+  .radio-results { overflow-x: auto; }
+  .radio-results .radio-wide { display: none; }
+  .radio-results table.tbl thead th { position: static; padding: 8px 6px; }
+  .radio-results table.tbl tbody td { padding: 4px 6px; overflow-wrap: anywhere; }
+}
+`;
 
 /* ---- Page ------------------------------------------------------- */
 const StationsPage = () => {
@@ -1276,8 +1369,9 @@ const StationsPage = () => {
                      internetOff={internetOff}/>
 
       {/* [2] Recent + favorites + detail */}
-      <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: 16, alignItems: 'start' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <style>{RADIO_CSS}</style>
+      <div className="radio-cols">
+        <div className="radio-side">
           <Card>
             <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--border-soft)',
                           display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1324,6 +1418,7 @@ const StationsPage = () => {
           </Card>
         </div>
 
+        <div className="radio-detail">
         {selected ? (
           <StationDetail s={selected} fire={fire} internetOff={internetOff}
                          rooms={rooms} onPlayInRoom={playInRoom}/>
@@ -1342,6 +1437,7 @@ const StationsPage = () => {
             </div>
           </Card>
         )}
+        </div>
       </div>
 
       {toastNode}

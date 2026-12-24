@@ -178,7 +178,7 @@ class FakeRoom:
         self.kwargs: list[dict] = []
         self.interrupted: list[float] = []
 
-    async def make_way_for_alarm(self) -> bool:
+    async def make_way_for_alarm(self, *, over_call: bool = False) -> bool:
         self.interrupted.append(self.clock())
         self.blocks = [b for b in self.blocks if b[1] == "in_call"]
         return True
@@ -1359,6 +1359,8 @@ async def test_another_speaker_of_a_stuck_room_says_it_if_paired(
     if paired:
         await h.idle()
         assert h.outcome(-1, "garage") == ("spoken", "other_speaker")
+        # The stuck one is reconnected, so the next timer doesn't wait on it.
+        assert "garage" not in h.sessions
     else:
         await h.d.shutdown(grace_sec=0.05)
 
