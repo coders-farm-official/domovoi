@@ -52,6 +52,9 @@ log = logging.getLogger("satellite.pc")
 CONFIG_DIR = Path.home() / ".domovoi"
 #: Present while the person has muted this device; read at every start.
 MUTED_SIDECAR = CONFIG_DIR / "muted"
+#: A mute this soon after a quiet stream still reaches its turn (the longest
+#: a turn can go on capturing).
+QUIET_CLAIM_MUTABLE_SEC = 60.0
 #: The web dashboard's port on the core's host ("Open dashboard").
 DASHBOARD_PORT = 6369
 BOARD = "linux_pc"
@@ -329,6 +332,12 @@ class SpareDeviceEngine:
                     self._drain_mic()
                 self._wake_prefix = []
                 self._barge_prefix = []
+                # A wake heard in a call and not yet acted on, and audio
+                # streamed quietly for a turn that may still be running.
+                detected = getattr(self, "_call_wake_detected", None)
+                if detected is not None:
+                    detected.clear()
+                self._mute_quiet_claim()
             elif not muted and already:
                 if (self._voice_input_started and not self._voice_gate_closed
                         and self._input_stream is None):
@@ -340,6 +349,13 @@ class SpareDeviceEngine:
         if muted != already:
             log.info("microphone %s from this device", "muted" if muted else "unmuted")
         self._control_notify()
+
+    def _mute_quiet_claim(self) -> None:
+        last, self._last_quiet = getattr(self, "_last_quiet", None), None
+        if (last is None or time.monotonic() - last[1] > QUIET_CLAIM_MUTABLE_SEC
+                or "capture_cancel" not in getattr(self, "_core_features", frozenset())):
+            return
+        self._emit_text({"type": "capture_cancel", "claim": last[0], "reason": "muted"})
 
     # ── the control channel (satellite/control.py EngineApi) ──────────
 

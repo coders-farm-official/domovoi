@@ -29,6 +29,7 @@ import json
 import queue
 import random
 import threading
+import time
 import types
 
 import numpy as np
@@ -634,7 +635,7 @@ def test_mute_mid_command_cancels_the_capture(unmute) -> None:
     assert out[-1] == texts[-1] and out.count("audio") <= 8
 
 
-def test_mute_against_a_server_without_the_cancel_ends_it_unheard() -> None:
+def test_mute_against_a_server_without_the_cancel_sends_nothing_more() -> None:
     loop = asyncio.new_event_loop()
     try:
         sat = make_sat(loop)
@@ -642,8 +643,8 @@ def test_mute_against_a_server_without_the_cancel_ends_it_unheard() -> None:
         out = _muted_run(sat, loop, at=8)
     finally:
         loop.close()
-    end = out[-1]
-    assert (end["type"], end["exit_reason"]) == ("utterance_end", "no_speech_after_wake")
+    texts = [m for m in out if m != "audio"]
+    assert [m["type"] for m in texts] == ["utterance_start"] and out[-1] == "audio"
 
 
 def test_a_muted_device_opens_no_capture_and_sends_no_audio() -> None:
@@ -656,6 +657,9 @@ def test_a_muted_device_opens_no_capture_and_sends_no_audio() -> None:
         assert sat._stream_capture([FRAME] * 4) is False
         assert sat._emit_audio(FRAME) is False
         loop.run_until_complete(asyncio.sleep(0))
+        # Only the bare cancel: no capture opened, no frame.
+        kind, data = sat.send_q.get_nowait()
+        assert (kind, json.loads(data)) == ("text", {"type": "capture_cancel", "reason": "muted"})
         assert sat.send_q.empty()
     finally:
         loop.close()
@@ -680,10 +684,85 @@ def test_a_mute_and_unmute_during_the_greeting_cancels_the_capture() -> None:
     assert [kind for kind, _ in sent] == ["text", "text"]   # no audio
 
 
-def test_the_call_command_waits_for_no_reply_when_it_was_cancelled() -> None:
-    src = inspect.getsource(client.Satellite._dropin_loop)
-    assert "answer_coming = self._stream_capture([])" in src
-    assert "answer_coming\n" in src.split("answer_coming = ")[1]
+def _call_sat(loop) -> "client.Satellite":
+    sat = make_sat(loop, features=frozenset({"capture_cancel"}))
+    _ready_for_begin(sat)
+    sat.response_done, sat.stop_playback, sat.expect_followup, sat.dropin_active = (
+        threading.Event() for _ in range(4))
+    sat.playback_q = queue.Queue()
+    sat._dropin_rate = sat.audio_sample_rate = 16000
+    sat._prebuffer_active = False
+    sat.dropin_active.set()
+    return sat
+
+
+def _run_call_loop(sat) -> threading.Thread:
+    t = threading.Thread(target=sat._dropin_loop, args=(None,), daemon=True)
+    t.start()
+    return t
+
+
+def test_a_cancelled_call_command_leaves_the_call_running(monkeypatch) -> None:
+    """The mic thread must not wait for a reply that is not coming."""
+    loop = asyncio.new_event_loop()
+    try:
+        sat = _call_sat(loop)
+        sat._dropin_wake_watch = lambda oww, q, detected, stop: detected.set()
+        sat._stream_capture = lambda prefix: False
+        sat.raw_q.put(FRAME)
+        sat.raw_q.put(FRAME)
+        t = _run_call_loop(sat)
+        deadline = time.monotonic() + 5
+        while sat.raw_q.qsize() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        sat.raw_q.put(FRAME)          # still relayed after the cancelled command
+        while sat.raw_q.qsize() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        read = sat.raw_q.qsize()
+        sat.dropin_active.clear()
+        t.join(timeout=2)
+        hung = t.is_alive()
+        sat.response_done.set()
+        sat.shutdown_event.set()
+    finally:
+        loop.close()
+    assert read == 0 and not hung
+
+
+def test_a_wake_heard_in_a_call_does_not_survive_a_mute(monkeypatch) -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = _call_sat(loop)
+        sat._mute_count = 0
+        seen = threading.Event()
+
+        def watch(oww, q, detected, stop) -> None:
+            detected.set()
+            seen.set()
+
+        sat._dropin_wake_watch = watch
+        captured: list[int] = []
+        sat._stream_capture = lambda prefix: captured.append(1) or False
+        # The wake is heard, then Mute, before the next relayed frame.
+        event_holder = sat
+
+        t = None
+
+        class _Gate(queue.Queue):
+            def get(self, *a, **k):
+                seen.wait(2)
+                detected = event_holder._call_wake_detected
+                detected.clear()      # what Mute does (pc_engine._set_muted)
+                sat.dropin_active.clear()
+                return super().get(*a, **k)
+
+        sat.raw_q = _Gate()
+        sat.raw_q.put(FRAME)
+        t = _run_call_loop(sat)
+        t.join(timeout=3)
+    finally:
+        loop.close()
+    assert captured == []
 
 
 # ─── A call that opens under a capture ────────────────────────────────────
@@ -741,3 +820,92 @@ def test_the_call_s_own_loop_marks_its_command() -> None:
     src = inspect.getsource(client.Satellite._dropin_loop)
     assert src.index('self._begin_utterance("wake_word")') < src.index("self._utt_in_call = True") \
         < src.index("self._stream_capture([])")
+
+
+def test_a_call_during_chat_mode_leaves_the_chat_loop_at_once() -> None:
+    """The review's probe: the loop opened and cancelled captures as fast as
+    it could for as long as the call lasted."""
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop, features=frozenset({"capture_cancel"}))
+        sat.cfg.followup_pre_speech_timeout = 1.0
+        sat.response_done, sat.playback_active, sat.stop_playback, sat.expect_followup = (
+            threading.Event() for _ in range(4))
+        sat.chat_active, sat.dropin_active = threading.Event(), threading.Event()
+        sat.chat_active.set()
+        sat.dropin_active.set()
+        begun: list[str] = []
+        sat._begin_utterance = begun.append
+        sat._stream_capture = lambda *a, **k: sat.chat_active.clear() or False
+        sat._chat_loop(None)
+    finally:
+        loop.close()
+    assert begun == []
+
+
+def test_a_training_clip_cut_by_mute_is_not_sent() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop)
+        _ready_for_begin(sat)
+        sat.wake_recording = threading.Event()
+        sat.wake_recording.set()
+        sat._wake_rec_params = {"slug": "s", "clip_seconds": 0.3, "target_count": 2}
+
+        def mute_and_unmute() -> None:
+            _mute(sat)
+            sat._muted = False
+
+        # Muted at the 4th frame of the first 10-frame clip.
+        hooked = HookedQueue(4, mute_and_unmute)
+        sat._drain_mic = lambda *a, **k: 0
+        for f in [FRAME] * 20:
+            hooked.put(f)
+        sat.raw_q = hooked
+        sat.shutdown_event.wait = lambda t=None: False
+        t = threading.Thread(target=sat._wake_recording_loop, daemon=True)
+        t.start()
+        deadline = time.monotonic() + 5
+        while hooked.qsize() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.2)
+        sat.wake_recording.clear()
+        t.join(timeout=2)
+        loop.run_until_complete(asyncio.sleep(0))
+        kinds = []
+        while not sat.send_q.empty():
+            kinds.append(sat.send_q.get_nowait()[0])
+    finally:
+        loop.close()
+    # Exactly one whole clip: the second ten frames. None of the cut one.
+    assert kinds.count("bytes") == 10
+
+
+def test_barge_in_carries_no_frame_from_before_a_mute() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop)
+        _ready_for_begin(sat)
+        sat.cfg.vad_aggressiveness_during_tts = 2
+        sat.cfg.barge_in_min_speech_ms = 150
+        sat.cfg.barge_in = True
+        sat.response_done, sat.playback_active, sat.stop_playback, sat._playback_idle = (
+            threading.Event() for _ in range(4))
+        sat.playback_active.set()
+        sat._take_reply_dropped = sat._reply_deadline_due = sat._reply_backstop_due = lambda: False
+        sat._note_barge = sat._drain_playback_q = lambda: None
+        sat._stop_music = lambda **kw: None
+        before, after = b"\x01\x01" * (len(FRAME) // 2), FRAME
+
+        def mute_and_unmute() -> None:
+            _mute(sat)
+            sat._muted = False
+
+        hooked = HookedQueue(3, mute_and_unmute)
+        for f in [before] * 3 + [after] * 10:
+            hooked.put(f)
+        sat.raw_q = hooked
+        assert sat._await_response_with_vad_barge(None) == "barge"
+    finally:
+        loop.close()
+    assert sat._barge_prefix and before not in sat._barge_prefix

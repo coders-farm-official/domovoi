@@ -37,6 +37,9 @@ a way that would otherwise get reported as a bug.
   * **Mute on a spare computer now means mute:** muting in the middle of a
     command cancels it, unless the server had already taken the whole command.
     It used to be answered with what was said so far.
+  * **Update the server for mute to cover every device in a room.** With an
+    older server, muting a device that is only listening along (another one
+    heard the wake word first) can still have its words used.
 
 * **Documents are read in a locked-down account** (Linux, Windows and Mac
   houses). Chat documents, Word copies, print previews and scans are now

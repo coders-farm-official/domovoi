@@ -208,6 +208,11 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     @Volatile private var expectFollowup = false
     @Volatile private var pendingMusic: String? = null
     @Volatile private var inCall = false
+    /** Counts Mutes, so one that was undone during the greeting is seen. */
+    private val muteCount = java.util.concurrent.atomic.AtomicInteger()
+    /** The last quiet claim and when it streamed, for a mute after it. */
+    @Volatile private var lastQuiet: Pair<Int, Long>? = null
+    @Volatile private var forgetCallWake = false
     /** The speaker is on the call's 16 kHz track (not a reply's). */
     @Volatile private var callTrack = false
     @Volatile private var callPeer: String? = null
@@ -326,6 +331,16 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     }
 
     fun setMuted(on: Boolean) {
+        if (on) {
+            muteCount.incrementAndGet()
+            // A quiet stream already over, whose turn may still be running.
+            val last = lastQuiet
+            lastQuiet = null
+            WakeClaim.muteQuietFrame(last?.first, SystemClock.elapsedRealtime() - (last?.second ?: 0L))
+                ?.let { frame -> background { send(frame) } }
+            // A wake heard in a call and not yet acted on is forgotten.
+            forgetCallWake = true
+        }
         muted = on
         store.setMuted(on)
         update { it.copy(muted = on, micLive = if (on) false else it.micLive) }
@@ -995,6 +1010,12 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 framesThisMinute.incrementAndGet()
                 if (_status.value.micBlocked != mic.blocked) update { it.copy(micBlocked = mic.blocked) }
                 val e = ears
+                if (forgetCallWake) {
+                    // Muted since: nothing heard before it counts as a wake.
+                    forgetCallWake = false
+                    e?.wake?.reset()
+                    preWake.clear()
+                }
                 try {
                     when {
                         inCall -> {
@@ -1082,6 +1103,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     /** A whole turn from the wake: acknowledge, capture, reply, follow-ups. */
     private fun turn(mic: RoomMic, frame: ShortArray, e: Ears, firstTrigger: String) {
         val wokeAt = SystemClock.elapsedRealtime()
+        val mutesAtWake = muteCount.get()
         // Taken once: a wake's score is about the capture right after it.
         val wakeScore = wakePeak
         val woken = wakeFired
@@ -1106,7 +1128,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 }
                 claim = n
             }
-            turnAfterWake(mic, frame, e, firstTrigger, wokeAt, wakeScore, woken, claim)
+            turnAfterWake(mic, frame, e, firstTrigger, wokeAt, wakeScore, woken, claim, mutesAtWake)
         } finally {
             // Whatever run the gates were in is over with the turn.
             gates?.reset()
@@ -1141,6 +1163,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val rules = CaptureRules()
         val stream = QuietStream(decision.streamFrames, rules.maxFrames, rules.silenceLimit)
         var reason = WakeClaim.STOPPED
+        lastQuiet = claim to SystemClock.elapsedRealtime()
         e.vad.reset()
         update { it.copy(micLive = true) }
         try {
@@ -1151,8 +1174,10 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                     break
                 }
                 val n = mic.read(frame)
-                if (n == RoomMic.MUTED) reason = WakeClaim.MUTED // none of it is to be used
-                if (n <= 0) break // muted, or the mic failed
+                if (n <= 0) { // muted, or the mic failed
+                    reason = WakeClaim.micStopReason(n == RoomMic.MUTED)
+                    break
+                }
                 framesThisMinute.incrementAndGet()
                 lastFrameAt = SystemClock.elapsedRealtime()
                 if (!sendAudio(frame, n)) break
@@ -1179,6 +1204,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         wakeScore: Float?,
         woken: String?,
         claim: Int?,
+        mutesAtWake: Int,
     ) {
         pendingMusic = null
         val musicWas = music.playing
@@ -1204,7 +1230,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 RoomClips.chime()
             }
         }
-        if (muted) {
+        if (muted || muteCount.get() != mutesAtWake) {
             // Muted during the acknowledgement: no capture.
             tellStopped(claim, null)
             e.wake.reset()
@@ -1357,6 +1383,12 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             // Speech that never paused (media, most likely): the next wake
             // waits out the cooldown.
             if (m.ended == ExitReason.MAX_LENGTH) quietNextWake = true
+            // A call that opened on the last frame.
+            if (WakeClaim.cancelledByCall(inCall, startedInCall, m.ended == ExitReason.SERVER, features)) {
+                captureUtt = null
+                tellStopped(claim, utt, WakeClaim.CALL)
+                return CaptureOutcome.CANCELLED
+            }
             // A revoked turn (a late `quiet`) goes idle at once: no listening
             // on. Its `utterance_end` still goes, which closes the capture
             // at the core.

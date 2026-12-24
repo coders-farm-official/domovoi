@@ -5107,6 +5107,14 @@ class StreamSession:
                     handover=handover,
                     stt_window=stt_window,
                     audio_room_id=self._utt_room_id,
+                    # Should the picked stream turn out unusable (muted,
+                    # cut off), what this capture's own end said.
+                    owner_fallback=None if handover is None else {
+                        "silent": ctrl.get("exit_reason") == "no_speech_after_wake",
+                        "stt_window": (
+                            None if self.dropped_overflow else loud_room.stt_window(
+                                ctrl, frames=self._utt_frames, trigger=trigger)),
+                    },
                 )
             )
             if handover is not None:
@@ -6562,10 +6570,17 @@ class StreamSession:
         turn (domovoi/wake_claims.py); the turn waits for its end and
         transcribes it instead of this capture."""
         handover = kw.pop("handover", None)
+        fallback = kw.pop("owner_fallback", None) or {}
         if handover is not None:
             heard = await handover.pcm()
-            # Muted while it streamed: the owner's own capture instead.
-            if not handover.muted:
+            if not handover.usable:
+                # The owner's own capture instead; one that heard nothing
+                # is a false wake, not silence to make words from.
+                if fallback.get("silent"):
+                    await self._end_false_wake(kw.get("trigger"), audio_bytes=len(pcm_bytes))
+                    return
+                kw["stt_window"] = fallback.get("stt_window")
+            else:
                 pcm_bytes = heard
                 kw["mic_satellite_id"] = handover.satellite_id
                 kw["audio_room_id"] = handover.room_id
@@ -10483,7 +10498,12 @@ class StreamSession:
         utt = ctrl.get("utt")
         claim = wake_claims.clean_claim_id(ctrl.get("claim"))
         ended = False
-        if utt is not None and self.utterance_active and utt == self._utt_id:
+        if utt is None and claim is None:
+            # A wake given up before its capture, in a room with no claim:
+            # only what it paused comes back.
+            task = self._response_task
+            ended = not self.utterance_active and (task is None or task.done())
+        elif utt is not None and self.utterance_active and utt == self._utt_id:
             if self._dup_capture:
                 self._dup_capture = False
                 self.utterance_active = False
@@ -10491,8 +10511,12 @@ class StreamSession:
                 return
             self._throw_capture_away()
             ended = True
-        elif utt is None and claim is not None:
-            ended = wake_claims.arbiter(self.ws.app).capture_over(self, claim=claim)
+        elif utt is None:
+            arb = wake_claims.arbiter(self.ws.app)
+            ended = arb.capture_over(self, claim=claim)
+            if not ended and ctrl.get("reason") == "muted":
+                # Muted after it streamed quietly for this claim.
+                arb.mute_stream(self, claim)
         if not ended:
             return  # stale, or already over
         log.info("stream %s: capture cancelled by the device", self.room_id)

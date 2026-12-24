@@ -364,7 +364,20 @@ during a call (the wake word, "hang up") is not cancelled by that call, and
 neither is one the server has already ended. The frame:
 `{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"}`.
 `utt` is sent once `utterance_start` has gone, `claim` when the wake was
-claimed; either may be alone. Nothing is transcribed or answered.
+claimed; either may be alone. With neither (a wake given up before its
+capture, nothing claimed) the server only brings back what the wake paused.
+Nothing is transcribed or answered.
+
+**Mute and quiet streams.** A device muted while or after it streamed
+quietly says so: `quiet_end` with `reason: "muted"` while streaming, else
+`capture_cancel` `{claim, reason: "muted"}` (within 60 s). The server uses
+none of that stream, and likewise none of a stream that ended without a
+`quiet_end`; it transcribes the owner's own capture instead, or ends the
+turn as a false wake when the owner heard no speech.
+
+**A server without `capture_cancel`** is sent nothing for a cancelled
+capture: it drops it at the next `utterance_start`. It ignores the `muted`
+reason, so a muted quiet stream it had already picked is still used.
 
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —

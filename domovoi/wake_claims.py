@@ -116,8 +116,11 @@ class Stream:
     pcm: bytearray = field(default_factory=bytearray)
     ended: bool = False
     dropped: bool = False
-    #: The device was muted while streaming: none of it is to be used.
+    #: The device was muted during the turn: none of it is to be used.
     muted: bool = False
+    #: Its `quiet_end` came. A stream cut off without one (the link dropped,
+    #: or it never came) may have been muted unheard: it is not used either.
+    clean: bool = False
     done: asyncio.Event = field(default_factory=asyncio.Event)
     #: The room the microphone was in when the stream began.
     room_id: str = ""
@@ -516,6 +519,7 @@ class Arbiter:
         if s is None:
             return
         s.ended = True
+        s.clean = True
         session.quiet_stream = None
         if ctrl.get("reason") == "muted":
             s.muted = True
@@ -523,6 +527,23 @@ class Arbiter:
             s.pcm.clear()
             s.levels.clear()
         s.done.set()
+
+    def mute_stream(self, session: Any, claim: int) -> bool:
+        """The device was muted after (or while) it streamed quietly for
+        ``claim``: the turn uses none of its audio. Only the session's own
+        stream is ever touched."""
+        for t in self.turns:
+            s = t.streams.get(session.satellite_id)
+            if s is None or not s.quiet or s.session is not session or s.claim != claim:
+                continue
+            s.muted = s.ended = True
+            s.pcm.clear()
+            s.levels.clear()
+            s.done.set()
+            if getattr(session, "quiet_stream", None) is s:
+                session.quiet_stream = None
+            return True
+        return False
 
     async def on_owner_end(self, session: Any) -> "Handover | None":
         """The owner's ``utterance_end``. None: transcribe the owner's own
@@ -617,9 +638,10 @@ class Handover:
         return self.stream.room_id
 
     @property
-    def muted(self) -> bool:
-        """The picked device was muted: the turn uses the owner's own."""
-        return self.stream.muted
+    def usable(self) -> bool:
+        """The picked stream ended cleanly and was not muted. Else the turn
+        uses the owner's own capture."""
+        return self.stream.clean and not self.stream.muted
 
     def close(self) -> None:
         """The turn has its audio, or will never read it (timed out, or
