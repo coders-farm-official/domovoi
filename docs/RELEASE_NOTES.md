@@ -33,9 +33,12 @@ a way that would otherwise get reported as a bug.
   a computer under 16 GB.
 * **Announcements that wait for a call now report back.** If one is never
   said (the call ran past 30 minutes, too many were waiting, quiet hours, a
-  restart), whoever sent it is told: the dashboard shows a notice, a room or
-  phone that asked by voice or chat hears or reads "Your message for the
-  kitchen wasn't said: …", and a routine's run log is updated. Needs the
+  restart), the sender is told when it was sent from the dashboard, by voice
+  or intercom, in chat, or by a routine: the dashboard shows a notice, a room
+  or phone that asked by voice or chat hears or reads "Your message for the
+  kitchen wasn't said: …", and a routine's run log is updated. The Announce
+  button in the phone apps does not report back yet: it says "announced" for
+  a room that is on a call; that comes with the next app releases. Needs the
   V127 migration. The words of the announcement are not stored, so a restart
   drops it (you are told).
 * **A reverse proxy under a public name** that rewrites the `Host` header
