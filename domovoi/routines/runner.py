@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from domovoi import household_time
+from domovoi import held_announcements, household_time
 from domovoi.routines import actions as actions_mod
 from domovoi.routines import conditions as cond_mod
 from domovoi.routines import store
@@ -59,6 +59,8 @@ class RunOutcome:
     #: Words for the person who started it (voice in a room, typed chat,
     #: the phone): the "here" announcements, in order.
     reply: list[str] = field(default_factory=list)
+    #: ``(step number, record)`` for each line held for a call.
+    held: list[tuple[int, Any]] = field(default_factory=list)
 
 
 def _house_rooms(app: Any) -> list[str]:
@@ -72,8 +74,9 @@ def _house_rooms(app: Any) -> list[str]:
     return sorted(r for r in rooms if r and not is_phone_room(r))
 
 
-async def _deliver(app: Any, room_id: str, text: str) -> str | None:
-    """Say ``text`` in ``room_id``; None when it was said, else why not."""
+async def _deliver(app: Any, room_id: str, text: str, origin: Any = None) -> str | None:
+    """Say ``text`` in ``room_id``; None when it was said, else why not.
+    ``origin`` gets the record of a line held for a call."""
     from domovoi.handlers.shared.rooms import spoken_room
 
     sessions = getattr(getattr(app, "state", None), "active_sessions", None) or {}
@@ -82,7 +85,7 @@ async def _deliver(app: Any, room_id: str, text: str) -> str | None:
         return f"{spoken_room(room_id).capitalize()} isn't connected, so it didn't hear it."
     for attempt in range(_ANNOUNCE_TRIES):
         try:
-            if await sess.announce(text, kind="user") is True:
+            if await sess.announce(text, kind="user", origin=origin) is True:
                 # Held for the call's end, so not a success: it can still
                 # go unsaid (``StreamSession._hold_announcement``).
                 return (f"{spoken_room(room_id).capitalize()} is on a call. It will be said there "
@@ -132,10 +135,14 @@ async def run(
             _running.discard(rid)
     if log_run:
         try:
-            await store.record_run(
+            run_id = await store.record_run(
                 rid, trigger=trigger, room_id=origin_room, scheduled_for=scheduled_for,
                 started_at=started, result=outcome.result, detail=outcome.detail, steps=outcome.steps,
             )
+            # A line held for a call changes this record once it is said,
+            # or isn't.
+            for n, record in outcome.held:
+                await held_announcements.link_routine(app, record, run_id, n)
         except Exception as e:  # noqa: BLE001 — the run happened; the log is best effort
             log.warning("routine %s: run not logged: %s", rid, type(e).__name__)
     return outcome
@@ -151,7 +158,7 @@ async def _run_steps(
     specs = actions_mod.action_specs()
     steps: list[dict[str, Any]] = []
     reply: list[str] = []
-    worked = failed = 0
+    held: list[tuple[int, Any]] = []
     stopped = False
     for i, step in enumerate(definition.get("actions") or [], 1):
         spec = specs.get(step.get("type"))
@@ -163,7 +170,6 @@ async def _run_steps(
             continue
         if spec is None:
             entry.update(status="failed", detail=actions_mod.missing_step_text(str(step.get("type"))))
-            failed += 1
             stopped = bool(step.get("stop_on_fail"))
             steps.append(entry)
             continue
@@ -184,8 +190,6 @@ async def _run_steps(
                 heard = spec.type != "announce"
                 entry.update(status="ok" if heard else "failed", room=target,
                              detail="There were no rooms to do it in.")
-                worked += heard
-                failed += not heard
                 stopped = stopped or (not heard and bool(step.get("stop_on_fail")))
                 steps.append(entry)
                 continue
@@ -196,6 +200,8 @@ async def _run_steps(
         entry["room"] = target
         details: list[str] = []
         step_ok = True
+        waiting: dict[str, Any] = {}      # ref -> the sentence about it
+        other_failed = False
         for room in rooms:
             if spec.uses_room and room is None:
                 # Nowhere to do it — except words, which go to the reply.
@@ -204,6 +210,7 @@ async def _run_steps(
                     details.append("Shown in the reply (there was no room).")
                     continue
                 step_ok = False
+                other_failed = True
                 details.append("Skipped: there's no room for “the room I'm in”. "
                                "Pick the routine's room, or start it in a room.")
                 continue
@@ -212,11 +219,13 @@ async def _run_steps(
                     app=app, room_id=room, args=dict(step.get("args") or {}), online=online))
             except actions_mod.StepFailed as e:
                 step_ok = False
+                other_failed = True
                 details.append(str(e))
                 continue
             except Exception as e:  # noqa: BLE001 — one step's crash is that step's failure
                 log.exception("routine %s step %s crashed", routine.get("id"), i)
                 step_ok = False
+                other_failed = True
                 details.append(f"Something went wrong ({type(e).__name__}).")
                 continue
             if outcome.say:
@@ -225,22 +234,37 @@ async def _run_steps(
                 elif room is None:
                     reply.append(outcome.say)
                 else:
-                    missed = await _deliver(app, room, outcome.say)
+                    origin = held_announcements.Origin("routine")
+                    missed = await _deliver(app, room, outcome.say, origin)
                     if missed:
                         step_ok = False
                         details.append(missed)
+                        if origin.records:
+                            for record in origin.records:
+                                held.append((i, record))
+                                waiting[record.ref] = missed
+                        else:
+                            other_failed = True
                         continue
             if not outcome.ok:
                 step_ok = False
+                other_failed = True
             details.append(outcome.detail)
         entry.update(status="ok" if step_ok else "failed", detail=" ".join(d for d in details if d))
+        if waiting:
+            entry.update(held=waiting, other_failed=other_failed)
         steps.append(entry)
-        if step_ok:
-            worked += 1
-        else:
-            failed += 1
-            if step.get("stop_on_fail"):
-                stopped = True
+        if not step_ok and step.get("stop_on_fail"):
+            stopped = True
+    result, detail = summarise(steps)
+    return RunOutcome(result, detail, steps, reply, held)
+
+
+def summarise(steps: list[dict[str, Any]]) -> tuple[str, str]:
+    """A run's ``result`` and ``detail``, from its steps' outcomes."""
+    worked = sum(1 for s in steps if s.get("status") == "ok")
+    failed = sum(1 for s in steps if s.get("status") == "failed")
+    stopped = any(s.get("status") == "not_run" for s in steps)
     ran = worked + failed
     if failed == 0:
         result = "ok"
@@ -251,7 +275,7 @@ async def _run_steps(
     else:
         result = "partial"
         detail = f"{failed} of {ran} steps didn't work. " + _first_failure(steps)
-    return RunOutcome(result, detail.strip(), steps, reply)
+    return result, detail.strip()
 
 
 def _first_failure(steps: list[dict[str, Any]]) -> str:

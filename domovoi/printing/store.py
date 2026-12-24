@@ -262,6 +262,21 @@ async def active_jobs() -> list[dict[str, Any]]:
     return [_row(r) for r in rows]
 
 
+async def unsaid_voice_failures(window_sec: float, within_sec: float) -> list[dict[str, Any]]:
+    """Voice jobs that failed (or stopped) within ``within_sec`` of being
+    sent, still not said, ending in the last ``window_sec``."""
+    async with session_scope() as s:
+        rows = (await s.execute(
+            text(f"SELECT {_JOB_COLS} FROM print_jobs WHERE source = 'voice' AND NOT announced "
+                 "AND room_id IS NOT NULL AND error IS NOT NULL AND state <> 'canceled' "
+                 "AND COALESCE(finished_at, created_at) > now() - make_interval(secs => :w) "
+                 "AND COALESCE(finished_at, created_at) - created_at <= make_interval(secs => :n) "
+                 "ORDER BY id LIMIT 50"),
+            {"w": float(window_sec), "n": float(within_sec)},
+        )).all()
+    return [_row(r) for r in rows]
+
+
 async def last_job_for_room(room_id: str | None) -> dict[str, Any] | None:
     async with session_scope() as s:
         row = (await s.execute(

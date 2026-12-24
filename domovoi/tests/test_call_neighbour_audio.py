@@ -293,7 +293,7 @@ async def test_a_wake_that_opens_its_capture_spends_only_what_it_used(quiet, mon
     for _ in range(20):
         await other._on_control({"type": "wake_claim", "claim": 1})
         await other._on_control({"type": "utterance_start", "trigger": "wake_word", "claim": 1})
-    assert sum(b - a for a, b in other._wake_ack_holds()) < 1.0
+    assert sum(b - a for a, b, _who in other._wake_ack_holds()) < 1.0
     await holder._end_dropin(ended_by="kitchen")
 
 

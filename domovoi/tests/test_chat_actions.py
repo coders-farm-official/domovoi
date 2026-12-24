@@ -62,7 +62,7 @@ class _Satellite:
     def __init__(self) -> None:
         self.said: list[str] = []
 
-    async def announce(self, message: str, kind: str = "user") -> None:
+    async def announce(self, message: str, kind: str = "user", **_kw) -> None:
         self.said.append(message)
 
 

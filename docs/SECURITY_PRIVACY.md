@@ -3185,6 +3185,16 @@ the house already does, in order, when someone says its words, presses
 | **What leaves the house** | Nothing new. A "today's calendar and weather" step reads the weather only when the internet answer allows it, through the same lookup as asking for the weather; a plugin's step does whatever that plugin does. |
 | **Schedules** | The Domovoi server's clock. Each scheduled time is claimed once in the database before it runs, so a restart, a suspend or a second core never runs it twice; a time more than five minutes old when the house sees it is logged as missed and never run late. |
 
+## Announcements that wait for a call
+
+A line for a room on a call is kept in memory and said afterwards. A small
+row (migration V127) records that it is waiting: the room, the route it was
+sent by (dashboard, a room, a chat thread or a routine) and a random ref.
+**The words are never written**, so a restart drops the line and the sender
+is told. Rows are removed after a day. `GET /v1/admin/announce/held` (device
+tier) answers only for refs the caller already holds, with the room and why
+it was not said.
+
 ## The web menu layout (house-wide, admin)
 
 Settings → System → App layout → **Menu** lets an admin rename the
