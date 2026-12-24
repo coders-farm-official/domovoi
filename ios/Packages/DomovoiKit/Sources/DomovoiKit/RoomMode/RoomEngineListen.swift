@@ -352,9 +352,10 @@ extension RoomEngine {
             }
         }
         if muted {
-            // Muted during the acknowledgement: no capture. A claim revoked
-            // by then still has its quiet stream open at the core.
-            if let claim, claims.revoked(claim) { _ = cancelRevoked(claim) }
+            // Muted during the acknowledgement: no capture. The core is told
+            // at once: a revoked claim still has its quiet stream open
+            // (`quiet_end`), an owned one its turn (`capture_cancel`).
+            tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted)
             ears.resetWake()
             setPhase(.listening)
             return
@@ -412,7 +413,8 @@ extension RoomEngine {
         preSpeech: Int?,
         wakeScore: Float? = nil,
         wakeWord: String? = nil,
-        claim: Int? = nil
+        claim: Int? = nil,
+        inCallCommand: Bool = false
     ) throws -> RoomCaptureOutcome {
         l.uttSeq += 1
         let utt = l.uttSeq
@@ -434,10 +436,17 @@ extension RoomEngine {
         // holds a quiet stream for this phone, which is closed here. Asked
         // only now: a grant from this line on sees the capture above (and
         // ends it as a server end).
-        if let claim, claims.revoked(claim) { return cancelRevoked(claim) }
-        ears.resetVoice()
-        if muted {
+        if let claim, claims.revoked(claim) {
             shared.withLock { $0.captureUtt = nil }
+            tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted)
+            return .cancelled
+        }
+        ears.resetVoice()
+        // Muted, or a call took the microphone, before `utterance_start`:
+        // no capture and no `utterance_end`; the turn is told at once.
+        if muted || (inCall && !inCallCommand) {
+            shared.withLock { $0.captureUtt = nil }
+            tellStopped(claim: claim, utt: nil, reason: muted ? WakeClaim.muted : WakeClaim.call)
             return .cancelled
         }
         guard send(RoomProtocol.utteranceStart(trigger: trigger, utt: utt, backlogMS: 0, wakeMS: wakeMS,
@@ -462,9 +471,17 @@ extension RoomEngine {
             }
             if n == RoomMic.mutedRead {
                 // Muted mid-command: the turn is CANCELLED, never sent for
-                // transcription (no utterance_end). The core drops the
-                // half-heard audio at the next utterance_start.
+                // transcription (no utterance_end). The core is told at once
+                // (`capture_cancel`), so the room's other devices can wake.
                 shared.withLock { $0.captureUtt = nil }
+                tellStopped(claim: claim, utt: utt, reason: WakeClaim.muted)
+                return .cancelled
+            }
+            if inCall && !inCallCommand {
+                // A call opened mid-command: the half-heard audio is the
+                // call's, never a turn's. No `utterance_end`.
+                shared.withLock { $0.captureUtt = nil }
+                tellStopped(claim: claim, utt: utt, reason: WakeClaim.call)
                 return .cancelled
             }
             if n <= 0 {
@@ -551,7 +568,8 @@ extension RoomEngine {
     /// transcribes it instead of relaying it; the call goes on after.
     func callCommand(_ l: RoomListening, _ ears: any RoomEars, wakeScore: Float, wakeWord: String? = nil) throws {
         let outcome = try capture(l, ears, trigger: "wake_word", ack: CaptureMachine.ackFields(greetingClip: nil, ackBeforeCapture: false),
-                                  wakeMS: 0, preSpeech: nil, wakeScore: wakeScore, wakeWord: wakeWord)
+                                  wakeMS: 0, preSpeech: nil, wakeScore: wakeScore, wakeWord: wakeWord,
+                                  inCallCommand: true)
         if outcome == .sent { _ = awaitReply(l) }
         ears.resetWake()
         setPhase(inCall ? .call : .listening)

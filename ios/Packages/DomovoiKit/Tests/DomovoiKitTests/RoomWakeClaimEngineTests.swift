@@ -459,6 +459,199 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         XCTAssertNil(socket.first("utterance_end"))
     }
 
+    // MARK: - mute or a call stops an owned capture (`capture_cancel`)
+
+    private static let withCancel = withClaims + ["capture_cancel"]
+
+    /// Owner, capture running with audio on its way: `(socket)`.
+    private func ownerCapturing(_ r: Rig) throws -> FakeRoomSocket {
+        let socket = try up(r, held: true)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 3_000)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"owner"}"#)
+        r.source.free()
+        waitFor("utterance_start") { socket.first("utterance_start") != nil }
+        waitFor("audio on its way") { socket.binaries >= 3 }
+        return socket
+    }
+
+    func testMutingMidCaptureSendsCaptureCancelWithUttAndClaimAndNoUtteranceEnd() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom))
+        let socket = try ownerCapturing(r)
+        r.engine.setMuted(true)
+        waitFor("capture_cancel") { socket.first("capture_cancel") != nil }
+        XCTAssertEqual(.object(RoomProtocol.captureCancel(claim: 1, utt: 1, reason: "muted")), socket.first("capture_cancel"))
+        waitFor("idle") { r.engine.status.phase == .listening && !r.engine.status.micLive }
+        XCTAssertNil(socket.first("utterance_end"), "mute means mute: nothing is sent for an answer")
+        XCTAssertEqual(1, socket.all("capture_cancel").count)
+        XCTAssertNil(socket.first("quiet_end"))
+    }
+
+    func testAnUnclaimedCaptureMutedMidCommandCancelsWithUttAlone() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.soloRoom))
+        let socket = try up(r, held: false)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 3_000)
+        waitFor("audio on its way") { socket.binaries >= 3 }
+        r.engine.setMuted(true)
+        waitFor("capture_cancel") { socket.first("capture_cancel") != nil }
+        let frame = try XCTUnwrap(socket.first("capture_cancel"))
+        XCTAssertNil(frame["claim"], "left out, never null")
+        XCTAssertEqual(.int(1), frame["utt"])
+        XCTAssertEqual(.string("muted"), frame["reason"])
+        waitFor("idle") { r.engine.status.phase == .listening && !r.engine.status.micLive }
+        XCTAssertNil(socket.first("utterance_end"))
+    }
+
+    func testACallOpeningMidCaptureSendsCaptureCancelCallAndNoUtteranceEnd() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom))
+        let socket = try ownerCapturing(r)
+        r.engine.shared.withLock { $0.inCall = true }
+        waitFor("capture_cancel") { socket.first("capture_cancel") != nil }
+        XCTAssertEqual(.object(RoomProtocol.captureCancel(claim: 1, utt: 1, reason: "call")), socket.first("capture_cancel"))
+        waitFor("in the call") { r.engine.status.phase == .call }
+        XCTAssertNil(socket.first("utterance_end"), "the call's audio is never sent for an answer")
+        XCTAssertEqual(1, socket.all("capture_cancel").count)
+    }
+
+    func testMutedAfterAnOwnedClaimBeforeUtteranceStartCancelsWithClaimAlone() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
+        r.clips.holdFirstChime()
+        let socket = try up(r, held: false)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("the owner's chime") { r.clips.chimes == 1 }
+        r.engine.setMuted(true)
+        r.clips.gate.signal()
+        waitFor("capture_cancel") { socket.first("capture_cancel") != nil }
+        let frame = try XCTUnwrap(socket.first("capture_cancel"))
+        XCTAssertEqual(.object(RoomProtocol.captureCancel(claim: 1, utt: nil, reason: "muted")), frame)
+        XCTAssertNil(frame["utt"], "left out, never null")
+        waitFor("listening again") { r.engine.status.phase == .listening }
+        XCTAssertNil(socket.first("utterance_start"))
+        XCTAssertNil(socket.first("utterance_end"))
+        XCTAssertNil(socket.first("quiet_end"))
+        XCTAssertEqual(1, socket.all("capture_cancel").count)
+    }
+
+    func testACallAfterAnOwnedClaimBeforeUtteranceStartCancelsWithClaimAlone() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
+        r.clips.holdFirstChime()
+        let socket = try up(r, held: false)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("the owner's chime") { r.clips.chimes == 1 }
+        r.engine.shared.withLock { $0.inCall = true }
+        r.clips.gate.signal()
+        waitFor("capture_cancel") { socket.first("capture_cancel") != nil }
+        XCTAssertEqual(.object(RoomProtocol.captureCancel(claim: 1, utt: nil, reason: "call")), socket.first("capture_cancel"))
+        XCTAssertNil(socket.first("utterance_start"))
+        XCTAssertNil(socket.first("utterance_end"))
+        XCTAssertNil(socket.first("quiet_end"))
+    }
+
+    func testARevokedClaimWithNoCaptureSendsQuietEndNotCaptureCancel() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
+        r.clips.holdFirstChime()
+        let socket = try up(r, held: false)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("the owner's chime") { r.clips.chimes == 1 }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":2000}"#)
+        waitFor("revoked") { r.engine.claims.revoked(1) }
+        r.engine.setMuted(true)
+        r.clips.gate.signal()
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        XCTAssertEqual(.object(RoomProtocol.quietEnd(claim: 1, frames: 0, reason: "stopped")), socket.first("quiet_end"))
+        waitFor("listening again") { r.engine.status.phase == .listening }
+        XCTAssertNil(socket.first("capture_cancel"))
+        XCTAssertNil(socket.first("utterance_end"))
+        XCTAssertEqual(1, socket.all("quiet_end").count)
+    }
+
+    func testACoreThatDoesNotListCaptureCancelGetsNothingNewOnMuteOrCall() throws {
+        // Muted mid-capture.
+        let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        let socket = try ownerCapturing(r)
+        r.engine.setMuted(true)
+        waitFor("idle") { r.engine.status.phase == .listening && !r.engine.status.micLive }
+        XCTAssertNil(socket.first("capture_cancel"))
+        XCTAssertNil(socket.first("utterance_end"), "still no utterance_end: mute means mute on an old house too")
+        XCTAssertNil(socket.first("quiet_end"))
+        // A call mid-capture, on a second room.
+        let r2 = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom))
+        let socket2 = try ownerCapturing(r2)
+        r2.engine.shared.withLock { $0.inCall = true }
+        waitFor("in the call") { r2.engine.status.phase == .call }
+        XCTAssertNil(socket2.first("capture_cancel"))
+        XCTAssertNil(socket2.first("utterance_end"))
+        XCTAssertNil(socket2.first("quiet_end"))
+        // Muted after the claim, before the capture.
+        let r3 = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
+        r3.clips.holdFirstChime()
+        let socket3 = try up(r3, held: false)
+        r3.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("the owner's chime") { r3.clips.chimes == 1 }
+        r3.engine.setMuted(true)
+        r3.clips.gate.signal()
+        waitFor("listening again") { r3.engine.status.phase == .listening }
+        XCTAssertNil(socket3.first("capture_cancel"))
+        XCTAssertNil(socket3.first("quiet_end"))
+        XCTAssertNil(socket3.first("utterance_start"))
+    }
+
+    // MARK: - end_capture {claim} on a quiet stream, at any time
+
+    func testEndCaptureForTheClaimAfterCaptureKeepStopsTheStreamAtOnce() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 500)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":5000}"#)
+        r.source.release(10)
+        waitFor("ten frames streamed") { socket.binaries == 10 }
+        socket.say(#"{"type":"capture_keep","claim":1,"turn":"t1"}"#)
+        waitFor("kept") { r.engine.claims.kept }
+        r.source.release(5)
+        waitFor("fifteen frames streamed") { socket.binaries == 15 }
+        socket.say(#"{"type":"end_capture","claim":1}"#)
+        waitFor("stopped") { r.engine.claims.stopped }
+        r.source.release(1)
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        let end = try XCTUnwrap(socket.first("quiet_end"))
+        XCTAssertEqual(.string("stopped"), end["reason"])
+        XCTAssertEqual(.int(1), end["claim"])
+        XCTAssertEqual(.int(16), end["frames"], "the frame in hand, and no more")
+        r.source.release(10)
+        XCTAssertEqual(16, socket.binaries)
+        XCTAssertNil(socket.first("capture_cancel"))
+        XCTAssertNil(socket.first("utterance_end"))
+        XCTAssertEqual(1, socket.all("quiet_end").count)
+    }
+
+    func testEndCaptureForTheClaimLateInTheStreamStopsItBeforeTheLimit() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        // 150 ms = 5 frames: the stream is one frame from its limit.
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":150}"#)
+        r.source.release(4)
+        waitFor("four frames streamed") { socket.binaries == 4 }
+        socket.say(#"{"type":"end_capture","claim":1}"#)
+        waitFor("stopped") { r.engine.claims.stopped }
+        r.source.release(1)
+        waitFor("quiet_end") { socket.first("quiet_end") != nil }
+        let end = try XCTUnwrap(socket.first("quiet_end"))
+        XCTAssertEqual(.string("stopped"), end["reason"])
+        XCTAssertEqual(.int(5), end["frames"])
+        r.source.release(10)
+        XCTAssertEqual(5, socket.binaries)
+        XCTAssertEqual(1, socket.all("quiet_end").count)
+    }
+
     func testAQuietGrantAfterFailingOpenCancelsTheTurnAndClosesTheQuietStream() throws {
         let r = rig(ready: Self.ready(features: Self.withClaims, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
         r.clips.holdFirstChime()
