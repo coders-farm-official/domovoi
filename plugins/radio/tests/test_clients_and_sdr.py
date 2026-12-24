@@ -528,7 +528,7 @@ def test_a_name_that_resolves_to_the_wildcard_is_refused() -> None:
     from domovoi_plugin_radio.clients.rtl_sdr import listener_host
 
     for answer in ("0.0.0.0", "::"):
-        assert listener_host("http://everything.lan", resolve=lambda n: answer) == "127.0.0.1"
+        assert listener_host("http://everything.lan", resolve=lambda n, a=answer: a) == "127.0.0.1"
     assert listener_host("http://[", resolve=lambda n: "0.0.0.0") == "127.0.0.1"
 
 
