@@ -521,7 +521,8 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                 announcing = true
                 scope.launch {
                     try {
-                        toast(announceToast(HomeApi.announceAll(app.api, msg), announceOnline))
+                        val res = HomeApi.announceAll(app.api, msg)
+                        toast(announceToast(res.announced_to, announceOnline, res.after_call))
                         announceMsg = ""
                     } catch (e: CancellationException) {
                         throw e

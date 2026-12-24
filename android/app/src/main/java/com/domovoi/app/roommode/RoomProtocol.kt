@@ -44,7 +44,8 @@ object RoomProtocol {
      * that can take a drop-in finishes the reply announcing the call before
      * it opens it ([DropinAfterReply]). `room_display`: the room's screen
      * shows this room's music and timers and sends `room_control`
-     * ([RoomDisplayFeed]), on every phone.
+     * ([RoomDisplayFeed]), on every phone. `wake_claim`: in a room with
+     * another satellite it claims each wake ([WakeClaim]), on every phone.
      */
     fun supports(echoCanceller: Boolean): List<String> = buildList {
         if (echoCanceller) add("full_duplex")
@@ -55,6 +56,8 @@ object RoomProtocol {
         add("sounds")
         if (echoCanceller) add("dropin_ready")
         add(RoomDisplayFeed.ABILITY)
+        // One turn per wake word (1.5.0, [WakeClaim]).
+        add(WakeClaim.ABILITY)
     }
 
     /**
@@ -140,9 +143,13 @@ object RoomProtocol {
         wakeMs: Int?,
         wakeScore: Float? = null,
         wakeWord: String? = null,
+        claim: Int? = null,
     ): JsonObject = buildJsonObject {
         put("type", "utterance_start")
         put("trigger", trigger)
+        // The claim this phone owns the turn by ([WakeClaim]), on the
+        // capture it was for only.
+        if (claim != null && trigger == "wake_word") put("claim", claim)
         put("utt", utt)
         put("backlog_ms", backlogMs)
         if (wakeMs != null) put("wake_ms", wakeMs)
@@ -150,6 +157,24 @@ object RoomProtocol {
             put("wake_score", Math.round(wakeScore.toDouble().coerceIn(0.0, 1.0) * 1000) / 1000.0)
         }
         if (trigger == "wake_word" && RoomModels.isSlug(wakeWord)) put("wake_word", wakeWord)
+    }
+
+    /** `wake_claim` ([WakeClaim]): [floorDbfs] is the room's level before
+     *  the wake phrase, or null. The phone never barges in (it does not
+     *  listen while it speaks), so `barge_in` is left out. */
+    fun wakeClaim(claim: Int, word: String, score: Float?, floorDbfs: Double?): JsonObject = buildJsonObject {
+        put("type", "wake_claim")
+        put("claim", claim)
+        put("word", word)
+        put("score", if (score != null && score.isFinite()) Math.round(score.toDouble() * 1000) / 1000.0 else 0.0)
+        put("floor_dbfs", floorDbfs?.takeIf { it.isFinite() }?.let { Math.round(it * 10) / 10.0 })
+    }
+
+    fun quietEnd(claim: Int, frames: Int, reason: String): JsonObject = buildJsonObject {
+        put("type", "quiet_end")
+        put("claim", claim)
+        put("frames", frames)
+        put("reason", reason)
     }
 
     /**
@@ -198,6 +223,8 @@ object RoomProtocol {
         // The room display's controls (RoomDisplayFeed): only to a core
         // that said it takes them.
         "room_control" to RoomDisplayFeed.ABILITY,
+        "wake_claim" to WakeClaim.ABILITY,
+        "quiet_end" to WakeClaim.ABILITY,
     )
 
     /** Whether [frame] may go to a core whose `ready` listed [features]. */
@@ -224,8 +251,8 @@ object RoomProtocol {
      * The room this phone is in (1.5.0, `ready.room` and the `room` frame):
      * its id, its NAME (what the phone shows: "This phone is in the
      * Kitchen"; never the id), whether other devices share it, and `claim`
-     * (another satellite is in it or a linked room: the one-turn-per-wake
-     * claims, which this phone does not declare yet, so it is only kept).
+     * (another satellite is in it or a linked room: this phone then claims
+     * each wake, [WakeClaim]).
      * [name] is null when the core could not read the room's row (it sends
      * null, never the id): the phone then keeps the name it last showed for
      * the same room, or says "this room" (RoomStatusText.roomName).
@@ -261,7 +288,14 @@ object RoomProtocol {
         data class SetVolume(val level: Int) : ServerFrame()
         data class MusicStart(val streamUrl: String?) : ServerFrame()
         data object MusicStop : ServerFrame()
-        data class EndCapture(val utt: Int?) : ServerFrame()
+        /** [utt]: end that capture early; [claim] (with no [utt]): stop
+         *  that quiet stream ([WakeClaim]). */
+        data class EndCapture(val utt: Int?, val claim: Int? = null) : ServerFrame()
+        /** 1.5.0: the answer to a `wake_claim`; [quiet]: another device owns
+         *  the turn, stream at most [streamMs] (0: stand down). */
+        data class WakeGrant(val claim: Int?, val quiet: Boolean, val streamMs: Int = 0) : ServerFrame()
+        /** 1.5.0: this phone's quiet stream was picked: keep capturing. */
+        data class CaptureKeep(val claim: Int?) : ServerFrame()
         /** [saysVoice]: the frame carried `room_voice` (a core from
          *  2026-10-17 on, also sent when the room's voice changes); without
          *  it the room keeps the voice it had. */
@@ -326,7 +360,9 @@ object RoomProtocol {
             "set_volume" -> ServerFrame.SetVolume((i("level") ?: 50).coerceIn(0, 100))
             "music_start" -> ServerFrame.MusicStart(s("stream_url"))
             "music_stop" -> ServerFrame.MusicStop
-            "end_capture" -> ServerFrame.EndCapture(i("utt"))
+            "end_capture" -> ServerFrame.EndCapture(i("utt"), i("claim"))
+            "wake_grant" -> ServerFrame.WakeGrant(i("claim"), s("role") == "quiet", i("stream_ms") ?: 0)
+            "capture_keep" -> ServerFrame.CaptureKeep(i("claim"))
             "sounds_changed" -> ServerFrame.SoundsChanged(s("room_voice")?.takeIf { it.isNotBlank() }, "room_voice" in o)
             "set_wake_word" -> ServerFrame.SetWakeWord(
                 s("slug"),

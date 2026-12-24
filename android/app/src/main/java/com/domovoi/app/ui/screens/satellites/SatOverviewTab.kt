@@ -56,6 +56,7 @@ import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.components.relTime
 import com.domovoi.app.ui.components.toneColor
+import com.domovoi.app.ui.screens.home.announceRoomToast
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -371,11 +372,7 @@ private fun AnnounceSection(s: Satellite, roomName: String? = null) {
             }.onSuccess { res ->
                 // 200 with an empty announced_to means the WS to this room is
                 // dead underneath the active-sessions map — say so honestly.
-                if (res.announced_to.contains(s.room_id)) {
-                    toast("announced to ${s.room_id}")
-                } else {
-                    toast("${s.room_id} accepted the request but didn't play — connection may be dead")
-                }
+                toast(announceRoomToast(s.room_id, res.announced_to, res.after_call))
                 msg = ""
             }.onFailure { toast(failureText("announce", it)) }
         }

@@ -1491,14 +1491,24 @@ Rules it keeps:
   The hello adds `requested_room` (the code's `in=`) until the phone is
   approved; `ready.room` and the `room` frame say the room it is in, and a
   `room` frame after a move keeps the socket (no reconnect). `room.claim`
-  is kept, not acted on: the phone does not declare `wake_claim` yet.
+  is what makes the phone claim each wake (below).
   `error{reason:"satellite_id_mismatch"}` is a refusal the screen explains.
+- **One turn per wake word** (`WakeClaim.kt`, the Pi's
+  `satellite/wake_claim.py`). In a room whose `claim` is true and from a
+  server whose `ready.features` lists `wake_claim`, the phone sends
+  `wake_claim` when the wake word fires and holds the chime and its music
+  stop for at most 150 ms. Owner (or no answer): as ever, with `claim` on
+  the `utterance_start`. Quiet: no chime; it streams up to `stream_ms` of
+  the command (on to its own end of speech after `capture_keep`), then
+  `quiet_end`; `stream_ms: 0` sends nothing. This is what keeps its
+  greeting off a call another device in the room holds. Against an older
+  server, or alone in its room, nothing changes and nothing is delayed.
 - **Household words.** The phone says "This phone is in the Kitchen"
   (`RoomStatusText.whereLine`) and never shows a room or device id or the
   word "satellite" (`RoomRulesTest` reads the sources for it).
 - **`supports` says exactly what it handles** (`RoomProtocol.supports`):
   `speech_pause`, `capture_control`, `announce_after_session_end`,
-  `wake_models`, `sounds`, `room_display`, and `full_duplex` and
+  `wake_models`, `sounds`, `room_display`, `wake_claim`, and `full_duplex` and
   `dropin_ready` only where `AcousticEchoCanceler.isAvailable()`. Never
   `chat_mode`.
 
