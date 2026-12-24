@@ -102,7 +102,7 @@ The full picture, with ports and containers, is in
 [How the pieces fit together](#how-the-pieces-fit-together).
 
 > **Status: released and maintained.** 1.0.0 shipped in October 2026 and
-> the current release is **1.6.0**. The USB stick for old PCs has been
+> the current release is **1.6.1**. The USB stick for old PCs has been
 > tested in virtual machines only: see
 > [Status and roadmap](#status-and-roadmap). Ask questions in
 > [Discussions](https://github.com/coders-farm-official/domovoi/discussions).
@@ -225,14 +225,19 @@ changed when is in the [release notes](docs/RELEASE_NOTES.md).
 
 **This release: Domovoi v1.6.1**
 
+Version 1.6.1 is an Android app release: the app's two native libraries are
+now built from source on Linux, so anyone can rebuild them; the server and
+the house work as in 1.6.0. `stable` points at 1.6.1, and new installs follow
+it. A plain-language summary is in
+[docs/release/v1.6.1.md](docs/release/v1.6.1.md).
+
 Version 1.6.0 follows [v1.5.1](https://github.com/coders-farm-official/domovoi/releases/tag/v1.5.1).
 It is a feature release: the server, a Windows Setup (with the Windows
 satellite Setup beside it), the Mac server's installer and the Android app
 1.6.0, with one `SHA256SUMS` for every file, software bills of materials,
 and GitHub build provenance for each file
 ([verifying a release](SECURITY.md#verifying-a-release)), published as
-described in [Releasing](docs/CONTRIBUTING.md#releasing). `stable` points
-at 1.6.0, and new installs follow it. A plain-language summary is in
+described in [Releasing](docs/CONTRIBUTING.md#releasing). A plain-language summary is in
 [docs/release/v1.6.0.md](docs/release/v1.6.0.md); every change is in the
 [release notes](docs/RELEASE_NOTES.md). Since 1.5.1: a room that rings the
 phones a person said are theirs, at home and from away, and a phone that
