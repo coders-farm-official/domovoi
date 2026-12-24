@@ -28,6 +28,16 @@ import kotlinx.coroutines.launch
  * Type `specialUse` (android/play/DECLARATIONS.md, "Calls"): none of the
  * other types fits a line that waits for a room to ring a person. A call
  * that is on is [CallLiveService]'s, with its own notification.
+ *
+ * It is not stopped when the phone leaves the home network, although there is
+ * then nothing for the home line to hear: Android 12 and later don't let an
+ * app in the background start a foreground service again, and neither a
+ * network callback nor WorkManager is an exemption
+ * (developer.android.com, "Restrictions on starting a foreground service from
+ * the background"). Stopped away, the phone would not ring at home until the
+ * app was opened. The exemptions that could apply (battery optimisation
+ * turned off for the app, exact alarms used as a poll) are not ones to rely
+ * on or ask for without the owner's say.
  */
 class CallRingService : Service() {
     private var scope: CoroutineScope? = null

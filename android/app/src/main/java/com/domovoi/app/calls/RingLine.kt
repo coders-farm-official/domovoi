@@ -295,6 +295,9 @@ object CallsText {
     const val NOT_PROVEN = "The house hasn't proved who it is on this network, so the phone isn't listening for calls."
     const val LAN_ONLY = "Calls are set up on the home network only. Try again at home."
     const val GUEST = "Calls are for household members' own phones, not a guest or a shared screen."
+    const val BAD_KEY = "The house couldn't use this phone's ring key. Turn \"$RING_AT_HOME\" on again to make a new one."
+    const val RING_KEY_REFUSED =
+        "The house couldn't set up calls for this phone. Try again at home, and update Domovoi on both if it keeps happening."
     const val FINGERPRINT_CHANGED =
         "The house answered with an identity this phone didn't pin, so calls weren't set up."
     const val NOTIFICATIONS_OFF =
