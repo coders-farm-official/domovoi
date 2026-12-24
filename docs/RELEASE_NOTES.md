@@ -6,6 +6,13 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **AI needs a computer with at least 16 GB of memory.** The Linux installer
+  still asks "Include AI chat and questions?" on a smaller one, says why, and
+  installs without AI; `--ai-models` there stops the run. **Turn AI on** in
+  Settings is refused with the same reason. A home that already has AI on
+  keeps it. Models on another computer are not affected, and
+  `--ai-any-memory` overrides. The Windows and Mac installers already refuse
+  a computer under 16 GB.
 * **A reverse proxy under a public name** that rewrites the `Host` header
   must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
   pages that carry the household token are answered `401`.

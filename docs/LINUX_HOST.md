@@ -557,7 +557,35 @@ is installed either way, so AI can be turned on later on the dashboard
 script doesn't ask again: it keeps the answer `domovoi/.env` holds (yours,
 if you changed it in Settings since). An answer changed in Settings also
 stays over `--ai-models` or `--no-ai-models`, with a warning, and the AI
-models are downloaded only when it is on. What it checks:
+models are downloaded only when it is on.
+
+**AI needs a computer with at least 16 GB of memory.** On a smaller one the
+script still asks, says how much memory the computer has, and installs
+without AI: Enter goes on, and `y` is not taken. Without AI, Domovoi can't
+answer questions or chat, voice commands work only on their usual phrases
+and the news briefing is read without a summary; music, photos, rooms,
+calls, timers and the rest still work. With no terminal it installs without
+AI and warns; `--ai-models` stops the run (exit 1) before anything changes.
+The same applies from an offline kit. After adding memory, turn AI on in
+Settings → Chat & AI → Models, or run the script again with `--ai-models`.
+Settings refuses, with the reason, while the computer is still too small.
+
+- **The cut-off** is 13,000 MiB of `MemTotal` (`AI_MIN_MEM=16:13000` at the
+  top of `provision.sh`, the one place it is written). A 16 GB computer
+  reports about 15,700 MiB, or about 13,900 when its graphics chip borrows
+  2 GB; a 12 GB computer never reports more than 12,288. One whose graphics
+  chip takes 4 GB of 16 is treated as too small: lower the share in the
+  BIOS, or use the override.
+- **Models on another computer** (`--ollama-url` or `OLLAMA_URL` at another
+  machine): the rule does not apply.
+- **Override:** `--ai-any-memory` includes AI all the same (kept as
+  `AI_ANY_MEMORY=true` in `domovoi/.env`). The models may not fit, and
+  answers may be very slow.
+- **A home that already has AI on keeps it** on a re-run, with a warning.
+- **WSL:** `MemTotal` there is the virtual machine's cap, so the script does
+  not judge it; [Windows Setup](WINDOWS_HOST.md) refuses a PC under 16 GB.
+
+What it checks:
 
 - **Against a pin, stopping on a mismatch:** every Python package (the
   lock's hashes), the Ollama release pinned under [By hand](#by-hand)
