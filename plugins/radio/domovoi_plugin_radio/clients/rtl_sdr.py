@@ -50,6 +50,35 @@ log = logging.getLogger(__name__)
 _LOOPBACK = "127.0.0.1"
 
 
+def _ip_of(text: str):
+    """``text`` as an IP address, however it is spelled (brackets, a zone,
+    an IPv4-mapped IPv6, the short forms the socket layer takes such as
+    ``0``), or None when it is a name. No DNS lookup."""
+    s = text.strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1].strip()
+    s = s.split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(s)
+    except ValueError:
+        if not s or not all(c in "0123456789abcdefxABCDEFX." for c in s):
+            return None
+        try:
+            ip = ipaddress.ip_address(socket.inet_aton(s))
+        except (OSError, ValueError):
+            return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def is_wildcard_host(text: str) -> bool:
+    """Whether ``text`` means every interface: ``0.0.0.0``, ``::`` or ``*``
+    in any spelling."""
+    if text.strip().strip("[]") == "*":
+        return True
+    ip = _ip_of(text)
+    return ip is not None and ip.is_unspecified
+
+
 def listener_host(stream_base: str, bind_host: str = "",
                   resolve=socket.gethostbyname) -> str:
     """The one address ffmpeg's single-connection listener binds.
@@ -59,28 +88,43 @@ def listener_host(stream_base: str, bind_host: str = "",
     therefore binds the address MPD is told to dial: ``bind_host`` when
     set, else the host of ``stream_base`` (a name is resolved once, here).
     An unresolvable name falls back to loopback, and the wildcard is never
-    used - a configured ``0.0.0.0`` is treated as unset.
+    used, however it is spelled or whatever name resolves to it: it falls
+    back to loopback too.
     """
     candidate = (bind_host or "").strip()
     if not candidate:
         base = (stream_base or "").strip()
-        parts = urlsplit(base if "://" in base else f"//{base}")
-        candidate = (parts.hostname or "").strip()
-    if not candidate or candidate in ("0.0.0.0", "::", "*"):
+        try:
+            parts = urlsplit(base if "://" in base else f"//{base}")
+            candidate = (parts.hostname or "").strip()
+        except ValueError:  # e.g. an unclosed "["
+            candidate = ""
+    if not candidate or is_wildcard_host(candidate):
         return _LOOPBACK
+    ip = _ip_of(candidate)
+    if ip is not None:
+        return str(ip)
     try:
-        return str(ipaddress.ip_address(candidate))
-    except ValueError:
-        pass
-    try:
-        return resolve(candidate)
-    except OSError:
+        resolved = resolve(candidate)
+        if is_wildcard_host(resolved):
+            log.warning(
+                "sdr tuner: %r resolves to every interface - binding "
+                "loopback instead", candidate,
+            )
+            return _LOOPBACK
+        return resolved
+    except (OSError, ValueError):  # ValueError: a name IDNA can't encode
         log.warning(
             "sdr tuner: cannot resolve %r for the stream listener - binding "
             "loopback instead (set RADIO_SDR_BIND_HOST to the LAN address)",
             candidate,
         )
         return _LOOPBACK
+
+
+def _in_url(host: str) -> str:
+    """``host`` as a URL writes it (an IPv6 address in brackets)."""
+    return f"[{host}]" if ":" in host else host
 
 
 def _close_proc_transport(proc: asyncio.subprocess.Process | None) -> None:
@@ -258,7 +302,8 @@ class SdrTuner:
         host = self._listen_host or _LOOPBACK
         deadline = asyncio.get_event_loop().time() + timeout
         while asyncio.get_event_loop().time() < deadline:
-            test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            family = socket.AF_INET6 if ":" in host else socket.AF_INET
+            test_sock = socket.socket(family, socket.SOCK_STREAM)
             try:
                 test_sock.bind((host, self._http_port))
                 test_sock.close()
@@ -334,7 +379,7 @@ class SdrTuner:
             "-b:a", "128k",
             "-f", "mp3",
             "-listen", "1",
-            f"http://{self.listen_host}:{self._http_port}/fm.mp3",
+            f"http://{_in_url(self.listen_host)}:{self._http_port}/fm.mp3",
         ]
 
         try:

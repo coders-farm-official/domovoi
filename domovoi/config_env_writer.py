@@ -10,8 +10,18 @@ Contract:
     never clobber operator notes or env-only secrets we don't manage.
   * Only the ``KEY=...`` lines whose key matches a change are rewritten,
     in place. Keys not already present are appended in a labeled block.
-  * The write is atomic (temp file + ``os.replace``) so a crash mid-write
-    can't leave a half-written ``.env`` that breaks the next boot.
+  * The write is atomic (temp file, ``fsync``, ``os.replace``) so a crash
+    mid-write can't leave a half-written ``.env`` that breaks the next boot.
+    It is also the commit point of a save: a caller applies a value live
+    only after this returns.
+  * A value is written so that it reads back exactly (:func:`_format_value`).
+
+Who reads these files. ``domovoi/.env``: python-dotenv (pydantic-settings,
+and every reader here), Docker Compose (``${...}`` substitution in
+``docker-compose.yml``; it parses every line, so no line may be one it
+rejects), and two line readers for keys the dashboard doesn't take free
+text for (``scripts/linux/db-diagnostics.sh``; the fallback in
+``apply-update.sh``). A plugin's ``<slug>.env``: python-dotenv only.
 
 Note on precedence: pydantic-settings reads a real OS environment variable
 AHEAD of the ``.env`` file. If a field is also exported in the process
@@ -23,6 +33,7 @@ is removed. Live edits still take effect immediately (we mutate the
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from collections.abc import Iterable
 from datetime import date
@@ -31,16 +42,42 @@ from pathlib import Path
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
 
 
+# Letters, digits and punctuation that no reader of the file treats
+# specially, unquoted.
+_BARE = re.compile(r"[\w./:,@%+=-]+")
+
+
 def _format_value(value: object) -> str:
-    """Render a Python value as a .env right-hand side, quoting when the
-    value contains whitespace / comment chars so python-dotenv parses it
-    back intact."""
+    """Render a Python value as a .env right-hand side that python-dotenv
+    reads back exactly, and Docker Compose and a shell don't expand or run.
+
+    * nothing special in it: bare;
+    * a ``$``, a backtick or a backslash at the end: single-quoted, where
+      Compose and a shell take every character as it is. python-dotenv
+      still expands ``${...}`` there, so ``${`` is written ``${:-$}{`` (the
+      variable with no name, which is unset, so its default: a ``$``);
+    * anything else: double-quoted, with ``\\`` and ``"`` escaped.
+
+    A closing quote never follows a backslash: python-dotenv then reads on
+    into the lines below, to the next quote in the file. Backslashes at the
+    end are written as that same default, ``${:-\\}``. A single-quoted ``'``
+    is ``\'`` (python-dotenv and Compose read it; a shell that sources the
+    file would not)."""
     if isinstance(value, bool):
         return "true" if value else "false"
     s = str(value)
-    if s == "" or any(c.isspace() for c in s) or "#" in s or '"' in s:
+    if _BARE.fullmatch(s):
+        return s
+    if "$" not in s and "`" not in s and not s.endswith("\\"):
         return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return s
+    head = s.rstrip("\\")
+    tail = "\\\\" * (len(s) - len(head))
+    # A lone backslash is literal between single quotes; a pair, and one
+    # before a quote, are not.
+    if "\\\\" in head or "\\'" in head:
+        head = head.replace("\\", "\\\\")
+    head = head.replace("'", "\\'").replace("${", "${:-$}{")
+    return "'" + head + ("${:-" + tail + "}" if tail else "") + "'"
 
 
 def next_boot_value(name: str, current: object, env_path: Path | None = None) -> object:
@@ -154,12 +191,20 @@ def write_env_values(
 
     content = "\n".join(out) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
+    _replace_file(path, content)
+
+
+def _replace_file(path: Path, content: str) -> None:
+    """Put ``content`` at ``path``, all or nothing: written to a temp file,
+    flushed to disk, then renamed over it. Raises with the old file intact."""
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".env.", suffix=".tmp")
     try:
         # newline="": write exactly "\n" on every platform (no "\r\n"
         # translation on Windows), the same bytes the re-read splits on.
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -167,6 +212,22 @@ def write_env_values(
         except OSError:
             pass
         raise
+    _sync_dir(path.parent)
+
+
+def _sync_dir(folder: Path) -> None:
+    """Flush the rename itself. Best effort: the new file is already in
+    place, and Windows can't open a folder for this."""
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def env_file_keys(env_path: Path | None = None) -> set[str]:
@@ -232,18 +293,7 @@ def remove_env_keys(names: Iterable[str], env_path: Path | None = None) -> list[
         out.append(line)
     if not removed:
         return []
-    content = "".join(out)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".env.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(content)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    _replace_file(path, "".join(out))
     return removed
 
 

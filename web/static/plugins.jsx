@@ -1036,9 +1036,17 @@ const PluginSettings = ({ slug, rows, fire, onSaved }) => {
       const res = await apiPatch('/api/config/editable', { plugin: slug, changes });
       const rejected = (res && res.rejected) || {};
       const refused = {};
-      Object.keys(rejected).forEach((k) => { if (k !== '__plugin__') refused[k] = rejected[k]; });
+      Object.keys(rejected).forEach((k) => { if (!k.startsWith('__')) refused[k] = rejected[k]; });
       setErrors(refused);
-      if (rejected.__plugin__) { setFailed(rejected.__plugin__); return; }
+      // Nothing was saved: what was typed stays in the boxes.
+      if (rejected.__persist__) {
+        setFailed({ why: 'Domovoi couldn’t write them. Nothing changed; try again.', detail: rejected.__persist__ });
+        return;
+      }
+      if (rejected.__plugin__) {
+        setFailed({ why: 'one of the values isn’t valid.', detail: rejected.__plugin__ });
+        return;
+      }
       // Keep what was refused, and what was typed while this was in flight.
       setEdits((prev) => {
         const next = { ...prev };
@@ -1094,8 +1102,8 @@ const PluginSettings = ({ slug, rows, fire, onSaved }) => {
       ))}
       {failed && (
         <div className="err" role="alert">
-          Those settings weren't saved: one of the values isn't valid.
-          <details><summary>details</summary><div className="mono" style={{ overflowWrap: 'anywhere' }}>{failed}</div></details>
+          Those settings weren't saved: {failed.why}
+          <details><summary>details</summary><div className="mono" style={{ overflowWrap: 'anywhere' }}>{failed.detail}</div></details>
         </div>
       )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

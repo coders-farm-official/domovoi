@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import dataclasses
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from domovoi.sdk import FieldSpec
+
+from domovoi_plugin_radio.clients.rtl_sdr import is_wildcard_host
 
 
 def _range(lo: float | None = None, hi: float | None = None) -> dict:
@@ -24,10 +27,38 @@ def _range(lo: float | None = None, hi: float | None = None) -> dict:
     return {k: v for k, v in (("min", lo), ("max", hi)) if v is not None and k in names}
 
 
+def _without_wildcard_bind(source):
+    """A stored or environment ``sdr_bind_host`` that means every interface
+    is read as unset (what the tuner does with it), so an old line can't
+    stop the plugin loading. A value being SAVED is refused instead."""
+    def read():
+        values = source()
+        if is_wildcard_host(str(values.get("sdr_bind_host") or "")):
+            values = {k: v for k, v in values.items() if k != "sdr_bind_host"}
+        return values
+
+    return read
+
+
 class RadioSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="RADIO_", env_file_encoding="utf-8", extra="ignore"
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings,
+    ):
+        return (init_settings, _without_wildcard_bind(env_settings),
+                _without_wildcard_bind(dotenv_settings), file_secret_settings)
+
+    @field_validator("sdr_bind_host")
+    @classmethod
+    def _one_interface(cls, value: str) -> str:
+        if is_wildcard_host(value):
+            raise ValueError(
+                "use one address of this computer, not every interface; or leave it empty")
+        return value
 
     # ── Passive detection: audio sampler ───────────────────────────────
     sampler_enabled: bool = True

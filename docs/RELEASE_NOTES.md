@@ -16,6 +16,11 @@ a way that would otherwise get reported as a bug.
   sign-in throttle. For calls and kids' room listen-in, one that labels its
   callers (`X-Forwarded-For`) can't make an outside caller look at home; one
   that adds no header behaves as before this update.
+* **Plugin settings are in each plugin's card** on the Plugins page, for an
+  admin. Radio (1.5.5) picks your state from a list, and Import FCC FM asks
+  for it.
+* **Radio's SDR listener address** refuses every spelling of "all
+  interfaces" (`0.0.0.0`, `::0`, ...).
 
 ## 2026-12-19 — 1.6.1
 
