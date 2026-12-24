@@ -351,7 +351,8 @@ public final class HelperUpdate {
         }
         let lima = Lima(limactl: layout.limactl.path, limaHome: layout.limaHome.path, home: layout.jobHome.path, runner: runner, runAs: rec.roleAccount)
         let before = coreState()?.lastUpdateStarted
-        let script = "cd /opt/domovoi && set -a && . domovoi/.env && set +a && exec .venv/bin/python -m domovoi.windows_side linux-update"
+        // The core reads domovoi/.env itself; a shell never sources it.
+        let script = "cd /opt/domovoi && exec .venv/bin/python -m domovoi.windows_side linux-update"
         let r: CommandResult
         do {
             r = try lima.shell(Names.instance, ["sudo", "-u", "domovoi", "-H", "sh", "-c", script], timeout: 1800)
