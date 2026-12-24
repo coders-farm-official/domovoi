@@ -1644,6 +1644,9 @@ class ConfigUpdateRequest(BaseModel):
     # Settings → Privacy → Internet: hand-set settings that should follow the
     # household's internet answer again (their .env line is commented out).
     follow_internet: list[str] = Field(default_factory=list, max_length=16)
+    # A plugin's slug: ``changes`` are that plugin's own settings, validated
+    # by its model and written to its env file, not core's.
+    plugin: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 # ─── Music: lyrics (V021 track_lyrics; web/backend/api/lyrics.py) ────────

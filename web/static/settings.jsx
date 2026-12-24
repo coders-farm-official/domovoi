@@ -3575,7 +3575,7 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 14px',
                   borderBottom: '1px solid var(--border-soft)' }}>
       {/* Top line — name, phrase, status, clip count, threshold */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         {editing ? (
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus
                  onKeyDown={(e) => e.key === 'Enter' && saveName()}
