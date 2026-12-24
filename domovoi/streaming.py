@@ -5106,8 +5106,7 @@ class StreamSession:
                     wake_score=self._wake_score, wake_word=self._wake_fired,
                     handover=handover,
                     stt_window=stt_window,
-                    audio_room_id=(handover.room_id if handover is not None
-                                   else self._utt_room_id),
+                    audio_room_id=self._utt_room_id,
                 )
             )
             if handover is not None:
@@ -6564,9 +6563,12 @@ class StreamSession:
         transcribes it instead of this capture."""
         handover = kw.pop("handover", None)
         if handover is not None:
-            pcm_bytes = await handover.pcm()
-            kw["mic_satellite_id"] = handover.satellite_id
-            kw["audio_room_id"] = handover.room_id
+            heard = await handover.pcm()
+            # Muted while it streamed: the owner's own capture instead.
+            if not handover.muted:
+                pcm_bytes = heard
+                kw["mic_satellite_id"] = handover.satellite_id
+                kw["audio_room_id"] = handover.room_id
         async with voice_activity.turn("satellite"):
             await self._process_utterance_turn(pcm_bytes, **kw)
 

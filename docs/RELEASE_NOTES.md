@@ -34,7 +34,8 @@ a way that would otherwise get reported as a bug.
   * A room's audio is only ever kept under that room's own recording opt-in,
     never under the opt-in of a room linked to it.
   * **Mute on a spare computer now means mute:** muting in the middle of a
-    command cancels it. It used to be answered with what was said so far.
+    command cancels it, unless the server had already taken the whole command.
+    It used to be answered with what was said so far.
 
 * **Documents are read in a locked-down account** (Linux, Windows and Mac
   houses). Chat documents, Word copies, print previews and scans are now

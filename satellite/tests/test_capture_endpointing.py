@@ -659,3 +659,28 @@ def test_a_muted_device_opens_no_capture_and_sends_no_audio() -> None:
         assert sat.send_q.empty()
     finally:
         loop.close()
+
+
+def test_a_mute_and_unmute_during_the_greeting_cancels_the_capture() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop, features=frozenset({"capture_cancel"}))
+        _ready_for_begin(sat)
+        sat._woke_at, sat._woke_mute_count = 1.0, 0
+        _mute(sat)
+        sat._muted = False
+        sat._begin_utterance("wake_word")
+        assert sat._stream_capture([FRAME]) is False
+        loop.run_until_complete(asyncio.sleep(0))
+        sent = []
+        while not sat.send_q.empty():
+            sent.append(sat.send_q.get_nowait())
+    finally:
+        loop.close()
+    assert [kind for kind, _ in sent] == ["text", "text"]   # no audio
+
+
+def test_the_call_command_waits_for_no_reply_when_it_was_cancelled() -> None:
+    src = inspect.getsource(client.Satellite._dropin_loop)
+    assert "answer_coming = self._stream_capture([])" in src
+    assert "answer_coming\n" in src.split("answer_coming = ")[1]

@@ -1151,7 +1151,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                     break
                 }
                 val n = mic.read(frame)
-                if (n <= 0) break // muted (RoomMic.MUTED), or the mic failed
+                if (n == RoomMic.MUTED) reason = WakeClaim.MUTED // none of it is to be used
+                if (n <= 0) break // muted, or the mic failed
                 framesThisMinute.incrementAndGet()
                 lastFrameAt = SystemClock.elapsedRealtime()
                 if (!sendAudio(frame, n)) break

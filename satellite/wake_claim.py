@@ -49,6 +49,7 @@ STAND_DOWN = "stand_down"
 #: ``quiet_end`` reasons.
 LIMIT = "limit"
 STOPPED = "stopped"
+MUTED = "muted"
 
 
 def room_says_claim(room: Any) -> bool:

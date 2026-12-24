@@ -2856,7 +2856,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # turn on the core. An older core ignores the field.
             if score is not None:
                 msg["wake_score"] = round(float(score), 3)
-        self._utt_mute_count = getattr(self, "_mute_count", 0)
+        # After a wake word the count is the wake's: a mute (and unmute)
+        # during the greeting cancels this capture too.
+        count, self._woke_mute_count = getattr(self, "_woke_mute_count", None), None
+        self._utt_mute_count = getattr(self, "_mute_count", 0) if count is None else count
         # A wake-word training clip is recorded by its own loop.
         self._utt_start_sent = trigger == "wake_clip" or not getattr(self, "_muted", False)
         if not self._utt_start_sent:
@@ -7315,6 +7318,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     # For the capture's `utterance_start` (`wake_ms`,
                     # `wake_score`, `wake_word`).
                     self._woke_at = woke_at
+                    self._woke_mute_count = getattr(self, "_mute_count", 0)
                     self._wake_score = gate.last_peak
                     self._wake_fired = fired_slug
                     # The other words' runs don't carry into the next listen.
@@ -7583,10 +7587,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
         frames = silent = 0
         speaking = False
         reason = wake_claim.LIMIT
+        mutes, self._woke_mute_count = getattr(self, "_woke_mute_count", None), None
+        if mutes is None:
+            mutes = getattr(self, "_mute_count", 0)
         try:
             while True:
-                if (self.shutdown_event.is_set() or book.stopped
-                        or getattr(self, "_muted", False)):
+                if getattr(self, "_muted", False) or getattr(self, "_mute_count", 0) != mutes:
+                    reason = wake_claim.MUTED  # what it heard is not to be used
+                    break
+                if self.shutdown_event.is_set() or book.stopped:
                     reason = wake_claim.STOPPED
                     break
                 kept = book.kept
@@ -7601,7 +7610,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 except queue.Empty:
                     continue
                 if not self._emit_audio(frame):
-                    reason = wake_claim.STOPPED
+                    reason = (wake_claim.MUTED if getattr(self, "_muted", False)
+                              else wake_claim.STOPPED)
                     break
                 frames += 1
                 d = _frame_dbfs(frame)
@@ -7887,7 +7897,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # going false (max_frames or shutdown_event without speech).
         exit_reason = "max_record_seconds"
         while sent < max_frames and not self.shutdown_event.is_set():
-            if _muted_under_capture(self):
+            if _muted_under_capture(self) and not self._end_capture.is_set():
                 return self._cancel_muted_capture(sent)
             if self._end_capture.is_set():
                 # The core has heard a whole command and is answering it.
@@ -8075,7 +8085,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                         self._reply_wait_since = None
                     return sent_noisy
 
-        if _muted_under_capture(self):
+        # A capture the server ended is being answered, muted or not.
+        if exit_reason != "server_endpoint" and _muted_under_capture(self):
             return self._cancel_muted_capture(sent)
         self._leds.set_state("thinking")
         # From here a response_end with no response_start is this turn's
@@ -8357,6 +8368,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         required = max(1, self.cfg.barge_in_min_speech_ms // FRAME_MS)
         recent: deque[bytes] = deque(maxlen=required + 5)
         voiced = 0
+        mutes = getattr(self, "_mute_count", 0)
 
         while not self.shutdown_event.is_set():
             if self.response_done.is_set():
@@ -8392,6 +8404,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 recent.clear()
                 continue
 
+            if getattr(self, "_mute_count", 0) != mutes:
+                mutes = getattr(self, "_mute_count", 0)
+                voiced = 0
+                recent.clear()
             recent.append(frame)
             loud = _frame_dbfs(frame) >= self.cfg.noise_gate_dbfs
             if loud and vad.is_speech(frame, SAMPLE_RATE):
@@ -8932,12 +8948,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 self.stop_playback.clear()
                 self.expect_followup.clear()
                 self._barge_prefix = []
-                self._stream_capture([])
+                answer_coming = self._stream_capture([])
                 # Wait for the server's reply ("Hanging up." etc.) or the call
                 # to end. A hang-up sends dropin_end → dropin_active clears →
-                # this loop exits on the next check.
+                # this loop exits on the next check. A cancelled or unsent
+                # command (Mute) has no reply to wait for.
                 while (
-                    self.dropin_active.is_set()
+                    answer_coming
+                    and self.dropin_active.is_set()
                     and not self.response_done.is_set()
                     and not self.shutdown_event.is_set()
                 ):
@@ -9075,6 +9093,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 # look hid where clips start and stop).
                 self._leds.set_state("recording")
                 buf: list[bytes] = []
+                mutes = getattr(self, "_mute_count", 0)
                 while (
                     len(buf) < frames_per_clip
                     and self.wake_recording.is_set()
@@ -9089,6 +9108,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     except queue.Empty:
                         continue
                     buf.append(frame)
+                if buf and getattr(self, "_mute_count", 0) != mutes:
+                    continue  # mute cut into this clip: not sent
                 if not buf or not self.wake_recording.is_set():
                     # Stopped mid-clip (or shutdown) — don't emit a partial.
                     break

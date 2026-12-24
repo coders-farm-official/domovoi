@@ -116,6 +116,8 @@ class Stream:
     pcm: bytearray = field(default_factory=bytearray)
     ended: bool = False
     dropped: bool = False
+    #: The device was muted while streaming: none of it is to be used.
+    muted: bool = False
     done: asyncio.Event = field(default_factory=asyncio.Event)
     #: The room the microphone was in when the stream began.
     room_id: str = ""
@@ -515,8 +517,11 @@ class Arbiter:
             return
         s.ended = True
         session.quiet_stream = None
-        if s.dropped:
+        if ctrl.get("reason") == "muted":
+            s.muted = True
+        if s.dropped or s.muted:
             s.pcm.clear()
+            s.levels.clear()
         s.done.set()
 
     async def on_owner_end(self, session: Any) -> "Handover | None":
@@ -610,6 +615,11 @@ class Handover:
     @property
     def room_id(self) -> str:
         return self.stream.room_id
+
+    @property
+    def muted(self) -> bool:
+        """The picked device was muted: the turn uses the owner's own."""
+        return self.stream.muted
 
     def close(self) -> None:
         """The turn has its audio, or will never read it (timed out, or

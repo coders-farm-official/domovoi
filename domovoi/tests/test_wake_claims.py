@@ -875,3 +875,26 @@ async def test_a_stream_that_ended_before_the_pick_is_cleared_at_it() -> None:
     await arb.on_owner_end(d["k_sat"])
     assert len(stream.pcm) == 0 and stream.levels == []
     assert not [f for f in d["k_phone"].sent if f["type"] in ("capture_keep", "end_capture")]
+
+
+async def test_session_a_picked_stream_that_was_muted_is_not_used(monkeypatch) -> None:
+    seen: list[tuple[bytes, dict]] = []
+
+    async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
+        seen.append((pcm, kw))
+
+    monkeypatch.setattr(StreamSession, "_process_utterance_turn", turn)
+    app = _app()
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    await owner._on_control({**TURNS["claim"], "floor_dbfs": -40.0})
+    await phone._on_control({**TURNS["claim_late"], "floor_dbfs": -40.0})
+    await owner._on_control(TURNS["owner_utterance_start"])
+    wake_claims.arbiter(app).turns[0].winner = "k_phone"
+    await owner._on_audio(VOICE)
+    await phone._on_audio(VOICE)
+    await phone._on_control({**TURNS["quiet_end"], "reason": "muted"})
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    [(pcm, kw)] = seen
+    assert pcm == VOICE and "mic_satellite_id" not in kw
+    assert kw["audio_room_id"] == "kitchen"
