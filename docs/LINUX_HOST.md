@@ -1569,6 +1569,10 @@ least 2 GB, at most 4 GB, and never more than a quarter. Swap for the house
 is capped at half of memory, at most 4 GB (Ubuntu's usual swap file), so a
 house that is out of memory can't keep the disk busy for long.
 
+A computer where the kernel reports less than 3,000 MiB (about 3 GB), or
+whose memory size can't be read, gets no limit on the slice; the order and the
+restart delays below still apply.
+
 | Computer | Memory the kernel reports (about) | The house may use | Swap for the house | Left for the system and desktop |
 | --- | --- | --- | --- | --- |
 | 8 GB | 7,800 MiB | 5,850 MiB | 3,900 MiB | 1,950 MiB |
@@ -1599,7 +1603,9 @@ runs out (`OOMScoreAdjust`, higher goes first):
 
 A name (`house.lan`) is looked up. If the lookup fails, what was applied last
 stays; if nothing was recorded yet, Ollama is left as it is, the core and
-dashboard score 0, and Health says the address couldn't be looked up. What
+dashboard score 0, and Health says it couldn't tell the address. The same
+goes for a `domovoi/.env` with a line it can't read for certain (a quote
+left open or running over lines, say): recorded `unknown`. What
 the address was taken for is in `/var/lib/domovoi-memory-limits/ollama`
 (`own`, `other`, `remote` or `unknown`); Health goes by that file. Only
 `domovoi/.env`'s `OLLAMA_URL` is read, not the process environment.
@@ -1631,8 +1637,9 @@ use a computer with more memory). A computer that lost power or reset keeps
 no record to read.
 
 **In a virtual machine that its host already caps** (the Windows installer's
-WSL distro, the Mac's VM) there is no limit of its own, so nothing there is
-tighter than before; only the order and the restart delays apply.
+WSL distro, the Mac's VM) the slice has no limit, so the services get only the
+order and the restart delays. The containers' ceilings above do apply there,
+the same as anywhere.
 
 **Changing it.** Add a later drop-in, for example
 `/etc/systemd/system/domovoi.slice.d/90-local.conf` with `[Slice]` and

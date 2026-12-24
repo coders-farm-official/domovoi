@@ -27,7 +27,7 @@ from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F4
 from domovoi.tests.test_friend_houses_close import _add, _count, _file_from, house  # noqa: F401
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = REPO_ROOT / "domovoi" / "db" / "migrations" / "V128__friend_houses_max_friends.sql"
+MIGRATION = REPO_ROOT / "domovoi" / "db" / "migrations" / "V129__friend_houses_max_friends.sql"
 
 
 def test_the_default_the_bounds_and_the_words() -> None:
@@ -317,7 +317,7 @@ async def test_a_request_declined_while_an_accept_waits_makes_no_friend(house) -
     assert await _count() == 0
 
 
-# ─── the update (V128) ────────────────────────────────────────────────────
+# ─── the update (V129) ────────────────────────────────────────────────────
 
 
 async def _migrate() -> None:
@@ -354,6 +354,35 @@ async def test_the_update_counts_requests_and_open_files_and_keeps_a_chosen_numb
     await _put(max_friends=64)
     await _migrate()  # run again: the choice stays
     assert await _most() == 64
+
+
+@requires_db
+async def test_a_full_settings_row_takes_the_updates_in_version_order(house) -> None:
+    """A row at its 32 KB cap, full of removal history, has no room for the
+    limit until the history has left: run the other way round, the update
+    fails on the row's CHECK and every later one with it."""
+    ended = {f"{n:064x}": [f"{n:032x}"] for n in range(280)}
+    ended["padding"] = ""  # not a house: the history move leaves it behind
+    async with presence._db() as s:
+        await store.patch_settings(s, {"house_name": "Kept", "fh_ended_friendships": ended})
+    size = "SELECT octet_length(value::text) FROM household_settings WHERE key = 'friend_houses'"
+    async with presence._db() as s:
+        ended["padding"] = "x" * (32768 - (await s.execute(text(size))).scalar())
+        await store.patch_settings(s, {"fh_ended_friendships": ended})
+    await _add(60)
+    async with presence._db() as s:
+        assert (await s.execute(text(size))).scalar() == 32768
+    files = sorted((*MIGRATION.parent.glob("V*__friend_houses_ended.sql"), MIGRATION),
+                   key=lambda p: int(p.name[1:].split("__")[0]))
+    for f in files:
+        sql = "\n".join(line for line in f.read_text(encoding="utf-8").splitlines() if not line.startswith("--"))
+        async with presence._db() as s:
+            for statement in filter(str.strip, sql.split(";")):
+                await s.execute(text(statement))
+    assert await _most() == 60 and await _count() == 60
+    async with presence._db() as s:
+        assert await store.household_settings(s) == {"house_name": "Kept", "max_friends": 60}
+        assert (await s.execute(text("SELECT count(*) FROM friend_houses_ended"))).scalar() == 280
 
 
 # ─── the dashboard ────────────────────────────────────────────────────────
