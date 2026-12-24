@@ -2873,7 +2873,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
         if trigger == "wake_word":
             count, self._woke_mute_count = getattr(self, "_woke_mute_count", None), None
         self._utt_mute_count = getattr(self, "_mute_count", 0) if count is None else count
-        self._utt_in_call = False  # the call's own loop says otherwise
+        # A wake while a call is waiting for the reply to finish is said
+        # knowing of it ("hang up"): the call opening doesn't cancel it. The
+        # call's own loop sets this for its commands.
+        self._utt_in_call = getattr(self, "_dropin_pending", None) is not None
         # A wake-word training clip is recorded by its own loop.
         self._utt_start_sent = trigger == "wake_clip" or not getattr(self, "_muted", False)
         if not self._utt_start_sent:

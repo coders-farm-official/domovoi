@@ -101,6 +101,12 @@ _END_RE = re.compile(
 # name, or a phone number. Everything else ("call the police", "ring the
 # alarm", "call the dog", "call mom names", "call me Bob", "call mom in 10
 # minutes") is left to the rest of the router.
+def is_hang_up(said: str) -> bool:
+    """Whether ``said`` is a command to end a call, and nothing else."""
+    text = " ".join(re.sub(r"[.!?]+", " ", (said or "").lower()).split())
+    return _END_RE.match(text) is not None
+
+
 _CALL_HEAD_RE = re.compile(r"^(?:call|ring)(?: up)? (?P<target>\S.*)$")
 _CALL_TAIL_RE = re.compile(r"[\s,]+(?:please|now|for me)$")
 _PHONE_OF_RE = re.compile(r"(?:'s|’s|s)? (?:phone|cell|mobile)$")

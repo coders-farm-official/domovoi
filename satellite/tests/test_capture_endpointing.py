@@ -961,3 +961,21 @@ def test_the_call_s_wake_watcher_hears_a_second_command(monkeypatch) -> None:
     finally:
         loop.close()
     assert heard == [True, True] and not t.is_alive()
+
+
+def test_a_command_begun_while_a_call_waits_to_open_is_not_cancelled_by_it() -> None:
+    """"Hang up" over "Dropping in on the kitchen.": the call opens under it."""
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop, features=frozenset({"capture_cancel"}))
+        _ready_for_begin(sat)
+        sat.dropin_active = threading.Event()
+        sat._dropin_pending = 1
+        sat._begin_utterance("barge_in")
+        hooked = HookedQueue(5, sat.dropin_active.set)
+        for f in [FRAME] * 10 + [SILENCE] * 30:
+            hooked.put(f)
+        sat.raw_q = hooked
+        assert sat._stream_capture([]) is True
+    finally:
+        loop.close()

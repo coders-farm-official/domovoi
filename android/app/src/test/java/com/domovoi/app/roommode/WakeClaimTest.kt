@@ -197,7 +197,7 @@ class WakeClaimTest {
         val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
         assertEquals(3, capture.split("WakeClaim.cancelledByCall(").size - 1)
         assertTrue("muteCount.get() != mutesAtWake" in src)
-        assertTrue("startedInCall = true" in src.substringAfter("private fun callCommand("))
+        assertTrue("calledInCall = true" in src.substringAfter("private fun callCommand("))
     }
 
     @Test fun muteReachesAQuietStreamLiveOrOver() {

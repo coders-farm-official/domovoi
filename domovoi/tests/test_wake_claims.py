@@ -1083,7 +1083,12 @@ async def test_session_a_wake_from_before_the_call_is_no_command_in_it(turns, wh
     await owner._on_audio(VOICE)
     await owner._on_control({"type": "utterance_end", "utt": 1})
     await _settle(owner)
-    assert turns == [] and peer.ws.bytes == []
+    assert peer.ws.bytes == []
+    if why == "claimed_before":
+        assert turns == []
+    else:
+        # No claim to tell it by: heard, but only "hang up" would be acted on.
+        assert owner._hang_up_only
 
 
 async def test_session_a_call_stops_a_leg_s_quiet_stream(turns) -> None:
@@ -1135,6 +1140,9 @@ async def test_session_a_call_after_a_capture_gone_quiet_keeps_its_audio(turns) 
     owner._last_audio_at -= 60
     _call(owner, peer)
     assert not owner.utterance_active and not owner._dup_capture
+    await owner._on_audio(VOICE)          # at most a short tail is lost
+    assert peer.ws.bytes == []
+    owner._tail_until -= streaming.CALL_STALL_TAIL_SEC + 1
     await owner._on_audio(VOICE)
     assert peer.ws.bytes == [VOICE]
 
@@ -1148,5 +1156,106 @@ async def test_session_a_dropped_capture_is_not_swallowed_for_ever(turns) -> Non
     await owner._on_audio(VOICE)
     assert peer.ws.bytes == []
     owner._dup_until -= streaming.CALL_DROPPED_CAPTURE_SEC + 1
+    await owner._on_audio(VOICE)          # released; the rest of it still goes
+    assert peer.ws.bytes == []
+    owner._tail_until -= streaming.CALL_STALL_TAIL_SEC + 1
     await owner._on_audio(VOICE)
     assert peer.ws.bytes == [VOICE]
+
+
+@pytest.mark.parametrize("abilities", [
+    CLAIMING,
+    Abilities(declared=True, names=frozenset({"capture_control"})),
+])
+async def test_session_a_stall_at_pairing_still_gets_its_end_answered(turns, abilities) -> None:
+    """The phone is told to stop and sends `utterance_end`: without a reply it
+    drops its mic for a minute, and the call hears nothing from the room."""
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen", abilities), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    owner._last_audio_at -= 60                      # a stall
+    assert _call(owner, peer) == [{"type": "end_capture", "utt": 1}]
+    await owner._on_audio(VOICE)                    # the rest of the sentence
+    assert peer.ws.bytes == []
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    assert owner.ws.sent[-1] == {"type": "response_end", "interrupted": False,
+                                 "expect_followup": False}
+    await owner._on_audio(VOICE)                    # the call's from here
+    await _settle(owner)
+    assert peer.ws.bytes == [VOICE] and turns == []
+
+
+async def test_session_only_the_dropped_leg_s_own_side_is_silent(turns) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    _call(owner, peer)
+    await owner._on_audio(VOICE)
+    assert owner.holds_call_audio() is False
+    await peer._on_audio(VOICE)
+    assert owner.ws.bytes == [VOICE] and peer.ws.bytes == []
+
+
+@pytest.mark.parametrize("said,acted", [
+    ("Hang up.", True), ("okay, end the call", True),
+    ("turn off the lights", False), ("hang up the washing", False),
+])
+async def test_a_wake_while_the_call_opens_can_only_hang_it_up(said, acted) -> None:
+    from domovoi.handlers import dropin
+
+    assert dropin.is_hang_up(said) is acted
+
+
+@pytest.mark.parametrize("why", ["pairing", "awaiting_ready"])
+async def test_session_a_wake_while_the_call_opens_is_heard(turns, why) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    _call(owner, peer)
+    owner._call_opening = why == "pairing"
+    owner._dropin_awaiting_ready = why == "awaiting_ready"
+    await owner._on_control({"type": "utterance_start", "trigger": "barge_in", "utt": 1})
+    assert owner.utterance_active and not owner._dup_capture and owner._hang_up_only
+    await owner._on_audio(VOICE)
+    assert peer.ws.bytes == []
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    assert [who for who, _, _ in turns] == ["k_sat"]
+    # The next one, in the open call, is a normal command again.
+    owner._call_opening = owner._dropin_awaiting_ready = False
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 2})
+    assert not owner._hang_up_only
+
+
+@pytest.mark.parametrize("ends", ["linked_room", "disconnect", "never"])
+async def test_session_paused_music_comes_back_however_the_other_turn_ends(monkeypatch, ends) -> None:
+    resumed: list[str] = []
+
+    async def bring(self: StreamSession) -> None:
+        resumed.append(self.satellite_id)
+
+    monkeypatch.setattr(StreamSession, "_bring_music_back", bring)
+    monkeypatch.setattr(streaming, "MUSIC_WAIT_POLL_SEC", 0.01)
+    monkeypatch.setattr(streaming, "MUSIC_WAIT_MAX_SEC", 0.2 if ends == "never" else 30.0)
+    app = _app()
+    other_room = "hall" if ends == "linked_room" else "kitchen"
+    wake_claims.arbiter(app).set_links([("kitchen", "hall")])
+    a, b = _session(app, "k_sat", "kitchen"), _session(app, "k_other", other_room)
+    app.state.active_satellites = {s.satellite_id: s for s in (a, b)}
+    await b._on_control(TURNS["claim"])
+    await b._on_control(TURNS["owner_utterance_start"])
+    await b._on_audio(VOICE)
+    await a._on_control({"type": "capture_cancel", "reason": "muted"})
+    await asyncio.sleep(0.05)
+    assert resumed == []
+    if ends == "linked_room":
+        await b._on_control({"type": "capture_cancel", "utt": 1, "reason": "muted"})
+    elif ends == "disconnect":
+        wake_claims.arbiter(app).forget(b)
+        app.state.active_satellites.pop("k_other")
+    for _ in range(100):
+        if "k_sat" in resumed:
+            break
+        await asyncio.sleep(0.01)
+    assert "k_sat" in resumed

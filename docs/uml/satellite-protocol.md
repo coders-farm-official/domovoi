@@ -385,7 +385,10 @@ by device and claim.
 was saying: a live capture (`end_capture` `{utt}`; its remaining audio is
 neither answered nor relayed, and its `utterance_end` gets `ignored`), a
 wake claimed but not yet capturing, and a live quiet stream (`end_capture`
-`{claim}`). A command that starts in the call is a normal turn.
+`{claim}`). A command that starts in the call is a normal turn. While the call
+is still opening (its reply playing, before `dropin_ready`) a wake is heard
+but only "hang up" is acted on. A dropped capture whose audio had stalled is
+still answered when its `utterance_end` comes (a bare `response_end`).
 
 **A server without `capture_cancel`** is sent nothing for a cancelled
 capture: it drops it at the next `utterance_start`. It ignores the `muted`

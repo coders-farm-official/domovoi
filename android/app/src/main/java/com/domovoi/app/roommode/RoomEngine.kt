@@ -1306,8 +1306,10 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         wakeScore: Float? = null,
         wakeWord: String? = null,
         claim: Int? = null,
-        startedInCall: Boolean = false,
+        calledInCall: Boolean = false,
     ): CaptureOutcome {
+        // Said during a call, or knowing one is about to open ("hang up").
+        val startedInCall = calledInCall || dropin.waiting
         val utt = ++uttSeq
         val hints = "speech_pause" in features
         val m = CaptureMachine(utt, CaptureRules(), hints, preSpeech)
@@ -1472,7 +1474,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     /** A command in the middle of a call: framed as a turn, so the core
      *  transcribes it instead of relaying it; the call goes on after. */
     private fun callCommand(mic: RoomMic, frame: ShortArray, e: Ears, heard: Heard) {
-        val outcome = capture(mic, frame, e, "wake_word", CaptureMachine.ackFields(null, false), 0, null, heard.score, heard.slug, startedInCall = true)
+        val outcome = capture(mic, frame, e, "wake_word", CaptureMachine.ackFields(null, false), 0, null, heard.score, heard.slug, calledInCall = true)
         if (outcome == CaptureOutcome.SENT) awaitReply(mic, frame)
         e.wake.reset()
         if (inCall) setPhase(Phase.CALL) else setPhase(Phase.LISTENING)
