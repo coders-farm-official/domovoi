@@ -83,7 +83,7 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
     first, in a transaction of its own that waits for no writer, and the house
     is refused from that moment. The cleanup (shares, mail, its row, the new
     address) follows, and is tried again until it is done."""
-    from domovoi.friend_houses import direct_service, plugin_mail, share_transfer
+    from domovoi.friend_houses import direct_service, plugin_mail, share_transfer, store
 
     async def cut_off() -> tuple[list[str], list[bytes]]:
         async with _db() as s:

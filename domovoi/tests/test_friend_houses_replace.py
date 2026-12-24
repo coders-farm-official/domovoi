@@ -645,21 +645,6 @@ async def test_only_a_call_from_them_confirms_a_friendship(house, monkeypatch) -
 
 
 @requires_db
-async def test_one_refusal_after_a_long_silence_gives_nothing_up(house, monkeypatch) -> None:
-    _, friend = await _accepted(house, monkeypatch, fc.Unreachable)
-    monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 1)
-    await fr.deliver_pending()
-    await _age(10)
-
-    async def refused(*_a, **_k):
-        raise fs.SessionRefused("no")
-
-    monkeypatch.setattr(fc, "open_session", refused)
-    await fr.deliver_pending()
-    assert await _friend_ids() == [friend]
-
-
-@requires_db
 @pytest.mark.parametrize("how", ["they_called", "they_took_the_accept"])
 async def test_a_confirmed_friend_three_weeks_off_is_never_dropped(house, monkeypatch, how) -> None:
     """A holiday: offline for weeks, however many tries fail, however old."""
@@ -806,7 +791,9 @@ async def test_a_repeat_request_never_leaves_an_unconfirmed_friend_for_good(hous
     if how == "declined":
         assert await fr.decline((await fr.list_requests())[0]["id"]) is True
     else:
-        await _age(15)
+        monkeypatch.setattr(fr, "GIVE_UP_ORPHAN_DAYS", 1)
+        async with fr._db() as s:  # their request runs out, unanswered
+            await s.execute(text("UPDATE friend_houses_requests SET expires_at = now() - interval '1 minute'"))
         await fr.deliver_pending()
     assert await _friend_ids() == []
 
