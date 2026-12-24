@@ -24,7 +24,6 @@ import io
 import json
 import struct
 import threading
-import tracemalloc
 import zlib
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -33,7 +32,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from PIL import EpsImagePlugin, Image
+from PIL import EpsImagePlugin, Image, ImageFile
 from starlette.datastructures import UploadFile
 
 from domovoi import executors, image_safety
@@ -116,23 +115,42 @@ def test_no_format_that_runs_a_program_is_ever_tried(formats) -> None:
 # ─── the chat: what the model gets ───────────────────────────────────────
 
 
+@pytest.fixture
+def decodes(monkeypatch) -> list:
+    """Every decode of a picture's pixels, by the size decoded: all of them
+    go through ``load``. Measured this way, not by memory: tracemalloc
+    doesn't see Pillow's pixels, and it does count whatever else the worker
+    allocates meanwhile (a collected object's warning failed it at 9 MiB)."""
+    seen: list = []
+    real = ImageFile.ImageFile.load
+
+    def load(self, *a, **kw):
+        seen.append(self.size)
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(ImageFile.ImageFile, "load", load)
+    return seen
+
+
+def test_the_decode_watch_sees_a_picture_being_decoded(uploads, decodes) -> None:
+    src = uploads / f"{TOKEN}.png"
+    src.write_bytes(small("PNG", (2000, 1000)))
+    chat_api._vision_bytes(src)
+    assert (2000, 1000) in decodes
+
+
 @pytest.mark.parametrize("size", [(7000, 7000), (13000, 13000)])
-def test_a_picture_over_40_megapixels_is_refused_before_it_is_decoded(uploads, size) -> None:
+def test_a_picture_over_40_megapixels_is_refused_before_it_is_decoded(uploads, decodes, size) -> None:
     """49 MP (Pillow alone would only warn) and the review's 169 MP (which
     decoded to 350 MB): refused from the header, nothing decoded, nothing
     sent to the model."""
     src = uploads / f"{TOKEN}.png"
     src.write_bytes(bomb_png(*size))
     assert src.stat().st_size < 1_000_000
-    tracemalloc.start()
-    try:
-        with pytest.raises(image_safety.PictureRefused) as e:
-            chat_api._vision_bytes(src)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    with pytest.raises(image_safety.PictureRefused) as e:
+        chat_api._vision_bytes(src)
     assert e.value.too_large
-    assert peak < 8 * 1024 * 1024, f"{peak / 2**20:.0f} MiB"
+    assert decodes == []                                               # nothing decoded
     assert [p.name for p in uploads.iterdir()] == [src.name]          # no copy made
 
 
