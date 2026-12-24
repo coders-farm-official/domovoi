@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from domovoi import config_env_writer
+from domovoi import config_env_writer, off_switches
 
 _cache: dict[str, tuple[tuple[object, ...], str | None]] = {}
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -62,6 +62,9 @@ def raw(name: str) -> str | None:
 
 def flag(name: str, default: bool) -> bool:
     """A boolean setting's live value; ``default`` when unset or unreadable."""
+    unsaved = off_switches.held(name)
+    if isinstance(unsaved, bool):  # switched off, .env not written yet
+        return unsaved
     v = raw(name)
     if v is None:
         return default

@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
-from domovoi import config_env_writer, off_answers
+from domovoi import config_env_writer, off_answers, off_switches
 
 ENV_KEY = "AI_FEATURES"
 
@@ -161,6 +161,8 @@ def enabled() -> bool:
     for value in reversed(_overrides):
         if value is not None:
             return value
+    if off_switches.held("ai_features") is False:  # off, not saved yet
+        return False
     raw = _environ_value(os.environ)
     path = config_env_writer._ENV_FILE
     try:
@@ -175,6 +177,14 @@ def enabled() -> bool:
     value = parse(raw) if raw is not None else parse(_env_file_value(Path(path)))
     _cache = (key, value)
     return value
+
+
+def stated_enabled() -> bool:
+    """The switch to SHOW: what the house chose, even while this process
+    holds back what it gates (not heard from the core yet)."""
+    if not off_switches.unreached():
+        return enabled()
+    return False if off_switches.chosen("ai_features") is False else read()
 
 
 def turned_off() -> bool:
@@ -203,6 +213,8 @@ def http_exception(what: str = "this", *, status_code: int = 409, detail: str | 
     (:data:`PLUGIN_ROUTE_REFUSAL_STATUS`)."""
     from fastapi import HTTPException
 
+    if off_switches.unreached():  # not the house's choice: don't say it is
+        return HTTPException(status_code=503, detail=off_switches.UNREACHED_REASON)
     return HTTPException(
         status_code=status_code,
         detail=TURNED_OFF_REASON if detail is None else detail,

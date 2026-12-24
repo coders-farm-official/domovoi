@@ -251,6 +251,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     log.info("internet answer: %s", _egress.describe_policy())
 
+    # Off switches the core holds but .env doesn't (domovoi/off_switches.py):
+    # take what the record says, and stay closed until the core has answered.
+    from domovoi import off_switches
+
+    off_switches.replace(off_switches.recorded())
+    off_switches.fail_closed()
+
     # Pillow's picture-size limit, set explicitly for this whole process,
     # plugins included (domovoi/image_safety.py; delta review S7, OPS-16).
     from domovoi import image_safety

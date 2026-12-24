@@ -210,7 +210,12 @@ A graphics card is optional everywhere. [More detail](docs/WINDOWS_HOST.md#which
   & scanners), Voice, Chat & AI, Privacy, Documents (Fonts) and System
   (About & updates, Health, App layout, Advanced). The search box at the
   top finds a setting by name: try "wake", "voice history" or "token".
-- If a settings change can't be saved, Domovoi says so and nothing changes.
+- If a settings change can't be saved (a full or read-only disk), Domovoi
+  says so and nothing changes. Turning something off, or choosing something
+  safer or quieter (internet: No, Friend Houses, calls, AI), is the
+  exception: it takes effect at once, and Domovoi keeps trying to save it.
+  If a restart turned one back on, [Health](#node:health) says which until
+  an admin dismisses it.
   A setting's text can be up to 4096 characters.
 
 [More detail](README.md#what-each-interface-can-do)
@@ -531,6 +536,11 @@ voices](#node:people)).
 
 **Also:** notes show in each room's **Notes** tab ([Settings → Household → Rooms](#settings/rooms)). Memories show on [Settings → Household → People](#settings/people),
 under each person's **Memory** tab.
+
+*(admin)* To stop Domovoi picking up new memories from conversations, turn
+off **Memory extractor worker** in [Settings → System →
+Advanced](#settings/advanced), **show the settings**, **Workers**. It applies
+at once.
 
 [More detail](docs/FAQ.md#does-it-support-multiple-people)
 

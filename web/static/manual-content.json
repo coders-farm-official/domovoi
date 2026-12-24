@@ -1077,7 +1077,7 @@
        "text": "**Settings** is in groups: Household (Rooms, People, Phones & browsers, Calendars, Media folders, Music mix, Queue history, Printers & scanners), Voice, Chat & AI, Privacy, Documents (Fonts) and System (About & updates, Health, App layout, Advanced). The search box at the top finds a setting by name: try \"wake\", \"voice history\" or \"token\"."
       },
       {
-       "text": "If a settings change can't be saved, Domovoi says so and nothing changes. A setting's text can be up to 4096 characters."
+       "text": "If a settings change can't be saved (a full or read-only disk), Domovoi says so and nothing changes. Turning something off, or choosing something safer or quieter (internet: No, Friend Houses, calls, AI), is the exception: it takes effect at once, and Domovoi keeps trying to save it. If a restart turned one back on, [Health](node:health) says which until an admin dismisses it. A setting's text can be up to 4096 characters."
       }
      ]
     }
@@ -1774,6 +1774,10 @@
     {
      "type": "p",
      "text": "Notes show in each room's **Notes** tab ([Settings → Household → Rooms](route:settings/rooms)). Memories show on [Settings → Household → People](route:settings/people), under each person's **Memory** tab."
+    },
+    {
+     "type": "p",
+     "text": "{admin} To stop Domovoi picking up new memories from conversations, turn off **Memory extractor worker** in [Settings → System → Advanced](route:settings/advanced), **show the settings**, **Workers**. It applies at once."
     }
    ],
    "more": {

@@ -59,6 +59,8 @@ HOME_SKIP: tuple[str, ...] = (
     "friend-houses/old-keys",
     # This machine's own, made again at every start (domovoi/web_hop.py).
     "web-hop-secret",
+    # Off switches not saved to .env yet: this machine's (off_switches.py).
+    "held-off.json",
 )
 
 _BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\:]")
@@ -73,6 +75,8 @@ def home_dir() -> Path:
 
 def home_skipped(rel: str) -> bool:
     """Whether ``rel`` (a POSIX path under ~/.domovoi) stays out."""
+    if rel.startswith(("held-unkept.", ".held.")):
+        return True
     for skip in HOME_SKIP:
         if rel == skip or rel.startswith(skip + "/"):
             return True
@@ -207,7 +211,7 @@ def env_settings() -> dict[str, Any]:
 def apply_env_settings(values: object) -> list[str]:
     """Write the restored settings that this Domovoi still has, as common
     settings, and that still validate. The names written."""
-    from domovoi import config_env_writer, config_schema
+    from domovoi import config_env_writer, config_schema, off_switches
 
     if not isinstance(values, dict):
         return []
@@ -222,6 +226,7 @@ def apply_env_settings(values: object) -> list[str]:
             continue
     if changes:
         config_env_writer.write_env_values(changes)
+        off_switches.release(changes)  # the restored value is the newer word
     return sorted(changes)
 
 
