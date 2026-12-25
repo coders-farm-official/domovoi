@@ -204,17 +204,27 @@ def server_url() -> str:
 # ─── The address ──────────────────────────────────────────────────────────
 
 
+def host_of(url: object) -> str | None:
+    """The host of a server address as the model libraries read it (no
+    ``http://`` needed); None when there is none to read."""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    try:
+        return urlsplit(text if "://" in text else "http://" + text).hostname or None
+    except ValueError:
+        return None
+
+
 def server_is_home() -> bool:
     """Whether the server in use is this computer or one on the home
     network. The library's photos, videos and scanned papers, and what was
     read or heard in them, are only ever sent there. Blocks on DNS for
     another kind of server."""
-    url = server_url()
-    try:
-        host = urlsplit(url).hostname or ""
-    except ValueError:
-        return False
-    if not egress.is_local_host(host):
+    host = host_of(server_url())
+    if host == "":
+        return True  # the client's own default: this computer
+    if host is None or not egress.is_local_host(host):
         return False
     if active():
         # A home-looking name can still answer with a public address.
@@ -351,7 +361,7 @@ def confirmations(url: str, where: str) -> list[dict[str, str]]:
     )
     what = (
         "\u2022 What leaves this computer: what you say and type (with what Domovoi remembers "
-        "about whoever is asking), and pictures you ask about."
+        "about whoever is asking), and the pictures, videos and documents you ask about."
     )
     out: list[dict[str, str]] = []
     if where == HOME:

@@ -104,6 +104,12 @@ def test_which_addresses_are_this_computer(monkeypatch) -> None:
 
 def test_which_models_are_remote(monkeypatch) -> None:
     assert not model_tools.remote()
+    for url in ("nas:11434", "192.0.2.7:11434", "gpubox.lan:11434"):  # no http://
+        monkeypatch.setattr(settings, "ollama_url", url)
+        assert model_tools.remote(), url
+    for url in ("localhost:11434", "127.0.0.1:11434"):
+        monkeypatch.setattr(settings, "ollama_url", url)
+        assert not model_tools.remote() and llm_endpoint.server_is_home(), url
     monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
     assert model_tools.remote()
     monkeypatch.setattr(settings, "ollama_url", "http://host.lima.internal:11434")
@@ -407,6 +413,29 @@ async def test_a_scan_is_not_summed_up_away(monkeypatch) -> None:
     monkeypatch.setattr(store, "page_text", lambda row: row["text"])
     out = await says.summary({"id": "1"})
     assert out["ai"] is False and out["notes"][-1]["code"] == "scan_summary_not_home"
+
+
+@pytest.mark.asyncio
+async def test_a_call_with_an_odd_action_is_dropped(monkeypatch) -> None:
+    timer = HANDLER_BY_NAME["timer"]
+    assert not model_tools.permitted(timer, {"action": {}}, "kitchen", remote_model=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("url", "opens"), [("http://127.0.0.1:9", True), ("http://192.0.2.7:11434", False)])
+async def test_only_the_local_model_reopens_the_mic_with_a_question(monkeypatch, url, opens) -> None:
+    monkeypatch.setattr(settings, "ollama_url", url)
+
+    class _Asks(_Model):
+        async def route(self, transcript, tool_schemas):
+            return None
+
+        async def qa_with_uncertainty(self, *a, **k):
+            return ollama.QAWithUncertainty(answer="What would you like to hear about?",
+                                            needs_verification=False)
+
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Asks("", {}))
+    assert (await say("i had a long day")).expect_followup is opens
 
 
 # ─── Replies, the agreement, the key ──────────────────────────────────────

@@ -26,7 +26,6 @@ import copy
 import ipaddress
 import socket
 from typing import Any
-from urllib.parse import urlsplit
 
 from domovoi import llm_endpoint
 
@@ -87,10 +86,9 @@ def _cloud(model: object) -> bool:
 
 
 def _ollama_elsewhere(url: str) -> bool:
-    try:
-        return not this_computer(urlsplit(str(url or "")).hostname or "")
-    except ValueError:
-        return True
+    # "nas:11434" is another computer too: the address needs no http://.
+    host = llm_endpoint.host_of(url)
+    return host is None or not this_computer(host)
 
 
 def remote() -> bool:
@@ -110,6 +108,8 @@ def chat_voice_remote() -> bool:
 
     base = settings.letta_ollama_base_url
     # Blank: compose's own default, the Ollama on this computer.
+    if _cloud(settings.letta_model):
+        return True
     return _ollama_elsewhere(settings.ollama_url) or (bool(base) and _ollama_elsewhere(base))
 
 
@@ -152,7 +152,8 @@ def permitted(handler: Any, args: Any, room_id: str | None, *, remote_model: boo
         return False
     args = args or {}
     allowed = REMOTE_ALLOWED[handler.name]
-    if allowed is not None and args.get("action") not in allowed:
+    action = args.get("action")
+    if allowed is not None and (not isinstance(action, str) or action not in allowed):
         return False
     if any(args.get(name) for name in _REMOTE_BANNED_ARGS.get(handler.name, ())):
         return False

@@ -2044,7 +2044,9 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     if category is not None and category in VOLATILE_CATEGORIES and not ctx.long_capture:
         if ctx.online:
             qa_client, warmth = await _ready_for(ollama_client, ctx, "qa")
-            if qa_client is None:
+            if qa_client is None or model_tools.remote():
+                # A model on another server doesn't word the search: the
+                # person's own words are what "yes" sends out.
                 # No model to name the subject: the category's own phrase.
                 subj = SearchSubject(subject="", refined_query=intent.transcript)
             else:
@@ -2409,6 +2411,9 @@ async def _finish_qa(
         and not note
         and not ctx.long_capture
         and not asking.typed(ctx)
+        # A model on another server doesn't get to reopen the room's mic
+        # by ending its answer with a question (domovoi/model_tools.py).
+        and not model_tools.remote()
         and answer_asks_user(answer)
     ):
         expect_followup = True

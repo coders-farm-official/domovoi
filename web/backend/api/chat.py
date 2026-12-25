@@ -1901,7 +1901,10 @@ async def _answer(
     # plain text turn is given the latest results, fenced as untrusted
     # data (captions, tags and text from the pictures).
     media_rules: str | None = None
-    if refusal is None and plan is None and dturn is None and help_turn is None and not vision_call:
+    # What is in the library's pictures and videos only goes to a model in
+    # the home (llm_endpoint.server_is_home).
+    if (refusal is None and plan is None and dturn is None and help_turn is None and not vision_call
+            and await asyncio.to_thread(llm_endpoint.server_is_home)):
         try:
             media_rules = await _media.rules(thread_id)
         except Exception as e:  # noqa: BLE001 — the question is still answered

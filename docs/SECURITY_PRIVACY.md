@@ -3824,7 +3824,10 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   Ollama elsewhere or a cloud model) gets only timers (not cancel), reminders
   (not cancel), clock, calculator, calendar, lists (add, read), headlines,
   music in the room that asked, library search and counts, repeat and
-  dismiss. No add-on tool. Spoken answers are capped at 4000 characters.
+  dismiss. No add-on tool. Spoken answers are capped at 4000 characters. Its
+  answers ending in a question don't reopen the room's microphone, and it
+  doesn't word the web search behind "should I check?". Photo and video search
+  results are given to the chat model only when it is in the home.
 * **Agreed once, for one address:** going over the internet is saved with the
   address an admin agreed to, so a home name that later leads to a public
   address is refused until it is agreed to. A name is dialled at the address
