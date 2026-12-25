@@ -155,6 +155,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     private val volume = RoomVolume(context)
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private val speaker = RoomSpeaker(onIdle = { onSpeakerIdle() })
+    /** Closes a reply the server never finishes. */
+    private val replyWatch = ReplyWatch { SystemClock.elapsedRealtime() }
     private val music = RoomMusic(context, onReady = { send(RoomProtocol.MUSIC_READY) }, onFailed = { u, r, a ->
         if ("music_failed" in features) send(RoomProtocol.musicFailed(u, r, a))
         update { it.copy(musicPlaying = false) }
@@ -296,6 +298,12 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             connectLoop(enrol)
         }
         healthJob = scope.launch { healthLoop() }
+        scope.launch {
+            while (running) {
+                delay(ReplyWatch.CHECK_EVERY_MS)
+                closeStaleReply()
+            }
+        }
         watchBattery()
         listenThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -510,6 +518,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             is RoomProtocol.ServerFrame.Transcript -> Log.i(TAG, "heard: ${SpokenLog.said(f.text)}")
             is RoomProtocol.ServerFrame.ResponseStart -> onResponseStart(f)
             is RoomProtocol.ServerFrame.ResponseEnd -> onResponseEnd(f)
+            is RoomProtocol.ServerFrame.ReplyBeat -> replyWatch.beat()
             is RoomProtocol.ServerFrame.EndCapture -> when {
                 f.utt == null && f.claim != null -> claims.onEndCapture(f.claim)
                 f.utt != null && f.utt == captureUtt -> endCaptureFor = f.utt
@@ -563,6 +572,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             update { it.copy(place = here) }
         }
         features = f.features
+        replyWatch.beats = f.replyBeats
         roomVoice = f.roomVoice
         roomClaim = f.room?.claim == true
         ready = true
@@ -623,6 +633,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         Log.w(TAG, "server error: ${f.reason} ${f.message}")
         // A turn that went wrong: the next wake waits out the cooldown.
         quietNextWake = true
+        replyWatch.end()
         acceptingAudio = false
         speaker.stop()
         responseEndSeen = true
@@ -635,13 +646,16 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         pendingMusic = null
         music.stop()
         callTrack = false
-        acceptingAudio = true
-        responseEndSeen = false
-        speaker.begin(f.sampleRate)
+        replyWatch.begin(f.sampleRate) {
+            acceptingAudio = true
+            responseEndSeen = false
+            speaker.begin(f.sampleRate)
+        }
         update { it.copy(musicPlaying = false) }
     }
 
     private fun onResponseEnd(f: RoomProtocol.ServerFrame.ResponseEnd) {
+        replyWatch.end()
         // The end of a reply from before the capture now open (an
         // announcement the person spoke over): its audio is over, this
         // turn's wait for its own reply is not (the Pi's `_turn_mark`).
@@ -661,7 +675,32 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     /** The core's audio: a reply's speech while one is on, else the other
      *  room's voice during a drop-in once the call's track is open. */
     private fun onAudio(bytes: ByteArray) {
+        if (!inCall) {
+            replyWatch.reopen { rate ->
+                acceptingAudio = true
+                responseEndSeen = false
+                speaker.begin(rate)
+            }
+            // In a call the other room's audio would count for a reply.
+            replyWatch.audio()
+        }
         if (acceptingAudio || (inCall && callTrack)) speaker.write(bytes)
+    }
+
+    /** A reply the server stopped sending is closed: what came of it plays
+     *  out, the speaker is let go and the wake word is listened for again.
+     *  Nothing is shown or said. */
+    private fun closeStaleReply() {
+        replyWatch.expire(backlog = !inCall && speaker.backlog) {
+            Log.w(TAG, "the server stopped part-way through a reply: listening again")
+            acceptingAudio = false
+            // A capture open now waits for its own reply, not this one.
+            if (phase != Phase.CAPTURING) {
+                expectFollowup = false
+                responseEndSeen = true
+            }
+            speaker.end()
+        }
     }
 
     private fun onMusicStart(url: String?) {
@@ -759,6 +798,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     }
 
     private fun sessionEnded() {
+        replyWatch.end()
         ws = null
         ready = false
         features = emptySet()
@@ -1330,6 +1370,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val started = SystemClock.elapsedRealtime()
         fun clock(): Map<String, Int> = mapOf("sat_ms" to (SystemClock.elapsedRealtime() - started).toInt(), "backlog_ms" to 0)
         captureMark = responseStarts.get()
+        // A new capture supersedes whatever reply was open.
+        replyWatch.end()
         captureClaim = claim
         captureUtt = utt
         endCaptureFor = null

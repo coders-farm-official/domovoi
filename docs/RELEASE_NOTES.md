@@ -6,6 +6,12 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **A phone or tablet in room mode can't get stuck "speaking"** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
+  (next Android app release). If an answer or an announcement broke off
+  part-way, the room could stay on speaking and ignore its wake word. It now
+  goes back to listening when nothing more of the reply has come for 25
+  seconds, or 2 minutes with an older server.
+
 * **A phone or tablet in room mode no longer waits for ever for the server**
   (next Android app release). If the server takes the connection but has not
   finished it after 120 s, the room screen says "The server didn't finish
