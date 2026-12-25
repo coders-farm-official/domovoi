@@ -855,6 +855,18 @@ async def card_state() -> dict:
 
 # ─── the tray's Linux part (run by DomovoiHost) ─────────────────────────
 
+#: A mark older than this is a run that was killed, not one going on.
+LINUX_UPDATE_MARK_SEC = 15 * 60
+_MARK = "linux-update.json"
+
+
+def linux_update_running() -> bool:
+    """Whether :func:`linux_update` is at work in its own process, so the
+    core starts no satellite upgrade meanwhile."""
+    doc = _read_json(_MARK)
+    at = doc.get("at") if isinstance(doc, dict) else None
+    return isinstance(at, (int, float)) and 0 <= _now() - at < LINUX_UPDATE_MARK_SEC
+
 
 def _applied_sha() -> str | None:
     """The commit the update unit last applied and saw healthy
@@ -869,6 +881,24 @@ def _applied_sha() -> str | None:
 
 
 async def linux_update() -> dict:
+    """:func:`_linux_update`, marked while it runs (and not at all while a
+    satellite is being upgraded)."""
+    from domovoi import satellite_update_all
+
+    try:
+        _write_json(_MARK, {"at": _now()})
+    except OSError as e:
+        log.warning("windows side: can't mark the update as running: %s", e)
+    try:
+        if await satellite_update_all.mid_upgrade_elsewhere():
+            return {"ok": False, "started": False, "nothing_new": False,
+                    "error": "a room satellite is being upgraded right now; try again in a few minutes"}
+        return await _linux_update()
+    finally:
+        _remove(_MARK)
+
+
+async def _linux_update() -> dict:
     """The dashboard's update, in its order, for an administrator of the PC
     (DomovoiHost runs this as the service user after the elevated helper's
     request): refused while the container guard holds updates or one is

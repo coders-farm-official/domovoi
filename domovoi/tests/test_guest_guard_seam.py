@@ -67,6 +67,7 @@ KNOWN_FROZEN = {
     ("core", "/v1/plugins/{slug}/enable"),
     ("core", "/v1/admin/satellite/upgrade"),
     ("core", "/v1/admin/satellites/update-all"),
+    ("core", "/v1/admin/satellites/update-all/stop"),
     ("core", "/v1/admin/satellites/update-all/after-update"),
     ("core", "/v1/satellite-code/manifest"),
     ("core", "/v1/admin/version/pull"),

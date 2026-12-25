@@ -3446,20 +3446,25 @@ async def admin_offline_kit_update_apply(sid: str) -> dict[str, Any]:
     await container_freeze.require_unfrozen("offline_kit")
     from domovoi import kit_update, off_switches, self_restart
 
-    # Before the checkout moves: the restart after it would be refused.
-    async with app.state.config_apply_lock:
-        if off_switches.held_all() and not off_switches.save_held(settings):
-            raise HTTPException(status_code=409, detail=(
-                f"Not saved yet: {off_switches.labels(off_switches.held_all())}. "
-                "Free up disk space, then update."))
+    # No satellite is being upgraded, or starts to, while the files move.
     try:
-        view = await asyncio.to_thread(kit_update.prepare_apply, sid)
-    except kit_update.Refusal as e:
-        raise _kit_refusal(e) from None
-    restart = await self_restart.restart()
-    if not restart.get("ok"):
-        await asyncio.to_thread(kit_update.restart_failed, sid, str(restart.get("error") or "not started"))
-    return {**view, "restart": restart}
+        async with _update_all().house_moving():
+            # Before the checkout moves: the restart after it would be refused.
+            async with app.state.config_apply_lock:
+                if off_switches.held_all() and not off_switches.save_held(settings):
+                    raise HTTPException(status_code=409, detail=(
+                        f"Not saved yet: {off_switches.labels(off_switches.held_all())}. "
+                        "Free up disk space, then update."))
+            try:
+                view = await asyncio.to_thread(kit_update.prepare_apply, sid)
+            except kit_update.Refusal as e:
+                raise _kit_refusal(e) from None
+            restart = await self_restart.restart()
+            if not restart.get("ok"):
+                await asyncio.to_thread(kit_update.restart_failed, sid, str(restart.get("error") or "not started"))
+            return {**view, "restart": restart}
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail={"reason": "busy", "message": str(e)}) from e
 
 
 @app.delete("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_security)])
@@ -4603,7 +4608,11 @@ async def admin_version_channel(body: _ChannelBody) -> dict[str, Any]:
     423 while the container guard has an open tamper incident, like the
     pull (docs/CONTAINER_GUARD.md)."""
     await container_freeze.require_unfrozen("update_pull")
-    return await git_version.switch_channel(body.channel)
+    try:
+        async with _update_all().house_moving():
+            return await git_version.switch_channel(body.channel)
+    except satellite_update_all.Refused as e:
+        return git_version._channel_answer(False, str(e))
 
 
 @app.post(
@@ -5275,6 +5284,21 @@ async def admin_satellites_update_all() -> dict[str, Any]:
     await container_freeze.require_unfrozen("satellite_upgrade")
     try:
         run = await _update_all().start()
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"ok": True, "run": run}
+
+
+@app.post(
+    "/v1/admin/satellites/update-all/stop",
+    # The start's tier. Not held by the container guard: it only does less.
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_satellites_update_all_stop() -> dict[str, Any]:
+    """Stop the run before its next satellite; the one being upgraded
+    finishes. 409 with no run going."""
+    try:
+        run = await _update_all().request_stop()
     except satellite_update_all.Refused as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     return {"ok": True, "run": run}

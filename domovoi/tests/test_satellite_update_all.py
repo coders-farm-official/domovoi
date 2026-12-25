@@ -122,6 +122,17 @@ class _House:
             return TARGET
 
         m.house_sha, m.load_rows, m.load, m.save, m.pulled_target = house_sha, rows, load, save, pulled
+        async def yes():
+            return True
+
+        async def nothing():
+            return None
+
+        async def no_host_part(since):
+            return None
+
+        m.git_answers, m.holdoff, m.host_half = yes, nothing, no_host_part
+        m.hiccup_sec = 0.001
         m.is_newer = lambda have, server: have == "newer99"
         m.update_failed_since = lambda at: False
         m.stable_sec = 0.02
@@ -801,5 +812,292 @@ async def test_a_stored_run_nothing_carries_is_not_shown_as_running() -> None:
         await m.boot()
     m.load = real
     run = (await m.status())["run"]
-    assert run["state"] == "stopped" and run["stop_reason"] == "error"
+    assert run["state"] == "stopped" and run["stop_reason"] == "interrupted"
+    assert house.stored["run"]["state"] == "stopped"      # closed for good
     assert _results(run)["office"][0] == "skipped"
+
+
+# ─── a run cut short does not come back days later ────────────────────────
+
+
+@pytest.mark.parametrize(("idle", "age"), [
+    (ua.RESUME_MAX_IDLE_SEC + 60, ua.RESUME_MAX_IDLE_SEC + 60),
+    (10, ua.RUN_MAX_SEC + 60),
+])
+async def test_an_old_run_is_closed_not_resumed(idle, age) -> None:
+    house = _House("kitchen", "office")
+    house.stored = _interrupted(NEW)
+    now = datetime.now(timezone.utc)
+    house.stored["run"]["started_at"] = (now - timedelta(seconds=age)).isoformat()
+    house.stored["run"]["updated_at"] = (now - timedelta(seconds=idle)).isoformat()
+    m = house.manager()
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == []
+    run = house.stored["run"]
+    assert run["state"] == "stopped" and run["stop_reason"] == "interrupted"
+    assert _results(run) == {"kitchen": ("failed", "interrupted"), "office": ("skipped", "interrupted")}
+    await m.start()                                  # and it blocks nothing
+    await _finish(m)
+
+
+# ─── Stop ─────────────────────────────────────────────────────────────────
+
+
+async def test_stop_lets_the_one_in_hand_finish_and_starts_no_more() -> None:
+    house = _House("kitchen", "office", "den")
+    m = house.manager()
+    real = house.upgrade
+
+    async def upgrade(sid, expect=None):
+        out = await real(sid, expect)
+        await m.request_stop()
+        return out
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen"]
+    assert run["state"] == "stopped" and run["stop_reason"] == "stopped_by_admin"
+    assert _results(run) == {"kitchen": ("done", None),
+                             "office": ("skipped", "stopped_by_admin"),
+                             "den": ("skipped", "stopped_by_admin")}
+    assert "stopping" not in run
+
+
+async def test_stop_ends_the_wait_for_a_busy_room() -> None:
+    house = _House("kitchen")
+    house.live["kitchen"].block = "in_call"
+    m = house.manager()
+    m.retry_wait_sec = 30
+    await m.start()
+    await asyncio.sleep(0.05)
+    await m.request_stop()
+    assert (await _finish(m))["stop_reason"] == "stopped_by_admin"
+    assert house.asked == []
+
+
+async def test_stop_with_no_run_is_refused_and_a_stopped_one_is_not_resumed() -> None:
+    house = _House("kitchen", "office")
+    with pytest.raises(ua.Refused, match="no satellite upgrade"):
+        await house.manager().request_stop()
+    house.stored = _interrupted(NEW)
+    house.stored["run"]["stopping"] = True
+    await asyncio.wait_for(house.manager().boot(), 5)
+    assert house.asked == [] and house.stored["run"]["stop_reason"] == "stopped_by_admin"
+
+
+# ─── two broken ones do not stop every run ────────────────────────────────
+
+
+async def test_the_ones_that_failed_last_time_go_last_and_do_not_stop_the_run() -> None:
+    house = _House("attic", "den", "hall", "kitchen")
+    house.comes_back.update(attic="rolled_back", den="silent")
+    m = house.manager()
+    await m.start()
+    assert (await _finish(m))["stop_reason"] == "stopped_after_failures"
+    assert house.asked == ["attic", "den"]
+    house.asked.clear()
+    house.state.satellite_upgrades.clear()
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["hall", "kitchen", "attic", "den"]
+    assert run["state"] == "done" and run["stop_reason"] is None
+    assert _results(run)["hall"] == ("done", None)
+    assert _results(run)["attic"] == ("failed", "rolled_back")
+    assert house.stored["failed"] == ["attic", "den"]
+
+
+async def test_ones_that_could_not_be_asked_never_stop_the_run() -> None:
+    house = _House("attic", "den", "kitchen")
+    house.comes_back.update(attic="refused", den="refused")
+    m = house.manager()
+    await m.start()
+    run = await _finish(m)
+    assert run["stop_reason"] is None and house.asked == ["kitchen"]
+
+
+# ─── nothing starts while the house is being changed ──────────────────────
+
+
+@pytest.mark.parametrize("what", ["tray", "host_step"])
+async def test_no_run_starts_while_an_update_from_outside_is_going(what) -> None:
+    house = _House("kitchen")
+    m = house.manager()
+
+    async def held():
+        return what
+
+    m.holdoff = held
+    with pytest.raises(ua.Refused):
+        await m.start()
+    assert (await m.status())["hold"] == what and house.asked == []
+
+
+async def test_no_run_starts_while_the_files_are_changing() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    async with m.house_moving():
+        with pytest.raises(ua.Refused, match="being updated"):
+            await m.start()
+
+
+async def test_a_run_holds_before_the_next_room_while_an_update_is_going() -> None:
+    house = _House("kitchen", "office")
+    m = house.manager()
+    going: list[str] = []
+
+    async def holdoff():
+        return going[0] if going else None
+
+    m.holdoff = holdoff
+    real = house.upgrade
+
+    async def upgrade(sid, expect=None):
+        out = await real(sid, expect)
+        going[:] = ["tray"]
+        return out
+
+    m._upgrade = upgrade
+    await m.start()
+    await asyncio.sleep(0.15)
+    assert house.asked == ["kitchen"]
+    going.clear()
+    m._upgrade = real
+    await _finish(m)
+    assert house.asked == ["kitchen", "office"]
+
+
+# ─── a Windows or Mac house: all of the house first ───────────────────────
+
+
+def _waiting_choice() -> dict:
+    return {"pending": {"target": TARGET, "at": ua._now_iso(), "connected": []}}
+
+
+async def _go(target):
+    return "go"
+
+
+async def test_the_satellites_wait_for_the_windows_part() -> None:
+    house = _House("kitchen")
+    house.stored = _waiting_choice()
+    m = house.manager()
+    half = ["wait"]
+
+    async def host_half(since):
+        return half[0]
+
+    m.verdict, m.host_half = _go, host_half
+    task = asyncio.create_task(m.boot())
+    await asyncio.sleep(0.08)
+    assert house.asked == []
+    assert (await m.status())["hold"] == "host_update"
+    with pytest.raises(ua.Refused, match="Windows or Mac"):
+        await m.start()
+    half[0] = None
+    await asyncio.wait_for(task, 5)
+    assert house.asked == ["kitchen"]
+
+
+async def test_a_windows_part_that_fails_upgrades_nothing() -> None:
+    house = _House("kitchen")
+    house.stored = _waiting_choice()
+    m = house.manager()
+
+    async def failed(since):
+        return "failed"
+
+    m.verdict, m.host_half = _go, failed
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == []
+    assert house.stored["run"]["stop_reason"] == "host_part_failed"
+    assert "pending" not in house.stored
+
+
+@pytest.mark.parametrize(("card", "want"), [
+    ({"present": False}, None),
+    ({"present": True, "step_needed": False, "request": None}, None),
+    ({"present": True, "step_needed": True, "request": None}, "wait"),
+    ({"present": True, "step_needed": False, "request": {"id": "x"}}, "wait"),
+    ({"present": True, "step_needed": True, "result": {
+        "outcome": "declined", "kind": "windows", "at": "2999-01-01T00:00:00Z"}}, "failed"),
+    ({"present": True, "step_needed": True, "result": {
+        "outcome": "declined", "kind": "windows", "at": "2000-01-01T00:00:00Z"}}, "wait"),
+    ({"present": True, "step_needed": False, "setup": {
+        "result": "failed", "at": "2999-01-01T00:00:00Z"}}, "failed"),
+])
+async def test_what_the_windows_part_says(monkeypatch, card, want) -> None:
+    from domovoi import windows_side
+
+    async def state():
+        return card
+
+    monkeypatch.setattr(windows_side, "read_host_side", lambda: {"kind": "windows"})
+    monkeypatch.setattr(windows_side, "card_state", state)
+    assert await ua.host_half(ua._now_iso()) == want
+
+
+# ─── a git that does not answer is not a failed update ────────────────────
+
+
+async def test_a_git_hiccup_at_boot_is_waited_out(monkeypatch) -> None:
+    now = _real_house(monkeypatch)
+    now["head"] = None
+    assert await ua.after_update_verdict(TARGET) == "unknown"
+    now["head"], now["checkout"] = TARGET, "unknown"
+    assert await ua.after_update_verdict(TARGET) == "unknown"
+
+
+async def test_a_git_that_never_answers_is_said_as_that() -> None:
+    house = _House("kitchen")
+    house.stored = _waiting_choice()
+    m = house.manager()
+    m.house_wait_sec = 0.02
+
+    async def unknown(target):
+        return "unknown"
+
+    m.verdict = unknown
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.stored["run"]["stop_reason"] == "house_unknown" and house.asked == []
+
+
+@pytest.mark.parametrize(("answers", "why"), [(False, "house_unknown"), (True, "house_changed")])
+async def test_a_version_that_cannot_be_read_mid_run(answers, why) -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    run = {"sha": NEW}
+    house.sha = None
+
+    async def git():
+        return answers
+
+    m.git_answers = git
+    assert await m._check_house(run) == why
+
+
+async def test_an_uncommitted_file_appearing_is_not_another_version() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    run = {"sha": NEW}
+    house.sha = NEW + "-dirty"
+    assert await m._check_house(run) is None and run["sha"] == NEW + "-dirty"
+
+
+# ─── the tray's update, in its own process ────────────────────────────────
+
+
+@pytest.mark.parametrize(("state", "age", "want"), [
+    ("upgrading", 10, True), ("waiting", 10, False), ("upgrading", ua.MID_UPGRADE_MAX_SEC + 60, False),
+])
+async def test_the_tray_sees_an_upgrade_under_way(monkeypatch, state, age, want) -> None:
+    stored = _interrupted(NEW)
+    stored["run"]["items"] = [{"satellite_id": "kitchen", "state": state}]
+    stored["run"]["updated_at"] = (datetime.now(timezone.utc) - timedelta(seconds=age)).isoformat()
+
+    async def load():
+        return stored
+
+    monkeypatch.setattr(ua, "_db_load", load)
+    assert await ua.mid_upgrade_elsewhere() is want
+

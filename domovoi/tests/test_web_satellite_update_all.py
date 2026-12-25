@@ -117,6 +117,10 @@ SCENARIOS = {
     "update_one_press": _scenario(THREE, CHECK_FIRST + PULL),
     "update_no_satellites": _scenario(_plan(), CHECK_FIRST + PULL, **TWO_STEP),
     "update_older_server": _scenario(None, CHECK_FIRST + PULL, **TWO_STEP),
+    "stop_pressed": _scenario(_plan([OFFICE], run=_run("running")),
+                              "await h.click({ type: 'button', text: 'Stop' });"),
+    "stopping": _scenario(_plan([OFFICE], run={**_run("running"), "stopping": True})),
+    "held": _scenario({**_plan([KITCHEN]), "hold": "host_step"}),
     "update_member": _scenario(THREE, CHECK_FIRST + PULL, setup=_HOUSEHOLD + _OPTS.replace(_SETUP, ""), **TWO_STEP),
 }
 
@@ -226,3 +230,17 @@ def test_update_domovoi_waits_while_the_rooms_are_upgraded(driven) -> None:
     o = driven["running_behind"]
     assert "Domovoi can be updated again when this finishes." in o["card"]
     assert o["update_disabled"] is True
+
+
+def test_stop_is_offered_while_running_and_says_what_it_does(driven) -> None:
+    assert driven["stop_pressed"]["calls"] == ["POST /api/satellites/update-all/stop"]
+    o = driven["stopping"]
+    assert "Stopping: the one being upgraded now finishes first" in o["card"]
+    assert "Stop" not in o["buttons"]
+
+
+def test_no_button_while_the_windows_part_is_still_to_do(driven) -> None:
+    o = driven["held"]
+    assert "Upgrade all satellites" not in o["buttons"]
+    assert "Finish the Windows or Mac part" in o["card"]
+

@@ -9,6 +9,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
+  **Stop** lets the satellite being upgraded finish and starts no more. A
+  satellite that failed last time is tried last, so it can't hold up the
+  others. A run cut off by a power cut or restart is not carried on hours
+  later. On a Windows or Mac computer, the satellites wait for that part of
+  the update too, and nothing starts while Domovoi itself is being changed.
+
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps

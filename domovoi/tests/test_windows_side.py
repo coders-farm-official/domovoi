@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from domovoi import admin_auth, egress, git_version, self_restart, windows_side
+from domovoi import admin_auth, egress, git_version, satellite_update_all, self_restart, windows_side
 from domovoi.container_guard import freeze as container_freeze
 from domovoi.main import app as core_app
 
@@ -770,6 +770,11 @@ def linux(monkeypatch):
     monkeypatch.setattr(git_version, "current_sha", current_sha)
     monkeypatch.setattr(self_restart, "restart", restart)
     monkeypatch.setattr(windows_side, "_applied_sha", lambda: s["applied"])
+
+    async def mid_upgrade():
+        return s.get("mid_upgrade", False)
+
+    monkeypatch.setattr(satellite_update_all, "mid_upgrade_elsewhere", mid_upgrade)
     return s
 
 
@@ -789,6 +794,28 @@ async def test_the_pull_records_the_cores_commit_as_its_rollback_baseline(linux,
     monkeypatch.setattr(git_version, "pull", pull)
     r = await windows_side.linux_update()
     assert r["started"] and seen == ["a" * 40]
+
+
+@pytest.mark.asyncio
+async def test_the_tray_update_is_marked_while_it_runs(linux, monkeypatch) -> None:
+    """The core starts no satellite upgrade meanwhile."""
+    seen = []
+
+    async def pull():
+        seen.append(windows_side.linux_update_running())
+        linux["calls"].append("pull")
+        return linux["pull"]
+
+    monkeypatch.setattr(git_version, "pull", pull)
+    await windows_side.linux_update()
+    assert seen == [True] and windows_side.linux_update_running() is False
+
+
+@pytest.mark.asyncio
+async def test_the_tray_update_waits_for_a_satellite_mid_upgrade(linux) -> None:
+    linux["mid_upgrade"] = True
+    r = await windows_side.linux_update()
+    assert not r["ok"] and "satellite" in r["error"] and linux["calls"] == []
 
 
 @pytest.mark.asyncio

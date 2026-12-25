@@ -12852,6 +12852,25 @@
         }
       }
     },
+    "/api/satellites/update-all/stop": {
+      "post": {
+        "tags": [
+          "satellites"
+        ],
+        "summary": "Update All Stop",
+        "operationId": "update_all_stop_api_satellites_update_all_stop_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/satellites/update-all/after-update": {
       "post": {
         "tags": [
