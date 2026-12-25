@@ -140,6 +140,8 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     /// The wake claims of this session (``WakeClaim``): the listening thread
     /// opens and awaits them, the socket's thread answers them.
     let claims = WakeClaimBook()
+    /// Closes a reply the house never finishes (``ReplyWatch``).
+    let replyWatch: ReplyWatch
 
     /// Sleeps that `stop()`, Wi-Fi and "check now" wake.
     let waiter = NSCondition()
@@ -187,6 +189,7 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     /// fills with the real parts.
     public init(parts: RoomEngineParts) {
         self.parts = parts
+        replyWatch = ReplyWatch(now: parts.clock)
         models = RoomModels(directory: parts.directory.appendingPathComponent("models"), book: parts.store)
         sounds = RoomSounds(directory: parts.directory.appendingPathComponent("sounds"), store: parts.store)
         let muted = parts.store.muted
@@ -430,6 +433,8 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             $0.connectDone = nil
             $0.source = nil
         }
+        replyWatch.end()
+        replyWatch.beats = false
         parts.speaker.stop()
         parts.music.stop()
         let wasInCall: Bool = dropin.exclusive {

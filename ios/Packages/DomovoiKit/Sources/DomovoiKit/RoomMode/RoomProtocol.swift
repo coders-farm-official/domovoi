@@ -271,7 +271,10 @@ public enum RoomProtocol {
         /// knows it, and the room it is in; nil from an older core.
         case ready(
             features: Set<String>, roomID: String?, botName: String?, roomVoice: String?,
-            satelliteID: String? = nil, room: RoomPlace? = nil
+            satelliteID: String? = nil, room: RoomPlace? = nil,
+            /// `reply_beat_sec` is there: the house sends `reply_beat`
+            /// while a reply is open (``ReplyWatch``).
+            replyBeats: Bool = false
         )
         /// 1.5.0: an admin moved this phone to another room, or the room's
         /// `claim` changed (same room). The phone carries on, connected, in
@@ -279,6 +282,8 @@ public enum RoomProtocol {
         case room(RoomPlace?)
         case error(reason: String?, message: String?, code: String?)
         case pong
+        /// The house is still on the open reply (``ReplyWatch``).
+        case replyBeat
         case transcript(text: String)
         case responseStart(text: String?, sampleRate: Int)
         /// `ignored`: the core took the capture for background talk.
@@ -344,7 +349,8 @@ public enum RoomProtocol {
             }
             return .ready(
                 features: features, roomID: s("room_id"), botName: s("bot_name"), roomVoice: voice("room_voice"),
-                satelliteID: voice("satellite_id"), room: place(o["room"])
+                satelliteID: voice("satellite_id"), room: place(o["room"]),
+                replyBeats: (i("reply_beat_sec") ?? 0) > 0
             )
         case "room":
             return .room(place(o["room"]))
@@ -352,6 +358,8 @@ public enum RoomProtocol {
             return .error(reason: s("reason"), message: s("message"), code: s("code"))
         case "pong":
             return .pong
+        case "reply_beat":
+            return .replyBeat
         case "transcript":
             return .transcript(text: s("text") ?? "")
         case "response_start":

@@ -56,6 +56,9 @@ extension RoomEngine {
             l.ears = nil
         }
         while isRunning(run) {
+            // A reply the house never finished is closed here (every frame,
+            // and while a turn waits): ``closeStaleReply()``.
+            closeStaleReply()
             loadEarsIfWanted(l)
             // The words that loaded changed: a new hello says so (between
             // turns only).
@@ -479,6 +482,8 @@ extension RoomEngine {
         let started = parts.clock()
         let clockNow = parts.clock
         func clock() -> [String: Int] { ["sat_ms": Int(clockNow() - started), "backlog_ms": 0] }
+        // A reply closed by its deadline does not come back over this capture.
+        replyWatch.supersede()
         shared.withLock { s in
             s.captureMark = s.responseStarts
             s.captureUtt = utt
@@ -533,6 +538,7 @@ extension RoomEngine {
         defer { update { $0.micLive = false } }
         while isRunning(l.run) {
             // Mute is asked first: it wins over an end that lands with it.
+            closeStaleReply()
             if muted { return cancelledByMute() }
             if shared.withLock({ $0.endCaptureFor }) == utt {
                 m.endNow(.server)
@@ -621,6 +627,9 @@ extension RoomEngine {
     func awaitReply(_ l: RoomListening) -> Bool {
         let deadline = parts.clock() + Self.replyTimeoutMS
         while isRunning(l.run) && parts.clock() < deadline {
+            // The reply's own deadline (``ReplyWatch``) ends this wait too:
+            // the end is seen and the speaker let go, with no cooldown.
+            closeStaleReply()
             let (endSeen, isReady, call) = shared.withLock { ($0.responseEndSeen, $0.ready, $0.inCall) }
             let speaking = parts.speaker.active
             if endSeen && (!speaking || call) { return true }

@@ -225,14 +225,16 @@ extension RoomEngine {
 
     func onText(_ text: String) {
         switch RoomProtocol.parse(text) {
-        case let .ready(features, _, _, roomVoice, _, room):
-            onReady(features: features, roomVoice: roomVoice, room: room)
+        case let .ready(features, _, _, roomVoice, _, room, replyBeats):
+            onReady(features: features, roomVoice: roomVoice, room: room, replyBeats: replyBeats)
         case let .room(place):
             onRoom(place)
         case let .error(reason, _, code):
             onError(reason: reason, code: code)
         case .transcript, .pong, .other:
             break
+        case .replyBeat:
+            replyWatch.beat()
         case let .responseStart(_, rate):
             onResponseStart(rate)
         case let .responseEnd(interrupted, followup, ignored):
@@ -276,7 +278,8 @@ extension RoomEngine {
         }
     }
 
-    func onReady(features: Set<String>, roomVoice: String?, room: RoomPlace? = nil) {
+    func onReady(features: Set<String>, roomVoice: String?, room: RoomPlace? = nil, replyBeats: Bool = false) {
+        replyWatch.beats = replyBeats
         store.setApprovedOnce()
         // Accepted: the server decides the room from now on, so the room
         // code's `in=` is asked for no more.
@@ -361,6 +364,7 @@ extension RoomEngine {
         // Any other error during a turn ends it, as a Pi treats it, so the
         // listening thread never waits for a reply that is not coming — and
         // the next wake waits out the cooldown.
+        replyWatch.end()
         shared.withLock { s in
             s.quietNextWake = true
             s.acceptingAudio = false
@@ -371,19 +375,22 @@ extension RoomEngine {
     }
 
     func onResponseStart(_ rate: Int) {
-        shared.withLock { s in
-            s.responseStarts += 1
-            s.pendingMusic = nil
-            s.callTrack = false
-            s.acceptingAudio = true
-            s.responseEndSeen = false
+        replyWatch.begin(sampleRate: rate) {
+            shared.withLock { s in
+                s.responseStarts += 1
+                s.pendingMusic = nil
+                s.callTrack = false
+                s.acceptingAudio = true
+                s.responseEndSeen = false
+            }
+            parts.music.stop()
+            parts.speaker.begin(sampleRate: rate, call: false)
         }
-        parts.music.stop()
-        parts.speaker.begin(sampleRate: rate, call: false)
         update { $0.musicPlaying = false }
     }
 
     func onResponseEnd(interrupted: Bool, expectFollowup: Bool, ignored: Bool) {
+        replyWatch.end()
         // The end of a reply from before the capture now open (an
         // announcement the person spoke over): its audio is over, this
         // turn's wait for its own reply is not (the Pi's `_turn_mark`).
@@ -406,8 +413,44 @@ extension RoomEngine {
     /// The core's audio: a reply's speech while one is on, else the other
     /// room's voice during a drop-in once the call's track is open.
     func onAudio(_ bytes: Data) {
+        let (call, capturing) = shared.withLock { ($0.inCall, $0.phase == .capturing) }
+        // Audio that comes after the deadline reopens the speaker, but never
+        // over a capture (that audio is dropped: ``ReplyWatch/reopen(start:)``).
+        if !call && !capturing {
+            replyWatch.reopen { rate in
+                shared.withLock { s in
+                    s.acceptingAudio = true
+                    s.responseEndSeen = false
+                }
+                parts.speaker.begin(sampleRate: rate, call: false)
+            }
+        }
+        // In a call the other room's audio would count for a reply.
+        if !call { replyWatch.audio() }
         let take = shared.withLock { $0.acceptingAudio || ($0.inCall && $0.callTrack) }
         if take { parts.speaker.write(bytes) }
+    }
+
+    /// A reply the house stopped sending is closed: what came of it plays
+    /// out, the speaker is let go and the wake word is listened for again.
+    /// Nothing is shown or said, and no cooldown is set (as on Android).
+    /// Called from the listening thread (every frame, and while it waits).
+    func closeStaleReply() {
+        let (call, onCallTrack) = shared.withLock { ($0.inCall, $0.callTrack) }
+        // The speaker on a call's own track is not a reply's to close.
+        if onCallTrack { return }
+        replyWatch.expire(backlog: !call && parts.speaker.backlog) {
+            shared.withLock { s in
+                s.acceptingAudio = false
+                // A capture open now, or a reply older than the latest
+                // capture: that turn's wait is for its own reply, not this one.
+                if s.phase != .capturing && s.responseStarts != s.captureMark {
+                    s.expectFollowup = false
+                    s.responseEndSeen = true
+                }
+            }
+            parts.speaker.end()
+        }
     }
 
     func onMusicStart(_ url: String?) {
@@ -553,6 +596,8 @@ extension RoomEngine {
     }
 
     func sessionEnded() {
+        replyWatch.end()
+        replyWatch.beats = false
         let closed: RoomOneShot<Bool>? = shared.withLock { s in
             s.socket = nil
             s.ready = false

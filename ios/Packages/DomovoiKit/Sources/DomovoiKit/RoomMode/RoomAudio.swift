@@ -27,6 +27,9 @@ public protocol RoomSpeaking: AnyObject, Sendable {
     /// True from ``begin(sampleRate:call:)`` until the last frame has played
     /// (or ``stop()``).
     var active: Bool { get }
+    /// Audio that has arrived and not yet played (a reply's deadline starts
+    /// when it has: ``ReplyWatch``).
+    var backlog: Bool { get }
     /// What runs when the speaker has played out (or was stopped while it
     /// played): when the room may listen again.
     func bind(onIdle: @escaping @Sendable () -> Void)
@@ -76,6 +79,11 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
     }
 
     public var active: Bool { state.withLock { $0.playing } }
+
+    /// Scheduled and not yet played. What is held back for the 150 ms
+    /// prebuffer is not: it waits for more from the house, not for the
+    /// speaker, so a stalled reply's first words do not hold its deadline off.
+    public var backlog: Bool { state.withLock { $0.playing && !$0.ended && $0.outstanding > 0 } }
 
     public func bind(onIdle: @escaping @Sendable () -> Void) {
         state.withLock { $0.onIdle = onIdle }
