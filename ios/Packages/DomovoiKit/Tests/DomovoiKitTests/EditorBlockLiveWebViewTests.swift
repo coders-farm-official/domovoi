@@ -243,7 +243,19 @@ final class EditorBlockLiveWebViewTests: XCTestCase {
         configuration.userContentController.remove(list)
         let after = await eval(web, "1")
         XCTAssertNotNil(after, "the page still answers after the rule is lifted")
-        for channel in ["probeFetch", "probeXhr", "probeWs"] { _ = await eval(web, "\(channel)('open')", within: 8) }
+        // Fetch and XHR first, and let their responses finish before the
+        // socket opens. A WebSocket opened while an HTTP request to the same
+        // host and port is still in flight fails at once (readyState 3, close
+        // 1006) without ever reaching the listener. That is true with no rule
+        // list at all on macOS 26's WebKit, so it says nothing about the lift.
+        for channel in ["probeFetch", "probeXhr"] { _ = await eval(web, "\(channel)('open')", within: 8) }
+        await waitUntil(15) { server.arrived("fetch") >= 1 && server.arrived("xhr") >= 1 }
+        for _ in 0..<150 {
+            let done = await eval(web, "window.results.fetch === 'arrived' && window.results.xhr === 'arrived'")
+            if done == "1" || done == "true" { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        _ = await eval(web, "probeWs('open')", within: 8)
         await waitUntil(15) {
             server.arrived("fetch") >= 1 && server.arrived("xhr") >= 1 && server.arrived("ws") >= 1
         }
