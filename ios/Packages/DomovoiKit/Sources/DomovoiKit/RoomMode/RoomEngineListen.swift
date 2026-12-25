@@ -23,6 +23,8 @@ final class RoomListening {
     /// ``RoomEngine/Shared/muteCount`` when the turn in hand began: a Mute
     /// since then ends it, though the phone was unmuted again.
     var mutes = 0
+    /// The drop-in relay's Mute count was taken for the call in hand.
+    var inCallSeen = false
     /// The levels (dBFS) of the last frames heard while listening, newest
     /// last: what a wake claim's floor is made of (``WakeClaim/floorDbfs(_:)``).
     var preWake: [Double] = []
@@ -113,10 +115,16 @@ extension RoomEngine {
             if status.micBlocked != blocked { update { $0.micBlocked = blocked } }
             do {
                 if inCall {
+                    // A call began: a Mute since is a mute for its relay.
+                    if !l.inCallSeen {
+                        l.inCallSeen = true
+                        l.mutes = shared.withLock { $0.muteCount }
+                    }
                     if let heard = try callFrame(l, n), let ears = l.ears {
                         try callCommand(l, ears, wakeScore: heard.score, wakeWord: heard.word)
                     }
                 } else if let ears = l.ears {
+                    l.inCallSeen = false
                     if try listenFrame(l, n, ears) { try turn(l, ears, firstTrigger: "wake_word") }
                 } else {
                     idleFrame()
@@ -235,7 +243,10 @@ extension RoomEngine {
     /// A whole turn from the wake: acknowledge, capture, reply, follow-ups.
     func turn(_ l: RoomListening, _ ears: any RoomEars, firstTrigger: String) throws {
         let wokeAt = parts.clock()
-        l.mutes = shared.withLock { $0.muteCount }
+        l.mutes = shared.withLock { s in
+            s.inTurn = true
+            return s.muteCount
+        }
         // Taken once: a wake's score and word are about the capture right
         // after it.
         let wakeScore = l.wakePeak
@@ -246,6 +257,7 @@ extension RoomEngine {
         defer {
             l.gates?.reset()
             l.preWake.removeAll(keepingCapacity: true)
+            shared.withLock { $0.inTurn = false }
         }
         // A call is opening or open (its `dropin_start` came first): this
         // wake is no ordinary turn. No claim, no greeting, no chime, no
@@ -337,17 +349,22 @@ extension RoomEngine {
             }
             let n = l.mic.read(&l.frame)
             if n <= 0 {  // muted (RoomMic.mutedRead), or the mic failed
-                if canCancel && (n == RoomMic.mutedRead || muted) { reason = WakeClaim.muted }
-                break
-            }
-            // Muted since the read: no audio frame follows the mute (the
-            // stream says why it stopped, as for a mute at the read).
-            if muted {
-                if canCancel { reason = WakeClaim.muted }
+                if canCancel && (n == RoomMic.mutedRead || muteHit(l)) { reason = WakeClaim.muted }
                 break
             }
             noteFrame()
-            if !sendAudio(l.frame, n) { break }
+            // Muted since the read (or since this turn began, though unmuted
+            // again): no audio frame follows the mute. The check and the send
+            // are one step under ``RoomEngine/sendLock``, and so are
+            // ``RoomEngine/setMuted(_:)``'s set and its cancel, so none
+            // follows the cancel. The stream says why it stopped, as for a
+            // mute at the read.
+            let sent = sendAudio(l.frame, n, mutes: l.mutes)
+            if sent == .muted {
+                if canCancel { reason = WakeClaim.muted }
+                break
+            }
+            if sent == .failed { break }
             let speech = (try? ears.isSpeech(l.slice(n))) ?? false
             if let ended = stream.sent(isSpeech: speech, kept: claims.kept) {
                 reason = ended
@@ -504,8 +521,13 @@ extension RoomEngine {
         let started = parts.clock()
         let clockNow = parts.clock
         func clock() -> [String: Int] { ["sat_ms": Int(clockNow() - started), "backlog_ms": 0] }
-        // A reply closed by its deadline does not come back over this capture.
+        // A reply closed by its deadline does not come back over this capture,
+        // and one that late audio reopened (no new `response_start`) is let go.
         replyWatch.supersede()
+        if replyWatch.abandonReopened() {
+            shared.withLock { $0.acceptingAudio = false }
+            parts.speaker.stop()
+        }
         shared.withLock { s in
             s.captureMark = s.responseStarts
             s.captureUtt = utt
@@ -602,10 +624,16 @@ extension RoomEngine {
             let step = m.onFrame(isSpeech: speech)
             if step.resumeBefore { send(m.resumePayload(frame: step.resumeFrame, clock: clock())) }
             // Muted since the read: this frame is not sent (a cancel is).
-            if step.sendAudio && muteHit(l) { return cancelledByMute() }
-            if step.sendAudio && !sendAudio(l.frame, n) {
-                shared.withLock { $0.captureUtt = nil }
-                return .dropped
+            // (Under ``RoomEngine/sendLock``: a Mute that lands now is a
+            // cancel with no frame after it. The cancel is this thread's.)
+            if step.sendAudio {
+                switch sendAudio(l.frame, n, mutes: l.mutes) {
+                case .sent: break
+                case .muted: return cancelledByMute()
+                case .failed:
+                    shared.withLock { $0.captureUtt = nil }
+                    return .dropped
+                }
             }
             if step.pauseAfter { send(m.pausePayload(ack: ack, clock: clock())) }
             if step.abandoned {
@@ -675,10 +703,18 @@ extension RoomEngine {
         // No call audio, and no call wake, before the core's `ready`.
         guard ready else { return nil }
         if phase != .call { setPhase(.call) }
-        // Muted since the read: no call audio follows the mute.
-        if muted { return nil }
         update { if !$0.micLive { $0.micLive = true } }
-        sendAudio(l.frame, n)
+        // Muted since the read, or Mute was tapped since the call began (or
+        // since the last frame: the phone is unmuted again and relays on):
+        // this frame is not relayed, none follows a mute.
+        if muteHit(l) {
+            l.mutes = shared.withLock { $0.muteCount }
+            return nil
+        }
+        if sendAudio(l.frame, n, mutes: l.mutes) == .muted {
+            l.mutes = shared.withLock { $0.muteCount }
+            return nil
+        }
         guard let ears = l.ears, let scores = try ears.wakeScores(l.slice(n)) else { return nil }
         let g = wakeGates(l)
         guard let i = g.heard(scores) else { return nil }

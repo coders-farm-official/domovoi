@@ -28,6 +28,9 @@ final class ReplyWatch: @unchecked Sendable {
         var beats = false
         var open = false
         var givenUp = false
+        /// Open again only because audio came after the deadline (no new
+        /// `response_start`).
+        var reopened = false
         var rate = 0
         var lastAt: Int64 = 0
         var audioAt: Int64 = 0
@@ -51,6 +54,7 @@ final class ReplyWatch: @unchecked Sendable {
         state.withLock { s in
             s.open = true
             s.givenUp = false
+            s.reopened = false
             s.rate = sampleRate
             s.lastAt = now()
             s.audioAt = s.lastAt
@@ -86,6 +90,20 @@ final class ReplyWatch: @unchecked Sendable {
         state.withLock { s in
             s.open = false
             s.givenUp = false
+            s.reopened = false
+        }
+    }
+
+    /// A capture is starting: a reply that is open again only because late
+    /// audio came after its deadline (no new `response_start`) is let go
+    /// (true), so it does not play over the capture. A reply the house
+    /// opened with a `response_start` is not touched.
+    func abandonReopened() -> Bool {
+        state.withLock { s in
+            guard s.open, s.reopened else { return false }
+            s.open = false
+            s.reopened = false
+            return true
         }
     }
 
@@ -106,6 +124,7 @@ final class ReplyWatch: @unchecked Sendable {
             if t - s.lastAt < limit && t - s.audioAt < Self.noAudioMaxMS { return false }
             s.open = false
             s.givenUp = true
+            s.reopened = false
             close()
             return true
         }
@@ -118,6 +137,7 @@ final class ReplyWatch: @unchecked Sendable {
             guard s.givenUp else { return }
             s.open = true
             s.givenUp = false
+            s.reopened = true
             s.lastAt = now()
             s.audioAt = s.lastAt
             start(s.rate)

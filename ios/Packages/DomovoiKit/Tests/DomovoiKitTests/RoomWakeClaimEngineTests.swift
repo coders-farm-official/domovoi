@@ -1284,9 +1284,18 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
         socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"owner"}"#)
         // The acknowledgement's frames, and a few of the command: then held.
+        // `playAndDrop` reads a varying number of frames while the chime plays,
+        // so the frames are let through one at a time until the capture's
+        // audio is on its way (never a fixed count).
         r.source.release(RoomEngine.ackTailFrames + 10)
-        waitFor("utterance_start") { socket.first("utterance_start") != nil }
-        waitFor("audio on its way") { socket.binaries >= 3 }
+        waitFor("utterance_start") {
+            if socket.first("utterance_start") == nil { r.source.release(1) }
+            return socket.first("utterance_start") != nil
+        }
+        waitFor("audio on its way") {
+            if socket.binaries < 3 { r.source.release(1) }
+            return socket.binaries >= 3
+        }
         waitFor("the mic stalled") { r.source.stalled }
         if opening {
             openingCall(socket, r)

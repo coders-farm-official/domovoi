@@ -413,10 +413,14 @@ extension RoomEngine {
     /// The core's audio: a reply's speech while one is on, else the other
     /// room's voice during a drop-in once the call's track is open.
     func onAudio(_ bytes: Data) {
-        let (call, capturing) = shared.withLock { ($0.inCall, $0.phase == .capturing) }
+        let (call, quiet) = shared.withLock { s in
+            (s.inCall, s.inTurn || (s.phase != .listening && s.phase != .speaking))
+        }
         // Audio that comes after the deadline reopens the speaker, but never
-        // over a capture (that audio is dropped: ``ReplyWatch/reopen(start:)``).
-        if !call && !capturing {
+        // while a turn is in hand (claim wait, greeting, a quiet stream,
+        // capture, the wait for its reply) or a call opens: that audio is
+        // dropped (``ReplyWatch/reopen(start:)``).
+        if !call && !quiet && !callOpening {
             replyWatch.reopen { rate in
                 shared.withLock { s in
                     s.acceptingAudio = true

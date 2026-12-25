@@ -77,6 +77,10 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         /// How many times Mute was tapped on: a turn that began before one is
         /// over, though the phone was unmuted again (``RoomEngine/muteHit(_:)``).
         var muteCount = 0
+        /// A wake's turn is in hand (claim wait, greeting, capture, wait for
+        /// the reply): late audio of a reply closed by its deadline does not
+        /// reopen the speaker meanwhile.
+        var inTurn = false
         var captureUtt: Int?
         var endCaptureFor: Int?
         /// One turn per wake word (``WakeClaim``): the room says `claim`
@@ -147,6 +151,10 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     let claims = WakeClaimBook()
     /// Closes a reply the house never finishes (``ReplyWatch``).
     let replyWatch: ReplyWatch
+    /// Held across "check Mute, then send an audio frame" and across "set
+    /// Mute, then send its cancel", so no audio frame follows the cancel.
+    /// Taken before ``shared``, never inside it.
+    let sendLock = NSLock()
     /// Package-test seams: run on the listening thread at one point of a
     /// turn, so a test can land a mute or a call at exactly that point. Both
     /// nil in production.
@@ -504,12 +512,14 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         // it sends (``RoomEngine/quietListen(_:_:claim:decision:)``,
         // ``RoomEngine/callFrame(_:_:)``, ``RoomEngine/capture(_:_:trigger:ack:wakeMS:preSpeech:wakeScore:wakeWord:claim:inCallCommand:)``),
         // so no audio frame follows the cancel that tells the house of it.
+        store.setMuted(on)
+        sendLock.lock()
         shared.withLock { s in
             s.muted = on
             if on { s.muteCount += 1 }
         }
-        store.setMuted(on)
         if on { muteQuietStream() }
+        sendLock.unlock()
         update {
             $0.muted = on
             if on { $0.micLive = false }
@@ -615,19 +625,33 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     }
 
     /// One frame of PCM16, little-endian, as the core reads it.
+    /// `mutes`: the turn's (or call's) Mute count, when it has one: a Mute
+    /// since then is a mute here too, though the phone is unmuted again.
+    /// Muted, nothing is sent and the answer says so (``AudioSend/muted``):
+    /// its caller treats it as it treats its own mute path, whose cancel is
+    /// already on its way (the check is not a failure, so `capture()` does not
+    /// drop the turn without a cancel).
     @discardableResult
-    func sendAudio(_ frame: [Int16], _ n: Int) -> Bool {
+    func sendAudio(_ frame: [Int16], _ n: Int, mutes: Int? = nil) -> AudioSend {
+        sendLock.lock()
+        defer { sendLock.unlock() }
         // Never before the core's `ready`: no audio goes to a socket the core
         // has not accepted, a call or a turn.
-        guard let socket = shared.withLock({ $0.ready ? $0.socket : nil }) else { return false }
+        let (socket, muted): ((any RoomSocket)?, Bool) = shared.withLock { s in
+            (s.ready ? s.socket : nil, s.muted || (mutes.map { $0 != s.muteCount } ?? false))
+        }
+        if muted { return .muted }
+        guard let socket else { return .failed }
         var bytes = [UInt8](repeating: 0, count: n * 2)
         for i in 0..<n {
             let v = UInt16(bitPattern: frame[i])
             bytes[2 * i] = UInt8(v & 0xFF)
             bytes[2 * i + 1] = UInt8(v >> 8)
         }
-        return socket.sendBinary(Data(bytes))
+        return socket.sendBinary(Data(bytes)) ? .sent : .failed
     }
+
+    enum AudioSend { case sent, failed, muted }
 
     /// A reply arriving or playing (a call's own track is not one).
     func replyPlaying() -> Bool {

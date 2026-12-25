@@ -83,7 +83,22 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
     /// Scheduled and not yet played. What is held back for the 150 ms
     /// prebuffer is not: it waits for more from the house, not for the
     /// speaker, so a stalled reply's first words do not hold its deadline off.
-    public var backlog: Bool { state.withLock { $0.playing && !$0.ended && $0.outstanding > 0 } }
+    ///
+    /// Bounded by the expected play-out (the same arithmetic as ``end()``'s
+    /// backstop): an interruption or a media-services reset can leave the
+    /// output's `played` callbacks never running, and a backlog that never
+    /// drains would hold the reply's deadline off for ever.
+    public var backlog: Bool {
+        let t = now()
+        return state.withLock { s in
+            guard s.playing, !s.ended, s.outstanding > 0 else { return false }
+            let lengthMS = s.scheduledSamples * 1000 / Int64(max(1, s.rate))
+            return t < s.startedAtMS + lengthMS + Self.playoutSlackMS
+        }
+    }
+
+    /// Past what was scheduled, how long the output is given to say it played.
+    static let playoutSlackMS: Int64 = 2_000
 
     public func bind(onIdle: @escaping @Sendable () -> Void) {
         state.withLock { $0.onIdle = onIdle }
@@ -152,7 +167,7 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
                 s.ended = true
                 let lengthMS = s.scheduledSamples * 1000 / Int64(max(1, s.rate))
                 let left = max(0, s.startedAtMS + lengthMS - now())
-                return (s.outstanding == 0, left + 2_000)
+                return (s.outstanding == 0, left + Self.playoutSlackMS)
             }
             if idle {
                 finish(g)

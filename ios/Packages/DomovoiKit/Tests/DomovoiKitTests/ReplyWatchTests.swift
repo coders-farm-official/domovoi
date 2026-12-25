@@ -139,4 +139,25 @@ final class ReplyWatchTests: XCTestCase {
         XCTAssertTrue(room.at(room.clock.withLock { $0 } + ReplyWatch.staleMS))
         XCTAssertEqual(2, room.closed)
     }
+
+    func testAReplyOpenedAgainByLateAudioIsLetGoWhenACaptureStarts() {
+        let room = Room()
+        room.start()
+        room.at(ReplyWatch.staleMS)
+        room.watch.reopen { _ in }
+        XCTAssertTrue(room.watch.abandonReopened())
+        XCTAssertFalse(room.at(1_000_000), "no longer watched")
+        XCTAssertFalse(room.watch.abandonReopened(), "once")
+    }
+
+    func testAReplyTheHouseOpenedIsNotLetGoByACapture() {
+        let room = Room()
+        room.start()
+        XCTAssertFalse(room.watch.abandonReopened())
+        room.at(ReplyWatch.staleMS)
+        room.watch.reopen { _ in }
+        room.start()
+        XCTAssertFalse(room.watch.abandonReopened(), "a new response_start made it the house's again")
+        XCTAssertTrue(room.at(room.clock.withLock { $0 } + ReplyWatch.staleMS))
+    }
 }

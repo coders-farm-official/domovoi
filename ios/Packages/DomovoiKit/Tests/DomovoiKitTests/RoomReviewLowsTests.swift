@@ -101,7 +101,7 @@ extension RoomReplyDeadlineTests {
 
     // MARK: - a call opening between the wake and the turn
 
-    private static func openingCall(_ socket: FakeRoomSocket, _ engine: RoomEngine) {
+    static func openingCall(_ socket: FakeRoomSocket, _ engine: RoomEngine) {
         engine.shared.withLock { $0.acceptingAudio = true }
         socket.say(#"{"type":"dropin_start","peer_room":"den","peer_label":"Den","audio_sample_rate":16000,"full_duplex":true,"await_ready":true}"#)
     }

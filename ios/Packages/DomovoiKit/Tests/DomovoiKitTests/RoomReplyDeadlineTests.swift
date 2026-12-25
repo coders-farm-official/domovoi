@@ -44,7 +44,7 @@ final class RoomReplyDeadlineTests: XCTestCase {
 
     func rig<Source: RoomPCMSource & Sendable>(
         ready: String, source: Source, clock: @escaping @Sendable () -> Int64 = RoomClock.monotonicMS,
-        store given: (any RoomKeeping)? = nil
+        store given: (any RoomKeeping)? = nil, output: any RoomSpeakerOutput = RoomSilentSpeakerOutput()
     ) -> Rig {
         let store: any RoomKeeping = given ?? InMemoryRoomStore(
             enrolment: RoomEnrolment(coreURL: "http://192.168.1.30:6370", fingerprint: core.fingerprint, roomID: "kitchen", roomLabel: "Kitchen"),
@@ -63,7 +63,7 @@ final class RoomReplyDeadlineTests: XCTestCase {
             store: store, ears: FakeRoomEarsLoader(), pcm: { source }, device: FixedRoomDeviceFacts(), directory: dir,
             acquireMic: { {} }, micRefusal: { nil },
             http: http, transport: transport, wifi: FakeRoomWifi(),
-            speaker: RoomSpeaker(output: RoomSilentSpeakerOutput()), clips: clips, music: FakeRoomMusic(),
+            speaker: RoomSpeaker(output: output, now: clock), clips: clips, music: FakeRoomMusic(),
             echoCanceller: true, wakeWordsMax: 5, clock: clock, claimWaitMS: 30_000
         ))
         engines.append(engine)
