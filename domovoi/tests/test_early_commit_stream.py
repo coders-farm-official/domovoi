@@ -98,6 +98,7 @@ def test_ready_lists_end_capture(commit_on) -> None:
         ready = _hello(ws)
     assert list(CORE_FEATURES) == [
         "speech_pause", "end_capture", "music_failed", "health", "log_push",
+        "problem_report",
     ]
     # This hello carries no pairing token: the two features that write for
     # the room (health, log_push) are listed only to an authenticated one.

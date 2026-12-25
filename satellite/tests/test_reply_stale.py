@@ -33,6 +33,13 @@ def _sat(*, beats: bool = True, frames: tuple = (START, CHUNK), prebuffer_sec: f
     return sat
 
 
+@pytest.fixture(autouse=True)
+def problems(monkeypatch, tmp_path):
+    path = tmp_path / "problems.json"
+    monkeypatch.setattr(client, "PROBLEMS_PATH", path)
+    return path
+
+
 def _later(seconds: float) -> float:
     return time.monotonic() + seconds
 
@@ -44,7 +51,7 @@ def _listening(sat) -> bool:
         sat.response_done.is_set() or sat._post_playback_state == "idle")
 
 
-def test_a_reply_that_never_ends_is_closed_after_the_deadline():
+def test_a_reply_that_never_ends_is_closed_after_the_deadline(problems):
     sat = _sat()
     played = queued_audio(sat)
     assert not sat._close_stale_reply(_later(client.REPLY_STALE_SEC - 2))
@@ -53,6 +60,7 @@ def test_a_reply_that_never_ends_is_closed_after_the_deadline():
     assert _listening(sat)
     assert played, "the audio that came was queued"
     assert not sat._close_stale_reply(_later(1000)), "closed once"
+    assert [e["code"] for e in json.loads(problems.read_text())] == ["reply_stalled"]
 
 
 def test_a_reply_with_no_audio_at_all_releases_at_once():

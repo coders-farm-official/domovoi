@@ -67,6 +67,7 @@ from satellite import (
     mic_dsp,
     net_settings,
     pc_engine,
+    problem_ring,
     remote_config,
     sound_sync,
     support_shell,
@@ -331,6 +332,17 @@ MISMATCH_TEXT = (
 # root logger in main(), switched by the session lifecycle.
 LOG_SPOOL = log_spool.LogSpool(CONFIG_DIR / "log-spool.txt")
 LOG_SPOOL_HANDLER = log_spool.SpoolHandler(LOG_SPOOL)
+# The red lights the house can't see (satellite/problem_ring.py), sent to a
+# house that lists `problem_report`.
+PROBLEMS_PATH = CONFIG_DIR / "problems.json"
+
+
+def _note_problem(sat: Any, code: str) -> None:
+    """Keep one of this unit's own problems, and send it now if it can."""
+    problem_ring.add(PROBLEMS_PATH, code)
+    send = getattr(sat, "_send_problems", None)
+    if send is not None:
+        send()
 # The last-breath record (satellite/health.py): written every ten minutes
 # and before anything this process does to itself, carried in the next
 # life's hello as `prev_health`.
@@ -2758,6 +2770,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # unit on the dashboard instead of only on the ring; it is
             # worth doing and it is not this hotfix.
             _setup_status("no-microphone")
+            _note_problem(self, "no_microphone")
             log.error(
                 "could not open the microphone (%s): %s. Check the mic array "
                 "is plugged in and powered — `%s -m satellite.client "
@@ -4986,6 +4999,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             last.note_action("wifi_mismatch", f"{kind}: {words}")
         # Red, not the no-server orange: this one needs the router changed.
         _setup_status("join-failed")
+        _note_problem(self, "wifi_join_failed")
 
     def _wifi_mismatch_clear(self, why: str) -> None:
         if self._wifi_mismatch is None:
@@ -5739,6 +5753,24 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self._last_health.note_offline(entry)
         self._health_write()
 
+    def _send_problems(self) -> None:
+        """What `problems.json` holds, to a house that asks for it. An older
+        one is sent nothing (it would answer `error`), and it is kept."""
+        try:
+            if "problem_report" not in getattr(self, "_core_features", frozenset()):
+                return
+            events = problem_ring.take(PROBLEMS_PATH)
+            if not events:
+                return
+            queued = False
+            try:
+                queued = self._emit_text({"type": "problem_report", "events": events})
+            finally:
+                if not queued:
+                    problem_ring.put_back(PROBLEMS_PATH, events)
+        except Exception:  # noqa: BLE001 — a diagnostic stops nothing
+            log.debug("problem report not sent", exc_info=True)
+
     def _on_core_accepted_health(self) -> None:
         """`ready` arrived: the previous life's record is delivered, the
         spool goes to a core that takes it, and live pushes start.
@@ -5751,6 +5783,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._prev_health = None
             if self._last_health is not None:
                 self._last_health.clear_previous()
+        self._send_problems()
         if "log_push" in self._core_features:
             chunks = LOG_SPOOL.drain()
             for piece in chunks:
@@ -7376,6 +7409,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                             )
                             self._stop_music()
                             self._drain_mic()
+                            _note_problem(self, "unreachable_at_wake")
                             # A room whose server changed says THAT (no
                             # network advice), every time it is asked.
                             if not (self._server_changed_fp and self._say_server_changed()):
@@ -8080,6 +8114,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     self._arm_reply_deadline()
                     sent_noisy = self._emit_text({"type": "noisy_capture"})
                     if not sent_noisy:
+                        # A house that got the frame records this itself.
+                        _note_problem(self, "too_loud")
                         self._reply_wait_since = None
                     return sent_noisy
 
@@ -8290,6 +8326,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self._drain_playback_q()
         self.playback_active.clear()
         self._post_playback_state = None
+        _note_problem(self, "no_reply")
         clip = _resolve_sound(NO_ANSWER_CLIP)
         if clip.is_file():
             # Shows the error ring while it plays, then idle.
@@ -9196,6 +9233,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # undiagnosable without a keyboard it has no port for.
             self.fatal_error = f"wake-word model {self._wake_word!r}: {e}"
             _setup_status("startup-failed")
+            _note_problem(self, "startup_failed")
             self.shutdown_event.set()
             # And poke the ASYNCIO side, which is the half that is asleep.
             # `shutdown_event` is a threading.Event; the only thing waiting
@@ -9471,7 +9509,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             "closing it and listening for the wake word again",
             now - self._reply_frame_at,
         )
-        self._record_reply_stalled()
+        _note_problem(self, "reply_stalled")
         self._reply_open, self._reply_given_up = False, True
         if self._prebuffer_active:
             self._flush_prebuffer()
@@ -9495,12 +9533,6 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 self._settle_ring()
             self.response_done.set()
         return True
-
-    def _record_reply_stalled(self) -> None:
-        """HOOK (problem report, PR #279): record "the server stopped
-        part-way through a reply" for the dashboard's Last problem once the
-        satellite's problem ring is in this tree (its `no_reply` code).
-        Until then the log line above is the record."""
 
     def _handle_binary_frame(self, msg: bytes) -> None:
         """Receiver side: one binary frame — a reply's audio at the rate
@@ -11516,6 +11548,7 @@ class CaptureRateCorrector:
         # The ring is the surface a customer will actually see. Solid red:
         # this unit is deaf until its USB link is fixed.
         _setup_status("startup-failed")
+        problem_ring.add(PROBLEMS_PATH, "startup_failed")
 
 
 

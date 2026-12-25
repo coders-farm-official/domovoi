@@ -289,12 +289,14 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
-          "log_push"
+          "log_push",
+          "problem_report"
         ]
       },
       "expect": {
@@ -516,12 +518,14 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
           "log_push",
+          "problem_report",
           "mic_dsp"
         ]
       },
@@ -756,12 +760,14 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
-          "log_push"
+          "log_push",
+          "problem_report"
         ]
       },
       "expect": {
@@ -1000,12 +1006,14 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
-          "log_push"
+          "log_push",
+          "problem_report"
         ]
       },
       "expect": {
@@ -1234,12 +1242,14 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
           "log_push",
+          "problem_report",
           "room_display"
         ],
         "room_voice": null

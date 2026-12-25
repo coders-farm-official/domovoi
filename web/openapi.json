@@ -12132,6 +12132,49 @@
         }
       }
     },
+    "/api/satellites/{satellite_id}/problems": {
+      "get": {
+        "tags": [
+          "rooms"
+        ],
+        "summary": "Satellite Problems",
+        "description": "What went wrong between a satellite and the house lately. Admin.",
+        "operationId": "satellite_problems_api_satellites__satellite_id__problems_get",
+        "parameters": [
+          {
+            "name": "satellite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Satellite Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Satellite Problems Api Satellites  Satellite Id  Problems Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/rooms/{room_id}": {
       "patch": {
         "tags": [
