@@ -28,7 +28,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.window.core.layout.WindowWidthSizeClass
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.net.decode
 import com.domovoi.app.net.rememberApi
 import com.domovoi.app.ui.components.ConfirmDialog
@@ -243,7 +243,7 @@ fun CalendarScreen() {
     }
 
     if (compact && selected != null) {
-        ModalBottomSheet(
+        CallSheet(
             onDismissRequest = { selectedId = null },
             containerColor = Domovoi.colors.raised,
         ) {

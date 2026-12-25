@@ -395,9 +395,10 @@ def test_a_report_takes_only_an_id_a_time_and_a_listed_code():
         {"id": 4, "code": "too_loud", "at": float("nan")},
         {"id": 5, "code": "too_loud", "at": 10**300},
         {"id": 6, "code": "startup_failed", "at": 0},   # no clock: 1970
+        {"id": 7, "code": "no_reply", "at": now - 31 * 86400},   # honest, old
     ]
     rows, refused = link_history._check_report(_app(), "den", events, None)
-    assert refused == [2, 3]
+    assert refused == [2, 3, 7]
     assert [(r["id"], r["reason"]) for r in rows] == [
         (1, "no_reply"), (4, "too_loud:clock"), (5, "too_loud:clock"),
         (6, "startup_failed:clock")]
@@ -793,6 +794,33 @@ def test_a_failing_close_record_never_stops_the_teardown(monkeypatch):
 
     monkeypatch.setattr(link_history, "note_close", _boom)
     _session()._note_close(1006)
+
+
+def test_a_satellite_added_a_moment_ago_is_not_counted_as_unknown(monkeypatch):
+    written: list[str] = []
+
+    async def _store(event):
+        written.append(event["satellite_id"])
+        return True
+
+    async def _load(app):
+        app.state.link_history_known = {"den", "porch"}
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "load_known", _load)
+
+    async def scenario():
+        app = _app()
+        app.state.link_history_known = {"den"}  # read before the porch was added
+        app.state.link_history_known_at = time.monotonic() - 5
+        await link_history.refresh_for(app, "porch")
+        link_history.record(app, "porch", kind="error", reason="pairing_rejected",
+                            after_ready=False)
+        await link_history.drain(app, 10)
+        assert link_history.unknown_attempts(app) is None
+
+    asyncio.run(scenario())
+    assert written == ["porch"]
 
 
 def test_drain_with_nothing_waiting_returns():

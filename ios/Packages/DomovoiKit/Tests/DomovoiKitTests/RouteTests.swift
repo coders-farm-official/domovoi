@@ -90,6 +90,12 @@ final class RouteTests: XCTestCase {
         XCTAssertEqual("Rooms", Route.satellites.label)
         XCTAssertEqual("FriendHouses", Route.friendHouses.name)
         XCTAssertEqual("Friend houses", Route.friendHouses.label)
+        // The name stays `Images` (a saved bar, a link and the manual use it);
+        // the screen's label and its page title are both "Image Gen".
+        XCTAssertEqual("Images", Route.images.name)
+        XCTAssertEqual("Image Gen", Route.images.label)
+        XCTAssertEqual("Image Gen", ImagesStrings.title)
+        XCTAssertNotNil(Route(rawValue: "Images"))
     }
 
     /// The parse can fail, and if it could not, the test above would pass

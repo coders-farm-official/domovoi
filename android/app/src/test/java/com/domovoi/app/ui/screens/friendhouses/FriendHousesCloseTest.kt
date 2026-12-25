@@ -94,7 +94,7 @@ class FriendHousesCloseTest {
     @Test fun aConflictShowsTheServersSentenceAsIs() {
         val d = "You can have up to 8 close friends. Remove one first."
         assertEquals(d, fhProblem("close friend", conflict(d)))
-        val cap = "This house has reached 150 friends, the most Domovoi supports. Remove a friend to add another."
+        val cap = "This house has reached 42 friends, its limit. Remove a friend to add another, or change the limit in Settings."
         assertEquals(cap, fhProblem("accept", conflict(cap)))
         // A 409 with no sentence: the usual line.
         assertEquals("accept failed. Try again.", fhProblem("accept", ApiException(409, "409 Conflict", body = "")))
@@ -107,10 +107,33 @@ class FriendHousesCloseTest {
         assertFalse(fhFriendsFull(roster(fr, count = 149)))
         assertFalse(fhFriendsFull(roster(fr, friendMax = null)))
         assertFalse(fhFriendsFull(roster(fr, count = null)))
-        assertEquals(
-            "This house has reached 150 friends, the most Domovoi supports. Remove a friend to add another.",
-            FhCloseWords.friendCap(150),
-        )
+    }
+
+    // What GET /api/friend-houses/friends sends, read as the app reads it.
+    private fun words(extra: String): String {
+        reply("GET /api/friend-houses/friends", """{"friends":[],"friend_count":42,"friend_max":42$extra}""")
+        val r = runBlocking { FriendHousesApi(ApiClient({ base })).roster() }
+        assertTrue(fhFriendsFull(r))
+        return fhFriendsFullWords(r)
+    }
+
+    private val oldWords = "This house has reached its limit of friends. Remove a friend to add another."
+
+    @Test fun aFullHouseSaysTheServersSentence() {
+        val d = "This house has reached 42 friends, its limit. Remove a friend to add another, or change the limit in Settings."
+        assertEquals(d, words(""","friend_full_words":"$d""""))
+    }
+
+    @Test fun anOlderHouseGetsASentenceThatPromisesNoNumberOrSetting() {
+        assertEquals(oldWords, words(""))
+        assertEquals(oldWords, words(""","friend_full_words":null"""))
+    }
+
+    @Test fun anOddSentenceFallsBackAndNeverFailsTheRead() {
+        for (odd in listOf("\"\"", "\"   \"", "7", "true", "[\"a\"]", "{\"a\":1}", "\"two\\nlines\"", "\"${"x".repeat(301)}\"")) {
+            assertEquals(odd, oldWords, words(""","friend_full_words":$odd"""))
+        }
+        assertEquals("x".repeat(300), words(""","friend_full_words":"${"x".repeat(300)}""""))
     }
 
     // ---- the note ----

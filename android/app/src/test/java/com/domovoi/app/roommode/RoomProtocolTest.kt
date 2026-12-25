@@ -47,7 +47,11 @@ class RoomProtocolTest {
         )
         // 1.5.0: the phone also names itself, the path's id (the fixture's
         // hello carries it, as the iPhone's does).
-        assertEquals(want, ours)
+        // The fixture's device is a phone from before claims; `room_turns`
+        // says what a claiming one adds, at the end of `supports`.
+        val adds = fixtures["room_turns"]!!.jsonObject["hello_supports_adds"]!!.jsonPrimitive.content
+        val claiming = JsonObject(want + ("supports" to JsonArray(want["supports"]!!.jsonArray + JsonPrimitive(adds))))
+        assertEquals(claiming, ours)
         assertEquals(want["room_id"], want["satellite_id"])
         assertFalse("requested_room" in ours)
         assertEquals(listOf("hey_jarvis"), want["wake_words"]!!.jsonArray.map { it.jsonPrimitive.content })
@@ -76,7 +80,16 @@ class RoomProtocolTest {
             assertFalse("$type is sent to this device and not handled", parsed is RoomProtocol.ServerFrame.Other)
         }
         // And nothing is declared that brings a frame this client ignores.
-        for (frame in expect["frames_never"]!!.jsonArray.map { it.jsonPrimitive.content }) {
+        // (The claim frames are the fixture device's "never" only because it
+        // does not claim: this phone does, and reads them.)
+        val claimFrames = fixtures["frame_gates"]!!.jsonObject.filterValues { gate ->
+            gate.jsonArray.any { it.jsonPrimitive.content == WakeClaim.ABILITY }
+        }.keys
+        assertEquals(setOf("wake_grant", "capture_keep"), claimFrames)
+        for (frame in claimFrames) {
+            assertFalse(frame, RoomProtocol.parse(buildJsonObject { put("type", frame) }.toString()) is RoomProtocol.ServerFrame.Other)
+        }
+        for (frame in expect["frames_never"]!!.jsonArray.map { it.jsonPrimitive.content } - claimFrames) {
             assertTrue(frame, RoomProtocol.parse(buildJsonObject { put("type", frame) }.toString()) is RoomProtocol.ServerFrame.Other)
         }
     }
@@ -84,7 +97,7 @@ class RoomProtocolTest {
     @Test
     fun theReadyFeaturesGateTheNewMessageTypes() {
         val ready = RoomProtocol.parse(device["ready"]!!.toString()) as RoomProtocol.ServerFrame.Ready
-        assertEquals(setOf("speech_pause", "end_capture", "music_failed", "health", "log_push", "problem_report", "room_display"), ready.features)
+        assertEquals(setOf("speech_pause", "end_capture", "music_failed", "health", "log_push", "problem_report", "hang_up_while_opening", "room_display"), ready.features)
         val pause = buildJsonObject { put("type", "speech_pause") }
         assertTrue(RoomProtocol.maySend(pause, ready.features))
         assertFalse(RoomProtocol.maySend(pause, emptySet()))
@@ -333,8 +346,8 @@ class RoomProtocolTest {
         assertEquals("nursery", ready.satelliteId)
         assertEquals(RoomProtocol.RoomPlace("nursery", "nursery", shared = false, claim = false), ready.room)
         // A room that other devices share, with its own name and wake claims
-        // (room_turns.ready_room): the claim flag is kept, the phone does
-        // not claim yet (no `wake_claim` in its supports).
+        // (room_turns.ready_room): the claim flag is read, and the phone
+        // says it can claim (`wake_claim` in its supports).
         val roomTurns = fixtures["room_turns"]!!.jsonObject
         val shared = buildJsonObject {
             put("type", "ready")
@@ -345,7 +358,7 @@ class RoomProtocolTest {
         val r = RoomProtocol.parse(shared.toString()) as RoomProtocol.ServerFrame.Ready
         assertEquals(RoomProtocol.RoomPlace("kitchen", "Kitchen", shared = true, claim = true), r.room)
         assertEquals("kitchen_2", r.satelliteId)
-        assertFalse(roomTurns["hello_supports_adds"]!!.jsonPrimitive.content in RoomProtocol.supports(true))
+        assertTrue(roomTurns["hello_supports_adds"]!!.jsonPrimitive.content in RoomProtocol.supports(true))
         // An older core says neither.
         val old = RoomProtocol.parse("""{"type":"ready","room_id":"kitchen","features":[]}""") as RoomProtocol.ServerFrame.Ready
         assertEquals(null, old.satelliteId)

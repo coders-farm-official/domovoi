@@ -65,7 +65,7 @@ sequenceDiagram
 | `wifi_status` | `rx_mbits`, `tx_mbits`, `ssid`, `signal_dbm?`, `mode?` | Periodic link self-report (60 s default), cached per room for the "how's your wifi?" diagnostic and the dashboard. Since 2026-10-12: `signal_dbm` (the received signal, -120..0; what the dashboard colours by: at or above -60 good, -60 to -70 fair, below -70 weak — the rates are of the last frame, and an idle link reads the 1 Mbit/s beacon rate) and `mode` (`managed`, or `ap` while the radio hosts the setup hotspot). New fields on an existing frame: an older core ignores them, an older satellite omits them. |
 | `health` | `seq`, `ts`, `rss_kb`, `hwm_kb`, `threads`, `fds`, `cpu_pct`, `sys_cpu_pct`, `load1/5/15`, `mem_free_kb`, `mem_avail_kb`, `swap_free_kb`, `soc_temp_c`, `throttled`, `throttled_flags`, `uptime_s`, `proc_uptime_s`, `boot_id`, `nm_state`, `gateway`, `gateway_ok`, `default_route`, `core_ok`, `core_host_ok`, `mic_expected`, `mic_fps`, `mic_q`, `playback_q`, `send_q`, `wake_loop_age_s`, `awaiting_response_s`, `idle`, `ws`, `ws_down_for_s`, `reconnects`, `wifi`, `log_ring`, `log_spool`, `battery?`, `mic_blocked?`, `reboot_needed?`, `net_step?`, `hostname?` | **Only when `ready.features` lists `"health"`** (2026-10-09). The satellite's health sample, one a minute (`[health] sample_interval_sec`), at most 4 KB: process memory and fds, CPU, load, free memory, SoC temperature and the `vcgencmd get_throttled` flags, uptime and the kernel's boot id, mic frames per second and the wake loop's heartbeat age (the two self-checks that catch a deaf-but-online unit), queue depths, the WebSocket state and reconnects since boot, the Wi-Fi link and NetworkManager state, whether the default gateway answers (`gateway_ok`: TCP on 53/80/443, a refusal counts, else an ICMP echo), whether there is a default route at all (`default_route`), and whether the core accepts a TCP connect (`core_ok`) or its host answers at all (`core_host_ok`, a refusal counts). Every host fact is optional (`null` when the file or tool is missing). The core keeps the latest per room — and does not drop it when the room disconnects, since the last sample before an outage is the point — stores 24 h per room (V022; at most one row per 20 s per session) and logs every tenth at INFO. Numbers and short strings only, never speech. A spare device sends its battery as one object, laptop and phone alike: `battery` = `{percent, charging, on_power}` (percent 0–100; `charging` true while the level goes up; `on_power` true while the charger is plugged in, which is also what a battery held full or at a charge limit looks like), and leaves it out when it has no battery (S0, 2026-10-12; S1 2026-10-13 is what sends it: a laptop from `/sys/class/power_supply`). It may add `mic_blocked` (true when the OS hands the mic silence — Android's mic privacy toggle). A Pi sends neither. The dashboard shows them in the room's health block, and asks for a charge limit when a battery sits at 98 % or more on the charger. Since 2026-10-12 `wifi` may carry `signal_dbm` and `mode` (as in `wifi_status`), and `reboot_needed` says why the satellite wants one reboot (it was upgraded, and the network settings root applies at boot are not in place yet; `null` when nothing is pending). Since the same day's follow-up a satellite also sends `net_step`, what that boot-time step did on this boot (`{state, detail, when, at, version, early?}`; `state` one of `applied`, `unchanged`, `skipped`, `failed`, `not_run`, `not_installed`, `running`; `detail` at most 240 characters; `version` 0–10000, else `null`; `early`, when there is something to say, how the unit that sets the name before the network stands, at most 200 characters; an unknown state is dropped), and `hostname`, the unit's host name now (a DNS-style name of at most 64 characters, else dropped). Since 2026-11-09 a satellite also sends `awaiting_response_s`: how long it has been waiting for the core's first answer (a transcript, `working`, a reply or an error) to its last request, `0` when it isn't waiting; it gives up at `[listen] response_deadline_sec` (75 s). A new field, safe both ways. Any other key is dropped, as always. |
 | `log_push` | `lines`, `offline`, `dropped?` | **Only when `ready.features` lists `"log_push"`** (2026-10-09). Log lines for the per-room log the core retains on disk (1 MB per room plus one rotation, under `satellite_logs_dir`). On reconnect the satellite sends what it spooled to `~/.domovoi/log-spool.txt` while it was disconnected (256 KB ring file) as frames flagged `offline: true`, then clears the spool; while connected it sends the lines logged since the last push every 30 s (`[health] log_push_interval_sec`). At most 32 KB a frame; a push that would exceed it drops lines and says how many in `dropped`. The core prefixes each line with its receive time and `[offline]` for spooled lines, and rate-limits per room (a burst for the spool, a trickle for the live push); over budget is dropped quietly, never answered with `error`. |
-| `problem_report` | `events: [{id, at, code}]` | **Only when `ready.features` lists `"problem_report"`** (a paired session). The satellite's own red lights since it last could say, at most 20: `at` in epoch seconds, `code` one of `too_loud`, `no_reply`, `unreachable_at_wake`, `no_microphone`, `startup_failed`, `wifi_join_failed`. Anything else is dropped. The house answers `problem_ack {ids}` for the entries it stored (or can never store); the satellite deletes only those and sends the rest again. A time from a wrong clock is stored as the arrival time, marked. Kept with the satellite's link history (V131). |
+| `problem_report` | `events: [{id, at, code}]` | **Only when `ready.features` lists `"problem_report"`** (a paired session). The satellite's own red lights since it last could say, at most 20: `at` in epoch seconds, `code` one of `too_loud`, `no_reply`, `unreachable_at_wake`, `no_microphone`, `startup_failed`, `wifi_join_failed`. Anything else is dropped. The house answers `problem_ack {ids}` for the entries it stored (or can never store); the satellite deletes only those and sends the rest again. A time that cannot be (before 2020, or ahead) is stored as the arrival time, marked; one older than 30 days is dropped and acknowledged. Kept with the satellite's link history (V131). |
 | `diag_result` | `probe`, `ok`, `text`, `at` | 1.5.0. The answer to a `diag_request`: `ok` false for a probe that failed or a name the device refused (`text` "unknown probe: refused", `probe` "?" for a name that isn't one). `text` at most 4000 characters, control characters, the pairing token and anything secret-looking replaced (satellite/diagnostics.py); the core cleans it again. Only sent in answer to a `diag_request`. |
 | `support_opened` / `support_refused` | `session_id`, `signed` (doc: `reason?`) | 1.5.0; only from a device that declared `support_shell`, in answer to `support_open`. Refused when the device didn't declare it, one is already open, it is in a drop-in call or recording wake-word clips, the limits are out of range, or the open names another support key. All five carry only `type`, `session_id` and `signed` (`algorithm`, `doc`, `signature`): the device's Ed25519 signature with its **support key** over `domovoi-support-v1` `\n` `satellite-to-server` `\n` and the canonical doc (`kind`, `satellite_id`, `nonce` from this connection's hello, `session_id`, `seq` rising on every frame the device sends on the connection, and the fields named here). The core checks it against the key it pinned for the satellite and refuses an unsigned, tampered, replayed, out-of-order, other-kind, other-satellite, other-connection or other-session frame: logged without content, never counted as a stray, never acted on. |
 | `support_output` | `session_id`, `signed` (doc: `data` base64) | 1.5.0. The shell's output: at most 16 KB a frame and 64 KB a second (the device stops reading the PTY when over). Accepted only for the session open on this connection; others are dropped and counted, and 20 close the socket. |
@@ -95,6 +95,7 @@ sequenceDiagram
 | `ready` | `protocol_version:"0.1"`, `room_id`, `bot_name`, `audio_sample_rate_in:16000`, `features`, `server_names?`, `room_voice?` | Handshake complete — sent only **after** the `hello` passed the pairing check and the room's MPD daemon was provisioned. A socket that never says `hello` never receives it. `features` lists the message types this server understands beyond 0.1 (`["speech_pause", "end_capture", "music_failed", "health", "log_push", "problem_report"]`; `health`, `log_push` and `problem_report`, which write to the database and to disk for the room, only to a session whose `hello` was token-authenticated — a tokenless one is not told about them, and the server ignores them from it). A client ignores a feature it does not know; see [Adding to the protocol](#adding-to-the-protocol). A satellite from 2026-10-09 on also takes a `ready` that lists `"health"` as the acknowledgement of the `prev_health` its `hello` carried (it deletes its copy; an older core's `ready` leaves it carried, since that core never recorded the field), and as the moment to push its offline log spool when `"log_push"` is listed. Since 2026-10-12 `server_names` lists the names this host answers to on the LAN (`["<hostname>.local"]`, empty when the host name is not usable); a satellite keeps them and tries them first, after `domovoi.local`, when it has to find its server again — resolving each itself and holding every address to the pinned server identity (satellite/discovery.py). Since 2026-10-17 `room_voice` (a voice name, or null for the server's own voice) is sent only to a device whose `supports` leaves out `voice` (a phone in room mode): such a device keeps no voice choice, so the server keeps the room's (`satellites.voice`, V031; "switch to Ryan" said in the room sets it) and renders the room's replies, announcements and greetings in it; the device mirrors that voice's clips (`GET /v1/sounds/manifest.sig?voice=<name>`). |
 | `working` | `stage` | **Since 2026-11-09; only to a client that has `turn_progress` (every Pi).** Sent every 30 s from the start of a turn until its first reply frame (`response_start` or audio): the server is still working on the request (`stage`, plain words: "recognising speech", "working out the reply", …). A satellite treats it as the server's first answer (its `[listen] response_deadline_sec`, 75 s) and restarts its reply backstop (`[listen] response_backstop_sec`, 240 s) on it. An older satellite ignores the type. |
 | `end_capture` | `utt` | **Only to a client whose `hello` declared `capture_control`.** Stop the capture numbered `utt` now: the server has heard a whole command and is answering it ([Early commit](#early-commit)). A client ignores one whose `utt` is not the capture it is running — a late `end_capture` must not end the next (follow-up) capture. It still sends `utterance_end` with `exit_reason:"server_endpoint"`, which the server reads only to record speech that came after it stopped listening (a client from 2026-09-30 on listens on for that first, sending nothing), and it skips the noisy-capture check on that exit. An older satellite ignores the type. |
+| `problem_ack` | `ids` | **Only in answer to a `problem_report`.** The ids of the entries the house stored, or can never store (an unknown code, or older than 30 days): the satellite deletes only those and offers the rest again. |
 | `transcript` | `text` | What Whisper heard, before routing. |
 | `response_start` | `text`, `matched_handler`, `matched_path`, `session_id`, `online`, `audio_sample_rate` | A spoken response begins; PCM follows at the announced rate. |
 | `response_end` | `interrupted`, `expect_followup`, `pi_action?`, `pi_action_arg?` | Response finished (or was cut off). `expect_followup` asks the Pi to capture the user's reply without a fresh wake word. A current Pi ignores one that arrives during a capture with no `response_start` since that capture began — the end of an announcement or reply the capture cut off, which the server sends after the capture's `utterance_start` — so it does not end the new turn's wait for its own reply; once the capture's `utterance_end` has gone (or the server sent `end_capture` for it), a bare `response_end` ends the turn as before (a blank capture). `pi_action` requests a Pi-local side effect after playback drains: `reassociate_wifi`, `set_voice` (arg = voice name), or `restart`. An announcement's `response_end` may carry one too: the dashboard's voice picker sends `set_voice` on its spoken confirmation ("Okay, I'll speak in Norman's voice now.", in the new voice), the change "switch to Norman's voice" makes. |
@@ -307,7 +308,7 @@ claim, **zero added delay**.
 | device → core | *binary* (quiet) | 30 ms frames, 16 kHz mono int16 LE | A quiet device streams its mic from the grant on, with no `utterance_start`: the core knows the socket is in its quiet stream. |
 | core → device | `capture_keep` | `claim`, `turn` | This quiet stream was picked: keep capturing past `stream_ms` until the device's own end of speech (its normal capture-end rules, the 30 s cap included), still with no chime. |
 | core → device | `end_capture` | `claim` | This quiet stream was NOT picked (or its turn ended): stop streaming now and throw the audio away. (The `utt` form of `end_capture`, early commit, is unchanged.) |
-| device → core | `quiet_end` | `claim`, `frames` (frames streamed), `reason`: `"limit"` (`stream_ms` reached) \| `"stopped"` (`end_capture`) \| `"vad_silence_after_speech"` \| `"max_record_seconds"` (after `capture_keep`) | The quiet stream is over. The device listens for its wake word again after a 1 s cooldown. |
+| device → core | `quiet_end` | `claim`, `frames` (frames streamed), `reason`: `"limit"` (`stream_ms` reached) \| `"stopped"` (`end_capture`) \| `"vad_silence_after_speech"` \| `"max_record_seconds"` (after `capture_keep`) \| `"muted"` / `"call"` (muted, or a call opened on the device: the server uses none of the stream) | The quiet stream is over. The device listens for its wake word again after a 1 s cooldown. |
 | core → owner | `response_start` | adds `room_audio: true` | The answer plays from every speaker of the room on the synced playout ([ROOM_AUDIO_PROTOCOL.md](../ROOM_AUDIO_PROTOCOL.md)); no PCM follows on this socket. Only when the owner itself plays room audio in a room with another live device. Announcements (timers, alarms, intercom) use the same two fields. |
 | core → owner | `response_end` | adds `play_end_us` (with `room_audio`) | When the answer's last sample leaves the speakers, on the room-audio server clock (µs): open a follow-up mic, and end the LED's speaking state, then. |
 
@@ -339,6 +340,71 @@ sequenceDiagram
     S-->>A: response_start {..., room_audio:true}
     S-->>A: response_end {..., play_end_us}
 ```
+
+**Revoked while capturing.** When the late `quiet` arrives after the
+capture's `utterance_start`, the device stops streaming at the next frame
+and still sends `utterance_end` (`exit_reason: "server_endpoint"`), as after
+any `end_capture`. The core closed the claim's quiet stream at that
+`utterance_start` and drops the capture as a duplicate, whether or not the
+owner is still capturing: a claim it answered `quiet` is never a capture
+(`end_capture` `{utt}`, `capture_control`). It answers the `utterance_end`
+with `response_end` `{"ignored": true, "duplicate": true}`. A `quiet_end`
+here does nothing and does NOT replace the `utterance_end`, without which
+the core holds the capture open until the next `utterance_start`.
+
+**When the owner's capture is over.** At its `utterance_end`, and also when
+the core ends it early (`end_capture` `{utt}`), when it is thrown away
+(`noisy_capture`, an alarm, a call), when the device cancels it, starts a
+follow-up or push-to-talk capture, or disconnects. From then on the core
+sends no `capture_keep` for that turn. A quiet stream nothing will read is
+told `end_capture` `{claim}`; the device stops and may still send
+`quiet_end`.
+
+**Cancelled captures (`capture_cancel`).** A device that stops a capture it
+owns with no `utterance_end` (muted; a call opened before or during it;
+chat or wake-word recording took the microphone before it began) says so at
+once, when `ready.features` lists `"capture_cancel"`. A command that began
+during a call (the wake word, "hang up") is not cancelled by that call, and
+neither is one the server has already ended. The frame:
+`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"}`.
+`utt` is sent once `utterance_start` has gone, `claim` when the wake was
+claimed; either may be alone. With neither (a wake given up before its
+capture, nothing claimed) the server only brings back what the wake paused.
+Nothing of it is answered, kept or used (early speech recognition may have
+decoded its start in memory).
+
+**Mute and quiet streams.** A call that opens on a quiet device ends its
+stream with `reason: "call"`, used like `"muted"`. A device muted while or
+after it streamed
+quietly says so: `quiet_end` with `reason: "muted"` while streaming, else
+`capture_cancel` `{claim, reason: "muted"}` (within 60 s). The server uses
+none of that stream, and likewise none of a stream that ended without a
+`quiet_end`; it transcribes the owner's own capture instead, or ends the
+turn as a false wake when the owner heard no speech.
+
+A late mute that may not have arrived (the link was down) is sent once more
+right after the next `ready`, within 60 s of the mute; the server matches it
+by device and claim.
+
+**When a call opens** the server itself drops what each device of the call
+was saying: a live capture (`end_capture` `{utt}`; its remaining audio is
+neither answered nor relayed, and its `utterance_end` gets `ignored`), a
+wake claimed but not yet capturing, and a live quiet stream (`end_capture`
+`{claim}`). A command that starts in the call is a normal turn. While the call
+is still opening (its reply playing, before `dropin_ready`) a wake is heard
+but only "hang up" is acted on. A dropped capture whose audio had stalled is
+still answered when its `utterance_end` comes (a bare `response_end`).
+
+**A server without `capture_cancel`** is sent nothing for a cancelled
+capture: it drops it at the next `utterance_start`. It ignores the `muted`
+reason, so a muted quiet stream it had already picked is still used.
+
+**A late start from a device that doesn't claim.** Such a device may play
+its greeting (up to 4 s) before `utterance_start`, after another device's
+command has already ended. Its `wake_ms` says when it heard the wake: heard
+before that capture ended (give or take 0.25 s), the start is dropped as a
+duplicate (`end_capture`, then `ignored`) and the answer goes on. A wake heard
+after it is a new one and interrupts the answer as ever.
 
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —

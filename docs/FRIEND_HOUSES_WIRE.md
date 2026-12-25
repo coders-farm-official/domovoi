@@ -314,8 +314,8 @@ sender is still listed but core won't have the accept, the listener answers
 **`ACCEPT_NO`** (kind `0x42`, empty body; new in this release) after core
 says so (`declined <id>` on the listener's stdin).
 
-The accepting house keeps trying, and gives the friendship up when, on separate
-days it was up and calling, and with no call from the other house since it
+The accepting house keeps trying, and gives the friendship up when, on days in a
+row that it was up and calling, and with no call from the other house since it
 accepted, either:
 
 * the other house said no (`0xF5` or `ACCEPT_NO`) on 3 days and 50 times, or
@@ -327,10 +327,13 @@ accepted, either:
 * no accept is left to send (the house asked again and the request was then
   declined or expired) on 14 days.
 
+A day with no countable try ends a run. A day on which a stream to the other
+house opened, or Tor got as far as its introduction points (`0xF2`, `0xF3`,
+`0xF7`), ends both runs and counts for neither; a refusal ends the silent run.
 Each kind keeps its own count, so a house that is off every night doesn't
 wipe the days it refused; only their confirmation, or a new request from them,
 starts the counts again. In plain words: if the other house has not confirmed
-and can't be found for 14 days while yours is working, yours stops listing it
+and can't be found for 14 days in a row while yours is working, yours stops listing it
 and tells you; ask again when they're back.
 Every other failure counts as nothing: this house not ready, no Tor daemon,
 "general failure", "host unreachable" (also a lookup Tor declines to repeat),

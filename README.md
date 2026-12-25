@@ -759,7 +759,7 @@ The differences are deliberate:
   change the queue of a room that is playing, and pause or skip it, until
   an admin bans that guest (or switches guest access off).
 - **The Android app** mirrors the dashboard plus a native music player.
-  Plugins add nothing to it. Its Stations and Images screens are the app's
+  Plugins add nothing to it. Its Stations and Image Gen screens are the app's
   own, written by Coders Farm for its Radio and image plugins, and they show
   only while the server has that exact plugin; any other plugin's pages
   open in the phone's browser, on the dashboard.
@@ -781,7 +781,7 @@ The differences are deliberate:
 Plugins extend the Domovoi server: a single package can add voice handlers,
 background workers, dashboard pages, live connections (SDK 1.11), its own
 database schema, and its own settings. Plugins never ship code to the
-Android or iPhone app. The apps' Stations and Images screens are the apps'
+Android or iPhone app. The apps' Stations and Image Gen screens are the apps'
 own, shown only when Coders Farm's Radio or image plugin is installed
 ([what a plugin does not get](docs/PLUGIN_DEVELOPMENT.md#1-concepts--what-a-plugin-can-do)). The bundled **[radio plugin](plugins/radio)** (publisher:
 Coders Farm, MIT) is the reference example — internet radio and FM via

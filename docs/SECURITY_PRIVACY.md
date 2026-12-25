@@ -4723,13 +4723,14 @@ accept it any more. A request that has expired is the same: a late accept is
 neither taken nor acknowledged. A house that had already pressed **Accept**
 listed this one, and finds out from its own side. It gives the friendship up
 only when the other house's onion no longer opens to it, or that house answers
-"no", on 3 separate days (50 tries), or when there is no trace of that house's
-onion on 14 separate days (200 tries) while this house's Tor is shown to be
+"no", on 3 days in a row (50 tries), or when there is no trace of that house's
+onion on 14 days in a row (200 tries) while this house's Tor is shown to be
 working. In plain words: **if the other house has not confirmed and can't be
-found for 14 days while yours is working, yours stops listing it and tells
+found for 14 days in a row while yours is working, yours stops listing it and tells
 you; ask again when they're back.** A house that was just switched off counts
 for nothing for the first few hours; once its address has dropped out of Tor
-it counts toward those 14 days. Only days this house was on and trying count;
+it counts toward those 14 days. A day on which that house could be reached at
+all starts the count again. Only days this house was on and trying count;
 its own failures, a dropped connection and time it was off count for nothing,
 and a house that has been heard from since accepting, or that has a request
 waiting, is never given up. It then stops listing the other house, tells its
@@ -6154,7 +6155,20 @@ ring-only link open: it can only ring, answer and end calls, never start a
 call or chat, it is renewed with a fresh handshake every 24 hours (never
 during a call), and nothing records when it was up. While it is on, the
 networks the phone uses can see that it is using Tor all the time, though
-not what for. An admin can turn calls from away off (Settings → Drop-in → "Calls
+not what for. With chat from away set up, the Android app also keeps a
+listen open while it is on screen away from home, so its Call button knows
+whether the house can be reached and a room can ring it. A call goes on when
+the person leaves the app or locks the phone only while its notification,
+with Hang up, can show; with notifications or "Calls in progress" switched
+off, the call ends when the app leaves the screen. One exception: a file or
+photo picker, camera or share menu that the app itself opened keeps it, until
+the app is back in front, for at most two minutes and only while the screen
+is on; that window has no Hang up of its own. While a call is on, every screen, full-screen page and
+sheet of the app also has Hang up (a small pop-up closes with a tap outside
+it or Back, or, while it is saving, when that is done). The phone does not open that listen for a
+house that said, when last at home, that it takes no calls, unless the person
+taps Call. An admin can
+turn calls from away off (Settings → Drop-in → "Calls
 from away", `CALLS_AWAY_ENABLED=false`): away phones then can't call or be
 rung, and calls going on end within a second.
 

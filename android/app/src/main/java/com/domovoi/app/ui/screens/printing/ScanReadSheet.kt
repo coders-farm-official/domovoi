@@ -16,7 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.ui.components.MarkdownText
 import com.domovoi.app.ui.components.StatusDot
 import com.domovoi.app.ui.components.Tone
@@ -81,7 +81,7 @@ internal fun ScanReadSheet(scan: ScanJob, onDismiss: () -> Unit) {
             .onFailure { view = view.withError(it, SCAN_READ_SUMMARY_FAILED) }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Domovoi.colors.raised) {
+    CallSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Domovoi.colors.raised) {
         Column(
             Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),

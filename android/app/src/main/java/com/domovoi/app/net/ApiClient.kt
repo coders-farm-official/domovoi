@@ -542,6 +542,26 @@ class ApiClient(
             }
         }
 
+    /**
+     * A small picture's bytes, sent only to [onlyTo]; null for a `204` (the
+     * server hasn't made it yet). The client keeps no HTTP cache, so nothing
+     * of it is written to disk. Over [maxBytes] is refused unread.
+     */
+    suspend fun picture(path: String, onlyTo: String, maxBytes: Long = PICTURE_MAX_BYTES): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val base = baseUrl
+            if (base.isBlank()) throw IOException("no server configured")
+            if (onlyTo.trim().trimEnd('/') != base.trim().trimEnd('/')) throw ServerChangedException()
+            val req = Request.Builder().url(absolute(path, base)).header("X-Requested-With", "DomovoiApp").build()
+            http.newCall(req).await().use { resp ->
+                if (resp.code == 204) return@use null
+                if (!resp.isSuccessful) throw ApiException(resp.code, "${resp.code} ${resp.message}")
+                val source = resp.body?.source() ?: return@use null
+                if (source.request(maxBytes + 1)) throw IOException("the picture is too big")
+                source.readByteArray()
+            }
+        }
+
     private fun jsonBody(body: JsonElement?): RequestBody =
         (body ?: JsonObject(emptyMap())).toString().toRequestBody("application/json".toMediaType())
 
@@ -617,6 +637,9 @@ sealed class TokenCheck {
     /** 503, no answer, or a server that did not prove itself: not a verdict. */
     data object Unavailable : TokenCheck()
 }
+
+/** The most [ApiClient.picture] reads. */
+internal const val PICTURE_MAX_BYTES = 512L * 1024
 
 /** A device-tier read (the satellites list) any household token may make. */
 internal const val TOKEN_CHECK_PATH = "/api/satellites"

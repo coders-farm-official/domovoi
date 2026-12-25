@@ -1606,6 +1606,17 @@ const QueueTab = ({ rooms, nowPlaying, npError, npLoading = false, fire, room: p
   const serverKey = (queue?.items || []).map(i => i.song_id).join(',');
   React.useEffect(() => { setOrder(null); }, [serverKey, room]);
 
+  // Inside the player's queue panel the list follows the song playing, as
+  // the player's own queue does (the Music page's tab stays where it is).
+  const playingRef = React.useRef(null);
+  const playingAt = embedded ? (order || queue?.items || []).findIndex((i) => i.playing) : -1;
+  (typeof useQueueFollow === 'function' ? useQueueFollow : () => {})(playingRef,
+    playingAt >= 0 ? (order || queue.items)[playingAt].song_id : null, playingAt, dragFrom);
+
+  // Casting to this room, the player bar shows an edit made here at once.
+  const playback = typeof usePlayback === 'function' ? usePlayback() : null;
+  const tellPlayer = () => { if (playback && playback.rereadRoom) playback.rereadRoom(room); };
+
   // No rooms is three states: now-playing hasn't answered yet, it came
   // back empty (nothing provisioned) or it never came back at all.
   if (!room) {
@@ -1669,6 +1680,7 @@ const QueueTab = ({ rooms, nowPlaying, npError, npLoading = false, fire, room: p
         song_ids: [item.song_id], device_id: deviceId,
       });
       fire(`removed "${item.title || 'track'}"`);
+      tellPlayer();
       refresh();
     } catch (e) {
       refused('remove', e);
@@ -1682,6 +1694,7 @@ const QueueTab = ({ rooms, nowPlaying, npError, npLoading = false, fire, room: p
     try {
       await roomPlayEntry(room, item.song_id, send);
       fire(`playing "${item.title || 'track'}" in ${room}`);
+      tellPlayer();
       refresh();
     } catch (e) {
       refused('play', e);
@@ -1938,9 +1951,10 @@ const QueueTab = ({ rooms, nowPlaying, npError, npLoading = false, fire, room: p
               <React.Fragment key={item.song_id}>
               {head}
               {secHead && <MusicQueueSec>{secHead}</MusicQueueSec>}
-              <div className="rq-row"
+              <div className="rq-row" ref={item.playing ? playingRef : null}
                    draggable={editable}
                    onDragStart={() => { dragFrom.current = idx; }}
+                   onDragEnd={() => { dragFrom.current = null; }}
                    onDragOver={(e) => { if (editable) e.preventDefault(); }}
                    onDrop={() => onDrop(idx)}
                    style={{ background: item.playing ? 'var(--brand-soft)' : 'transparent',

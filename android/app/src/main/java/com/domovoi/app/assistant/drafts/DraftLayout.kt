@@ -62,7 +62,37 @@ object DraftLayout {
     }
 
     fun fits(text: String, font: DraftFont, size: Int, room: Int): Boolean =
-        font.widthUnits(text) * size <= room.toLong() * font.unitsPerEm
+        fitsUnits(font.widthUnits(text), font, size, room)
+
+    private fun fitsUnits(units: Long, font: DraftFont, size: Int, room: Int): Boolean =
+        units * size <= room.toLong() * font.unitsPerEm
+
+    /** A word wider than the line, cut between letters (no space): each
+     *  piece as long as fits, at least one letter. The widths are summed once
+     *  (measuring every shorter prefix again was cubic). The last piece is
+     *  what starts the next line. */
+    private fun cutWord(word: String, font: DraftFont, size: Int, room: Int): List<String> {
+        val cps = word.codePoints().toArray()
+        val upTo = LongArray(cps.size + 1)
+        for (i in cps.indices) upTo[i + 1] = upTo[i] + font.advance(cps[i])
+        val widest = Math.floorDiv(room.toLong() * font.unitsPerEm, maxOf(size, 1).toLong())
+        val pieces = mutableListOf<String>()
+        var start = 0
+        while (cps.size - start > 1 && upTo[cps.size] - upTo[start] > widest) {
+            // The first end in [start, size) past the line, less one.
+            var lo = start
+            var hi = cps.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (upTo[mid] > upTo[start] + widest) hi = mid else lo = mid + 1
+            }
+            val cut = maxOf(start + 1, lo - 1)
+            pieces += String(cps, start, cut - start)
+            start = cut
+        }
+        pieces += String(cps, start, cps.size - start)
+        return pieces
+    }
 
     /** [text] (prepared) broken into lines that fit [room]; every line but
      *  the last that was broken at a space ends with that space. */
@@ -70,25 +100,33 @@ object DraftLayout {
         val words = text.split(" ").filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
         val lines = mutableListOf<String>()
-        var cur = ""
+        val space = font.advance(' '.code).toLong()
+        // The line being filled and its width, kept rather than measured
+        // again for every word (letters with no width make long lines).
+        val cur = StringBuilder()
+        var width = 0L
         for (w in words) {
-            val cand = if (cur.isEmpty()) w else "$cur $w"
-            if (fits(cand, font, size, room)) {
-                cur = cand
+            val wide = font.widthUnits(w)
+            val cand = if (cur.isEmpty()) wide else width + space + wide
+            if (fitsUnits(cand, font, size, room)) {
+                if (cur.isNotEmpty()) cur.append(' ')
+                cur.append(w)
+                width = cand
                 continue
             }
             if (cur.isNotEmpty()) lines += "$cur "
-            cur = w
-            // A word wider than the line: cut it between letters (no space).
-            while (!fits(cur, font, size, room) && cur.codePointCount(0, cur.length) > 1) {
-                val cps = cur.codePoints().toArray()
-                var n = cps.size - 1
-                while (n > 1 && !fits(String(cps, 0, n), font, size, room)) n--
-                lines += String(cps, 0, n)
-                cur = String(cps, n, cps.size - n)
+            cur.setLength(0)
+            var rest = w
+            width = wide
+            if (!fitsUnits(wide, font, size, room)) {
+                val pieces = cutWord(w, font, size, room)
+                lines += pieces.subList(0, pieces.size - 1)
+                rest = pieces.last()
+                width = font.widthUnits(rest)
             }
+            cur.append(rest)
         }
-        lines += cur
+        lines += cur.toString()
         return lines
     }
 

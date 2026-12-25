@@ -94,7 +94,7 @@ final class ShellAwayTests: XCTestCase {
     }
 
     func testTheLocalShellSaysWhereItIs() {
-        XCTAssertEqual("Away from home", ServerChoice.unreachable(label: "Hearth").localTitle)
+        XCTAssertEqual("Away", ServerChoice.unreachable(label: "Hearth").localTitle)
         XCTAssertEqual("Looking for home…", ServerChoice.looking(label: "Hearth").localTitle)
         XCTAssertEqual("On this phone", ServerChoice.noServer.localTitle)
         XCTAssertEqual("On this phone", ServerChoice.available(label: "Hearth").localTitle)

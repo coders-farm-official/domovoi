@@ -566,7 +566,7 @@ def _blocked_refusal(name: str) -> ClaimRefused:
     return ClaimRefused(403, {
         "detail": (
             f"{name}'s device said no, so this phone or browser can't ask again for an hour. "
-            "An admin can add it on the dashboard under People, or clear the wait there."
+            "An admin can clear the wait under Settings → Phones & browsers."
         ),
         "code": "claim_blocked",
     })
@@ -836,17 +836,21 @@ async def record_link(
     )).first()
 
 
-async def cancel_pending(s: Any, ident: str) -> list[tuple[str, dict[str, Any]]]:
-    """Close the device's waiting asks (an admin just settled whose it is),
-    so no card for them stays up."""
+async def cancel_pending(s: Any, ident: str, *, keys: bool = True) -> list[tuple[str, dict[str, Any]]]:
+    """Close the device's open asks (an admin just settled whose it is): the
+    waiting ones, so no card stays up, and the ones approved but not yet
+    collected, which a later read would otherwise apply over the admin's
+    choice. ``keys``: the ``device_key`` ones too. The caller holds the
+    device row's lock, which :func:`_collect` takes first."""
     if not await has_tables(s):
         return []
     rows = (await s.execute(
         text(
             "UPDATE claim_requests SET status = 'cancelled' "
-            "WHERE asker_device_id = :d AND status = 'pending' RETURNING id, person_id"
+            "WHERE asker_device_id = :d AND status IN ('pending', 'approved') "
+            "AND (CAST(:keys AS BOOLEAN) OR kind <> 'device_key') RETURNING id, person_id"
         ),
-        {"d": ident},
+        {"d": ident, "keys": keys},
     )).all()
     return [_asked(r[1], r[0]) for r in rows]
 
@@ -855,6 +859,27 @@ async def _signed_in_admin(request: Request) -> bool:
     """A live admin Bearer (the security tier: never the cookie alone, never
     the grace before setup). Asked only when one is presented."""
     return bearer_token(request) is not None and await check_admin_request(request, activity=True) == "ok"
+
+
+def _for_admin(e: ClaimRefused) -> ClaimRefused:
+    """The same refusal as a signed-in admin reads it: never "ask an admin"
+    or "sign in as admin" to the person who is one."""
+    detail = str(e.body.get("detail") or "")
+    code = e.body.get("code")
+    if code == "claim_needs_admin":
+        detail = "the house couldn't tell which phone or browser this is. " + _ADMIN_ROUTE_ADMIN
+    elif code == "too_many_requests":
+        detail = "too many asks from this phone or browser: wait 10 minutes and try again"
+    elif code == "claim_blocked":
+        detail = detail.split(" An admin can")[0] + (
+            " You're signed in as admin: clear the wait under Settings → Phones & browsers, then try again."
+        )
+    elif code == "claim_request_pending" and "ask an admin" in detail:
+        # Not "answer it": a yes needs the code the OTHER caller was shown.
+        detail = "another ask to confirm this phone or browser is already waiting: try again in 5 minutes"
+    elif code == "shared_screen":
+        detail = devices_api.SHARED_SCREEN_ADMIN_DETAIL
+    return ClaimRefused(e.status_code, {**e.body, "detail": detail})
 
 
 async def _admin_link(
@@ -937,7 +962,8 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
     ident = devices_api._validate_id(device_id)
     # A signed-in admin adds themself at once (_admin_link), so none of the
     # limits on asks waiting for an admin apply to it.
-    admin = body.kind != "device_key" and await _signed_in_admin(request)
+    signed_in = await _signed_in_admin(request)
+    admin = signed_in and body.kind != "device_key"
     # "Someone new", per asking address whatever device id it asks under
     # (R8-MAIN151-3): the place is taken BEFORE any database work, so a
     # burst from one address can't all pass the check before the first is
@@ -954,8 +980,8 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
         await _expire_now(request)
         async with session_scope() as s:
             await _require_tables(s)
-            linked = await _admin_link(s, ident, body, request) if admin else None
             try:
+                linked = await _admin_link(s, ident, body, request) if admin else None
                 if linked is not None:
                     view, status, events, key = linked
                 elif body.kind == "device_key":
@@ -965,12 +991,9 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
                 else:
                     view, status, events = await _ask_claim(s, ident, body.person_id, request)
             except ClaimRefused as e:
-                # Never tell a signed-in admin to sign in as admin.
-                if not (admin and e.body.get("code") == "claim_needs_admin"):
+                if not signed_in:
                     raise
-                raise _needs_admin(
-                    "the house couldn't tell which phone or browser this is. " + _ADMIN_ROUTE_ADMIN
-                ) from None
+                raise _for_admin(e) from None
         # Committed: a new ask (or a self-add) is made.
         made = status == 201
     finally:

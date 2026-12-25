@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -71,6 +72,17 @@ class CallActivity : ComponentActivity() {
                 CallScreen(calls, onAnswer = ::answer, onClose = ::finish)
             }
         }
+    }
+
+    // A screen with Hang up: a call with no notification lasts while one shows.
+    override fun onStart() {
+        super.onStart()
+        calls.screenShown()
+    }
+
+    override fun onStop() {
+        calls.screenGone()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -128,10 +140,12 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
         // A call from away (C2/C3): its own screen while it is on or just ended.
         val awayView = AwayCallView.of(awayState, awayMuted, awaySpeaker)
         when {
-            awayView != null && (awayView.inCall || r == null) -> {
+            // An old call from away's last words never hide a live call's Hang up.
+            awayView != null && (awayView.inCall || (r == null && call !is CallState.Connecting && call !is CallState.Live)) -> {
                 Title(awayView.title)
                 awayView.line?.let { Line(it) }
                 awayView.label?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = Domovoi.colors.fg) }
+                if (awayView.inCall && !CallNotifier.canShowLive(LocalContext.current)) Line(LEAVING_ENDS_CALL)
                 if (awayView.inCall) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(onClick = { calls.away.setMuted(!awayMuted) }) { Text(awayView.muteLabel) }
@@ -148,9 +162,13 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
                     }) { Text("Close") }
                 }
             }
-            call is CallState.Connecting -> Title("Connecting…")
+            call is CallState.Connecting -> {
+                Title("Connecting…")
+                OutlinedButton(onClick = { calls.hangUp() }) { Text("Hang up") }
+            }
             call is CallState.Live -> {
                 Title("In a call with ${(call as CallState.Live).peerRoom}")
+                if (!CallNotifier.canShowLive(LocalContext.current)) Line(LEAVING_ENDS_CALL)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = { calls.audio.setMuted(!muted) }) { Text(if (muted) "Unmute" else "Mute") }
                     Button(

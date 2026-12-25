@@ -32,6 +32,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   still work), a weather add-on is passed over for Domovoi's own weather on
   loosely worded questions, chat voice mode is limited the same way, and your
   photos, videos and scans are not sent to a model outside your home.
+* **Setting up a new house now asks your name.** After the admin password, <!-- manual: people -->
+  **What's your name?** makes you a profile and makes that browser yours
+  (**Not now** skips it). An "add me" request approved earlier can no longer
+  undo what a signed-in admin chose since, and a signed-in admin is no longer
+  told to ask an admin.
+
 * **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
   this browser?**, a signed-in admin who typed their name could be told the
   browser "can't prove which it is" and to sign in as admin, which they had.
@@ -83,13 +89,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   once; it used to need a restart.
 * **A friend who never finished connecting is dropped after two weeks away.** <!-- manual: talk -->
   If their house hasn't confirmed the friendship and can't be found for more
-  than 14 days while yours is working, it comes off your friends with a note.
+  than 14 days in a row while yours is working, it comes off your friends with a note.
   You can simply ask them again when they're back, with a new friend file.
 
 * **Friendships that were never completed are cleared up.** If you accept a <!-- manual: talk -->
   request the other house has since taken back, or that expired, your house
-  notices (their house no longer lets yours in on 3 different days, or there
-  is no trace of it on 14, counting only days your house was on and its
+  notices (their house no longer lets yours in 3 days in a row, or there is
+  no trace of it for 14 in a row, counting only days your house was on and its
   connection worked), takes them off your friends and says why. A new request from them is never removed by this,
   or by an old "removed you" message that arrives late. Declining a second request
   from a house you accepted but never heard from removes them too. **Block**
@@ -98,6 +104,31 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   older Domovoi or can't be reached for a week after it is removed. A
   removal notice is now tried for that whole week (it used to be dropped after
   about 40 minutes).
+
+* **Accepting a friend request from a house you were already half-friends <!-- manual: talk -->
+* **The Android app's Photos caught up with the dashboard** (next app <!-- manual: faces -->
+  release): "Newest first" or "Oldest first" on the Timeline; "same person?"
+  cards with Undo (pairs nobody is named in; named ones stay on the
+  dashboard); faces are the house's own small pictures, kept in memory only;
+  "Preparing small pictures" with Pause and Resume for an admin; and the
+  server's note after forgetting a face or a person.
+* **Casting from the Android app shows the cover** of the song the room is <!-- manual: phone-music -->
+  playing, in the player, the notification and the widget (next app
+  release). Buttons answer sooner there and on the dashboard: the room is
+  read again as soon as it has done what you pressed.
+* **Playing in a room, the player now shows the room's song.** On the <!-- manual: phone-music -->
+  dashboard, after Next, Previous, a song ending, or a change made by voice
+  or from another device, the title and cover could stay on the old song
+  while the time moved with the new one. Title, cover, time and the
+  highlighted queue row now move together. In the Android app the
+  highlighted row in the Player tab follows too (next app release).
+* **Skipping a song in the full player no longer jumps about** (Android app <!-- manual: phone-music -->
+  and the dashboard's player). The screen keeps its size and the tab you
+  were on, Play doesn't flash while the next song loads, and the new song
+  never shows the last song's time. The queue now moves along to the song
+  playing. It waits while you are dragging a song or typing in its search
+  box, and for 20 seconds after you scroll it yourself. The Android change
+  comes with the next app release.
 
 * **Accepting a friend request from a house you were already half-friends <!-- manual: talk -->
   with now reaches the other house.** If they had removed you without your
@@ -140,6 +171,43 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   shared limit out; the containers' ceilings stay.
 * **Printing a spreadsheet (.xlsx) works again.** It was refused with <!-- manual: printers -->
   "couldn't be drawn for printing".
+
+* **"Which room heard me", with several devices in a room** (needs "Upgrade <!-- manual: rooms -->
+  satellite", and the next app release for phones):
+  * A turn is freed however its command ends, so another device can be woken
+    again at once, and a device asked to listen quietly is told to stop.
+  * Muting, or a call taking the microphone, gives the turn up at once; a
+    command a call cuts into isn't answered into the call, whatever the device.
+  * A room's audio is only ever kept under that room's own recording opt-in,
+    never under the opt-in of a room linked to it.
+  * **Mute on a spare computer now means mute:** muting in the middle of a
+    command cancels it, unless the server had already taken the whole command.
+    It used to be answered with what was said so far.
+  * **Update the server for mute to cover every device in a room.** With an
+    older server, muting a device that is only listening along (another one
+    heard the wake word first) can still have its words used.
+  * On Pi and spare-computer satellites, **"hang up" now works for the whole
+    call**: after one command said during a call, it was no longer heard.
+    Needs "Upgrade satellite".
+  * While a call is still opening ("Dropping in on the kitchen."), only "hang
+    up" is acted on. Anything else said then is ignored, with no reply.
+
+* **Calls and drop-in in the Android app** (next app release): <!-- manual: talk -->
+  * A drop-in or other live call keeps going when you leave the app, with a
+    Hang up button; full-screen pages and sheets show Hang up too, and a file,
+    photo or camera picker the app opened no longer ends the call.
+  * Away from home the calls screen says so, and says why it can't call.
+  * A refused drop-in or ring key is explained in words, and you can hang up
+    while a person is still being rung.
+
+* **Away notes in the Android app** (next app release): a new message is kept <!-- manual: phone-chat -->
+  even if the phone closes the app before it was saved, and a deleted one
+  stays deleted.
+
+* **Friend requests in the Android app** (next app release): where your house <!-- manual: talk -->
+  and a friend's disagree, the app says so ("Still trying to reach them",
+  "cleanup is still running"), and notices can be dismissed. These appear once
+  your house has the matching Friend Houses update, which comes later.
 
 * **Documents are read in a locked-down account** (Linux, Windows and Mac <!-- manual: ask-document -->
   houses). Chat documents, Word copies, print previews and scans are now

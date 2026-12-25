@@ -61,6 +61,8 @@ import com.domovoi.app.player.CoverArt
 import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.PlayKind
 import com.domovoi.app.player.PlayTarget
+import com.domovoi.app.player.roomCoverPath
+import com.domovoi.app.player.showsLive
 import com.domovoi.app.ui.components.CoverImage
 import com.domovoi.app.ui.components.EmptyState
 import com.domovoi.app.ui.components.Pill
@@ -106,6 +108,9 @@ internal class PlayerTabModel(
     /** The phone's own Up next (PhoneUpNextUi.kt): which rows are picks
      *  still to come, and whether the section shows. */
     val upNext: PhoneUpNextView = PhoneUpNextView.NONE,
+    /** The queue row marked as playing: [index] on the phone, the room's
+     *  song's row while casting ([CastPlanner.playingRow]). */
+    val playingRow: Int = index,
 ) {
     val current: PlayItem? get() = queue.getOrNull(index)
     val isRemote: Boolean get() = roomTarget != null
@@ -141,8 +146,15 @@ internal fun rememberPlayerTabModel(): PlayerTabModel {
     }
     val lyricsTrackId = if (roomTarget != null) roomTrackId.value else lyricsTrackIdOf(queue.getOrNull(index))
     val upNext = rememberPhoneUpNextView(queue, casting = roomTarget != null)
-    return remember(queue, index, roomTarget, chapters, currentChapter, hasLibrary, lyricsTrackId, upNext) {
-        PlayerTabModel(queue, index, roomTarget, chapters, currentChapter, hasLibrary, lyricsTrackId, upNext)
+    // Like the track id: only the row it lands on recomposes the list.
+    val playingRow by remember(remote, roomTarget, queue, index) {
+        derivedStateOf {
+            if (roomTarget == null) index
+            else CastPlanner.playingRow(queue, index, remote.value?.takeIf { it.roomId == roomTarget.roomId })
+        }
+    }
+    return remember(queue, index, roomTarget, chapters, currentChapter, hasLibrary, lyricsTrackId, upNext, playingRow) {
+        PlayerTabModel(queue, index, roomTarget, chapters, currentChapter, hasLibrary, lyricsTrackId, upNext, playingRow)
     }
 }
 
@@ -223,6 +235,7 @@ internal fun LazyListScope.playerTab(
         }
     } else {
         val index = model.index
+        val playingRow = model.playingRow
         items(
             count = rows.size,
             key = { playerQueueKey(rows[it], queue[rows[it]]) },
@@ -231,7 +244,7 @@ internal fun LazyListScope.playerTab(
             val i = rows[k]
             PlayerQueueRow(
                 i, queue[i],
-                isCurrent = i == index, room = model.roomTarget?.roomId,
+                isCurrent = i == playingRow, room = model.roomTarget?.roomId,
                 up = rows.getOrNull(k - 1), down = rows.getOrNull(k + 1),
             )
         }
@@ -244,10 +257,12 @@ internal fun LazyListScope.playerTab(
 @Composable
 private fun PlayerHead(current: PlayItem?, roomTarget: PlayTarget.Room?, rooms: List<String>) {
     val app = LocalApp.current
-    val playing by app.player.isPlaying.collectAsState()
+    val playing by app.player.showsPause.collectAsState()
     val remote by app.player.remote.collectAsState()
+    val queue by app.player.queue.collectAsState()
 
     val isRemote = roomTarget != null
+    val roomCover = roomTarget?.let { t -> roomCoverPath(queue, remote?.takeIf { it.roomId == t.roomId }) }
     val effPlaying = if (isRemote) remote?.state == "play" else playing
 
     Column(
@@ -267,10 +282,11 @@ private fun PlayerHead(current: PlayItem?, roomTarget: PlayTarget.Room?, rooms: 
             // Server covers are paths; on-device covers are already content://
             // URIs (CoverArt.model). No cover, or a 404, keeps the gradient.
             CoverImage(
-                CoverArt.model(if (isRemote) null else current?.coverPath, app.api::absolute), 112.dp,
+                CoverArt.model(if (isRemote) roomCover else current?.coverPath, app.api::absolute), 112.dp,
                 corner = 10.dp,
                 placeholder = Brush.linearGradient(listOf(Color(0xFFF2CD8C), Color(0xFFDD8A2E))),
                 iconTint = Color.White.copy(alpha = 0.85f), iconSize = 44.dp,
+                holdLast = true,
             )
             Column(Modifier.weight(1f)) {
                 Text(
@@ -360,7 +376,7 @@ private fun SeekRow(current: PlayItem?, isRemote: Boolean) {
             modifier = Modifier.weight(1f),
         )
         Text(
-            if (current?.seekable == false) "live" else fmtDur(effDur),
+            if (showsLive(current, isRemote, remote)) "live" else fmtDur(effDur),
             style = MaterialTheme.typography.labelSmall,
             fontFamily = FontFamily.Monospace,
             color = Domovoi.colors.fgMuted,

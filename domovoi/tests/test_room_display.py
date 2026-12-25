@@ -31,6 +31,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from domovoi import music_groups
+from domovoi.feature_flags import room_features
 from domovoi import room_display as rd
 from domovoi import satellite_abilities as sa
 from domovoi.clients import mpd as mpd_module
@@ -130,7 +131,7 @@ def test_who_gets_the_room_display(supports, paired, wanted):
     assert ("room_display" in features) is wanted
     assert features[: len(features) - wanted] == [
         f for f in CORE_FEATURES if paired or f not in ("health", "log_push", "problem_report")
-    ]
+    ] + room_features()
 
 
 async def test_room_control_without_the_feature_is_ignored_silently():

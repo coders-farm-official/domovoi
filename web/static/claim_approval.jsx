@@ -214,7 +214,9 @@ const ClaimOffer = ({ offer, onDone, fire }) => {
   return (
     <div className="claim-offer" style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ fontSize: 13, color: 'var(--fg)', lineHeight: 1.5 }}>
-        {available
+        {claimIsAdmin()
+          ? `${person.name} is already someone’s phone or browser here. You’re signed in as admin, so you can add this one yourself.`
+          : available
           ? `${person.name} is already someone’s phone or browser here. One of ${person.name}’s devices can say yes to this one, or an admin can.`
           : `${person.name} is already someone’s phone or browser here. An admin can add this one too.`}
       </div>
@@ -222,7 +224,7 @@ const ClaimOffer = ({ offer, onDone, fire }) => {
         {available && (
           <Button variant="primary" icon="send" disabled={busy} onClick={ask}>{`ask ${person.name}’s devices`}</Button>
         )}
-        <Button icon="log-in" disabled={busy} onClick={admin}>sign in as admin</Button>
+        <Button icon="log-in" disabled={busy} onClick={admin}>{claimIsAdmin() ? 'add this one' : 'sign in as admin'}</Button>
       </div>
     </div>
   );
@@ -233,8 +235,16 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
   const s = useClaimAsk();
   if (!s) return null;
   const who = s.personName || 'that person';
+  // A signed-in admin is never told to ask one. A browser shows no card for
+  // its own ask, so each line says where the admin's yes is.
+  const isAdmin = claimIsAdmin();
+  const orAdmin = isAdmin ? '' : ', or ask an admin';
   let line;
-  if (s.status === 'pending') {
+  if (s.status === 'pending' && isAdmin) {
+    line = s.kind === 'device_key'
+      ? 'Waiting for a yes. You’re signed in as admin: say it under Settings → Phones & browsers.'
+      : `Waiting for a yes. You’re signed in as admin: press cancel, then ${s.kind === 'new_person' ? 'add your name' : 'pick the name'} again.`;
+  } else if (s.status === 'pending') {
     line = s.kind === 'new_person' ? `Welcome, ${s.name}! Waiting for an admin to say yes.`
       : s.kind === 'device_key' ? (s.personId ? `Waiting for one of ${who}’s devices or an admin to say yes…`
                                              : 'Waiting for an admin to say yes…')
@@ -247,9 +257,9 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
   } else if (s.status === 'cancelled') {
     line = 'Cancelled.';
   } else if (s.status === 'closed') {
-    line = 'Closed: the code was typed wrong five times on the other device. Ask again, or ask an admin.';
+    line = `Closed: the code was typed wrong five times on the other device. Ask again${orAdmin}.`;
   } else {
-    line = 'No answer. Try again, or ask an admin.';
+    line = `No answer. Try again${orAdmin}.`;
   }
   return (
     <div className="claim-ask-status" role="status"
@@ -474,7 +484,7 @@ const ClaimApprovalHost = () => {
             ? 'This browser lost its key, so its private chats are hidden here.'
             : 'This browser needs a yes before its private chats show here.'}
           detail={claimIsAdmin()
-            ? 'You’re signed in as admin: press ask, then say yes on the card that appears.'
+            ? 'You’re signed in as admin: press ask, then say yes under Settings → Phones & browsers.'
             : (kp.via || []).includes('approval') && keyWho
             ? `Ask ${keyWho}’s devices or an admin to confirm this browser.`
             : 'Ask an admin to confirm this browser.'}
@@ -488,9 +498,11 @@ const ClaimApprovalHost = () => {
         <ToastNotice text={ask.status === 'pending' ? 'Waiting for a yes for this browser…'
                             : ask.status === 'approved' ? 'Confirmed: this browser’s private chats are back.'
                             : ask.status === 'denied' ? 'The answer was no.'
-                            : ask.status === 'closed' ? 'Closed: the code was typed wrong five times. Ask again, or ask an admin.'
-                            : 'No answer. Try again, or ask an admin.'}
-                     detail={ask.status === 'pending' && ask.matchCode ? `Whoever says yes types this code: ${ask.matchCode}.` : null}
+                            : ask.status === 'closed' ? `Closed: the code was typed wrong five times. Ask again${claimIsAdmin() ? '' : ', or ask an admin'}.`
+                            : `No answer. Try again${claimIsAdmin() ? '' : ', or ask an admin'}.`}
+                     detail={ask.status !== 'pending' || !ask.matchCode ? null
+                             : claimIsAdmin() ? `Say yes under Settings → Phones & browsers and type this code: ${ask.matchCode}.`
+                             : `Whoever says yes types this code: ${ask.matchCode}.`}
                      actions={ask.status === 'pending' ? [{ label: 'cancel', onClick: () => ClaimAsk.cancel() }]
                                                        : [{ label: 'ok', onClick: () => ClaimAsk.clear() }]}/>
       )}
