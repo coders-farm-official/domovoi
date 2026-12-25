@@ -2410,6 +2410,16 @@ same rooms.
 
 - *offline*: power and Wi-Fi first. If **every** satellite says *can't
   connect*, see [Restarting](#node:restart).
+- A satellite's light stays **solid red**: a call or drop-in is on in that
+  room (a grown-up listening in on a kids' room shows it too). That isn't a
+  fault; it goes out when the call ends. If there is no call, the satellite
+  couldn't start: check its microphone is plugged in and restart it.
+- A satellite's light went or blinked red *(admin)*: open the room, the
+  satellite, **Controls**. **Last problem** says when and what the server
+  went wrong: what the server told it, or what it noted itself (the room too
+  loud to make out, no answer in time, the server out of reach at the wake
+  word) and sent once it could. **details** lists earlier ones and each
+  disconnect. A satellite notes its own only after it has been upgraded.
 - The Wi-Fi bar is amber or red: move the satellite or the router
   closer.
 - A satellite says "having trouble reaching the network": it has lost the
