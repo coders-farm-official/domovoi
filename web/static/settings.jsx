@@ -1432,7 +1432,7 @@ const SAT_ALL_STOPPED = {
   house_update_failed: 'The house update didn’t go through, so no satellite was upgraded.',
   expired: 'The house didn’t restart within a day, so the satellites weren’t upgraded.',
   frozen: 'Stopped: updates are paused (Settings → Health).',
-  stopped_after_failures: 'Stopped after two in a row didn’t come back, so the rest were left on their old software.',
+  stopped_after_failures: 'Stopped after two satellites failed, so the rest were left on their old software.',
   error: 'Stopped by an error on the server.',
 };
 const satAllLine = (item) => {

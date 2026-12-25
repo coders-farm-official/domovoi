@@ -74,6 +74,9 @@ POLL_SEC = 2.0
 STABLE_SEC = 30.0
 #: This many satellites in a row not coming back good stops the run.
 MAX_FAILURES_IN_A_ROW = 2
+#: This many watchdog rollbacks in one run stop it, in a row or not: the new
+#: code itself is the likely cause.
+MAX_ROLLBACKS = 2
 
 _SHA_RE = re.compile(r"^[0-9a-f]{4,64}\Z")
 
@@ -258,6 +261,7 @@ class UpdateAll:
         self.stable_sec = STABLE_SEC
         self._moving = 0
         self._watcher: asyncio.Task[None] | None = None
+        self._boot_over = False
         self.is_newer = _is_newer
         self.load_rows = _db_satellites
         self.load = _db_load
@@ -336,7 +340,13 @@ class UpdateAll:
         sha = await self.house_sha(cached=True)
         state = await self._read()
         run = state.get("run")
-        if run and run.get("state") != "running" and _age(run.get("finished_at")) > SHOW_FINISHED_SEC:
+        # Start-up is over and nothing carries it: it isn't running, whatever
+        # was stored (the page must not wait on it for ever).
+        if run and run.get("state") == "running" and self._boot_over and not self._busy_running():
+            run = {**run, "state": "stopped", "stop_reason": "error",
+                   "items": [{**i, "state": SKIPPED} if i["state"] in (WAITING, UPGRADING) else i
+                             for i in run["items"]]}
+        if run and run.get("state") != "running" and run.get("finished_at") and _age(run.get("finished_at")) > SHOW_FINISHED_SEC:
             run = None
         pending = state.get("pending")
         # The update the choice was made with didn't apply: it goes with it.
@@ -395,6 +405,12 @@ class UpdateAll:
     async def boot(self) -> None:
         """At start-up: carry out a remembered choice, or go on with a run a
         restart interrupted."""
+        try:
+            await self._pick_up()
+        finally:
+            self._boot_over = True
+
+    async def _pick_up(self) -> None:
         for attempt in range(20):       # the database may still be starting
             try:
                 state = await self._read()
@@ -531,16 +547,13 @@ class UpdateAll:
                    finished_at=_now_iso())
         await self._write()
 
-    def _late_rollbacks(self, run: dict[str, Any]) -> int:
+    def _late_rollbacks(self, run: dict[str, Any]) -> None:
         """Satellites counted done whose watchdog has since put the old code
         back (its record flips): failed after all. Looked at before every
-        next room, while the records are still kept. How many flipped."""
-        flipped = 0
+        next room, while the records are still kept."""
         for item in run["items"]:
             if item["state"] == DONE and self._record(item["satellite_id"]) == satellite_upgrades.ROLLED_BACK:
                 item.update(state=FAILED, reason="rolled_back")
-                flipped += 1
-        return flipped
 
     async def _run(self, run: dict[str, Any]) -> None:
         why: str | None = None
@@ -561,12 +574,10 @@ class UpdateAll:
                         continue
                     todo = free or list(deferred)
                     deferred = [i for i in deferred if i not in todo]
-                late = self._late_rollbacks(run)
-                if late:
-                    failures += late
-                    if failures >= MAX_FAILURES_IN_A_ROW:
-                        why = "stopped_after_failures"
-                        break
+                self._late_rollbacks(run)
+                if sum(i.get("reason") == "rolled_back" for i in run["items"]) >= MAX_ROLLBACKS:
+                    why = "stopped_after_failures"
+                    break
                 item = todo.pop(0)
                 # The house first: never a satellite on a version the house
                 # isn't running.

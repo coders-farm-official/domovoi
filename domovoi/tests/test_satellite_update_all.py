@@ -762,3 +762,44 @@ async def test_a_blip_just_after_coming_back_is_waited_out() -> None:
     m._upgrade = upgrade
     await m.start()
     assert _results(await _finish(m))["kitchen"] == ("done", None)
+
+
+async def test_late_rollbacks_stop_the_run_even_with_good_ones_between() -> None:
+    """Each room passes its check and rolls back later: the second rollback
+    stops it, whatever succeeded in between."""
+    house = _House("kitchen", "office", "den", "hall")
+    m = house.manager()
+    real = house.upgrade
+    before = {"office": "kitchen", "den": "office", "hall": "den"}
+
+    async def upgrade(sid, expect=None):
+        if sid in before:
+            su.on_hello(house.state.satellite_upgrades, before[sid], OLD, _now())
+        return await real(sid, expect)
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen", "office", "den"]
+    assert run["stop_reason"] == "stopped_after_failures"
+    assert _results(run)["hall"] == ("skipped", "stopped_after_failures")
+
+
+async def test_a_stored_run_nothing_carries_is_not_shown_as_running() -> None:
+    house = _House("kitchen")
+    house.stored = _interrupted(NEW)
+    m = house.manager()
+    assert (await m.status())["run"]["state"] == "running"     # boot not over yet
+    real = m.load
+    m._state = None
+
+    async def broken():
+        raise OSError("database away")
+
+    m.load, m.poll_sec = broken, 0.0005
+    with pytest.raises(OSError):
+        await m.boot()
+    m.load = real
+    run = (await m.status())["run"]
+    assert run["state"] == "stopped" and run["stop_reason"] == "error"
+    assert _results(run)["office"][0] == "skipped"
