@@ -10,6 +10,7 @@ import pytest
 
 from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import session as fs
+from domovoi.tests.waiting import Served
 
 
 def _house(tmp_path, name: str, issued_at: int = 1_800_000_000):
@@ -51,14 +52,15 @@ async def test_two_friends_connect_and_ping(tmp_path) -> None:
     a_keys, a_hello, a_view = _house(tmp_path, "a")
     b_keys, b_hello, b_view = _house(tmp_path, "b")
     results: list = []
-    server, port = await _serve(_answerer(b_keys, b_hello, {a_keys.session_key: a_view}, results))
+    served = Served(_answerer(b_keys, b_hello, {a_keys.session_key: a_view}, results))
+    server, port = await _serve(served)
     async with server:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         sess = await fs.initiate(reader, writer, keys=a_keys, me=a_hello, friend=b_view)
         assert sess.peer_house_key == b_keys.house_key
         assert await sess.ping() >= 0
         await sess.close()
-        await asyncio.sleep(0.05)
+        await served.done()
     assert results == [a_keys.house_key]
 
 
@@ -66,12 +68,13 @@ async def test_a_house_that_is_not_a_friend_is_dropped(tmp_path) -> None:
     a_keys, a_hello, _ = _house(tmp_path, "a")
     b_keys, b_hello, b_view = _house(tmp_path, "b")
     results: list = []
-    server, port = await _serve(_answerer(b_keys, b_hello, {}, results))  # B knows nobody
+    served = Served(_answerer(b_keys, b_hello, {}, results))  # B knows nobody
+    server, port = await _serve(served)
     async with server:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         with pytest.raises(fs.SessionRefused):
             await fs.initiate(reader, writer, keys=a_keys, me=a_hello, friend=b_view)
-        await asyncio.sleep(0.05)
+        await served.done()
     assert isinstance(results[0], fs.SessionRefused)
 
 
@@ -87,12 +90,13 @@ async def test_a_hello_from_a_different_house_is_refused(tmp_path) -> None:
         b"\x01" * 8,
     )
     results: list = []
-    server, port = await _serve(_answerer(b_keys, b_hello, {a_keys.session_key: a_view}, results))
+    served = Served(_answerer(b_keys, b_hello, {a_keys.session_key: a_view}, results))
+    server, port = await _serve(served)
     async with server:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         with pytest.raises(fs.SessionRefused):
             await fs.initiate(reader, writer, keys=a_keys, me=forged, friend=b_view)
-        await asyncio.sleep(0.05)
+        await served.done()
     assert isinstance(results[0], fs.SessionRefused)
 
 
@@ -101,12 +105,13 @@ async def test_calling_the_wrong_house_fails_the_handshake(tmp_path) -> None:
     b_keys, b_hello, _ = _house(tmp_path, "b")
     _, _, c_view = _house(tmp_path, "c")  # A thinks it is calling C
     results: list = []
-    server, port = await _serve(_answerer(b_keys, b_hello, {a_keys.session_key: a_view}, results))
+    served = Served(_answerer(b_keys, b_hello, {a_keys.session_key: a_view}, results))
+    server, port = await _serve(served)
     async with server:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         with pytest.raises(fs.SessionRefused):
             await fs.initiate(reader, writer, keys=a_keys, me=a_hello, friend=c_view)
-        await asyncio.sleep(0.05)
+        await served.done()
 
 
 @pytest.mark.parametrize("opening", [
@@ -117,7 +122,8 @@ async def test_calling_the_wrong_house_fails_the_handshake(tmp_path) -> None:
 async def test_hostile_openings_are_refused_cheaply(tmp_path, opening: bytes) -> None:
     b_keys, b_hello, _ = _house(tmp_path, "b")
     results: list = []
-    server, port = await _serve(_answerer(b_keys, b_hello, {}, results))
+    served = Served(_answerer(b_keys, b_hello, {}, results))
+    server, port = await _serve(served)
     async with server:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.write(opening)
@@ -125,7 +131,7 @@ async def test_hostile_openings_are_refused_cheaply(tmp_path, opening: bytes) ->
         writer.write_eof()
         assert await reader.read() == b""
         writer.close()
-        await asyncio.sleep(0.05)
+        await served.done()
     assert isinstance(results[0], fs.SessionRefused)
 
 
@@ -133,7 +139,8 @@ async def test_unknown_or_misshapen_frames_end_the_session(tmp_path) -> None:
     a_keys, a_hello, a_view = _house(tmp_path, "a")
     b_keys, b_hello, b_view = _house(tmp_path, "b")
     results: list = []
-    server, port = await _serve(_answerer(b_keys, b_hello, {a_keys.session_key: a_view}, results))
+    served = Served(_answerer(b_keys, b_hello, {a_keys.session_key: a_view}, results))
+    server, port = await _serve(served)
     async with server:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         sess = await fs.initiate(reader, writer, keys=a_keys, me=a_hello, friend=b_view)
@@ -141,7 +148,7 @@ async def test_unknown_or_misshapen_frames_end_the_session(tmp_path) -> None:
         writer.write(fs.frame(sess._transport.encrypt(b"\x55hello")))
         await writer.drain()
         assert await reader.read() == b""
-        await asyncio.sleep(0.05)
+        await served.done()
     assert isinstance(results[-1], fs.SessionRefused)
     with pytest.raises(fs.SessionRefused):
         fs._check_body(fs.Kind.PING, b"short")
