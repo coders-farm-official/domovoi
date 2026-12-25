@@ -388,10 +388,7 @@ extension RoomEngine {
         // announcement the person spoke over): its audio is over, this
         // turn's wait for its own reply is not (the Pi's `_turn_mark`).
         let earlier: Bool = shared.withLock { s in
-            // (Unless the core has ended this capture, `end_capture {utt}`: a
-            // bare `response_end` then answers it. A capture whose audio
-            // stalled as a call paired is answered so, and the turn is over.)
-            if s.phase == .capturing && s.responseStarts == s.captureMark && !(s.captureUtt != nil && s.endCaptureFor == s.captureUtt) {
+            if s.phase == .capturing && s.responseStarts == s.captureMark {
                 s.acceptingAudio = false
                 return true
             }

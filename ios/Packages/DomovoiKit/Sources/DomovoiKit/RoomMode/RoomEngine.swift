@@ -119,7 +119,7 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
 
         /// The last quiet stream's claim and when it began (the engine's
         /// clock), for a mute after it (``WakeClaim/muteQuietFrame(claim:sinceMS:)``).
-        var lastQuiet: (claim: Int, at: Int64)?
+        var lastQuiet: (claim: Int, at: Int64, house: String)?
         /// A mute the house may not have heard (offline, or a dead socket).
         var lateMute = WakeClaim.LateMute()
         /// The house this run dials, as ``RoomEngine/houseKey(_:)`` names it.
@@ -331,8 +331,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             s.micRelease = release
             s.downSince = parts.clock()
             s.muted = store.muted
+            if s.house != Self.houseKey(enrol) {
+                s.lastQuiet = nil
+                s.lateMute = WakeClaim.LateMute()
+            }
             s.house = Self.houseKey(enrol)
-            s.lastQuiet = nil
             s.wakeWord = store.wakeWord
             s.wakeThreshold = store.wakeThreshold
             s.wakeExtras = Self.capped(store.wakeExtras, max: parts.wakeWordsMax)
@@ -398,6 +401,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             return r ?? {}
         }
         guard let release else { return }
+        // A quiet stream or a mute of this run says nothing to a later one.
+        shared.withLock { s in
+            s.lastQuiet = nil
+            s.lateMute = WakeClaim.LateMute()
+        }
         // A call still waiting for its announcement never opens now.
         dropin.cancel()
         poke()
@@ -472,9 +480,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     }
 
     public func setMuted(_ on: Bool) {
-        if on { muteQuietStream() }
+        // Muted first: no audio frame can follow the cancel that tells the
+        // house of it.
         shared.withLock { $0.muted = on }
         store.setMuted(on)
+        if on { muteQuietStream() }
         update {
             $0.muted = on
             if on { $0.micLive = false }
@@ -487,11 +497,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     /// more send right after the next `ready` (offline, or a dead socket).
     func muteQuietStream() {
         let now = parts.clock()
-        let house = store.enrolment.map(Self.houseKey) ?? ""
         let frame: RoomProtocol.Frame? = shared.withLock { s in
             let last = s.lastQuiet
             s.lastQuiet = nil
-            return s.lateMute.mute(claim: last?.claim, sinceMS: now - (last?.at ?? now), now: now, house: house)
+            // The house the stream was made under, not the one enrolled now.
+            return s.lateMute.mute(claim: last?.claim, sinceMS: now - (last?.at ?? now), now: now, house: last?.house ?? "")
         }
         if let frame { send(frame) }
     }

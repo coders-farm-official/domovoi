@@ -312,7 +312,7 @@ extension RoomEngine {
         // A mute soon after this stream is over still reaches its turn
         // (``setMuted(_:)``).
         let began = parts.clock()
-        shared.withLock { $0.lastQuiet = (claim, began) }
+        shared.withLock { $0.lastQuiet = (claim, began, $0.house ?? "") }
         // Said as `muted` or `call` only to a house that takes
         // `capture_cancel`; an older one is told `stopped`, as ever.
         let canCancel = features.contains(WakeClaim.cancelAbility)

@@ -24,7 +24,7 @@ final class RoomWakeClaimEngineTests: XCTestCase {
     /// A microphone that can be held: frames are handed over only while
     /// ``release(_:)`` has allowed them (``free()`` lifts the hold).
     final class PacedPCMSource: RoomPCMSource, @unchecked Sendable {
-        private let state = RoomLock<(open: Bool, queue: [[Int16]], allowance: Int?)>((false, [], nil))
+        private let state = RoomLock<(open: Bool, queue: [[Int16]], allowance: Int?, waiting: Bool)>((false, [], nil, false))
 
         func hold() { state.withLock { $0.allowance = 0 } }
         func free() { state.withLock { $0.allowance = nil } }
@@ -33,6 +33,10 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         func queue(_ sample: Int16, frames count: Int) {
             state.withLock { $0.queue += Array(repeating: [Int16](repeating: sample, count: RoomAudioFrame.samples), count: count) }
         }
+
+        /// The reader is blocked on the hold: it has taken every frame it was
+        /// allowed and is asking for the next.
+        var stalled: Bool { state.withLock { $0.waiting && ($0.allowance ?? 1) <= 0 } }
 
         /// Frames queued and not yet read.
         var queued: Int { state.withLock { $0.queue.count } }
@@ -44,9 +48,10 @@ final class RoomWakeClaimEngineTests: XCTestCase {
                 let next: [Int16]?? = state.withLock { s in
                     guard s.open else { return .none }
                     if let a = s.allowance {
-                        if a <= 0 { return .some(nil) }  // held: wait
+                        if a <= 0 { s.waiting = true; return .some(nil) }  // held: wait
                         s.allowance = a - 1
                     }
+                    s.waiting = false
                     return .some(s.queue.isEmpty ? [] : s.queue.removeFirst())
                 }
                 guard let next else { return -1 }
@@ -1143,18 +1148,40 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         XCTAssertNil(next.first("capture_cancel"), "a mute is never sent to a different house")
     }
 
-    func testTheSameHouseAfterAStopAndStartGetsTheLateMute() throws {
+    func testAStopForgetsALateMuteSoAStartNeverSendsIt() throws {
         let store = RoomStore.inMemory()
         let a = RoomEnrolment(coreURL: "http://192.168.1.30:6370", fingerprint: core.fingerprint, roomID: "kitchen", roomLabel: "Kitchen")
         XCTAssertTrue(store.enrol(a))
         let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom), store: store)
         _ = try offlineAfterAQuietStream(r)
         r.engine.setMuted(true)
+        XCTAssertTrue(r.engine.shared.withLock { $0.lateMute.isPending })
         r.engine.stop()
+        XCTAssertFalse(r.engine.shared.withLock { $0.lateMute.isPending })
         r.transport.onOpen.withLock { $0 = nil }
         r.engine.start()
         let next = try readyAgain(r, sockets: 2)
-        XCTAssertEqual(1, next.all("capture_cancel").count)
+        XCTAssertNil(next.first("capture_cancel"))
+    }
+
+    /// A quiet stream on house X, the phone stopped and re-enrolled to Y,
+    /// then muted within 60 s: Y is never told of X's claim.
+    func testAQuietStreamOnOneHouseIsNeverMutedToAnotherHouse() throws {
+        let store = RoomStore.inMemory()
+        let x = RoomEnrolment(coreURL: "http://192.168.1.30:6370", fingerprint: core.fingerprint, roomID: "kitchen", roomLabel: "Kitchen")
+        XCTAssertTrue(store.enrol(x))
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom), store: store)
+        let first = try aQuietStream(r)
+        r.engine.stop()
+        let y = RoomEnrolment(coreURL: "http://192.168.1.31:6370", fingerprint: core.fingerprint, roomID: "kitchen", roomLabel: "Kitchen")
+        XCTAssertTrue(store.enrol(y))
+        r.engine.setMuted(true)
+        XCTAssertNil(first.first("capture_cancel"), "not to X's closed socket either")
+        r.transport.onOpen.withLock { $0 = nil }
+        r.engine.start()
+        let next = try readyAgain(r, sockets: 2)
+        XCTAssertTrue(next.url.contains("192.168.1.31"), next.url)
+        XCTAssertNil(next.first("capture_cancel"), "a mute is never sent to a different house")
     }
 
     func testAnOldHouseGetsNoMuteFramesAtAll() throws {
@@ -1256,6 +1283,7 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         r.source.release(RoomEngine.ackTailFrames + 10)
         waitFor("utterance_start") { socket.first("utterance_start") != nil }
         waitFor("audio on its way") { socket.binaries >= 3 }
+        waitFor("the mic stalled") { r.source.stalled }
         if opening {
             openingCall(socket, r)
             waitFor("a call opening") { r.engine.callOpening }
@@ -1296,20 +1324,45 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         XCTAssertEqual(1, socket.all("utterance_end").count)
     }
 
-    /// The same, with the bare `response_end` landing while the capture is
-    /// still stalled, after the house's `end_capture` (as the Pi does:
-    /// "or the server sent `end_capture` for it"): the old code ignored it as
-    /// an announcement's end and then waited out the 60 s reply timeout.
-    func testABareResponseEndAfterEndCaptureWhileStalledEndsTheTurnWithoutTheSixtySecondWait() throws {
+    /// The real frame order with a call that is only OPENING (the phone is
+    /// still in its capture): `end_capture`, the phone's `utterance_end`,
+    /// then the bare `response_end`; the turn ends at once and call audio
+    /// resumes.
+    func testEndCaptureThenUtteranceEndThenBareResponseEndWhileACallOpensEndsTheTurnAtOnce() throws {
         let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom))
         let socket = try stalledCapturePairedWithACall(r, opening: true)
-        XCTAssertEqual(.capturing, r.engine.status.phase, "the phone is still in its capture")
+        XCTAssertEqual(.capturing, r.engine.status.phase)
+        r.source.free()
+        waitFor("utterance_end") { socket.first("utterance_end") != nil }
+        r.source.hold()
         socket.say(Self.bareDroppedResponseEnd)
-        waitFor("the end counts", 10, { r.engine.shared.withLock { $0.responseEndSeen } })
         waitFor("the call opens", 10, { r.engine.inCall })
         callAudioResumes(socket, r)
         XCTAssertEqual(1, socket.all("utterance_end").count)
         XCTAssertNil(socket.first("capture_cancel"))
+    }
+
+    /// An earlier reply's `response_end` that lands while the phone listens
+    /// on after the house's `end_capture` (before its own `utterance_end`) is
+    /// not the answer to this capture: it ends nothing and sets no follow-up.
+    func testAnEarlierRepliesResponseEndDuringListenAfterEndDoesNotEndTheTurn() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom))
+        let socket = try stalledCapturePairedWithACall(r, opening: true)
+        let queued = r.source.queued
+        r.source.release(1)
+        waitFor("the capture took its frame") { r.source.queued < queued }
+        XCTAssertNil(socket.first("utterance_end"), "still listening on, the mic held")
+        socket.say(#"{"type":"response_end","interrupted":false,"expect_followup":true}"#)
+        XCTAssertEqual(.capturing, r.engine.status.phase)
+        XCTAssertFalse(r.engine.shared.withLock { $0.responseEndSeen })
+        XCTAssertFalse(r.engine.shared.withLock { $0.expectFollowup }, "no follow-up from an earlier reply")
+        r.source.free()
+        waitFor("utterance_end") { socket.first("utterance_end") != nil }
+        XCTAssertFalse(r.engine.shared.withLock { $0.responseEndSeen }, "only the answer to this capture ends the turn")
+        r.source.hold()
+        socket.say(Self.bareDroppedResponseEnd)
+        waitFor("the call opens", 10, { r.engine.inCall })
+        callAudioResumes(socket, r)
     }
 
     /// An ordinary reply's `response_end` (no `end_capture` for the capture)
