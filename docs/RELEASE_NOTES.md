@@ -6,6 +6,14 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **A room can't get stuck "speaking" any more.** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
+  If an answer or an announcement broke off part-way, a satellite could stay
+  on "speaking" and stop hearing its wake word until it reconnected. The
+  server now always says when a reply is over, however it ended, and a
+  satellite that hears nothing more of a reply for 25 seconds (2 minutes with
+  an older server) goes back to listening by itself. A satellite gets this
+  with **Upgrade satellite**.
+
 * **"Play the song that goes …" can now find songs your library's lyrics
   don't have.** When nothing matches, the house's own AI model guesses up to
   three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a
