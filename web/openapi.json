@@ -33032,6 +33032,101 @@
         }
       }
     },
+    "/api/models/endpoint": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Get Endpoint",
+        "operationId": "get_endpoint_api_models_endpoint_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Set Endpoint",
+        "operationId": "set_endpoint_api_models_endpoint_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/models/endpoint/test": {
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Test Endpoint",
+        "operationId": "test_endpoint_api_models_endpoint_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/models/catalog": {
       "get": {
         "tags": [
@@ -33062,7 +33157,7 @@
           "models"
         ],
         "summary": "Get Installed",
-        "description": "Installed-on-disk Ollama models (``/api/tags``) joined with which are\nloaded in VRAM right now (``/api/ps``). ``ollama_reachable`` is false when\nthe local Ollama server is down \u2014 the page then shows an offline notice\ninstead of an empty 'no models' state (they're different situations).\n\n``ollama_version``: the configured Ollama's version against the oldest\nDomovoi runs on (``ollama_client.server_version``): ``{version, ok, min}``,\n``ok`` False when it is older, None when it can't be told. The page says\nso in words, for an Ollama the household brings itself.",
+        "description": "Installed-on-disk Ollama models (``/api/tags``) joined with which are\nloaded in VRAM right now (``/api/ps``). ``ollama_reachable`` is false when\nthe local Ollama server is down \u2014 the page then shows an offline notice\ninstead of an empty 'no models' state (they're different situations).\n\n``ollama_version``: the configured Ollama's version against the oldest\nDomovoi runs on (``ollama_client.server_version``): ``{version, ok, min}``,\n``ok`` False when it is older, None when it can't be told. The page says\nso in words, for an Ollama the household brings itself.\n\nWith another model server (``kind: \"openai\"``) the list is that\nserver's: names only, nothing loaded, no version.",
         "operationId": "get_installed_api_models_installed_get",
         "responses": {
           "200": {
@@ -37677,6 +37772,92 @@
           "base_version"
         ],
         "title": "EditBody"
+      },
+      "EndpointBody": {
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "tool_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Model"
+          },
+          "vision_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vision Model"
+          },
+          "confirm": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Confirm"
+          }
+        },
+        "type": "object",
+        "title": "EndpointBody"
       },
       "EnrichRematchBody": {
         "properties": {
