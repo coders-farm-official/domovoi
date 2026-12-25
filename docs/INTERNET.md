@@ -99,7 +99,7 @@ which and can hand a setting back to the answer
 | Find artists by the names people say (MusicBrainz) | `MUSIC_ALIAS_FETCH_ENABLED` | off | on | on | off | at once |
 | Automatic podcast downloads | `PODCAST_FEED_POLLER_ENABLED` | off | **on** | off | off | after a restart |
 | Song recognition (AcoustID / Shazam) | `LIBRARY_ENRICHER_ENABLED` | on (does nothing without a key) | on **if** there is an AcoustID key or the Shazam add-on, else off | same as Yes | off | after a restart |
-| A model server you chose (**only if you set one** outside your home) | What you say and type, with the conversation and what Domovoi remembers about who is asking; chats and documents you ask about; pictures you ask about. Never the photo library, home videos, scanned pages or audio | the address you typed | Off. Settings → Chat & AI → Models → Where the AI runs |
+| A model server you chose (**only if you set one** outside your home) | What you say and type, with the conversation and what Domovoi remembers about who is asking; chats and documents you ask about; pictures you ask about. Never the photo library, home videos, scanned pages or audio | Off until you set it | the address you typed | as **Yes** | only at home | at once |
 | Synced lyrics (LRCLIB) | `LYRICS_LRCLIB_ENABLED` | off | on | on | off | at once |
 | Save lyrics as .lrc files | `LYRICS_WRITE_LRC` | on (does something only while LRCLIB is on) | on | on | off | at once |
 | Extra voices at startup | `SEED_VOICE_CATALOG` | on | off | off | off | after a restart |

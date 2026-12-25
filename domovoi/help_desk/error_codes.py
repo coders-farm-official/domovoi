@@ -225,10 +225,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "happening, check Settings → Chat & AI → Models and use Report a problem.",
         "models",
     ),
-    "model_needs_consent": _e(
-        "That model runs on the internet",
-        "The model picked for this message runs on the internet, so Domovoi asks before sending it "
-        "anything. Agree when asked, or pick a model that runs at home.",
+    "model_not_added": _e(
+        "That model isn't one of this house's",
+        "It runs on the internet, or Domovoi can't tell that it doesn't, so only an admin can have the "
+        "house use it: Settings → Chat & AI → Models.",
         "models",
     ),
     "model_internet_off": _e(

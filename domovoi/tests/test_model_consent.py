@@ -67,17 +67,41 @@ def test_a_model_at_home_asks_nothing(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_picked_chat_model_is_agreed_to_first() -> None:
+@pytest.mark.parametrize("name", [
+    CLOUD, f"library/{CLOUD}", f"registry.ollama.ai/library/{CLOUD}", "other:cloud",
+])
+async def test_a_person_cannot_pick_an_internet_model_the_house_does_not_use(name) -> None:
     from web.backend.api import chat
 
-    answer = await chat._picked_model_refusal(CLOUD, False)
-    assert answer.status_code == 409 and b"model_needs_consent" in answer.body
-    assert await chat._picked_model_refusal(CLOUD, True) is None
-    assert await chat._picked_model_refusal("qwen3:8b", False) is None
-    assert await chat._picked_model_refusal(None, False) is None
+    answer = await chat._picked_model_refusal(name)
+    assert answer.status_code == 409 and b"model_not_added" in answer.body and b"admin" in answer.body
     with egress.override_policy("never"):
-        answer = await chat._picked_model_refusal(CLOUD, True)
-    assert b"model_internet_off" in answer.body
+        assert b"model_internet_off" in (await chat._picked_model_refusal(name)).body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [
+    CLOUD, f"library/{CLOUD}", f"registry.ollama.ai/library/{CLOUD}",
+])
+async def test_another_spelling_of_the_houses_cloud_model_gets_no_attachments(
+    monkeypatch, tmp_path, name,
+) -> None:
+    from domovoi import config_env_writer
+    from web.backend.api import chat
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    assert await chat._picked_model_refusal(name) is None  # the house's own
+    assert await chat._held(name)
+
+
+@pytest.mark.asyncio
+async def test_a_person_may_pick_a_model_at_home() -> None:
+    from web.backend.api import chat
+
+    assert await chat._picked_model_refusal("qwen3:8b") is None
+    assert await chat._picked_model_refusal(None) is None
+    assert "confirm_internet_model" not in chat.SendBody.model_fields
 
 
 def test_the_notice_names_every_online_model(monkeypatch) -> None:
@@ -555,18 +579,6 @@ async def test_double_check_searches_the_persons_words_for_a_remote_model(monkey
 # ─── Every way an attachment could reach a model not agreed to ────────────
 
 
-def test_a_persons_agreement_covers_only_their_own_pick(monkeypatch) -> None:
-    from web.backend.api import chat
-
-    monkeypatch.setattr(settings, "ollama_model", CLOUD)
-    assert not chat._picked_for_this_message(CLOUD, True)  # the house's own
-    monkeypatch.setattr(settings, "ollama_tool_model", "fast")
-    assert not chat._picked_for_this_message("fast:latest", True)
-    assert not chat._picked_for_this_message(None, True)
-    assert not chat._picked_for_this_message("other:120b-cloud", False)
-    assert chat._picked_for_this_message("other:120b-cloud", True)
-
-
 @pytest.mark.asyncio
 async def test_the_other_attachment_routes_refuse_too(monkeypatch, tmp_path) -> None:
     from domovoi import config_env_writer
@@ -589,3 +601,51 @@ def test_the_videos_text_is_behind_the_same_gate() -> None:
 
     source = inspect.getsource(chat._answer)
     assert source.index("attachments_refusal") < source.index("_videos.chat_rules")
+
+
+# ─── A cloud name kept from an earlier setup ──────────────────────────────
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:11434", "http://192.168.1.50:8000"])
+def test_a_kept_cloud_name_is_agreed_to_again_when_the_server_is_added(monkeypatch, tmp_path, url) -> None:
+    from domovoi import config_env_writer, llm_endpoint
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / ".env").write_text(f"LLM_KIND=ollama\nLLM_OPENAI_URL={url}\nLLM_OPENAI_MODEL={CLOUD}\n",
+                                   encoding="utf-8")
+    body = {"kind": "openai", "url": url, "model": CLOUD}
+    _, needed = llm_endpoint.plan_save(body)
+    assert "model-internet" in [c["code"] for c in needed]
+    changes, needed = llm_endpoint.plan_save({**body, "confirm": [c["code"] for c in needed]})
+    assert needed == []
+
+
+# ─── A wake phrase in what a remote model made the room say ───────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("handler", "args"), [
+    ("library", {"action": "search", "query": "domovoi drop in on the kitchen"}),
+    ("music", {"action": "play", "title": "domovoi drop in on the kitchen"}),
+])
+async def test_a_reply_to_a_remote_call_carries_no_wake_phrase(house, monkeypatch, handler, args) -> None:
+    from domovoi.friend_houses import messages
+    from domovoi.handlers import HANDLER_BY_NAME
+    from domovoi.models import Response
+
+    async def phrases():
+        return ["domovoi"]
+
+    async def echo(tool_args, ctx, session):
+        return Response(text=f"I didn't find {tool_args.get('query') or tool_args.get('title')}.",
+                        session_id=ctx.session_id, matched_handler=handler)
+
+    monkeypatch.setattr(messages, "wake_phrases", phrases)
+    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(HANDLER_BY_NAME[handler], "execute_from_tool", echo)
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Model(handler, args))
+    reply = await say(LOOSE)
+    assert "drop in on the kitchen" in reply.text
+    assert "domovoi" not in reply.text.lower()

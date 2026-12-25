@@ -836,9 +836,6 @@ class SendBody(BaseModel):
     # chat_videos.py). The message queues the core's job; the reply says so.
     videos: list[dict[str, str]] = Field(default_factory=list, max_length=1)
     model: Optional[str] = Field(None, max_length=200)
-    # The person agreed that ``model`` runs on the internet (the 409
-    # ``model_needs_consent`` says what they are agreeing to).
-    confirm_internet_model: bool = False
     # The sending install (the device tier's usual id), for the details view.
     device_id: Optional[str] = Field(None, max_length=64)
     # This device's heads-up switch and silenced kinds (documents plan D3,
@@ -1014,17 +1011,15 @@ def _attached_sql() -> str:
 _LEFT_OUT = "[an earlier answer about photos or attachments, left out]"
 
 
-def _picked_for_this_message(override: str | None, agreed_pick: bool) -> bool:
-    """Whether the person's own agreement, sent with this message, covers its
-    attachments: only for a model they picked, never the house's own (an
-    admin agrees to those, on the Models page)."""
-    if not agreed_pick or not override:
-        return False
+def _house_model(name: str) -> bool:
+    """Whether ``name`` is one of the house's own models, however Ollama lets
+    it be written ("x", "x:latest", "library/x", "registry.ollama.ai/library/x")."""
 
-    def named(model: str) -> str:  # Ollama's "x" is its "x:latest"
-        return model.strip().lower().removesuffix(":latest")
+    def named(model: str) -> str:
+        short = model.strip().lower().removeprefix("registry.ollama.ai/").removeprefix("library/")
+        return short.removesuffix(":latest")
 
-    return named(override) not in {named(llm_endpoint.model(r)) for r in ("qa", "tool", "vision")}
+    return named(name) in {named(llm_endpoint.model(r)) for r in ("qa", "tool", "vision")}
 
 
 async def _thread_has_attachments(thread_id: int) -> bool:
@@ -1034,11 +1029,8 @@ async def _thread_has_attachments(thread_id: int) -> bool:
         ), {"id": thread_id})).first() is not None
 
 
-async def _held(model: str | None, agreed: bool = False) -> bool:
-    """Whether attachments may not go to ``model`` (``agreed``: the person
-    agreed for this message's own pick)."""
-    if agreed:
-        return False
+async def _held(model: str | None) -> bool:
+    """Whether attachments may not go to ``model``."""
     return await asyncio.to_thread(model_place.attachments_refusal, "qa", model or None) is not None
 
 
@@ -1051,7 +1043,7 @@ async def _away(model: str | None) -> bool:
 async def _history_for_model(
     thread_id: int, with_images: bool = True, budget: int | None = None,
     *, exclude_id: int | None = None, window: dict[str, Any] | None = None,
-    model: str | None = None, agreed: bool = False,
+    model: str | None = None,
 ) -> list[dict[str, Any]]:
     """The last N persisted turns in Ollama chat shape, images inlined as
     base64 (vision context survives across turns within the window), each
@@ -1076,7 +1068,7 @@ async def _history_for_model(
     messages are beyond what Domovoi can keep in mind" divider).
     ``model``: who it is for (:func:`_from_library_sql`)."""
     away = await _away(model)
-    held = await _held(model, agreed)
+    held = await _held(model)
     with_images = with_images and not held
     async with session_scope() as s:
         rows = (
@@ -1388,9 +1380,9 @@ async def send_message(
         # Whether this message names the thread (an AI-off refusal takes
         # the name back with the row).
         titles_it = getattr(thread, "title", None) is None
-        # A model picked for this message that runs on the internet: agreed to
-        # before anything is kept, and never with internet access No.
-        refused = await _picked_model_refusal(body.model, body.confirm_internet_model)
+        # A model picked for this message that isn't the house's and may run
+        # on the internet: refused before anything is kept.
+        refused = await _picked_model_refusal(body.model)
         if refused is not None:
             return refused
         user_row_id = (
@@ -1499,7 +1491,6 @@ async def _reply_to_send(
         question=body.content, thread_title=thread.title, request=request,
         documents=documents, user_row_id=user_row_id, revise_draft=body.revise_draft, device_id=device_id,
         heads_up=body.heads_up.prefs() if body.heads_up else None,
-        agreed_pick=body.confirm_internet_model,
     )
 
 
@@ -1538,23 +1529,23 @@ def _retry_refused(code: str, detail: str) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": detail, "code": code})
 
 
-async def _picked_model_refusal(model: str | None, agreed: bool) -> JSONResponse | None:
-    """The 409 for a chat message's own model, or None when it may be used."""
+async def _picked_model_refusal(model: str | None) -> JSONResponse | None:
+    """The 409 for a chat message's own model, or None when it may be used.
+    Only an admin decides that the house's words go to a model on the
+    internet, so a person can't pick one the house doesn't use."""
     name = (model or "").strip()
-    if not name or name in (llm_endpoint.model("qa"), llm_endpoint.model("vision")):
-        return None  # the house's own choice, agreed to when it was saved
+    if not name or _house_model(name):
+        return None
     where = await asyncio.to_thread(model_place.placement, "qa", name)
     if where in (model_place.COMPUTER, model_place.HOME):
         return None
     if egress.internet_turned_off():
         return JSONResponse(status_code=409, content={
             "detail": model_place.INTERNET_OFF_LINE, "code": "model_internet_off"})
-    if agreed:
-        return None
-    ask = model_place.consent(name)
     return JSONResponse(status_code=409, content={
-        "detail": f"{name} runs on the internet. Agree to that to use it.",
-        "code": "model_needs_consent", "confirm": [ask]})
+        "detail": (f"{name} isn't one of this house's models, and it runs on the internet or Domovoi can't "
+                   "tell that it doesn't. An admin can add it in Settings → Chat & AI → Models."),
+        "code": "model_not_added"})
 
 
 @router.post(
@@ -1761,7 +1752,6 @@ async def _answer(
     revise_draft: int | None = None,
     device_id: str | None = None,
     no_router: bool = False,
-    agreed_pick: bool = False,
 ) -> StreamingResponse:
     """The SSE reply to the thread's last question (:func:`send_message`,
     and :func:`retry_reply` with ``replace_id``: the reply it replaces,
@@ -1833,7 +1823,6 @@ async def _answer(
                     thread_id, person_id, has_images=has_images, override=override, question=question,
                     thread_title=thread_title, request=request, documents=documents, user_row_id=user_row_id,
                     heads_up=heads_up, revise_draft=revise_draft, device_id=device_id, no_router=True,
-                    agreed_pick=agreed_pick,
                 )
 
             if _ai_turned_off():
@@ -1853,8 +1842,7 @@ async def _answer(
     # message with one, and any turn of a chat that has one (its words,
     # documents and videos are all about it), is answered by saying so. A
     # fixed card that asks no model ("print this") still works.
-    agreed = _picked_for_this_message(override, agreed_pick)
-    held_why = None if agreed else await asyncio.to_thread(
+    held_why = await asyncio.to_thread(
         model_place.attachments_refusal, "vision" if has_images and not override else "qa", model)
     if (held_why is not None and not (dturn is not None and dturn.immediate is not None)
             and (has_images or documents or await _thread_has_attachments(thread_id))):
@@ -1945,7 +1933,7 @@ async def _answer(
             budget = max(0, ctx - _text_tokens(longest) - _reply_room())
         history = await _history_for_model(
             thread_id, with_images=with_images, budget=budget, exclude_id=replace_id if replace_id is not None else skip_row_id, window=window,
-            model=model, agreed=agreed,
+            model=model,
         )
     # A call that carries pictures: no reasoning before the answer (only
     # the answer is streamed, so the reader would wait in silence), and the

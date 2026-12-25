@@ -46365,11 +46365,6 @@
             ],
             "title": "Model"
           },
-          "confirm_internet_model": {
-            "type": "boolean",
-            "title": "Confirm Internet Model",
-            "default": false
-          },
           "device_id": {
             "anyOf": [
               {

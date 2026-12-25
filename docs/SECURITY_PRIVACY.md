@@ -3825,7 +3825,7 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   computer that passes requests on to a cloud service can't be told apart, and
   counts as this computer for pictures and scans.
 * **A model on the internet is agreed to first,** whichever way it is chosen
-  (the Models page, a settings save, a model picked for one chat message): the
+  (the Models page or a settings save, both an admin's): the
   server answers with what leaves this computer, who gets it and what it can
   do, and nothing changes until that is agreed to. A model Domovoi can't tell
   about counts. With the internet answer **No** such a model is refused with
@@ -3835,8 +3835,9 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   Pictures, documents and videos aren't sent (chat attachments and any later
   turn of a chat that has one, a phone's "use home server", letter photos)
   until an admin agrees on the Models page, kept per model and server; the
-  reply says so. A person's agreement on a message covers only a model they
-  picked for it, never the house's own.
+  reply says so.
+* **Only an admin adds a model on the internet.** A chat message can't pick one
+  the house doesn't use, whatever it says it agrees to.
 * **Spoken scans and photo results** are left out of the history a model is
   given.
 * **Chat history:** once a chat has shown photo or video results, the replies

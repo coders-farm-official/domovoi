@@ -463,7 +463,10 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
     cloud = sorted({m for m in changes.values() if model_place.cloud_name(m)})
     if cloud and egress.internet_turned_off():
         raise Refused("internet-off", model_place.INTERNET_OFF_LINE)
-    new_cloud = [m for m in cloud if m not in (saved.model, saved.tool_model, saved.vision_model)]
+    # A name kept from an earlier setup is new again when the server is added
+    # (or moved): nobody has agreed to it for this one.
+    added = saved.kind != OPENAI or not same_server
+    new_cloud = [m for m in cloud if added or m not in (saved.model, saved.tool_model, saved.vision_model)]
     internet_before = same_server and saved.internet_ok == origin(url)
     needed = []
     if saved.kind != OPENAI or not same_server:

@@ -873,6 +873,16 @@ async def _without_wake_phrases(args: Any) -> Any:
         return {**args, **{k: "" for k in named}}
 
 
+async def _reply_without_wake_phrases(text: str) -> str:
+    from domovoi.friend_houses import messages
+
+    try:
+        return messages.speakable(text, await messages.wake_phrases())
+    except Exception as e:  # noqa: BLE001 — never said unfiltered
+        log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
+        return "Done."
+
+
 def tool_action_offered(handler: Any, args: Any) -> bool:
     """Whether a tool call's ``action`` is one its schema lists (or one of
     the handler's ``tool_action_aliases``). A tool without an ``action``
@@ -1992,6 +2002,10 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                     response = None
                 finally:
                     ctx.model_call_remote = False
+            if tool_remote and response is not None and response.text:
+                # Its arguments are read back ("I didn't find …"): another
+                # room must not hear a wake phrase in them.
+                response.text = await _reply_without_wake_phrases(response.text)
             if tool_remote and response is not None and session_id is not None:
                 # A remote model's call never leaves a question waiting, or
                 # the room listening.
