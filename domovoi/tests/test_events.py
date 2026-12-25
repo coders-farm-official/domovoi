@@ -8,6 +8,7 @@ import asyncio
 import pytest
 
 from domovoi.events import CORE_EVENTS, Event, EventBus
+from domovoi.tests.waiting import until
 
 
 @pytest.mark.asyncio
@@ -21,7 +22,7 @@ async def test_emit_delivers_to_subscribers() -> None:
     bus.subscribe("core.acquisition_enqueued", cb)
     scheduled = bus.emit("core.acquisition_enqueued", {"id": 7})
     assert scheduled == 1
-    await asyncio.sleep(0.05)
+    await until(lambda: seen, "the subscriber")
     assert len(seen) == 1
     assert seen[0].name == "core.acquisition_enqueued"
     assert seen[0].payload == {"id": 7}
@@ -43,7 +44,7 @@ async def test_broken_subscriber_never_blocks_peers_or_emitter() -> None:
     bus.subscribe("core.connectivity_changed", slow_then_fine)
     # Emitter must not raise and must not await either subscriber.
     assert bus.emit("core.connectivity_changed", {"online": True}) == 2
-    await asyncio.sleep(0.1)
+    await until(lambda: seen, "the slow subscriber")
     assert seen == ["fine"]
 
 
@@ -73,7 +74,7 @@ async def test_plugin_namespace_is_open() -> None:
 
     bus.subscribe("plugin.radio.station_tuned", cb, owner="radio")
     bus.emit("plugin.radio.station_tuned", {"station_id": 3})
-    await asyncio.sleep(0.05)
+    await until(lambda: seen, "the subscriber")
     assert seen and seen[0].payload["station_id"] == 3
 
 

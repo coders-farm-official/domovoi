@@ -688,6 +688,12 @@ The verbs, errors, status fields and worked exchanges are in
 
 ## Adding to the protocol
 
+`ready.features` also carries the room-socket flags from
+`domovoi/feature_flags.py` (`where=ROOM`), for behaviour a device can't tell
+by asking: `hang_up_while_opening` (a wake while a call is still opening is
+heard and only "hang up" is acted on), listed only by a core that has it.
+Ignore names you don't know.
+
 Both sides must keep working against the other's older version:
 
 * **New fields on an existing message** need nothing: every handler on both

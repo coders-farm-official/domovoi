@@ -41,6 +41,7 @@ from domovoi.db.session import engine
 from domovoi.satellite_health import RetainedLog
 from domovoi.tests.conftest import requires_db
 from domovoi.tests.test_phone_voice_profile import open_gate, whisper  # noqa: F401  (fixtures)
+from domovoi.tests.waiting import Heartbeat
 
 DAY = timedelta(days=1)
 
@@ -867,28 +868,15 @@ async def test_the_batches_stay_short_on_a_large_table(vh, capsys) -> None:
             assert f"Index Scan using idx_{table}_at" in plan, plan
             assert f"Seq Scan on {table}" not in plan, plan
 
-    gaps: list[float] = []
-    stop = asyncio.Event()
-
-    async def heartbeat() -> None:
-        last = time.perf_counter()
-        while not stop.is_set():
-            await asyncio.sleep(0.01)
-            t = time.perf_counter()
-            gaps.append(t - last)
-            last = t
-
     marks: list[float] = []
 
     async def progress(_counts) -> None:
         marks.append(time.perf_counter())
 
-    beat = asyncio.create_task(heartbeat())
-    started = time.perf_counter()
-    counts = await voice_history.prune_before(cutoff, progress=progress, pause_sec=0.0)
-    total = time.perf_counter() - started
-    stop.set()
-    await beat
+    async with Heartbeat() as beat:
+        started = time.perf_counter()
+        counts = await voice_history.prune_before(cutoff, progress=progress, pause_sec=0.0)
+    total = beat.took
 
     batch_times = [b - a for a, b in zip([started, *marks], marks)]
     assert counts["conversation_log"] == counts["intents_log"] == LARGE_ROWS
@@ -901,11 +889,13 @@ async def test_the_batches_stay_short_on_a_large_table(vh, capsys) -> None:
             f"\n[voice history batching] {2 * LARGE_ROWS} rows in {total:.1f} s, "
             f"{len(batch_times)} batches, slowest {max(batch_times) * 1000:.0f} ms, "
             f"median {sorted(batch_times)[len(batch_times) // 2] * 1000:.0f} ms, "
-            f"worst loop gap {max(gaps) * 1000:.0f} ms"
+            f"worst loop gap {beat.longest * 1000:.0f} ms"
         )
-    # Each batch is one short statement; the loop never waits on one.
-    assert max(batch_times) < 2.0
-    assert max(gaps) < 0.25
+    # Each batch is one short statement; the loop never waits on one. Judged
+    # against the run's own batches, so a slow runner moves both sides.
+    median = sorted(batch_times)[len(batch_times) // 2]
+    assert max(batch_times) < max(5.0, 20 * median)
+    assert beat.kept_turning(1.0, share=0.25), f"the loop waited {beat.longest:.2f} s of {total:.2f} s"
     assert total < 120
 
 

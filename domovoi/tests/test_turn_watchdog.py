@@ -258,11 +258,16 @@ async def test_the_decode_slot_wait_is_bounded(monkeypatch) -> None:
     assert e.value.stage == STAGE_STT_SLOT
     assert 0.15 <= time.monotonic() - t0 < 2
     assert started == [], "nothing may start beside a stuck decode"
-    # Once the holder is past the limit, the next call fails at once.
+    # Once the holder is past the limit, the next call fails at once: the
+    # event loop gets no turn, so nothing was waited for. The clock bound is
+    # the promise to the person in the room, with room for a busy runner.
+    turned: list[bool] = []
+    asyncio.get_running_loop().call_soon(turned.append, True)
     t0 = time.monotonic()
     with pytest.raises(TurnStalled):
         await sess._one_at_a_time(_start)
-    assert time.monotonic() - t0 < 0.1
+    assert not turned
+    assert time.monotonic() - t0 < 2
     stuck.cancel()
 
 
