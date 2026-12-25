@@ -406,9 +406,11 @@ async def listen_join(body: _ListenJoinBody, request: Request) -> dict[str, Any]
         if entry.host == heard:
             break
     if not entry.live or state == "stop":
+        # (Not if it left, or joined again, while the player was read.)
+        ours = music_listeners.get(device_id) is entry
         await music_listeners.forget(device_id, entry)
         # A refused move leaves the phone listening where it was.
-        if before is not None and before.live:
+        if ours and before is not None and before.live:
             await music_listeners.restore(before)
         raise _refuse(409, "nothing_playing", f"Nothing is playing in {where}.")
     if state not in ("play", "pause"):

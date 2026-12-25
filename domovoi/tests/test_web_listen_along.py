@@ -321,6 +321,13 @@ SCENARIOS = {
         "h.api['POST /api/music/listen/heartbeat'] = ok; await tick(3);"
         "return { silent, after: la().muted };",
     ),
+    "a_refused_move_stays_muted": _scenario(
+        "await start(); P().toggleMute(); await step(); const first = la().muted;"
+        "h.api['POST /api/music/listen/join'] = { __error: { status: 409, message: 'x' } };"
+        "const done = P().listenTo('den', 'Den'); const moving = la().muted;"
+        "await done; await step(); await step();"
+        "return { first, moving, after: la().muted };",
+    ),
     "a_later_gap_joins_again": _scenario(
         "await start();"
         "h.api['POST /api/music/listen/heartbeat'] = { listening: false, reason: 'not_listening' };"
@@ -508,6 +515,10 @@ def test_a_sleep_with_the_page_in_front_is_silent_until_the_house_answers(result
 
 def test_no_answer_after_a_sleep_stays_silent_and_asks_again(results):
     assert results["no_answer_after_a_sleep"] == {"silent": True, "after": False}
+
+
+def test_a_muted_browser_stays_muted_through_a_refused_move(results):
+    assert results["a_refused_move_stays_muted"] == {"first": True, "moving": True, "after": True}
 
 
 def test_a_later_gap_joins_again(results):

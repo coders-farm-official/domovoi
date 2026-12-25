@@ -954,6 +954,24 @@ async def test_a_browser_that_never_sent_its_key_back_still_listens(core, house,
 
 
 @requires_db
+async def test_a_new_browser_is_covered_from_its_first_join(core, house, db_session) -> None:
+    from sqlalchemy import text as sql
+
+    from domovoi.db.session import session_scope
+
+    await _keyed_house(house)
+    async with session_scope() as s:
+        await s.execute(sql("UPDATE devices SET device_key_used_at = device_key_at "
+                            "WHERE device_id = :d"), {"d": LAPTOP})
+    # Stamped within the hour already: only this check moves the time.
+    chat_access._KEY_USE_STAMPED[LAPTOP] = time.monotonic()
+    r = await core.post(JOIN, json={"room_id": "garage", "device_id": LAPTOP},
+                        headers=_cookie(LAPTOP))
+    assert r.status_code == 200, r.text
+    _refused(await core.post(LEAVE, json={"device_id": LAPTOP}), 403, "not_your_device")
+
+
+@requires_db
 async def test_a_refused_move_keeps_the_room_it_was_on(core, house, db_session,
                                                        monkeypatch) -> None:
     await _playing(house, "garage")

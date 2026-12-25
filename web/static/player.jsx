@@ -934,7 +934,7 @@ const _laController = (hooks) => {
     }).catch((e) => {
       // No answer: keep the music and try again. Refused: it is over.
       // (Held silent after a sleep, it stays so and asks again at once.)
-      if (mine === gen && held) lastBeat = 0;
+      if (mine === gen && held) lastBeat = Date.now() - beatMs + LA_TICK_MS;
       if (mine === gen && s && e && (e.status === 401 || e.status === 403)) {
         end({ tell: false,
               message: "This browser isn't connected to the house any more, so it stopped listening along." });
@@ -1016,8 +1016,10 @@ const _laController = (hooks) => {
     held = false;
     stopTimers();
     element();
-    // A mute left from a sleep would spoil the tap (open() sets it again).
-    try { el.muted = false; } catch {}
+    // In the tap, a mute left from a sleep would spoil it (open() sets the
+    // person's own again). A room still playing keeps theirs.
+    if (before) level();
+    else { try { el.muted = false; } catch {} }
     if (!before) {
       // Inside the tap, before anything is awaited.
       el.src = LA_SILENCE;

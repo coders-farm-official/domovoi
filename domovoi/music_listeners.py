@@ -226,6 +226,14 @@ async def not_the_caller(request: Any, device_id: str) -> bool:
             found = await chat_access.request_device(s, request)
             if found is not None:
                 refused = found[0] != device_id
+                if not refused and await chat_access.has_key_used(s):
+                    # Minted and used read the same until the key comes
+                    # back, and the hourly stamp may not say so yet.
+                    await s.execute(
+                        text("UPDATE devices SET device_key_used_at = now() "
+                             "WHERE device_id = :d AND device_key_used_at <= device_key_at"),
+                        {"d": device_id},
+                    )
             elif app_id:
                 refused = False
             else:
