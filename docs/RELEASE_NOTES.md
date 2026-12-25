@@ -13,6 +13,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   what an older house can't answer instead of guessing from the version
   number. A signed-in app can also read which commit and update channel the
   house runs.
+* **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
+  satellite, **Controls**: an admin sees **Last problem** (when, and in plain
+  words what the server told it went wrong), with earlier problems and
+  disconnects under **details**. The last 20 of each are kept for 30 days,
+  over a restart. Codes and times only: nothing said, no recording. A satellite
+  also notes its own (too loud to make out, no answer in time, server out of
+  reach at the wake word, a failed start) once you **upgrade** it. A light
+  that stays solid red is usually a call or drop-in, not a fault; if nobody
+  is in a call, the satellite couldn't start (check its microphone and
+  restart it). Needs the database update (V131), applied by the usual update.
+
 * **"Play the song that goes …" can now find songs your library's lyrics <!-- manual: lyrics -->
   don't have.** When nothing matches, the house's own AI model guesses up to
   three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a
@@ -124,6 +135,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Existing satellites need "Upgrade satellite"** to get the new recovery. <!-- manual: rooms -->
 * **Card zips built before this update must be built again.** The Windows <!-- manual: pi-room -->
   card helper now takes only zips the Domovoi on the PC signed.
+* **The Windows tray checks who is answering before it sends anything.** <!-- manual: troubleshooting, pi-room -->
+  It used to send the admin password and sign-in to whatever program held
+  Domovoi's port on the PC. Now, if another Windows program has that port,
+  the tray sends nothing, says "Another program is using Domovoi's port",
+  and won't open the page. The card helper also checks a card zip's size
+  and signature before reading the whole file, and has a Stop button.
 * **Windows installs: a proxy or tunnel on the server PC** no longer gets a <!-- manual: none (only for people who run their own proxy or tunnel) -->
   caller's address believed. Everyone who comes through one shares one
   sign-in throttle. For calls and kids' room listen-in, one that labels its

@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from domovoi import link_history
 from domovoi.room_playout import protocol as P
 from domovoi.room_playout.clock import now_us
 from domovoi.room_playout.service import RoomPlayout
@@ -109,6 +110,10 @@ class RoomAudioSession:
             # it is, so it counts only from where the satellite's voice
             # socket is (link_history.music_path).
             self.playout.refused[self.satellite_id] = (reason, _host(self.ws))
+        link_history.record(
+            self.ws.app, self.satellite_id, kind="error",
+            reason=link_history.error_code({}, f"audio_{reason}"), after_ready=False,
+            family=link_history.address_family(self.ws))
         try:
             await self.ws.send_text(P.encode_msg(P.error_msg(reason)))
             await self.ws.close(code=1008)

@@ -42,6 +42,9 @@ class Flag:
     #: ``(module, attribute)`` that must exist for the flag to be listed: for
     #: an entry written before its feature reaches this branch.
     needs: tuple[str, str] | None = None
+    #: A ``room`` name the core already lists itself (``CORE_FEATURES``):
+    #: written down here, not added a second time.
+    in_core: bool = False
 
 
 _WEB = "web/backend/api/"
@@ -91,12 +94,16 @@ FLAGS: tuple[Flag, ...] = (
          code=(("web/backend/schemas.py", "imported: bool"),)),
     Flag("plugin_settings", "Settings saves take plugin.",
          code=(("web/backend/schemas.py", "plugin: str | None"),)),
+    Flag("satellite_problems", "A satellite's last problem and the earlier ones (admin).",
+         routes=("GET /api/satellites/{satellite_id}/problems",)),
     Flag("build_info", "The build's commit and channel.",
          routes=("GET /api/capabilities/build",)),
     # ── Room socket (ready.features) ────────────────────────────────
     Flag("hang_up_while_opening",
          "A wake while a call is still opening is heard, and only \"hang up\" is acted on.",
          where=ROOM, needs=("domovoi.handlers.dropin", "is_hang_up")),
+    Flag("problem_report", "A paired device may report its own red lights (problem_report).",
+         where=ROOM, in_core=True, code=(("domovoi/streaming.py", 't == "problem_report"'),)),
 )
 
 
@@ -118,4 +125,4 @@ def api_features() -> list[str]:
 
 def room_features() -> list[str]:
     """The registry's part of ``ready.features``."""
-    return _names(ROOM)
+    return _names(ROOM, lambda f: present(f) and not f.in_core)

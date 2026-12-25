@@ -41,8 +41,10 @@ def test_names_are_unique_short_and_described() -> None:
     assert all(re.fullmatch(r"[a-z][a-z0-9_]{2,31}", n) for n in names), names
     assert all(f.about and f.where in (API, ROOM) for f in FLAGS)
     # ready.features is one list: a registry name never shadows another.
-    taken = {*CORE_FEATURES, "room_display", "mic_dsp", "wake_claim", "capture_cancel", "problem_report"}
-    assert not taken & {f.name for f in FLAGS if f.where == ROOM}
+    taken = {*CORE_FEATURES, "room_display", "mic_dsp", "wake_claim", "capture_cancel"}
+    assert not taken & {f.name for f in FLAGS if f.where == ROOM and not f.in_core}
+    assert {f.name for f in FLAGS if f.in_core} <= set(CORE_FEATURES)
+    assert not set(room_features()) & set(CORE_FEATURES)
 
 
 def test_every_flag_s_route_parameter_and_code_exist() -> None:

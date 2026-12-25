@@ -232,6 +232,11 @@ Client → Server
                            detected an unusably-loud capture and bailed.
                            Server should respond with a stock apology TTS
                            rather than transcribing the audio buffer.
+  text  problem_report     {"type":"problem_report","events":[{"at":epoch_s,
+                            "code":...}, ...]} — only when `ready.features`
+                           lists "problem_report": the satellite's own red
+                           lights, codes from a closed list
+                           (domovoi/link_history.py SATELLITE_WORDS)
   text  wifi_status        {"type":"wifi_status","rx_mbits":N,"tx_mbits":N,"ssid":...,
                             "signal_dbm":N,"mode":"managed"|"ap"}
                            — Pi pushes its current link every poll
@@ -1000,6 +1005,9 @@ CORE_FEATURES: tuple[str, ...] = (
     # 2026-10-09: the satellite's minute-by-minute health sample, and its
     # log lines pushed to the retained per-room log (domovoi/satellite_health.py).
     "health", "log_push",
+    # The satellite's own problems, red lights the house can't see
+    # (satellite/problem_ring.py, domovoi/link_history.py).
+    "problem_report",
 )
 # Listed in `ready` only for a session whose hello proved its room with the
 # pairing token (`token_authenticated`): these two write to the database and
@@ -1007,7 +1015,7 @@ CORE_FEATURES: tuple[str, ...] = (
 # lenient fallback) is never told about them, so a current satellite there
 # neither sends them nor lets go of its `prev_health` record; and the
 # handlers drop them from such a session regardless.
-AUTHENTICATED_FEATURES: frozenset[str] = frozenset({"health", "log_push"})
+AUTHENTICATED_FEATURES: frozenset[str] = frozenset({"health", "log_push", "problem_report"})
 
 # A drop-in leg whose satellite declared `dropin_ready` (hello key, see
 # domovoi/satellite_abilities.py) finishes the reply it is still playing
@@ -1183,6 +1191,15 @@ def _clean_synced_sha(raw: object) -> str | None:
     if isinstance(raw, str) and _SYNCED_SHA_RE.match(raw.strip()):
         return raw.strip()
     return None
+
+
+def _stage_code(stage: str | None) -> str:
+    """Which part of a turn failed, for the link history's codes."""
+    if stage in (STAGE_STT, STAGE_STT_SLOT, STAGE_SECOND_HEARING):
+        return "speech"
+    if stage == STAGE_IDENTIFY:
+        return "voice_id"
+    return "reply" if stage == STAGE_REPLY else "other"
 
 
 # Speculative decodes per utterance, at most. Each is a full Whisper pass
@@ -2704,10 +2721,7 @@ class StreamSession:
             # A turn cut off from here on lost its room, not a talk-over:
             # its history row says so (TURN-28).
             self._socket_closed = True
-            link_history.note_close(
-                self.ws.app, self.satellite_id, close_code,
-                replaced=room_devices.registry(self.ws.app).satellites.get(
-                    self.satellite_id) not in (self, None))
+            self._note_close(close_code)
             if self.room_display is not None:
                 feed, self.room_display = self.room_display, None
                 await feed.stop()
@@ -4743,6 +4757,7 @@ class StreamSession:
             # disconnect.
             synced_sha = _clean_synced_sha(ctrl.get("synced_sha"))
             self.ws.app.state.satellite_synced_sha[self.satellite_id] = synced_sha
+            self._said_version = synced_sha  # this connection's own (link_history)
             # The wake word this room answers to (its effective slug: a word
             # pushed from the dashboard, else its configured one), for the
             # user manual's "say ..." (GET /api/satellites wake_word). Kept
@@ -5120,6 +5135,14 @@ class StreamSession:
             # 30 s of its ring. Only because `ready.features` lists it.
             await self._on_log_push(ctrl)
             return
+        if t == "problem_report":
+            # The satellite's own problems since it last could say (only
+            # because `ready.features` lists it). Never answered.
+            if self._health_frame_allowed(t) and getattr(self, "_ready_sent", False):
+                link_history.record_report(
+                    self.ws.app, self.satellite_id, ctrl.get("events"),
+                    family=link_history.address_family(self.ws))
+            return
         if t == "wifi_status":
             # Periodic self-report from the Pi's WiFiWatcher (~every
             # poll, default 60 s). Cached by room_id so WifiHandler's
@@ -5256,6 +5279,11 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
+            if getattr(self, "_ready_sent", False):
+                # Its light is red until the apology starts.
+                link_history.record_report(
+                    self.ws.app, self.satellite_id, [{"code": "too_loud"}],
+                    family=link_history.address_family(self.ws))
             if self._timer_took_capture and not self.utterance_active:
                 # The capture a timer dropped, ending as too noisy (the
                 # timer itself, into its mic): no apology over the timer.
@@ -5639,6 +5667,7 @@ class StreamSession:
                 "stream %s: %s TTS failed: %s",
                 self.room_id, matched_handler.replace("_", "-"), e,
             )
+            self._error_why = "speech_failed"
             await self._safe_send_text({"type": "error", "message": str(e)})
             return False
 
@@ -6272,7 +6301,8 @@ class StreamSession:
                 ))
         else:
             self._close_history_later(history, turn_history.TIMED_OUT)
-        await self._tell_turn_failed(f"no reply: timed out while {stage}", trigger=trigger)
+        await self._tell_turn_failed(
+            f"no reply: timed out while {stage}", trigger=trigger, stage=stage)
         await self._resume_music_after_failed_turn(trigger)
         timing_write = self._finish_turn_timings(timings, trigger=trigger, response=response)
         if timing_write is not None:
@@ -6423,7 +6453,9 @@ class StreamSession:
             log.warning("stream %s: resuming music after a turn with no reply failed: %s",
                         self.room_id, e)
 
-    async def _tell_turn_failed(self, message: str, *, trigger: str | None) -> None:
+    async def _tell_turn_failed(
+        self, message: str, *, trigger: str | None, stage: str | None = None,
+    ) -> None:
         """End a turn that has no reply so the satellite recovers: the
         apology, spoken (response_start … response_end), within
         turn_watchdog.APOLOGY_TTS_SEC; else ``error`` + ``response_end``
@@ -6439,6 +6471,7 @@ class StreamSession:
                         return
             except TimeoutError:
                 log.warning("stream %s: the apology could not be said in time", self.room_id)
+        self._error_why = f"turn_timeout_{_stage_code(stage)}"
         await self._safe_send_text({"type": "error", "message": message})
         await self._safe_send_text({
             "type": "response_end",
@@ -6487,6 +6520,7 @@ class StreamSession:
         else:
             spoken = False
         if not spoken:
+            self._error_why = f"turn_failed_{_stage_code(stage)}"
             await self._safe_send_text({"type": "error", "message": str(e)})
             # Pair the error with a terminal response_end so the
             # satellite's mic thread unblocks `_await_response_with_barge`
@@ -9882,7 +9916,34 @@ class StreamSession:
         _ANNOUNCE_MUSIC_RESTARTS.add(task)
         task.add_done_callback(_ANNOUNCE_MUSIC_RESTARTS.discard)
 
+    def _note_close(self, close_code: int | None) -> None:
+        """Keep when and why this socket closed (link_history)."""
+        link_history.note_close(
+            self.ws.app, self.satellite_id, close_code,
+            replaced=room_devices.registry(self.ws.app).satellites.get(
+                self.satellite_id) not in (self, None),
+            connected_since=self._connected_at,
+            version=getattr(self, "_said_version", None),
+            family=link_history.address_family(self.ws))
+
+    def _note_error(self, payload: dict[str, Any]) -> None:
+        """Keep an `error` this device is being sent (link_history), so a
+        red ring can be explained later. Its code only, never its text."""
+        hint, self._error_why = getattr(self, "_error_why", None), None
+        ready = bool(getattr(self, "_ready_sent", False))
+        try:
+            link_history.record(
+                self.ws.app, self.satellite_id, kind="error",
+                reason=link_history.error_code(payload, hint), after_ready=ready,
+                connected_since=self._connected_at if ready else None,
+                version=getattr(self, "_said_version", None) if ready else None,
+                family=link_history.address_family(self.ws))
+        except Exception as e:  # noqa: BLE001 — never stops the frame
+            log.debug("link history: error not noted: %s", type(e).__name__)
+
     async def _safe_send_text(self, payload: dict[str, Any]) -> None:
+        if payload.get("type") == "error":
+            self._note_error(payload)
         # Remember the reply we're about to speak, so a barge-triggered
         # capture can be tested against it (see `self_echo_filter`). Hooked
         # here rather than at each call site because every response_start on

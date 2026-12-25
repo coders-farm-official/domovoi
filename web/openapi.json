@@ -1279,6 +1279,30 @@
         }
       }
     },
+    "/api/capabilities/build": {
+      "get": {
+        "tags": [
+          "capabilities"
+        ],
+        "summary": "Capabilities Build",
+        "description": "The release number with what git knows about the code running\n(domovoi/build_info.py). Device tier: the manifest above is open.",
+        "operationId": "capabilities_build_api_capabilities_build_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Capabilities Build Api Capabilities Build Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/capabilities/manual": {
       "get": {
         "tags": [
@@ -12115,6 +12139,49 @@
               "application/json": {
                 "schema": {
                   "title": "Response Create Room Api Rooms Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/satellites/{satellite_id}/problems": {
+      "get": {
+        "tags": [
+          "rooms"
+        ],
+        "summary": "Satellite Problems",
+        "description": "What went wrong between a satellite and the house lately. Admin.",
+        "operationId": "satellite_problems_api_satellites__satellite_id__problems_get",
+        "parameters": [
+          {
+            "name": "satellite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Satellite Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Satellite Problems Api Satellites  Satellite Id  Problems Get"
                 }
               }
             }

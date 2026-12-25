@@ -298,6 +298,7 @@ TABLES_TO_TRUNCATE = [
     # Satellite inventory rows (V003) — adoption/type metadata written by
     # tests, never reference data.
     "satellites",
+    "satellite_link_events",  # V131
     # The house's rooms (V073) and which hear each other.
     "room_hear_links",
     "rooms",
