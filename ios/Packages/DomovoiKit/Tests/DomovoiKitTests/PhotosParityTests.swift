@@ -36,31 +36,63 @@ final class PhotosParityTests: XCTestCase {
         XCTAssertEqual("ab", ServerNotice.tidy("a\u{0007}b"), "control characters are dropped")
         XCTAssertEqual("a b", ServerNotice.tidy("a\u{200B} b"), "zero-width format characters are dropped")
         XCTAssertEqual("<b>hi</b> [x](http://e)", ServerNotice.tidy("<b>hi</b> [x](http://e)"), "markup stays as typed: it is drawn verbatim")
-        let long = String(repeating: "x", count: 1000)
+        XCTAssertEqual(4000, ServerNotice.maxLength, "Android's cap, for notices and the merge warning")
+        XCTAssertGreaterThanOrEqual(ServerNotice.maxScalars, ServerNotice.maxLength, "the scalar cut never comes before the length cut")
+        let long = String(repeating: "x", count: 4001)
         let capped = ServerNotice.tidy(long)
         XCTAssertEqual(ServerNotice.maxLength, capped?.count)
-        XCTAssertTrue(capped?.hasSuffix("…") == true)
-        XCTAssertEqual(String(repeating: "x", count: 400), ServerNotice.tidy(String(repeating: "x", count: 400)), "at the cap: untouched")
+        XCTAssertEqual(String(repeating: "x", count: 3999) + "…", capped, "one over: cut to 4,000 with the ellipsis")
+        XCTAssertEqual(String(repeating: "x", count: 4000), ServerNotice.tidy(String(repeating: "x", count: 4000)), "at the cap: untouched")
+    }
+
+    func testALongForgetNoticeComesThroughWhole() {
+        // 1,448 characters: one other person with 100-character names.
+        let words = (0..<241).map { _ in "abcde" }.joined(separator: " ") // 241*5 + 240 = 1,445, + 3
+        let notice = words + " en"
+        XCTAssertEqual(1448, notice.count)
+        XCTAssertEqual(notice, ServerNotice.tidy(notice))
+        let body = try? JSONSerialization.data(withJSONObject: ["notice": notice])
+        XCTAssertEqual(notice, body.flatMap(ServerNotice.read), "read keeps it whole too")
+        XCTAssertEqual(ForgetSaid(text: notice, isNotice: true), body.map { ForgetSaid.from($0, usual: "face forgotten") })
+    }
+
+    func testALongNoticeInANonLatinScriptFitsTheBodyLimit() {
+        // 4,000 characters of 3-byte text, and again with every one escaped
+        // as \uXXXX (6 bytes each): both are under the body limit and read whole.
+        let cjk = String(repeating: "忘", count: 4000)
+        let plain = Data((#"{"notice":""# + cjk + #""}"#).utf8)
+        XCTAssertLessThanOrEqual(plain.count, ServerNotice.maxBody)
+        XCTAssertEqual(cjk, ServerNotice.read(plain))
+        let escaped = Data((#"{"notice":""# + String(repeating: #"\u5FD8"#, count: 4000) + #""}"#).utf8)
+        XCTAssertLessThanOrEqual(escaped.count, ServerNotice.maxBody)
+        XCTAssertEqual(cjk, ServerNotice.read(escaped))
+        // Emoji escaped as surrogate pairs (12 bytes each) at the cap too.
+        let pairs = Data((#"{"notice":""# + String(repeating: #"\uD83D\uDC31"#, count: 4000) + #""}"#).utf8)
+        XCTAssertLessThanOrEqual(pairs.count, ServerNotice.maxBody)
+        XCTAssertEqual(String(repeating: "🐱", count: 4000), ServerNotice.read(pairs))
+        // Over the cap in a long script: cut at 4,000, with the ellipsis.
+        let over = Data((#"{"notice":""# + String(repeating: "忘", count: 4001) + #""}"#).utf8)
+        XCTAssertEqual(String(repeating: "忘", count: 3999) + "…", ServerNotice.read(over))
     }
 
     func testANoticeIsBoundedInScalarsAndBytes() {
         // A short-looking line of combining marks is cut by scalars too.
-        let zalgo = "a" + String(repeating: "\u{0301}", count: 5000)
+        let zalgo = "a" + String(repeating: "\u{0301}", count: 20_000)
         let tidy = ServerNotice.tidy(zalgo)
         XCTAssertLessThanOrEqual(tidy?.unicodeScalars.count ?? .max, ServerNotice.maxScalars)
-        // A body over 16 KB is not read for a notice at all.
-        let big = #"{"notice":""# + String(repeating: "x", count: 20_000) + #""}"#
+        // A body over 64 KB is not read for a notice at all.
+        let big = #"{"notice":""# + String(repeating: "x", count: 70_000) + #""}"#
         XCTAssertGreaterThan(big.utf8.count, ServerNotice.maxBody)
         XCTAssertNil(ServerNotice.read(Data(big.utf8)))
-        let ok = #"{"notice":""# + String(repeating: "x", count: 10_000) + #""}"#
-        XCTAssertEqual(ServerNotice.maxLength, ServerNotice.read(Data(ok.utf8))?.count, "under 16 KB: read, then capped")
+        let ok = #"{"notice":""# + String(repeating: "x", count: 60_000) + #""}"#
+        XCTAssertEqual(ServerNotice.maxLength, ServerNotice.read(Data(ok.utf8))?.count, "under 64 KB: read, then capped")
     }
 
     func testARefusalSentenceIsTidiedLikeANotice() {
         XCTAssertEqual("ab c", PhotosRules.refusalDetail(#"{"detail":"a\u0007b   c"}"#))
         XCTAssertNil(PhotosRules.refusalDetail(#"{"detail":"  \n "}"#))
         XCTAssertEqual("not undone: ab c", SamePersonRules.notUndone("a\u{7}b\n c"))
-        XCTAssertEqual(400, PhotosRules.refusalDetail(#"{"detail":""# + String(repeating: "y", count: 900) + #""}"#)?.count)
+        XCTAssertEqual(ServerNotice.maxLength, PhotosRules.refusalDetail(#"{"detail":""# + String(repeating: "y", count: 5000) + #""}"#)?.count)
     }
 
     func testANoticeIsSaidInsteadOfTheUsualLine() {
