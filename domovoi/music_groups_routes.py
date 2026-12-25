@@ -283,6 +283,9 @@ def _refuse(status: int, code: str, message: str) -> HTTPException:
 _NO_DEVICE = ("no_device", "This phone didn't say which phone it is.")
 _BAD_DEVICE = ("bad_device", "This phone's id isn't one Domovoi can use.")
 _TOO_MANY = ("too_many_listeners", "Too many phones are listening along already.")
+#: Only a browser is ever told this (released apps are never refused).
+_NOT_YOURS = ("not_your_device",
+              "This browser needs an admin to reconnect it before it can listen along.")
 
 
 def _device_id(raw: str | None) -> str:
@@ -360,11 +363,14 @@ async def listen_join(body: _ListenJoinBody, request: Request) -> dict[str, Any]
     ``room_id``: it plays the stream of the room's player (its shared
     queue's host's when it is in one). A phone listening elsewhere moves.
     Refusals carry ``detail: {code, message}``: 400 ``no_device``, 400
-    ``bad_device``, 404 ``no_such_room``, 409 ``no_player`` (the room never
+    ``bad_device``, 403 ``not_your_device``
+    (music_listeners.not_the_caller), 404 ``no_such_room``, 409 ``no_player`` (the room never
     connected), 409 ``nothing_playing`` (its player isn't playing or
     paused), 409 ``too_many_listeners`` (MAX_LISTENERS phones listen
     already)."""
     device_id = _device_id(body.device_id)
+    if await music_listeners.not_the_caller(request, device_id):
+        raise _refuse(403, *_NOT_YOURS)
     if music_listeners.full_for(device_id):
         raise _refuse(409, *_TOO_MANY)
     room_id = (body.room_id or "").strip()
@@ -387,20 +393,34 @@ async def listen_join(body: _ListenJoinBody, request: Request) -> dict[str, Any]
         raise _refuse(409, *_TOO_MANY)
     entry = await music_listeners.join(device_id, host, room_id=room_id, label=room.label,
                                        name=name, state=state)
-    # The host was read before the awaits above: a room that joined a
-    # shared queue meanwhile hands this phone on to that queue's host.
+    # The host was read before the awaits above. Since then the room may
+    # have joined a shared queue (this phone goes on to that queue's host),
+    # or stopped, or handed its queue on: never leave a listener on a
+    # player that has nothing to play.
     await music_listeners.follow(entry)
-    if entry.host != host:
-        state = await _player_state(entry.host) or entry.state
+    for _ in range(2):
+        heard = entry.host
+        state = await _player_state(heard)
+        await music_listeners.follow(entry)
+        if entry.host == heard:
+            break
+    if not entry.live or state == "stop":
+        await music_listeners.forget(device_id, entry)
+        raise _refuse(409, "nothing_playing", f"Nothing is playing in {where}.")
+    if state not in ("play", "pause"):
+        state = entry.state
     return _listen_answer(request, entry, state)
 
 
 @router.post("/v1/admin/music/listen/leave", dependencies=[Depends(require_device)])
-async def listen_leave(body: _ListenDeviceBody) -> dict[str, Any]:
+async def listen_leave(body: _ListenDeviceBody, request: Request) -> dict[str, Any]:
     """This phone stops listening along: ``{left: <host_room>}``. Nothing
     changes in any room. 404 ``not_listening`` when it wasn't; 400
-    ``no_device`` / ``bad_device`` as for a join."""
+    ``no_device`` / ``bad_device`` / 403 ``not_your_device`` as for a
+    join."""
     device_id = _device_id(body.device_id)
+    if await music_listeners.not_the_caller(request, device_id):
+        raise _refuse(403, *_NOT_YOURS)
     entry = await music_listeners.leave(device_id)
     if entry is None:
         raise _refuse(404, "not_listening", "This phone isn't listening along.")
@@ -416,9 +436,12 @@ async def listen_heartbeat(body: _ListenDeviceBody, request: Request) -> dict[st
     ``stopped`` (a person stopped the music), ``ended`` (the queue ran
     out), ``not_listening`` (left, expired, or the core restarted without
     it). A ``device_id`` that is missing or not the devices tier's shape
-    was never listening: ``not_listening``."""
+    was never listening, and neither was one that isn't the caller's
+    (music_listeners.not_the_caller): ``not_listening``, and the named
+    device's entry is left alone."""
     device_id = (body.device_id or "").strip()
-    if not music_listeners.valid_device_id(device_id):
+    if (not music_listeners.valid_device_id(device_id)
+            or await music_listeners.not_the_caller(request, device_id)):
         return {"listening": False, "reason": music_listeners.REASON_NOT_LISTENING,
                 "message": music_listeners.NOT_LISTENING_MESSAGE}
     entry = music_listeners.get(device_id)

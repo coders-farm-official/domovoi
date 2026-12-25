@@ -24,9 +24,10 @@ import time
 from typing import Any
 
 import pytest
+from fastapi import Request
 from httpx import ASGITransport, AsyncClient
 
-from domovoi import admin_auth, lan_address, music_groups, music_listeners
+from domovoi import admin_auth, chat_access, lan_address, music_groups, music_listeners
 from domovoi.clients import mpd as mpd_module
 from domovoi.models import Response
 from domovoi.room_music import dispatch_music, drain
@@ -850,6 +851,140 @@ async def test_a_guest_phone_cant_listen_along(house, monkeypatch) -> None:
             for path in routes:
                 r = await c.post(path, json={"room_id": "garage", "device_id": "browser-guest"})
                 assert r.status_code == 401, (path, r.text)
+    assert music_listeners._listeners == {}
+
+
+# ─── a caller may only name itself (1.6.2) ────────────────────────────────
+
+LAPTOP, TABLET, OLD_BROWSER = "browser-laptop", "browser-tablet", "browser-old"
+IPHONE = "ios-pat"
+KEYS = {LAPTOP: "L" * 43, TABLET: "T" * 43, PHONE: "A" * 43, IPHONE: "I" * 43}
+
+
+def _cookie(device: str) -> dict[str, str]:
+    """What a browser sends by itself."""
+    return {"Cookie": f"{chat_access.DEVICE_KEY_COOKIE}={KEYS[device]}"}
+
+
+async def _keyed_house(house) -> None:
+    from sqlalchemy import text as sql
+
+    from domovoi.db.session import session_scope
+
+    music_listeners.PERSIST = True
+    async with session_scope() as s:
+        for device in (*KEYS, OLD_BROWSER):
+            key = KEYS.get(device)
+            await s.execute(
+                sql("INSERT INTO devices (device_id, name, device_key_hash) VALUES (:d, :d, :h)"),
+                {"d": device, "h": chat_access.device_key_hash(key) if key else None},
+            )
+    await _playing(house, "garage")
+
+
+@requires_db
+async def test_a_browser_with_its_key_names_itself(core, house, db_session) -> None:
+    await _keyed_house(house)
+    for headers in (_cookie(LAPTOP), {chat_access.DEVICE_KEY_HEADER: KEYS[LAPTOP]}):
+        r = await core.post(JOIN, json={"room_id": "garage", "device_id": LAPTOP}, headers=headers)
+        assert r.status_code == 200, r.text
+        r = await core.post(BEAT, json={"device_id": LAPTOP}, headers=headers)
+        assert r.json()["listening"] is True
+        r = await core.post(LEAVE, json={"device_id": LAPTOP}, headers=headers)
+        assert r.json() == {"left": "garage"}
+
+
+@requires_db
+@pytest.mark.parametrize("attacker", [None, TABLET])
+async def test_nobody_names_another_browser(core, house, db_session, attacker) -> None:
+    await _keyed_house(house)
+    r = await core.post(JOIN, json={"room_id": "garage", "device_id": LAPTOP},
+                        headers=_cookie(LAPTOP))
+    assert r.status_code == 200, r.text
+    entry = music_listeners.get(LAPTOP)
+    seen = entry.seen
+    other = _cookie(attacker) if attacker else {}
+    _refused(await core.post(JOIN, json={"room_id": "garage", "device_id": LAPTOP},
+                             headers=other), 403, "not_your_device")
+    _refused(await core.post(LEAVE, json={"device_id": LAPTOP}, headers=other),
+             403, "not_your_device")
+    r = await core.post(BEAT, json={"device_id": LAPTOP}, headers=other)
+    assert r.status_code == 200 and r.json()["reason"] == "not_listening"
+    assert music_listeners.get(LAPTOP) is entry and entry.seen == seen
+
+
+@requires_db
+async def test_a_device_with_a_key_names_no_other_id_at_all(core, house, db_session) -> None:
+    await _keyed_house(house)
+    for device in (PHONE, OLD_BROWSER, "browser-never-seen"):
+        _refused(await core.post(JOIN, json={"room_id": "garage", "device_id": device},
+                                 headers=_cookie(TABLET)), 403, "not_your_device")
+    assert music_listeners._listeners == {}
+
+
+@requires_db
+@pytest.mark.parametrize("device", [PHONE, IPHONE, OLD_BROWSER, "android-never-seen"])
+async def test_a_released_app_and_a_keyless_browser_still_listen(core, house, db_session,
+                                                                 device) -> None:
+    """Android 1.5.x / 1.6.x and the iPhone send the household token and the
+    body's id on these routes, never their key, though their row holds one."""
+    await _keyed_house(house)
+    await _join(core, "garage", device)
+    assert (await _beat(core, device))["listening"] is True
+    r = await core.post(LEAVE, json={"device_id": device})
+    assert r.status_code == 200, r.text
+
+
+@requires_db
+async def test_an_admin_may_name_any_device(core, house, db_session, monkeypatch) -> None:
+    await _keyed_house(house)
+
+    async def _ok(request):
+        return "ok"
+
+    monkeypatch.setattr(admin_auth, "check_admin_request", _ok)
+    await _join(core, "garage", LAPTOP)
+
+
+async def test_the_web_passes_the_device_key_on(monkeypatch) -> None:
+    from web.backend.api import music_groups as web_groups
+
+    seen = {}
+
+    async def _post(path, body, headers=None):
+        seen.update(headers or {})
+        return 200, {"listening": True}
+
+    monkeypatch.setattr(web_groups, "post_admin", _post)
+    request = Request({
+        "type": "http", "method": "POST", "path": "/api/music/listen/heartbeat",
+        "query_string": b"", "server": (DIALED, 6369), "scheme": "http",
+        "headers": [(b"x-domovoi-device-key", b"k" * 43), (b"host", DIALED.encode())],
+    })
+    await web_groups.listen_heartbeat(web_groups.ListenDeviceBody(device_id=PHONE), request)
+    assert seen[chat_access.DEVICE_KEY_HEADER] == "k" * 43
+
+
+# ─── the room changes while a phone joins ─────────────────────────────────
+
+
+@pytest.mark.parametrize("how", ["stops", "hands_on"])
+async def test_a_join_never_stays_on_a_player_that_stopped(core, house, monkeypatch, how) -> None:
+    await _playing(house, "garage")
+    if how == "hands_on":
+        await music_groups.share(_app(), "garage", ["dining_room"])
+    real_name = music_listeners.device_name
+
+    async def _name_while_the_room_changes(device_id):
+        if how == "stops":
+            await house.clients["garage"].stop()
+        else:
+            await music_groups.leave(_app(), "garage")
+        return await real_name(device_id)
+
+    monkeypatch.setattr(music_listeners, "device_name", _name_while_the_room_changes)
+    _refused(await core.post(JOIN, json={"room_id": "garage", "device_id": PHONE}),
+             409, "nothing_playing")
     assert music_listeners._listeners == {}
 
 

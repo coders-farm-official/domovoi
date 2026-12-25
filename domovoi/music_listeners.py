@@ -1,7 +1,8 @@
 """Listen along (1.5.0): a paired phone plays a room's music itself.
 
 A phone that listens along is a LISTENER, keyed by its ``device_id`` (the
-one every phone already sends, ``devices.device_id``). It plays the room's
+one every phone already sends, ``devices.device_id``; a caller may only name
+itself, :func:`not_the_caller`). It plays the room's
 live MPD stream on its own speaker or headphones. It is never a room: it is
 not in any shared queue's rooms (domovoi/music_groups.py), so routing,
 voice, the hand-off order and "the last room plays on alone" are unchanged,
@@ -76,6 +77,11 @@ REASON_ENDED = "ended"
 REASON_NOT_LISTENING = "not_listening"
 
 NOT_LISTENING_MESSAGE = "This phone isn't listening along any more."
+
+#: The ids the phone apps mint. Their released versions (1.5.x, 1.6.x) send
+#: the household token and nothing that proves which phone they are on the
+#: listen routes; a browser sends its device key cookie by itself.
+APP_ID_PREFIXES = ("android-", "ios-")
 
 
 def valid_device_id(device_id: str | None) -> bool:
@@ -187,6 +193,48 @@ def full_for(device_id: str) -> bool:
     now = time.monotonic()
     others = sum(1 for d, e in _listeners.items() if d != device_id and not _expired(e, now))
     return others >= MAX_LISTENERS
+
+
+# ── who is asking ──
+
+
+async def not_the_caller(request: Any, device_id: str) -> bool:
+    """Whether this request may NOT act as listener ``device_id`` (the body's
+    own word, which anyone holding the household token can write).
+
+    * A request that presents a device key (``X-Domovoi-Device-Key``, or the
+      browser's HttpOnly cookie) is that device, and may name no other.
+    * One that presents none may not name a device that holds a key, unless
+      the id is a phone app's (:data:`APP_ID_PREFIXES`): released apps send
+      no key here, so they are still taken at their word.
+
+    An admin may name any device. A database that can't be read refuses
+    every id but an app's."""
+    if not PERSIST:
+        return False
+    from domovoi import chat_access
+    from domovoi.admin_auth import check_admin_request
+
+    app_id = device_id.startswith(APP_ID_PREFIXES)
+    try:
+        async with _session_scope() as s:
+            if not await chat_access.has_device_keys(s):
+                return False
+            found = await chat_access.request_device(s, request)
+            if found is not None:
+                refused = found[0] != device_id
+            elif app_id:
+                refused = False
+            else:
+                refused = (await s.execute(
+                    text("SELECT 1 FROM devices WHERE device_id = :d "
+                         "AND device_key_hash IS NOT NULL"),
+                    {"d": device_id},
+                )).first() is not None
+    except Exception as e:  # noqa: BLE001 — unknown: an app is as before
+        log.warning("listen along: couldn't check who device=%s is: %s", device_id, e)
+        refused = not app_id
+    return refused and await check_admin_request(request) != "ok"
 
 
 # ── the database mirror ──
@@ -493,6 +541,7 @@ async def upkeep(app: Any = None) -> None:
 
 
 __all__ = [
+    "APP_ID_PREFIXES",
     "DEFAULT_NAME",
     "DEVICE_ID_RE",
     "EXPIRE_SEC",
@@ -514,6 +563,7 @@ __all__ = [
     "load",
     "look",
     "move_host",
+    "not_the_caller",
     "note_stopped",
     "reset",
     "room_name",
