@@ -251,6 +251,9 @@ public enum FaceCropSupport: Sendable, Equatable {
     case local
 }
 
+// The probes below rely on main's own 422 validation (`face_id` is `ge=1` on
+// the face-crop route; `sort` has the pattern `^(newest|oldest)$`) because no
+// capability flag exists. Replace them with one if the core adds one.
 public extension PhotosRules {
     /// Face id 0 is no face. A house with the route refuses it as a bad id
     /// (a 422, before it looks for a face); a house without the route has no

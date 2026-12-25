@@ -207,6 +207,43 @@ final class PhotosCompatTests: XCTestCase {
         await settle("the poster") { photos.thumbs.faceDrawn(clip) }
     }
 
+    func testAFaceWhosePictureWillNotDecodeIsNotDrawnAndItsButtonsAreDisabled() async {
+        let house = House()
+        house.isMain()
+        house.on("GET /api/faces/face/42/thumb", picture)
+        let photos = PhotosModel(container: container(house), sortPlace: SavedStateBox())
+        let thumbs = photos.thumbs
+        thumbs.settleFaceCrops()
+        await settle("the probe") { thumbs.faceCrops == .server }
+        thumbs.wantFace(face)
+        await settle("the bytes") { thumbs.faceDrawn(face) }
+        XCTAssertTrue(thumbs.mayAct(on: face, busy: false))
+        XCTAssertFalse(thumbs.mayAct(on: face, busy: true), "busy still disables")
+        // The screen could not decode them.
+        thumbs.markUndrawable(face)
+        XCTAssertFalse(thumbs.faceDrawn(face))
+        XCTAssertFalse(thumbs.mayAct(on: face, busy: false), "confirm, no and split stay disabled")
+        XCTAssertFalse(thumbs.mayAct(on: nil, busy: false), "no face, nothing to act on")
+        // The mark goes with the crops it was about.
+        thumbs.dropFaces()
+        thumbs.wantFace(face)
+        await settle("again") { thumbs.faceDrawn(face) }
+    }
+
+    func testALocalCropThatWillNotDecodeIsNotDrawnEither() async {
+        let house = House()
+        house.is161()
+        house.on("GET /api/images/thumb", picture)
+        let photos = PhotosModel(container: container(house), sortPlace: SavedStateBox())
+        let thumbs = photos.thumbs
+        thumbs.settleFaceCrops()
+        await settle("older") { thumbs.faceCrops == .local }
+        thumbs.wantFace(face)
+        await settle("the photo") { thumbs.faceDrawn(face) }
+        thumbs.markUndrawable(path: PhotosRules.faceDrawPath(face, support: .local) ?? "")
+        XCTAssertFalse(thumbs.mayAct(on: face, busy: false))
+    }
+
     // MARK: - the Timeline's order
 
     private static let page = #"{"items":[{"id":7,"library_id":"core:pictures","path":"a.jpg","kind":"image","taken_at":"2024-07-04T12:00:00Z"}],"has_more":false,"next_cursor":null}"#

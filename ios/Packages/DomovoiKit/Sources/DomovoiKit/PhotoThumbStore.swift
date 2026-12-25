@@ -142,10 +142,28 @@ public final class PhotoThumbStore {
     /// Whether `face` is drawn: its picture is held, as this house gives it.
     /// What acts on a face (a confirm, a "no", a split) waits for this.
     public func faceDrawn(_ face: FaceRow?) -> Bool {
-        guard let face, let path = PhotosRules.faceDrawPath(face, support: faceCrops) else { return false }
+        guard let face, let path = PhotosRules.faceDrawPath(face, support: faceCrops),
+              !undrawable.contains(path) else { return false }
         if case .image? = thumbs[path] { return true }
         return false
     }
+
+    /// Paths whose bytes are held but did not decode (this package has no
+    /// UIKit, so the screen says so): not drawn, so nothing acts on them.
+    private var undrawable: Set<String> = []
+
+    /// The screen could not decode the picture at `path`.
+    public func markUndrawable(path: String) { undrawable.insert(path) }
+
+    /// The screen could not decode `face`'s picture.
+    public func markUndrawable(_ face: FaceRow) {
+        if let path = PhotosRules.faceDrawPath(face, support: faceCrops) { undrawable.insert(path) }
+    }
+
+    /// Whether a button about `face` is enabled: nothing is confirmed, denied
+    /// or split about a face that is not drawn, nor while another answer is
+    /// on its way.
+    public func mayAct(on face: FaceRow?, busy: Bool) -> Bool { !busy && faceDrawn(face) }
 
     /// What is known about `path` now, asking for nothing.
     public func thumb(_ path: String) -> PhotoThumb? { thumbs[path] }
@@ -260,6 +278,7 @@ public final class PhotoThumbStore {
         inFlight = inFlight.filter { !isFace($0) }
         retried = retried.filter { !isFace($0) }
         faceOwned = []
+        undrawable = []
         onFacesDropped?()
     }
 
@@ -276,6 +295,7 @@ public final class PhotoThumbStore {
         bytes = 0
         retried = []
         faceOwned = []
+        undrawable = []
         epoch += 1
         faceEpoch += 1
         // The next house may give faces another way.

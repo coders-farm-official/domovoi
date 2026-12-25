@@ -66,6 +66,8 @@ struct PhotoThumbView: View {
     var size = "m"
     var fit = false
     let thumbs: PhotoThumbStore
+    /// Said when the picture's bytes are held but do not decode.
+    var onUndecodable: (() -> Void)?
 
     private var thumbPath: String {
         PhotosRules.thumbPath(libraryID: libraryID, path: path, video: video, size: size)
@@ -83,7 +85,7 @@ struct PhotoThumbView: View {
                         Image(uiImage: picture).resizable().scaledToFill()
                     }
                 } else {
-                    placeholder
+                    placeholder.task { onUndecodable?() }
                 }
             case .waiting, .failed:
                 placeholder
@@ -230,7 +232,8 @@ struct PhotoFaceView: View {
             Color(.secondarySystemBackground)
             if let face {
                 if face.kind == "video" {
-                    PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: true, thumbs: thumbs)
+                    PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: true, thumbs: thumbs,
+                                   onUndecodable: { thumbs.markUndrawable(face) })
                         .frame(width: size, height: size)
                 } else {
                     switch thumbs.faceCrops {
@@ -286,7 +289,7 @@ struct PhotoFaceLocalCropView: View {
                         .offset(x: -crop.offsetX * size, y: -crop.offsetY * size)
                         .frame(width: size, height: size, alignment: .topLeading)
                 } else {
-                    placeholder
+                    placeholder.task { thumbs.markUndrawable(path: path) }
                 }
             case .waiting, .failed:
                 placeholder
@@ -325,7 +328,8 @@ struct PhotoFaceCropView: View {
                 if let picture = PhotoFaceImageCache.image(path, data) {
                     Image(uiImage: picture).resizable().scaledToFill()
                 } else {
-                    placeholder
+                    // Bytes that do not decode are not a drawn face.
+                    placeholder.task { thumbs.markUndrawable(path: path) }
                 }
             case .waiting, .failed:
                 placeholder

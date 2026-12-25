@@ -236,14 +236,14 @@ struct PhotoPersonPage: View {
             .buttonStyle(BrandFillButtonStyle())
             .frame(minHeight: 44)
             // Nothing is confirmed about a face that is not drawn.
-            .disabled(page.busy || !photos.thumbs.faceDrawn(f))
+            .disabled(!photos.thumbs.mayAct(on: f, busy: page.busy))
     }
 
     private func no(_ f: FaceRow, _ page: PhotoPersonModel) -> some View {
         Button("not this person") { page.notThisPerson(f) }
             .buttonStyle(InkOutlineButtonStyle())
             .frame(minHeight: 44)
-            .disabled(page.busy || !photos.thumbs.faceDrawn(f))
+            .disabled(!photos.thumbs.mayAct(on: f, busy: page.busy))
     }
 
     @ViewBuilder
@@ -336,7 +336,7 @@ struct PhotoGroupPage: View {
                                 .lineLimit(2)
                                 .multilineTextAlignment(.center)
                             HomeLink("not the same person") { page.split(f) }
-                                .disabled(page.busy || !photos.thumbs.faceDrawn(f))
+                                .disabled(!photos.thumbs.mayAct(on: f, busy: page.busy))
                         }
                     }
                 }
@@ -433,7 +433,8 @@ struct PhotoSameCard: View {
 
     private func pairRow(_ pair: FaceSuggestion) -> some View {
         // Neither answer is offered over a face that is not drawn.
-        let drawn = photos.thumbs.faceDrawn(pair.into.cover) && photos.thumbs.faceDrawn(pair.other.cover)
+        let drawn = photos.thumbs.mayAct(on: pair.into.cover, busy: false)
+            && photos.thumbs.mayAct(on: pair.other.cover, busy: false)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 PhotoFaceView(face: pair.into.cover, size: 96, thumbs: photos.thumbs)
