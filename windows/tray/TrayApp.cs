@@ -28,6 +28,7 @@ namespace Domovoi.Windows.Tray
         readonly IMediaServer media;
         readonly ReadyClock clock = new ReadyClock();
         readonly Notifier notifier = new Notifier();
+        readonly SeenTwice intruder = new SeenTwice();
         // wsl.exe's version when Domovoi was last up (Status.WslVerdict).
         string wslVersionWhenUp;
         Verdict verdict = new Verdict { State = TrayState.Starting, Line = "Domovoi: checking..." };
@@ -64,6 +65,7 @@ namespace Domovoi.Windows.Tray
             this.log = log;
             this.exe = exe;
             ui.CreateControl();
+            HouseDoor.Log = log.Write;
             probe = new Probe(opt.Service, opt.WebUrl, opt.CoreUrl);
             media = new HttpMediaServer(opt.CoreUrl);
             menu.Opening += delegate { Build(menu.Items, verdict, Addresses.Pick(Addresses.FromWindows()), Awake.CurrentSignedOutLine()); };
@@ -145,6 +147,7 @@ namespace Domovoi.Windows.Tray
         {
             DateTime now = DateTime.UtcNow;
             f.WslVersionWhenUp = wslVersionWhenUp;
+            f.Intruder = intruder.Confirm(f.Intruder);
             Verdict v = Status.Decide(f, clock.Since(f, now), now, opt.Grace);
             if (v.Up) wslVersionWhenUp = WslOutage.ExeVersion(Paths.WslExe) ?? wslVersionWhenUp;
             if (v.Line != verdict.Line) log.Write(v.Line + (v.Detail != null ? " (" + v.Detail + ")" : ""));
@@ -416,7 +419,8 @@ namespace Domovoi.Windows.Tray
             if (Uri.TryCreate(url, UriKind.Absolute, out u) && HouseDoor.SomeoneElse(u.Port))
             {
                 log.Write("not opening " + url + ": another program on this PC holds port " + Inv.S(u.Port));
-                MessageBox.Show("Another program on this PC is answering in Domovoi's place, so the page wasn't opened. Restart this PC, then try again.",
+                MessageBox.Show(NetworkMode.WrongNow() ? NetworkMode.Problem + ", so the page wasn't opened. " + NetworkMode.WhatToDo
+                    : "Another program on this PC is answering in Domovoi's place, so the page wasn't opened. Restart this PC, then try again.",
                     "Domovoi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }

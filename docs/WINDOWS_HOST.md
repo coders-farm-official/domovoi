@@ -6,7 +6,7 @@ Postgres, Docker Engine, Ollama and git checkout, inside a private WSL2
 distro that belongs to a hidden Windows account. Windows supplies only the
 installer, one service that keeps the distro running, firewall rules, and
 Domovoi's icon in the notification area. After setup the dashboard at
-`http://localhost:6369` is the interface; the icon opens it, says whether
+`http://127.0.0.1:6369` is the interface; the icon opens it, says whether
 Domovoi is running, and prepares satellite cards
 ([The tray icon](#the-tray-icon)).
 
@@ -224,7 +224,7 @@ signature, before it runs it.
    again in **confirm password**, and click **set password**. **You're all set!** then shows the household token (not
    the admin password): copy it, and click **Keep this one** or **Want an
    easier one?**. (The address it opens,
-   `http://localhost:6369/?installed=<commit>-<build time>#settings/configuration/setup`,
+   `http://127.0.0.1:6369/?installed=<commit>-<build time>#settings/configuration/setup`,
    gets past an older dashboard a browser on this PC may have cached.)
 
    The page also says where the AI models run: the chat and voice-command
@@ -659,7 +659,7 @@ asked for from another device waits, a single click finishes it.
 
 | Item | What it does |
 |---|---|
-| **Open Domovoi** | `http://localhost:6369`. |
+| **Open Domovoi** | `http://127.0.0.1:6369` (not `localhost`: a browser tries `[::1]` first, where Domovoi doesn't listen and another program could). |
 | **Open on this network** | The dashboard at this PC's address on your home network (the address of the adapter that leads to the router; with several, one entry each). |
 | **Open as domovoi.local** | The dashboard by this PC's [network name](#the-network-name), when DomovoiHost holds one. |
 | **Copy address** | That address, to paste into a message. |
@@ -684,7 +684,16 @@ isn't listed there, a Windows program is. If one is, nothing is sent and
 nothing it says is used: the icon reads **Another program is using Domovoi's
 port**, the card helper says so, and **Open Domovoi** doesn't open the
 page. Restart the PC; if it stays, some program there is set to use that
-port. (A program inside another Linux system on the PC, a second WSL
+port. If the connection closes before the icon can tell, that is only
+"nothing answered", and it tries again.
+
+Domovoi needs WSL's **mirrored** networking. If WSL runs it in another mode,
+rooms and phones can't reach it: a first install stops and says so, and on
+an install already there the icon reads **Domovoi's Linux side isn't using
+the network mode it needs**. Update Windows and WSL (`wsl --update`), then
+restart the PC.
+
+(A program inside another Linux system on the PC, a second WSL
 distribution that you or anyone else with an account on it installed, is not
 told apart from Domovoi. Nor is a browser you point at the address
 yourself.)
@@ -1297,7 +1306,7 @@ you share them.
   service worker is answering from its cache. Use **Open Domovoi** on
   Setup's last page: its address gets past that cache, today's dashboard
   loads, and its worker replaces the old one at once (any later visit to
-  `http://localhost:6369` is current too).
+  `http://127.0.0.1:6369` is current too).
 - **The setup code expired, or you lost it before claiming the admin
   account:** run Setup again. It restarts Domovoi, which writes a fresh
   code, and shows it on its last page. Nothing else changes.

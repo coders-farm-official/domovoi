@@ -115,6 +115,8 @@ namespace Domovoi.Windows.Host
         HostJob currentJob;
         bool memoryRestartWanted;
         DateTime memoryReportNext = DateTime.MinValue;
+        DateTime networkReportNext = DateTime.MinValue;
+        string networkMode;
         // Setup's last memory pick already taken (its id): host-state.json
         // isn't read for it every loop.
         string memoryChoiceSeen;
@@ -353,6 +355,7 @@ namespace Domovoi.Windows.Host
                         }
                     }
                     ReportMemory(job, ready);
+                    if (DateTime.UtcNow >= networkReportNext) ReportNetworkMode();
                     MaybeReportWindowsSide();
                     if (ready) PeriodicCoreLog();
                     TrackLanName(ready);
@@ -538,6 +541,15 @@ namespace Domovoi.Windows.Host
             if (Stopping) return false;
             if (!AlreadyProvisioned(job) && !InteropOff()) return false;
             KeepHolder();
+            // A first install that would be out of every room's and phone's
+            // reach is refused; an install already there runs on, and the
+            // tray says why it can't be reached.
+            string mode = ReportNetworkMode();
+            if (NetworkMode.Wrong(mode) && !AlreadyProvisioned(job))
+            {
+                Fail(NetworkMode.Refusal(mode), null);
+                return false;
+            }
             // The Windows programs are this build's already (Setup replaced
             // them before it started this service): say so before a
             // provisioning run that may take long or fail. After the
@@ -1895,6 +1907,10 @@ namespace Domovoi.Windows.Host
             return false;
         }
 
+        // Up or down, nothing more. This does not go through HouseDoor (it
+        // sends nothing secret), so any program holding the port could say
+        // "up": never take anything from the answer, follow it anywhere or
+        // send a credential with it.
         static bool Healthy(string url)
         {
             NetGuard.Check(url);
@@ -1902,6 +1918,7 @@ namespace Domovoi.Windows.Host
             {
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Proxy = null;
+                req.AllowAutoRedirect = false;
                 req.Timeout = 3000;
                 req.ReadWriteTimeout = 3000;
                 using (var resp = (HttpWebResponse)req.GetResponse()) return resp.StatusCode == HttpStatusCode.OK;
@@ -2055,6 +2072,33 @@ namespace Domovoi.Windows.Host
             resp["restart"] = r;
             log.Write("memory request: Domovoi may use up to " + Inv.S(gb.Value) + " GB (from Windows)"
                 + (restart ? "; restart " + r : "; it applies when Domovoi's Linux system next starts"));
+        }
+
+        // host\out\network.json for the tray, once a minute while Domovoi's
+        // Linux system runs (NetworkMode.cs). Null: couldn't be asked, and
+        // an old report ages out by itself.
+        string ReportNetworkMode()
+        {
+            networkReportNext = DateTime.UtcNow.AddMinutes(1);
+            // A wsl.exe -d would start a stopped distro: only while it runs.
+            if (holder == null || SafeExited(holder)) return null;
+            try
+            {
+                WslResult r = Wsl.Run(NetworkMode.Args(Paths.DistroName), 30000, null, 4096);
+                string mode = !r.TimedOut && r.ExitCode == 0 ? NetworkMode.Parse(r.Stdout) : null;
+                if (mode == null) return null;
+                if (mode != networkMode) log.Write("WSL networking mode: " + mode + (NetworkMode.Wrong(mode) ? " (Domovoi needs mirrored)" : ""));
+                networkMode = mode;
+                MediaPrep.WriteForUsers(Path.Combine(Paths.HostOut, NetworkMode.TrayFile), NetworkMode.Render(mode, DateTime.UtcNow));
+                return mode;
+            }
+            catch (Exception e)
+            {
+                if (!(e is IOException || e is UnauthorizedAccessException || e is InvalidOperationException
+                      || e is System.ComponentModel.Win32Exception)) throw;
+                log.Write("could not report WSL's networking mode: " + e.Message);
+                return null;
+            }
         }
 
         // host\out\memory.json for the tray, every 30 s: the range, the

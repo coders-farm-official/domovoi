@@ -851,7 +851,7 @@ static partial class Tests
         Run("options: the real tray by default; any override is a developer run", delegate
         {
             Options o = Options.Parse(new string[0]);
-            True(!o.Dev && o.WebUrl == "http://localhost:6369" && o.Service == "DomovoiHost", "defaults");
+            True(!o.Dev && o.WebUrl == "http://127.0.0.1:6369" && o.CoreUrl == "http://127.0.0.1:6370" && o.Service == "DomovoiHost", "defaults");
             o = Options.Parse(new[] { "--autostart" });
             True(o.Autostart && !o.Dev, "autostart");
             o = Options.Parse(new[] { "--web-url", "http://127.0.0.1:6390/", "--core-url", "http://127.0.0.1:6394", "--service", "DomovoiHostTest" });
@@ -865,7 +865,7 @@ static partial class Tests
             Throws<ArgumentException>(() => Options.Parse(new[] { "--service", "Domovoi Host'; x" }), "a service name with quotes");
             Throws<ArgumentException>(() => Options.Parse(new[] { "--profile", "../x" }), "a profile path");
             Throws<ArgumentException>(() => Options.Parse(new[] { "--bogus" }), "unknown");
-            Eq("http://localhost:6369/#manual", TrayApp.ManualUrl(Options.Parse(new string[0]).WebUrl), "the user manual");
+            Eq("http://127.0.0.1:6369/#manual", TrayApp.ManualUrl(Options.Parse(new string[0]).WebUrl), "the user manual");
             Eq("http://127.0.0.1:6369", Probe.Loopback("http://localhost:6369"), "probes go to IPv4 loopback");
             Eq("http://127.0.0.1:6390", Probe.Loopback("http://127.0.0.1:6390"), "an address stays");
             Eq("http://192.168.1.30:6369", Probe.Loopback("http://192.168.1.30:6369"), "a LAN address stays");
@@ -1156,17 +1156,108 @@ static partial class Tests
         const int est = TcpRow.Established;
         Run("house door: only this end listed means the other end is in Linux", delegate
         {
+            int pid;
             // Windows' table with the house in WSL (netstat, 2026-12-24):
             // the program's end of the connection and nothing else.
-            True(HouseDoor.EndsInLinux(new[] { new TcpRow(61871, 6369, est) }, 61871, 6369), "Domovoi");
-            True(!HouseDoor.EndsInLinux(new[] { new TcpRow(61871, 6369, est), new TcpRow(6369, 61871, est) }, 61871, 6369), "a Windows program holds the other end");
-            True(!HouseDoor.EndsInLinux(new[] { new TcpRow(61871, 6369, est), new TcpRow(6369, 61871, 3) }, 61871, 6369), "not yet accepted");
-            True(!HouseDoor.EndsInLinux(new TcpRow[0], 61871, 6369), "a table without this end proves nothing");
-            True(!HouseDoor.EndsInLinux(new[] { new TcpRow(61871, 6369, 8) }, 61871, 6369), "the other end already closed");
+            Eq(DoorEnd.Linux, HouseDoor.Look(new[] { new TcpRow(61871, 6369, est, 1) }, 61871, 6369, out pid), "Domovoi");
+            Eq(DoorEnd.WindowsProgram, HouseDoor.Look(new[] { new TcpRow(61871, 6369, est, 1), new TcpRow(6369, 61871, est, 42) }, 61871, 6369, out pid), "a Windows program holds the other end");
+            Eq(42, pid, "and which");
+            Eq(DoorEnd.WindowsProgram, HouseDoor.Look(new[] { new TcpRow(61871, 6369, 8, 1), new TcpRow(6369, 61871, 6, 42) }, 61871, 6369, out pid), "one that has closed its side");
+        });
+        Run("house door: a connection that closed or a table that says nothing is 'can't tell', not a program", delegate
+        {
+            int pid;
+            Eq(DoorEnd.CantTell, HouseDoor.Look(new TcpRow[0], 61871, 6369, out pid), "reset before the table was read");
+            Eq(DoorEnd.CantTell, HouseDoor.Look(new[] { new TcpRow(61871, 6369, 8, 1) }, 61871, 6369, out pid), "the house closed its end (restarting)");
+            Eq(DoorEnd.CantTell, HouseDoor.Look(new[] { new TcpRow(61871, 6369, est, 1), new TcpRow(6369, 61871, TcpRow.TimeWait, 0) }, 61871, 6369, out pid), "an old connection's leftover");
+        });
+        Run("house door: when it can't tell, nothing is sent and nobody is accused", delegate
+        {
+            HouseDoor.Developer = false;
+            var table = HouseDoor.Table;
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            try
+            {
+                string url = "http://127.0.0.1:" + Inv.S(((System.Net.IPEndPoint)l.LocalEndpoint).Port);
+                foreach (Func<List<TcpRow>> broken in new Func<List<TcpRow>>[]
+                    { () => new List<TcpRow>(), () => { throw new System.ComponentModel.Win32Exception(5); } })
+                {
+                    HouseDoor.Table = broken;
+                    True(HouseDoor.Send("POST", url + "/api/auth/login", "{\"password\": \"x\"}", null, 3000, 100) == null, "no answer, not a refusal");
+                    Eq(KeyProblem.Unreachable, new HttpCardKeys(url).Claim(new CardClaim { JobId = 17, Secret = GoodSecret }).Problem, "the card helper: unreachable");
+                    Facts f = new Probe(null, url, url).Gather();
+                    True(!f.Intruder && f.Web == WebFact.NoAnswer, "the icon: just no answer");
+                    int connections;
+                    Eq(0, BytesSentTo(l, out connections), "bytes it got");
+                    True(connections >= 4, "tried again: " + Inv.S(connections));
+                }
+            }
+            finally { HouseDoor.Table = table; l.Stop(); }
+        });
+        Run("house door: the program is named in the log", delegate
+        {
+            True(HouseDoor.ImageOf(System.Diagnostics.Process.GetCurrentProcess().Id).EndsWith(".exe", StringComparison.OrdinalIgnoreCase), "its file");
+        });
+        Run("house door: another program is told of only when two polls saw it", delegate
+        {
+            var twice = new SeenTwice();
+            True(!twice.Confirm(true), "once");
+            True(!twice.Confirm(false), "gone");
+            True(!twice.Confirm(true), "once again");
+            True(twice.Confirm(true), "twice running");
+        });
+        Run("house door: a developer run never skips the check on the installed house's ports", delegate
+        {
+            HouseDoor.Developer = true;
+            try
+            {
+                True(!HouseDoor.Exempt(6369) && !HouseDoor.Exempt(6370), "the house's ports");
+                True(HouseDoor.Exempt(7369), "a throwaway's");
+                foreach (string spelled in new[] { "http://127.0.0.1:6369", "http://LOCALHOST:6369", "http://[::1]:6369", "http://127.1:6370" })
+                    True(!HouseDoor.Exempt(new Uri(spelled).Port), spelled);
+            }
+            finally { HouseDoor.Developer = false; }
+            True(!HouseDoor.Exempt(7369), "never outside a developer run");
+        });
+        Run("network mode: only mirrored is right, and only WSL's words count", delegate
+        {
+            Eq("nat", NetworkMode.Parse("nat\n"), "nat");
+            Eq("mirrored", NetworkMode.Parse("mirrored"), "mirrored");
+            True(NetworkMode.Parse("wslinfo: command not found") == null, "not an answer");
+            True(NetworkMode.Wrong("nat") && NetworkMode.Wrong("virtioproxy") && NetworkMode.Wrong("none"), "wrong ones");
+            True(!NetworkMode.Wrong("mirrored") && !NetworkMode.Wrong(null), "right, and unknown");
+        });
+        Run("network mode: the icon and the card helper say it instead of 'another program'", delegate
+        {
+            string d = TempDir("network");
+            NetworkMode.ReportPath = Path.Combine(d, "network.json");
+            try
+            {
+                True(!NetworkMode.WrongNow(), "no report");
+                File.WriteAllText(NetworkMode.ReportPath, NetworkMode.Render("nat", DateTime.UtcNow.AddHours(-1)));
+                True(!NetworkMode.WrongNow(), "an old report");
+                File.WriteAllText(NetworkMode.ReportPath, NetworkMode.Render("nat", DateTime.UtcNow));
+                True(NetworkMode.WrongNow(), "nat");
+                Verdict v = Status.Decide(new Facts { Service = ServiceFact.Running, Intruder = true, NetworkWrong = true }, DateTime.UtcNow, DateTime.UtcNow, Status.DefaultGrace);
+                Eq(NetworkMode.Problem, v.Line, "the line");
+                True(v.Line.Length <= 63, "fits the icon's tooltip");
+                Eq(TrayState.Stopped, Status.Decide(new Facts { Service = ServiceFact.Stopped, NetworkWrong = true }, DateTime.UtcNow, DateTime.UtcNow, Status.DefaultGrace).State, "stopped is still stopped");
+                using (var w = new CardWizard("http://127.0.0.1:1", new FakeDrives(), TempDir("network-downloads"), delegate { },
+                    delegate { return null; }, new FakeKeys(), delegate { return null; }))
+                {
+                    w.Intruder = delegate { return true; };
+                    w.SetZip(MakeZip(d, new ZipSpec()));
+                    w.WaitForCheck();
+                    True(w.ZipResultText.StartsWith(NetworkMode.Problem), w.ZipResultText);
+                }
+                Eq(NetworkMode.Problem + ", so nothing was sent.", CardKeyWords.Reason(KeyAnswer.Fail(KeyProblem.WrongNetwork)), "card key words");
+            }
+            finally { NetworkMode.ReportPath = null; }
         });
         Run("house door: a Windows program on the port is sent nothing, and nothing of its is taken", delegate
         {
-            HouseDoor.AllowWindowsPrograms = false;
+            HouseDoor.Developer = false;
             var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
             l.Start();
             try
@@ -1484,7 +1575,7 @@ static partial class Tests
         public FakeDashboard()
         {
             // This pretend dashboard is a Windows program, as a developer's is.
-            HouseDoor.AllowWindowsPrograms = true;
+            HouseDoor.Developer = true;
             listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
             listener.Start();
             thread = new System.Threading.Thread(Loop) { IsBackground = true };
@@ -1534,7 +1625,7 @@ static partial class Tests
             }
         }
 
-        public void Dispose() { listener.Stop(); HouseDoor.AllowWindowsPrograms = false; }
+        public void Dispose() { listener.Stop(); HouseDoor.Developer = false; }
     }
 
     static KeyValuePair<int, string> R(int status, string json) { return new KeyValuePair<int, string>(status, json); }

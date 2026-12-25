@@ -29,10 +29,10 @@ namespace Domovoi.Windows.Tray
                 MessageBox.Show(e.Message, "Domovoi", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 2;
             }
-            // A developer run pointed elsewhere (--web-url, --core-url) talks
-            // to a throwaway Domovoi that may be an ordinary Windows program;
-            // the installed one never is, whatever other options are given.
-            HouseDoor.AllowWindowsPrograms = opt.WebUrl != Options.DefaultWeb || opt.CoreUrl != Options.DefaultCore;
+            // A developer run may talk to a throwaway Domovoi that is an
+            // ordinary Windows program, on other ports than the installed
+            // one's (HouseDoor.Exempt).
+            HouseDoor.Developer = opt.Dev;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
