@@ -1034,7 +1034,11 @@ async def test_what_the_windows_part_says(monkeypatch, card, want) -> None:
 
     monkeypatch.setattr(windows_side, "read_host_side", lambda: {"kind": "windows"})
     monkeypatch.setattr(windows_side, "card_state", state)
+    monkeypatch.setattr(windows_side, "step_running", lambda: False)
     assert await ua.host_half(ua._now_iso()) == want
+    if card.get("present") and want is None:        # Setup still at work
+        monkeypatch.setattr(windows_side, "step_running", lambda: True)
+        assert await ua.host_half(ua._now_iso()) == "wait"
 
 
 # ─── a git that does not answer is not a failed update ────────────────────

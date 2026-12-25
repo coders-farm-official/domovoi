@@ -796,6 +796,23 @@ async def test_the_pull_records_the_cores_commit_as_its_rollback_baseline(linux,
     assert r["started"] and seen == ["a" * 40]
 
 
+def test_a_claimed_step_counts_as_running_until_it_is_answered(monkeypatch) -> None:
+    t = [1_800_000_000.0]
+    monkeypatch.setattr(windows_side, "_now", lambda: t[0])
+    assert windows_side.step_running() is False
+    req, _ = windows_side.make_request(on_this_pc=True)
+    assert windows_side.step_running() is False          # asked, not started
+    token = windows_side.claim_request(req["id"])
+    windows_side.clear_request()                         # the new version reported early
+    assert windows_side.step_running() is True
+    windows_side.record_result({"outcome": "ok", "request_id": req["id"], "claim": token}, None)
+    assert windows_side.step_running() is False
+    req, _ = windows_side.make_request(on_this_pc=True)
+    windows_side.claim_request(req["id"])
+    t[0] += windows_side.STEP_RUNNING_MAX_SEC + 1
+    assert windows_side.step_running() is False          # that tray is gone
+
+
 @pytest.mark.asyncio
 async def test_the_tray_update_is_marked_while_it_runs(linux, monkeypatch) -> None:
     """The core starts no satellite upgrade meanwhile."""

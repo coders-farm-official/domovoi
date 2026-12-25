@@ -169,6 +169,8 @@ async def holdoff() -> str | None:
 
     if await asyncio.to_thread(windows_side.linux_update_running):
         return "tray"
+    if await asyncio.to_thread(windows_side.step_running):
+        return "host_step"
     if await asyncio.to_thread(windows_side.read_request) is None:
         return None
     # card_state drops a request with nothing left to do.
@@ -186,7 +188,9 @@ async def host_half(since: str) -> str | None:
     card = await windows_side.card_state()
     if not card.get("present"):
         return None
-    if card.get("request"):
+    # Setup reports its new version before it has finished bringing the
+    # house up, so a run with no answer yet counts too.
+    if card.get("request") or await asyncio.to_thread(windows_side.step_running):
         return "wait"
     # Only what happened after the choice: older outcomes are another update's.
     setup = card.get("setup") or {}
@@ -586,7 +590,9 @@ class UpdateAll:
                     return
                 verdict = await self.verdict(str(pending.get("target")))
                 if verdict == "failed":
-                    await self._drop_pending("house_update_failed")
+                    # Healthy once, while waiting for a Windows or Mac part:
+                    # something has changed the house since.
+                    await self._drop_pending("house_changed" if self._host_waiting else "house_update_failed")
                     return
                 if verdict != "go":
                     if time.monotonic() > give_up:

@@ -742,6 +742,26 @@ def core_boot_sha() -> str | None:
     return sha if isinstance(sha, str) and re.match(r"^[0-9a-f]{7,64}(-dirty)?\Z", sha) else None
 
 
+#: A claimed step with no answer for this long is a tray that went away.
+STEP_RUNNING_MAX_SEC = 30 * 60
+
+
+def step_running() -> bool:
+    """Whether a tray has claimed the Windows (Mac) step and not yet said how
+    it went: its installer may still be at work."""
+    d = state_dir()
+    answered = (_read_json("result.json") or {}).get("request_id")
+    for claim in d.glob("claim-*.json") if d.is_dir() else ():
+        rid = claim.name[len("claim-"):-len(".json")]
+        try:
+            at = datetime.fromisoformat(str((_read_json(claim.name) or {}).get("at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if rid != answered and 0 <= _now() - at.timestamp() < STEP_RUNNING_MAX_SEC:
+            return True
+    return False
+
+
 # ─── the state, for the card and for the tray ───────────────────────────
 
 
