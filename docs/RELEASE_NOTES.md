@@ -9,6 +9,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
+  this browser?**, a signed-in admin who typed their name could be told the
+  browser "can't prove which it is" and to sign in as admin, which they had.
+  Now "add me" creates the person and makes that browser theirs at once, and
+  picking a name does the same. A house with nobody yet opens the name box
+  straight away. Someone who isn't signed in gets a **sign in as admin**
+  button beside the explanation.
+
 * **The server tells the phone apps what it can do,** so an app can hide <!-- manual: none (nothing to see; used by the apps) -->
   what an older house can't answer instead of guessing from the version
   number. A signed-in app can also read which commit and update channel the

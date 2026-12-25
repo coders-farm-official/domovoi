@@ -2712,14 +2712,17 @@ are personal.
   Jr. Replies always use the name as it's written on People ("Joe Jr").
 - Make this phone or browser yours: open your name there and press
   **this is me** (or pick your name in **Who's using this browser?** on
-  Home). What you play on it then counts as your listening, your private
+  Home; on a browser where you're signed in as admin it just happens, "add me"
+  included, which is how you make your own profile on a new house). What you
+  play on it then counts as your listening, your private
   chats are yours there, and the player's "listening as" starts at you.
   Someone who already has a phone or browser presses **ask Sam's
   devices** on the second one: a card asks on Sam's other phones and
   browsers ("A phone wants to be Sam's too … Is it yours?", with a code
   to check) and the first **yes** adds it; an admin can say yes too, or
-  add it on People. A **no** makes it wait an hour. **Someone new?
-  Welcome!** on Home asks an admin to add a new person by name; with
+  sign in as admin on the new one and pick the name there. A **no** makes it wait an hour. **Someone new?
+  Welcome!** on Home asks an admin to add a new person by name (signed in as
+  admin, it adds them at once); with
   several waiting, an admin can say **no to all** of them at once on
   [Settings → Household → Phones & browsers](#settings/phones-and-browsers). A shared screen can't be anyone's.
 - **This is not me** stops the phone or browser being yours: your private
