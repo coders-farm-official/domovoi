@@ -33,6 +33,7 @@ final class RoomEngineTests: XCTestCase {
         ears: any RoomEarsLoading = FakeRoomEarsLoader(),
         healthMS: Int64 = RoomEngine.healthIntervalMS,
         wakeWordsMax: Int = 5,
+        readyDeadlineMS: Int64 = RoomEngine.readyDeadlineMS,
         enrolment: RoomEnrolment? = nil,
         script: (@Sendable (FakeRoomSocket) -> Void)? = nil
     ) -> Rig {
@@ -57,7 +58,8 @@ final class RoomEngineTests: XCTestCase {
             acquireMic: { { released.withLock { $0 += 1 } } }, micRefusal: { nil },
             http: http, transport: transport, wifi: FakeRoomWifi(),
             speaker: RoomSpeaker(output: RoomSilentSpeakerOutput()), music: music,
-            echoCanceller: echoCanceller, wakeWordsMax: wakeWordsMax, healthIntervalMS: healthMS
+            echoCanceller: echoCanceller, wakeWordsMax: wakeWordsMax, healthIntervalMS: healthMS,
+            readyDeadlineMS: readyDeadlineMS
         ))
         engines.append(engine)
         return Rig(engine: engine, store: store, transport: transport, http: http, source: source, music: music, released: released, directory: dir)
@@ -70,6 +72,51 @@ final class RoomEngineTests: XCTestCase {
     }
 
     // MARK: - the connection
+
+    // MARK: - a core that takes the socket and never says `ready`
+
+    /// The Pi satellite's `ready_deadline_sec` (PR #218): the room is not
+    /// "listening" while it waits, gives the socket up after the deadline
+    /// with a line that says so, closes it and dials again; a `ready` that
+    /// comes late on the given-up socket is ignored.
+    func testASocketThatNeverGetsReadyIsGivenUpAndDialledAgain() throws {
+        let r = rig(readyDeadlineMS: 1_500) { _ in }  // the core says nothing
+        XCTAssertTrue(r.engine.start())
+        waitFor("the first socket") { r.transport.sockets.count == 1 }
+        let first = try XCTUnwrap(r.transport.last)
+        waitFor("hello") { first.first("hello") != nil }
+        // Waiting: connecting, never ready, never "idle" or "listening".
+        XCTAssertEqual(.connecting, r.engine.status.link)
+        XCTAssertEqual(.offline, RoomStatusText.ring(r.engine.status, running: true))
+        XCTAssertEqual("Connecting to the server…", RoomStatusText.detail(r.engine.status, running: true, wakeWord: "hey jarvis"))
+        // Given up: closed, and the screen says it is not connected.
+        waitFor("closed") { first.isClosed }
+        waitFor("the line") { r.engine.status.link == .offline(reason: "the server did not finish connecting") }
+        XCTAssertEqual("The server did not finish connecting",
+                       RoomStatusText.detail(r.engine.status, running: true, wakeWord: "hey jarvis"))
+        XCTAssertEqual(.offline, RoomStatusText.ring(r.engine.status, running: true))
+        XCTAssertFalse(r.engine.ready)
+        // Dialled again after the backoff.
+        waitFor("a second socket", 10) { r.transport.sockets.count >= 2 }
+        // A `ready` that lands late on the given-up socket changes nothing.
+        first.say(Self.readyFrame)  // handled on this thread: the checks below are exact
+        XCTAssertFalse(r.engine.ready)
+        XCTAssertNotEqual(.ready, r.engine.status.link)
+        XCTAssertNil(first.first("volume_status"), "nothing is said on a given-up socket")
+    }
+
+    /// A `ready` in time is unaffected by the deadline.
+    func testAReadyInTimeIsNotGivenUp() throws {
+        let r = rig(readyDeadlineMS: 600) { s in s.say(Self.readyFrame) }
+        XCTAssertTrue(r.engine.start())
+        waitFor("ready") { r.engine.status.link == .ready }
+        let from = RoomClock.monotonicMS()
+        waitFor("past the deadline") { RoomClock.monotonicMS() - from > 900 }
+        XCTAssertEqual(.ready, r.engine.status.link)
+        XCTAssertEqual(1, r.transport.sockets.count)
+        XCTAssertFalse(try XCTUnwrap(r.transport.last).isClosed)
+    }
+
 
     func testItProvesTheCoreSaysHelloAsAnIPhoneAndReportsItsSettingsOnReady() throws {
         let r = rig { s in s.say(Self.readyFrame) }

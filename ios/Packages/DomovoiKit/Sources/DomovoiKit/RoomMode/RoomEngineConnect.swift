@@ -72,6 +72,10 @@ extension RoomEngine {
             case "approval_code_invalid":
                 store.renewApprovalCode()
                 sleep(1_000, run: run)
+            case "no_ready":
+                update { $0.link = .offline(reason: "the server did not finish connecting") }
+                sleep(backoff, run: run)
+                backoff = min(30_000, backoff * 2)
             default:
                 update { $0.link = .offline(reason: "the server closed the connection (\(result))") }
                 sleep(backoff, run: run)
@@ -172,7 +176,28 @@ extension RoomEngine {
             socket.close()
             return "stopped"
         }
-        return outcome.wait(while: { [self] in isRunning(run) }) ?? "stopped"
+        // Bounded: a core that takes the socket and never says `ready`
+        // would leave the room "connecting" for good (Pi satellite, PR #218).
+        let startedAt = parts.clock()
+        let deadline = parts.readyDeadlineMS
+        let result = outcome.wait(while: { [self] in
+            guard isRunning(run) else { return false }
+            return deadline <= 0 || parts.clock() - startedAt < deadline
+        })
+        if let result { return result }
+        guard isRunning(run) else { return "stopped" }
+        // Out of time. A `ready` that lands at this very moment wins;
+        // otherwise the session is retired first, so a later `ready` or any
+        // other frame from this socket is dropped (``current(_:)``).
+        outcome.complete("no_ready")
+        let final = outcome.wait(while: { false }) ?? "no_ready"
+        if final == "no_ready" {
+            sessionEnded()
+            shared.withLock { $0.sessionGen += 1 }
+            socket.close()
+            closed.complete(true)
+        }
+        return final
     }
 
     /// Frames from session `gen` only: a late frame from a socket that has

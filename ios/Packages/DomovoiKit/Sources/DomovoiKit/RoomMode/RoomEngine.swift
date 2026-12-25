@@ -28,6 +28,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
 
     public static let nudgeFloorMS: Int64 = 10_000
     public static let replyTimeoutMS: Int64 = 60_000
+    /// A socket the core accepted but never finished with `ready` is given
+    /// up after this (the Pi satellite's `ready_deadline_sec`, PR #218).
+    public static let readyDeadlineMS: Int64 = 120_000
     public static let healthIntervalMS: Int64 = 60_000
     /// 210 ms of mic dropped after the acknowledgement (the Pi's tail).
     public static let ackTailFrames = 7
@@ -638,6 +641,11 @@ public struct RoomEngineParts: Sendable {
     /// owns the turn (``WakeClaim/failOpenMS``, the contract's 150 ms). Only
     /// a test sets another.
     public var claimWaitMS: Int64
+    /// How long a socket may stay open without the core's `ready` before the
+    /// phone gives it up and dials again (the Pi satellite's
+    /// `[health] ready_deadline_sec`, 120 s; 0 or less is off). Only a test
+    /// sets another.
+    public var readyDeadlineMS: Int64
 
     public init(
         store: any RoomKeeping,
@@ -662,7 +670,8 @@ public struct RoomEngineParts: Sendable {
         wall: @escaping @Sendable () -> Double = RoomClock.wallSeconds,
         healthIntervalMS: Int64 = RoomEngine.healthIntervalMS,
         resolve: @escaping @Sendable (String) -> [String] = RoomResolver.system,
-        claimWaitMS: Int64 = WakeClaim.failOpenMS
+        claimWaitMS: Int64 = WakeClaim.failOpenMS,
+        readyDeadlineMS: Int64 = RoomEngine.readyDeadlineMS
     ) {
         self.store = store
         self.ears = ears
@@ -687,6 +696,7 @@ public struct RoomEngineParts: Sendable {
         self.healthIntervalMS = healthIntervalMS
         self.resolve = resolve
         self.claimWaitMS = claimWaitMS
+        self.readyDeadlineMS = readyDeadlineMS
     }
 }
 
