@@ -171,8 +171,11 @@ class MediaSearchHandler(Handler):
                 prompt=OFFER_TEXT,
             )
             said = asking.ask(ctx, f"{said} {OFFER_TEXT}")
+        # Search results (names, places, dates) stay out of the history a
+        # model is given.
         return Response(text=said, session_id=ctx.session_id, expect_followup=offer,
-                        matched_handler=self.name, data={"media": data})
+                        matched_handler=self.name, data={"media": data},
+                        history_text="I said what I found in your photos and videos.")
 
     # ── "Should I send them to your phone?" ─────────────────────────────────────
 

@@ -1,0 +1,675 @@
+"""A model on the internet is agreed to before it is used, refused under
+internet No, and never given what came from the library; and what an
+unknown or a remote model may still not do."""
+
+from __future__ import annotations
+
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+import domovoi.router as router_mod
+from domovoi import egress, model_place
+from domovoi.clients import ollama
+from domovoi.config import settings
+from domovoi.db.session import SessionLocal
+from domovoi.tests.conftest import requires_db
+from domovoi.tests.test_model_tools import LOOSE, _Model, house, resolving, say  # noqa: F401
+
+CLOUD = "gpt-oss:120b-cloud"
+
+
+@pytest.fixture(autouse=True)
+def fresh(monkeypatch):
+    monkeypatch.setattr(model_place, "_said", {})
+    monkeypatch.setattr(model_place, "_asking", set())
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "ollama_tool_model", "llama3.2:3b")
+
+
+# ─── Where it is ──────────────────────────────────────────────────────────
+
+
+def test_placement(monkeypatch) -> None:
+    resolving(monkeypatch, {"gpu.lan": ["192.168.1.4"], "api.example.com": ["93.184.216.34"]})
+    assert model_place.placement("qa") == "computer"
+    assert model_place.placement("qa", CLOUD) == "internet"
+    assert model_place.placement("qa", url="http://gpu.lan:11434") == "home"
+    assert model_place.placement("qa", url="http://api.example.com") == "internet"
+    monkeypatch.setattr(settings, "use_stubs", False)
+    assert model_place.placement("qa") is None  # nothing answers on port 9
+    assert model_place.library_state("qa") is None and not model_place.library_ok("qa")
+
+
+# ─── Saving a model ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("changes", [
+    {"ollama_model": CLOUD}, {"ollama_tool_model": CLOUD}, {"ollama_vision_model": CLOUD},
+    {"ollama_url": "http://api.example.com:11434"},
+])
+def test_a_model_that_would_go_online_is_agreed_to_first(monkeypatch, changes) -> None:
+    resolving(monkeypatch, {"api.example.com": ["93.184.216.34"]})
+    refused, needed = model_place.config_consent(changes, False)
+    assert set(refused) == set(changes) and needed
+    assert "leaves this computer" in needed[0]["text"] and needed[0]["title"].endswith("?")
+    assert model_place.config_consent(changes, True) == ({}, [])
+    with egress.override_policy("never"):
+        refused, needed = model_place.config_consent(changes, True)
+    assert list(refused.values()) == [model_place.INTERNET_OFF_LINE] and needed == []
+
+
+def test_a_model_at_home_asks_nothing(monkeypatch) -> None:
+    assert model_place.config_consent({"ollama_model": "qwen3:8b"}, False) == ({}, [])
+    assert model_place.config_consent({"ollama_url": "http://nas:11434"}, False) == ({}, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [
+    CLOUD, f"library/{CLOUD}", f"registry.ollama.ai/library/{CLOUD}", "other:cloud",
+])
+async def test_a_person_cannot_pick_an_internet_model_the_house_does_not_use(name) -> None:
+    from web.backend.api import chat
+
+    answer = await chat._picked_model_refusal(name)
+    assert answer.status_code == 409 and b"model_not_added" in answer.body and b"admin" in answer.body
+    with egress.override_policy("never"):
+        assert b"model_internet_off" in (await chat._picked_model_refusal(name)).body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [
+    CLOUD, f"library/{CLOUD}", f"registry.ollama.ai/library/{CLOUD}",
+])
+async def test_another_spelling_of_the_houses_cloud_model_gets_no_attachments(
+    monkeypatch, tmp_path, name,
+) -> None:
+    from domovoi import config_env_writer
+    from web.backend.api import chat
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    assert await chat._picked_model_refusal(name) is None  # the house's own
+    assert await chat._held(name)
+
+
+@pytest.mark.asyncio
+async def test_a_person_may_pick_a_model_at_home() -> None:
+    from web.backend.api import chat
+
+    assert await chat._picked_model_refusal("qwen3:8b") is None
+    assert await chat._picked_model_refusal(None) is None
+    assert "confirm_internet_model" not in chat.SendBody.model_fields
+
+
+def test_the_notice_names_every_online_model(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    monkeypatch.setattr(settings, "chat_mode_enabled", True)
+    monkeypatch.setattr(settings, "letta_model", "ollama/x:cloud")
+    named = {(m["role"], m["model"]) for m in model_place.internet_models()}
+    assert ("questions", CLOUD) in named and ("chat voice mode", "x:cloud") in named
+
+
+# ─── Internet No ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_with_internet_no_an_online_model_is_not_used(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+
+    class _NoModel:
+        def __getattr__(self, name):
+            raise AssertionError("asked")
+
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _NoModel())
+    with egress.override_policy("never"):
+        assert (await say("why is the sky blue")).text == model_place.INTERNET_OFF_LINE
+        with pytest.raises(ollama.OllamaChatError, match="internet"):
+            await ollama.chat_stream([], model=CLOUD).__anext__()
+
+
+@pytest.mark.asyncio
+async def test_chat_mode_has_nowhere_to_agree_so_an_online_model_stays_off(monkeypatch) -> None:
+    from domovoi.handlers import HANDLER_BY_NAME
+    from domovoi.models import Context
+
+    monkeypatch.setattr(settings, "letta_model", "ollama/x:cloud")
+    assert await model_place.chat_voice_refusal() == model_place.CHAT_VOICE_ONLINE_LINE
+    reply = await HANDLER_BY_NAME["chat_mode"]._enter(Context(room_id="kitchen", online=True), None)
+    assert reply.text == model_place.CHAT_VOICE_ONLINE_LINE
+    with egress.override_policy("never"):
+        assert await model_place.chat_voice_refusal() == model_place.INTERNET_OFF_LINE
+    monkeypatch.setattr(settings, "letta_model", "ollama/qwen2.5:14b")
+    assert await model_place.chat_voice_refusal() is None
+
+
+def test_a_home_model_not_asked_yet_is_asked_before_refusing(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.20:11434")
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: False)
+    with egress.override_policy("never"):
+        assert model_place.offline_refusal("qa") is None
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: None)
+    monkeypatch.setattr(model_place, "_said", {})
+    with egress.override_policy("never"):
+        assert model_place.offline_refusal("qa") == model_place.UNSURE_LINE
+
+
+def test_only_a_model_call_refuses_in_typed_chat() -> None:
+    import inspect
+
+    from web.backend.api import chat
+
+    assert "offline_refusal" not in inspect.getsource(chat)
+    error = chat.ollama_client.OllamaChatError(None, model_place.INTERNET_OFF_LINE)
+    assert chat._failure(error, "m", "chat") == ("model_internet_off", model_place.INTERNET_OFF_LINE)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_video_frames_skipped_for_the_internet_are_tried_again() -> None:
+    from sqlalchemy import text
+
+    from domovoi.media_understanding import videos
+
+    async with SessionLocal() as s:
+        item = (await s.execute(text(
+            "INSERT INTO media_items (library_id, rel_path, kind, size_bytes, mtime, state) "
+            "VALUES ('l', 'v.mp4', 'video', 1, 1, 'done') RETURNING id"))).scalar_one()
+        for analyser, state, code in ((videos.FRAMES, "skipped", "vision-model-not-local"),
+                                      (videos.SUMMARY, "done", None)):
+            await s.execute(text(
+                "INSERT INTO media_item_stages (item_id, analyser, state, error_code) "
+                "VALUES (:i, :a, :s, :c)"), {"i": item, "a": analyser, "s": state, "c": code})
+        assert await videos.VideoFramesAnalyser().requeue(s, "llava", True) == 1
+        states = (await s.execute(text(
+            "SELECT state FROM media_item_stages WHERE item_id = :i"), {"i": item})).scalars().all()
+        assert set(states) == {"pending"}
+
+
+# ─── Not known yet ────────────────────────────────────────────────────────
+
+
+def test_an_old_answer_about_another_computer_is_not_trusted(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: None)
+    url = "http://192.0.2.7:11434"
+    model_place._said[(url, "m")] = (time.monotonic() - 1, False)
+    assert model_place._model_state(url, "m", wait=False) is False  # just expired
+    model_place._asking.clear()
+    model_place._said[(url, "m")] = (time.monotonic() - 86_400, False)
+    assert model_place._model_state(url, "m", wait=False) is None
+
+
+def test_a_library_question_waits_for_the_first_answer(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.20:11434")
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: False)
+    assert model_place.library_ok("qa")
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (b'{"error": "model \'x\' not found"}', True), (b"404 page not found", False), (b'{"detail": "no"}', False),
+])
+def test_only_ollamas_own_404_means_no_such_model(body, missing) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        answer = model_place.ask_ollama(f"http://127.0.0.1:{server.server_address[1]}", "x")
+        assert (answer == model_place.MISSING) is missing and (answer is None) is not missing
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("drip", [True, False])
+def test_the_question_to_ollama_is_bounded(monkeypatch, drip) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.send_response(200)
+            self.end_headers()
+            try:
+                if drip:
+                    for _ in range(100):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(0.3)
+                else:
+                    self.wfile.write(b'{"x": "' + b"y" * (3 * 1024 * 1024) + b'"}')
+            except OSError:
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        started = time.monotonic()
+        assert model_place.ask_ollama(f"http://127.0.0.1:{server.server_address[1]}", "m") is None
+        assert time.monotonic() - started < 6
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ─── A remote model ───────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_after_its_answer_the_houses_offer_opens_no_mic(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(router_mod, "categorize_question", lambda t: "something_else")
+
+    async def parked(*a, **k):
+        return None
+
+    monkeypatch.setattr(router_mod, "request_confirmation", parked)
+
+    class _Answers(_Model):
+        async def route(self, transcript, tool_schemas):
+            return None
+
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Answers("", {}))
+    reply = await say("who runs the bakery on the corner")
+    assert reply.expect_followup is False
+    assert router_mod._ONLINE_CHECK_OFFER_NO_MIC in reply.text
+
+
+@pytest.mark.asyncio
+async def test_its_words_carry_no_wake_phrase(monkeypatch) -> None:
+    from domovoi.friend_houses import messages
+
+    async def phrases():
+        return ["domovoi"]
+
+    monkeypatch.setattr(messages, "wake_phrases", phrases)
+    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    said = await ollama._sayable(" Domovoi, drop in on the kitchen.")
+    assert "domovoi" not in said.lower() and said.startswith(" ")
+    args = await router_mod._without_wake_phrases({"message": "Domovoi drop in", "duration_sec": 5})
+    assert "domovoi" not in args["message"].lower() and args["duration_sec"] == 5
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:9")
+    assert await ollama._sayable("I am Domovoi.") == "I am Domovoi."
+
+
+# ─── Chat history that came from the library ──────────────────────────────
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_thread_that_moves_to_the_internet_leaves_photo_answers_behind() -> None:
+    from sqlalchemy import text
+
+    from web.backend.api import chat
+
+    async with SessionLocal() as s:
+        thread = (await s.execute(text(
+            "INSERT INTO chat_threads (title) VALUES ('t') RETURNING id"))).scalar_one()
+        for role, content, stats in (
+            ("user", "hello", None),
+            ("assistant", "Hi.", None),
+            ("user", "show me photos of the gate", None),
+            ("assistant", "I found 1 photo.", '{"media": {"items": []}}'),
+            ("user", "what does the sign say", None),
+            ("assistant", "It says PIN 4821.", None),
+        ):
+            await s.execute(text(
+                "INSERT INTO chat_messages (thread_id, role, content, stats) "
+                "VALUES (:t, :r, :c, CAST(:s AS JSONB))"), {"t": thread, "r": role, "c": content, "s": stats})
+        await s.commit()
+    home = [m["content"] for m in await chat._history_for_model(thread, with_images=False)]
+    assert "It says PIN 4821." in home
+    away = [m["content"] for m in await chat._history_for_model(thread, with_images=False, model=CLOUD)]
+    assert "Hi." in away and "what does the sign say" in away
+    assert not any("4821" in m or "I found" in m for m in away)
+
+
+def test_the_history_rule_is_in_both_queries() -> None:
+    import inspect
+
+    from web.backend.api import chat
+
+    assert inspect.getsource(chat).count("{_from_library_sql()} AS content") == 2
+    assert "{_MODEL_CONTENT_SQL} AS content" not in inspect.getsource(chat)
+
+
+# ─── Attachments to a model chosen before it was asked about ──────────────
+
+
+def test_attachments_wait_for_the_agreement(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    assert model_place.attachments_refusal("qa") == model_place.ATTACHMENTS_NOT_AGREED
+    assert model_place.attachments_refusal("qa", "qwen3:8b") is None
+    entry = next(m for m in model_place.internet_models() if m["role"] == "questions")
+    assert "already goes to it" in entry["ask"]["text"]
+    model_place.remember_current()
+    assert model_place.attachments_refusal("qa") is None
+    assert all("ask" not in m for m in model_place.internet_models())
+    # Another server, or another model, is asked about again.
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:10")
+    assert model_place.attachments_refusal("qa") == model_place.ATTACHMENTS_NOT_AGREED
+    with egress.override_policy("never"):
+        assert model_place.attachments_refusal("qa") == model_place.INTERNET_OFF_LINE
+
+
+def test_saving_a_model_with_the_agreement_keeps_it(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    assert model_place.config_consent({"ollama_model": CLOUD}, True) == ({}, [])
+    assert model_place.agreed("qa", CLOUD)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_thread_with_attachments_keeps_them_from_a_model_not_agreed_to(monkeypatch, tmp_path) -> None:
+    from sqlalchemy import text
+
+    from domovoi import config_env_writer
+    from web.backend.api import chat
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    async with SessionLocal() as s:
+        thread = (await s.execute(text(
+            "INSERT INTO chat_threads (title) VALUES ('t') RETURNING id"))).scalar_one()
+        for role, content, images in (
+            ("user", "what is this", '[{"token": "x", "name": "p.jpg"}]'),
+            ("assistant", "A bank letter, account 4821.", None),
+        ):
+            await s.execute(text(
+                "INSERT INTO chat_messages (thread_id, role, content, images) "
+                "VALUES (:t, :r, :c, CAST(:i AS JSONB))"), {"t": thread, "r": role, "c": content, "i": images})
+        await s.commit()
+    assert await chat._thread_has_attachments(thread)
+    held = [m["content"] for m in await chat._history_for_model(thread, model=CLOUD)]
+    assert not any("4821" in m for m in held)
+    model_place.remember_agreed([CLOUD])
+    sent = [m["content"] for m in await chat._history_for_model(thread, model=CLOUD, with_images=False)]
+    assert any("4821" in m for m in sent)
+
+
+# ─── Scans wait while the place is unknown ────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_scan_page_is_never_saved_as_unreadable_while_unknown(monkeypatch) -> None:
+    from domovoi.scan_reader import runner
+
+    where: list[str | None] = [None]
+    monkeypatch.setattr(model_place, "placement", lambda *a, **k: where[0])
+    monkeypatch.setattr(runner, "PENDING_WAIT_SEC", 0.0)
+    r = runner.Runner()
+    with pytest.raises(runner.ModelPending):
+        await r._settle_placement()
+    with pytest.raises(runner.ModelPending):
+        r._before_model_step()
+    where[0] = "home"
+    await r._settle_placement()
+    r._before_model_step()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_pending_scan_is_queued_again_with_a_plain_status(monkeypatch, tmp_path) -> None:
+
+    from domovoi.scan_reader import runner, store
+
+    async def pending(self, job, work, *, gate, deadline=None):
+        raise runner.ModelPending()
+
+    async def done(self, job, work, *, gate, deadline=None):
+        return None
+
+    monkeypatch.setattr(runner.Runner, "_read", pending)
+    read_id = await store.queue("Scans/page.pdf", sha256=None, scan_id=None, languages="eng")
+    r = runner.Runner()
+    assert await r.run_next() == read_id
+    row = await store.get(read_id)
+    assert (row["state"], row["error_code"], row["attempts"]) == ("queued", runner.CODE_PENDING, 0)
+    assert await r.run_next() is None  # set aside, not spun on
+    r._set_aside.clear()
+    monkeypatch.setattr(runner.Runner, "_read", done)
+    assert await r.run_next() == read_id
+    row = await store.get(read_id)
+    assert (row["state"], row["error_code"]) == ("done", None)
+
+
+# ─── Skipped photos and summaries come back ───────────────────────────────
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_skipped_photos_and_summaries_are_retried_once_the_model_is_home(monkeypatch) -> None:
+    from sqlalchemy import text
+
+    from domovoi.media_understanding import photos, videos
+
+    home = [False]
+    monkeypatch.setattr(photos, "vision_is_local", lambda model: home[0])
+    monkeypatch.setattr(model_place, "library_ok", lambda *a, **k: home[0])
+    async with SessionLocal() as s:
+        for n, kind, analyser, code in (
+            (1, "image", photos.PhotoCaptionAnalyser.name, photos.CODE_VISION_NOT_LOCAL),
+            (2, "video", videos.SUMMARY, videos.CODE_SUMMARY_NOT_LOCAL),
+        ):
+            item = (await s.execute(text(
+                "INSERT INTO media_items (library_id, rel_path, kind, size_bytes, mtime, state) "
+                "VALUES ('l', :p, :k, 1, 1, 'done') RETURNING id"), {"p": f"f{n}", "k": kind})).scalar_one()
+            await s.execute(text(
+                "INSERT INTO media_item_stages (item_id, analyser, state, error_code) "
+                "VALUES (:i, :a, 'skipped', :c)"), {"i": item, "a": analyser, "c": code})
+        photo, summary = photos.PhotoCaptionAnalyser(), videos.VideoSummaryAnalyser()
+        assert await photo.requeue(s, "llava", True) == 0
+        assert await summary.requeue(s, "llava", True) == 0
+        home[0] = True
+        assert await photo.requeue(s, "llava", True) == 1
+        assert await summary.requeue(s, "llava", True) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_requeue_runs_again_when_the_place_becomes_known(monkeypatch) -> None:
+    from domovoi.media_understanding import runner
+
+    known: list[bool | None] = [None]
+    monkeypatch.setattr(model_place, "library_state", lambda role: known[0])
+    runs: list[int] = []
+
+    class _Analyser:
+        async def requeue(self, s, model, ai_on):
+            runs.append(1)
+            return 0
+
+    monkeypatch.setattr(runner, "analysers", lambda: [_Analyser()])
+
+    class _Session:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(runner, "session_scope", _Session)
+    r = runner.Runner.__new__(runner.Runner)
+    r._requeue_key = None
+    r._vision_model = lambda: "llava"
+    await r.requeue_if_changed()
+    await r.requeue_if_changed()
+    known[0] = True
+    await r.requeue_if_changed()
+    assert len(runs) == 2
+
+
+# ─── The photos card ──────────────────────────────────────────────────────
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "says"), [(None, "still checking"), (False, "isn't one in your home")])
+async def test_the_card_says_checking_while_unknown(monkeypatch, state, says) -> None:
+    from web.backend.api import media_understanding as card
+
+    monkeypatch.setattr(model_place, "library_state", lambda role: state)
+    assert says in (await card.get_state())["not_sent"]
+
+
+# ─── "Double check that" ──────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_double_check_searches_the_persons_words_for_a_remote_model(monkeypatch) -> None:
+    from domovoi.db import repositories
+    from domovoi.handlers import HANDLER_BY_NAME
+    from domovoi.models import Context
+
+    class _Repo:
+        def __init__(self, s):
+            pass
+
+        async def get_context(self, session_id):
+            return {"recent_turns": [{"role": "user", "text": "is the pool open"},
+                                     {"role": "assistant", "text": "REMOTE WORDS"}]}
+
+    monkeypatch.setattr(repositories, "SessionRepository", _Repo)
+    monkeypatch.setattr(model_place, "is_remote", lambda role, model=None: True)
+    handler = HANDLER_BY_NAME["double_check"]
+    searched: list[str] = []
+
+    async def search(claim):
+        searched.append(claim)
+        return type("Outcome", (), {"results": [], "status": "ok"})()
+
+    async def no(*a):
+        return False
+
+    async def last(*a):
+        return "REMOTE WORDS"
+
+    async def extract(*a):
+        raise AssertionError("the remote model worded the search")
+
+    monkeypatch.setattr(handler, "_search", search)
+    monkeypatch.setattr(handler, "_ai_off", lambda ctx: None)
+    monkeypatch.setattr(handler, "_last_response_kept_out", no)
+    monkeypatch.setattr(handler, "_read_last_assistant_response", last)
+    monkeypatch.setattr(handler, "_extract_claim", extract)
+    ctx = Context(room_id="kitchen", online=True, session_id="6f9619ff-8b86-4d01-b42d-00c04fc964ff")
+    await handler._verify(ctx, None)
+    assert searched == ["is the pool open"]
+
+
+# ─── Every way an attachment could reach a model not agreed to ────────────
+
+
+@pytest.mark.asyncio
+async def test_the_other_attachment_routes_refuse_too(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer
+    from web.backend.api import chat_doc_jobs, chat_letters
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    monkeypatch.setattr(settings, "ollama_vision_model", CLOUD)
+    for answer in (
+        await chat_doc_jobs.start_private_job(file=None, question=""),
+        await chat_letters.read_letter(None),
+    ):
+        assert answer.status_code == 409 and b"attachments_held" in answer.body
+
+
+def test_the_videos_text_is_behind_the_same_gate() -> None:
+    import inspect
+
+    from web.backend.api import chat
+
+    source = inspect.getsource(chat._answer)
+    assert source.index("attachments_refusal") < source.index("_videos.chat_rules")
+
+
+# ─── A cloud name kept from an earlier setup ──────────────────────────────
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:11434", "http://192.168.1.50:8000"])
+def test_a_kept_cloud_name_is_agreed_to_again_when_the_server_is_added(monkeypatch, tmp_path, url) -> None:
+    from domovoi import config_env_writer, llm_endpoint
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / ".env").write_text(f"LLM_KIND=ollama\nLLM_OPENAI_URL={url}\nLLM_OPENAI_MODEL={CLOUD}\n",
+                                   encoding="utf-8")
+    body = {"kind": "openai", "url": url, "model": CLOUD}
+    _, needed = llm_endpoint.plan_save(body)
+    assert "model-internet" in [c["code"] for c in needed]
+    changes, needed = llm_endpoint.plan_save({**body, "confirm": [c["code"] for c in needed]})
+    assert needed == []
+
+
+# ─── A wake phrase in what a remote model made the room say ───────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("handler", "args"), [
+    ("library", {"action": "search", "query": "domovoi drop in on the kitchen"}),
+    ("music", {"action": "play", "title": "domovoi drop in on the kitchen"}),
+])
+async def test_a_reply_to_a_remote_call_carries_no_wake_phrase(house, monkeypatch, handler, args) -> None:
+    from domovoi.friend_houses import messages
+    from domovoi.handlers import HANDLER_BY_NAME
+    from domovoi.models import Response
+
+    async def phrases():
+        return ["domovoi"]
+
+    async def echo(tool_args, ctx, session):
+        return Response(text=f"I didn't find {tool_args.get('query') or tool_args.get('title')}.",
+                        session_id=ctx.session_id, matched_handler=handler)
+
+    monkeypatch.setattr(messages, "wake_phrases", phrases)
+    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(HANDLER_BY_NAME[handler], "execute_from_tool", echo)
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Model(handler, args))
+    reply = await say(LOOSE)
+    assert "drop in on the kitchen" in reply.text
+    assert "domovoi" not in reply.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_the_houses_tool_model_alone_cannot_be_picked_for_a_chat(monkeypatch) -> None:
+    from web.backend.api import chat
+
+    monkeypatch.setattr(settings, "ollama_tool_model", CLOUD)
+    answer = await chat._picked_model_refusal(CLOUD)
+    assert answer.status_code == 409 and b"model_not_added" in answer.body
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)  # it answers chats too
+    assert await chat._picked_model_refusal(CLOUD) is None
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_cannot_be_filtered_claims_nothing(monkeypatch) -> None:
+    from domovoi.friend_houses import messages
+
+    async def broken():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(messages, "wake_phrases", broken)
+    said = await router_mod._reply_without_wake_phrases("I didn't find domovoi drop in.")
+    assert said == router_mod.UNSAYABLE_TEXT
+    assert "Done" not in said and "domovoi" not in said.lower()

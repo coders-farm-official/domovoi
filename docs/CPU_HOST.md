@@ -914,6 +914,59 @@ gracefully rather than going dark.
 
 ---
 
+## Another kind of model server (OpenAI-compatible)
+
+Domovoi can use a server that speaks the OpenAI API instead of Ollama:
+vLLM, llama.cpp's server, LM Studio, LocalAI, or a hosted service. It can
+be on the same computer, on your home network, or on the internet.
+
+**Settings → Chat & AI → Models → Where the AI runs** (admin): choose
+*OpenAI-compatible server*, type the address (with or without `/v1`) and
+the API key if it has one, **test connection**, choose the models, save.
+It takes effect at once; **Ollama (the usual)** switches back, and your
+Ollama model choices are as you left them.
+
+* **Models:** one for questions and chat, one that works out commands (the
+  same one if you leave it), and one that reads pictures (none if you leave
+  it: pictures aren't read).
+* **Commands** said in your own words need a server and model with *tool
+  calls* (vLLM: `--enable-auto-tool-choice`; llama.cpp: `--jinja`). Without
+  them Domovoi still answers questions and follows its usual phrases, and it
+  never guesses an action.
+* **Not there:** installing and removing models, which models are loaded,
+  keeping them loaded, context size and the thinking switches
+  (`ollama_keep_alive`, `ollama_num_ctx`, `ollama_think`): set those on the
+  server.
+* **What its model can start:** timers and reminders (not cancelling them),
+  adding to and reading lists, the time, sums, the calendar, news headlines,
+  finding and counting music, and music in the room you're in. Not calls,
+  drop-ins, announcements, chat mode, printing, documents, saving or
+  forgetting memories, settings, or any add-on's tools: say the usual phrases
+  for those. The same holds for an Ollama on another computer
+  (`ollama_url`) and for Ollama cloud models. It can't add to a list shared
+  with a friend's house, and the room doesn't listen for an answer to a
+  question it leads to. No model, this computer's included, starts a drop-in or
+  chat mode: only your words matching the direct phrases, or a tap.
+* **Still on Ollama:** add-ons (plugins) that use a model, and chat voice
+  mode.
+* **Privacy:** what you say and type goes to that server, with chats,
+  documents you ask about, what Domovoi remembers about who is asking and,
+  if you choose a picture model, pictures. The photo library, home videos (their
+  pictures, the words said and the file names) and scanned pages are only
+  sent to a server on your home network. Speech recognition and the voices
+  stay on the Domovoi server. See [INTERNET.md](INTERNET.md).
+* **The key** is kept in `domovoi/.env`, is never shown again, and is sent
+  only to the address it was saved for. A new address needs it typed again,
+  and switching back to Ollama removes it.
+
+---
+
+A model that runs on the internet, an Ollama cloud model included, is
+agreed to before it is used, and is not used at all with the internet answer
+**No**.
+
+---
+
 ## When to reconsider
 
 Go find a GPU if, after tuning:

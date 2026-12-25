@@ -530,3 +530,20 @@ def test_a_development_run_says_nothing(cgroups, monkeypatch):
     (memory_limits.PROC / "self").mkdir()
     (memory_limits.PROC / "self" / "cgroup").write_text("0::/system.slice/actions.runner.service\n")
     assert memory_limits.not_limited_reason() is None
+
+
+@requires_bash
+@pytest.mark.parametrize(("url", "kind"), [("", "own"), ("http://192.0.2.7:11434", "remote")])
+def test_another_model_servers_settings_change_nothing_here(tmp_path, url, kind):
+    """The llm_* lines a save writes to .env (domovoi/llm_endpoint.py) leave
+    the file readable, and OLLAMA_URL alone still says which Ollama."""
+    from domovoi.config_env_writer import write_env_values
+
+    units, proc = _box(tmp_path, 15900)
+    env = tmp_path / "env"
+    env.write_text(f"OLLAMA_URL={url}\n" if url else "", encoding="utf-8", newline="\n")
+    write_env_values({
+        "llm_kind": "openai", "llm_openai_url": "https://models.example.com", "llm_api_key": "sk-a/b+c=",
+        "llm_openai_model": "C:\\models\\my model.gguf", "llm_plain_http_ok": "",
+    }, env_path=env)
+    assert ("# ollama.service.d/" in _script("render", units, proc, env)) == (kind == "own")

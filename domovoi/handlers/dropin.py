@@ -80,12 +80,59 @@ _START_RE = re.compile(
 )
 # A polite tail is not part of the room's name ("... the kitchen, please").
 _ROOM_TAIL_RE = re.compile(r"[\s,]+(?:please|now|for me)$")
+
+
+class _DirectStart:
+    """Other everyday ways to ask for a drop-in ("listen in on the
+    nursery", "talk to the living room"), taken only when what follows is
+    one room of this house, so "talk to me" and "connect to the Wi-Fi" are
+    left alone. No model starts a drop-in (domovoi/model_tools.py), so
+    these words are the way in. Quacks like the ``re.Pattern`` a FastPath
+    holds."""
+
+    _re = re.compile(
+        r"^(?:(?:i (?:want|need|would like)(?: to)?|i'd like to|i wanna|let me) )?"
+        r"(?:(?:do|start|open|make) (?:a |an |the )?(?:drop[- ]?in|intercom|call)(?: (?:on|to|with|in))?"
+        r"|drop[- ]?in(?: in| on)?"
+        r"|drop[- ]?in (?:on|to)"
+        r"|connect (?:me |us )?(?:to|with)"
+        r"|(?:patch|put) me (?:through|in) to"
+        r"|listen[- ]?in (?:on|to|in)"
+        r"|(?:talk|speak) (?:to|with)"
+        r"|intercom"
+        r"|open (?:the |a )?(?:mic|microphone) in) "
+        r"(?P<room>.+)$"
+    )
+    pattern = _re.pattern
+    flags = _re.flags
+    groupindex = _re.groupindex
+
+    def _ok(self, m: re.Match[str] | None) -> re.Match[str] | None:
+        if m is None:
+            return None
+        phrase = m.group("room").strip()
+        phrase = _ROOM_TAIL_RE.sub("", phrase).strip() or phrase
+        rooms = _resolve_target_rooms(phrase)
+        return m if rooms is not None and len(rooms) == 1 else None
+
+    def match(self, string: str, *args) -> re.Match[str] | None:
+        return self._ok(self._re.match(string, *args))
+
+    def fullmatch(self, string: str, *args) -> re.Match[str] | None:
+        return self._ok(self._re.fullmatch(string, *args))
+
+    def search(self, string: str, *args) -> re.Match[str] | None:
+        return self._ok(self._re.search(string, *args))
+
+
+_DIRECT_RE = _DirectStart()
 _END_RE = re.compile(
     r"^(?:(?:okay|ok|please),? )?"
     r"(?:hang up(?: the (?:call|phone))?"
     r"|end(?: the)? (?:call|drop[- ]?in)"
     r"|stop(?: the)? (?:call|drop[- ]?in)"
-    r"|cancel(?: the)? call)"
+    r"|cancel(?: the)? call"
+    r"|disconnect(?: the)? (?:call|drop[- ]?in))"
     # "Cancel the call, please." (testing note): a polite tail is no new words.
     r"(?:,? (?:please|now|thanks|thank you))?$"
 )
@@ -343,6 +390,7 @@ class DropInHandler(Handler):
         self.fast_paths = [
             FastPath(_START_RE, DropInHandler._start_from_match),
             FastPath(_CALL_RE, DropInHandler._call_from_match),
+            FastPath(_DIRECT_RE, DropInHandler._start_from_match),
             FastPath(_END_RE, DropInHandler._end_from_match, early_commit="A"),
         ]
 

@@ -3786,6 +3786,85 @@ and what can't happen:
   is always shown as what a frame "might show"; no face is recognised and
   nobody is named.
 
+## Another model server
+
+Off by default: the house's own Ollama answers. An admin can name an
+OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-model-server-openai-compatible)).
+
+* **What goes there:** what is said and typed to Domovoi with the
+  conversation history, the speaker's memories and preferences that go into a
+  prompt, chat attachments and documents asked about, background
+  summarising and memory picking, and pictures only if a picture model is
+  chosen. The library's photos and videos (pictures, transcripts and file
+  names) and scanned pages are sent only to a server on the home network,
+  whatever the internet answer. Audio is not sent: speech recognition stays on
+  the Domovoi server.
+* **Who can change it:** an admin with a live sign-in
+  (`POST /v1/admin/llm-endpoint`, security tier; 501 before first-run setup).
+  It is not part of the general settings save. The device token reads and
+  changes nothing about it; a household member can see the server's model
+  names, as with Ollama's.
+* **The key** lives in `domovoi/.env`, is write-only (no route returns it),
+  is left out of logs and error text, is sent only as a header to the saved
+  server, and is dropped when the address changes to another server. Redirects
+  are not followed and proxy variables in the environment are not used.
+* **Where it may point** is checked at every call: `http` or `https`, no
+  credentials in the address, the internet answer
+  ([INTERNET.md](INTERNET.md)), plain `http` to the internet only for the one
+  address an admin confirmed, and a home name is dialled at the address that
+  was checked. An admin can point it at any service on the home network: the
+  server only ever asks for `/v1/models` and `/v1/chat/completions` there.
+* **The answers** are untrusted model output, as Ollama's are: bounded in size
+  and time, and a tool call is acted on only when it is whole and names a tool
+  that was offered. A server can still ask for an offered tool nobody asked
+  for, so what it is offered is limited (below).
+* **What counts as remote** is one answer (`domovoi/model_place.py`), for
+  the server and the model each job uses: another kind of server, an Ollama on
+  another computer, or a cloud model (by its name, or because Ollama says it
+  runs elsewhere; a model Ollama can't describe counts too). A server on this
+  computer that passes requests on to a cloud service can't be told apart, and
+  counts as this computer for pictures and scans.
+* **A model on the internet is agreed to first,** whichever way it is chosen
+  (the Models page or a settings save, both an admin's): the
+  server answers with what leaves this computer, who gets it and what it can
+  do, and nothing changes until that is agreed to. A model Domovoi can't tell
+  about counts. With the internet answer **No** such a model is refused with
+  that reason, not used. The Models page names every job whose model is on the
+  internet, however it was set.
+* **Attachments to a model chosen earlier:** its words already go there.
+  Pictures, documents and videos aren't sent (chat attachments and any later
+  turn of a chat that has one, a phone's "use home server", letter photos)
+  until an admin agrees on the Models page, kept per model and server; the
+  reply says so.
+* **Only an admin adds a model on the internet.** A chat message can't pick one
+  the house doesn't use, whatever it says it agrees to.
+* **Spoken scans and photo results** are left out of the history a model is
+  given.
+* **Chat history:** once a chat has shown photo or video results, the replies
+  from there on are given to a model that isn't at home as a placeholder.
+* **What a model may start** (`domovoi/model_tools.py`), checked when tools
+  are offered and again before one runs: no model, this computer's Ollama
+  included, starts a drop-in or chat mode (nothing that opens a microphone).
+  A model that isn't Ollama on this computer (another kind of server, an
+  Ollama elsewhere or a cloud model) gets only timers (not cancel), reminders
+  (not cancel), clock, calculator, calendar, lists (add, read), headlines,
+  music in the room that asked, library search and counts, repeat and
+  dismiss. No add-on tool, and nothing added to a list shared with a friend's
+  house. Spoken answers are capped at 4000 characters and have wake phrases
+  taken out. "Double check that" searches your own question, not its wording.
+  Nothing it writes or asks reopens the room's microphone (the house's own "To
+  have me check that online, wake me and say yes" is said without listening): a question a tool would ask is replaced
+  by a plain line, and it doesn't word the web search behind "should I
+  check?". Chat voice mode on such a model acts only in its own room. Photo
+  and video search results are given to the chat model only when it is in the
+  home. It writes no joke or story announced to every room, and guesses no
+  song from its words.
+* **Agreed once, for one address:** going over the internet is saved with the
+  address an admin agreed to, so a home name that later leads to a public
+  address is refused until it is agreed to. A name is dialled at the address
+  that was checked. Changing the address, or switching back to Ollama, drops
+  the key and the agreement.
+
 ## Photos and videos (understanding the library)
 
 What Domovoi works out about the photos in Pictures and the videos in

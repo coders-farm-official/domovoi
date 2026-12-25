@@ -9,6 +9,33 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A drop-in or chat mode now needs the words.** The AI can no longer start <!-- manual: talk -->
+  anything that opens a room's microphone, even this computer's own. Say it
+  directly: "drop in on the kitchen", "call the kitchen", "listen in on the
+  nursery", "talk to the living room", "patch me through to the office";
+  "let's chat" for chat mode. If you ask another way, the house tells you what
+  to say. A few loose phrasings the AI used to understand no longer start a
+  drop-in.
+* **Use your own model server.** Domovoi can now use an AI server that speaks <!-- manual: thinks -->
+  the OpenAI API (vLLM, llama.cpp, LM Studio, LocalAI or a hosted service),
+  on this computer, elsewhere in the house or on the internet: Settings →
+  Chat & AI → Models → **Where the AI runs**. Type the address and key, test
+  it, pick the models, save. What you say and type then goes to that server,
+  and the page says so first. Nothing changes unless you do this. An Ollama
+  cloud model counts as the internet too: Domovoi asks before using one, and
+  refuses it if your internet answer is No. If you already use one, your words,
+  what Domovoi remembers about whoever is asking and earlier chat messages
+  still go to it without asking; attached pictures, documents and videos, and
+  chats that have them, wait until an admin agrees on the Models page. Only an
+  admin can add a model on the internet. A model on
+  another server (or an Ollama on another computer) can only start simple
+  things: timers, reminders, lists, the time, sums, the calendar, headlines
+  and music. Say the usual phrases for everything else. If you already use an
+  Ollama on a second computer, or an Ollama cloud model, this applies to you
+  too: add-ons' voice commands through the AI stop there (their usual phrases
+  still work), a weather add-on is passed over for Domovoi's own weather on
+  loosely worded questions, chat voice mode is limited the same way, and your
+  photos, videos and scans are not sent to a model outside your home.
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps
@@ -79,6 +106,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   …?"). The words you said stay in the house: LRCLIB gets a guessed title and
   artist (a title can be a line of the song). With the AI switch off there
   are no guesses. It needs three words or more and may take a few seconds.
+  (With a model server elsewhere, or a cloud model, there are no guesses.)
 
 * **Off switches work when the settings file can't be written** (a full or <!-- manual: dashboard-and-app, health -->
   read-only disk). Turning something off, or choosing something safer or

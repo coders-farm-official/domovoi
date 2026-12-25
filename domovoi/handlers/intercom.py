@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # (and any later swap) can rebind the attribute on the mpd module without
 # leaving a stale reference here. See test_intercom_handler for the
 # pattern.
+from domovoi import model_place
 from domovoi import asking
 from domovoi.clients import mpd as _mpd
 from domovoi.dropin_common import room_may_reach_other_rooms
@@ -1406,7 +1407,9 @@ class IntercomHandler(Handler):
 
         kind = str(data.get("tale") or "a joke")
         about = data.get("about") if isinstance(data.get("about"), str) else None
-        if ai_features.turned_off():
+        # A model on another computer speaks only to the room that asked:
+        # it doesn't write what every room hears.
+        if ai_features.turned_off() or model_place.is_remote("qa"):
             return self._cant_make_one(kind, ctx)
         try:
             qa = await get_ollama_client().qa_with_uncertainty(f"tell me {_tale_words(kind, about)}")
