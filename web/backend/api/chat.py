@@ -130,6 +130,7 @@ from domovoi.admin_auth import (
     require_device_read,
 )
 from domovoi.chat_access import VIEWER, Action, Viewer
+from domovoi import llm_endpoint
 from domovoi.clients import ollama as ollama_client
 from domovoi.help_desk import admin_tasks as help_admin_tasks
 from domovoi.help_desk import answer as help_answer
@@ -605,7 +606,7 @@ def _msg_dict(r: Any, me: str | None = None) -> dict[str, Any]:
         # 11434/api/chat' ..."). Read it out as a plain answer too; the
         # row itself is left as it was.
         role = stats.get("model_role") or (
-            "vision" if d.get("model") and d.get("model") == core_settings.ollama_vision_model else "chat"
+            "vision" if d.get("model") and d.get("model") == llm_endpoint.model("vision") else "chat"
         )
         code, d["error"] = _legacy_failure(str(d["error"]), d.get("model") or "", role)
         d["stats"] = {**stats, "error_code": code}
@@ -1674,8 +1675,14 @@ async def _answer(
     ``heads_up``: the device's heads-up prefs and a pick on a card
     (chat_documents.HeadsUpPrefs)."""
     override = (override or "").strip()
+    if override and llm_endpoint.active():
+        # A name picked before the model server changed: that server hasn't
+        # got it, so the thread's usual model answers.
+        rows = await ollama_client.tags_or_none()
+        if rows is not None and not ollama_client.model_installed(override, rows):
+            override = ""
     model = override or (
-        core_settings.ollama_vision_model if has_images else core_settings.ollama_model
+        llm_endpoint.model("vision") if has_images else llm_endpoint.model("qa")
     )
     model_role = "override" if override else ("vision" if has_images else "chat")
 
@@ -2921,7 +2928,7 @@ async def decide_lookup(
         await s.commit()
     kind = card.get("kind") if card.get("kind") in ("search", "page") else "search"
     proposal = lookup_answer.Proposal(kind, str(card.get("query") or "")[:2000])
-    model = core_settings.ollama_model
+    model = llm_endpoint.model("qa")
     history = await _history_for_model(thread_id, with_images=False)
 
     stop_title_jobs()
@@ -3131,7 +3138,7 @@ def schedule_title_job(thread_id: int) -> None:
 async def _model_title(question: str, answer: str) -> str | None:
     """What the chat model writes as the title of a chat that began with
     ``question`` and ``answer`` (a seam: the tests answer for it)."""
-    model = (core_settings.ollama_model or "").strip()
+    model = (llm_endpoint.model("qa") or "").strip()
     if not model:
         return None
     messages = [
@@ -4026,13 +4033,13 @@ async def chat_models() -> dict[str, Any]:
     set), null when Ollama couldn't be asked — the clients explain the
     first before a picture is attached, and leave the second to the send."""
     tags = await ollama_client.tags_or_none()
-    vision = core_settings.ollama_vision_model
+    vision = llm_endpoint.model("vision")
     vision_installed = None if tags is None else ollama_client.model_installed(vision, tags)
     return {
         "installed": sorted(
             {m.get("name") or m.get("model") for m in tags or [] if (m.get("name") or m.get("model"))}
         ),
-        "default_model": core_settings.ollama_model,
+        "default_model": llm_endpoint.model("qa"),
         "vision_model": vision,
         "vision_installed": vision_installed,
         # Videos in chat (chat_videos.py): offered only when they can work,

@@ -31,6 +31,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
+from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.config import settings
 from domovoi.scan_reader import store
@@ -91,7 +92,7 @@ async def _real_writer(system: str, user: str) -> str:
 
     out: list[str] = []
     async for d in ollama.chat_stream([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                      model=settings.ollama_model, num_predict=SUMMARY_TOKENS, temperature=0.2):
+                                      model=llm_endpoint.model("qa"), num_predict=SUMMARY_TOKENS, temperature=0.2):
         out.append(d)
     return "".join(out)
 

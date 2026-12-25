@@ -100,6 +100,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from domovoi import llm_endpoint
 from domovoi import chat_access, held_announcements, typed_chat
 from domovoi.admin_auth import SlidingWindowLimiter
 from domovoi.chat_titles import first_words_title
@@ -1181,7 +1182,7 @@ async def _answer(
         speaker_person_id=person_id,
         speaker_confidence=score,
         # The Q&A model wrote a "qa" reply; a command's reply is Domovoi's own.
-        model=settings.ollama_model if response is not None and response.matched_path == "qa" else None,
+        model=llm_endpoint.model("qa") if response is not None and response.matched_path == "qa" else None,
         error=error["detail"] if error is not None else None,
         stats=stats,
     )

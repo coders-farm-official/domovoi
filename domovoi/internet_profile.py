@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter
 
+from domovoi import llm_endpoint
 from domovoi import config_env_writer, egress, off_switches
 from domovoi.config import (
     PROFILE_BY_NAME,
@@ -406,6 +407,19 @@ def never_warnings(s: Any = None) -> list[str]:
     if egress.normalize_policy(getattr(s, "internet_access", "")) != "never":
         return []
     out: list[str] = []
+    if llm_endpoint.active():
+        url = llm_endpoint.current().url
+        try:
+            host = urlsplit(url).hostname or ""
+        except ValueError:
+            host = ""
+        if host and not egress.is_local_host(host):
+            out.append(
+                f"The model server ({url}) is not on this network, so Domovoi won't use it "
+                "while internet access is off: questions aren't answered. Pick a server in "
+                "the house under Settings → Chat & AI → Models."
+            )
+        return out
     url = str(getattr(s, "ollama_url", "") or "")
     try:
         host = urlsplit(url).hostname or ""

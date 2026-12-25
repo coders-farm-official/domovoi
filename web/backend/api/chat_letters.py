@@ -44,6 +44,7 @@ from fastapi import APIRouter, Depends, Request
 from starlette.requests import ClientDisconnect
 from fastapi.responses import JSONResponse
 
+from domovoi import llm_endpoint
 from domovoi import ai_features, executors, image_safety, off_switches
 from domovoi.admin_auth import require_device, require_device_read
 from domovoi.clients import ollama as ollama_client
@@ -109,11 +110,11 @@ def shrunk_jpeg(data: bytes) -> bytes:
 
 # ─── The model steps ─────────────────────────────────────────────────────
 def _vision_model() -> str:
-    return (core_settings.ollama_vision_model or "").strip()
+    return (llm_endpoint.model("vision") or "").strip()
 
 
 def _chat_model() -> str:
-    return (core_settings.ollama_model or "").strip()
+    return (llm_endpoint.model("qa") or "").strip()
 
 
 async def _ask(messages: list[dict[str, Any]], model: str, *, num_predict: int, vision: bool,

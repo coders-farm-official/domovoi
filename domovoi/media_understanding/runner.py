@@ -72,6 +72,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 
 from sqlalchemy import text
 
+from domovoi import llm_endpoint
 from domovoi import ai_features, voice_activity
 from domovoi.db.session import session_scope
 from domovoi.media_understanding import budget, catalog, ratelimit, switches
@@ -358,9 +359,8 @@ def _default_brains() -> Brains:
 async def _ollama_placement() -> dict[str, Any] | None:
     """Where Ollama placed the vision model (``size``, ``size_vram``)."""
     from domovoi.clients import ollama
-    from domovoi.config import settings
 
-    want = (settings.ollama_vision_model or "").strip()
+    want = llm_endpoint.model("vision").strip()
     for m in await ollama.ps():
         if isinstance(m, dict) and (m.get("name") == want or m.get("model") == want):
             return {"size": m.get("size"), "size_vram": m.get("size_vram")}
@@ -463,9 +463,8 @@ class Runner(VoiceFirst):
 
     @staticmethod
     def _configured_vision_model() -> str:
-        from domovoi.config import settings
 
-        return (settings.ollama_vision_model or "").strip()
+        return llm_endpoint.model("vision").strip()
 
     @staticmethod
     def _house_hours() -> tuple[str, str] | None:

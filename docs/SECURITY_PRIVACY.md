@@ -3785,6 +3785,36 @@ and what can't happen:
   is always shown as what a frame "might show"; no face is recognised and
   nobody is named.
 
+## Another model server
+
+Off by default: the house's own Ollama answers. An admin can name an
+OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-model-server-openai-compatible)).
+
+* **What goes there:** what is said and typed to Domovoi with the
+  conversation history, the speaker's memories and preferences that go into a
+  prompt, chat attachments and documents asked about, background
+  summarising and memory picking, and pictures only if a picture model is
+  chosen (the photo library only to a server on the home network). Audio does
+  not: speech recognition stays on the Domovoi server.
+* **Who can change it:** an admin with a live sign-in
+  (`POST /v1/admin/llm-endpoint`, security tier; 501 before first-run setup).
+  It is not part of the general settings save. The device token reads and
+  changes nothing about it; a household member can see the server's model
+  names, as with Ollama's.
+* **The key** lives in `domovoi/.env`, is write-only (no route returns it),
+  is left out of logs and error text, is sent only as a header to the saved
+  server, and is dropped when the address changes to another server. Redirects
+  are not followed and proxy variables in the environment are not used.
+* **Where it may point** is checked at every call: `http` or `https`, no
+  credentials in the address, the internet answer
+  ([INTERNET.md](INTERNET.md)), plain `http` to the internet only for the one
+  address an admin confirmed, and a home name is dialled at the address that
+  was checked. An admin can point it at any service on the home network: the
+  server only ever asks for `/v1/models` and `/v1/chat/completions` there.
+* **The answers** are untrusted model output, as Ollama's are: bounded in size
+  and time, and a tool call is acted on only when it is whole and names a tool
+  that was offered.
+
 ## Photos and videos (understanding the library)
 
 What Domovoi works out about the photos in Pictures and the videos in

@@ -914,6 +914,41 @@ gracefully rather than going dark.
 
 ---
 
+## Another kind of model server (OpenAI-compatible)
+
+Domovoi can use a server that speaks the OpenAI API instead of Ollama:
+vLLM, llama.cpp's server, LM Studio, LocalAI, or a hosted service. It can
+be on the same computer, on your home network, or on the internet.
+
+**Settings → Chat & AI → Models → Where the AI runs** (admin): choose
+*OpenAI-compatible server*, type the address (with or without `/v1`) and
+the API key if it has one, **test connection**, choose the models, save.
+It takes effect at once; **Ollama (the usual)** switches back, and your
+Ollama model choices are as you left them.
+
+* **Models:** one for questions and chat, one that works out commands (the
+  same one if you leave it), and one that reads pictures (none if you leave
+  it: pictures aren't read).
+* **Commands** said in your own words need a server and model with *tool
+  calls* (vLLM: `--enable-auto-tool-choice`; llama.cpp: `--jinja`). Without
+  them Domovoi still answers questions and follows its usual phrases, and it
+  never guesses an action.
+* **Not there:** installing and removing models, which models are loaded,
+  keeping them loaded, context size and the thinking switches
+  (`ollama_keep_alive`, `ollama_num_ctx`, `ollama_think`): set those on the
+  server.
+* **Still on Ollama:** add-ons (plugins) that use a model, and chat voice
+  mode.
+* **Privacy:** what you say and type goes to that server, with chats,
+  documents you ask about, what Domovoi remembers about who is asking and,
+  if you choose a picture model, pictures. The photo library is only read by
+  a picture model on your home network. Speech recognition and the voices
+  stay on the Domovoi server. See [INTERNET.md](INTERNET.md).
+* **The key** is kept in `domovoi/.env`, is never shown again, and is sent
+  only to the address it was saved for. A new address needs it typed again.
+
+---
+
 ## When to reconsider
 
 Go find a GPU if, after tuning:

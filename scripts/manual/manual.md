@@ -128,6 +128,13 @@ An NVIDIA graphics card makes them faster: Ollama uses it by itself, on
 Linux and on Windows. An admin can change models in [Settings → Chat & AI
 → Models](#settings/models). [More detail](docs/CPU_HOST.md)
 
+**Your own model server.** Domovoi normally runs its models with Ollama.
+An admin can point it at another server instead, one that speaks the
+OpenAI API, under **Where the AI runs** on the same page: type its
+address (and key, if it has one), press **test connection**, pick the
+models and save. What you say and type then goes to that server; the
+page says so before it saves.
+
 **AI chat and questions are optional.** The installers ask whether to
 include them, and an admin can turn them off or on at any time under **AI
 chat and questions** in [Settings → Chat & AI → Models](#settings/models).

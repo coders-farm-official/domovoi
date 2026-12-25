@@ -904,6 +904,10 @@
     },
     {
      "type": "p",
+     "text": "**Your own model server.** Domovoi normally runs its models with Ollama. An admin can point it at another server instead, one that speaks the OpenAI API, under **Where the AI runs** on the same page: type its address (and key, if it has one), press **test connection**, pick the models and save. What you say and type then goes to that server; the page says so before it saves."
+    },
+    {
+     "type": "p",
      "text": "**AI chat and questions are optional.** The installers ask whether to include them, and an admin can turn them off or on at any time under **AI chat and questions** in [Settings → Chat & AI → Models](route:settings/models). Off, no routing, answer or vision model is used: voice commands still work on their usual phrases, and so do speech recognition, the voices and the wake word. See [When AI is off](node:ai-off)."
     }
    ],

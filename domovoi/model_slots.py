@@ -118,6 +118,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from domovoi import llm_endpoint
 from domovoi import llm_activity, voice_activity
 from domovoi.config import settings
 
@@ -860,6 +861,8 @@ def unit_slots(path: str | None = None) -> int | None:
 
 
 def ollama_is_local() -> bool:
+    if llm_endpoint.active():
+        return False  # another server answers: nothing here is restarted
     host = (urlsplit(str(settings.ollama_url or "")).hostname or "").lower()
     return host in _LOCAL_HOSTS
 

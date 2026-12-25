@@ -62,11 +62,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 
+from domovoi import llm_endpoint
 from domovoi import chat_access, doc_extract, off_switches
 from domovoi.admin_auth import require_device, require_device_read
 from domovoi.chat_access import VIEWER, Action, Viewer
 from domovoi.clients import ollama as ollama_client
-from domovoi.config import settings as core_settings
 from domovoi.doc_extract import runner
 from domovoi.doc_qa import answer as qa
 from domovoi.doc_qa import longdoc
@@ -165,7 +165,7 @@ async def measured_speed(model: str | None = None) -> longdoc.Speed | None:
     """The QA model's measured speed on this server: the last 50 replies'
     token counts and durations (``chat_messages.stats``), the private
     jobs' (memory only) with them. None before anything was measured."""
-    model = model or core_settings.ollama_model
+    model = model or llm_endpoint.model("qa")
     try:
         async with session_scope() as s:
             rows = (await s.execute(text(
@@ -201,7 +201,7 @@ class Job:
         self.notes: list[str | None] = list(notes) if notes is not None else [None] * len(chunks)
         self.estimate_s = estimate_s
         self.stats: dict[str, Any] = dict(stats or {})
-        self.model = model or core_settings.ollama_model
+        self.model = model or llm_endpoint.model("qa")
         self.state = "running"
         self.waiting = False
         self.current = self.read
@@ -991,7 +991,7 @@ async def doc_speed(chars: int = Query(0, ge=0, le=doc_extract.MAX_TEXT_CHARS * 
     speed = await measured_speed()
     sizes = longdoc.even_chunks(chars) if chars else []
     est = longdoc.estimate_seconds(sizes, speed) if sizes else None
-    return {"ai": not _house_ai_off(), "model": core_settings.ollama_model,
+    return {"ai": not _house_ai_off(), "model": llm_endpoint.model("qa"),
             "speed": speed.to_json() if speed else None, "chunk_tokens": longdoc.MAP_CHUNK_TOKENS,
             "parts": len(sizes) or None, "estimate_s": round(est, 1) if est is not None else None}
 

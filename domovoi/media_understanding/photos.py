@@ -62,6 +62,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
 
+from domovoi import llm_endpoint
 from domovoi import ai_features, executors, image_safety
 from domovoi.db.session import session_scope
 from domovoi.media_understanding import geocode, search
@@ -353,9 +354,7 @@ Vision = Callable[[bytes], Awaitable[str]]
 
 
 def vision_model() -> str:
-    from domovoi.config import settings
-
-    return (settings.ollama_vision_model or "").strip()
+    return llm_endpoint.model("vision").strip()
 
 
 #: The library's pictures are never sent off this network (security review
@@ -371,16 +370,23 @@ def vision_is_local(model: str | None = None) -> bool:
     from urllib.parse import urlsplit
 
     from domovoi import egress
-    from domovoi.config import settings
 
-    name = str(model if model is not None else (settings.ollama_vision_model or "")).strip().lower()
+    name = str(model if model is not None else llm_endpoint.model("vision")).strip().lower()
     if name.endswith("-cloud") or name.endswith(":cloud"):
         return False
     try:
-        host = urlsplit(str(settings.ollama_url or "")).hostname or ""
+        host = urlsplit(llm_endpoint.server_url()).hostname or ""
     except ValueError:
         return False
-    return egress.is_local_host(host)
+    if not egress.is_local_host(host):
+        return False
+    if llm_endpoint.active():
+        # A home-looking name can still answer with a public address.
+        try:
+            return llm_endpoint.classify(host)[0] != llm_endpoint.INTERNET
+        except llm_endpoint.Refused:
+            return False
+    return True
 
 
 async def ollama_vision(jpeg: bytes) -> str:

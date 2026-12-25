@@ -502,6 +502,15 @@ What the answer can't reach, because it isn't the server:
   downloads, and the container images Kiwix, Jellyfin and RomM pull when
   they set themselves up. Disable one to keep it in the house. (The radio
   plugin that ships with Domovoi follows the answer.)
+- **A model server you chose** (Settings → Chat & AI → Models → Where the AI
+  runs: an OpenAI-compatible server). Domovoi checks the address each time it
+  calls it. Under **No** only this computer or your home network is used: the
+  address must look local (an IP like 192.168.x.x, a one-word name, or
+  `.local` / `.lan`) and must also resolve only to private addresses, so a
+  DNS name that leads to a public address counts as the internet and is
+  refused. Under **Sometimes** and **Yes** an internet server may be used;
+  saving it says in plain words that what you say and type leaves the house,
+  and plain `http` to the internet needs a second yes.
 - **A language model outside the house.** Ollama counts as local, but an
   `OLLAMA_URL` that points at a machine on the internet, or an Ollama
   "cloud" model (a name ending in `-cloud`), sends every question there.

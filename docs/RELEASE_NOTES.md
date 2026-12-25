@@ -6,6 +6,12 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Use your own model server.** Domovoi can now use an AI server that speaks
+  the OpenAI API (vLLM, llama.cpp, LM Studio, LocalAI or a hosted service),
+  on this computer, elsewhere in the house or on the internet: Settings →
+  Chat & AI → Models → **Where the AI runs**. Type the address and key, test
+  it, pick the models, save. What you say and type then goes to that server,
+  and the page says so first. Nothing changes unless you do this.
 * **Off switches work when the settings file can't be written** (a full or
   read-only disk). Turning something off, or choosing something safer or
   quieter (internet: No, Friend Houses, calls, AI), now takes effect at once;

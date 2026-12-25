@@ -94,7 +94,9 @@ from domovoi.guest_queue import (  # noqa: E402
     require_device_or_active_room_guest,
     require_device_read_or_active_room_guest,
 )
-from domovoi.clients.ollama import get_ollama_client  # noqa: E402
+from domovoi import llm_endpoint  # noqa: E402
+from domovoi.clients import openai_compat  # noqa: E402
+from domovoi.clients.ollama import get_ollama_client, reset_ollama_client  # noqa: E402
 from domovoi.clients.tts import get_tts_client  # noqa: E402
 from domovoi.clients.whisper import load_whisper_client, stt_status  # noqa: E402
 from domovoi.config import settings  # noqa: E402
@@ -11308,6 +11310,76 @@ async def windows_media_open_result(body: _TrayOpenResultBody, request: Request)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
+# ── Which model server answers (domovoi/llm_endpoint.py) ──────────────────
+# Admin only, the write at the security tier: it decides where the
+# household's words go and holds that server's API key, which no route
+# returns.
+
+
+class LlmEndpointBody(BaseModel):
+    kind: str | None = None
+    url: str | None = None
+    #: None keeps the saved key (for the same server only); "" removes it.
+    api_key: str | None = None
+    model: str | None = None
+    tool_model: str | None = None
+    vision_model: str | None = None
+    #: The warnings the admin agreed to ("leaves-house", "plain-http", ...).
+    confirm: list[str] = Field(default_factory=list)
+
+
+@app.get("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_read)])
+async def get_llm_endpoint() -> dict[str, Any]:
+    return llm_endpoint.view()
+
+
+@app.post("/v1/admin/llm-endpoint/test", dependencies=[Depends(require_admin_security)])
+async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
+    """List the models at an address, with the key it would be saved with.
+    Sends nothing about the household."""
+    try:
+        endpoint = await asyncio.to_thread(llm_endpoint.plan_test, body.model_dump())
+    except llm_endpoint.Refused as e:
+        if e.code == "plain-http":
+            return {"ok": False, "models": [], "message": str(e), "confirm": [
+                c for c in llm_endpoint.confirmations(
+                    llm_endpoint.normalize_url(body.url), llm_endpoint.INTERNET)
+                if c["code"] == "plain-http"
+            ]}
+        return {"ok": False, "models": [], "message": str(e)}
+    return await openai_compat.test_connection(endpoint)
+
+
+@app.post("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_security)])
+async def set_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
+    """Save the choice. Written to .env first (both processes read it from
+    there), so an unsaved choice never takes effect."""
+    from domovoi import reapply as reapply_registry
+    from domovoi.config_env_writer import write_env_values
+
+    async with app.state.config_apply_lock:
+        try:
+            changes, needed = await asyncio.to_thread(
+                llm_endpoint.plan_save, body.model_dump(exclude_none=True)
+            )
+        except llm_endpoint.Refused as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if needed:
+            return {**llm_endpoint.view(), "saved": False, "confirm": needed}
+        try:
+            write_env_values(changes)
+        except Exception as e:  # noqa: BLE001
+            log.warning("model server save: .env write failed: %s", type(e).__name__)
+            raise HTTPException(status_code=500, detail=_env_write_refusal(e))
+        for name, value in changes.items():
+            setattr(settings, name, value)
+        reset_ollama_client()
+        get_ollama_client()
+        reapply_registry.run_for(["ollama_model", "ollama_tool_model"])
+    log.info("model server: now %s", llm_endpoint.view()["kind"])
+    return {**llm_endpoint.view(), "saved": True, "confirm": []}
 
 
 @app.get("/v1/admin/hardware", dependencies=[Depends(require_device_read)])

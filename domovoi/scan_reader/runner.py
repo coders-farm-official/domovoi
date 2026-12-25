@@ -57,6 +57,7 @@ from typing import Any, Awaitable, Callable, Protocol
 
 from sqlalchemy import text
 
+from domovoi import llm_endpoint
 from domovoi import ai_features, doc_sandbox
 from domovoi.config import settings
 from domovoi.db.session import session_scope
@@ -110,7 +111,7 @@ class RealVision:
         from domovoi.clients import ollama
         from domovoi.doc_qa import letter
 
-        model = (settings.ollama_vision_model or "").strip()
+        model = llm_endpoint.model("vision").strip()
         if not model:
             raise VisionUnavailable()
         msgs = [{"role": "system", "content": letter.TRANSCRIBE_SYSTEM},
@@ -167,7 +168,7 @@ OcrFn = Callable[..., Awaitable[ocr.PageOcr]]
 
 def vision_allowed() -> bool:
     """The picture model may be asked: AI features on and a vision model set."""
-    return not ai_features.turned_off() and bool((settings.ollama_vision_model or "").strip())
+    return not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
 
 
 def can_read() -> bool:

@@ -66,6 +66,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
 
+from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.chat_video import context, media, plan
 from domovoi.db.session import session_scope
@@ -353,9 +354,8 @@ Vision = Callable[[bytes], Awaitable[str]]
 
 
 def vision_model() -> str:
-    from domovoi.config import settings
 
-    return (settings.ollama_vision_model or "").strip()
+    return llm_endpoint.model("vision").strip()
 
 
 async def ollama_frame(jpeg: bytes) -> str:
@@ -710,9 +710,8 @@ class VideoSummaryAnalyser:
 
 
 def _chat_model() -> str | None:
-    from domovoi.config import settings
 
-    return (settings.ollama_model or "").strip() or None
+    return llm_endpoint.model("qa").strip() or None
 
 
 # ─── reading: the timeline ────────────────────────────────────────────────
