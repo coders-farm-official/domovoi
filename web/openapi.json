@@ -1279,6 +1279,30 @@
         }
       }
     },
+    "/api/capabilities/build": {
+      "get": {
+        "tags": [
+          "capabilities"
+        ],
+        "summary": "Capabilities Build",
+        "description": "The release number with what git knows about the code running\n(domovoi/build_info.py). Device tier: the manifest above is open.",
+        "operationId": "capabilities_build_api_capabilities_build_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Capabilities Build Api Capabilities Build Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/capabilities/manual": {
       "get": {
         "tags": [

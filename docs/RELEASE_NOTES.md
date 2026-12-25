@@ -30,6 +30,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   still work), a weather add-on is passed over for Domovoi's own weather on
   loosely worded questions, chat voice mode is limited the same way, and your
   photos, videos and scans are not sent to a model outside your home.
+* **The server tells the phone apps what it can do,** so an app can hide <!-- manual: none (nothing to see; used by the apps) -->
+  what an older house can't answer instead of guessing from the version
+  number. A signed-in app can also read which commit and update channel the
+  house runs.
 * **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
   satellite, **Controls**: an admin sees **Last problem** (when, and in plain
   words what the server told it went wrong), with earlier problems and
