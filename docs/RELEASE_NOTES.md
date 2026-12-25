@@ -16,6 +16,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   act on the room, as on the phones. It's for paired browsers, not guests,
   and isn't offered on a dashboard opened over https.
 
+* **A command you mute during a drop-in stays in your room.** If you said <!-- manual: none (nothing to do differently; mute already means mute) -->
+  something to Domovoi during a call and muted or cancelled it, a split second
+  of it could still play in the other room. The server now drops that last bit
+  itself, without relying on the app or satellite to hold it back.
+
 * **Setting up a new house now asks your name.** After the admin password, <!-- manual: people -->
   **What's your name?** makes you a profile and makes that browser yours
   (**Not now** skips it). An "add me" request approved earlier can no longer
