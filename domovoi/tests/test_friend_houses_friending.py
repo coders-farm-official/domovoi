@@ -65,6 +65,7 @@ async def house(tmp_path, monkeypatch, db_session):
         reconcile_within=reconcile_within, apply_soon=apply_soon, reconcile=reconcile, spawn=spawn,
         schedule_deliveries=lambda: calls.append("deliver"),
         pairing_onion=lambda: PAIRING, hello_for=hello_for, socks_path=lambda: tmp_path / "socks",
+        shard_onions=lambda: {},
     )
     monkeypatch.setattr(fr, "_service", lambda: fake)
 
@@ -493,7 +494,7 @@ async def test_an_early_accept_with_another_session_key_is_still_dropped(house) 
     assert forged.house_key != a.house_key
     assert await fr.on_accepted({"event": "accepted", "house": other.house_key.hex(),
                                  "statement": forged.to_bytes().hex(),
-                                 "reach_private": (b"\x44" * 32).hex()}) is False  # not acknowledged
+                                 "reach_private": (b"\x44" * 32).hex()}) is fr.DECLINED  # not acknowledged
     assert await fr.list_friends() == []
     assert (await fr.list_requests())[0]["state"] == "unsent"
 

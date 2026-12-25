@@ -56,14 +56,18 @@ async def house(tmp_path, monkeypatch, db_session):
     async def apply_soon():
         calls.append("reconcile")
 
+    onions = {0: b"x"}
+
     async def move(shard=0):
         calls.append("move")
+        onions[0] += b"y"
         return True
 
     fake = SimpleNamespace(hello_for=hello_for, socks_path=lambda: tmp_path / "socks",
                            schedule_reconcile=lambda: calls.append("schedule_reconcile"),
                            reconcile=reconcile, reconcile_within=reconcile_within, apply_soon=apply_soon,
                            move_to_new_address=move, schedule_deliveries=lambda: None,
+                           tor_wanted=lambda: True, shard_onions=lambda: dict(onions),
                            pairing_onion=lambda: bytes([7]) * 32,
                            spawn=lambda coro, name: coro.close())
     for mod in (fp, fb, fr, fm):

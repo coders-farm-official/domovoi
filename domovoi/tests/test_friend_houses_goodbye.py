@@ -197,6 +197,25 @@ async def test_removing_a_friend_tells_its_house_then_drops_it(
     assert await _friend_row() is None                 # and then dropped here
 
 
+async def test_a_late_notice_leaves_the_request_they_have_made_since(house) -> None:  # noqa: F811
+    """M3, the receiver's half."""
+    await _proto(4)
+    async with fm._db() as s:
+        await store.insert_request(
+            s, id="r0123456789ab", direction="in", state="waiting", house_key=house.them.house_key,
+            session_key=house.them.session_key, their_name="The Smiths", local_name=None, invite_id="ab" * 16,
+            reach_public=b"\x0b" * 32, reach_gift=None, days=7, shard=0, code="222222")
+    env = fe.signed(house.them, kind=fe.KIND_UNFRIEND, to=house.us.house_key, body=fe.unfriend_body(_tag(house)),
+                    epoch=b"\x09" * 8, seq=2, sent_at=int(time.time()))
+    assert await goodbye.on_event({"event": "unfriend", "house": house.them.house_key.hex(),
+                                   "envelope": env.to_bytes().hex()})
+    assert await _friend_row() is None
+    async with fm._db() as s:
+        left = [r[0] for r in await s.execute(text("SELECT id FROM friend_houses_requests"))]
+        await s.execute(text("DELETE FROM friend_houses_requests"))
+    assert left == ["r0123456789ab"]
+
+
 async def test_when_the_friend_removes_this_house_it_is_dropped_here_and_what_arrived_stays(house) -> None:  # noqa: F811
     await _proto(4)
     async with fm._db() as s:
@@ -404,6 +423,8 @@ async def test_blocking_sends_nothing(house, monkeypatch) -> None:  # noqa: F811
 
     monkeypatch.setattr(blocking, "_service", lambda: SimpleNamespace(reconcile=reconcile,
                                                                      move_to_new_address=reconcile,
+                                                                     tor_wanted=lambda: False,
+                                                                     shard_onions=dict,
                                                                      apply_soon=reconcile))
     await blocking.block("fthem", new_address=False)
     assert calls == [] and await _goodbyes() == []
@@ -598,10 +619,31 @@ async def test_r20_friending_again_drops_a_queued_notice_and_retries_back_off_an
             {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16)})
 
     async def refused(*a, **k):
-        raise fs.SessionRefused("not a friend")
+        raise fs.ClosedBeforeAnswer("not a friend")
 
     monkeypatch.setattr(fc, "open_session", refused)
+    assert await goodbye.deliver() == 0                                          # once may be the network
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
     assert await goodbye.deliver() == 1 and await _goodbyes() == []
+
+
+@pytest.mark.parametrize("hybrid_first", [True, False], ids=["unpinned", "classic"])
+async def test_a_house_that_dropped_this_one_ends_the_notice_the_real_way(
+        tmp_path, house, monkeypatch, hybrid_first) -> None:  # noqa: F811
+    """L3: their real listener no longer lists this house. It went out once;
+    closed on the handshake twice running, it counts as applied."""
+    state = _their_listener(tmp_path, house.them, house.us, pq_ok=True)
+    (state.folder / fl.FRIENDS_FILE).write_text("{}", encoding="utf-8")
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    _dial_into(monkeypatch, server.sockets[0].getsockname()[1], house, hybrid_first=hybrid_first)
+    await _a_notice(house, sent_once=True)
+    async with server:
+        for applied in (False, True):
+            async with fm._db() as s:
+                await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+            assert await goodbye.deliver() == int(applied)
+    assert await _goodbyes() == []
 
 
 async def test_r20_removed_before_the_word_came_the_notice_waits_and_goes_when_it_does(
@@ -1035,8 +1077,9 @@ async def _a_notice(house, **cols) -> None:
 
 
 @pytest.mark.parametrize("error", [fc.Unreachable("onion descriptor not found"),
-                                   fs.ClosedBeforeAnswer("the stream closed before message 2")],
-                         ids=["unreachable", "refused"])
+                                   fs.ClosedBeforeAnswer("the stream closed before message 2"),
+                                   fs.SessionRefused("this house isn't ready for DFH2 yet")],
+                         ids=["unreachable", "refused", "our-own"])
 @pytest.mark.parametrize("sent_once", [False, True])
 async def test_a_notice_is_tried_for_its_whole_seven_days(house, monkeypatch, error, sent_once) -> None:  # noqa: F811
     """However often it fails (it was dropped after 3 or 6 tries, about 40
@@ -1046,7 +1089,7 @@ async def test_a_notice_is_tried_for_its_whole_seven_days(house, monkeypatch, er
 
     monkeypatch.setattr(fc, "open_session", failing)
     await _a_notice(house, sent_once=sent_once)
-    applied = sent_once and isinstance(error, fs.SessionRefused)
+    applied = sent_once and isinstance(error, fs.ClosedBeforeAnswer)
     for _ in range(60):
         async with fm._db() as s:
             await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
