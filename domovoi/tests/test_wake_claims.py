@@ -920,6 +920,10 @@ async def test_session_a_call_that_opens_mid_capture_can_cancel_it(turns, monkey
         heard.append(data)
 
     peer.ws.send_bytes = send_bytes
+    # What it had queued behind the cancel is not the call's.
+    for _ in range(streaming.CANCELLED_TAIL_BYTES // len(VOICE)):
+        await owner._on_audio(VOICE)
+    assert heard == []
     await owner._on_audio(VOICE)
     await _settle(owner)
     assert heard == [VOICE] and turns == []
