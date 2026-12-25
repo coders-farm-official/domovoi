@@ -29,6 +29,7 @@ from domovoi.tests.fh_plugin_mail_kit import (  # noqa: F401  (fixtures)
     settle,
 )
 from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F401  (autouse)
+from domovoi.tests.waiting import until
 
 pytestmark = requires_db
 
@@ -432,7 +433,7 @@ async def test_the_10s_deadline_frees_the_slot_and_ignores_a_late_result(house, 
     assert pm._RUNNING == {} or all(t.done() for t in pm._RUNNING.values())   # the slot is free
     assert [(r[1], r[2]) for r in await _inbox()] == [("decoded", 1)]
     release.set()
-    await asyncio.sleep(0.05)
+    await until(lambda: finished, "the released handler")
     assert finished == [1]
     # The late result changed nothing: its attempt no longer matches.
     assert [(r[1], r[2]) for r in await _inbox()] == [("decoded", 1)]
@@ -573,14 +574,27 @@ async def test_m3_a_slow_cold_start_and_a_docker_restart_charge_nobody(house, tm
     await settle()
     assert [(r[1], r[2]) for r in await _inbox()] == [("stored", 0)]
     assert (await _pair())["fault_events"] == []
-    # Docker restarts: two containers die within seconds of each other.
+    # Docker restarts: two containers die within seconds of each other. Both
+    # die only once both have their request, so they die together however far
+    # apart the two items' database work is: the pool's host-event window here
+    # is 50 ms, and a loaded runner spent more than that between them.
     await house.pool.stop()
-    house.pool, _ = await make_pool("games", lambda rid, k, m, p: "crash")
+    asked: list[int] = []
+
+    def die_together(rid: int, kind: int, meta: dict, payload: bytes) -> None:
+        asked.append(rid)
+        if len(asked) == 2:
+            for p in procs:
+                p.returncode = 1
+                p.stdout.feed_eof()
+
+    house.pool, procs = await make_pool("games", die_together, timeout=30.0)
     other = fid.create(tmp_path / "fb2.json")
     await q("UPDATE friend_houses_friends SET house_key = :h WHERE id = 'fb'", h=other.house_key)
     await q("UPDATE friend_houses_plugin_inbox SET next_try_at = NULL")
     await pm.store_mail(inbound(other, house.keys, {"a": "c"})[0])
     await settle()
+    assert len(asked) == 2
     assert (await _pair("fa"))["fault_events"] == [] and (await _pair("fb"))["fault_events"] == []
     assert iso.DOCKER_NOTICE["at"] is not None
     assert any(n["kind"] == "docker" for n in await pm.notices())

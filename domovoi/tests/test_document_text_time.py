@@ -61,7 +61,10 @@ def test_a_long_dictation_is_fast(unit: str) -> None:
 
 def test_the_timing_check_fails_a_quadratic_reader() -> None:
     def quadratic(n: int) -> None:
-        time.sleep(1.6 * (n / 100) ** 2)
+        # Work, not a sleep: only CPU time counts.
+        end = time.thread_time() + 1.6 * (n / 100) ** 2
+        while time.thread_time() < end:
+            pass
 
     with pytest.raises(AssertionError):
         assert_linear(quadratic, lambda n: (n,), 100)

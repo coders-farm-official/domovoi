@@ -468,12 +468,16 @@ async def resolve_request(
     query: Mapping[str, str],
     *,
     kinds: frozenset[str] | None = None,
+    quiet: bool = False,
 ) -> Resolution:
     """The production entry point: make sure the process-wide index is
     current (rebuilding it when the library or the aliases changed), then
     :func:`resolve` with the thresholds from settings. Never raises for a
     data problem — it answers ``decision="none"`` with a reason and the
-    caller runs today's cascade."""
+    caller runs today's cascade.
+
+    ``quiet``: the request is not the person's (a lyric guess): no log line
+    names it or what it matched."""
     from domovoi.config import settings
 
     heard = _query_text(query)
@@ -492,8 +496,13 @@ async def resolve_request(
             ask_threshold=float(settings.music_match_ask_threshold),
         )
     except Exception as e:  # noqa: BLE001 — today's search still runs
-        log.warning("spoken-name resolver failed for %r: %s", said(heard), e)
+        if quiet:
+            log.warning("spoken-name resolver failed (%s)", type(e).__name__)
+        else:
+            log.warning("spoken-name resolver failed for %r: %s", said(heard), e)
         return Resolution.none("error", heard=heard)
+    if quiet:
+        return res
     best = res.best
     log.info(
         "spoken-name match %r → %s%s (%s, %.0f ms)",

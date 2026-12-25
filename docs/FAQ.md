@@ -461,6 +461,14 @@ You can't set it below what the house already has, and lowering it never
 removes anyone. A house that had more than 42 when this arrived keeps every
 friend, with its limit set to the number it had.
 
+## Why did a house drop off my friends?
+
+If you accepted their request and their house never confirmed it, yours gives
+it up after a while and says so on the Friend Houses page. If the other house
+has not confirmed and can't be found for 14 days in a row while yours is working, yours
+stops listing it and tells you; ask again when they're back. A house that has
+confirmed the friendship is never dropped this way, however long it is off.
+
 ## Can I send files to a friend's house?
 
 Yes, since 1.6.0, once fast transfer is on for that friend: in **Files**, a

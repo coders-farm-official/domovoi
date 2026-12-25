@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import logging
 import re
 import random
@@ -1547,6 +1549,12 @@ class MusicHandler(
                 break
         assert res is not None
         if res.decision == "none" or res.best is None:
+            if res.reason not in ("disabled", "error"):
+                guessed = await self._lyrics_from_guess(
+                    phrase, artist, readings, ctx, session, mode=mode,
+                )
+                if guessed is not None:
+                    return guessed
             if mode == "explicit" and res.reason not in ("too_short", "too_common"):
                 streamed = await self._stream_lyric_request(phrase, artist, ctx, session)
                 if streamed is not None:
@@ -1568,6 +1576,150 @@ class MusicHandler(
         # Nobody can answer a question here (the dashboard's play box, a
         # chat-mode tool call), or it was turned down a moment ago.
         return self._reply(ctx, _LYRIC_NOT_FOUND_TEXT)
+
+    # ─── A guess, when the library's lyrics have nothing ───────────────
+    async def _lyrics_from_guess(
+        self,
+        phrase: str,
+        artist: str | None,
+        readings: list[tuple[str, str | None]],
+        ctx: Context,
+        session: AsyncSession,
+        *,
+        mode: str,
+    ) -> Response | None:
+        """The house's own model guesses the song (``lyric_guess``), and
+        each guess is tried against the library and, where allowed, checked
+        against LRCLIB's lyrics. A verified song in the library plays
+        (identify: is named); a verified one that isn't is asked about
+        ("Did you mean …?") or named; a library song LRCLIB could not be
+        asked about is only asked about. None: nothing to say, and the
+        request goes on as before. The words are never said back, and
+        neither they nor the guesses are logged."""
+        from domovoi import ai_features
+        from domovoi.handlers.shared import library_match, lyric_guess
+
+        if not ai_features.enabled() or not lyric_guess.enough_words(phrase):
+            return None
+        verified, absent, unchecked = await _still_looking_after(
+            ctx, self.name, self._find_guessed(phrase, artist, readings, ctx, session),
+        )
+        if verified is not None:
+            if mode == "explicit":
+                return await self.play_candidate(verified, ctx, session, heard="")
+            res = library_match.Resolution("play", (verified,), heard=phrase, reason="lyric_guess")
+            return await self.tell_lyric_match(res, phrase, ctx, session)
+        if absent is not None:
+            return await self._offer_absent_song(absent, ctx, session, mode=mode)
+        if not unchecked:
+            return None
+        res = library_match.Resolution(
+            "ask", tuple(unchecked), heard=phrase, reason="lyric_guess",
+        )
+        if mode == "identify":
+            return await self.tell_lyric_match(res, phrase, ctx, session)
+        return await self.ask_did_you_mean(res, {"lyrics": phrase}, ctx, session)
+
+    async def _find_guessed(
+        self,
+        phrase: str,
+        artist: str | None,
+        readings: list[tuple[str, str | None]],
+        ctx: Context,
+        session: AsyncSession,
+    ) -> tuple[Any, Any, list]:
+        """(a verified library ``Candidate``, a verified ``SongGuess`` the
+        library lacks, the library candidates LRCLIB couldn't be asked
+        about). The time limit is on the model and on LRCLIB, never on a
+        database call (a cancelled one would break the turn's session)."""
+        from domovoi.handlers.shared import lyric_guess
+
+        deadline = time.monotonic() + lyric_guess.TOTAL_TIMEOUT_SEC
+        guesses = await lyric_guess.guess_songs(phrase, artist=artist)
+        found = [(g, await self._guess_in_library(g, session)) for g in guesses]
+        absent = None
+        unchecked: list = []
+        # The library's songs first: the earlier one of them ends the search.
+        for guess, cand in sorted(found, key=lambda pair: pair[1] is None):
+            check = lyric_guess.Check("unchecked")
+            left = deadline - time.monotonic()
+            # Asked each time: the answer may change while the turn waits.
+            if left > 0 and lyric_guess.lrclib_allowed(online=ctx.online):
+                phrases = [
+                    words for words, by in readings
+                    if not by or lyric_guess.artist_matches(by, guess.artist)
+                ]
+                try:
+                    check = await asyncio.wait_for(
+                        lyric_guess.check_guess(phrases, guess), left,
+                    )
+                except TimeoutError:
+                    log.info("lyric guess: LRCLIB was too slow")
+            if check.result == "match":
+                if cand is not None:
+                    return cand, None, []
+                absent = absent or check.song
+            elif check.result == "unchecked" and cand is not None:
+                unchecked.append(cand)
+        return None, absent, unchecked
+
+    @staticmethod
+    async def _guess_in_library(guess: Any, session: AsyncSession) -> Any:
+        """The library song (a ``Candidate``, ``via="lyric_guess"``) a guess
+        names — that title by that artist — or None."""
+        from domovoi.handlers.shared import library_match
+        from domovoi.handlers.shared.spoken_names import speakable, split_credit
+
+        query = {"title": guess.title, "artist": guess.artist}
+        res = await library_match.resolve_request(session, query, quiet=True)
+        best = res.best
+        if res.decision == "play" and best is not None and best.ref.type in ("title", "track"):
+            return dataclasses.replace(best, via="lyric_guess")
+        if res.reason != "disabled":
+            return None
+        # The spoken-name matching is switched off: the library's own table.
+        try:
+            async with session.begin_nested():
+                rows = await phone_play.search_library(session, query, limit=10)
+        except Exception as e:  # noqa: BLE001
+            log.warning("lyric guess: library search failed (%s)", type(e).__name__)
+            return None
+        row = next((r for r in rows if _artist_named_on(query, r)), None)
+        if row is None:
+            return None
+        title = row.get("title") or guess.title
+        parts = split_credit(row.get("artist"))
+        return library_match.Candidate(
+            ref=library_match.EntityRef(
+                type="track", key=str(row["id"]), label=title,
+                artist_label=parts[0] if parts else None,
+            ),
+            score=1.0, via="lyric_guess", speak=speakable(title), track_ids=(row["id"],),
+        )
+
+    async def _offer_absent_song(
+        self, song: Any, ctx: Context, session: AsyncSession, *, mode: str,
+    ) -> Response:
+        """A verified song the library lacks. "Did you mean …?" only where a
+        yes can play it (a streaming provider, online, a room, someone who
+        can answer); otherwise it is named, and said to be missing."""
+        from domovoi.config import settings
+        from domovoi.handlers.shared.spoken_names import speakable
+
+        playable = (
+            mode == "explicit" and ctx.online and not ctx.from_phone and ctx.answerable
+            and ctx.session_id is not None and settings.music_choice_enabled
+            and CAPABILITIES.resolve(STREAMING_SEARCH_PROVIDER) is not None
+        )
+        if playable:
+            return await self.ask_unheard(
+                {"title": song.title, "artist": song.artist}, ctx, session,
+            )
+        return self._reply(
+            ctx,
+            f"Those words are from {speakable(song.title)} by {speakable(song.artist)}, "
+            "but that song isn't in your library.",
+        )
 
     async def _lyrics_last_resort(
         self,

@@ -982,6 +982,9 @@ const HomeRoomRow = ({ s, stale, sinceFetchSec, nextTimerLeft, busy, onAct,
         {chips.length > 0 && <div className="home-room-chips">{chips}</div>}
       </a>
       {actions && <div className="home-room-actions">{actions}</div>}
+      {!stale && song && (playing || paused) && typeof ListenAlongButton === 'function' && (
+        <ListenAlongButton np={np} name={name} className="home-room-listen"/>
+      )}
       {room && !stale && <SatelliteHealthIcons room={room} className="home-room-sats"/>}
     </div>
   );

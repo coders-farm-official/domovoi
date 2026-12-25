@@ -72,6 +72,7 @@ stall. Tests that start the app never install it.
 from __future__ import annotations
 
 import asyncio
+import functools
 import faulthandler
 import inspect
 import json
@@ -1006,7 +1007,9 @@ def install(settings: Any) -> LoopWatchdog | None:
 
     _ACTIVE = LoopWatchdog(
         Limits.from_settings(settings), notifier=notifier, speech_check=speech_check,
-        speech_restart=self_restart.restart, control_probe=control_db_probe,
+        # Nobody to ask: held switches are on record (off_switches.py).
+        speech_restart=functools.partial(self_restart.restart, restart_anyway=True),
+        control_probe=control_db_probe,
     )
     _ACTIVE.start()
     return _ACTIVE

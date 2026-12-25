@@ -3,14 +3,33 @@
 Friend Houses ("serverless messaging and friend system between households").
 SQL through ``text()`` with bound parameters only. The house's private keys
 and the invite secrets are never here (domovoi/friend_houses/identity.py).
+
+LOCK ORDER (every Friend Houses transaction; take in this order, skip levels,
+never go back up):
+
+0. **The gate** (an advisory lock). A transaction that REMOVES a friend (a
+   removal, the other house's notice, a block, a replacing accept) takes it
+   exclusively, first (:func:`close_gate`). Messages, shared lists, shared
+   albums and photo or file shares write rows that hang off a friend in their
+   own order, so each of their transactions holds it shared
+   (:func:`gated_session`). The two never overlap, so those writers can't
+   deadlock with a removal. A removal only TRIES the gate, again and again,
+   so it never queues ahead of a writer and a nested session can't hang.
+1. **Friend rows** (several at once in ``id`` order).
+2. **Plugin pair rows**, 3. the **plugin sender row** (plugin_mail.py).
+4. **The state row** (``friend_houses_state``; :func:`lock_places`).
+5. Request and invite rows; spaces, shares, mail and other child rows.
+6. The **household_settings row** (:func:`lock_settings`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +37,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domovoi.friend_houses import limits
 
 log = logging.getLogger("domovoi.friend_houses")
+
+
+#: The gate's advisory lock (level 0 of the lock order above).
+GATE_KEY = 0x646D76_6668
+#: How long a removal tries for the gate, and waits for any row, before it
+#: gives up with nothing changed.
+GATE_TRIES, GATE_PAUSE_SEC = 300, 0.05
+
+
+class GateBusy(Exception):
+    """A removal couldn't get the gate: nothing was changed."""
+
+
+@asynccontextmanager
+async def gated_session() -> AsyncIterator[AsyncSession]:
+    """``session_scope`` for a writer of rows that hang off a friend: the gate
+    is held shared until the transaction ends."""
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        await s.execute(text("SELECT pg_advisory_xact_lock_shared(:k)"), {"k": GATE_KEY})
+        yield s
+
+
+async def close_gate(s: AsyncSession) -> None:
+    """The gate, exclusively: the first statement of a transaction that
+    removes a friend."""
+    await s.execute(text("SET LOCAL lock_timeout = '10s'"))
+    for _ in range(GATE_TRIES):
+        if (await s.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": GATE_KEY})).scalar():
+            return
+        await asyncio.sleep(GATE_PAUSE_SEC)
+    raise GateBusy("Domovoi is busy with friend houses right now.")
 
 
 def _b(v: Any) -> bytes | None:
@@ -481,7 +533,8 @@ def _request(r: Any) -> dict[str, Any]:
 
 async def requests(s: AsyncSession, *, direction: str | None = None,
                    states: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
-    where, params = ["expires_at > now()"], {}
+    # An undelivered accept outlives its request's time (:func:`drop_expired`).
+    where, params = ["(expires_at > now() OR state = 'accepted')"], {}
     if direction:
         where.append("direction = :d")
         params["d"] = direction
@@ -545,7 +598,7 @@ async def delete_request(s: AsyncSession, request_id: str, *, states: tuple[str,
 
 
 async def delete_requests_for(s: AsyncSession, house_key: bytes, direction: str | None = None, *,
-                              keep: str | None = None) -> int:
+                              keep: str | None = None, only: tuple[str, ...] | None = None) -> int:
     """Every request to or from one house (or one direction of them), except
     the one with id ``keep``."""
     q = "DELETE FROM friend_houses_requests WHERE house_key = :h"
@@ -556,6 +609,9 @@ async def delete_requests_for(s: AsyncSession, house_key: bytes, direction: str 
     if keep is not None:
         q += " AND id <> :keep"
         params["keep"] = keep
+    if only is not None:  # only requests in these states
+        q += " AND state = ANY(:only)"
+        params["only"] = list(only)
     res = await s.execute(text(q), params)
     return int(res.rowcount or 0)
 
@@ -596,7 +652,11 @@ async def session_key_taken(s: AsyncSession, session_key: bytes) -> bool:
 
 
 async def drop_expired(s: AsyncSession) -> int:
-    res = await s.execute(text("DELETE FROM friend_houses_requests WHERE expires_at <= now()"))
+    """Requests past their time go. An accept not yet delivered never does:
+    this house already lists them, so it stays until it arrives or is given
+    up (friending.give_up)."""
+    res = await s.execute(text(
+        "DELETE FROM friend_houses_requests WHERE expires_at <= now() AND state <> 'accepted'"))
     return int(res.rowcount or 0)
 
 

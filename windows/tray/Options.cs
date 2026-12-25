@@ -7,12 +7,13 @@
 //   --card         open "Prepare a satellite card"
 //
 // Developer-only (docs/WINDOWS_HOST.md, "The tray icon"): point the tray at
+// (on other ports than 6369 and 6370: HouseDoor.Exempt)
 // a throwaway Domovoi instead of the installed one. Any of these makes it a
 // developer run, with its own registry key, its own single-instance name
 // and no sign-in registration, so it can't touch the real tray's settings:
 //
-//   --web-url URL   the dashboard (default http://localhost:6369)
-//   --core-url URL  the core (default http://localhost:6370)
+//   --web-url URL   the dashboard (default http://127.0.0.1:6369)
+//   --core-url URL  the core (default http://127.0.0.1:6370)
 //   --service NAME  the service to read (default DomovoiHost; "-": none)
 //   --profile NAME  the developer profile (default "dev")
 //   --downloads DIR where the card helper looks for the zip
@@ -33,8 +34,10 @@ namespace Domovoi.Windows.Tray
 {
     public sealed class Options
     {
-        public const string DefaultWeb = "http://localhost:6369";
-        public const string DefaultCore = "http://localhost:6370";
+        // 127.0.0.1, not localhost: Domovoi listens on IPv4, and a browser
+        // tries [::1] first, where another program could be listening.
+        public const string DefaultWeb = "http://127.0.0.1:6369";
+        public const string DefaultCore = "http://127.0.0.1:6370";
         public const string DefaultService = "DomovoiHost";
 
         public bool Autostart, Open, Card;

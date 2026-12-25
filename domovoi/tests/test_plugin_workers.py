@@ -11,6 +11,7 @@ import pytest
 
 from domovoi.plugins_runtime import workers as workers_mod
 from domovoi.plugins_runtime.workers import LongRunWorker, Worker, WorkerRunner
+from domovoi.tests.waiting import until
 
 pytestmark = pytest.mark.asyncio
 
@@ -301,18 +302,18 @@ async def test_a_poll_worker_follows_its_switch_without_a_restart(monkeypatch) -
     w = _Ticker()
     runner.add_worker(w, owner="t9", settings_source=settings_obj)
     await runner.start_owner("t9")
-    await asyncio.sleep(0.05)
+    await until(lambda: w.ticks > 0, "the first tick")
     assert w.ticks > 0 and runner.status("t9")["workers"][0]["state"] == "running"
 
     settings_obj.ticker_enabled = False          # switched off while running
-    await asyncio.sleep(0.03)
+    await until(lambda: runner.status("t9")["workers"][0]["state"] == "stopped", "the switch to be seen")
     paused_at = w.ticks
     await asyncio.sleep(0.05)
     assert w.ticks == paused_at
     assert runner.status("t9")["workers"][0]["state"] == "stopped"
 
     settings_obj.ticker_enabled = True           # and on again
-    await asyncio.sleep(0.05)
+    await until(lambda: w.ticks > paused_at, "it to tick again")
     assert w.ticks > paused_at
     assert runner.status("t9")["workers"][0]["state"] == "running"
     await runner.stop_owner("t9")
@@ -331,7 +332,7 @@ async def test_a_poll_worker_off_at_boot_starts_when_switched_on(monkeypatch) ->
     await asyncio.sleep(0.03)
     assert w.ticks == 0 and runner.status("t10")["workers"][0]["state"] == "stopped"
     settings_obj.ticker_enabled = True
-    await asyncio.sleep(0.05)
+    await until(lambda: w.ticks > 0, "the first tick")
     assert w.ticks > 0 and runner.status("t10")["workers"][0]["state"] == "running"
     await runner.stop_owner("t10")
 

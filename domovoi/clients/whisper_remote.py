@@ -106,7 +106,10 @@ def check_url(url: str) -> str:
     raw = (url or "").strip()
     parts = urlsplit(raw)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError(f"whisper_remote_url must be http://HOST:PORT, not {raw!r}")
+        # The reason is logged and shown on the Models page: an address with
+        # an "@" may hold a password, so it isn't repeated back.
+        got = "" if "@" in raw else f", not {raw!r}"
+        raise ValueError(f"whisper_remote_url must be http://HOST:PORT{got}")
     if parts.username or parts.password:
         raise ValueError("whisper_remote_url must not carry a user name or password")
     if not egress.is_local_host(parts.hostname):

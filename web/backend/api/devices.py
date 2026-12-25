@@ -538,6 +538,11 @@ SHARED_SCREEN_CLAIM_DETAIL = (
     "anyone's. An admin can unmark it in Settings → Phones & browsers first."
 )
 
+SHARED_SCREEN_ADMIN_DETAIL = (
+    "this is a shared screen, so it is the whole household's and can't be "
+    "anyone's. Unmark it in Settings → Phones & browsers first."
+)
+
 #: The header a device proves its claim with (the key it was handed when it
 #: said "this is me"). Never logged, never forwarded to the core.
 CLAIM_KEY_HEADER = "X-Domovoi-Claim-Key"
@@ -1012,6 +1017,61 @@ async def _device_key(
     return key, True, None
 
 
+async def place_device_key(
+    s: Any, device_id: str, key_hash: str, prior_hash: str | None, owner_person_id: int | None,
+) -> bool:
+    """Make ``key_hash`` the row's device key, if the row still holds
+    ``prior_hash`` (None: no key) and is still ``owner_person_id``'s (None:
+    nobody's). A key placed now is in use now (its mint). Shared by an
+    admin's yes to a ``device_key`` ask and :func:`admin_browser_key`."""
+    return bool((await s.execute(
+        text(
+            "UPDATE devices SET device_key_hash = :h, device_key_at = now(), device_key_used_at = now() "
+            "WHERE device_id = :d AND device_key_hash IS NOT DISTINCT FROM CAST(:prior AS TEXT) "
+            "AND owner_person_id IS NOT DISTINCT FROM CAST(:p AS INT)"
+        ),
+        {"h": key_hash, "d": device_id, "prior": prior_hash, "p": owner_person_id},
+    )).rowcount)
+
+
+async def admin_browser_key(s: Any, device_id: str, request: Request) -> str | None:
+    """A device key for a browser that a signed-in admin, on that browser,
+    is making someone's, when it can't prove itself yet (no key, or its
+    cookie is gone or was overwritten). Nothing an admin can't already do:
+    registering with the Bearer mints a first key, and an admin's yes to a
+    ``device_key`` ask replaces a lost one.
+
+    The CALLER must have checked a live admin Bearer. Returns the new key,
+    or None when nothing was placed: the request names another device than
+    ``device_id``, or presents another device's key; the row isn't a
+    browser (an app that wouldn't keep the key), is somebody's already, or
+    a shared screen; or it presents the row's key already."""
+    if caller_device(request) != device_id or not await chat_access.has_device_keys(s):
+        return None
+    presented = chat_access.presented_device_key(request)
+    holder = await chat_access.device_for_key(s, presented)
+    if holder is not None and holder[0] != device_id:
+        return None
+    shared = "shared_screen" if await _has_shared_screen(s) else "FALSE"
+    row = (await s.execute(
+        text(
+            f"SELECT device_key_hash, owner_person_id, platform, COALESCE({shared}, false) "
+            "FROM devices WHERE device_id = :d FOR UPDATE"
+        ),
+        {"d": device_id},
+    )).first()
+    if row is None or row[1] is not None or row[3] or str(row[2] or "").strip().lower() != "browser":
+        return None
+    if row[0] and chat_access.key_matches(row[0], presented):
+        return None
+    key = secrets.token_urlsafe(32)
+    if not await place_device_key(s, device_id, chat_access.device_key_hash(key), row[0], None):
+        return None
+    log.info("device %s: an admin on that browser gave it its %s device key", device_id,
+             "replacement" if row[0] else "first")
+    return key
+
+
 def _remember_device_key(response: Response, key: str) -> None:
     """The browser's copy of its device key: HttpOnly (no page script ever
     reads it) and SameSite=Strict (a page on another site can't make the
@@ -1127,6 +1187,15 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
         missing = await _own_key_missing(s, ident, me, request)
         if missing is not None:
             return JSONResponse(status_code=403, content=missing)
+        # A signed-in admin saying "this is me" on a browser that can't
+        # prove itself yet: it gets its device key with the claim, so what
+        # is theirs shows on it (admin_browser_key).
+        admin_key: str | None = None
+        # A signed-in admin saying whose it is, or that it is nobody's (an
+        # admin write: it restarts the sign-in's idle hour).
+        naming = await check_admin_request(request, activity=True) == "ok"
+        if naming and payload.person_id is not None:
+            admin_key = await admin_browser_key(s, ident, request)
         decision = await claim_decision(
             s, ident, payload.person_id,
             # A keyed device named by its id alone is NOT the caller (round 7
@@ -1137,8 +1206,9 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
             # named by its id still is, as before 1.5.0.
             # The same for a keyless row that is nobody's and owns private
             # chats (id_only_owns_chats): its claim needs a yes first.
-            admin=await caller_is_admin(request),
-            caller=(me.device_id if me is not None and me.proof != "unproven"
+            admin=admin_key is not None or await caller_is_admin(request),
+            caller=ident if admin_key is not None else (
+                    me.device_id if me is not None and me.proof != "unproven"
                     and not (me.proof == "asserted"
                              and await id_only_owns_chats(s, me.device_id, me.owner_person_id))
                     else None),
@@ -1163,7 +1233,10 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
                 return JSONResponse(status_code=403, content={
                     "detail": decision.refusal[1], "code": "claim_needs_approval",
                 })
-            raise HTTPException(status_code=decision.refusal[0], detail=decision.refusal[1])
+            detail = decision.refusal[1]
+            if naming and detail == SHARED_SCREEN_CLAIM_DETAIL:
+                detail = SHARED_SCREEN_ADMIN_DETAIL
+            raise HTTPException(status_code=decision.refusal[0], detail=detail)
         if payload.person_id is not None and not decision.mint:
             # A link with no claim time reads as "set by an admin" (it counts
             # for a kids' room parent, kids_room.TRUSTED_CLAIM_SQL). Before
@@ -1185,6 +1258,21 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
         ended = await end_admin_on_owner_change(
             s, ident, before, after, request, caller_is_device=me is not None and me.device_id == ident,
         )
+        cancelled: list[tuple[str, dict[str, Any]]] = []
+        if naming:
+            from web.backend.api import claim_requests as cr
+
+            # An ask approved earlier and not yet read must not undo this.
+            cancelled = await cr.cancel_pending(s, ident, keys=admin_key is not None)
+        if admin_key is not None:
+            # The same history row "add me" leaves (who linked it, and how
+            # it reads for a kids' room: kids_room.TRUSTED_CLAIM_SQL).
+            await cr.record_link(s, ident, payload.person_id, "claim", None,
+                                 result._mapping["name"], result._mapping["platform"], by_admin=True)
+    if admin_key is not None:
+        _remember_device_key(response, admin_key)
+    if naming:
+        await cr._send(request, cancelled)
     if result is None:  # pragma: no cover — claim_decision found the row
         raise HTTPException(status_code=404, detail=f"device {ident!r} hasn't registered yet")
     out = _row_to_device(result)

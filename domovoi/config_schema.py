@@ -753,8 +753,10 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "for 5,000 songs, about a night, longer when LRCLIB asks it to slow "
         "down), and asks again after a few weeks about songs it didn't have — "
         "only while the server is online. Lyrics in .lrc files and in the "
-        "songs' own tags are used either way. Follows the internet answer "
-        "unless you set it. Applies immediately.",
+        "songs' own tags are used either way. Also checks a guessed song "
+        "when you ask for one by words your lyrics don't have (sends the "
+        "guessed title and artist, not your words). Follows the internet "
+        "answer unless you set it. Applies immediately.",
         "bool", tier="hot", needs_internet=True,
     ),
     FieldSpec(
@@ -957,12 +959,12 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "int", section="advanced", tier="hot", min=1, max=90, unit="days",
     ),
 
-    # ─── Workers (restart to apply) ────────────────────────────────────
+    # ─── Workers (restart to apply, but the extractor's switch) ────────
     FieldSpec(
         "memory_extractor_enabled", "Memory extractor worker", "Workers",
         "Enable the worker that mines conversations for long-term memories. "
-        "Off = no new memories are inferred. Takes effect after a restart.",
-        "bool", tier="restart",
+        "Off = no new memories are inferred. Applies immediately.",
+        "bool",
     ),
     FieldSpec(
         "news_enabled", "News worker", "Workers",

@@ -725,7 +725,7 @@ def forget_declined() -> None:
 def _is_lyric_request(res: Resolution, query: Mapping[str, Any]) -> bool:
     """A question about words from a song's lyrics (lyric search), not a
     name: asked with ``{"lyrics": …}``, or answered by lyric matches."""
-    return "lyrics" in query or any(c.via == "lyrics" for c in res.candidates)
+    return "lyrics" in query or any(c.via in ("lyrics", "lyric_guess") for c in res.candidates)
 
 
 def _heard_for_log(res: Resolution, query: Mapping[str, Any]) -> str:
@@ -790,12 +790,17 @@ class MusicChoiceMixin:
                 handler=self.name, data=payload, prompt=prompt,  # type: ignore[attr-defined]
             )
         except Exception as e:  # noqa: BLE001 — a question nobody can answer is worse than a search
-            log.warning("music: couldn't park the did-you-mean question: %s", e)
+            # The type only: a database error's text carries the parameters.
+            log.warning("music: couldn't park the did-you-mean question: %s", type(e).__name__)
             return None
-        log.info(
-            "music: asked %r for %s (%s)", prompt, _heard_for_log(res, query),
-            ", ".join(f"{c.ref.type}:{c.ref.label}@{c.score:.2f}" for c in candidates),
-        )
+        if any(c.via == "lyric_guess" for c in candidates):
+            # A guess from the person's words: no name of it is logged.
+            log.info("music: asked about %d lyric guess(es)", len(candidates))
+        else:
+            log.info(
+                "music: asked %r for %s (%s)", prompt, _heard_for_log(res, query),
+                ", ".join(f"{c.ref.type}:{c.ref.label}@{c.score:.2f}" for c in candidates),
+            )
         return Response(
             text=prompt,
             session_id=ctx.session_id,
@@ -1144,7 +1149,13 @@ class MusicChoiceMixin:
         except Exception as e:  # noqa: BLE001 — then it is simply not asked again
             log.warning("music: couldn't park the did-you-mean question again: %s", type(e).__name__)
             return self._choice_text(ctx, DIDNT_CATCH_TEXT)
-        log.info("music: did-you-mean not answered; asked again: %r", prompt)
+        if "lyrics" in (data.get("query") or {}) or any(
+            isinstance(c, Mapping) and c.get("via") == "lyric_guess"
+            for c in data.get("candidates") or ()
+        ):
+            log.info("music: did-you-mean not answered; asked again")
+        else:
+            log.info("music: did-you-mean not answered; asked again: %r", prompt)
         return Response(
             text=prompt,
             session_id=ctx.session_id,
