@@ -133,7 +133,6 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   removal notice is now tried for that whole week (it used to be dropped after
   about 40 minutes).
 
-* **Accepting a friend request from a house you were already half-friends <!-- manual: talk -->
 * **The Android app's Photos caught up with the dashboard** (next app <!-- manual: faces -->
   release): "Newest first" or "Oldest first" on the Timeline; "same person?"
   cards with Undo (pairs nobody is named in; named ones stay on the
