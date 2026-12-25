@@ -295,7 +295,8 @@
           "music_failed",
           "health",
           "log_push",
-          "problem_report"
+          "problem_report",
+          "hang_up_while_opening"
         ]
       },
       "expect": {
@@ -524,6 +525,7 @@
           "health",
           "log_push",
           "problem_report",
+          "hang_up_while_opening",
           "mic_dsp"
         ]
       },
@@ -764,7 +766,8 @@
           "music_failed",
           "health",
           "log_push",
-          "problem_report"
+          "problem_report",
+          "hang_up_while_opening"
         ]
       },
       "expect": {
@@ -1009,7 +1012,8 @@
           "music_failed",
           "health",
           "log_push",
-          "problem_report"
+          "problem_report",
+          "hang_up_while_opening"
         ]
       },
       "expect": {
@@ -1245,6 +1249,7 @@
           "health",
           "log_push",
           "problem_report",
+          "hang_up_while_opening",
           "room_display"
         ],
         "room_voice": null
