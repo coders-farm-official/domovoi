@@ -110,6 +110,7 @@ class RoomAudioSession:
             # it is, so it counts only from where the satellite's voice
             # socket is (link_history.music_path).
             self.playout.refused[self.satellite_id] = (reason, _host(self.ws))
+        await link_history.refresh_for(self.ws.app, self.satellite_id)
         link_history.record(
             self.ws.app, self.satellite_id, kind="error",
             reason=link_history.error_code({}, f"audio_{reason}"), after_ready=False,
