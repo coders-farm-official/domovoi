@@ -219,6 +219,23 @@ WAKE_PRE_SPEECH_SEC_MAX = 20.0
 # How long the error ring shows when the deadline fires and there is no
 # clip to play (the clip, when there is one, holds it while it plays).
 REPLY_DEADLINE_ERROR_HOLD_SEC = 1.5
+# A reply the server started (`response_start`) and never finished
+# (`response_end`) would leave the speaker "speaking" for good: with barge-in
+# off the wake word is not listened for. So a reply that has had nothing from
+# the server for this long is closed here (`_close_stale_reply`), measured
+# from its last audio or `reply_beat`, never from its start, so a long reply
+# is not cut. A server that says `reply_beat_sec` in `ready` (8 s) beats all
+# through an open reply, including a model that is slow after "One moment.":
+# 25 s is three missed beats. An older server sends no beat and may be silent
+# for a whole cold model load after that line, so it gets 120 s. Closing
+# only releases the wait: nothing queued is dropped, and audio that does
+# arrive later is still played.
+REPLY_STALE_SEC = 25.0
+REPLY_STALE_NO_BEAT_SEC = 120.0
+# And with beats but no audio at all: past the server's own give-up (about
+# ten minutes), so it only catches a server that is wrong about itself.
+REPLY_NO_AUDIO_MAX_SEC = 900.0
+REPLY_WATCH_SEC = 1.0
 # The canned line played when the deadline fires, if the core has rendered
 # one and this satellite has synced it (`_resolve_sound`; the core renders
 # it per voice, domovoi/canned_sounds.py `_CANNED`). An older core does not:
@@ -2840,6 +2857,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
         that doesn't know them ignores them."""
         self._utt_seq += 1
         self._utt_started = time.monotonic()
+        # A new capture supersedes whatever reply was open (the server
+        # cancels it): it is no longer watched.
+        self._reply_open = self._reply_given_up = False
         # Whatever was playing before this capture is not its reply: mark
         # where this turn's replies start (see `_turn_mark`), then drop a
         # release still deferred until that audio drains (close_stream) — in
@@ -6730,6 +6750,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
     def _note_barge(self) -> None:
         """A barge-in is cutting the reply playing here."""
+        self._reply_open = self._reply_given_up = False
         self._barge_count = getattr(self, "_barge_count", 0) + 1
 
     def _deferred_pi_action(
@@ -8707,6 +8728,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self.stop_playback.clear()
         self._playback_idle.clear()
         self.dropin_active.set()
+        # A reply given up before the call does not come back over it.
+        self._reply_given_up = False
         # Cancel any deferred post-playback LED transition left by the
         # initiator's own "dropping in…" TTS. Without this, close_stream()
         # fires the stashed "idle" once that audio finishes draining and
@@ -9640,6 +9663,78 @@ class Satellite(pc_engine.SpareDeviceEngine):
         except ConnectionClosed:
             return
 
+    async def _reply_watch(self) -> None:
+        """For as long as the session is up: close a reply the server has
+        stopped sending. On the event loop, like the frames themselves."""
+        while True:
+            await asyncio.sleep(REPLY_WATCH_SEC)
+            try:
+                self._close_stale_reply()
+            except Exception:  # noqa: BLE001 — the watch must outlive one error
+                log.exception("reply watch failed")
+
+    def _close_stale_reply(self, now: float | None = None) -> bool:
+        """Close the open reply when nothing of it has come for
+        `REPLY_STALE_SEC` (`REPLY_STALE_NO_BEAT_SEC` from a server that
+        doesn't beat): the speaker is free and the wake word listened for.
+        Returns whether it closed one."""
+        if not self._reply_open:
+            return False
+        if now is None:
+            now = time.monotonic()
+        # Still being heard: the time starts when it has played. (A call
+        # keeps the queue busy with the other room, so it is not asked.)
+        if not self.dropin_active.is_set() and (
+            not self.playback_q.empty() or self._room_speech_playing()
+        ):
+            self._reply_frame_at = self._reply_audio_at = now
+            return False
+        limit = REPLY_STALE_SEC if self._core_reply_beat else REPLY_STALE_NO_BEAT_SEC
+        if now - self._reply_frame_at < limit and now - self._reply_audio_at < REPLY_NO_AUDIO_MAX_SEC:
+            return False
+        log.warning(
+            "the server stopped part-way through a reply (nothing for %.0fs): "
+            "closing it and listening for the wake word again",
+            now - self._reply_frame_at,
+        )
+        # Once a reply, however often late audio reopens it.
+        if not self._reply_stall_noted:
+            self._reply_stall_noted = True
+            _note_problem(self, "reply_stalled")
+        self._reply_open = False
+        # In a call nothing reopens it (`_handle_binary_frame`), nor after.
+        self._reply_given_up = not self.dropin_active.is_set()
+        if self._prebuffer_active:
+            self._flush_prebuffer()
+        # A capture open, or waiting for its own reply: that wait is not
+        # this reply's to end (the reply is older than it).
+        newer_wait = getattr(self, "_turn_capturing", False) or (
+            getattr(self, "_reply_wait_since", None) is not None
+            and not getattr(self, "_reply_heard", False)
+        )
+        # A reply that never got audio has no stream whose closing would
+        # free the speaker: free it here.
+        if not self._response_audio_received.is_set() and not self.dropin_active.is_set():
+            self._playback_idle.set()
+        if newer_wait:
+            self.playback_active.clear()
+            if self.dropin_active.is_set():
+                self._leds.set_state("dropin")  # the call's mic is live
+        elif self._response_audio_received.is_set() and not self.dropin_active.is_set():
+            # (In a call the stream stays open, so nothing would release a
+            # deferred wait: a call takes the branch below.)
+            # As a response_end: released once what is queued has played.
+            self._post_playback_state = "idle"
+            self.playback_active.clear()
+        else:
+            self.playback_active.clear()
+            if self.dropin_active.is_set():
+                self._leds.set_state("dropin")
+            else:
+                self._settle_ring()
+            self.response_done.set()
+        return True
+
     def _handle_binary_frame(self, msg: bytes) -> None:
         """Receiver side: one binary frame — a reply's audio at the rate
         from response_start, or a call's relayed audio during a drop-in.
@@ -9647,6 +9742,20 @@ class Satellite(pc_engine.SpareDeviceEngine):
         waits for the drain before it releases the mic thread)."""
         self._note_reply_frame("audio")
         if not self.stop_playback.is_set():
+            # Never in a call: this audio is the other room's, and the ring
+            # must stay the call's solid red (the mic is live).
+            if (
+                self._reply_given_up
+                and not getattr(self, "_turn_capturing", False)
+                and not self.dropin_active.is_set()
+            ):
+                # Given up too soon after all: it is a reply again.
+                self._reply_given_up, self._reply_open = False, True
+                self.playback_active.set()
+                self._playback_idle.clear()
+                self._leds.set_state("speaking")
+            if self._reply_open and not self.dropin_active.is_set():
+                self._reply_frame_at = self._reply_audio_at = time.monotonic()
             self._response_audio_received.set()
             if self._prebuffer_active:
                 # Hold this chunk in the prebuffer until the
@@ -9680,6 +9789,16 @@ class Satellite(pc_engine.SpareDeviceEngine):
     # `ready` frame; empty between sessions and for a core that lists
     # nothing. A new message type goes out only when it is in here.
     _core_features: frozenset[str] = frozenset()
+    # The reply that is open here (`response_start` seen, no `response_end`):
+    # when the server last sent anything of it, and its last audio.
+    # `_reply_given_up`: closed by `_close_stale_reply`; audio that comes
+    # after all reopens it. `_core_reply_beat`: this server beats.
+    _reply_open: bool = False
+    _reply_frame_at: float = 0.0
+    _reply_audio_at: float = 0.0
+    _reply_given_up: bool = False
+    _reply_stall_noted: bool = False
+    _core_reply_beat: bool = False
     # This connection's capture counter: each utterance_start carries the
     # next number (`utt`), and so does everything about that capture.
     _utt_seq: int = 0
@@ -9801,6 +9920,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     if isinstance(features, list)
                     else frozenset()
                 )
+                self._core_reply_beat = bool(payload.get("reply_beat_sec"))
                 self._session_ready_seen = True
                 # Whether this room claims its wakes (1.5.0): `ready.room`,
                 # updated later by the `room` frame. False on an older core.
@@ -9870,6 +9990,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # As for a transcript: a turn is being answered, so the next
             # response_end is its own.
             self._abandoned_mark = None
+        elif t == "reply_beat":
+            # The server is still on the open reply.
+            if self._reply_open:
+                self._reply_frame_at = self._turn_progress_at = time.monotonic()
         elif t == "transcript":
             log.info("heard: %s", payload.get("text"))
             # The core is answering: the reply deadline is off for this turn
@@ -9916,6 +10040,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._playback_idle.clear()
             self._response_audio_received.clear()
             self._response_starts += 1
+            self._reply_open, self._reply_given_up = True, False
+            self._reply_stall_noted = False
+            self._reply_frame_at = self._reply_audio_at = time.monotonic()
             self._note_reply_frame("response_start")
             self._post_playback_state = None
             # Arm the receiver-side prebuffer. Audio chunks for this
@@ -9938,6 +10065,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 payload.get("text"),
             )
         elif t == "response_end":
+            self._reply_open = self._reply_given_up = False
             # Force-flush any remaining prebuffer first — for short
             # responses the target was never reached, so we need to
             # release whatever's queued before the post-response cleanup
@@ -10297,6 +10425,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # than leaving it red. The LED
             # transition lets the next wake-word capture flip it back to
             # "listening" cleanly.
+            self._reply_open = self._reply_given_up = False
             self.stop_playback.set()
             self._drain_playback_q()
             self.playback_active.clear()
@@ -10756,6 +10885,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 ready_watch = asyncio.create_task(
                     self._ready_watch(), name="ready-watch"
                 )
+                reply_watch = asyncio.create_task(
+                    self._reply_watch(), name="reply-watch"
+                )
                 try:
                     done, pending = await asyncio.wait(
                         {sender, receiver, shutdown_watch, ready_watch},
@@ -10764,6 +10896,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     for t in pending:
                         t.cancel()
                 finally:
+                    reply_watch.cancel()
                     self.ws = None
         finally:
             self._on_session_ended()
@@ -10928,6 +11061,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # The next core may be an older one; it says what it understands
         # in its own `ready`.
         self._core_features = frozenset()
+        self._reply_open = self._reply_given_up = self._core_reply_beat = False
         # And whether this room claims its wakes. A claim waiting for its
         # grant fails open now; a quiet stream stops.
         self._room_claim = False

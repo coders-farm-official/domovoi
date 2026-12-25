@@ -15,6 +15,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   playing, with the room's lyrics timed to what you hear. **Leave** stops it here only. Previous, pause and next in the bar
   act on the room, as on the phones. It's for paired browsers, not guests,
   and isn't offered on a dashboard opened over https.
+* **A room can't get stuck "speaking" any more.** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
+  If an answer or an announcement broke off part-way, a satellite could stay
+  on "speaking" and stop hearing its wake word until it reconnected. The
+  server now always says when a reply is over, however it ended, and a
+  satellite that hears nothing more of a reply for 25 seconds (2 minutes with
+  an older server) goes back to listening by itself and notes it under the
+  room's **Last problem**. A satellite gets this with **Upgrade satellite**.
 
 * **A command you mute during a drop-in stays in your room.** If you said <!-- manual: none (nothing to do differently; mute already means mute) -->
   something to Domovoi during a call and muted or cancelled it, a split second

@@ -112,6 +112,9 @@ FLAGS: tuple[Flag, ...] = (
          where=ROOM, needs=("domovoi.handlers.dropin", "is_hang_up")),
     Flag("problem_report", "A paired device may report its own red lights (problem_report).",
          where=ROOM, in_core=True, code=(("domovoi/streaming.py", 't == "problem_report"'),)),
+    Flag("reply_beat",
+         "An open response gets reply_beat frames (ready.reply_beat_sec) and always its response_end.",
+         where=ROOM, code=(("domovoi/streaming.py", '"reply_beat_sec"'),)),
 )
 
 
