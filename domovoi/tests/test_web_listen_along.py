@@ -179,6 +179,33 @@ SCENARIOS = {
         "const needs = L().needsTap; P().tapToHear(); await step();"
         "return { needs, after: L().needsTap, playing: !la().paused };",
     ),
+    "a_tap_is_needed_to_start_again": _scenario(
+        "await start(); la().pause(); la().fire('pause'); await step(); clear();"
+        "W().__on['visibilitychange'](); await step();"
+        "la().fire('error'); await step(); await later();"
+        "return { paused: la().paused, needs: L().needsTap };",
+    ),
+    "no_rejoin_after_a_long_sleep": _scenario(
+        "await start(); clear();"
+        "h.api['POST /api/music/listen/heartbeat'] = { listening: false, reason: 'not_listening' };"
+        "await tick(3600);"
+        "return { bar: L(), joins: posts().filter((l) => l.includes('/listen/join')).length };",
+    ),
+    "the_house_names_another_room": _scenario(
+        "await start();"
+        "h.api['POST /api/music/listen/heartbeat'] = { listening: true, room_id: 'den',"
+        "  host_room: 'den', stream_url: 'http://test:8002', state: 'play' };"
+        "await tick(15); return { room: L().room, name: L().name };",
+    ),
+    "a_video_ends_it": _scenario(
+        "await start(); W().__on['play']({ target: { muted: true } }); await step();"
+        "const muted = !!L(); W().__on['play']({ target: la() }); await step(); const own = !!L();"
+        "W().__on['play']({ target: { muted: false } }); await step();"
+        "return { muted, own, bar: L(), paused: la().paused };",
+    ),
+    "a_cast_session_stays_with_its_room": _scenario(
+        "await castingToOffice(); await join(); return { upNext: P().upNext };",
+    ),
     "play_here_ends_it": _scenario(
         "await playing(W().__q(), 0, 9); await join(); const a = la(); clear();"
         "P().playItems(W().__q(), 2); await step();"
@@ -353,6 +380,27 @@ def test_a_stream_that_played_is_reopened_for_as_long_as_it_takes(results):
 
 def test_paused_by_something_else_offers_a_tap(results):
     assert results["refused_without_a_tap"] == {"needs": True, "after": False, "playing": True}
+
+
+def test_after_something_else_paused_it_nothing_sounds_without_a_tap(results):
+    assert results["a_tap_is_needed_to_start_again"] == {"paused": True, "needs": True}
+
+
+def test_hours_later_a_forgotten_browser_does_not_start_by_itself(results):
+    assert results["no_rejoin_after_a_long_sleep"] == {"bar": None, "joins": 0}
+
+
+def test_the_bar_names_the_room_its_buttons_act_on(results):
+    assert results["the_house_names_another_room"] == {"room": "den", "name": "den"}
+
+
+def test_a_video_starting_on_the_page_ends_it(results):
+    r = results["a_video_ends_it"]
+    assert r == {"muted": True, "own": True, "bar": None, "paused": True}
+
+
+def test_letting_go_of_a_cast_leaves_its_up_next_with_the_room(results):
+    assert results["a_cast_session_stays_with_its_room"]["upNext"] is None
 
 
 def test_play_here_ends_it_without_two_things_playing(results):

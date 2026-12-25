@@ -680,6 +680,10 @@ const LA_JUMP_GAP_MS = 20000;
 const LA_STUCK_TICKS = 4;
 const LA_RETRY_MS = [1000, 2000, 4000, 8000];
 const LA_GIVE_UP_AFTER = 4;           // failures of a stream that never played
+/* A browser the house forgot joins again by itself only this soon after it
+ * was last heard: hours later (a laptop that slept) nothing should start. */
+const LA_REJOIN_WITHIN_MS = 5 * 60 * 1000;
+const LA_BEAT_GIVEN_UP_MS = 30000;    // a heartbeat that never answered
 /* A hundredth of a second of silence, played inside the tap: a phone
  * browser only lets an element make sound if a tap started it, and the
  * house's answer comes after the tap is over. */
@@ -742,7 +746,8 @@ const _laController = (hooks) => {
   let failures = 0;
   let everPlayed = false;
   let lastBeat = 0;
-  let beating = false;
+  let lastHeard = 0;       // the last answer that said "listening"
+  let beating = 0;         // when the heartbeat in flight was sent
   let beatMs = LA_HEARTBEAT_SEC * 1000;
   let rejoined = false;
   let lastJump = 0;
@@ -802,7 +807,8 @@ const _laController = (hooks) => {
     el.src = url;          // a new connection starts at the live edge
     lastTime = -1; stuck = 0;
     level();
-    play();
+    // Paused by something else: nothing sounds again until the tap.
+    if (!(s && s.needsTap)) play();
   };
 
   const clearRetry = () => { if (retryTimer) clearTimeout(retryTimer); retryTimer = null; };
@@ -857,6 +863,9 @@ const _laController = (hooks) => {
   };
 
   const apply = (a) => {
+    // The room the house says this is (its queue handed on): the bar and
+    // its buttons name the same one.
+    if (a.room_id && a.room_id !== s.room) patch({ room: a.room_id, name: a.room_id });
     const url = _laHouseStream(a.stream_url);
     const moved = !!url && url !== s.url;
     if (a.stream_url && !url) return;     // not the house's: nothing of it is kept
@@ -870,21 +879,28 @@ const _laController = (hooks) => {
     if (moved) { clearRetry(); open(url); }
   };
   const beat = () => {
-    if (beating || !s || s.phase !== 'on') return Promise.resolve();
-    beating = true;
-    lastBeat = Date.now();
+    if (!s || s.phase !== 'on' || (beating && Date.now() - beating < LA_BEAT_GIVEN_UP_MS)) {
+      return Promise.resolve();
+    }
+    beating = Date.now();
+    lastBeat = beating;
     const mine = gen;
     const room = s.room;
     return _laCall('heartbeat', { device_id: device() }).then(async (a) => {
       if (mine !== gen || !s || !a) return;
-      if (a.listening) { rejoined = false; apply(a); return; }
-      if (a.reason === 'not_listening' && !rejoined) {
+      if (a.listening) { rejoined = false; lastHeard = Date.now(); apply(a); return; }
+      if (a.reason === 'not_listening' && !rejoined && Date.now() - lastHeard < LA_REJOIN_WITHIN_MS) {
         // The house forgot this browser (asleep too long, a restart): join
         // again, quietly, once.
         rejoined = true;
-        const again = await _laCall('join', { room_id: room, device_id: device() }).catch(() => null);
+        // In line with the joins and leaves: a Leave or another room picked
+        // meanwhile reaches the house after it.
+        const sent = chain.then(() => (mine === gen
+          ? _laCall('join', { room_id: room, device_id: device() }).catch(() => null) : null));
+        chain = sent.then(() => {}, () => {});
+        const again = await sent;
         if (mine !== gen || !s) return;
-        if (again && _laHouseStream(again.stream_url)) { apply(again); return; }
+        if (again && _laHouseStream(again.stream_url)) { lastHeard = Date.now(); apply(again); return; }
       }
       end({ tell: false,
             message: a.reason === 'not_listening' ? "This browser isn't listening along any more."
@@ -895,7 +911,7 @@ const _laController = (hooks) => {
         end({ tell: false,
               message: "This browser isn't connected to the house any more, so it stopped listening along." });
       }
-    }).finally(() => { beating = false; });
+    }).finally(() => { beating = 0; });
   };
 
   /* The bar's song and progress, and the room's play / pause, as the
@@ -978,6 +994,7 @@ const _laController = (hooks) => {
       const hb = Number(a.heartbeat_sec);
       beatMs = 1000 * (hb > 0 ? Math.min(30, Math.max(5, hb)) : LA_HEARTBEAT_SEC);
       lastBeat = Date.now();
+      lastHeard = lastBeat;
       set({
         phase: 'on', room, name: name || room, host: a.host_room || room, url,
         state: a.state || 'play', listeners: a.listeners || [],
@@ -1015,7 +1032,7 @@ const _laController = (hooks) => {
     beat();
     readRoom();
     if (el && (el.error || el.ended)) { clearRetry(); open(s.url); return; }
-    if (el && el.paused) { play(); return; }
+    if (el && el.paused) { if (!s.needsTap) play(); return; }
     lastJump = 0;
     catchUp(LA_BEHIND_ON_RETURN_SEC);
   };
@@ -1039,6 +1056,7 @@ const _laController = (hooks) => {
     tapToHear: () => { if (s && s.phase === 'on') { patch({ needsTap: false }); if (el.error || el.ended) open(s.url); else play(); } },
     level,
     active: () => !!s,
+    element: () => el,
     close: () => { stopTimers(); quiet(); try { if (tabs) tabs.close(); } catch {} },
   };
 };
@@ -1367,6 +1385,16 @@ const PlaybackProvider = ({ children }) => {
       document.addEventListener('visibilitychange', back);
       offs.push(() => document.removeEventListener('visibilitychange', back));
     } catch {}
+    // A video or any other sound starting on the page ends listening along
+    // (media events don't bubble: caught on the way down).
+    const other = (ev) => {
+      const m = ev && ev.target;
+      if (m && !m.muted && m !== listenCtl.element()) listenCtl.end();
+    };
+    try {
+      document.addEventListener('play', other, true);
+      offs.push(() => document.removeEventListener('play', other, true));
+    } catch {}
     try {
       offs.push(stateBus.subscribe((ev) => {
         if (ev && ev.type === 'music.now_playing.changed') listenCtl.readRoom();
@@ -1623,6 +1651,12 @@ const PlaybackProvider = ({ children }) => {
     // Use the functional index to avoid a stale closure.
     setIndex((i) => {
       const ni = i + 1;
+      if (listenCtl.active()) {
+        setStatus('paused');
+        if (ni >= queueRef.current.length) return i;
+        cueAt(queueRef.current[ni], 0);
+        return ni;
+      }
       if (ni < queueRef.current.length) { advanceRef.current(ni, { crossfade: false }); return i; }
       // End of queue.
       setStatus('stopped');
@@ -2572,7 +2606,15 @@ const PlaybackProvider = ({ children }) => {
       remoteNpRef.current = null;
       setRemoteNp(null);
       moveTarget({ kind: 'browser' });
+      // The cast's Up next session stays with its room.
+      dropUpNext();
     }
+    // Set for this browser's own song, which is not what plays now.
+    if (sleepEndOfTrackRef.current || sleepEndOfChapterRef.current) cancelSleep();
+    // A video (or any sound) on the page stops.
+    try {
+      document.querySelectorAll('video, audio').forEach((m) => { if (!m.muted) m.pause(); });
+    } catch {}
     if (statusRef.current !== 'stopped') setStatus('paused');
   };
   const listenTo = React.useCallback((roomId, name) => {
