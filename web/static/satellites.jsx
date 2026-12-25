@@ -3040,6 +3040,7 @@ const SatProblems = ({ satelliteId }) => {
           <li key={`${e.at}-${i}`}>
             {relTime(e.at)}: {e.label}
             <span style={{ color: 'var(--fg-faint)' }}>
+              {e.before_ready ? ' · while connecting' : ''}
               {e.times > 1 ? ` · ${e.times} times` : ''}
               {e.connected_sec != null ? ` · after ${satConnectedFor(e.connected_sec)} connected` : ''}
               {e.version ? ` · version ${e.version}` : ''}

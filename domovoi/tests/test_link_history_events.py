@@ -306,5 +306,61 @@ async def test_removing_a_satellite_removes_its_history(db_session):
     assert await _rows() == 0
 
 
+def test_a_flood_of_refusals_is_counted_not_queued(monkeypatch):
+    """Anyone on the network can cause these: they take a small allowance of
+    their own, and a connected satellite's events still get in."""
+    written: list[dict] = []
+
+    async def _store(event):
+        written.append(dict(event))
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+
+    async def scenario():
+        app = _app()
+        for n in range(500):
+            link_history.record(app, f"made-up-{n}", kind="error",
+                                reason="hello_required", after_ready=False)
+            link_history.record(app, "made-up-0", kind="error",
+                                reason="hello_required", after_ready=False)
+        assert len(app.state.link_history_pending) == link_history.MAX_PENDING_REFUSALS
+        link_history.note_close(app, "den", 1006)
+        await link_history.drain(app, 10)
+
+    asyncio.run(scenario())
+    assert [e["times"] for e in written if e["satellite_id"] == "made-up-0"] == [501]
+    assert [e["satellite_id"] for e in written if e["kind"] == "close"] == ["den"]
+
+
+def test_a_repeated_refusal_waits_before_it_is_written_again(monkeypatch):
+    written: list[int] = []
+
+    async def _store(event):
+        written.append(event["times"])
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "REFUSAL_GAP_S", 0.3)
+
+    async def scenario():
+        app = _app()
+
+        def refuse():
+            link_history.record(app, "den", kind="error", reason="pairing_rejected",
+                                after_ready=False)
+
+        refuse()
+        await link_history.drain(app, 5)
+        for _ in range(3):
+            refuse()
+            await asyncio.sleep(0.01)
+        assert written == [1], "held until the gap has passed"
+        await link_history.drain(app, 5)
+
+    asyncio.run(scenario())
+    assert written == [1, 3]
+
+
 def test_drain_with_nothing_waiting_returns():
     asyncio.run(link_history.drain(_app()))

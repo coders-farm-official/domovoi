@@ -55,9 +55,14 @@ _AUDIO_REFUSALS = {
 #: Kept per satellite: this many closes and this many errors.
 KEEP = 20
 KEEP_DAYS = 30
-#: Writes waiting at once; past it, new events are dropped (a flood of
-#: refused connections must not pile up work).
-MAX_PENDING = 100
+#: Writes waiting at once; past it, new events are dropped. Refusals before
+#: `ready` (anyone on the network can cause them) have their own, smaller
+#: allowance, so a flood of them never crowds out a connected satellite's.
+MAX_PENDING = 80
+MAX_PENDING_REFUSALS = 20
+#: A refusal repeated for one satellite is written this often at most; what
+#: arrives meanwhile is counted into the one waiting.
+REFUSAL_GAP_S = 5.0
 _WRITE_TIMEOUT_S = 5.0
 
 #: Every `error` the house sends a satellite, in words. The keys are the
@@ -136,15 +141,14 @@ def record(app: Any, satellite_id: str, *, kind: str, reason: str,
            after_ready: bool, close_code: int | None = None,
            connected_since: float | None = None, version: str | None = None,
            family: str | None = None) -> None:
-    """Keep one close or error, in the background and in order. Never raises:
-    a diagnostic must not break the connection it describes."""
+    """Keep one close or error, in the background. Never raises: a
+    diagnostic must not break the connection it describes."""
     try:
         state = app.state
-        pending = getattr(state, "link_history_pending", None)
-        if pending is None:
-            pending = state.link_history_pending = set()
-        if len(pending) >= MAX_PENDING:
-            return
+        if not hasattr(state, "link_history_pending"):
+            state.link_history_pending = set()
+            state.link_history_waiting = {}
+            state.link_history_written = {}
         event = {
             "satellite_id": str(satellite_id),
             "kind": kind,
@@ -156,28 +160,74 @@ def record(app: Any, satellite_id: str, *, kind: str, reason: str,
                               if connected_since is not None else None),
             "version": version,
             "family": family,
+            "times": 1,
         }
-        before = getattr(state, "link_history_tail", None)
         loop = asyncio.get_running_loop()
-        if before is not None and before.get_loop() is not loop:
-            before = None
-
-        async def _write() -> None:
-            if before is not None and not before.done():
-                await asyncio.wait({before})
-            try:
-                async with asyncio.timeout(_WRITE_TIMEOUT_S):
-                    await _store(event)
-            except Exception as e:  # noqa: BLE001
-                log.debug("link history: %s of %s not kept: %s",
-                          kind, satellite_id, type(e).__name__)
-
-        task = loop.create_task(_write())
-        state.link_history_tail = task
-        pending.add(task)
-        task.add_done_callback(pending.discard)
+        if after_ready:
+            _queue_in_order(state, loop, event)
+        else:
+            _queue_refusal(state, loop, event)
     except Exception as e:  # noqa: BLE001
         log.debug("link history: not recorded: %s", type(e).__name__)
+
+
+async def _write(event: dict[str, Any]) -> bool:
+    try:
+        async with asyncio.timeout(_WRITE_TIMEOUT_S):
+            return await _store(event)
+    except Exception as e:  # noqa: BLE001
+        log.debug("link history: %s of %s not kept: %s",
+                  event["kind"], event["satellite_id"], type(e).__name__)
+        return False
+
+
+def _hold(state: Any, task: asyncio.Task) -> None:
+    state.link_history_pending.add(task)
+    task.add_done_callback(state.link_history_pending.discard)
+
+
+def _queue_in_order(state: Any, loop: Any, event: dict[str, Any]) -> None:
+    if len(state.link_history_pending) - len(state.link_history_waiting) >= MAX_PENDING:
+        return
+    before = getattr(state, "link_history_tail", None)
+    if before is not None and (before.done() or before.get_loop() is not loop):
+        before = None
+
+    async def _next() -> None:
+        if before is not None:
+            await asyncio.wait({before})
+        await _write(event)
+
+    state.link_history_tail = task = loop.create_task(_next())
+    _hold(state, task)
+
+
+def _queue_refusal(state: Any, loop: Any, event: dict[str, Any]) -> None:
+    key = (event["satellite_id"], event["kind"], event["reason"])
+    waiting = state.link_history_waiting.get(key)
+    if waiting is not None:
+        waiting["times"] += 1
+        waiting["at"], waiting["family"] = event["at"], event["family"]
+        return
+    if len(state.link_history_waiting) >= MAX_PENDING_REFUSALS:
+        return
+    state.link_history_waiting[key] = event
+    now = time.monotonic()
+    written = state.link_history_written
+    for old in [k for k, at in written.items() if now - at >= REFUSAL_GAP_S]:
+        del written[old]
+    delay = written[key] + REFUSAL_GAP_S - now if key in written else 0.0
+
+    async def _later() -> None:
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+        finally:
+            state.link_history_waiting.pop(key, None)
+        if await _write(event):
+            written[key] = time.monotonic()
+
+    _hold(state, loop.create_task(_later()))
 
 
 async def drain(app: Any, timeout: float = 2.0) -> None:
@@ -187,7 +237,7 @@ async def drain(app: Any, timeout: float = 2.0) -> None:
         await asyncio.wait(pending, timeout=timeout)
 
 
-async def _store(event: dict[str, Any]) -> None:
+async def _store(event: dict[str, Any]) -> bool:
     cutoff = event["at"] - timedelta(days=KEEP_DAYS)
     async with session_scope() as s:
         # Only a satellite the house has: a made-up name stores nothing.
@@ -196,20 +246,20 @@ async def _store(event: dict[str, Any]) -> None:
             event,
         )
         if known.first() is None:
-            return
+            return False
         repeated = None
         if not event["after_ready"]:
             repeated = (await s.execute(text(
-                "UPDATE satellite_link_events SET repeats = repeats + 1, at = :at, "
+                "UPDATE satellite_link_events SET repeats = repeats + :times, at = :at, "
                 "address_family = :family "
                 "WHERE satellite_id = :satellite_id AND kind = :kind AND reason = :reason "
                 "AND NOT after_ready RETURNING id"), event)).first()
         if repeated is None:
             await s.execute(text(
                 "INSERT INTO satellite_link_events (satellite_id, kind, at, reason, "
-                "close_code, after_ready, connected_sec, version, address_family) VALUES "
+                "close_code, after_ready, connected_sec, version, address_family, repeats) VALUES "
                 "(:satellite_id, :kind, :at, :reason, :close_code, :after_ready, "
-                ":connected_sec, :version, :family)"), event)
+                ":connected_sec, :version, :family, :times)"), event)
         await s.execute(text("DELETE FROM satellite_link_events WHERE at < :cutoff"),
                         {"cutoff": cutoff})
         await s.execute(text(
@@ -218,6 +268,7 @@ async def _store(event: dict[str, Any]) -> None:
             "SELECT id FROM satellite_link_events WHERE satellite_id = :satellite_id "
             "AND kind = :kind AND after_ready = :after_ready "
             "ORDER BY at DESC, id DESC LIMIT :keep)"), {**event, "keep": KEEP})
+    return True
 
 
 def _close_label(reason: str, code: int | None) -> str:
@@ -235,6 +286,7 @@ def _entry(row: Any) -> dict[str, Any]:
         "code": row["close_code"],
         "label": label,
         "times": row["repeats"],
+        "before_ready": not row["after_ready"],
         "connected_sec": row["connected_sec"],
         "version": row["version"],
         "address_family": row["address_family"],
@@ -246,7 +298,7 @@ async def history(s: Any, satellite_id: str) -> dict[str, Any]:
     error as ``last_problem`` (None: nothing went wrong in 30 days)."""
     rows = (await s.execute(text(
         "SELECT kind, at, reason, close_code, connected_sec, version, "
-        "address_family, repeats FROM satellite_link_events "
+        "address_family, repeats, after_ready FROM satellite_link_events "
         "WHERE satellite_id = :r AND at >= :cutoff ORDER BY at DESC, id DESC"),
         {"r": satellite_id,
          "cutoff": datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)},
