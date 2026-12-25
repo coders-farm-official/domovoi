@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from domovoi.config import settings
 from domovoi.main import app
+from domovoi.feature_flags import room_features
 from domovoi.streaming import CORE_FEATURES, StreamSession
 from domovoi.tests.test_speculative_stt import (  # noqa: F401 - `pipeline` is a fixture
     LOUD,
@@ -101,7 +102,7 @@ def test_ready_lists_end_capture(commit_on) -> None:
     ]
     # This hello carries no pairing token: the two features that write for
     # the room (health, log_push) are listed only to an authenticated one.
-    assert ready["features"] == ["speech_pause", "end_capture", "music_failed"]
+    assert ready["features"] == ["speech_pause", "end_capture", "music_failed", *room_features()]
 
 
 def test_a_closed_command_ends_the_capture_after_the_short_hold(commit_on, caplog) -> None:

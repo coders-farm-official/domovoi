@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **The server tells the phone apps what it can do,** so an app can hide <!-- manual: none (nothing to see; used by the apps) -->
+  what an older house can't answer instead of guessing from the version
+  number. A signed-in app can also read which commit and update channel the
+  house runs.
 * **"Play the song that goes …" can now find songs your library's lyrics <!-- manual: lyrics -->
   don't have.** When nothing matches, the house's own AI model guesses up to
   three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a

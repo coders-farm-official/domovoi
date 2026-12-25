@@ -972,6 +972,14 @@ as a pull request ("Releasing", step 9).
 * PR description: what changed, why, how it was tested, and any invariant it
   touches.
 
+### Feature flags for apps
+
+A new web route, query parameter, response field or room-socket behaviour that
+a phone app could use gets a flag in `domovoi/feature_flags.py`, in the same
+change (docs/API_REFERENCE.md, "Feature flags for apps").
+`domovoi/tests/test_feature_flags.py` fails for a new route or query parameter
+without one; fields and socket behaviour it can't see, so add those by hand.
+
 ### Release notes and the manual
 
 A change a household or operator will notice gets a `*` bullet under

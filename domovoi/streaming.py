@@ -629,7 +629,7 @@ from uuid import UUID
 from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import text
 
-from domovoi import ai_features, asking, command_captures, join_problems, lan_address
+from domovoi import ai_features, asking, command_captures, feature_flags, join_problems, lan_address
 from domovoi import fast_lane
 from domovoi import room_ids
 from domovoi.interim import while_waiting as _interim_while_waiting
@@ -5353,6 +5353,9 @@ class StreamSession:
             features = list(CORE_FEATURES)
         else:
             features = [f for f in CORE_FEATURES if f not in AUTHENTICATED_FEATURES]
+        # What the core does here that an app can't tell by asking
+        # (domovoi/feature_flags.py, where=ROOM).
+        features.extend(feature_flags.room_features())
         # The room display (1.4.0): a paired device that declared it.
         if room_display.wanted(self):
             features.append(room_display.ABILITY)
