@@ -406,7 +406,6 @@ async def test_a_scan_page_is_never_saved_as_unreadable_while_unknown(monkeypatc
 @requires_db
 @pytest.mark.asyncio
 async def test_a_pending_scan_is_queued_again_with_a_plain_status(monkeypatch, tmp_path) -> None:
-    from sqlalchemy import text
 
     from domovoi.scan_reader import runner, store
 
