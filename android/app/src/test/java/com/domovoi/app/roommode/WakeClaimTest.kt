@@ -196,7 +196,7 @@ class WakeClaimTest {
         val src = engineSource()
         val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
         assertEquals(3, capture.split("WakeClaim.cancelledByCall(").size - 1)
-        assertTrue("muteCount.get() != mutesAtWake" in src)
+        assertTrue("gate.mutes != mutesAtWake" in src)
         assertTrue("calledInCall = true" in src.substringAfter("private fun callCommand("))
     }
 

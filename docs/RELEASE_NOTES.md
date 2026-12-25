@@ -6,6 +6,10 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Mute in Android room mode now stops the very last bit of sound** (next <!-- manual: none (a timing fix; Mute works as before) -->
+  Android app release). Tapping Mute could still send about one thirtieth of
+  a second more from the microphone. Now nothing more is picked up and sent
+  once you have tapped.
 * **Casting from the Android app when the house changes address** (next app
   release): the controls follow to the new address. If the phone isn't paired
   there, it now says "Reconnect to the house to control this room." instead

@@ -190,7 +190,9 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     // ── turn state ──────────────────────────────────────────────────────
 
     @Volatile private var phase = Phase.LISTENING
-    @Volatile private var muted = store.muted
+    /** Mute, and the only way a microphone frame reaches the socket. */
+    private val gate = MicSendGate(store.muted)
+    private val muted: Boolean get() = gate.muted
     private var uttSeq = 0
     @Volatile private var captureUtt: Int? = null
     // One turn per wake word ([WakeClaim]): the claims, whether this room
@@ -208,8 +210,6 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     @Volatile private var expectFollowup = false
     @Volatile private var pendingMusic: String? = null
     @Volatile private var inCall = false
-    /** Counts Mutes, so one that was undone during the greeting is seen. */
-    private val muteCount = java.util.concurrent.atomic.AtomicInteger()
     /** The last quiet claim and when it streamed, for a mute after it. */
     @Volatile private var lastQuiet: Pair<Int, Long>? = null
     private val lateMute = WakeClaim.LateMute()
@@ -332,9 +332,10 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     }
 
     fun setMuted(on: Boolean) {
-        if (on) {
-            muteCount.incrementAndGet()
-            // A quiet stream already over, whose turn may still be running.
+        // The gate is muted before the block runs, so no audio frame is
+        // queued behind what the block sends.
+        gate.set(on) {
+            // A quiet stream (running or over) whose turn may still be running.
             val last = lastQuiet
             lastQuiet = null
             val now = SystemClock.elapsedRealtime()
@@ -345,7 +346,6 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             // A wake heard in a call and not yet acted on is forgotten.
             forgetCallWake = true
         }
-        muted = on
         store.setMuted(on)
         update { it.copy(muted = on, micLive = if (on) false else it.micLive) }
     }
@@ -794,6 +794,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         return socket.send(frame.toString())
     }
 
+    /** Only ever called inside [MicSendGate.send]. */
     private fun sendAudio(frame: ShortArray, n: Int): Boolean {
         // Nothing from the microphone before `ready`: a turn that outlives its
         // session must not stream into the next, unfinished one.
@@ -983,7 +984,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     @Volatile private var captureMark = 0
 
     private fun listenLoop() {
-        val mic = RoomMic(muted = { muted }, onOpenChanged = { open -> update { it.copy(micOpen = open) } })
+        val mic = RoomMic(muted = { muted }, onOpenChanged = { open -> update { it.copy(micOpen = open) } }, mutes = { gate.mutes })
         val frame = ShortArray(RoomProtocol.FRAME_SAMPLES)
         var ears: Ears? = null
         try {
@@ -1019,6 +1020,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                         continue
                     }
                 }
+                // Taken before the read: a Mute while it blocks refuses the frame.
+                val mutes = gate.mutes
                 val n = mic.read(frame)
                 if (n == RoomMic.MUTED) continue
                 if (n <= 0) {
@@ -1039,7 +1042,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 try {
                     when {
                         inCall -> {
-                            val heard = callFrame(frame, n, e)
+                            val heard = callFrame(frame, n, e, mutes)
                             if (heard != null && e != null) callCommand(mic, frame, e, heard)
                         }
                         e == null -> idleFrame()
@@ -1123,7 +1126,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     /** A whole turn from the wake: acknowledge, capture, reply, follow-ups. */
     private fun turn(mic: RoomMic, frame: ShortArray, e: Ears, firstTrigger: String) {
         val wokeAt = SystemClock.elapsedRealtime()
-        val mutesAtWake = muteCount.get()
+        val mutesAtWake = gate.mutes
         // Taken once: a wake's score is about the capture right after it.
         val wakeScore = wakePeak
         val woken = wakeFired
@@ -1138,7 +1141,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             if (claimsActive()) {
                 val (n, decision) = claimWake(woken ?: wakeWord, wakeScore)
                 if (decision.role != WakeClaim.Role.OWNER) {
-                    quietListen(mic, frame, e, n, decision)
+                    quietListen(mic, frame, e, n, decision, mutesAtWake)
                     e.wake.reset()
                     e.vad.reset()
                     // Back to listening after a second.
@@ -1178,7 +1181,14 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
      * `end_capture` stops it. Then `quiet_end`. Stand down: nothing sent.
      * Mute stops it, and the mic chip is on while it streams.
      */
-    private fun quietListen(mic: RoomMic, frame: ShortArray, e: Ears, claim: Int, decision: WakeClaim.Decision) {
+    private fun quietListen(
+        mic: RoomMic,
+        frame: ShortArray,
+        e: Ears,
+        claim: Int,
+        decision: WakeClaim.Decision,
+        mutesAtWake: Int,
+    ) {
         if (decision.role != WakeClaim.Role.QUIET) return
         val rules = CaptureRules()
         val stream = QuietStream(decision.streamFrames, rules.maxFrames, rules.silenceLimit)
@@ -1187,26 +1197,22 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         e.vad.reset()
         update { it.copy(micLive = true) }
         try {
-            while (running && !inCall && !claims.stopped) {
-                val over = stream.due(claims.kept)
-                if (over != null) {
-                    reason = over
-                    break
-                }
-                val n = mic.read(frame)
-                if (n <= 0) { // muted, or the mic failed
-                    reason = WakeClaim.micStopReason(n == RoomMic.MUTED)
-                    break
-                }
-                framesThisMinute.incrementAndGet()
-                lastFrameAt = SystemClock.elapsedRealtime()
-                if (!sendAudio(frame, n)) break
-                val ended = stream.sent(isSpeech(frame, n, e.vad), claims.kept)
-                if (ended != null) {
-                    reason = ended
-                    break
-                }
-            }
+            var n = 0
+            reason = streamQuiet(
+                stream, gate, mutesAtWake,
+                goOn = { running && !inCall && !claims.stopped },
+                kept = { claims.kept },
+                read = {
+                    n = mic.read(frame)
+                    if (n > 0) {
+                        framesThisMinute.incrementAndGet()
+                        lastFrameAt = SystemClock.elapsedRealtime()
+                    }
+                    n
+                },
+                send = { sendAudio(frame, n) },
+                isSpeech = { isSpeech(frame, n, e.vad) },
+            )
         } finally {
             claims.endQuiet()
             update { it.copy(micLive = false) }
@@ -1251,7 +1257,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 RoomClips.chime()
             }
         }
-        if (muted || muteCount.get() != mutesAtWake) {
+        if (muted || gate.mutes != mutesAtWake) {
             // Muted during the acknowledgement: no capture.
             tellStopped(claim, null)
             e.wake.reset()
@@ -1329,6 +1335,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val m = CaptureMachine(utt, CaptureRules(), hints, preSpeech)
         val started = SystemClock.elapsedRealtime()
         fun clock(): Map<String, Int> = mapOf("sat_ms" to (SystemClock.elapsedRealtime() - started).toInt(), "backlog_ms" to 0)
+        // Any Mute from here on ends this capture, one already undone too.
+        val mutes = gate.mutes
         captureMark = responseStarts.get()
         captureClaim = claim
         captureUtt = utt
@@ -1392,9 +1400,21 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 val speech = isSpeech(frame, n, e.vad)
                 val step = m.onFrame(speech)
                 if (step.resumeBefore) send(m.resumePayload(step.resumeFrame, clock()))
-                if (step.sendAudio && !sendAudio(frame, n)) {
-                    captureUtt = null
-                    return CaptureOutcome.DROPPED
+                if (step.sendAudio) {
+                    when (gate.send(mutes) { sendAudio(frame, n) }) {
+                        MicSend.SENT -> Unit
+                        // Muted while the read blocked: this frame stays here.
+                        MicSend.MUTED -> {
+                            Log.i(TAG, "muted mid-capture: turn cancelled")
+                            captureUtt = null
+                            tellStopped(claim, utt)
+                            return CaptureOutcome.CANCELLED
+                        }
+                        MicSend.FAILED -> {
+                            captureUtt = null
+                            return CaptureOutcome.DROPPED
+                        }
+                    }
                 }
                 if (step.pauseAfter) send(m.pausePayload(ack, clock()))
                 if (step.abandoned) {
@@ -1474,10 +1494,11 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
      *  ("hey jarvis, hang up"; any of the room's words), else null. One
      *  chunk over the word's threshold is enough here, as on a Pi: the wake
      *  gate's patience and cooldown are the main wake loop's only. */
-    private fun callFrame(frame: ShortArray, n: Int, e: Ears?): Heard? {
+    private fun callFrame(frame: ShortArray, n: Int, e: Ears?, mutes: Int): Heard? {
         if (phase != Phase.CALL) setPhase(Phase.CALL)
+        // Muted while the read blocked: not relayed, and no wake word in it.
+        if (gate.send(mutes) { sendAudio(frame, n) } == MicSend.MUTED) return null
         update { if (!it.micLive) it.copy(micLive = true) else it }
-        sendAudio(frame, n)
         if (e == null) return null
         val scores = e.wake.accept(frame, n) ?: return null
         val g = wakeGates(e)
@@ -1655,4 +1676,35 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             return if (rms <= 0.0) -120.0 else 20 * log10(rms)
         }
     }
+}
+
+/**
+ * A quiet stream's read-and-send loop: why it ended (`quiet_end`'s reason,
+ * before [WakeClaim.quietReason]). Outside the engine so it runs without a
+ * phone. [since] is [MicSendGate.mutes] as it was at the wake, so a Mute at
+ * any point after it sends nothing more.
+ */
+internal fun streamQuiet(
+    stream: QuietStream,
+    gate: MicSendGate,
+    since: Int,
+    goOn: () -> Boolean,
+    kept: () -> Boolean,
+    read: () -> Int,
+    send: () -> Boolean,
+    isSpeech: () -> Boolean,
+): String {
+    while (goOn()) {
+        stream.due(kept())?.let { return it }
+        val n = read()
+        // Muted, or the mic failed.
+        if (n <= 0) return WakeClaim.micStopReason(n == RoomMic.MUTED)
+        when (gate.send(since, send)) {
+            MicSend.SENT -> Unit
+            MicSend.MUTED -> return WakeClaim.MUTED
+            MicSend.FAILED -> break
+        }
+        stream.sent(isSpeech(), kept())?.let { return it }
+    }
+    return WakeClaim.STOPPED
 }
