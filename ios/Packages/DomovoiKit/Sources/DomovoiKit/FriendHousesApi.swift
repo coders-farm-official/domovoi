@@ -76,6 +76,16 @@ public struct FhStatus: Equatable, Sendable, Decodable {
     /// removals sends `notices` (newest first) and the same newest as
     /// `notice`; an older one sends only `notice`. Dismissing clears them all.
     public let notice: FhNotice?
+    /// Every notice not yet dismissed, newest first (at most 10 are kept,
+    /// 20 read); empty from a server that sends only `notice`.
+    public let notices: [FhNotice]
+
+    /// A key that changes with each "unfriended" notice, wherever it sits in
+    /// the list: the friends are read again when it does. Nil without one.
+    public var unfriendedKey: String? {
+        (notices.first { $0.kind == FhNotice.unfriended } ?? notice.flatMap { $0.kind == FhNotice.unfriended ? $0 : nil })
+            .map { "\($0.at ?? "")|\($0.text)" }
+    }
 
     public init(
         status: String = "",
@@ -84,7 +94,8 @@ public struct FhStatus: Equatable, Sendable, Decodable {
         unread: Int = 0,
         changes: [FhChange]? = nil,
         sharesUnread: FhSharesUnread? = nil,
-        notice: FhNotice? = nil
+        notice: FhNotice? = nil,
+        notices: [FhNotice] = []
     ) {
         self.status = status
         self.detail = detail
@@ -92,7 +103,8 @@ public struct FhStatus: Equatable, Sendable, Decodable {
         self.unread = unread
         self.changes = changes
         self.sharesUnread = sharesUnread
-        self.notice = notice
+        self.notice = notice ?? notices.first
+        self.notices = notices
     }
 
     enum CodingKeys: String, CodingKey {
@@ -109,7 +121,9 @@ public struct FhStatus: Equatable, Sendable, Decodable {
         unread = c.fhOptional(Int.self, .unread) ?? 0
         changes = c.fhOptional([FhMaybe<FhChange>].self, .changes).map { $0.compactMap(\.value) }
         sharesUnread = c.fhOptional(FhSharesUnread.self, .sharesUnread)
-        let many = (c.fhOptional([FhMaybe<FhNotice>].self, .notices) ?? []).compactMap(\.value).filter { !fhBlank($0.text) }
+        let many = (c.fhOptional([FhMaybe<FhNotice>].self, .notices) ?? []).prefix(20)
+            .compactMap(\.value).filter { !fhBlank($0.text) }
+        notices = Array(many)
         notice = many.first ?? c.fhOptional(FhNotice.self, .notice).flatMap { fhBlank($0.text) ? nil : $0 }
     }
 }

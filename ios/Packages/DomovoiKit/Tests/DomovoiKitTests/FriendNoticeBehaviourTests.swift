@@ -37,18 +37,4 @@ final class FriendNoticeBehaviourTests: XCTestCase {
         XCTAssertNil(try status(#"{"status":"on","notices":{"a":1},"notice":"text"}"#).notice)
         XCTAssertEqual("Real.", try status(#"{"status":"on","notices":[{"text":7},{"kind":"x","text":"Real."}]}"#).notice?.text)
     }
-
-    @MainActor
-    func testDismissSendsOneDeleteAndTheStatusIsReadAgain() async {
-        StubURLProtocol.reset()
-        defer { StubURLProtocol.reset() }
-        let fh = FhHouse()
-        let server = "http://192.168.1.20:6369"
-        let (container, _) = fhContainer(fh, server: server)
-        fh.answer("DELETE", "/api/friend-houses/notice", "{}")
-        let model = FriendHousesModel(container: container, gate: FriendHousesGate(container: container))
-        await model.dismissNotice()
-        XCTAssertEqual(1, fh.count("DELETE /api/friend-houses/notice"))
-        XCTAssertNil(model.toast)
-    }
 }

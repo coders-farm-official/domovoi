@@ -280,7 +280,7 @@ struct FhTabContent: View {
         case .shares:
             FhSharesList(shares: fh.shares, onToast: { model.showToast($0) }) { model.navigate(.photos) }
         case .connections:
-            FhConnectionsTab(model: model, onChanged: { Task { await fh.readAll() } })
+            FhConnectionsTab(model: model, onChanged: { Task { await fh.readAll() } }, reloadKey: fh.status?.unfriendedKey)
         }
     }
 }
