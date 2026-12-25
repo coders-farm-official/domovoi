@@ -66,10 +66,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   admin dismisses it. Turning things on still needs the save.
 * **The memory extractor switch** (Settings → Advanced → Workers) applies at <!-- manual: notes -->
   once; it used to need a restart.
+* **A friend who never finished connecting is dropped after two weeks away.** <!-- manual: talk -->
+  If their house hasn't confirmed the friendship and can't be found for more
+  than 14 days while yours is working, it comes off your friends with a note.
+  You can simply ask them again when they're back, with a new friend file.
+
 * **Friendships that were never completed are cleared up.** If you accept a <!-- manual: talk -->
   request the other house has since taken back, or that expired, your house
-  notices it can't deliver the answer (3 days if refused, 14 if their house is
-  silent), takes them off your friends and says why. Declining a second request
+  notices (their house no longer lets yours in on 3 different days, or there
+  is no trace of it on 14, counting only days your house was on and its
+  connection worked), takes them off your friends and says why. A new request from them is never removed by this,
+  or by an old "removed you" message that arrives late. Declining a second request
   from a house you accepted but never heard from removes them too. **Block**
   always works at once, and a removal that fails leaves your shares with that
   house as they were. Two houses can still disagree if the other one runs an

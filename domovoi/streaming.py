@@ -232,8 +232,8 @@ Client → Server
                            detected an unusably-loud capture and bailed.
                            Server should respond with a stock apology TTS
                            rather than transcribing the audio buffer.
-  text  problem_report     {"type":"problem_report","events":[{"at":epoch_s,
-                            "code":...}, ...]} — only when `ready.features`
+  text  problem_report     {"type":"problem_report","events":[{"id":n,
+                            "at":epoch_s,"code":...}, ...]} — only when `ready.features`
                            lists "problem_report": the satellite's own red
                            lights, codes from a closed list
                            (domovoi/link_history.py SATELLITE_WORDS)
@@ -554,6 +554,9 @@ Server → Client
                            "we're done", "end the chat").
   text  chat_end           {"type":"chat_end","reason":...} — exit chat mode,
                            restore the wake-word loop. Mirrors dropin_end.
+  text  problem_ack        {"type":"problem_ack","ids":[n,...]} — the
+                           `problem_report` entries the house stored (or
+                           can never store): the satellite deletes only those
   text  error              {"type":"error","message":...,"reason"?:...}
                            — `reason:"pairing_rejected"` when the hello's
                            pairing check refused the socket;
@@ -5139,9 +5142,10 @@ class StreamSession:
             # The satellite's own problems since it last could say (only
             # because `ready.features` lists it). Never answered.
             if self._health_frame_allowed(t) and getattr(self, "_ready_sent", False):
-                link_history.record_report(
+                link_history.start_report(
                     self.ws.app, self.satellite_id, ctrl.get("events"),
-                    family=link_history.address_family(self.ws))
+                    family=link_history.address_family(self.ws),
+                    acknowledge=self._ack_problems)
             return
         if t == "wifi_status":
             # Periodic self-report from the Pi's WiFiWatcher (~every
@@ -5279,10 +5283,15 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
-            if getattr(self, "_ready_sent", False):
-                # Its light is red until the apology starts.
-                link_history.record_report(
-                    self.ws.app, self.satellite_id, [{"code": "too_loud"}],
+            if (getattr(self, "_ready_sent", False)
+                    and time.monotonic() - getattr(self, "_too_loud_noted", -60.0) >= 60.0):
+                # Its light is red until the apology starts. Once a minute:
+                # a loud room must not push the other problems out.
+                self._too_loud_noted = time.monotonic()
+                link_history.record(
+                    self.ws.app, self.satellite_id, kind="error", reason="too_loud",
+                    after_ready=self.token_authenticated,
+                    connected_since=self._connected_at, version=None,
                     family=link_history.address_family(self.ws))
             if self._timer_took_capture and not self.utterance_active:
                 # The capture a timer dropped, ending as too noisy (the
@@ -9917,14 +9926,25 @@ class StreamSession:
         task.add_done_callback(_ANNOUNCE_MUSIC_RESTARTS.discard)
 
     def _note_close(self, close_code: int | None) -> None:
-        """Keep when and why this socket closed (link_history)."""
-        link_history.note_close(
-            self.ws.app, self.satellite_id, close_code,
-            replaced=room_devices.registry(self.ws.app).satellites.get(
-                self.satellite_id) not in (self, None),
-            connected_since=self._connected_at,
-            version=getattr(self, "_said_version", None),
-            family=link_history.address_family(self.ws))
+        """Keep when and why this socket closed (link_history). Never
+        raises: the teardown after it (the turn's cancel) must run."""
+        try:
+            link_history.note_close(
+                self.ws.app, self.satellite_id, close_code,
+                replaced=room_devices.registry(self.ws.app).satellites.get(
+                    self.satellite_id) not in (self, None),
+                connected_since=self._connected_at,
+                version=getattr(self, "_said_version", None),
+                family=link_history.address_family(self.ws),
+                verified=self.token_authenticated)
+        except Exception as e:  # noqa: BLE001
+            log.warning("ws %s: the close was not recorded: %s",
+                        self.satellite_id, type(e).__name__)
+
+    async def _ack_problems(self, ids: list[int]) -> None:
+        """The satellite's own problems the house now has: it may delete
+        them."""
+        await self._safe_send_text({"type": "problem_ack", "ids": ids})
 
     def _note_error(self, payload: dict[str, Any]) -> None:
         """Keep an `error` this device is being sent (link_history), so a
@@ -9934,7 +9954,8 @@ class StreamSession:
         try:
             link_history.record(
                 self.ws.app, self.satellite_id, kind="error",
-                reason=link_history.error_code(payload, hint), after_ready=ready,
+                reason=link_history.error_code(payload, hint),
+                after_ready=ready and bool(getattr(self, "token_authenticated", False)),
                 connected_since=self._connected_at if ready else None,
                 version=getattr(self, "_said_version", None) if ready else None,
                 family=link_history.address_family(self.ws))

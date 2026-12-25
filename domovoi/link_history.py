@@ -2,7 +2,8 @@
 its voice socket last closed, what went wrong lately, and whether its music
 plays in step with the room.
 
-Closes and the `error` frames the house sends are kept in
+Closes, the `error` frames the house sends and the problems a satellite
+reports itself are kept in
 ``satellite_link_events`` (V131), so they survive a restart: per satellite
 the last :data:`KEEP` of each, nothing older than :data:`KEEP_DAYS` days.
 What is stored is the time, a code from the lists below, how long the
@@ -11,6 +12,12 @@ over IPv4 or IPv6. The words shown are fixed sentences chosen from codes:
 no message text is kept (an exception's text can hold what was said). The
 one string a device chooses is its version label, kept only for a
 connection the house accepted, in the shape ``streaming`` allows it.
+
+The column ``after_ready`` means the house can vouch for who it was: the
+connection was accepted AND proved its pairing key. Everything else (a
+refusal before `ready`, a session without a key) is marked unverified, kept
+apart, one row per reason for errors, and never the headline while a
+verified one exists.
 """
 
 from __future__ import annotations
@@ -57,15 +64,28 @@ _AUDIO_REFUSALS = {
 #: Kept per satellite: this many closes and this many errors.
 KEEP = 20
 KEEP_DAYS = 30
-#: A connected satellite's events wait per satellite and kind, the newest
-#: :data:`KEEP` of each (the table keeps no more), and one writer takes them
-#: in turns: a burst loses only what the table would have pruned, and one
-#: satellite's flood takes nothing from another's. Past this many such
-#: queues a new one is refused. Refusals before `ready` (anyone on the
-#: network can cause them) have their own, smaller allowance.
+#: A connected satellite's events wait per satellite and kind, at most
+#: :data:`KEEP` of each, the newest by event time (what the table itself
+#: would keep of them), and one writer takes the queues in turns: one
+#: satellite's flood takes nothing from another's. Refusals before `ready`
+#: (anyone on the network can cause them) have their own, smaller allowance.
+#:
+#: Queues for names not read from the house's satellites are limited to this
+#: many (with strict pairing off anyone can bring a new name to `ready`); the
+#: oldest of them makes room. A satellite the house has is never refused.
 MAX_QUEUES = 200
+#: A failed write is tried once more after this long, then dropped.
+RETRY_AFTER_S = 0.5
+#: A dropped write is warned about this often at most (a database that is
+#: down would otherwise fill the log).
+WARN_EVERY_S = 60.0
+#: Unverified events of a satellite the house has wait in its own few
+#: places, which no other name can take. The shared cap is for the moment
+#: before the house's names have been read.
 MAX_PENDING_REFUSALS = 20
 MAX_PENDING_REFUSALS_PER_SATELLITE = 3
+#: How often the names the house has are read again (a new satellite).
+KNOWN_REFRESH_S = 30.0
 #: A refusal repeated for one satellite is written this often at most; what
 #: arrives meanwhile is counted into the one waiting.
 REFUSAL_GAP_S = 5.0
@@ -124,48 +144,129 @@ SATELLITE_WORDS = {
     "startup_failed": "it couldn't start up properly",
     "wifi_join_failed": "it couldn't join the Wi-Fi network",
 }
+#: Kept after a code whose time came from a clock that was wrong.
+CLOCK_MARK = ":clock"
 #: One satellite's own problems taken in :data:`REPORT_WINDOW_S`.
 REPORT_MAX = 30
 REPORT_WINDOW_S = 600.0
 
 
-def record_report(app: Any, satellite_id: str, events: Any, *,
-                  family: str | None = None) -> int:
-    """A satellite's own problems (`problem_report`, or a `noisy_capture`
-    the house saw): only codes from :data:`SATELLITE_WORDS` and a time, a
-    limited number per satellite. Returns how many were taken. Never
-    raises."""
-    taken = 0
+def _check_report(app: Any, satellite_id: str, events: Any,
+                  family: str | None) -> tuple[list[dict[str, Any]], list[int]]:
+    """A `problem_report` as (rows to store, ids to acknowledge at once).
+    Only a code from :data:`SATELLITE_WORDS`, a time and the satellite's id
+    for it are read. What can never be stored is acknowledged, so it is not
+    sent for ever; what is over the limit is not, so it stays on the card."""
+    rows: list[dict[str, Any]] = []
+    refused: list[int] = []
+    if not isinstance(events, list):
+        return rows, refused
+    budgets = getattr(app.state, "link_history_reports", None)
+    if budgets is None:
+        budgets = app.state.link_history_reports = {}
+    mono = time.monotonic()
+    recent = [t for t in budgets.get(satellite_id, ()) if mono - t < REPORT_WINDOW_S]
+    budgets[satellite_id] = recent
+    now = datetime.now(timezone.utc).timestamp()
+    for event in events[:KEEP]:
+        if not isinstance(event, dict):
+            continue
+        ident = event.get("id")
+        if type(ident) is not int or not 0 <= ident < 2 ** 53:
+            continue
+        code = event.get("code")
+        if not isinstance(code, str) or code not in SATELLITE_WORDS:
+            refused.append(ident)
+            continue
+        if len(recent) >= REPORT_MAX:
+            break
+        recent.append(mono)
+        at = event.get("at")
+        # A Pi with no network at boot has no clock: keep the problem, with
+        # the time it arrived and a mark. (A NaN fails both comparisons.)
+        sound = (type(at) in (int, float)
+                 and now - KEEP_DAYS * 86400 <= at <= now + 300)
+        rows.append({
+            "satellite_id": satellite_id, "kind": "error",
+            "at": datetime.fromtimestamp(at if sound else now, timezone.utc),
+            "reason": code if sound else code + CLOCK_MARK,
+            "close_code": None, "after_ready": True, "connected_sec": None,
+            "version": None, "family": family, "times": 1,
+            "report": True, "id": ident,
+        })
+    return rows, refused
+
+
+async def take_report(app: Any, satellite_id: str, events: Any, *,
+                      family: str | None = None) -> list[int]:
+    """Store a satellite's own problems, all in one transaction, and return
+    the ids it may now delete: those stored, and those never storable.
+    Reports are written one at a time. Never raises."""
     try:
-        if not isinstance(events, list):
-            return 0
-        budgets = getattr(app.state, "link_history_reports", None)
-        if budgets is None:
-            budgets = app.state.link_history_reports = {}
-        mono = time.monotonic()
-        recent = [t for t in budgets.get(satellite_id, ()) if mono - t < REPORT_WINDOW_S]
-        budgets[satellite_id] = recent
-        now = datetime.now(timezone.utc).timestamp()
-        for event in events[:KEEP]:
-            code = event.get("code") if isinstance(event, dict) else None
-            if not isinstance(code, str) or code not in SATELLITE_WORDS:
-                continue
-            at = event.get("at")
-            if isinstance(at, bool) or not isinstance(at, (int, float)):
-                at = now
-            if at < now - KEEP_DAYS * 86400:
-                continue
-            if not at <= now + 300:  # a wrong clock (or not a number)
-                at = now
-            if len(recent) >= REPORT_MAX:
-                break
-            recent.append(mono)
-            record(app, satellite_id, kind="error", reason=code, after_ready=True,
-                   family=family, at=datetime.fromtimestamp(at, timezone.utc))
-            taken += 1
+        rows, ids = _check_report(app, satellite_id, events, family)
+        if not rows:
+            return ids
+        loop = asyncio.get_running_loop()
+        held = getattr(app.state, "link_history_report_turn", None)
+        if held is None or held[0] is not loop:
+            held = app.state.link_history_report_turn = (loop, asyncio.Lock())
+        async with held[1]:
+            async with asyncio.timeout(_WRITE_TIMEOUT_S):
+                stored = await _store_many(rows)
+        return ids + [r["id"] for r in rows] if stored else ids
+    except Exception as e:  # noqa: BLE001 — not acknowledged: sent again
+        log.debug("link history: report not kept: %s", type(e).__name__)
+        return []
+
+
+def start_report(app: Any, satellite_id: str, events: Any, *, family: str | None,
+                 acknowledge: Any) -> None:
+    """:func:`take_report` in the background, then ``await
+    acknowledge(ids)``. One report per satellite at a time: another that
+    arrives meanwhile is left unanswered, so it comes again."""
+    try:
+        _ensure_state(app.state)
+        reporting = app.state.link_history_reporting
+        if any(t.get_name() == satellite_id for t in reporting):
+            return
+
+        async def _take() -> None:
+            ids = await take_report(app, satellite_id, events, family=family)
+            if ids:
+                await acknowledge(ids)
+
+        _hold(app.state, asyncio.get_running_loop().create_task(_take(), name=satellite_id),
+              reporting)
     except Exception as e:  # noqa: BLE001
-        log.debug("link history: report not taken: %s", type(e).__name__)
-    return taken
+        log.debug("link history: report not started: %s", type(e).__name__)
+
+
+def unknown_attempts(app: Any) -> dict[str, Any] | None:
+    """How often something under a name the house doesn't have was turned
+    away since the server started. Counted, never stored."""
+    seen = getattr(app.state, "link_history_unknown", None)
+    return dict(seen) if seen else None
+
+
+async def load_known(app: Any) -> None:
+    """The names of the satellites the house has."""
+    try:
+        async with session_scope() as s:
+            rows = await s.execute(text("SELECT satellite_id FROM satellites"))
+            app.state.link_history_known = {r[0] for r in rows.all()}
+    except Exception as e:  # noqa: BLE001 — keep what was known
+        log.debug("link history: satellite names unread: %s", type(e).__name__)
+
+
+def _refresh_known(state: Any, app: Any, loop: Any) -> None:
+    task = getattr(state, "link_history_known_task", None)
+    if task is not None and not task.done() and task.get_loop() is loop:
+        return
+    now = time.monotonic()
+    if now - getattr(state, "link_history_known_at", float("-inf")) < KNOWN_REFRESH_S:
+        return
+    state.link_history_known_at = now
+    state.link_history_known_task = loop.create_task(load_known(app))
 
 
 def error_code(payload: dict[str, Any], hint: str | None = None) -> str:
@@ -205,12 +306,7 @@ def record(app: Any, satellite_id: str, *, kind: str, reason: str,
     diagnostic must not break the connection it describes."""
     try:
         state = app.state
-        if not hasattr(state, "link_history_pending"):
-            state.link_history_pending = set()
-            state.link_history_queues = {}
-            state.link_history_refusing = set()
-            state.link_history_waiting = {}
-            state.link_history_written = {}
+        _ensure_state(state)
         event = {
             "satellite_id": str(satellite_id),
             "kind": kind,
@@ -226,21 +322,44 @@ def record(app: Any, satellite_id: str, *, kind: str, reason: str,
         }
         loop = asyncio.get_running_loop()
         if after_ready:
+            _refresh_known(state, app, loop)
             _queue_in_order(state, loop, event)
         else:
+            _refresh_known(state, app, loop)
             _queue_refusal(state, loop, event)
     except Exception as e:  # noqa: BLE001
         log.debug("link history: not recorded: %s", type(e).__name__)
 
 
+def _ensure_state(state: Any) -> None:
+    if not hasattr(state, "link_history_pending"):
+        state.link_history_pending = set()
+        state.link_history_queues = {}
+        state.link_history_refusing = set()
+        state.link_history_reporting = set()
+        state.link_history_waiting = {}
+        state.link_history_written = {}
+
+
+_warned_at = float("-inf")
+
+
 async def _write(event: dict[str, Any]) -> bool:
-    try:
-        async with asyncio.timeout(_WRITE_TIMEOUT_S):
-            return await _store(event)
-    except Exception as e:  # noqa: BLE001
-        log.debug("link history: %s of %s not kept: %s",
-                  event["kind"], event["satellite_id"], type(e).__name__)
-        return False
+    global _warned_at
+    for attempt in (1, 2):
+        try:
+            async with asyncio.timeout(_WRITE_TIMEOUT_S):
+                return await _store(event)
+        except Exception as e:  # noqa: BLE001
+            if attempt == 1:
+                await asyncio.sleep(RETRY_AFTER_S)
+                continue
+            now = time.monotonic()
+            if now - _warned_at >= WARN_EVERY_S:
+                _warned_at = now
+                log.warning("satellite history not kept (%s of %s, tried twice): %s",
+                            event["kind"], event["satellite_id"], type(e).__name__)
+    return False
 
 
 def _hold(state: Any, task: asyncio.Task, group: set) -> None:
@@ -254,10 +373,18 @@ def _queue_in_order(state: Any, loop: Any, event: dict[str, Any]) -> None:
     key = (event["satellite_id"], event["kind"])
     waiting = queues.get(key)
     if waiting is None:
-        if len(queues) >= MAX_QUEUES:
-            return
-        waiting = queues[key] = deque(maxlen=KEEP)
-    waiting.append(event)  # full: the oldest waiting goes
+        known = getattr(state, "link_history_known", None) or ()
+        if key[0] not in known:
+            others = [k for k in queues if k[0] not in known]
+            if len(others) >= MAX_QUEUES:
+                del queues[others[0]]
+        waiting = queues[key] = deque()
+    if len(waiting) >= KEEP:
+        oldest = min(range(len(waiting)), key=lambda i: waiting[i]["at"])
+        if waiting[oldest]["at"] > event["at"]:
+            return  # older than all that wait: the table would prune it
+        del waiting[oldest]
+    waiting.append(event)
     writer = getattr(state, "link_history_writer", None)
     if writer is not None and not writer.done() and writer.get_loop() is loop:
         return
@@ -276,8 +403,17 @@ def _queue_in_order(state: Any, loop: Any, event: dict[str, Any]) -> None:
 
 
 def _queue_refusal(state: Any, loop: Any, event: dict[str, Any]) -> None:
-    """Refusals are written one at a time (each write is a database
-    connection), and each holds its place until it is written."""
+    """Unverified events are written one at a time (each write is a database
+    connection), and each holds its place until it is written. A name the
+    house doesn't have is only counted."""
+    known = getattr(state, "link_history_known", None)
+    if known is not None and event["satellite_id"] not in known:
+        seen = getattr(state, "link_history_unknown", None)
+        state.link_history_unknown = {
+            "count": (seen["count"] if seen else 0) + 1,
+            "last_at": event["at"].isoformat(),
+        }
+        return
     key = (event["satellite_id"], event["kind"], event["reason"])
     waiting = state.link_history_waiting.get(key)
     if waiting is not None:
@@ -285,7 +421,7 @@ def _queue_refusal(state: Any, loop: Any, event: dict[str, Any]) -> None:
         waiting["at"], waiting["family"] = event["at"], event["family"]
         return
     refusing = state.link_history_refusing
-    if len(refusing) >= MAX_PENDING_REFUSALS or sum(
+    if (known is None and len(refusing) >= MAX_PENDING_REFUSALS) or sum(
             t.get_name() == key[0] for t in refusing) >= MAX_PENDING_REFUSALS_PER_SATELLITE:
         return
     state.link_history_waiting[key] = event
@@ -321,37 +457,64 @@ async def drain(app: Any, timeout: float = 2.0) -> None:
 
 
 async def _store(event: dict[str, Any]) -> bool:
-    cutoff = event["at"] - timedelta(days=KEEP_DAYS)
+    return await _store_many([event])
+
+
+async def _store_many(events: list[dict[str, Any]]) -> bool:
+    """One satellite's events in one transaction. False: the house has no
+    such satellite, and nothing was stored."""
     async with session_scope() as s:
         # Only a satellite the house has: a made-up name stores nothing.
         known = await s.execute(
             text("SELECT 1 FROM satellites WHERE satellite_id = :satellite_id"),
-            event,
+            events[0],
         )
         if known.first() is None:
             return False
-        repeated = None
-        if not event["after_ready"]:
-            repeated = (await s.execute(text(
-                "UPDATE satellite_link_events SET repeats = repeats + :times, at = :at, "
-                "address_family = :family "
-                "WHERE satellite_id = :satellite_id AND kind = :kind AND reason = :reason "
-                "AND NOT after_ready RETURNING id"), event)).first()
-        if repeated is None:
-            await s.execute(text(
-                "INSERT INTO satellite_link_events (satellite_id, kind, at, reason, "
-                "close_code, after_ready, connected_sec, version, address_family, repeats) VALUES "
-                "(:satellite_id, :kind, :at, :reason, :close_code, :after_ready, "
-                ":connected_sec, :version, :family, :times)"), event)
+        for event in events:
+            await _put(s, event)
+        now = datetime.now(timezone.utc)
         await s.execute(text("DELETE FROM satellite_link_events WHERE at < :cutoff"),
-                        {"cutoff": cutoff})
-        await s.execute(text(
-            "DELETE FROM satellite_link_events WHERE satellite_id = :satellite_id "
-            "AND kind = :kind AND after_ready = :after_ready AND id NOT IN ("
-            "SELECT id FROM satellite_link_events WHERE satellite_id = :satellite_id "
-            "AND kind = :kind AND after_ready = :after_ready "
-            "ORDER BY at DESC, id DESC LIMIT :keep)"), {**event, "keep": KEEP})
+                        {"cutoff": now - timedelta(days=KEEP_DAYS)})
+        for kind, after_ready in sorted({(e["kind"], e["after_ready"]) for e in events}):
+            await s.execute(text(
+                "DELETE FROM satellite_link_events WHERE satellite_id = :satellite_id "
+                "AND kind = :kind AND after_ready = :after_ready AND id NOT IN ("
+                "SELECT id FROM satellite_link_events WHERE satellite_id = :satellite_id "
+                "AND kind = :kind AND after_ready = :after_ready "
+                "ORDER BY at DESC, id DESC LIMIT :keep)"),
+                {"satellite_id": events[0]["satellite_id"], "kind": kind,
+                 "after_ready": after_ready, "keep": KEEP})
     return True
+
+
+async def _put(s: Any, event: dict[str, Any]) -> None:
+    same = ("WHERE satellite_id = :satellite_id AND kind = :kind AND reason = :reason "
+            "AND after_ready = :after_ready")
+    if event.get("report"):
+        if event["reason"].endswith(CLOCK_MARK):
+            # Its time is the arrival's, so a report sent again (a lost
+            # acknowledgement) is counted into the one just stored.
+            again = await s.execute(text(
+                f"UPDATE satellite_link_events SET repeats = repeats + 1 {same} "
+                "AND at >= :since RETURNING id"),
+                {**event, "since": event["at"] - timedelta(minutes=60)})
+        else:
+            again = await s.execute(text(
+                f"SELECT 1 FROM satellite_link_events {same} AND at = :at"), event)
+        if again.first() is not None:
+            return
+    elif not event["after_ready"] and event["kind"] == "error":
+        again = await s.execute(text(
+            "UPDATE satellite_link_events SET repeats = repeats + :times, at = :at, "
+            f"address_family = :family {same} RETURNING id"), event)
+        if again.first() is not None:
+            return
+    await s.execute(text(
+        "INSERT INTO satellite_link_events (satellite_id, kind, at, reason, "
+        "close_code, after_ready, connected_sec, version, address_family, repeats) VALUES "
+        "(:satellite_id, :kind, :at, :reason, :close_code, :after_ready, "
+        ":connected_sec, :version, :family, :times)"), event)
 
 
 def _close_label(reason: str, code: int | None) -> str:
@@ -361,20 +524,24 @@ def _close_label(reason: str, code: int | None) -> str:
 
 
 def _entry(row: Any) -> dict[str, Any]:
+    reason, mark, _ = row["reason"].partition(CLOCK_MARK)
     if row["kind"] == "close":
-        label = _close_label(row["reason"], row["close_code"])
+        label = _close_label(reason, row["close_code"])
     else:
-        label = (ERROR_WORDS.get(row["reason"]) or SATELLITE_WORDS.get(row["reason"])
+        label = (ERROR_WORDS.get(reason) or SATELLITE_WORDS.get(reason)
                  or ERROR_WORDS["other"])
-        if not row["after_ready"]:
-            label += ", while connecting (unverified device)"
+    if not row["after_ready"]:
+        label += (", while connecting (unverified device)" if row["connected_sec"] is None
+                  else " (unverified device)")
+    if mark:
+        label += " (the satellite's clock was wrong: this is when it was sent)"
     return {
         "at": row["at"].astimezone(timezone.utc).isoformat(),
-        "reason": row["reason"],
+        "reason": reason,
         "code": row["close_code"],
         "label": label,
         "times": row["repeats"],
-        "before_ready": not row["after_ready"],
+        "unverified": not row["after_ready"],
         "connected_sec": row["connected_sec"],
         "version": row["version"],
         "address_family": row["address_family"],
@@ -383,8 +550,8 @@ def _entry(row: Any) -> dict[str, Any]:
 
 async def history(s: Any, satellite_id: str) -> dict[str, Any]:
     """One satellite's kept closes and errors, newest first, and
-    ``last_problem``: the newest error of a connection the house accepted,
-    else the newest refusal (anyone can cause those), else None."""
+    ``last_problem``: the newest verified error, else the newest unverified
+    one (anyone can cause those), else None."""
     rows = (await s.execute(text(
         "SELECT kind, at, reason, close_code, connected_sec, version, "
         "address_family, repeats, after_ready FROM satellite_link_events "
@@ -395,7 +562,7 @@ async def history(s: Any, satellite_id: str) -> dict[str, Any]:
     errors = [_entry(r) for r in rows if r["kind"] == "error"]
     return {
         "satellite_id": satellite_id,
-        "last_problem": next((e for e in errors if not e["before_ready"]),
+        "last_problem": next((e for e in errors if not e["unverified"]),
                              errors[0] if errors else None),
         "errors": errors,
         "closes": [_entry(r) for r in rows if r["kind"] == "close"],
@@ -410,7 +577,7 @@ async def stored_last_closes() -> dict[str, dict[str, Any]]:
             rows = (await s.execute(text(
                 "SELECT DISTINCT ON (satellite_id) satellite_id, at, reason, close_code "
                 "FROM satellite_link_events WHERE kind = 'close' AND at >= :cutoff "
-                "ORDER BY satellite_id, at DESC, id DESC"),
+                "ORDER BY satellite_id, after_ready DESC, at DESC, id DESC"),
                 {"cutoff": datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)},
             )).mappings().all()
     except Exception as e:  # noqa: BLE001
@@ -448,20 +615,21 @@ async def bounded_player_setup(ensure_room: Any, room_id: str,
 
 def note_close(app: Any, satellite_id: str, code: int | None, *, replaced: bool = False,
                connected_since: float | None = None, version: str | None = None,
-               family: str | None = None) -> None:
+               family: str | None = None, verified: bool = True) -> None:
     """Keep when and why this satellite's voice socket last closed."""
     store = getattr(app.state, "satellite_last_close", None)
     if store is None:
         store = app.state.satellite_last_close = {}
     reason = "replaced" if replaced else "closed"
     why = _close_label(reason, code)
-    store[satellite_id] = {
-        "at": datetime.now(timezone.utc).isoformat(),
-        "code": code if isinstance(code, int) else None,
-        "label": why,
-    }
+    if verified:  # anyone can close a connection under this name
+        store[satellite_id] = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "code": code if isinstance(code, int) else None,
+            "label": why,
+        }
     log.info("ws %s closed (code %s): %s", satellite_id, code, why)
-    record(app, satellite_id, kind="close", reason=reason, after_ready=True,
+    record(app, satellite_id, kind="close", reason=reason, after_ready=verified,
            close_code=code, connected_since=connected_since, version=version,
            family=family)
 

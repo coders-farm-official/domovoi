@@ -2138,10 +2138,9 @@ def handle_event(event: dict) -> None:
 
 
 async def _accept_and_answer(event: dict) -> None:
-    """An ``accepted`` event: handled, then the listener is told whether to
-    send ACCEPT_OK. Only a failure says no (the accepting house tries
-    again); an accept that is a repeat, or that this house drops on
-    purpose, is answered "stored" so it isn't sent for ever."""
+    """An ``accepted`` event: handled, then the listener is told what to
+    answer: ACCEPT_OK (stored, or a repeat), ACCEPT_NO (this house won't
+    have it), or nothing (a failure: the accepting house tries again)."""
     from domovoi.friend_houses import friending
 
     accept_id = str(event.get("id", ""))
@@ -2159,7 +2158,10 @@ async def _accept_and_answer(event: dict) -> None:
         done = await friending.on_accepted(event, settled=lambda: answer(True))
     except Exception:  # noqa: BLE001 — not acknowledged: the accepting house tries again
         log.exception("Friend Houses: handling an accept failed")
-    await answer(done)
+    if done is friending.DECLINED and valid and not answered:
+        answered = True
+        await _answer_listener(f"declined {accept_id}")
+    await answer(bool(done))
 
 
 async def _store_and_answer(event: dict, *, share: bool = False, unfriend: bool = False) -> None:

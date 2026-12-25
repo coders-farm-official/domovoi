@@ -3031,7 +3031,8 @@ const SatProblems = ({ satelliteId }) => {
   const last = data.last_problem;
   const errors = data.errors || [];
   const closes = data.closes || [];
-  if (!errors.length && !closes.length) return null;
+  const unknown = data.unknown_attempts;
+  if (!errors.length && !closes.length && !unknown) return null;
   const lines = (title, list) => list.length > 0 && (
     <>
       <div style={{ marginTop: 6, color: 'var(--fg-muted)' }}>{title}</div>
@@ -3059,6 +3060,12 @@ const SatProblems = ({ satelliteId }) => {
           <summary>details</summary>
           {lines('Problems', errors)}
           {lines('Disconnects', closes)}
+          {unknown && (
+            <div style={{ marginTop: 6, color: 'var(--fg-muted)' }}>
+              Unknown devices tried to connect: {unknown.count} {unknown.count === 1 ? 'time' : 'times'},
+              {' '}last {relTime(unknown.last_at)}.
+            </div>
+          )}
         </details>
       </div>
     </>

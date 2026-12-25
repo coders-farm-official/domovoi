@@ -39,6 +39,7 @@ async def _setup(fh, monkeypatch) -> SimpleNamespace:
         await s.execute(text("TRUNCATE friend_houses_requests, friend_houses_invites, friend_houses_goodbyes, "
                              "friend_houses_ended, friend_houses_blocked"))
     fake = SimpleNamespace(reconcile=reconcile, apply_soon=apply_soon, move_to_new_address=reconcile,
+                           tor_wanted=lambda: False, shard_onions=dict,
                            schedule_deliveries=lambda: None, spawn=lambda c, n: c.close(),
                            write_listener_files=reconcile)
     for module in (fr, blocking, shared_lists, messages):

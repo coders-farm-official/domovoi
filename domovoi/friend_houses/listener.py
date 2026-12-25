@@ -270,6 +270,8 @@ class Answer:
     stored: bool
     reason: fs.Nack = fs.Nack.UNAVAILABLE
     retry_after: int = UNANSWERED_RETRY_SEC
+    #: Core said no (an accept it won't have): its own line, never a silence.
+    declined: bool = False
 
 
 @dataclass
@@ -407,7 +409,9 @@ class State:
         """One line from core on stdin: ``stored <hex>``, ``refused <hex>``
         or ``refused <hex> <reason> <secs>`` (plugin mail)."""
         parts = line.strip().split()
-        if len(parts) not in (2, 4) or parts[0] not in ("stored", "refused"):
+        if len(parts) not in (2, 4) or parts[0] not in ("stored", "refused", "declined"):
+            return
+        if parts[0] == "declined" and len(parts) != 2:
             return
         if len(parts) == 4 and (parts[0] != "refused" or parts[2] not in _REASONS
                                 or not parts[3].isdigit() or len(parts[3]) > 6):
@@ -421,6 +425,8 @@ class State:
             return
         if parts[0] == "stored":
             fut.set_result(Answer(True))
+        elif parts[0] == "declined":
+            fut.set_result(Answer(False, declined=True))
         elif len(parts) == 4:
             fut.set_result(Answer(False, _REASONS[parts[2]], int(parts[3])))
         else:
@@ -840,12 +846,15 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                     accept_id = accept_event_id(house_key, body)
                     emit("accepted", house=house, statement=sess.peer.statement.to_bytes().hex(),
                          reach_private=body.hex(), id=accept_id.hex())
-                    stored = (await state.answer_for(accept_id)).stored
+                    answer = await state.answer_for(accept_id)
                     log.info("an accept from %s: %s (%s)", house[:8],
-                             "core stored it" if stored else "core didn't confirm it; the house tries again",
+                             "core stored it" if answer.stored else "core turned it down" if answer.declined
+                             else "core didn't confirm it; the house tries again",
                              _progress_words(progress, opened))
-                    if stored:
+                    if answer.stored:
                         await sess.send(fs.Kind.ACCEPT_OK)
+                    elif answer.declined:
+                        await sess.send(fs.Kind.ACCEPT_NO)
                 break  # one accept per connection (R6 FH-3); over the event limit it's logged once an hour
             elif kind is fs.Kind.BYE:
                 break
