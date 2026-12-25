@@ -102,6 +102,8 @@ _ONLINE_CHECK_OFFER_NO_MIC = "To have me check that online, wake me and say yes.
 #: loud, never silence and never a fake success). Short and honest: no
 #: handler or plugin name and no exception text, which go to the log.
 TURN_FAILED_TEXT = "Sorry, that didn't work."
+#: Said in place of a reply that couldn't be checked before being spoken.
+UNSAYABLE_TEXT = "Sorry, I can't say that one."
 
 # Said when a voice turn has waited interim.INTERIM_AFTER_SEC for a model's
 # answer: "getting ready" only when the model wasn't loaded (a load is ~54 s
@@ -880,7 +882,7 @@ async def _reply_without_wake_phrases(text: str) -> str:
         return messages.speakable(text, await messages.wake_phrases())
     except Exception as e:  # noqa: BLE001 — never said unfiltered
         log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
-        return "Done."
+        return UNSAYABLE_TEXT  # never unfiltered, and no claim about what happened
 
 
 def tool_action_offered(handler: Any, args: Any) -> bool:

@@ -1012,14 +1012,16 @@ _LEFT_OUT = "[an earlier answer about photos or attachments, left out]"
 
 
 def _house_model(name: str) -> bool:
-    """Whether ``name`` is one of the house's own models, however Ollama lets
-    it be written ("x", "x:latest", "library/x", "registry.ollama.ai/library/x")."""
+    """Whether ``name`` is a model the house already answers chats with,
+    however Ollama lets it be written ("x", "x:latest", "library/x",
+    "registry.ollama.ai/library/x"). The tool model alone isn't one: it is
+    only given the words of commands, never a chat's history."""
 
     def named(model: str) -> str:
         short = model.strip().lower().removeprefix("registry.ollama.ai/").removeprefix("library/")
         return short.removesuffix(":latest")
 
-    return named(name) in {named(llm_endpoint.model(r)) for r in ("qa", "tool", "vision")}
+    return named(name) in {named(llm_endpoint.model(r)) for r in ("qa", "vision")}
 
 
 async def _thread_has_attachments(thread_id: int) -> bool:
@@ -1544,7 +1546,7 @@ async def _picked_model_refusal(model: str | None) -> JSONResponse | None:
             "detail": model_place.INTERNET_OFF_LINE, "code": "model_internet_off"})
     return JSONResponse(status_code=409, content={
         "detail": (f"{name} isn't one of this house's models, and it runs on the internet or Domovoi can't "
-                   "tell that it doesn't. An admin can add it in Settings → Chat & AI → Models."),
+                   "tell that it doesn't. Only an admin changes the house's models, in Settings → Chat & AI → Models."),
         "code": "model_not_added"})
 
 

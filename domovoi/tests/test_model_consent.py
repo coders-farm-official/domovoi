@@ -649,3 +649,27 @@ async def test_a_reply_to_a_remote_call_carries_no_wake_phrase(house, monkeypatc
     reply = await say(LOOSE)
     assert "drop in on the kitchen" in reply.text
     assert "domovoi" not in reply.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_the_houses_tool_model_alone_cannot_be_picked_for_a_chat(monkeypatch) -> None:
+    from web.backend.api import chat
+
+    monkeypatch.setattr(settings, "ollama_tool_model", CLOUD)
+    answer = await chat._picked_model_refusal(CLOUD)
+    assert answer.status_code == 409 and b"model_not_added" in answer.body
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)  # it answers chats too
+    assert await chat._picked_model_refusal(CLOUD) is None
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_cannot_be_filtered_claims_nothing(monkeypatch) -> None:
+    from domovoi.friend_houses import messages
+
+    async def broken():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(messages, "wake_phrases", broken)
+    said = await router_mod._reply_without_wake_phrases("I didn't find domovoi drop in.")
+    assert said == router_mod.UNSAYABLE_TEXT
+    assert "Done" not in said and "domovoi" not in said.lower()
