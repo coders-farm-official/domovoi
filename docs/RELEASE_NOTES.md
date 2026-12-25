@@ -9,6 +9,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
+  card on Home and on Music has a **Listen along** button, the same as in the
+  phone apps: this browser plays what the room plays, while the room keeps
+  playing, with the room's lyrics timed to what you hear. **Leave** stops it here only. Previous, pause and next in the bar
+  act on the room, as on the phones. It's for paired browsers, not guests,
+  and isn't offered on a dashboard opened over https.
+
 * **A command you mute during a drop-in stays in your room.** If you said <!-- manual: none (nothing to do differently; mute already means mute) -->
   something to Domovoi during a call and muted or cancelled it, a split second
   of it could still play in the other room. The server now drops that last bit
