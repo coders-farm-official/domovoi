@@ -368,7 +368,8 @@ neither is one the server has already ended. The frame:
 `utt` is sent once `utterance_start` has gone, `claim` when the wake was
 claimed; either may be alone. With neither (a wake given up before its
 capture, nothing claimed) the server only brings back what the wake paused.
-Nothing is transcribed or answered.
+Nothing of it is answered, kept or used (early speech recognition may have
+decoded its start in memory).
 
 **Mute and quiet streams.** A call that opens on a quiet device ends its
 stream with `reason: "call"`, used like `"muted"`. A device muted while or
@@ -395,6 +396,13 @@ still answered when its `utterance_end` comes (a bare `response_end`).
 **A server without `capture_cancel`** is sent nothing for a cancelled
 capture: it drops it at the next `utterance_start`. It ignores the `muted`
 reason, so a muted quiet stream it had already picked is still used.
+
+**A late start from a device that doesn't claim.** Such a device may play
+its greeting (up to 4 s) before `utterance_start`, after another device's
+command has already ended. Its `wake_ms` says when it heard the wake: heard
+before that capture ended (give or take 0.25 s), the start is dropped as a
+duplicate (`end_capture`, then `ignored`) and the answer goes on. A wake heard
+after it is a new one and interrupts the answer as ever.
 
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —

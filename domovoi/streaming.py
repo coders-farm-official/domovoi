@@ -134,7 +134,7 @@ Client → Server
                            the device stopped a capture it owns (muted) and
                            sends no `utterance_end`. `utt`: the capture it had
                            started; `claim`: the turn it owns. Either may be
-                           alone. Nothing is transcribed or answered.
+                           alone. Nothing of it is answered, kept or used.
   text  utterance_start    {"type":"utterance_start","trigger":"wake_word"|"barge_in"|"push_to_talk"|"followup"|"wake_clip",
                             "utt":N,"backlog_ms":N,"wake_ms":N,"wake_score":F,"wake_word":...,"claim":N}
                            — `claim` (1.5.0): the claim this owner capture
@@ -3502,7 +3502,7 @@ class StreamSession:
         received_at = time.perf_counter()
         self.utterance_active = False
         # The turn's capture is over here, before any `utterance_end`.
-        wake_claims.arbiter(self.ws.app).capture_over(self)
+        wake_claims.arbiter(self.ws.app).capture_over(self, answered=True)
         # No utterance_end to time: the server ended this one itself.
         clock = self._take_clock(end_rx=None, end_sat={})
         # The fast lane's capture ends here too (its lead is measured to
@@ -5120,7 +5120,8 @@ class StreamSession:
             # 1.5.0: another device of the room heard this command best
             # (wake_claims): the turn is transcribed from its stream, once,
             # and this capture's early copies are of the wrong audio.
-            handover = await wake_claims.arbiter(self.ws.app).on_owner_end(self)
+            handover = await wake_claims.arbiter(self.ws.app).on_owner_end(
+                self, answered=ctrl.get("exit_reason") != "no_speech_after_wake")
             if handover is not None:
                 reuse, speculations = None, []
             self._spec = None
@@ -10552,7 +10553,8 @@ class StreamSession:
     # ── Two-way drop-in (Feature 4) ──────────────────────────────────────
 
     def _throw_capture_away(self) -> None:
-        """The live capture ends here and is never transcribed; a turn it
+        """The live capture ends here and is never answered or kept (early
+        speech recognition may have decoded its start in memory); a turn it
         owned stops capturing (wake_claims)."""
         self.utterance_active = False
         self.audio_buf.clear()

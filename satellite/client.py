@@ -8203,7 +8203,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
     def _cancel_capture(self, sent: int, reason: str) -> bool:
         """Mute, or a call that opened under it (``reason``): this capture is
-        never transcribed or answered. Returns False, as for any capture no reply is coming for."""
+        never answered or kept. Returns False, as for any capture no reply is coming for."""
         self._turn_capturing = False
         self._ack_fields()
         self._greeting_played_this_turn = False
@@ -9189,7 +9189,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self._drain_mic()
         recorded = 0
         try:
-            for _ in range(target):
+            # Until `target` clips are SENT: one that mute cut into doesn't count.
+            while recorded < target:
                 if not self.wake_recording.is_set() or self.shutdown_event.is_set():
                     break
                 # Visual cue: steady white while THIS clip records, off in the

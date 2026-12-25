@@ -56,6 +56,14 @@ MIN_SCORED_FRAMES = 300 // FRAME_MS
 LEVEL_PERCENTILE = 90.0
 #: How long a turn waits for a picked quiet stream's ``quiet_end``.
 HANDOVER_WAIT_SEC = 15.0
+#: A device that claims nothing says on its `utterance_start` how long ago it
+#: heard the wake (`wake_ms`; it may have played a greeting of several seconds
+#: since). Heard before the group's turn stopped capturing, give or take the
+#: two detectors and the link: the same spoken moment.
+SAME_MOMENT_SLACK_SEC = 0.25
+#: How long an ended capture is remembered for that: well past the longest
+#: acknowledgement a released device plays before it starts (4 s).
+ENDED_KEEP_SEC = 15.0
 #: A capture that never ended (its owner went quiet) stops holding the group.
 STALE_CAPTURE_SEC = 40.0
 #: Cap on a kept quiet stream (the owner's own cap is 60 s).
@@ -177,6 +185,8 @@ class Arbiter:
 
         self.near = NearWakes(near_wake or (lambda a, b: None))
         self.turns: list[Turn] = []
+        #: Captures that ended with an answer to come: (rooms, when, owner).
+        self.ended: list[tuple[frozenset[str], float, str]] = []
         self._ids = itertools.count(1)
         #: "Stop streaming" frames on their way (kept so none is collected).
         self._stopping: set[asyncio.Task] = set()
@@ -280,7 +290,27 @@ class Arbiter:
         self._stopping.add(task)
         task.add_done_callback(self._stopping.discard)
 
-    def capture_over(self, session: Any, *, claim: int | None = None) -> bool:
+    def _note_ended(self, t: Turn) -> None:
+        now = self.clock()
+        self.ended = [e for e in self.ended if now - e[1] <= ENDED_KEEP_SEC]
+        self.ended.append((t.rooms, now, t.owner.satellite_id))
+
+    def _late_wake(self, session: Any, ctrl: dict[str, Any]) -> bool:
+        """A wake word another device of the group had already been heard
+        for: this one says so late (its greeting played first), after that
+        capture ended. No `wake_ms`, or a wake heard since: a new one."""
+        ms = ctrl.get("wake_ms")
+        if type(ms) is not int or not 0 <= ms < 3_600_000:
+            return False
+        now = self.clock()
+        heard = now - ms / 1000
+        return any(
+            session.room_id in rooms and session.satellite_id != owner
+            and now - at <= ENDED_KEEP_SEC and heard <= at + SAME_MOMENT_SLACK_SEC
+            for rooms, at, owner in self.ended)
+
+    def capture_over(self, session: Any, *, claim: int | None = None,
+                     answered: bool = False) -> bool:
         """The owner's capture ended with nothing left to pick: this server
         ended it early, it was cancelled or thrown away. Its turn stops
         capturing, no ``capture_keep`` follows, and every quiet stream of it
@@ -291,6 +321,8 @@ class Arbiter:
         if t is None or (claim is not None and t.owner_stream.claim != claim):
             return False
         t.capturing = False
+        if answered:
+            self._note_ended(t)
         if t.winner is None:
             t.winner = t.owner.satellite_id
         for s in t.streams.values():
@@ -436,6 +468,10 @@ class Arbiter:
             return False
         if trigger == "wake_word" and clean_claim_id(ctrl.get("claim")) is None:
             self.heard_wake(session.room_id)  # a device that doesn't claim
+            if self._late_wake(session, ctrl):
+                log.info("wake claims: dropped %s's capture, a late start for a wake "
+                         "already answered", session.satellite_id)
+                return False
         t = self.turn_of(session.room_id)
         if t is not None and t.owner is session:
             if trigger in ("followup", "push_to_talk"):
@@ -563,7 +599,7 @@ class Arbiter:
             return True
         return False
 
-    async def on_owner_end(self, session: Any) -> "Handover | None":
+    async def on_owner_end(self, session: Any, *, answered: bool = True) -> "Handover | None":
         """The owner's ``utterance_end``. None: transcribe the owner's own
         capture (as today). Else the picked quiet stream, to wait for."""
         t = self._owned(session)
@@ -572,6 +608,8 @@ class Arbiter:
         if t.winner is None and len(t.streams) > 1:
             await self.decide(t)
         t.capturing = False
+        if answered:
+            self._note_ended(t)
         if t.winner is None or t.winner == session.satellite_id:
             return None
         return Handover(t, t.streams[t.winner], self)
