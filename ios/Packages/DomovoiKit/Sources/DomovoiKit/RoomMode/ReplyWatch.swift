@@ -85,6 +85,18 @@ final class ReplyWatch: @unchecked Sendable {
         state.withLock { $0.givenUp = false }
     }
 
+    /// A `dropin_start` came (taken or refused): a reply closed here, or
+    /// reopened by late audio, is not coming back. A stray relay frame after
+    /// the call, or after a refused drop-in, would otherwise reopen the
+    /// speaker at the old reply's rate and hold the wake word off for 25 or
+    /// 120 s. A reply still open is left to play out.
+    func callStarting() {
+        state.withLock { s in
+            s.givenUp = false
+            s.reopened = false
+        }
+    }
+
     /// The reply is over: its end, an error or the session's.
     func end() {
         state.withLock { s in
@@ -98,11 +110,17 @@ final class ReplyWatch: @unchecked Sendable {
     /// audio came after its deadline (no new `response_start`) is let go
     /// (true), so it does not play over the capture. A reply the house
     /// opened with a `response_start` is not touched.
-    func abandonReopened() -> Bool {
+    ///
+    /// `release` (stopping the speaker, refusing audio) runs inside this
+    /// object's lock, as ``begin(sampleRate:start:)``'s `start` does: a
+    /// `response_start` that lands now waits for the release to finish, so
+    /// it is never cut by it.
+    func abandonReopened(release: () -> Void = {}) -> Bool {
         state.withLock { s in
             guard s.open, s.reopened else { return false }
             s.open = false
             s.reopened = false
+            release()
             return true
         }
     }

@@ -63,8 +63,10 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
         var started = false
         var ended = false
         var outstanding = 0
-        var scheduledSamples: Int64 = 0
-        var startedAtMS: Int64 = 0
+        /// When what is scheduled should have played out: advanced per
+        /// buffer (`max(end, now) + its length`), so a gap in streamed audio
+        /// (an underrun, a stall on Wi-Fi) is not counted as playing time.
+        var playoutEndMS: Int64 = 0
         var onIdle: (@Sendable () -> Void)?
     }
 
@@ -84,21 +86,30 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
     /// prebuffer is not: it waits for more from the house, not for the
     /// speaker, so a stalled reply's first words do not hold its deadline off.
     ///
-    /// Bounded by the expected play-out (the same arithmetic as ``end()``'s
-    /// backstop): an interruption or a media-services reset can leave the
+    /// Bounded by the expected play-out (``State/playoutEndMS``, the same
+    /// arithmetic as ``end()``'s backstop): an interruption or a media-services reset can leave the
     /// output's `played` callbacks never running, and a backlog that never
     /// drains would hold the reply's deadline off for ever.
     public var backlog: Bool {
         let t = now()
         return state.withLock { s in
             guard s.playing, !s.ended, s.outstanding > 0 else { return false }
-            let lengthMS = s.scheduledSamples * 1000 / Int64(max(1, s.rate))
-            return t < s.startedAtMS + lengthMS + Self.playoutSlackMS
+            return t < s.playoutEndMS + Self.playoutSlackMS
         }
     }
 
     /// Past what was scheduled, how long the output is given to say it played.
     static let playoutSlackMS: Int64 = 2_000
+
+    /// When what is scheduled should have played out (the engine's clock).
+    var expectedPlayoutEndMS: Int64 { state.withLock { $0.playoutEndMS } }
+
+    /// How long after ``end()`` the backstop waits for the output to report
+    /// the last buffer played: what is left of the expected play-out, and
+    /// the slack.
+    static func backstopDelayMS(playoutEndMS: Int64, now: Int64) -> Int64 {
+        max(0, playoutEndMS - now) + playoutSlackMS
+    }
 
     public func bind(onIdle: @escaping @Sendable () -> Void) {
         state.withLock { $0.onIdle = onIdle }
@@ -115,7 +126,7 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
             s.started = false
             s.ended = false
             s.outstanding = 0
-            s.scheduledSamples = 0
+            s.playoutEndMS = 0
             return s.gen
         }
         queue.async { [self] in
@@ -138,7 +149,6 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
                 s.pending.append(pcm)
                 guard s.pending.count >= s.prebufferBytes else { return nil }
                 s.started = true
-                s.startedAtMS = now()
                 let held = s.pending
                 s.pending = Data()
                 return held
@@ -154,7 +164,6 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
                 guard s.gen == g, s.playing else { return nil }
                 if !s.started && !s.pending.isEmpty {
                     s.started = true
-                    s.startedAtMS = now()
                     let held = s.pending
                     s.pending = Data()
                     return held
@@ -165,9 +174,7 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
             let (idle, backstopMS): (Bool, Int64) = state.withLock { s in
                 guard s.gen == g, s.playing else { return (false, 0) }
                 s.ended = true
-                let lengthMS = s.scheduledSamples * 1000 / Int64(max(1, s.rate))
-                let left = max(0, s.startedAtMS + lengthMS - now())
-                return (s.outstanding == 0, left + Self.playoutSlackMS)
+                return (s.outstanding == 0, Self.backstopDelayMS(playoutEndMS: s.playoutEndMS, now: now()))
             }
             if idle {
                 finish(g)
@@ -203,9 +210,15 @@ public final class RoomSpeaker: RoomSpeaking, @unchecked Sendable {
 
     private func schedule(_ pcm: Data, _ g: Int) {
         guard pcm.count >= 2 else { return }
+        let t = now()
         state.withLock { s in
             s.outstanding += 1
-            s.scheduledSamples += Int64(pcm.count / 2)
+            // Rounded up: a run of short buffers must not lose a millisecond
+            // each.
+            let samples = Int64(pcm.count / 2)
+            let rate = Int64(max(1, s.rate))
+            let lengthMS = (samples * 1000 + rate - 1) / rate
+            s.playoutEndMS = max(s.playoutEndMS, t) + lengthMS
         }
         output.schedule(pcm) { [self] in
             let done = state.withLock { s -> Bool in

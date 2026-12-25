@@ -133,7 +133,7 @@ final class FakeRoomHTTP: RoomHTTP, @unchecked Sendable {
 final class FakeRoomSocket: RoomSocket, @unchecked Sendable {
     let url: String
     let events: RoomSocketEvents
-    private let state = RoomLock<(texts: [String], binaries: Int, closed: Bool)>(([], 0, false))
+    private let state = RoomLock<(texts: [String], binaries: Int, closed: Bool, wire: [String])>(([], 0, false, []))
 
     init(url: String, events: RoomSocketEvents) {
         self.url = url
@@ -144,6 +144,10 @@ final class FakeRoomSocket: RoomSocket, @unchecked Sendable {
     var frames: [RoomJSON] { texts.compactMap { RoomJSON.parse($0) } }
     var binaries: Int { state.withLock { $0.binaries } }
     var isClosed: Bool { state.withLock { $0.closed } }
+    /// Everything sent, in the order it went: each text frame's `type`, and
+    /// ``binaryMark`` for an audio frame.
+    var wire: [String] { state.withLock { $0.wire } }
+    static let binaryMark = "<audio>"
 
     func types() -> [String] { frames.compactMap { $0["type"]?.stringValue } }
     func first(_ type: String) -> RoomJSON? { frames.first { $0["type"]?.stringValue == type } }
@@ -153,6 +157,7 @@ final class FakeRoomSocket: RoomSocket, @unchecked Sendable {
         state.withLock { s in
             guard !s.closed else { return false }
             s.texts.append(text)
+            s.wire.append(RoomJSON.parse(text)?["type"]?.stringValue ?? "?")
             return true
         }
     }
@@ -161,6 +166,7 @@ final class FakeRoomSocket: RoomSocket, @unchecked Sendable {
         state.withLock { s in
             guard !s.closed else { return false }
             s.binaries += 1
+            s.wire.append(Self.binaryMark)
             return true
         }
     }

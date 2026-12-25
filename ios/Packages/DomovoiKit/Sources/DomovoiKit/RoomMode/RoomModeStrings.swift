@@ -179,6 +179,15 @@ public enum RoomModeStrings {
         return groups.joined(separator: " ")
     }
 
+    /// **iOS-only** (the follow-ups to #310): a wake heard while a call is
+    /// opening, on a house that does not say `hang_up_while_opening`, is
+    /// ignored, so without a line the room is silent and dead for a moment.
+    /// Shown with no sound; gone when the call connects or ends. `wakeWord`
+    /// is the slug, said as the room says it ("Hey Jarvis").
+    public static func callStillConnecting(wakeWord: String) -> String {
+        "The call is still connecting. Once it's through, say “\(RoomStatusText.spoken(wakeWord)), hang up”."
+    }
+
     // MARK: - the room display (`RoomDisplay.kt`)
 
     public static let nowPlaying = "now playing"

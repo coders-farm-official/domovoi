@@ -53,7 +53,8 @@ extension RoomEngine {
                 return s
             },
             muted: { [weak self] in self?.muted ?? true },
-            onOpenChanged: { [weak self] open in self?.update { $0.micOpen = open } }
+            onOpenChanged: { [weak self] open in self?.update { $0.micOpen = open } },
+            mutes: { [weak self] in self?.shared.withLock { $0.muteCount } ?? 0 }
         )
         let l = RoomListening(run: run, mic: mic)
         defer {
@@ -68,6 +69,8 @@ extension RoomEngine {
             // The words that loaded changed: a new hello says so (between
             // turns only).
             maybeRehello()
+            // The "call is still connecting" line goes with the opening.
+            if status.callStillConnecting && !callOpening { update { $0.callStillConnecting = false } }
             if muted {
                 if mic.openAs != nil { mic.close() }
                 update {
@@ -271,6 +274,8 @@ extension RoomEngine {
         if callOpening {
             if !inCall && !muted && hangsUpWhileOpening {
                 try callCommand(l, ears, wakeScore: wakeScore ?? 0, wakeWord: wakeWord)
+            } else if !inCall && !muted {
+                noteCallStillConnecting()
             }
             ears.resetWake()
             ears.resetVoice()
@@ -397,6 +402,8 @@ extension RoomEngine {
                 // ignores the wake and nothing is sent.
                 if hangsUpWhileOpening {
                     try callCommand(l, ears, wakeScore: wakeScore ?? 0, wakeWord: wakeWord)
+                } else {
+                    noteCallStillConnecting()
                 }
             } else if claim == nil || features.contains(WakeClaim.cancelAbility) {
                 tellStopped(claim: claim, utt: nil, reason: muted ? WakeClaim.muted : WakeClaim.call)
@@ -524,7 +531,9 @@ extension RoomEngine {
         // A reply closed by its deadline does not come back over this capture,
         // and one that late audio reopened (no new `response_start`) is let go.
         replyWatch.supersede()
-        if replyWatch.abandonReopened() {
+        // The clear and the stop are one step with the watch's decision, so
+        // a `response_start` landing now is not cut.
+        _ = replyWatch.abandonReopened {
             shared.withLock { $0.acceptingAudio = false }
             parts.speaker.stop()
         }
@@ -737,6 +746,13 @@ extension RoomEngine {
     /// was unmuted again): the turn is over and unmuting does not resume it.
     func muteHit(_ l: RoomListening) -> Bool {
         shared.withLock { $0.muted || $0.muteCount != l.mutes }
+    }
+
+    /// A wake the room ignored while a call opens (no `hang_up_while_opening`
+    /// on this house): the screen says so, in words only. It clears when the
+    /// call opens (``enterCall(peer:sampleRate:)``) or ends.
+    func noteCallStillConnecting() {
+        update { $0.callStillConnecting = true }
     }
 
     /// The house acts on a wake heard while a call opens (it answers "hang
