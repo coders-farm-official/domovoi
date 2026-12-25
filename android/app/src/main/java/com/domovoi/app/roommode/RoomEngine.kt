@@ -183,7 +183,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     private val reconnects = AtomicInteger(0)
     @Volatile private var sessionGen = 0
     @Volatile private var appOfferAt = 0L
-    private var outcome: CompletableDeferred<String>? = null
+    @Volatile private var outcome: ReadyWait? = null
     private var closed: CompletableDeferred<Unit>? = null
     private val checkNow = MutableStateFlow(0)
 
@@ -365,9 +365,9 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             val net = network.awaitNetwork()
             val client = network.client(net)
             http = client
-            // While parked or refused, the screen keeps saying so (and the
-            // code) through each retry.
-            update { if (it.link is Link.AwaitingApproval || it.link is Link.Rejected || it.link is Link.Conflict) it else it.copy(link = Link.Connecting) }
+            // While parked, refused or never finished, the screen keeps
+            // saying so (and the code) through each retry.
+            update { it.copy(link = RoomSessionRules.whileDialing(it.link)) }
             // This round dials one address, and the proof is asked for that
             // address (RoomIdentity.dialBase).
             val dialed = withContext(Dispatchers.IO) {
@@ -416,8 +416,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 }
                 else -> {
                     if (result != "closed") Log.w(TAG, "session ended before ready: $result")
-                    update { it.copy(link = Link.Offline("the server closed the connection ($result)")) }
-                    backoff = waitBackoff(backoff, 30_000L)
+                    update { it.copy(link = RoomSessionRules.endedBeforeReady(result)) }
+                    backoff = waitBackoff(backoff, RoomSessionRules.RECONNECT_CAP_MS)
                 }
             }
         }
@@ -425,7 +425,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
 
     private suspend fun waitBackoff(current: Long, cap: Long): Long {
         delay(current)
-        return minOf(cap, current * 2)
+        return RoomSessionRules.nextBackoff(current, cap)
     }
 
     /** Waits [ms], or until "check now" — but never retries within 10 s of
@@ -440,12 +440,21 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         return checkNow.value
     }
 
-    /** One socket: returns "ready" (then [closed] completes at its end) or
-     *  the refusal / close reason. */
+    /** One socket: returns "ready" (then [closed] completes at its end), the
+     *  refusal / close reason, or [ReadyWait.NO_READY]. */
     private suspend fun session(client: OkHttpClient, enrol: Enrolment): String {
         val token = store.pairingToken() ?: return "no_key"
         val gen = synchronized(this) { ++sessionGen }
-        val result = CompletableDeferred<String>()
+        var dialled: WebSocket? = null
+        // A server that takes the socket and never says `ready` (the pings
+        // are answered) is given up: later frames and callbacks of this
+        // socket are ignored, so the session ends once.
+        val result = ReadyWait(giveUp = {
+            Log.w(TAG, "no ready in ${ReadyWait.READY_DEADLINE_MS / 1000} s: giving this connection up")
+            synchronized(this) { ++sessionGen }
+            sessionEnded()
+            dialled?.cancel()
+        })
         val end = CompletableDeferred<Unit>()
         outcome = result
         closed = end
@@ -477,17 +486,18 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (gen == sessionGen) sessionEnded()
-                result.complete("closed")
+                result.end("closed")
                 end.complete(Unit)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "socket: ${t.javaClass.simpleName}: ${t.message}")
                 if (gen == sessionGen) sessionEnded()
-                result.complete("failed: ${t.message ?: t.javaClass.simpleName}")
+                result.end("failed: ${t.message ?: t.javaClass.simpleName}")
                 end.complete(Unit)
             }
         })
+        dialled = socket
         ws = socket
         return result.await()
     }
@@ -538,6 +548,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     }
 
     private fun onReady(f: RoomProtocol.ServerFrame.Ready) {
+        // Too late: this session has just been given up.
+        if (outcome?.ready() == false) return
         store.setApprovedOnce()
         // Accepted: the server decides the room from now on, so the room
         // code's `in=` is asked for no more.
@@ -559,7 +571,6 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         update { it.copy(link = Link.Ready) }
         // A mute this house may not have heard (offline, or a dead socket).
         lateMute.onReady(SystemClock.elapsedRealtime())?.let { send(it) }
-        outcome?.complete("ready")
         send(RoomProtocol.volumeStatus(volume.level()))
         sendConfigStatus()
         background { syncSounds() }
@@ -604,7 +615,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         v.link?.let { link -> update { it.copy(link = link) } }
         if (f.reason == "satellite_id_mismatch") Log.w(TAG, "server refused this phone's id: ${f.message}")
         if (v.outcome != null) {
-            outcome?.complete(v.outcome)
+            outcome?.end(v.outcome)
             return
         }
         // Any other error during a turn ends it, as a Pi treats it, so the
@@ -784,6 +795,9 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     }
 
     private fun sendAudio(frame: ShortArray, n: Int): Boolean {
+        // Nothing from the microphone before `ready`: a turn that outlives its
+        // session must not stream into the next, unfinished one.
+        if (!ready) return false
         val socket = ws ?: return false
         val bytes = ByteArray(n * 2)
         for (i in 0 until n) {
@@ -1341,7 +1355,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             captureUtt = null
             return CaptureOutcome.CANCELLED
         }
-        if (!send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))) {
+        if (!ready || !send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))) {
             captureUtt = null
             return CaptureOutcome.DROPPED
         }

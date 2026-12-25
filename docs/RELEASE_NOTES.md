@@ -6,6 +6,11 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **A phone or tablet in room mode no longer waits for ever for the server**
+  (next Android app release). If the server takes the connection but has not
+  finished it after 120 s, the room screen says "The server didn't finish
+  connecting; trying again" and the phone connects again.
+
 * **The Android app's Photos caught up with the dashboard** (next app
   release): "Newest first" or "Oldest first" on the Timeline; "same person?"
   cards with Undo (pairs nobody is named in; named ones stay on the
