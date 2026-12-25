@@ -328,8 +328,10 @@ SCENARIOS = {
         api=_api(**{"GET /api/music/now-playing": _np(room="office") + _np()}),
     ),
     "a_song_added_while_listening_waits": _scenario(
-        "await start(); P().enqueue(W().__q()[0]); await step(); await step();"
-        "return { on: !!L(), own: el0().paused, queued: P().queue.length };",
+        # No queue yet, so the player's own elements are made only now.
+        "await start(); clear(); P().enqueue(W().__q()[0]); await step(); await step();"
+        "return { on: !!L(), played: log().filter((l) => l.includes('.play ')),"
+        "         held: log().some((l) => /^el[0-9]+[.]src=/.test(l)), queued: P().queue.length };",
     ),
     "who_may": _scenario(
         "h.render(); const np = (o) => Object.assign({ room_id: 'kitchen', state: 'play',"
@@ -502,7 +504,8 @@ def test_a_hand_back_on_its_way_does_not_cancel_a_newer_listen_along(results):
 
 
 def test_a_song_added_to_an_empty_queue_waits_while_listening(results):
-    assert results["a_song_added_while_listening_waits"] == {"on": True, "own": True, "queued": 1}
+    assert results["a_song_added_while_listening_waits"] == {
+        "on": True, "played": [], "held": True, "queued": 1}
 
 
 def test_the_bar_names_the_room_its_buttons_act_on(results):
