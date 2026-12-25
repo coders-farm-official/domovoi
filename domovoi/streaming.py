@@ -10030,7 +10030,10 @@ class StreamSession:
             await asyncio.sleep(REPLY_BEAT_SEC)
             if not self._reply_open or self._reply_owner is not owner:
                 return
-            if owner is not None and owner.done():
+            # A line said from a task of its own (a plugin's interim) is
+            # still the running turn's reply.
+            turn = self._response_task
+            if owner is not None and owner.done() and (turn is None or turn.done()):
                 await self._end_open_reply("its task is over")
                 return
             if time.monotonic() - self._reply_audio_at >= reply_stall_sec():

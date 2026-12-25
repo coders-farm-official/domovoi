@@ -160,6 +160,23 @@ def test_a_reply_started_during_a_capture_never_ends_the_new_turns_wait():
     assert not sat.response_done.is_set() and not sat.playback_active.is_set()
 
 
+def test_a_stalled_reply_in_a_call_releases_the_wait_at_once():
+    """In a call the output stream never closes, so a deferred release would
+    never come and the mic would stop being relayed."""
+    sat = _sat()
+    queued_audio(sat)
+    sat.dropin_active.set()
+    assert sat._close_stale_reply(_later(client.REPLY_STALE_SEC + 1))
+    assert sat.response_done.is_set()
+
+
+def test_a_reply_with_no_audio_frees_the_speaker():
+    sat = _sat(frames=(START,))
+    assert not sat._playback_idle.is_set()
+    assert sat._close_stale_reply(_later(client.REPLY_STALE_SEC + 1))
+    assert sat._playback_idle.is_set()
+
+
 def test_the_ready_frame_says_whether_the_server_beats():
     sat = receiver_sat()
     sat._note_session_accepted = lambda: None

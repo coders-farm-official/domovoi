@@ -9519,9 +9519,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
             getattr(self, "_reply_wait_since", None) is not None
             and not getattr(self, "_reply_heard", False)
         )
+        # A reply that never got audio has no stream whose closing would
+        # free the speaker: free it here.
+        if not self._response_audio_received.is_set() and not self.dropin_active.is_set():
+            self._playback_idle.set()
         if newer_wait:
             self.playback_active.clear()
-        elif self._response_audio_received.is_set():
+        elif self._response_audio_received.is_set() and not self.dropin_active.is_set():
+            # (In a call the stream stays open, so nothing would release a
+            # deferred wait: a call takes the branch below.)
             # As a response_end: released once what is queued has played.
             self._post_playback_state = "idle"
             self.playback_active.clear()
@@ -9541,7 +9547,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         waits for the drain before it releases the mic thread)."""
         self._note_reply_frame("audio")
         if not self.stop_playback.is_set():
-            if self._reply_given_up:
+            if self._reply_given_up and not getattr(self, "_turn_capturing", False):
                 # Given up too soon after all: it is a reply again.
                 self._reply_given_up, self._reply_open = False, True
                 self.playback_active.set()

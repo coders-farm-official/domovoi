@@ -210,6 +210,20 @@ async def test_a_reply_left_open_by_a_finished_task_is_ended(monkeypatch) -> Non
     _ended_once(ws, interrupted=True)
 
 
+async def test_a_line_from_a_childs_task_stays_open_while_the_turn_runs(monkeypatch) -> None:
+    monkeypatch.setattr(streaming, "REPLY_BEAT_SEC", 0.05)
+    ws = _WS()
+    sess = _session(ws)
+    done = asyncio.Event()
+    sess._response_task = asyncio.create_task(done.wait())
+    await asyncio.create_task(sess._safe_send_text({"type": "response_start"}))
+    await asyncio.sleep(0.2)
+    assert ws.replies() == ["response_start"]
+    done.set()
+    await asyncio.sleep(0.2)
+    _ended_once(ws, interrupted=True)
+
+
 async def test_the_scope_leaves_another_tasks_reply_alone() -> None:
     ws = _WS()
     sess = _session(ws)

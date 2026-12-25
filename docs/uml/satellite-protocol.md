@@ -137,8 +137,9 @@ sequenceDiagram
 
 ## A reply always ends
 
-**The server:** every `response_start` is followed by exactly one
-`response_end` on the same socket, however the reply ends: finished, talked
+**The server:** no `response_start` is left without its `response_end` on the
+same socket (an apology after "Just a moment." may start again inside the one
+response, which one `response_end` closes), however the reply ends: finished, talked
 over, cancelled by a new capture or a timer, a voice that failed part-way, or
 any other error (then `interrupted: true`, sometimes after an `error`). While
 a response is open the server sends `reply_beat`; one whose audio has stopped
