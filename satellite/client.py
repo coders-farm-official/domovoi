@@ -5740,8 +5740,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
             if "problem_report" not in getattr(self, "_core_features", frozenset()):
                 return
             events = problem_ring.take(PROBLEMS_PATH)
-            if events and not self._emit_text({"type": "problem_report", "events": events}):
-                problem_ring.put_back(PROBLEMS_PATH, events)
+            if not events:
+                return
+            queued = False
+            try:
+                queued = self._emit_text({"type": "problem_report", "events": events})
+            finally:
+                if not queued:
+                    problem_ring.put_back(PROBLEMS_PATH, events)
         except Exception:  # noqa: BLE001 — a diagnostic stops nothing
             log.debug("problem report not sent", exc_info=True)
 

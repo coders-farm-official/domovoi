@@ -8,8 +8,9 @@ the last :data:`KEEP` of each, nothing older than :data:`KEEP_DAYS` days.
 What is stored is the time, a code from the lists below, how long the
 connection had lasted, the satellite's software version and whether it came
 over IPv4 or IPv6. The words shown are fixed sentences chosen from codes:
-nothing a device sent is ever shown, and no message text is kept (an
-exception's text can hold what was said).
+no message text is kept (an exception's text can hold what was said). The
+one string a device chooses is its version label, kept only for a
+connection the house accepted, in the shape ``streaming`` allows it.
 """
 
 from __future__ import annotations
@@ -59,7 +60,9 @@ KEEP_DAYS = 30
 #: `ready` (anyone on the network can cause them) have their own, smaller
 #: allowance, so a flood of them never crowds out a connected satellite's.
 MAX_PENDING = 80
+MAX_PENDING_PER_SATELLITE = 30
 MAX_PENDING_REFUSALS = 20
+MAX_PENDING_REFUSALS_PER_SATELLITE = 3
 #: A refusal repeated for one satellite is written this often at most; what
 #: arrives meanwhile is counted into the one waiting.
 REFUSAL_GAP_S = 5.0
@@ -201,6 +204,8 @@ def record(app: Any, satellite_id: str, *, kind: str, reason: str,
         state = app.state
         if not hasattr(state, "link_history_pending"):
             state.link_history_pending = set()
+            state.link_history_accepted = set()
+            state.link_history_refusing = set()
             state.link_history_waiting = {}
             state.link_history_written = {}
         event = {
@@ -235,13 +240,17 @@ async def _write(event: dict[str, Any]) -> bool:
         return False
 
 
-def _hold(state: Any, task: asyncio.Task) -> None:
-    state.link_history_pending.add(task)
-    task.add_done_callback(state.link_history_pending.discard)
+def _hold(state: Any, task: asyncio.Task, group: set) -> None:
+    for tasks in (state.link_history_pending, group):
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
 
 def _queue_in_order(state: Any, loop: Any, event: dict[str, Any]) -> None:
-    if len(state.link_history_pending) - len(state.link_history_waiting) >= MAX_PENDING:
+    accepted = state.link_history_accepted
+    sid = event["satellite_id"]
+    if len(accepted) >= MAX_PENDING or sum(
+            t.get_name() == sid for t in accepted) >= MAX_PENDING_PER_SATELLITE:
         return
     before = getattr(state, "link_history_tail", None)
     if before is not None and (before.done() or before.get_loop() is not loop):
@@ -252,18 +261,22 @@ def _queue_in_order(state: Any, loop: Any, event: dict[str, Any]) -> None:
             await asyncio.wait({before})
         await _write(event)
 
-    state.link_history_tail = task = loop.create_task(_next())
-    _hold(state, task)
+    state.link_history_tail = task = loop.create_task(_next(), name=sid)
+    _hold(state, task, accepted)
 
 
 def _queue_refusal(state: Any, loop: Any, event: dict[str, Any]) -> None:
+    """Refusals are written one at a time (each write is a database
+    connection), and each holds its place until it is written."""
     key = (event["satellite_id"], event["kind"], event["reason"])
     waiting = state.link_history_waiting.get(key)
     if waiting is not None:
         waiting["times"] += 1
         waiting["at"], waiting["family"] = event["at"], event["family"]
         return
-    if len(state.link_history_waiting) >= MAX_PENDING_REFUSALS:
+    refusing = state.link_history_refusing
+    if len(refusing) >= MAX_PENDING_REFUSALS or sum(
+            t.get_name() == key[0] for t in refusing) >= MAX_PENDING_REFUSALS_PER_SATELLITE:
         return
     state.link_history_waiting[key] = event
     now = time.monotonic()
@@ -271,17 +284,23 @@ def _queue_refusal(state: Any, loop: Any, event: dict[str, Any]) -> None:
     for old in [k for k, at in written.items() if now - at >= REFUSAL_GAP_S]:
         del written[old]
     delay = written[key] + REFUSAL_GAP_S - now if key in written else 0.0
+    held = getattr(state, "link_history_turn", None)
+    if held is None or held[0] is not loop:
+        held = state.link_history_turn = (loop, asyncio.Lock())
 
     async def _later() -> None:
         try:
             if delay > 0:
                 await asyncio.sleep(delay)
+            async with held[1]:
+                state.link_history_waiting.pop(key, None)
+                written[key] = time.monotonic()
+                await _write(event)
         finally:
-            state.link_history_waiting.pop(key, None)
-        if await _write(event):
-            written[key] = time.monotonic()
+            if state.link_history_waiting.get(key) is event:
+                del state.link_history_waiting[key]
 
-    _hold(state, loop.create_task(_later()))
+    _hold(state, loop.create_task(_later(), name=key[0]), refusing)
 
 
 async def drain(app: Any, timeout: float = 2.0) -> None:

@@ -433,5 +433,45 @@ async def test_a_refusal_is_the_headline_only_when_there_is_nothing_else(db_sess
     assert got["errors"][0]["reason"] == "pairing_rejected"
 
 
+def test_refusals_are_written_one_at_a_time_and_keep_their_places(monkeypatch):
+    """Made-up names arriving while a write is slow: one write at a time (one
+    database connection), a bounded few waiting, and a few per name."""
+    running: list[int] = [0, 0]  # now, most at once
+    written: list[str] = []
+
+    async def _store(event):
+        running[0] += 1
+        running[1] = max(running)
+        await asyncio.sleep(0.002)
+        running[0] -= 1
+        written.append(event["satellite_id"])
+        return False
+
+    monkeypatch.setattr(link_history, "_store", _store)
+
+    async def scenario():
+        app = _app()
+        for n in range(200):
+            link_history.record(app, f"made-up-{n}", kind="error",
+                                reason="hello_required", after_ready=False)
+            await asyncio.sleep(0)
+            assert len(app.state.link_history_refusing) <= link_history.MAX_PENDING_REFUSALS
+        await link_history.drain(app, 10)
+        for reason in list(link_history.ERROR_WORDS)[:10]:
+            link_history.record(app, "den", kind="error", reason=reason, after_ready=False)
+        assert len(app.state.link_history_refusing) == \
+            link_history.MAX_PENDING_REFUSALS_PER_SATELLITE
+        for _ in range(100):
+            link_history.record(app, "loud", kind="error", reason="invalid_json",
+                                after_ready=True)
+        assert len(app.state.link_history_accepted) == link_history.MAX_PENDING_PER_SATELLITE
+        link_history.record(app, "office", kind="error", reason="chat_failed", after_ready=True)
+        await link_history.drain(app, 10)
+
+    asyncio.run(scenario())
+    assert running[1] <= 2, "one refusal and one accepted event at most"
+    assert "office" in written
+
+
 def test_drain_with_nothing_waiting_returns():
     asyncio.run(link_history.drain(_app()))
