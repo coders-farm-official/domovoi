@@ -675,15 +675,15 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     /** The core's audio: a reply's speech while one is on, else the other
      *  room's voice during a drop-in once the call's track is open. */
     private fun onAudio(bytes: ByteArray) {
-        if (!inCall) {
+        if (!inCall && phase != Phase.CAPTURING) {
             replyWatch.reopen { rate ->
                 acceptingAudio = true
                 responseEndSeen = false
                 speaker.begin(rate)
             }
-            // In a call the other room's audio would count for a reply.
-            replyWatch.audio()
         }
+        // In a call the other room's audio would count for a reply.
+        if (!inCall) replyWatch.audio()
         if (acceptingAudio || (inCall && callTrack)) speaker.write(bytes)
     }
 
@@ -694,8 +694,9 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         replyWatch.expire(backlog = !inCall && speaker.backlog) {
             Log.w(TAG, "the server stopped part-way through a reply: listening again")
             acceptingAudio = false
-            // A capture open now waits for its own reply, not this one.
-            if (phase != Phase.CAPTURING) {
+            // A capture open now, or a reply older than the latest capture:
+            // that turn's wait is for its own reply, not this one.
+            if (phase != Phase.CAPTURING && responseStarts.get() != captureMark) {
                 expectFollowup = false
                 responseEndSeen = true
             }
@@ -1370,8 +1371,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val started = SystemClock.elapsedRealtime()
         fun clock(): Map<String, Int> = mapOf("sat_ms" to (SystemClock.elapsedRealtime() - started).toInt(), "backlog_ms" to 0)
         captureMark = responseStarts.get()
-        // A new capture supersedes whatever reply was open.
-        replyWatch.end()
+        replyWatch.supersede()
         captureClaim = claim
         captureUtt = utt
         endCaptureFor = null

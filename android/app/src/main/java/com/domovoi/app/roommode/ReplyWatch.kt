@@ -49,7 +49,15 @@ class ReplyWatch(private val now: () -> Long) {
         if (open) lastAt = now()
     }
 
-    /** The reply is over: its end, an error, the session, or a new capture. */
+    /** A new capture: a reply closed here does not come back over it. One
+     *  still open stays watched, for its speaker is still on and may be all
+     *  that holds the wake word back after the capture. */
+    @Synchronized
+    fun supersede() {
+        givenUp = false
+    }
+
+    /** The reply is over: its end, an error or the session's. */
     @Synchronized
     fun end() {
         open = false

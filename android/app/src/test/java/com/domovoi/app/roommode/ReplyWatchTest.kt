@@ -109,6 +109,27 @@ class ReplyWatchTest {
     }
 
     @Test
+    fun aReplyOpenWhenACaptureStartsIsStillWatched() {
+        // Its speaker is still on: dropping it would leave the room deaf.
+        val room = Room()
+        room.start()
+        room.watch.supersede()
+        assertTrue(room.at(ReplyWatch.STALE_MS))
+        assertFalse(room.speaker)
+    }
+
+    @Test
+    fun aReplyClosedHereDoesNotComeBackOverACapture() {
+        val room = Room()
+        room.start()
+        room.at(ReplyWatch.STALE_MS)
+        room.watch.supersede()
+        var reopened = 0
+        room.watch.reopen { reopened += 1 }
+        assertEquals(0, reopened)
+    }
+
+    @Test
     fun audioThatComesAfterAllReopensItAtItsRate() {
         val room = Room()
         room.start()
