@@ -13,6 +13,7 @@ Fakes throughout; the two ``requires_db`` tests run the real SQL.
 from __future__ import annotations
 
 import asyncio
+import copy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -1184,7 +1185,10 @@ async def test_backing_off_an_ask_leaves_nothing_saved_as_upgrading(raises) -> N
             saved_after_back_off[0] = item.get("state")
         return None
 
-    m.holdoff = holdoff
+    async def save(value):      # as the database keeps it: a copy
+        house.stored = copy.deepcopy(value)
+
+    m.holdoff, m.save = holdoff, save
     await m.start()
     await _finish(m)
     assert saved_after_back_off == ["waiting"]
