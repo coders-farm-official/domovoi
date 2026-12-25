@@ -78,7 +78,9 @@ class _House:
             self.state.satellite_synced_sha[sid] = version
         return sat
 
-    async def upgrade(self, sid: str) -> dict:
+    async def upgrade(self, sid: str, expect: str | None = None) -> dict:
+        if expect is not None and expect != self.sha:
+            raise HTTPException(status_code=409, detail="the house is being updated")
         how = self.comes_back.get(sid, "done")
         if how == "frozen":
             raise HTTPException(status_code=423, detail="frozen")
@@ -121,6 +123,8 @@ class _House:
 
         m.house_sha, m.load_rows, m.load, m.save, m.pulled_target = house_sha, rows, load, save, pulled
         m.is_newer = lambda have, server: have == "newer99"
+        m.update_failed_since = lambda at: False
+        m.stable_sec = 0.02
         m.poll_sec = 0.005
         m.settle_wait_sec = 0.02
         m.retry_wait_sec = 0.1
@@ -201,7 +205,7 @@ async def test_the_house_changing_mid_run_stops_it() -> None:
     m = house.manager()
     real = house.upgrade
 
-    async def upgrade(sid):
+    async def upgrade(sid, expect=None):
         out = await real(sid)
         asyncio.get_running_loop().call_later(0.02, lambda: setattr(house, "sha", None))
         return out
@@ -429,7 +433,7 @@ async def test_an_unexpected_error_for_one_satellite_does_not_end_the_run() -> N
     house = _House("kitchen", "office")
     m = house.manager()
 
-    async def upgrade(sid):
+    async def upgrade(sid, expect=None):
         if sid == "kitchen":
             raise RuntimeError("boom")
         return await house.upgrade(sid)
@@ -539,3 +543,155 @@ def test_the_run_upgrades_through_the_single_room_buttons_own_function() -> None
         assert manager._live is main._live_device
     finally:
         main.app.state.satellite_update_all = before
+
+
+# ─── never a version the house isn't running ──────────────────────────────
+
+
+async def test_a_pull_is_refused_while_a_satellite_is_mid_upgrade() -> None:
+    house = _House("kitchen")
+    house.comes_back["kitchen"] = "silent"
+    m = house.manager()
+    await m.start()
+    while not house.asked:
+        await asyncio.sleep(0.002)
+    with pytest.raises(ua.Refused, match="being upgraded"):
+        async with m.house_moving():
+            raise AssertionError("moved")
+    await _finish(m)
+    async with m.house_moving():
+        pass
+
+
+async def test_nothing_is_asked_while_the_house_files_are_changing() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    async with m.house_moving():
+        await m.start()
+        await asyncio.sleep(0.05)
+        assert house.asked == []
+    await _finish(m)
+    assert house.asked == ["kitchen"]
+
+
+async def test_an_update_pressed_while_a_room_settles_stops_before_it_is_asked() -> None:
+    house = _House("kitchen")
+    sat = house.live["kitchen"]
+    sat.block = "followup"
+    m = house.manager()
+    m.settle_wait_sec = 1
+    await m.start()
+    await asyncio.sleep(0.03)
+    house.sha, sat.block = "pulled9", None
+    run = await _finish(m)
+    assert house.asked == []
+    assert run["stop_reason"] == "house_changed"
+    assert _results(run)["kitchen"] == ("skipped", "house_changed")
+
+
+async def test_the_upgrade_itself_refuses_another_version(monkeypatch) -> None:
+    """The real function, for a pull the run didn't see (another process)."""
+    from domovoi import main
+
+    async def unfrozen(*a, **k):
+        return None
+
+    async def current():
+        return "pulled9"
+
+    monkeypatch.setattr(main.container_freeze, "require_unfrozen", unfrozen)
+    monkeypatch.setattr(main.git_version, "current_sha", current)
+    monkeypatch.setattr(main, "_live_device", lambda sid: _Sat(sid))
+    monkeypatch.setattr(main, "_require_declared", lambda *a: None)
+    monkeypatch.setattr(main.app.state, "active_sessions", {"kitchen": 1}, raising=False)
+    with pytest.raises(HTTPException) as e:
+        await main._request_satellite_upgrade("kitchen", expect=NEW)
+    assert e.value.status_code == 409 and "being updated" in e.value.detail
+
+
+@pytest.mark.parametrize("how", ["gone", "rolled_back"])
+async def test_back_and_then_gone_is_not_upgraded_and_counts(how) -> None:
+    house = _House("kitchen", "office", "den")
+    m = house.manager()
+    m.stable_sec = 0.1
+    real = house.upgrade
+
+    async def upgrade(sid, expect=None):
+        out = await real(sid, expect)
+
+        def die() -> None:
+            if how == "gone":
+                house.live.pop(sid)
+            else:
+                su.on_hello(house.state.satellite_upgrades, sid, OLD, _now())
+
+        asyncio.get_running_loop().call_later(0.04, die)
+        return out
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen", "office"]
+    assert run["stop_reason"] == "stopped_after_failures"
+    assert _results(run)["kitchen"] == ("failed", "not_back" if how == "gone" else "rolled_back")
+
+
+async def test_a_choice_goes_with_an_update_that_did_not_apply() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    await m.remember(True)
+    m.update_failed_since = lambda at: True
+    status = await m.status()
+    assert status["pending"] is False and status["run"]["stop_reason"] == "house_update_failed"
+    assert "pending" not in house.stored and house.asked == []
+
+
+def test_only_a_run_of_the_unit_since_the_choice_counts(monkeypatch) -> None:
+    asked = ua._now_iso()
+    last: dict = {}
+    monkeypatch.setattr(self_restart, "restart_mode", lambda: "update")
+    monkeypatch.setattr(git_version, "read_last_update", lambda: last)
+    later = (datetime.now(timezone.utc) + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for status, started, failed in (("refused", later, True), ("aborted", later, True),
+                                    ("rolled_back", later, True), ("ok", later, False),
+                                    ("running", later, False), ("failed", "2020-01-01T00:00:00Z", False)):
+        last.update(status=status, started_at=started)
+        assert ua._update_failed_since(asked) is failed, (status, started)
+
+
+async def test_a_resume_waits_for_the_update_unit_to_finish() -> None:
+    house = _House("kitchen", "office")
+    house.stored = _interrupted(NEW)
+    house.sha = None
+    m = house.manager()
+    task = asyncio.create_task(m.boot())
+    await asyncio.sleep(0.05)
+    with pytest.raises(ua.Refused):
+        await m.start()
+    assert house.asked == []
+    house.sha = NEW
+    await asyncio.wait_for(task, 5)
+    assert house.asked == ["office"]
+
+
+async def test_a_withdrawal_that_is_not_saved_is_an_error() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    await m.remember(True)
+
+    async def broken(value):
+        raise OSError("database away")
+
+    m.save = broken
+    with pytest.raises(OSError):
+        await m.remember(False)
+
+
+def test_a_stored_value_of_the_wrong_shape_is_left_out() -> None:
+    assert ua._sound({"pending": "x", "run": {"items": [1]}}) == {}
+    assert ua._sound(["x"]) == {}
+
+
+def test_a_dirty_house_is_not_an_older_one(monkeypatch) -> None:
+    monkeypatch.setattr(git_version, "_ancestor", lambda a, b: True)
+    assert ua._is_newer("abc1234", "abc1234-dirty") is False

@@ -4572,7 +4572,11 @@ async def admin_version_pull() -> dict[str, Any]:
     423 while the container guard has an open tamper incident (the freeze,
     docs/CONTAINER_GUARD.md)."""
     await container_freeze.require_unfrozen("update_pull")
-    return await git_version.pull()
+    try:
+        async with _update_all().house_moving():
+            return await git_version.pull()
+    except satellite_update_all.Refused as e:
+        return git_version._not_pulled(str(e))
 
 
 class _ChannelBody(BaseModel):
@@ -4642,7 +4646,12 @@ async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
 
     Not held by the container guard's freeze: it moves the files back to
     the version the update unit installed, never to new code."""
-    return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
+    try:
+        async with _update_all().house_moving():
+            return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
+    except satellite_update_all.Refused as e:
+        return {"ok": False, "changed": False, "sha": None, "version": None,
+                "message": str(e), "error": str(e), "restart_needed": False}
 
 
 @app.post("/v1/admin/held-off/dismiss", dependencies=[Depends(require_admin_security)])
@@ -5135,7 +5144,7 @@ async def admin_satellite_upgrade(
     return await _request_satellite_upgrade(body.room_id)
 
 
-async def _request_satellite_upgrade(room_id: str) -> dict[str, Any]:
+async def _request_satellite_upgrade(room_id: str, expect: str | None = None) -> dict[str, Any]:
     """The one way a satellite is upgraded: the single-room button above and
     "upgrade all satellites" (domovoi/satellite_update_all.py) both come
     through here, so neither has a check the other lacks.
@@ -5170,6 +5179,10 @@ async def _request_satellite_upgrade(room_id: str) -> dict[str, Any]:
     _require_declared(target, "code_sync", "a code sync")
 
     expected_sha = await git_version.current_sha()
+    # "Upgrade all" names the version it is for: a pull since then (from
+    # anywhere) means this would send code the house isn't running.
+    if expect is not None and expected_sha != expect:
+        raise HTTPException(status_code=409, detail="the house is being updated")
     # No await between the check and the record: two presses can't both pass.
     upgrades: dict[str, Any] | None = getattr(app.state, "satellite_upgrades", None)
     if upgrades is None:

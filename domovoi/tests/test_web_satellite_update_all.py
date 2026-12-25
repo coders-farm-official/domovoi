@@ -99,6 +99,8 @@ SCENARIOS = {
     "older_server": _scenario(None),
     "house_not_ready": _scenario(_plan([KITCHEN], ready=False)),
     "waiting_choice": _scenario(_plan(pending=True, ready=False)),
+    "withdrawn": _scenario(_plan([KITCHEN], pending=True), "await h.click({ type: 'button', text: 'Don’t upgrade them' });"),
+    "restart_refused": _scenario(THREE, CHECK_FIRST + PULL),
     "running": _scenario(_plan([OFFICE], run=_run("running", items=[
         {**KITCHEN, "state": "done", "reason": None},
         {**OFFICE, "state": "upgrading", "reason": None},
@@ -156,6 +158,17 @@ def test_nothing_is_offered_when_there_is_nothing_to_do(driven) -> None:
 def test_a_member_is_told_but_gets_no_button(driven) -> None:
     assert "An admin can upgrade them here." in driven["member"]["card"]
     assert "Upgrade all satellites" not in driven["member"]["buttons"]
+
+
+def test_a_waiting_choice_shows_and_can_be_withdrawn(driven) -> None:
+    o = driven["withdrawn"]
+    assert "The house updates first." in o["pending"]
+    assert o["calls"] == ['POST /api/satellites/update-all/after-update {"enabled":false}']
+
+
+def test_a_restart_that_is_refused_takes_the_choice_back(driven) -> None:
+    calls = driven["restart_refused"]["calls"]
+    assert calls[-1] == 'POST /api/satellites/update-all/after-update {"enabled":false}', calls
 
 
 def test_progress_and_results_are_plain_words_per_room(driven) -> None:

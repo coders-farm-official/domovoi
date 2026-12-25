@@ -1496,6 +1496,11 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
   const offline = data.offline || [];
   if (!running && !data.pending && !behind.length && !run) return null;
   const items = (run && run.items) || [];
+  const withdraw = async () => {
+    try { await apiPost('/api/satellites/update-all/after-update', { enabled: false }); }
+    catch (e) { reportMutationFailure(fire, 'that', e); }
+    refresh();
+  };
   const upgradeAll = async () => {
     if (asking) return;
     if (!await askConfirm(
@@ -1521,9 +1526,10 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
           Upgrading the room satellites, one at a time. You can leave this page; it carries on.
         </div>
       )}
-      {!running && data.pending && !behind.length && (
+      {!running && data.pending && (
         <div className="version-satellites-pending">
           The house updates first. When it is back and healthy, each room satellite is upgraded in turn.
+          {admin && <>{' '}<Button variant="ghost" onClick={withdraw}>Don’t upgrade them</Button></>}
         </div>
       )}
       {!running && behind.length > 0 && (
@@ -1846,6 +1852,15 @@ const VersionSection = () => {
     setStatus(null);
     await satAllRemember(sats, fire);
     const ok = await restart(false, true);
+    // The restart was refused or declined, so nothing is updating: the
+    // satellite choice made with it goes too.
+    if (!ok && sats && sats.wanted) {
+      let v = null;
+      try { v = await apiGet('/api/config/version', { quiet: true }); } catch { /* it is restarting */ }
+      if (v && !v.restart_in_progress) {
+        await satAllRemember({ wanted: false }, fire);
+      }
+    }
     if (!ok || !host) return;
     let now = null;
     try { now = await apiGet('/api/config/version', { quiet: true }); } catch { /* the card reads it again */ }
