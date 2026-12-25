@@ -29,6 +29,9 @@ def _routes() -> dict[str, set[str]]:
     return {
         f"{method.upper()} {path}": {p["name"] for p in op.get("parameters", []) if p["in"] == "query"}
         for path, ops in app.openapi()["paths"].items()
+        # The bundled radio plugin's routes, there when another test in the
+        # same process loaded it: a plugin's routes aren't the house's.
+        if not path.startswith("/api/plugins/radio/")
         for method, op in ops.items()
     }
 

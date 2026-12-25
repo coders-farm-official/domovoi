@@ -994,11 +994,12 @@ _MODEL_CONTENT_SQL = (
 #: A reply from the thread's first photo or video results on may quote what
 #: was in them (captions, text in pictures): a model that may not have the
 #: library (``:away``) is given a stand-in for it.
-_FROM_LIBRARY_SQL = (
+def _from_library_sql() -> str:
+    return (
     "CASE WHEN CAST(:away AS BOOLEAN) AND role = 'assistant' AND id >= COALESCE("
     "(SELECT min(m.id) FROM chat_messages m WHERE m.thread_id = :id AND m.stats ? 'media'), "
     "9223372036854775807) THEN CAST(:left_out AS TEXT) ELSE " + _MODEL_CONTENT_SQL + " END"
-)
+    )
 _LEFT_OUT = "[an earlier answer about the household's photos, left out]"
 
 
@@ -1034,14 +1035,14 @@ async def _history_for_model(
     ``window``, when given, is told ``from_id``: the oldest message sent,
     where the model's view of the thread begins (the app's "earlier
     messages are beyond what Domovoi can keep in mind" divider).
-    ``model``: who it is for (:data:`_FROM_LIBRARY_SQL`)."""
+    ``model``: who it is for (:func:`_from_library_sql`)."""
     away = await _away(model)
     async with session_scope() as s:
         rows = (
             await s.execute(
                 text(
                     f"""
-                    SELECT id, role, {_FROM_LIBRARY_SQL} AS content, images FROM chat_messages
+                    SELECT id, role, {_from_library_sql()} AS content, images FROM chat_messages
                      WHERE thread_id = :id AND error IS NULL
                        AND id <> COALESCE(CAST(:skip AS BIGINT), -1)
                        AND COALESCE(stats->>'model_role', '') <> 'heads_up'
@@ -3233,7 +3234,7 @@ async def _write_title(thread_id: int) -> None:
             await s.execute(
                 text(
                     f"""
-                    SELECT role, {_FROM_LIBRARY_SQL} AS content FROM chat_messages
+                    SELECT role, {_from_library_sql()} AS content FROM chat_messages
                      WHERE thread_id = :id AND error IS NULL
                      ORDER BY id LIMIT 12
                     """

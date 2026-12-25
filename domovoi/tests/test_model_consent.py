@@ -343,5 +343,5 @@ def test_the_history_rule_is_in_both_queries() -> None:
 
     from web.backend.api import chat
 
-    assert inspect.getsource(chat).count("{_FROM_LIBRARY_SQL} AS content") == 2
+    assert inspect.getsource(chat).count("{_from_library_sql()} AS content") == 2
     assert "{_MODEL_CONTENT_SQL} AS content" not in inspect.getsource(chat)

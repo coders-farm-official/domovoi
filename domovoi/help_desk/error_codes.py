@@ -224,6 +224,18 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "happening, check Settings → Chat & AI → Models and use Report a problem.",
         "models",
     ),
+    "model_needs_consent": _e(
+        "That model runs on the internet",
+        "The model picked for this message runs on the internet, so Domovoi asks before sending it "
+        "anything. Agree when asked, or pick a model that runs at home.",
+        "models",
+    ),
+    "model_internet_off": _e(
+        "Internet access is off",
+        "The model picked runs on the internet, or Domovoi can't tell that it doesn't, and your "
+        "internet answer is No. Pick a model that runs at home (Settings → Chat & AI → Models).",
+        "models",
+    ),
     "empty_reply": _e(
         "The model gave an empty answer",
         "The model finished without saying anything. Send the message again, or ask it in other "

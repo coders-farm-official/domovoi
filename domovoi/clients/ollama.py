@@ -1375,6 +1375,18 @@ async def _wake_phrases() -> list[str]:
     return phrases
 
 
+async def _spoken_stream(stream: AsyncIterator[str]) -> AsyncIterator[str]:
+    """A remote model's words are spoken a whole sentence at a time, so a
+    wake phrase can be taken out of each first."""
+    held = ""
+    async for delta in stream:
+        *done, held = re.split(r"(?<=[.!?])(?=\s)", held + delta)
+        for sentence in done:
+            yield await _sayable(sentence)
+    if held:
+        yield await _sayable(held)
+
+
 async def _sayable(text: str) -> str:
     """``text`` from the Q&A model as it may be spoken: a remote model's
     words never hold a wake phrase, which another room's speaker could hear
@@ -1873,27 +1885,6 @@ class RealOllamaClient:
         system_prompt: str | None = None,
         history: list[dict[str, str]] | None = None,
     ) -> AsyncIterator[str]:
-        stream = self._stream_qa_as_written(transcript, system_prompt, history)
-        if not model_place.is_remote("qa"):
-            async for delta in stream:
-                yield delta
-            return
-        # A remote model's words are spoken a whole sentence at a time, so a
-        # wake phrase can be taken out of it first.
-        held = ""
-        async for delta in stream:
-            *done, held = re.split(r"(?<=[.!?])(?=\s)", held + delta)
-            for sentence in done:
-                yield await _sayable(sentence)
-        if held:
-            yield await _sayable(held)
-
-    async def _stream_qa_as_written(
-        self,
-        transcript: str,
-        system_prompt: str | None = None,
-        history: list[dict[str, str]] | None = None,
-    ) -> AsyncIterator[str]:
         messages = self._build_messages(transcript, system_prompt, history)
         yielded = False
         spoken = 0
@@ -2023,10 +2014,11 @@ class RealOllamaClient:
         prompt :meth:`qa_with_uncertainty` uses. The checks that turn a
         stream into speakable sentences (retry on nothing usable, never a
         cut tail) are domovoi.spoken_answer's."""
-        return self.stream_qa(
+        stream = self.stream_qa(
             plain_question(transcript), system_prompt=voice_qa_system_prompt(profile_prefix),
             history=history,
         )
+        return _spoken_stream(stream) if model_place.is_remote("qa") else stream
 
     # ── cold starts: what's loaded, a long-timeout twin, the warm-up ─────
 
