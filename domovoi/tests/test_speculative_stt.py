@@ -242,7 +242,7 @@ def test_ready_lists_what_this_core_understands(pipeline) -> None:
         ready = _connect(ws, hints=False)
     # A tokenless hello: everything but the features that write for the
     # room (health, log_push), which need a token-authenticated session.
-    assert ready["features"] == [f for f in CORE_FEATURES if f not in ("health", "log_push")]
+    assert ready["features"] == [f for f in CORE_FEATURES if f not in ("health", "log_push", "problem_report")]
     assert "speech_pause" in ready["features"]
 
 

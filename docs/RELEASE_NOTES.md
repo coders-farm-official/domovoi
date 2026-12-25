@@ -15,6 +15,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   when WSL isn't in the network mode Domovoi needs, and a restart or an
   update is never reported as another program.
 
+* **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
+  satellite, **Controls**: an admin sees **Last problem** (when, and in plain
+  words what the server told it went wrong), with earlier problems and
+  disconnects under **details**. The last 20 of each are kept for 30 days,
+  over a restart. Codes and times only: nothing said, no recording. A satellite
+  also notes its own (too loud to make out, no answer in time, server out of
+  reach at the wake word, a failed start) once you **upgrade** it. A light
+  that stays solid red is usually a call or drop-in, not a fault; if nobody
+  is in a call, the satellite couldn't start (check its microphone and
+  restart it). Needs the database update (V131), applied by the usual update.
+
 * **"Play the song that goes …" can now find songs your library's lyrics <!-- manual: lyrics -->
   don't have.** When nothing matches, the house's own AI model guesses up to
   three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a

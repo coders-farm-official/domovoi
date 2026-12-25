@@ -3007,6 +3007,68 @@ const SAT_DEVICE_TABS = [
   { id: 'logs', label: 'Logs' },
 ];
 
+// What went wrong between this satellite and the house, for the admin: the
+// newest problem in one line, the rest behind "details". Nothing is shown
+// when there is nothing to tell (or without the sign-in).
+const SatProblems = ({ satelliteId }) => {
+  const adminSignedIn = useAdminSignedIn();
+  const [data, setData] = React.useState(null);
+  React.useEffect(() => {
+    setData(null);
+    if (!adminSignedIn) return undefined;
+    let alive = true;
+    const load = async () => {
+      try {
+        const d = await apiGet(`/api/satellites/${encodeURIComponent(satelliteId)}/problems`, { quiet: true });
+        if (alive) setData(d);
+      } catch (e) { /* keep the last */ }
+    };
+    load();
+    const timer = setInterval(load, 15000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [satelliteId, adminSignedIn]);
+  if (!adminSignedIn || !data) return null;
+  const last = data.last_problem;
+  const errors = data.errors || [];
+  const closes = data.closes || [];
+  if (!errors.length && !closes.length) return null;
+  const lines = (title, list) => list.length > 0 && (
+    <>
+      <div style={{ marginTop: 6, color: 'var(--fg-muted)' }}>{title}</div>
+      <ul style={{ margin: 0, paddingLeft: 16 }}>
+        {list.map((e, i) => (
+          <li key={`${e.at}-${i}`}>
+            {relTime(e.at)}: {e.label}
+            <span style={{ color: 'var(--fg-faint)' }}>
+              {e.times > 1 ? ` · ${e.times} times` : ''}
+              {e.connected_sec != null ? ` · after ${satConnectedFor(e.connected_sec)} connected` : ''}
+              {e.version ? ` · version ${e.version}` : ''}
+              {e.address_family ? ` · ${e.address_family === 'ipv6' ? 'IPv6' : 'IPv4'}` : ''}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+  return (
+    <>
+      <div className="label">history</div>
+      <div className="sat-last-problem">
+        {last ? <>Last problem: {relTime(last.at)}, {last.label}</> : 'No problems in the last 30 days.'}
+        <details>
+          <summary>details</summary>
+          {lines('Problems', errors)}
+          {lines('Disconnects', closes)}
+        </details>
+      </div>
+    </>
+  );
+};
+
+const satConnectedFor = (sec) => (
+  sec < 60 ? `${sec} s` : sec < 3600 ? `${Math.round(sec / 60)} min` : `${Math.round(sec / 3600)} h`
+);
+
 const SatDeviceView = ({ sat, room, roomRow, sats, fire, refresh, onBack, onClose }) => {
   const [tab, setTab] = React.useState('controls');
   React.useEffect(() => { setTab('controls'); }, [sat.satellite_id]);
@@ -3070,6 +3132,16 @@ const SatDeviceView = ({ sat, room, roomRow, sats, fire, refresh, onBack, onClos
               <>
                 <div className="label">last disconnect</div>
                 <div className="sat-last-close">{relTime(sat.last_close.at)}: {sat.last_close.label}</div>
+              </>
+            )}
+            <SatProblems satelliteId={sat.satellite_id}/>
+            {(s.kind || 'voice') === 'voice' && (
+              <>
+                <div className="label">red light</div>
+                <div className="sat-red-light">
+                  A red light that stays solid means a call or drop-in is on in this room, not a fault.
+                  If none is, the satellite couldn't start: check its microphone and restart it.
+                </div>
               </>
             )}
             <div className="label">type</div>
