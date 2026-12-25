@@ -43,8 +43,10 @@ internal data class HouseKey(val server: String, val generation: Long)
 
 // ─── the server's words ──────────────────────────────────────────────────
 
-/** The longest server sentence shown (a forget's notice can be several). */
-internal const val SERVER_TEXT_MAX = 1000
+/** The longest server sentence shown: a forget's notice is several, each
+ *  naming people more than once (about 1,450 characters with one holder and
+ *  100-character names). */
+internal const val SERVER_TEXT_MAX = 4000
 
 /**
  * Server text as one line of plain text: control and format characters (the
@@ -372,6 +374,25 @@ internal class SamePerson(
 }
 
 // ─── 3. the server's face pictures ───────────────────────────────────────
+
+/** Which faces of a page are composed on screen with their picture drawn:
+ *  what a button about the page's faces waits for. */
+internal class DrawnFaces {
+    private val drawn = mutableStateMapOf<Long, Boolean>()
+
+    fun shown(faceId: Long, isDrawn: Boolean) {
+        drawn[faceId] = isDrawn
+    }
+
+    /** The face left the screen. */
+    fun gone(faceId: Long) {
+        drawn.remove(faceId)
+    }
+
+    operator fun get(faceId: Long): Boolean = drawn[faceId] == true
+
+    fun any(held: (Long) -> Boolean = { true }): Boolean = drawn.any { it.value && held(it.key) }
+}
 
 internal fun facePicturePath(faceId: Long): String = "/api/faces/face/$faceId/thumb"
 

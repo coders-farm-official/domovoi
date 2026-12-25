@@ -304,6 +304,9 @@ class ApiClient(
 
     private fun baseUrl(): String = baseUrlProvider()
 
+    /** Whether this phone holds a household token for [url]. */
+    fun hasTokenFor(url: String): Boolean = !tokenFor(url).isNullOrBlank()
+
     /** The token for the active server (by its address). */
     val deviceToken: String? get() = tokenFor(baseUrl)
 

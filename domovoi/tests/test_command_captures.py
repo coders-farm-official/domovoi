@@ -977,3 +977,95 @@ async def test_a_wake_while_a_call_opens_is_not_acted_on_unless_it_hangs_up(turn
     await _say(sess, "wake_word", END)
     assert turn["routed"] == 0
     assert any(f.get("type") == "response_end" and f.get("ignored") for f in sess.ws.sent_text)
+
+
+# ─── a discarded turn doesn't count as answered (a late start is served) ──
+
+
+def _two_in_the_kitchen() -> tuple[StreamSession, StreamSession]:
+    """Two satellites of one room that claim nothing."""
+    from domovoi import room_devices
+
+    first = StreamSession(_FakeWS(), "k_pi")  # type: ignore[arg-type]
+    late = StreamSession(_FakeWS(), "k_tab")  # type: ignore[arg-type]
+    late.ws.app = first.ws.app
+    for s in (first, late):
+        s.room_id = "kitchen"
+        s._capture_control = True
+        room_devices.registry(first.ws.app).register(s)
+    return first, late
+
+
+async def _late_say(sess: StreamSession) -> None:
+    """The same wake, said so 4 s late (a greeting played first)."""
+    await sess._on_control({"type": "utterance_start", "trigger": "wake_word",
+                            "utt": 9, "wake_ms": 4000})
+    for i in range(0, len(PCM), 960):
+        await sess._on_audio(PCM[i:i + 960])
+    await sess._on_control({"type": "utterance_end", "utt": 9, **END})
+    if sess._response_task is not None:
+        await sess._response_task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["no_words", "background_talk", "false_end"])
+async def test_a_late_start_is_served_when_the_first_turn_answered_nothing(
+    turn, monkeypatch, why,
+) -> None:
+    first, late = _two_in_the_kitchen()
+    if why == "no_words":
+        turn["transcript"] = ""
+        await _say(first, "wake_word", {**END, "exit_reason": "max_record_seconds"})
+        turn["transcript"] = SPOKEN
+    elif why == "background_talk":
+        async def ignore(*a, **kw):
+            return types.SimpleNamespace(action=streaming.overheard.IGNORE, long=True,
+                                         capped=True, text=SPOKEN, why="talk")
+
+        async def nothing(*a, **kw):
+            return None
+
+        monkeypatch.setattr(first, "_screen_overheard", ignore)
+        monkeypatch.setattr(first, "_ignore_overheard", nothing)
+        await _say(first, "wake_word", END)
+    else:
+        await _say(first, "wake_word", {**END, "exit_reason": "no_speech_after_wake"})
+    assert turn["routed"] == 0
+    await _late_say(late)
+    assert turn["routed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_late_start_is_still_dropped_when_the_first_turn_answered(turn) -> None:
+    first, late = _two_in_the_kitchen()
+    await _say(first, "wake_word", END)
+    assert turn["routed"] == 1
+    await _late_say(late)
+    assert turn["routed"] == 1
+    assert any(f.get("duplicate") for f in late.ws.sent_text)
+
+
+@pytest.mark.asyncio
+async def test_a_spoken_didnt_catch_is_an_answer(turn) -> None:
+    """One wake, one apology: the late device doesn't say a second."""
+    first, late = _two_in_the_kitchen()
+    turn["transcript"] = ""
+    await _say(first, "wake_word", END)
+    assert any(f.get("type") == "response_start" for f in first.ws.sent_text)
+    await _late_say(late)
+    assert not any(f.get("type") == "response_start" for f in late.ws.sent_text)
+    assert any(f.get("duplicate") for f in late.ws.sent_text)
+
+
+@pytest.mark.asyncio
+async def test_a_wake_while_a_call_opens_stays_the_only_one_for_a_late_start(turn) -> None:
+    """Only "hang up" is acted on then: forgetting the turn would let a second
+    satellite of the room run the same words."""
+    first, late = _two_in_the_kitchen()
+    first.dropin_peer = StreamSession(_FakeWS(), "garage")  # type: ignore[arg-type]
+    first._dropin_awaiting_ready = True
+    await _say(first, "wake_word", END)
+    assert turn["routed"] == 0
+    await _late_say(late)
+    assert turn["routed"] == 0
+    assert any(f.get("duplicate") for f in late.ws.sent_text)

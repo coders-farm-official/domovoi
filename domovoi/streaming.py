@@ -2547,6 +2547,9 @@ class StreamSession:
         self.quiet_claim: int | None = None
         # The room this capture's microphone was in when it opened.
         self._utt_room_id: str | None = None
+        # The arbiter's turn whose capture just ended with an answer to come.
+        self.ended_mark: str | None = None
+        self._said_didnt_catch = False
         # A call took this device mid-command: between the pairing and its
         # `dropin_start`, the claim that was waiting for its capture, and how
         # long a stopped quiet stream's last frames are thrown away.
@@ -3502,7 +3505,9 @@ class StreamSession:
         received_at = time.perf_counter()
         self.utterance_active = False
         # The turn's capture is over here, before any `utterance_end`.
+        self.ended_mark = None
         wake_claims.arbiter(self.ws.app).capture_over(self, answered=True)
+        arbiter_turn = self.ended_mark
         # No utterance_end to time: the server ended this one itself.
         clock = self._take_clock(end_rx=None, end_sat={})
         # The fast lane's capture ends here too (its lead is measured to
@@ -3559,6 +3564,7 @@ class StreamSession:
                 capture_clock=clock,
                 wake_score=self._wake_score, wake_word=self._wake_fired,
                 audio_room_id=self._utt_room_id,
+                arbiter_turn=arbiter_turn,
             )
         )
 
@@ -5120,8 +5126,10 @@ class StreamSession:
             # 1.5.0: another device of the room heard this command best
             # (wake_claims): the turn is transcribed from its stream, once,
             # and this capture's early copies are of the wrong audio.
+            self.ended_mark = None
             handover = await wake_claims.arbiter(self.ws.app).on_owner_end(
                 self, answered=ctrl.get("exit_reason") != "no_speech_after_wake")
+            arbiter_turn = self.ended_mark
             if handover is not None:
                 reuse, speculations = None, []
             self._spec = None
@@ -5175,6 +5183,7 @@ class StreamSession:
                     handover=handover,
                     stt_window=stt_window,
                     audio_room_id=self._utt_room_id,
+                    arbiter_turn=arbiter_turn,
                     # Should the picked stream turn out unusable (muted,
                     # cut off), what this capture's own end said.
                     owner_fallback=None if handover is None else {
@@ -5916,6 +5925,7 @@ class StreamSession:
                 # Someone spoke and nothing came of it: never a silent end.
                 # (Not a barge-in: those blanks are the room's own echo.)
                 if await self._speak_system_line(asking.DIDNT_CATCH, matched_handler="didnt_catch"):
+                    self._said_didnt_catch = True  # that was an answer
                     await self._resume_music_after_failed_turn(trigger)
                     return None
         # End the turn with no speech and no DB row. interrupted=True (not
@@ -6630,6 +6640,12 @@ class StreamSession:
         if timing_write is not None:
             await asyncio.shield(timing_write)
 
+    def _turn_discarded(self, arbiter_turn: str | None) -> None:
+        """The turn ends with nothing said back. Told before anything more is
+        sent, so a late start behind it isn't taken for a duplicate."""
+        if arbiter_turn is not None:
+            wake_claims.arbiter(self.ws.app).unanswered(arbiter_turn)
+
     async def _process_utterance(self, pcm_bytes: bytes, **kw: Any) -> None:
         """One utterance's turn, marked in progress for its whole length
         (domovoi/voice_activity.py): a document job on the home server
@@ -6645,6 +6661,7 @@ class StreamSession:
                 # The owner's own capture instead; one that heard nothing
                 # is a false wake, not silence to make words from.
                 if fallback.get("silent"):
+                    self._turn_discarded(kw.get("arbiter_turn"))
                     await self._end_false_wake(kw.get("trigger"), audio_bytes=len(pcm_bytes))
                     return
                 kw["stt_window"] = fallback.get("stt_window")
@@ -6676,6 +6693,7 @@ class StreamSession:
         mic_satellite_id: str | None = None,
         stt_window: tuple[int, int] | None = None,
         audio_room_id: str | None = None,
+        arbiter_turn: str | None = None,
     ) -> None:
         interrupted = False
         response = None
@@ -6770,6 +6788,7 @@ class StreamSession:
                             wake_score=wake_score, wake_word=wake_word,
                         ))
                     return
+                self._said_didnt_catch = False
                 transcript = await self._clean_transcript(
                     heard.text, greeting_played=greeting_played, trigger=trigger,
                     audio_bytes=len(stt_pcm), greeting_clip=greeting_clip,
@@ -6777,8 +6796,12 @@ class StreamSession:
                     heard_speech=(capture_meta or {}).get("end_reason") == "vad_silence_after_speech",
                 )
                 if transcript is None:
+                    if not self._said_didnt_catch:
+                        self._turn_discarded(arbiter_turn)
                     return
                 if hang_up_only and not dropin_handler.is_hang_up(transcript):
+                    # Still counted: a second satellite of the room, not in
+                    # the call, would run the very words held back here.
                     await self._safe_send_text({
                         "type": "response_end", "interrupted": True,
                         "expect_followup": False, "ignored": True,
@@ -6811,6 +6834,7 @@ class StreamSession:
                 # first when it would change the house (loud_room).
                 loud_command = verdict.capped and verdict.action == overheard.COMMAND
                 if verdict.action == overheard.IGNORE:
+                    self._turn_discarded(arbiter_turn)
                     await self._ignore_overheard(
                         transcript, verdict=verdict, trigger=trigger,
                         audio_ms=audio_ms, turn_at=turn_at, wake_score=wake_score, wake_word=wake_word,
