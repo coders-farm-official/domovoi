@@ -38,6 +38,17 @@ public final class DropinAfterReply: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var seq = 0
     private var pending: Int?
+    /// When call `pending` stops counting as waiting: ``capMS`` after
+    /// ``start(awaitReady:enter:)``, whether or not the waiter has run yet.
+    private var pendingDeadline: Int64 = 0
+    /// Opens call `pending` (the `enter` its ``start(awaitReady:enter:)`` was given).
+    private var pendingEnter: (@Sendable () -> Void)?
+    /// What the hot reads (``waiting``) see, under a lock of its own: a read
+    /// never waits behind ``open(_:enter:)``, which holds the main lock while
+    /// the engine sends `dropin_ready`. It is cleared only AFTER `enter` has
+    /// run, so a reader that sees it clear, then reads the engine's `inCall`,
+    /// sees the call.
+    private let mirror = RoomLock<(waiting: Bool, deadline: Int64)>((false, 0))
 
     /// - Parameters:
     ///   - stillPlaying: a reply is still coming out of the speaker (or still
@@ -67,8 +78,23 @@ public final class DropinAfterReply: @unchecked Sendable {
         return try body()
     }
 
-    /// A call is waiting for its announcement to finish.
-    public var waiting: Bool { exclusive { pending != nil } }
+    /// A call is waiting for its announcement to finish, and not for longer
+    /// than ``capMS`` since its `dropin_start`. At the cap the call opens, as
+    /// the waiter's own `.capped` pass would open it (the core's backstop is
+    /// 10 s and sends the other room's audio then, so a call that never
+    /// opened here would be a dead one): a reader that finds the cap over
+    /// opens it itself, under the lock, so the call is never both expired and
+    /// not yet entered, and a waiter that is itself late (a busy queue) cannot
+    /// leave a window. Callers read this FIRST and `inCall` second.
+    public var waiting: Bool {
+        let m = mirror.withLock { $0 }
+        guard m.waiting else { return false }
+        if now() < m.deadline { return true }
+        exclusive {
+            if let n = pending, let enter = pendingEnter, now() >= pendingDeadline { open(n, enter: enter) }
+        }
+        return false
+    }
 
     /// A `dropin_start` the engine accepted. `enter` opens the call (under
     /// this object's lock); with `awaitReady` it runs once the reply has
@@ -79,13 +105,18 @@ public final class DropinAfterReply: @unchecked Sendable {
         if !awaitReady {
             exclusive {
                 pending = nil // a newer start drops one still waiting
+                pendingEnter = nil
                 enter()
+                mirror.withLock { $0 = (false, 0) }
             }
             return 0
         }
         let n: Int = exclusive {
             seq += 1
             pending = seq
+            pendingDeadline = now() + Self.capMS
+            pendingEnter = enter
+            mirror.withLock { $0 = (true, pendingDeadline) }
             return seq
         }
         if !stillPlaying() {
@@ -100,13 +131,19 @@ public final class DropinAfterReply: @unchecked Sendable {
 
     /// A `dropin_end` or a disconnect: the waiting call (if any) is gone.
     public func cancel() {
-        exclusive { pending = nil }
+        exclusive {
+            pending = nil
+            pendingEnter = nil
+            mirror.withLock { $0 = (false, 0) }
+        }
     }
 
     /// Waits for the reply to play out (or the cap) while call `n` is the one
     /// waiting. Blocking.
     public func waitForReply(_ n: Int) -> Outcome {
-        let deadline = now() + Self.capMS
+        // The cap runs from the `dropin_start`, not from when this thread got
+        // to run.
+        let deadline = exclusive { pending == n ? pendingDeadline : now() + Self.capMS }
         while stillPlaying() {
             if !isPending(n) { return .cancelled }
             if now() >= deadline { return .capped }
@@ -121,7 +158,9 @@ public final class DropinAfterReply: @unchecked Sendable {
         exclusive {
             guard pending == n else { return false }
             pending = nil
+            pendingEnter = nil
             enter()
+            mirror.withLock { $0 = (false, 0) }
             sendReady()
             return true
         }

@@ -28,6 +28,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
 
     public static let nudgeFloorMS: Int64 = 10_000
     public static let replyTimeoutMS: Int64 = 60_000
+    /// A socket the core accepted but never finished with `ready` is given
+    /// up after this (the Pi satellite's `ready_deadline_sec`, PR #218).
+    public static let readyDeadlineMS: Int64 = 120_000
     public static let healthIntervalMS: Int64 = 60_000
     /// 210 ms of mic dropped after the acknowledgement (the Pi's tail).
     public static let ackTailFrames = 7
@@ -134,6 +137,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     let waiter = NSCondition()
 
     let worker = DispatchQueue(label: "room-worker", qos: .utility)
+    /// The drop-in's wait for its announcement runs here, never behind the
+    /// worker's downloads (``DropinAfterReply``'s 8 s cap must be the cap).
+    let dropinQueue = DispatchQueue(label: "room-dropin-wait", qos: .userInitiated)
     let clipQueue = DispatchQueue(label: "room-clips", qos: .userInitiated)
     let healthQueue = DispatchQueue(label: "room-health", qos: .utility)
 
@@ -196,13 +202,13 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         )
         let music = parts.music
         parts.gain.follow { music.setGain($0) }
-        let worker = self.worker
+        let dropinQueue = self.dropinQueue
         dropin = DropinAfterReply(
             // A reply arriving or playing; a call's own track is not one.
             stillPlaying: { [weak self] in self?.replyPlaying() ?? false },
             sendReady: { [weak self] in _ = self?.send(RoomProtocol.dropinReady) },
             now: parts.clock,
-            launch: { work in worker.async { work() } },
+            launch: { work in dropinQueue.async { work() } },
             pause: { ms in Thread.sleep(forTimeInterval: Double(ms) / 1000) }
         )
     }
@@ -286,6 +292,15 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     var features: Set<String> { shared.withLock { $0.features } }
     var ready: Bool { shared.withLock { $0.ready } }
     var inCall: Bool { shared.withLock { $0.inCall } }
+    /// A call is open, or its `dropin_start` has been taken and the call is
+    /// waiting for its announcement to play out (`await_ready`, at most
+    /// ``DropinAfterReply/capMS``). Lock-free of the drop-in's own lock (which
+    /// is held across a socket send): ``DropinAfterReply/waiting`` is read
+    /// FIRST and clears only after ``enterCall(peer:sampleRate:)`` has set
+    /// `inCall`, so a call that opens at this moment is never missed. An
+    /// ordinary wake starts no capture from here on; only the in-call wake
+    /// (``callCommand(_:_:wakeScore:wakeWord:)``) does.
+    var callOpening: Bool { dropin.waiting || inCall }
     var muted: Bool { shared.withLock { $0.muted } }
     var phase: RoomPhase { shared.withLock { $0.phase } }
     var now: Int64 { parts.clock() }
@@ -535,7 +550,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     /// One frame of PCM16, little-endian, as the core reads it.
     @discardableResult
     func sendAudio(_ frame: [Int16], _ n: Int) -> Bool {
-        guard let socket = shared.withLock({ $0.socket }) else { return false }
+        // Never before the core's `ready`: no audio goes to a socket the core
+        // has not accepted, a call or a turn.
+        guard let socket = shared.withLock({ $0.ready ? $0.socket : nil }) else { return false }
         var bytes = [UInt8](repeating: 0, count: n * 2)
         for i in 0..<n {
             let v = UInt16(bitPattern: frame[i])
@@ -638,6 +655,11 @@ public struct RoomEngineParts: Sendable {
     /// owns the turn (``WakeClaim/failOpenMS``, the contract's 150 ms). Only
     /// a test sets another.
     public var claimWaitMS: Int64
+    /// How long a socket may stay open without the core's `ready` before the
+    /// phone gives it up and dials again (the Pi satellite's
+    /// `[health] ready_deadline_sec`, 120 s; 0 or less is off). Only a test
+    /// sets another.
+    public var readyDeadlineMS: Int64
 
     public init(
         store: any RoomKeeping,
@@ -662,7 +684,8 @@ public struct RoomEngineParts: Sendable {
         wall: @escaping @Sendable () -> Double = RoomClock.wallSeconds,
         healthIntervalMS: Int64 = RoomEngine.healthIntervalMS,
         resolve: @escaping @Sendable (String) -> [String] = RoomResolver.system,
-        claimWaitMS: Int64 = WakeClaim.failOpenMS
+        claimWaitMS: Int64 = WakeClaim.failOpenMS,
+        readyDeadlineMS: Int64 = RoomEngine.readyDeadlineMS
     ) {
         self.store = store
         self.ears = ears
@@ -687,6 +710,7 @@ public struct RoomEngineParts: Sendable {
         self.healthIntervalMS = healthIntervalMS
         self.resolve = resolve
         self.claimWaitMS = claimWaitMS
+        self.readyDeadlineMS = readyDeadlineMS
     }
 }
 
