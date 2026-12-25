@@ -175,5 +175,9 @@ async def test_only_their_word_or_tors_about_them_counts(house, monkeypatch, cap
     if counted == "taken":
         assert row[1] is None and left == 0
     else:
-        assert {kind: v[1] for kind, v in fr._runs(row[0]).items()} == ({} if counted is None else {counted: 1})
+        runs = fr._runs(row[0])
+        assert {k: v[1] for k, v in runs.items() if k in fr._RUN_KINDS} == ({} if counted is None else {counted: 1})
+        # A stream to them opened (or Tor read their descriptor) and they
+        # didn't say no: today is not a day they couldn't be found.
+        assert ("there" in runs) is (case in ("their-core-failed", "they-dont-list-us", "introduction-failed"))
         assert row[1] is not None and left == 1

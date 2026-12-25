@@ -40,7 +40,7 @@ import json
 import logging
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import text
@@ -843,10 +843,9 @@ async def decline(request_id: str) -> bool:
 
 # An accept the asking house never takes is given up, and the friendship
 # with it (:func:`give_up`): they took the request back, it expired, or their
-# house is gone. Counted in DAYS this house was up and really tried, not in
-# time passed (a house of ours that was off gives nothing up), and in tries;
-# both are needed. A run is of one kind: the other kind starts it again, and
-# a failure that says nothing about them neither adds to it nor breaks it.
+# house is gone. Counted in DAYS IN A ROW that this house was up and really
+# tried, and in tries; both are needed (:func:`note_attempt`). A day with no
+# countable try, or one on which their house was there, ends a run.
 
 #: Their house says no: ACCEPT_NO over the authenticated session, or (what a
 #: taken-back or expired request really looks like) their onion no longer
@@ -876,24 +875,78 @@ async def confirmed(house_key: bytes) -> None:
             "WHERE house_key = :h AND unconfirmed_since IS NOT NULL"), {"h": house_key})
 
 
-def _runs(stored: Any) -> dict[str, list]:
-    """``give_up_runs``: kind -> [days, tries, the last day counted]."""
-    return dict((json.loads(stored) if isinstance(stored, str) else stored) or {})
+#: ``give_up_runs``: each kind of failure -> [days in a row, tries in them,
+#: the last day]; "there" -> the last day their house was reachable and not
+#: refusing; "heard" -> the last day it refused.
+_RUN_KINDS = ("refused", "silent", "orphan")
+_RUN_MARKS = ("there", "heard")
+_BAD_RUNS_LOGGED: set[bytes] = set()
+
+
+def _runs(stored: Any, house_key: bytes = b"") -> dict[str, Any]:
+    """``give_up_runs`` as stored, or empty when it isn't what
+    :func:`note_attempt` writes (said once per house): one damaged row never
+    stops the pass, and never counts towards a give-up."""
+    try:
+        value = json.loads(stored) if isinstance(stored, str) else stored
+        if value is None:
+            return {}
+        out: dict[str, Any] = {}
+        for key, run in value.items():
+            if key in _RUN_MARKS:
+                date.fromisoformat(run)
+            else:
+                days, tries, last = run
+                if key not in _RUN_KINDS or not all(type(n) is int and 0 <= n < 10**9 for n in (days, tries)):
+                    raise ValueError
+                date.fromisoformat(last)
+            out[key] = run
+        return out
+    except Exception:  # noqa: BLE001 — any shape at all
+        if house_key not in _BAD_RUNS_LOGGED and len(_BAD_RUNS_LOGGED) < 1024:
+            _BAD_RUNS_LOGGED.add(house_key)
+            log.warning("Friend Houses: a friendship's count of failed tries is damaged; it starts again")
+        return {}
+
+
+def _count(runs: dict[str, Any], kind: str, today: date) -> None:
+    """One more failure of ``kind`` today: only days in a row add up."""
+    run = runs.get(kind)
+    since = (today - date.fromisoformat(run[2])).days if run else None
+    if since == 0:
+        runs[kind] = [run[0], run[1] + 1, run[2]]
+    elif since == 1:
+        runs[kind] = [run[0] + 1, run[1] + 1, today.isoformat()]
+    elif since != -1:  # no run yet, or a day was missed
+        runs[kind] = [1, 1, today.isoformat()]
+    # -1: a clock that stepped back over midnight; it counts nothing
 
 
 async def note_attempt(s: Any, house_key: bytes, kind: str) -> None:
-    """One real try of an unconfirmed friendship that ended ``kind``. Each
-    kind counts on its own: a house off every night doesn't wipe the days it
-    refused. Only their confirmation (or a new request) starts them again."""
+    """What one real try of an unconfirmed friendship showed: ``refused``,
+    ``silent`` (no descriptor), ``orphan`` (nothing left to send), or
+    ``there`` (their house answers and isn't saying no). A give-up takes days
+    IN A ROW of one kind: a day their house was there counts for neither, a
+    day it refused doesn't count as silent. A silent night leaves a run of
+    refusals alone."""
     row = (await s.execute(text(
         "SELECT id, give_up_runs, CAST(now() AS date) FROM friend_houses_friends "
         "WHERE house_key = :h AND unconfirmed_since IS NOT NULL FOR NO KEY UPDATE"), {"h": house_key})).first()
     if row is None:
         return
-    runs = _runs(row[1])
-    days, tries, last = runs.get(kind) or (0, 0, None)
-    today = row[2].isoformat()
-    runs[kind] = [days + (last != today), tries + 1, today]
+    runs, today = _runs(row[1], house_key), row[2]
+    day = today.isoformat()
+    if kind == "there":
+        runs.pop("refused", None)
+        runs.pop("silent", None)
+        runs["there"] = day
+    elif kind == "refused":
+        runs.pop("silent", None)
+        runs["heard"] = day
+        if runs.get("there") != day:
+            _count(runs, kind, today)
+    elif kind != "silent" or day not in (runs.get("there"), runs.get("heard")):
+        _count(runs, kind, today)
     await s.execute(text("UPDATE friend_houses_friends SET give_up_runs = CAST(:r AS jsonb) WHERE id = :i"),
                     {"r": json.dumps(runs), "i": row[0]})
 
@@ -924,8 +977,9 @@ async def give_up(house_key: bytes) -> bool:
     limit = {"refused": (GIVE_UP_REFUSED_DAYS, GIVE_UP_REFUSED_TRIES),
              "silent": (GIVE_UP_SILENT_DAYS, GIVE_UP_SILENT_TRIES),
              "orphan": (GIVE_UP_ORPHAN_DAYS, 1)}
-    if not any(days >= limit[kind][0] and tries >= limit[kind][1]
-               for kind, (days, tries, _) in _runs(row[2]).items()):
+    runs = _runs(row[2], house_key)
+    if not any(runs[kind][0] >= days and runs[kind][1] >= tries
+               for kind, (days, tries) in limit.items() if kind in runs):
         return False
     try:
         # keep_waiting: a request of theirs that came in meanwhile stays.
@@ -986,6 +1040,7 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
     friend = fs.Friend(statement.house_key, statement.session_key)
     began = time.monotonic()
     stage = "connecting"   # for the log line of a failed try (retest 11: one went unexplained)
+    sess = None
     try:
         sess = await fc.open_session(_service().socks_path(), onion=statement.onion, keys=keys,
                                      me=hello, friend=friend)
@@ -1008,8 +1063,12 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
         outcome = None
         if isinstance(e, (fs.AcceptRefused, fc.Shut)):
             outcome = "refused"
-        elif isinstance(e, fc.Gone) and await _our_tor_works(statement.house_key):
-            outcome = "silent"
+        elif isinstance(e, fc.Gone):
+            if await _our_tor_works(statement.house_key):
+                outcome = "silent"
+        elif (sess is not None or fc.reached_since(statement.house_key, began)
+                or getattr(e, "code", None) in fc.STILL_THERE):
+            outcome = "there"
         if outcome is not None:  # anything else is ours, or says nothing about them
             async with _db() as s:
                 await note_attempt(s, statement.house_key, outcome)
