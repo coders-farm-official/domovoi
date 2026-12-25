@@ -53,6 +53,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
@@ -402,6 +403,9 @@ class AssistantController(
      *  a time, so archive and the title job can't undo each other. */
     private val changeLock = Mutex()
     @Volatile private var loadJob: Job? = null
+    /** Parent of every load and warm-up: [loadJob] names only the newest,
+     *  and [unload] stops them all. */
+    private val loads = SupervisorJob(scope.coroutineContext[Job])
     private var unloadTimer: Job? = null
     /** The photo encoder failed to load this run though it passed before
      *  (memory, a driver update): no photos until the app starts again. */
@@ -789,14 +793,14 @@ class AssistantController(
         if (ui.engine is EngineState.Unloaded && loadJob?.isActive != true) {
             startLoad()
         } else if (ui.voiceReady && ui.voiceName == null) {
-            scope.launch { warmVoice() }
+            scope.launch(loads) { warmVoice() }
         }
     }
 
     /** Loads on the chosen backend; [ensureEngine] waits its turn and keeps
      *  an engine that already fits. */
     private fun startLoad() {
-        loadJob = scope.launch {
+        loadJob = scope.launch(loads) {
             ensureEngine()
             // The voice's parts next, so the first spoken turn does not
             // wait for them.
@@ -975,7 +979,7 @@ class AssistantController(
     /** Frees the model's memory now (it loads again on next use). */
     fun unload() {
         scope.launch {
-            loadJob?.cancel()
+            loads.cancelChildren()
             stopReply()
             closeEngine()
             voiceKit?.close()

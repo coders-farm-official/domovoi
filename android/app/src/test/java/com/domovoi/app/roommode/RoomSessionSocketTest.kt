@@ -69,8 +69,11 @@ class RoomSessionSocketTest {
         house { it.send("ready") }
         val handled = CountDownLatch(1)
         var seen: WebSocket? = null
+        var atHello: WebSocket? = null
         val socket = dial(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                // Nothing else can send before the hello: not stored yet.
+                atHello = held
                 webSocket.send("hello")
             }
 
@@ -81,6 +84,7 @@ class RoomSessionSocketTest {
                 handled.countDown()
             }
         }, handled)
+        assertNull(atHello)
         assertSame(socket, seen)
         assertSame(socket, held)
         // The hello is still the first frame.

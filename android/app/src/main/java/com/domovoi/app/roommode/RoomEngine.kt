@@ -321,8 +321,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         healthJob?.cancel()
         batteryReceiver?.let { runCatching { context.unregisterReceiver(it) } }
         batteryReceiver = null
-        // The lock [dialRoomSocket] stores under: a socket still opening is
-        // either closed here or sees `running` false and is cancelled.
+        // The lock [dialRoomSocket] stores under: an open socket is closed
+        // here, one still opening sees `running` false and is cancelled.
         synchronized(this) {
             runCatching { ws?.close(1000, "room mode stopped") }
             ws = null

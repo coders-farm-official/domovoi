@@ -403,6 +403,20 @@ class AssistantControllerTest {
         assertEquals(1, engines.first().closes)
     }
 
+    @Test fun switchingTheBackendTwiceDuringALoadEndsOnTheLastChoice() {
+        val load = CompletableDeferred<Unit>()
+        val warm = CompletableDeferred<Unit>()
+        val c = loadHeld(load, warm, fails = false)
+        c.setBackend(LlmBackend.GPU)
+        c.setBackend(LlmBackend.CPU)
+        c.setBackend(LlmBackend.GPU)
+        load.complete(Unit)
+        until("loaded on the gpu") { (c.ui().engine as? EngineState.Ready)?.backend == LlmBackend.GPU }
+        Thread.sleep(200)
+        assertEquals(LlmBackend.GPU, (c.ui().engine as? EngineState.Ready)?.backend)
+        warm.complete(Unit)
+    }
+
     @Test fun retryWorksWhileTheVoiceIsStillWarmingUp() {
         val load = CompletableDeferred<Unit>()
         val warm = CompletableDeferred<Unit>()
