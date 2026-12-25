@@ -5735,21 +5735,22 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
     def _send_problems(self) -> None:
         """What `problems.json` holds, to a house that asks for it. An older
-        one is sent nothing (it would answer `error`), and it is kept."""
+        one is sent nothing (it would answer `error`). Nothing is deleted
+        here: the house's `problem_ack` does that."""
         try:
             if "problem_report" not in getattr(self, "_core_features", frozenset()):
                 return
-            events = problem_ring.take(PROBLEMS_PATH)
-            if not events:
-                return
-            queued = False
-            try:
-                queued = self._emit_text({"type": "problem_report", "events": events})
-            finally:
-                if not queued:
-                    problem_ring.put_back(PROBLEMS_PATH, events)
+            events = problem_ring.pending(PROBLEMS_PATH)
+            if events:
+                self._problems_sent_at = time.monotonic()
+                self._emit_text({"type": "problem_report", "events": events})
         except Exception:  # noqa: BLE001 — a diagnostic stops nothing
             log.debug("problem report not sent", exc_info=True)
+
+    #: What the house did not take (over its limit, or the frame was lost)
+    #: is offered again this often, with the health samples.
+    PROBLEMS_RESEND_SEC = 600.0
+    _problems_sent_at: float = 0.0
 
     def _on_core_accepted_health(self) -> None:
         """`ready` arrived: the previous life's record is delivered, the
@@ -5798,6 +5799,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         sample = self._health_sampler.sample(
             facts, core_host=host, core_port=port, probe_core=facts["ws"] == "down",
         )
+        if now - self._problems_sent_at >= self.PROBLEMS_RESEND_SEC:
+            self._send_problems()
         if facts["ws"] == "up":
             sample["core_ok"] = True
         self._health_last_sample = sample
@@ -9997,6 +10000,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 ).start()
             else:
                 log.warning("set_config: no changes in payload; ignoring")
+        elif t == "problem_ack":
+            problem_ring.remove(PROBLEMS_PATH, payload.get("ids"))
         elif t == "error":
             self._note_reply_frame("error")
             # A turn that went wrong: the next wake waits out the cooldown.

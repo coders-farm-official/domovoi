@@ -13,51 +13,58 @@ def test_only_a_time_and_a_listed_code_are_kept(tmp_path):
     path = tmp_path / "problems.json"
     problem_ring.add(path, "no_reply", now=100)
     problem_ring.add(path, "something else", now=101)
-    assert json.loads(path.read_text()) == [{"at": 100, "code": "no_reply"}]
+    [entry] = json.loads(path.read_text())
+    assert sorted(entry) == ["at", "code", "id"] and entry["code"] == "no_reply"
 
 
 def test_the_ring_is_small_and_a_loop_is_one_entry(tmp_path):
     path = tmp_path / "problems.json"
     for n in range(100):
         problem_ring.add(path, "no_microphone", now=1000 + n)
-    assert len(problem_ring.take(path)) == 1
+    assert len(problem_ring.pending(path)) == 1
     for n in range(50):
         problem_ring.add(path, "no_reply", now=n * 100)
-    got = problem_ring.take(path)
+    got = problem_ring.pending(path)
     assert len(got) == problem_ring.KEEP and got[-1]["at"] == 4900
-    assert problem_ring.take(path) == []
+
+
+def test_only_what_the_house_says_it_has_is_removed(tmp_path):
+    path = tmp_path / "problems.json"
+    problem_ring.add(path, "no_reply", now=100)
+    problem_ring.add(path, "too_loud", now=200)
+    first, second = problem_ring.pending(path)
+    problem_ring.remove(path, "all")
+    problem_ring.remove(path, [first["id"], 12, "x"])
+    assert problem_ring.pending(path) == [second]
 
 
 def test_a_damaged_file_is_nothing_and_never_raises(tmp_path):
     path = tmp_path / "problems.json"
     path.write_text("{not json")
-    assert problem_ring.take(path) == []
+    assert problem_ring.pending(path) == []
     problem_ring.add(path, "no_reply", now=5)
-    assert len(problem_ring.take(path)) == 1
+    assert len(problem_ring.pending(path)) == 1
 
 
-def test_an_older_house_is_sent_nothing_and_it_is_kept_for_a_newer_one():
+def test_a_report_stays_on_the_card_until_the_house_answers():
     client = import_client()
     sat = client.Satellite.__new__(client.Satellite)
     sent: list[dict] = []
-    up = [False]
 
     def emit(payload):
-        if up[0]:
-            sent.append(payload)
-        return up[0]
+        sent.append(payload)
+        return True  # queued, not known to have arrived
 
     sat._emit_text = emit
     sat._core_features = frozenset({"health"})
-    up[0] = True
     client._note_problem(sat, "unreachable_at_wake")
-    assert sent == []
+    assert sent == [], "an older house is sent nothing"
     sat._core_features = frozenset({"problem_report"})
-    up[0] = False
     sat._send_problems()
-    up[0] = True
     sat._send_problems()
-    assert [p["type"] for p in sent] == ["problem_report"]
-    assert [e["code"] for e in sent[0]["events"]] == ["unreachable_at_wake"]
+    assert [p["type"] for p in sent] == ["problem_report"] * 2
+    assert sent[0]["events"] == sent[1]["events"]
+    sat._handle_text_frame({"type": "problem_ack",
+                            "ids": [e["id"] for e in sent[0]["events"]]})
     sat._send_problems()
-    assert len(sent) == 1
+    assert len(sent) == 2

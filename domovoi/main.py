@@ -8298,9 +8298,12 @@ async def admin_satellite_problems(satellite_id: str) -> dict[str, Any]:
     (domovoi/link_history.py). Admin."""
     from domovoi import link_history
 
-    await link_history.drain(app)
+    # What is still queued shows on the next read: a flood of refusals
+    # must not hold this one up.
     async with session_scope() as s:
-        return await link_history.history(s, satellite_id)
+        got = await link_history.history(s, satellite_id)
+    got["unknown_attempts"] = link_history.unknown_attempts(app)
+    return got
 
 
 @app.post("/v1/admin/rooms", dependencies=[Depends(require_admin_mutation)])
