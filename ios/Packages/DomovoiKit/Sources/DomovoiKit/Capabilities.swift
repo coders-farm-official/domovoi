@@ -51,6 +51,12 @@ public struct Capabilities: Equatable, Sendable, Decodable {
     public let handlerDisplay: [HandlerDisplay]
     public let features: [String: Bool]
 
+    /// `api_features`: the names this house's code answers (``HouseFeatures``).
+    /// **Not `features`**, which is the name-to-bool map above. Nil when the
+    /// key is missing or not a list of strings: no list, so callers keep
+    /// their probes.
+    public let apiFeatures: [String]?
+
     /// **Not part of the manifest**: whether Friend Houses shows on this
     /// server, from `GET /api/friend-houses` (``FriendHousesGate``). The
     /// shell sets it on the visibility it builds (``withFriendHouses(_:)``),
@@ -68,6 +74,7 @@ public struct Capabilities: Equatable, Sendable, Decodable {
         plugins: [CapabilityPlugin] = [],
         handlerDisplay: [HandlerDisplay] = [],
         features: [String: Bool] = [:],
+        apiFeatures: [String]? = nil,
         friendHouses: Bool = false
     ) {
         self.domovoiAPI = domovoiAPI
@@ -75,6 +82,7 @@ public struct Capabilities: Equatable, Sendable, Decodable {
         self.plugins = plugins
         self.handlerDisplay = handlerDisplay
         self.features = features
+        self.apiFeatures = apiFeatures
         self.friendHouses = friendHouses
     }
 
@@ -86,6 +94,7 @@ public struct Capabilities: Equatable, Sendable, Decodable {
             plugins: plugins,
             handlerDisplay: handlerDisplay,
             features: features,
+            apiFeatures: apiFeatures,
             friendHouses: on
         )
     }
@@ -96,6 +105,7 @@ public struct Capabilities: Equatable, Sendable, Decodable {
         case plugins
         case handlerDisplay = "handler_display"
         case features
+        case apiFeatures = "api_features"
     }
 
     /// Written out rather than synthesised so every field has the Kotlin
@@ -109,6 +119,8 @@ public struct Capabilities: Equatable, Sendable, Decodable {
         plugins = try c.decodeIfPresent([CapabilityPlugin].self, forKey: .plugins) ?? []
         handlerDisplay = try c.decodeIfPresent([HandlerDisplay].self, forKey: .handlerDisplay) ?? []
         features = try c.decodeIfPresent([String: Bool].self, forKey: .features) ?? [:]
+        // A wrong type (a map, a string, a list with a non-string) is no list.
+        apiFeatures = (try? c.decodeIfPresent([String].self, forKey: .apiFeatures)) ?? nil
         // The gate's, never the manifest's (no coding key at all).
         friendHouses = false
     }

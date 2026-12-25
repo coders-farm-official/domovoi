@@ -1955,6 +1955,7 @@ public final class ShellModel {
         if let loaded {
             loadedCapabilities = loaded
             capabilitiesFor = asked
+            container.houseFeatures.set(loaded.apiFeatures, for: asked)
             // A home check that ran before the version was known is decided now.
             if loaded.serverVersion != nil { Task { await away.serverVersionArrived() } }
         }
