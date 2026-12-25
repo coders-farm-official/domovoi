@@ -260,9 +260,9 @@ internal fun cutFace(bytes: ByteArray, box: List<Double>): ImageBitmap? {
  * One face, held in memory only ([FaceCrops]): the server's own square
  * picture of it, or cut from the photo's thumbnail on a house without that
  * ([LocalServerCrops]). A face in a video shows the video's poster (no frame
- * to cut from). [face] null: an empty square while the face is read.
- * [onShown]: whether a picture is on screen, which anything that answers
- * about this face waits for.
+ * to cut from; the dashboard shows the same). [face] null: an empty square
+ * while the face is read. [onShown]: whether that picture is on screen, which
+ * anything that answers about this face waits for.
  */
 @Composable
 internal fun FaceCropImage(face: FaceRow?, size: Dp, modifier: Modifier = Modifier, onShown: (Boolean) -> Unit = {}) {

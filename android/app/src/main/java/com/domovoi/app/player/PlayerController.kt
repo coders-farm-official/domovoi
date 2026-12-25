@@ -220,11 +220,21 @@ class PlayerController(
         val queued = queueServer
         if (queued != null && queued.isSameServer(to)) {
             queueServer = queued.merge(to)
+            followCast(before, to)
             return
         }
         val leaving = (queued != null) || (before != null && !before.isSameServer(to))
-        if (!leaving) return
+        if (!leaving) return followCast(before, to)
         dropServerMedia()
+    }
+
+    /** The same house at another address: its room is watched and controlled
+     *  there from now on. */
+    private fun followCast(before: ServerScope?, to: ServerScope) {
+        val room = (_target.value as? PlayTarget.Room)?.roomId ?: return
+        if (before == null || !before.isSameServer(to)) return
+        val now = api.baseUrl
+        if (now.isNotBlank() && castServer.isNotBlank() && now != castServer) startRemotePoll(room, now)
     }
 
     /**
@@ -1125,6 +1135,9 @@ class PlayerController(
     fun roomArtworkUrl(remote: RemoteNowPlaying?): String? =
         CoverArt.sized(CoverArt.model(roomCoverPath(_queue.value, remote), api::absolute), CoverSize.XL)
 
+    /** The server a room call of the cast goes to, and only it. */
+    private fun castHouse(): String? = castServer.ifBlank { null }
+
     /**
      * The same, waited for: whether the room DID it. A non-2xx is a no —
      * since 2026-10-01 the core answers a control its player never got with
@@ -1132,9 +1145,6 @@ class PlayerController(
      * with "I couldn't reach the music player." and every hand-off took the
      * room for paused — and so is a 2xx that says `ok: false`.
      */
-    /** The server a room call of the cast goes to, and only it. */
-    private fun castHouse(): String? = castServer.ifBlank { null }
-
     private suspend fun roomActionNow(action: String, roomId: String, server: String? = castHouse()): Boolean = runCatching {
         val answer = api.post(roomActionPath(action, roomId), onlyTo = server)
         (answer as? JsonObject)?.get("ok")?.jsonPrimitive?.booleanOrNull != false

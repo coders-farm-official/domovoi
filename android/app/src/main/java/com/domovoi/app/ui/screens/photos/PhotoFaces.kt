@@ -461,6 +461,7 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
     var typed by rememberSaveable(groupId) { mutableStateOf("") }
     // The faces on screen: naming or hiding the group waits for one.
     val drawn = remember(groupId) { mutableStateMapOf<Long, Boolean>() }
+    val crops = LocalFaceCrops.current
     var busy by remember { mutableStateOf(false) }
 
     fun act(said: String?, after: (JsonElement) -> Unit = { tick++ }, send: suspend (Map<String, String>, String) -> JsonElement) {
@@ -474,6 +475,8 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
     }
 
     val g = group.data
+    // A face of the group as it is now, its picture still held.
+    val anyDrawn = g?.faces.orEmpty().any { drawn[it.face_id] == true && (it.kind == "video" || crops?.picture(it.face_id) != null) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(120.dp),
         contentPadding = PaddingValues(16.dp),
@@ -499,7 +502,7 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
-                            Button(enabled = !busy && typed.isNotBlank() && drawn.values.any { it }, onClick = {
+                            Button(enabled = !busy && typed.isNotBlank() && anyDrawn, onClick = {
                                 val body = nameBody(typed, people.data.orEmpty()) ?: return@Button
                                 act("named", after = { out ->
                                     runCatching { out.decode<NamedGroup>().person_id }.getOrNull()?.let(onPerson) ?: onGone()
@@ -512,7 +515,7 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
                         if (known.isNotEmpty()) FlowRow2 {
                             known.forEach { p -> AssistChip(onClick = { typed = p.name }, label = { Text(p.name) }) }
                         }
-                        OutlinedButton(enabled = !busy && drawn.values.any { it }, onClick = {
+                        OutlinedButton(enabled = !busy && anyDrawn, onClick = {
                             act("hidden", after = { onGone() }) { h, srv ->
                                 app.api.post("/api/faces/groups/$groupId/hide", buildJsonObject { put("hidden", true) }, h, onlyTo = srv)
                             }
