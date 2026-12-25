@@ -221,7 +221,7 @@ def test_plain_http_to_the_internet_needs_this_address_confirmed(monkeypatch) ->
         llm_endpoint.check("http://api.example.com")
     assert e.value.code == "plain-http"
     ok = llm_endpoint.origin("http://api.example.com")
-    assert llm_endpoint.check("http://api.example.com", plain_http_ok=ok, internet_ok=ok).pin is None
+    assert llm_endpoint.check("http://api.example.com", plain_http_ok=ok, internet_ok=ok).pin == "93.184.216.34"
     with pytest.raises(llm_endpoint.Refused):
         llm_endpoint.check("http://other.example.com", plain_http_ok=ok, internet_ok=ok)
     secure = llm_endpoint.origin("https://api.example.com")
@@ -271,8 +271,9 @@ async def test_a_strangers_model_list_request_reaches_no_server(fake, monkeypatc
 
 def test_the_saved_key_never_follows_to_another_server() -> None:
     saved = llm_endpoint.Endpoint(kind="openai", url="https://a.example.com", api_key=KEY, model="m")
-    assert llm_endpoint.key_for("https://a.example.com/other", None, saved) == KEY
-    for url in ("https://b.example.com", "http://a.example.com", "https://a.example.com:8443"):
+    assert llm_endpoint.key_for("https://a.example.com", None, saved) == KEY
+    for url in ("https://b.example.com", "http://a.example.com", "https://a.example.com:8443",
+                "https://a.example.com/other"):
         assert llm_endpoint.key_for(url, None, saved) == ""
     assert KEY not in repr(saved)
 

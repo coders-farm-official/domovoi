@@ -904,7 +904,7 @@
     },
     {
      "type": "p",
-     "text": "**Your own model server.** Domovoi normally runs its models with Ollama. An admin can point it at another server instead, one that speaks the OpenAI API, under **Where the AI runs** on the same page: type its address (and key, if it has one), press **test connection**, pick the models and save. What you say and type then goes to that server; the page says so before it saves."
+     "text": "**Your own model server.** Domovoi normally runs its models with Ollama. An admin can point it at another server instead, one that speaks the OpenAI API, under **Where the AI runs** on the same page: type its address (and key, if it has one), press **test connection**, pick the models and save. What you say and type then goes to that server; the page says so before it saves. A model on another computer can only start simple things (timers, reminders, lists, music and the like); say the usual phrases for everything else."
     },
     {
      "type": "p",
@@ -1616,6 +1616,18 @@
        "note": "the same as a drop-in"
       },
       {
+       "text": "listen in on the nursery",
+       "handler": "dropin",
+       "path": "llm",
+       "needs": "ai"
+      },
+      {
+       "text": "talk to the living room",
+       "handler": "dropin",
+       "path": "llm",
+       "needs": "ai"
+      },
+      {
        "text": "hang up",
        "handler": "dropin",
        "path": "fast"
@@ -1631,6 +1643,10 @@
        "path": "fast"
       }
      ]
+    },
+    {
+     "type": "p",
+     "text": "A drop-in opens a microphone, so it starts only from these words or a tap: the AI never starts one by itself."
     },
     {
      "type": "p",

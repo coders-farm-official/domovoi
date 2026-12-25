@@ -108,7 +108,8 @@ GATED = {
     "cooking",
 }
 # Never offered to the routing model.
-NEVER_OFFERED = {"help", "help_desk", "friend_houses", "house_facts", "routines", "cooking"}
+# dropin and chat_mode: no model opens a microphone (domovoi/model_tools.py).
+NEVER_OFFERED = {"help", "help_desk", "friend_houses", "house_facts", "routines", "cooking", "dropin", "chat_mode"}
 
 
 def _normalize(utterance: str) -> str:

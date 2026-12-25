@@ -1352,6 +1352,11 @@ def _qa_think_value(value: Any) -> bool | None:
     return None if choice == "default" else choice == "true"
 
 
+#: The longest answer a room is given (a few minutes of speech), whatever
+#: the model server sends.
+VOICE_REPLY_CHARS = 4000
+
+
 class RealOllamaClient:
     """Async Ollama client with tool-calling + streaming.
 
@@ -1828,6 +1833,7 @@ class RealOllamaClient:
     ) -> AsyncIterator[str]:
         messages = self._build_messages(transcript, system_prompt, history)
         yielded = False
+        spoken = 0
         while True:
             stream = await self._chat(
                 model=self._qa_model, messages=messages, stream=True, **self._qa_extras()
@@ -1843,7 +1849,12 @@ class RealOllamaClient:
                     content = self._chunk_content(chunk)
                     if content:
                         yielded = True
+                        content = content[: VOICE_REPLY_CHARS - spoken]
+                        spoken += len(content)
                         yield content
+                        if spoken >= VOICE_REPLY_CHARS:
+                            await _close_stream(stream)
+                            return
                 return
             except Exception as e:
                 # ollama-python only opens the HTTP stream on first iteration,
@@ -1926,7 +1937,7 @@ class RealOllamaClient:
                     )
                 continue
             raw = self._chunk_content(response)
-            text, problem = _clean_spoken_answer(raw)
+            text, problem = _clean_spoken_answer(raw[:VOICE_REPLY_CHARS])
             if problem is None:
                 break
             log.warning(

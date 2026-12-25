@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import json
 import logging
 import re
@@ -112,6 +113,9 @@ CODE_TOO_BIG = "video-too-big"
 CODE_STT_OFF = "stt-off"
 CODE_VISION_MISSING = "vision-model-missing"
 CODE_FACES_OFF = "faces-off"
+#: The model server isn't on the home network: what was said in a video, and
+#: its file name, are not sent to it.
+CODE_SUMMARY_NOT_LOCAL = "summary-model-not-local"
 CODE_UNSUPPORTED = "video-format-unsupported"
 
 #: The containers and picture codecs a library video may be (security
@@ -676,6 +680,24 @@ class VideoSummaryAnalyser:
     def wanted(self, item: Item, sw: dict[str, Any]) -> bool:
         return True
 
+    async def requeue(self, s: Any, model: str, ai_on: bool) -> int:
+        """Summaries skipped for an internet server, once it is home again."""
+        if not ai_on or not llm_endpoint.server_is_home():
+            return 0
+        ids = [int(r[0]) for r in (await s.execute(text(
+            "SELECT item_id FROM media_item_stages WHERE analyser = :a AND state = 'skipped' "
+            "AND error_code = :c"), {"a": self.name, "c": CODE_SUMMARY_NOT_LOCAL})).all()]
+        if not ids:
+            return 0
+        await s.execute(text(
+            "UPDATE media_item_stages SET state = 'pending', progress = '{}'::jsonb, attempts = 0, spent_s = 0, "
+            "error_code = NULL, updated_at = now() WHERE analyser = :a AND item_id = ANY(:ids)"),
+            {"a": self.name, "ids": ids})
+        await s.execute(text(
+            "UPDATE media_items SET state = 'pending', attempts = 0, error_code = NULL, new_arrival = false, "
+            "updated_at = now() WHERE id = ANY(:ids) AND state = 'done'"), {"ids": ids})
+        return len(ids)
+
     async def run(self, item: Item, ctx: StepContext) -> None:
         scan = await _scan(item)
         async with session_scope() as s:
@@ -694,6 +716,12 @@ class VideoSummaryAnalyser:
             [{"at_s": f["at_s"], "description": f["caption"]} for f in frames])
         user += "\nThen, on its own last line, write \"Title:\" and a short title for the video of at most eight words."
         write = self.write or ctx.runner.brains.write
+        if self.write is None:
+            model_name = (llm_endpoint.model("qa") or "").strip().lower()
+            if model_name.endswith(("-cloud", ":cloud")) or not llm_endpoint.server_is_home():
+                raise Skip(CODE_SUMMARY_NOT_LOCAL)
+            if llm_endpoint.active():
+                write = functools.partial(write, home_only=True)
         raw = await _Uncharged(ctx).model_step(lambda: write(system, user, context.SUMMARY_NUM_PREDICT + 30))
         summary, title = parse_summary(raw, code)
         if not summary:

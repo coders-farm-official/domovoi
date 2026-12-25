@@ -19,7 +19,7 @@ every time the server is called, not only when it is saved:
   address it resolves to must be loopback or private;
 * plain ``http`` to anything on the internet only after an admin confirmed
   that exact address;
-* a home name is connected to by the address that was checked, so it can't
+* a name is connected to by the address that was checked, so it can't
   answer with another one a moment later.
 
 "On the internet" means a resolved address is public
@@ -102,7 +102,7 @@ class Target:
     url: str
     host: str
     where: str
-    #: The checked address to connect to, for a name that must stay local.
+    #: The checked address to connect to, for a name.
     pin: str | None = None
 
 
@@ -202,6 +202,27 @@ def server_url() -> str:
 
 
 # ─── The address ──────────────────────────────────────────────────────────
+
+
+def server_is_home() -> bool:
+    """Whether the server in use is this computer or one on the home
+    network. The library's photos, videos and scanned papers, and what was
+    read or heard in them, are only ever sent there. Blocks on DNS for
+    another kind of server."""
+    url = server_url()
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    if not egress.is_local_host(host):
+        return False
+    if active():
+        # A home-looking name can still answer with a public address.
+        try:
+            return classify(host)[0] != INTERNET
+        except Refused:
+            return False
+    return True
 
 
 def normalize_url(url: object) -> str:
@@ -311,33 +332,46 @@ def check(
             "leaves-house",
             f"{host} is on the internet, which hasn't been agreed to. Save the server again in Settings.",
         )
+    # A name is dialled at the address that was just judged, so it can't
+    # answer with another one a moment later.
     literal = net_safety.parse_ip_literal(host) is not None
-    pin = None if literal or where == INTERNET else addresses[0]
+    pin = None if literal else addresses[0]
     return Target(url=url, host=host, where=where, pin=pin)
 
 
 def confirmations(url: str, where: str) -> list[dict[str, str]]:
     """What an admin is told, and has to agree to, before this address is
-    saved."""
+    saved: a heading and three points. A server on this computer asks
+    nothing."""
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
+    can = (
+        "\u2022 What it can do: it decides when the house sets timers and reminders, changes your "
+        "lists and plays music. It can't start calls, announcements, or anything that listens."
+    )
+    what = (
+        "\u2022 What leaves this computer: what you say and type (with what Domovoi remembers "
+        "about whoever is asking), and pictures you ask about."
+    )
     out: list[dict[str, str]] = []
-    acts = " A server you don't trust could also make the house act on things nobody asked for."
     if where == HOME:
-        out.append({"code": "leaves-computer", "text": (
-            f"What you say and type to Domovoi will be sent to another computer on your "
-            f"home network ({host}), with chats, documents you ask about and, if you pick a "
-            "picture model, pictures." + acts
-        )})
+        out.append({"code": "leaves-computer", "title": "Send your words to another computer?",
+                    "text": "\n\n".join([
+                        what,
+                        f"\u2022 Who gets it: whoever looks after the computer at {host}, on your home network.",
+                        can,
+                    ])})
     elif where == INTERNET:
-        out.append({"code": "leaves-house", "text": (
-            f"What you say and type to Domovoi will leave your house and go to {host}, with "
-            "chats, documents you ask about, what Domovoi remembers about who is asking and, "
-            "if you pick a picture model, pictures. Whoever runs that server can read and keep it."
-            + acts
-        )})
+        out.append({"code": "leaves-house", "title": "Send your words out over the internet?",
+                    "text": "\n\n".join([
+                        "This server is not in your home.",
+                        what,
+                        f"\u2022 Who gets it: the people who run {host}. They can read it and keep it, "
+                        "and Domovoi can't take it back.",
+                        can,
+                    ])})
         if parts.scheme == "http":
-            out.append({"code": "plain-http", "text": (
+            out.append({"code": "plain-http", "title": "Send it without encryption?", "text": (
                 f"This address isn't encrypted (http): anyone between your house and {host} "
                 "can read all of that, and your API key. Use https if the server has it."
             )})
@@ -372,15 +406,23 @@ def view() -> dict[str, Any]:
         "tool_model": ep.tool_model,
         "vision_model": ep.vision_model,
         "locked": sorted(k for k in os.environ if k.upper() in FIELDS.values()),
+        # Whether the model in use may only start the low-risk tools.
+        "restricted": _restricted(),
     }
+
+
+def _restricted() -> bool:
+    from domovoi import model_tools
+
+    return model_tools.remote()
 
 
 def key_for(url: str, given: str | None, saved: Endpoint) -> str:
     """The key to use with ``url``: the one just typed, else the saved one
-    only when the address is the same server it was saved for."""
+    only when the address is the one it was saved for."""
     if given is not None:
         return check_key(given)
-    if saved.api_key and saved.url and origin(saved.url) == origin(url):
+    if saved.api_key and saved.url and saved.url == url:
         return saved.api_key
     return ""
 
@@ -394,7 +436,7 @@ def plan_test(body: Mapping[str, Any]) -> Endpoint:
     given = body.get("api_key")
     key = key_for(url, None if given is None else str(given), saved)
     confirmed = "plain-http" in (body.get("confirm") or [])
-    same = bool(saved.url) and origin(saved.url) == origin(url)
+    same = bool(saved.url) and saved.url == url
     plain_ok = origin(url) if confirmed else (saved.plain_http_ok if same else "")
     # A test sends nothing about the household, so it needs no agreement
     # to reach the internet.
@@ -413,7 +455,9 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
     if kind not in KINDS:
         raise Refused("kind", "Pick Ollama or an OpenAI-compatible server.")
     if kind == OLLAMA:
-        return {"llm_kind": OLLAMA}, []
+        # The key and the agreements belong to the server being left.
+        return {"llm_kind": OLLAMA, "llm_api_key": "", "llm_plain_http_ok": "",
+                "llm_internet_ok": ""}, []
     url = normalize_url(body.get("url") if body.get("url") is not None else saved.url)
     given = body.get("api_key")
     key = key_for(url, None if given is None else str(given), saved)
@@ -429,7 +473,7 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
     if not changes["llm_openai_model"]:
         raise Refused("model", "Pick a model for questions.")
     confirmed = {str(c) for c in (body.get("confirm") or [])}
-    same_server = bool(saved.url) and origin(saved.url) == origin(url)
+    same_server = bool(saved.url) and saved.url == url
     plain_ok = origin(url) if "plain-http" in confirmed else (saved.plain_http_ok if same_server else "")
     # Checked as it will be once confirmed, so a refusal that isn't about
     # http is said first.

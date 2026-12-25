@@ -441,7 +441,7 @@ class Runner(VoiceFirst):
         self._phase = None
         self.current: int | None = None
         #: (vision model, AI on) the analysers' requeue last ran for.
-        self._requeue_key: tuple[str, bool] | None = None
+        self._requeue_key: tuple[str, bool, str] | None = None
         #: Items the basic pass gave up on in this run (file not there,
         #: a basic stage that failed): never taken again until a restart.
         self._basic_skip: set[int] = set()
@@ -787,7 +787,9 @@ class Runner(VoiceFirst):
         """At start and after the vision model or the AI switch changed,
         each analyser's ``requeue`` (out-of-date results back in the
         backlog). The number of items requeued."""
-        key = (self._vision_model(), ai_features.enabled())
+        # The server too: what was skipped for an internet one is tried
+        # again once it is home.
+        key = (self._vision_model(), ai_features.enabled(), llm_endpoint.server_url())
         if key == self._requeue_key:
             return 0
         n = 0

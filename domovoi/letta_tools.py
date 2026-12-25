@@ -314,6 +314,12 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
         log.warning("chat-mode tool call for non-chat-exposed handler %r", name)
         return f"I can't do {name} from a conversation."
 
+    from domovoi import model_tools
+
+    if not model_tools.may_offer(handler, remote_model=model_tools.chat_voice_remote()):
+        log.warning("chat-mode tool call for %r, which this model may not start", name)
+        return f"I can't do {name} from a conversation."
+
     # Mirror main._admin_route_intent's Context build. The room (RAD-12):
     # the one the tool call names, else the single chat-mode room, else the
     # house's only room with a player; with none of those it is asked for.
@@ -342,6 +348,10 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
                 # asks instead of shuffling (handlers/music_misheard.py).
                 said=_chat_turn_words(app),
             )
+            if not model_tools.permitted(
+                handler, args, room_id, remote_model=model_tools.chat_voice_remote(),
+            ):
+                return f"I can't {phrase} from a conversation."
             # Honor the requires_network contract the router enforces: a
             # network-dependent handler called while offline runs its
             # offline fallback instead of execute_from_tool.

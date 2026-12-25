@@ -930,7 +930,8 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
   const agree = async (warnings) => {
     const codes = [];
     for (const w of warnings) {
-      if (!await askConfirm(w.text, { confirmLabel: w.code === 'plain-http' ? 'send it unencrypted' : 'yes, send it there' })) return null;
+      if (!await askConfirm(w.text, { title: w.title,
+                                      confirmLabel: w.code === 'plain-http' ? 'send it unencrypted' : 'yes, send it there' })) return null;
       codes.push(w.code);
     }
     return codes;
@@ -1004,7 +1005,7 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
             <label style={label}>API key (only if the server asks for one)
               <input type="password" value={key} disabled={busy || locked || dropKey} style={_serverInput}
                      autoComplete="new-password"
-                     placeholder={saved.key_set ? 'set (leave empty to keep it for the same server)' : 'not set'}
+                     placeholder={saved.key_set ? 'set (leave empty to keep it for the same address)' : 'not set'}
                      onChange={(e) => setKey(e.target.value)}/>
             </label>
             {saved.key_set && !key && (
@@ -1029,9 +1030,19 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
               What you say and type goes to this server. Domovoi can’t install, remove or warm up its models.
               A command said in your own words needs a model that supports tool calls; without one, Domovoi
               still answers questions and follows its usual phrases. Add-ons and chat voice mode keep using
-              Ollama on this computer.
+              Ollama on this computer. Switching back to Ollama removes the saved key.
             </div>
           </React.Fragment>
+        )}
+        {(theKind === 'openai' || saved.restricted) && (
+          <div className="models-server-limits" style={{ fontSize: 13 }}>
+            <strong>What a model on another server can start:</strong> timers and reminders, lists (add and
+            read), the time, sums, the calendar, headlines, and music in the room you’re in.
+            <br/>
+            <strong>What it can’t:</strong> calls, drop-ins, announcements, chat mode, printing, saving or
+            forgetting memories, settings, and anything an add-on does. Say the usual phrases for those
+            (“drop in on the kitchen”).
+          </div>
         )}
         <div>
           <Button variant="primary" icon="check"

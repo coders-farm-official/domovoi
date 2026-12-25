@@ -113,14 +113,15 @@ class RealBrains:
             raise
         return "".join(out).strip()
 
-    async def write(self, system: str, user: str, num_predict: int) -> str:
+    async def write(self, system: str, user: str, num_predict: int, *, home_only: bool = False) -> str:
         from domovoi.clients import ollama
 
         model = llm_endpoint.model("qa")
         msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         out: list[str] = []
         try:
-            async for d in ollama.chat_stream(msgs, model=model, num_predict=num_predict):
+            async for d in ollama.chat_stream(msgs, model=model, num_predict=num_predict,
+                                              **({"home_only": True} if home_only else {})):
                 out.append(d)
         except ollama.OllamaChatError as e:
             if e.status == 404 or "not found" in e.detail.lower():

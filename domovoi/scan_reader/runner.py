@@ -112,7 +112,8 @@ class RealVision:
         from domovoi.doc_qa import letter
 
         model = llm_endpoint.model("vision").strip()
-        if not model:
+        # A scanned page is the household's paper: home only.
+        if not model or not await asyncio.to_thread(llm_endpoint.server_is_home):
             raise VisionUnavailable()
         msgs = [{"role": "system", "content": letter.TRANSCRIBE_SYSTEM},
                 {"role": "user", "content": letter.TRANSCRIBE_QUESTION,
@@ -121,7 +122,8 @@ class RealVision:
         try:
             async for d in ollama.chat_stream(msgs, model=model, think=False,
                                               num_ctx=settings.ollama_vision_num_ctx or None,
-                                              num_predict=VISION_TOKENS, temperature=0.1):
+                                              num_predict=VISION_TOKENS, temperature=0.1,
+                                              **({"home_only": True} if llm_endpoint.active() else {})):
                 out.append(d)
         except ollama.OllamaChatError as e:
             if e.status == 404 or "not found" in e.detail.lower():
@@ -168,7 +170,8 @@ OcrFn = Callable[..., Awaitable[ocr.PageOcr]]
 
 def vision_allowed() -> bool:
     """The picture model may be asked: AI features on and a vision model set."""
-    return not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
+    return (not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
+            and llm_endpoint.server_is_home())
 
 
 def can_read() -> bool:

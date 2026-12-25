@@ -365,28 +365,12 @@ CODE_VISION_NOT_LOCAL = "vision-model-not-local"
 
 def vision_is_local(model: str | None = None) -> bool:
     """Whether the vision slot (``model``, default the configured one) runs
-    on this network: not an Ollama cloud model, and ``OLLAMA_URL`` names a
-    local host (:func:`domovoi.egress.is_local_host`, never resolved)."""
-    from urllib.parse import urlsplit
-
-    from domovoi import egress
-
+    on this network: not an Ollama cloud model, and the model server is
+    this computer or one in the home (:func:`llm_endpoint.server_is_home`)."""
     name = str(model if model is not None else llm_endpoint.model("vision")).strip().lower()
     if name.endswith("-cloud") or name.endswith(":cloud"):
         return False
-    try:
-        host = urlsplit(llm_endpoint.server_url()).hostname or ""
-    except ValueError:
-        return False
-    if not egress.is_local_host(host):
-        return False
-    if llm_endpoint.active():
-        # A home-looking name can still answer with a public address.
-        try:
-            return llm_endpoint.classify(host)[0] != llm_endpoint.INTERNET
-        except llm_endpoint.Refused:
-            return False
-    return True
+    return llm_endpoint.server_is_home()
 
 
 async def ollama_vision(jpeg: bytes) -> str:
@@ -515,12 +499,15 @@ class PhotoCaptionAnalyser:
         """Captions out of date for ``model`` / ``ai_on`` back in the queue."""
         if not ai_on or not model:
             return 0
+        # Skipped because the server was elsewhere: tried again once it is home.
+        home = CODE_VISION_NOT_LOCAL if vision_is_local(model) else "ai-off"
         ids = [int(r[0]) for r in (await s.execute(text(
             "SELECT st.item_id FROM media_item_stages st JOIN media_items m ON m.id = st.item_id "
             "WHERE st.analyser = :a AND m.kind = 'image' AND ("
-            "  (st.state = 'skipped' AND st.error_code IN (:off, :missing))"
+            "  (st.state = 'skipped' AND st.error_code IN (:off, :missing, :home))"
             "  OR (st.state = 'done' AND m.vision_model IS NOT NULL AND m.vision_model <> :model))"),
-            {"a": self.name, "off": "ai-off", "missing": CODE_VISION_MISSING, "model": model})).all()]
+            {"a": self.name, "off": "ai-off", "missing": CODE_VISION_MISSING, "home": home,
+             "model": model})).all()]
         if not ids:
             return 0
         await s.execute(text(

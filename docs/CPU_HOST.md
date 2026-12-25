@@ -937,15 +937,25 @@ Ollama model choices are as you left them.
   keeping them loaded, context size and the thinking switches
   (`ollama_keep_alive`, `ollama_num_ctx`, `ollama_think`): set those on the
   server.
+* **What its model can start:** timers and reminders (not cancelling them),
+  adding to and reading lists, the time, sums, the calendar, news headlines,
+  finding and counting music, and music in the room you're in. Not calls,
+  drop-ins, announcements, chat mode, printing, documents, saving or
+  forgetting memories, settings, or any add-on's tools: say the usual phrases
+  for those. The same holds for an Ollama on another computer
+  (`ollama_url`). No model, this computer's included, starts a drop-in or
+  chat mode: only your words matching the direct phrases, or a tap.
 * **Still on Ollama:** add-ons (plugins) that use a model, and chat voice
   mode.
 * **Privacy:** what you say and type goes to that server, with chats,
   documents you ask about, what Domovoi remembers about who is asking and,
-  if you choose a picture model, pictures. The photo library is only read by
-  a picture model on your home network. Speech recognition and the voices
+  if you choose a picture model, pictures. The photo library, home videos (their
+  pictures, the words said and the file names) and scanned pages are only
+  sent to a server on your home network. Speech recognition and the voices
   stay on the Domovoi server. See [INTERNET.md](INTERNET.md).
 * **The key** is kept in `domovoi/.env`, is never shown again, and is sent
-  only to the address it was saved for. A new address needs it typed again.
+  only to the address it was saved for. A new address needs it typed again,
+  and switching back to Ollama removes it.
 
 ---
 

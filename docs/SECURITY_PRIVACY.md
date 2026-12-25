@@ -3794,8 +3794,10 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   conversation history, the speaker's memories and preferences that go into a
   prompt, chat attachments and documents asked about, background
   summarising and memory picking, and pictures only if a picture model is
-  chosen (the photo library only to a server on the home network). Audio does
-  not: speech recognition stays on the Domovoi server.
+  chosen. The library's photos and videos (pictures, transcripts and file
+  names) and scanned pages are sent only to a server on the home network,
+  whatever the internet answer. Audio is not sent: speech recognition stays on
+  the Domovoi server.
 * **Who can change it:** an admin with a live sign-in
   (`POST /v1/admin/llm-endpoint`, security tier; 501 before first-run setup).
   It is not part of the general settings save. The device token reads and
@@ -3813,11 +3815,21 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   server only ever asks for `/v1/models` and `/v1/chat/completions` there.
 * **The answers** are untrusted model output, as Ollama's are: bounded in size
   and time, and a tool call is acted on only when it is whole and names a tool
-  that was offered. A server you don't trust could still ask for an offered
-  tool nobody asked for, so only use one you trust with the house.
+  that was offered. A server can still ask for an offered tool nobody asked
+  for, so what it is offered is limited (below).
+* **What a model may start** (`domovoi/model_tools.py`), checked when tools
+  are offered and again before one runs: no model, this computer's Ollama
+  included, starts a drop-in or chat mode (nothing that opens a microphone).
+  A model that isn't Ollama on this computer (another kind of server, an
+  Ollama elsewhere or a cloud model) gets only timers (not cancel), reminders
+  (not cancel), clock, calculator, calendar, lists (add, read), headlines,
+  music in the room that asked, library search and counts, repeat and
+  dismiss. No add-on tool. Spoken answers are capped at 4000 characters.
 * **Agreed once, for one address:** going over the internet is saved with the
   address an admin agreed to, so a home name that later leads to a public
-  address is refused until it is agreed to.
+  address is refused until it is agreed to. A name is dialled at the address
+  that was checked. Changing the address, or switching back to Ollama, drops
+  the key and the agreement.
 
 ## Photos and videos (understanding the library)
 

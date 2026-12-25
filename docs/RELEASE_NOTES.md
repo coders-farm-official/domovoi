@@ -6,12 +6,23 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **A drop-in or chat mode now needs the words.** The AI can no longer start
+  anything that opens a room's microphone, even this computer's own. Say it
+  directly: "drop in on the kitchen", "call the kitchen", "listen in on the
+  nursery", "talk to the living room", "patch me through to the office";
+  "let's chat" for chat mode. If you ask another way, the house tells you what
+  to say. A few loose phrasings the AI used to understand no longer start a
+  drop-in.
 * **Use your own model server.** Domovoi can now use an AI server that speaks
   the OpenAI API (vLLM, llama.cpp, LM Studio, LocalAI or a hosted service),
   on this computer, elsewhere in the house or on the internet: Settings →
   Chat & AI → Models → **Where the AI runs**. Type the address and key, test
   it, pick the models, save. What you say and type then goes to that server,
-  and the page says so first. Nothing changes unless you do this.
+  and the page says so first. Nothing changes unless you do this. A model on
+  another server (or an Ollama on another computer) can only start simple
+  things: timers, reminders, lists, the time, sums, the calendar, headlines
+  and music. Say the usual phrases for everything else. If you already use an
+  Ollama on a second computer, this applies to you too.
 * **"Play the song that goes …" can now find songs your library's lyrics
   don't have.** When nothing matches, the house's own AI model guesses up to
   three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a

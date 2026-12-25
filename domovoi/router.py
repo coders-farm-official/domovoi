@@ -10,6 +10,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import model_tools
+from domovoi.mic_words import mic_hint
 from domovoi import ai_features, asking, interim, loud_room, registered_values, typed_chat
 from domovoi.clients.mpd import MPDNotProvisioned
 from domovoi.clients.ollama import QAWithUncertainty, SearchSubject, get_ollama_client
@@ -1044,9 +1046,12 @@ def offered_tool_schemas(transcript: str) -> list[dict]:
     which doesn't reach the router either — and keep their band place
     (``_GATES_KEEP_BAND_PLACE``).
     """
-    offered = [h for h in HANDLERS if h.offers_tool(transcript)]
+    # And what a model may start at all (domovoi/model_tools.py).
+    remote = model_tools.remote()
+    offered = [h for h in HANDLERS
+               if model_tools.may_offer(h, remote_model=remote) and h.offers_tool(transcript)]
     offered.sort(key=_tool_order)  # stable: band order within each group
-    return [h.tool_schema for h in offered]
+    return [model_tools.schema_for(h, remote_model=remote) for h in offered]
 
 
 async def _ask_loud(
@@ -1783,6 +1788,30 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
         )
         return response
 
+    # Asked for a drop-in or chat mode in words no direct phrase takes: no
+    # model starts those, so say the words that do.
+    hint = mic_hint(transcript)
+    if hint is not None:
+        response = Response(
+            text=hint,
+            session_id=session_id,
+            matched_handler=None,
+            matched_path="qa",
+            online=ctx.online,
+            expect_followup=False,
+        )
+        await _persist_turn(
+            session=session,
+            session_id=session_id,
+            intent=intent,
+            ctx=ctx,
+            response=response,
+            matched_handler=None,
+            matched_path="qa",
+            latency_ms=_elapsed_ms(),
+        )
+        return response
+
     # AI features off (Settings → Chat & AI → Models, domovoi/ai_features.py): no
     # language model is asked anything — not the tool router, not the
     # volatile gate's subject extraction, not Q&A. Whatever no fast path
@@ -1867,7 +1896,14 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 else "llm"
             )
             refusal = phone_refusal(handler, ctx) or call_refusal(handler, ctx)
-            if refusal is not None:
+            # Checked again here, whatever was offered: a model never
+            # starts what it may not (domovoi/model_tools.py).
+            if not model_tools.permitted(
+                handler, tool_call.get("args"), ctx.room_id, remote_model=model_tools.remote(),
+            ):
+                log.info("tool model may not start %r for %r — ignoring", handler.name, said(intent.transcript))
+                response = None
+            elif refusal is not None:
                 response = refusal
             elif not tool_action_offered(handler, tool_call.get("args")):
                 # An action the tool doesn't have ("add" on the library,
@@ -1920,7 +1956,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # answer may be stale; we either auto-search (known speaker has
     # opted in) or speak-then-offer.
     category = categorize_question(transcript)
-    if category == CATEGORY_WEATHER and weather.plugin_handles_weather():
+    if category == CATEGORY_WEATHER and weather.plugin_handles_weather() and not model_tools.remote():
         if not weather_plugin_failed:
             # A weather plugin is installed: core's weather path (the offer
             # and the lookup) steps aside and the plugin's handler answers.

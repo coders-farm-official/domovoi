@@ -133,7 +133,9 @@ An admin can point it at another server instead, one that speaks the
 OpenAI API, under **Where the AI runs** on the same page: type its
 address (and key, if it has one), press **test connection**, pick the
 models and save. What you say and type then goes to that server; the
-page says so before it saves.
+page says so before it saves. A model on another computer can only start
+simple things (timers, reminders, lists, music and the like); say the usual
+phrases for everything else.
 
 **AI chat and questions are optional.** The installers ask whether to
 include them, and an admin can turn them off or on at any time under **AI
@@ -354,9 +356,14 @@ two-way call into a room.
 - "drop in on the kitchen"
 - "call Mom" (rings Mom's phones; the room says who answered)
 - "call the kitchen" (the same as a drop-in)
+- "listen in on the nursery"
+- "talk to the living room"
 - "hang up"
 - "any messages"
 - "read my messages"
+
+A drop-in opens a microphone, so it starts only from these words or a tap:
+the AI never starts one by itself.
 
 **Friend Houses** (message and share lists with friends’ houses, house
 to house, with no company server in between): friends are other Domovoi houses. On the dashboard,
