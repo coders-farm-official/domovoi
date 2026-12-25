@@ -102,6 +102,8 @@ FLAGS: tuple[Flag, ...] = (
          routes=("GET /api/satellites/update-all",
                  "POST /api/satellites/update-all",
                  "POST /api/satellites/update-all/after-update")),
+    Flag("satellite_upgrade_all_stop", "Stop an upgrade of every satellite before the next one.",
+         routes=("POST /api/satellites/update-all/stop",)),
     Flag("satellite_problems", "A satellite's last problem and the earlier ones (admin).",
          routes=("GET /api/satellites/{satellite_id}/problems",)),
     Flag("build_info", "The build's commit and channel.",

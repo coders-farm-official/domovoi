@@ -379,6 +379,14 @@ async def update_all_start(request: Request):
     return bridge_response(status, payload)
 
 
+@router.post("/update-all/stop", dependencies=[Depends(require_admin_security)])
+async def update_all_stop(request: Request):
+    status, payload = await post_admin(
+        "/v1/admin/satellites/update-all/stop", {}, headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
 class _AfterUpdateRequest(BaseModel):
     enabled: bool
 
