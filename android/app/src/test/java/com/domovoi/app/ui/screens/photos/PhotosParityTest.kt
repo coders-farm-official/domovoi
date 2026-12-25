@@ -452,4 +452,54 @@ class PhotosParityTest {
         assertTrue(notice.length in 401..SERVER_TEXT_MAX)
         assertEquals(notice, serverText(notice))
     }
+
+    // ─── a released house (1.6.1) and a newer one ────────────────────────
+
+    @Test fun aReleasedHouseGetsNoOrderNoSmallPicturesAndTheOldCrop() {
+        // v1.6.1 web/backend/api/media_understanding.py get_state: no small_pictures key.
+        val old = muFrom(json("""{"settings":{"enabled":true,"faces":true},"progress":{},"libraries":[],"excluded":[]}"""))
+        assertFalse(old.current)
+        assertFalse(smallShown(old.small_pictures))
+        val idle = muFrom(json("""{"settings":{},"small_pictures":null}"""))
+        assertTrue(idle.current)
+        assertTrue(muFrom(json("""{"small_pictures":{"paused":false,"done":1,"total":2}}""")).current)
+
+        val face = FaceRow(face_id = 5, library_id = "core:pictures", rel_path = "a b.jpg")
+        val cut = faceAsk(face, serverCrops = false)
+        assertTrue(cut.cut)
+        assertEquals("/api/images/thumb?library_id=core%3Apictures&path=a+b.jpg&size=l", cut.path.replace("%20", "+"))
+        assertEquals(thumbIdent("core:pictures", "a b.jpg", false, "l"), cut.ident)
+        assertEquals(FaceAsk("/api/faces/face/5/thumb", faceIdent(5), false), faceAsk(face, serverCrops = true))
+        assertNull(serverCrops(null, failed = false))
+        assertEquals(false, serverCrops(null, failed = true))
+        assertEquals(false, serverCrops(old.current, failed = false))
+        assertEquals(true, serverCrops(idle.current, failed = true))
+    }
+
+    /** 1.6.1's forget answers without a notice, its delete with a `204`, and
+     *  its People list has no merged_warning. */
+    @Test fun aReleasedHouseSaysNoNoticeAndSendsNoConfirmation() {
+        assertNull(noticeFrom(json("""{"person_id":3,"faces":4,"groups":1,"denylisted":1}""")))
+        assertNull(noticeFrom(JsonNull))
+        val p = DomovoiJson.decodeFromString(FacePerson.serializer(), """{"id":1,"name":"Sam","faces":4,"confirmed":2,"group_id":9}""")
+        assertNull(p.merged_warning)
+        assertEquals(JsonObject(emptyMap()), forgetRequest(ForgetAsk(home, false, "Sam", p.merged_warning), p.merged_warning))
+    }
+
+    @Test fun theOldCutStaysInsideThePhoto() {
+        for (box in listOf(listOf(0.45, 0.45, 0.1, 0.1), listOf(0.0, 0.0, 0.1, 0.1), listOf(0.95, 0.95, 0.2, 0.2), emptyList())) {
+            val (x, y, w, h) = faceRegion(box, 1000, 3).toList()
+            assertTrue(x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= 1000 && y + h <= 3)
+        }
+    }
+
+    @Test fun theOldCutIsHeldAndDroppedLikeTheServersOwn() {
+        val p = Pictures(home)
+        val answer = CompletableDeferred<String?>()
+        p.crops.want(1, 0) { withContext(NonCancellable) { answer.await() } }
+        p.crops.clear()
+        answer.complete("cut")
+        assertNull(p.crops.picture(1))
+        assertTrue(p.asked.isEmpty())
+    }
 }

@@ -11,7 +11,9 @@ a way that would otherwise get reported as a bug.
   cards with Undo (pairs nobody is named in; named ones stay on the
   dashboard); faces are the house's own small pictures, kept in memory only;
   "Preparing small pictures" with Pause and Resume for an admin; and the
-  server's note after forgetting a face or a person. "Forget person" there
+  server's note after forgetting a face or a person. With a server still on
+  1.6.1, faces are cut on the phone as before, and the order control and
+  "same person?" don't show until the server is updated. "Forget person" there
   now says what happens to their faces, hearts and albums, as the dashboard
   does.
 * **Casting from the Android app shows the cover** of the song the room is

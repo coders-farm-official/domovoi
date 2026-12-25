@@ -131,7 +131,6 @@ fun PhotosScreen() {
     val identity = app.prefs.personScope.observed
     val adminHeld = adminState !is AdminSession.State.SignedOut
     val storedSort by app.prefs.photosSort.collectAsState()
-    val sort = PhotosSort.of(storedSort)
     val scope = rememberCoroutineScope()
     val toast = LocalToast.current
     // The faces' pictures: in memory only, gone with the screen.
@@ -156,13 +155,17 @@ fun PhotosScreen() {
     }
 
     val mu = rememberApi("photos-mu", eventTypes = setOf("media_understanding.changed")) {
-        it.api.get("/api/media-understanding").decode<MediaUnderstanding>()
+        muFrom(it.api.get("/api/media-understanding"))
     }
     // Faces: asked only off a shared screen, as the dashboard's launcher asks.
     val faces = rememberApi("photos-faces", shared, eventTypes = setOf("media_understanding.changed")) {
         if (shared) null else runCatching { it.api.get("/api/faces/status").decode<FacesStatus>() }.getOrNull()
     }
     val understandingOn = mu.data?.settings?.enabled == true
+    // A house that can't sort gets no order control, and is sent no order.
+    val sortable = mu.data?.current == true
+    val sort = if (sortable) PhotosSort.of(storedSort) else PhotosSort.Newest
+    val facePictures = serverCrops(mu.data?.current, mu.error != null)
     val facesOn = facesShown(faces.data?.enabled, shared)
     val placesOn = mu.data?.settings?.places == true
     val tabs = photosTabs(facesOn, shared, placesOn)
@@ -203,7 +206,7 @@ fun PhotosScreen() {
     // The face pictures go on leaving People (or a person or group page), on
     // another house or asker, and when admin is signed out.
     val inPeople = facesOn && (personId != null || groupId != null || tab == PhotosTab.People)
-    DisposableEffect(inPeople, server, identity) { onDispose { crops.clear() } }
+    DisposableEffect(inPeople, server, identity, facePictures) { onDispose { crops.clear() } }
     DisposableEffect(adminHeld) { onDispose { if (adminHeld) crops.clear() } }
     val pickTab: (PhotosTab) -> Unit = { t ->
         tabName = t.label
@@ -211,7 +214,7 @@ fun PhotosScreen() {
         sel.stop()
     }
 
-    CompositionLocalProvider(LocalThumbReady provides ready, LocalFaceCrops provides crops) {
+    CompositionLocalProvider(LocalThumbReady provides ready, LocalFaceCrops provides crops, LocalServerCrops provides facePictures) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
@@ -284,7 +287,7 @@ fun PhotosScreen() {
                         query = query, onQuery = { query = it.take(PHOTOS_QUERY_MAX) },
                         asked = asked, onAsk = { asked = query.trim(); sel.stop() }, onClear = { query = ""; asked = "" },
                         month = month, onMonth = { monthAt = it?.let(::monthParam).orEmpty() },
-                        sort = sort, onSort = { app.prefs.setPhotosSort(it.key) },
+                        sort = sort, sortable = sortable, onSort = { app.prefs.setPhotosSort(it.key) },
                         smallAdmin = adminHeld && !shared, toast = toast,
                         sel = sel, albumsVersion = albumsVersion, onAlbumsChanged = albumsChanged,
                         onOpen = openItem, onInfo = info,
@@ -357,6 +360,7 @@ private fun Timeline(
     month: YearMonth?,
     onMonth: (YearMonth?) -> Unit,
     sort: PhotosSort,
+    sortable: Boolean,
     onSort: (PhotosSort) -> Unit,
     /** Pause and Resume of the small pictures: admin's. */
     smallAdmin: Boolean,
@@ -435,7 +439,7 @@ private fun Timeline(
             )
         }
         // The order is the Timeline's: a search is best match first.
-        if (!searching) item(key = "order", span = { GridItemSpan(maxLineSpan) }) { SortControl(sort, onSort) }
+        if (!searching && sortable) item(key = "order", span = { GridItemSpan(maxLineSpan) }) { SortControl(sort, onSort) }
         if (!searching) {
             item(key = "memories", span = { GridItemSpan(maxLineSpan) }) { MemoriesStrip(compact = false, memories.data, onOpen) }
             val ms = months.data.orEmpty()

@@ -375,6 +375,23 @@ internal class SamePerson(
 
 internal fun facePicturePath(faceId: Long): String = "/api/faces/face/$faceId/thumb"
 
+/** A face's picture on this house: the server's own crop, else (before it
+ *  had one) the photo's thumbnail, cut on the phone. [ident] is what
+ *  `media_thumbs.ready` will call it. */
+internal data class FaceAsk(val path: String, val ident: String, val cut: Boolean)
+
+internal fun faceAsk(face: FaceRow, serverCrops: Boolean): FaceAsk =
+    if (serverCrops) FaceAsk(facePicturePath(face.face_id), faceIdent(face.face_id), cut = false)
+    else FaceAsk(
+        thumbPath(face.library_id, face.rel_path, video = false, size = "l"),
+        thumbIdent(face.library_id, face.rel_path, video = false, size = "l"),
+        cut = true,
+    )
+
+/** Which of the two to use: null while the house hasn't said (nothing is
+ *  asked); the old way when it couldn't be asked, which works on any house. */
+internal fun serverCrops(current: Boolean?, failed: Boolean): Boolean? = current ?: if (failed) false else null
+
 /** What `media_thumbs.ready` calls one face's picture ({"kind":"face","path":"<id>"}). */
 internal fun faceIdent(faceId: Long): String = listOf("face", "", faceId.toString(), "").joinToString("\n")
 
@@ -417,8 +434,9 @@ internal class FaceCrops<T : Any>(
     /** Whether anything is held or being asked for this face. */
     fun knows(faceId: Long): Boolean = crops.containsKey(faceId)
 
-    /** A tile shows this face; [readyCount] is how often the push named it. */
-    fun want(faceId: Long, readyCount: Int) {
+    /** A tile shows this face; [readyCount] is how often the push named it;
+     *  [load] is where this house's picture of it comes from. */
+    fun want(faceId: Long, readyCount: Int, load: suspend (server: String) -> T? = { fetch(faceId, it) }) {
         val key = keyNow()
         if (held != key) {
             if (held != null) clear()
@@ -426,8 +444,8 @@ internal class FaceCrops<T : Any>(
         }
         pushes[faceId] = readyCount
         when (val c = crops[faceId]) {
-            null -> ask(faceId, readyCount, key)
-            is Crop.Without -> if (c.pushes != readyCount) ask(faceId, readyCount, key)
+            null -> ask(faceId, readyCount, key, load)
+            is Crop.Without -> if (c.pushes != readyCount) ask(faceId, readyCount, key, load)
             else -> Unit
         }
     }
@@ -442,7 +460,7 @@ internal class FaceCrops<T : Any>(
         held = null
     }
 
-    private fun ask(faceId: Long, readyCount: Int, key: HouseKey) {
+    private fun ask(faceId: Long, readyCount: Int, key: HouseKey, load: suspend (String) -> T?) {
         val asked = epoch
         crops[faceId] = Crop.Asking
         order.add(faceId)
@@ -455,7 +473,7 @@ internal class FaceCrops<T : Any>(
             val got = try {
                 gate.withPermit {
                     if (epoch != asked || keyNow() != key) return@launch
-                    fetch(faceId, key.server)
+                    load(key.server)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -470,7 +488,7 @@ internal class FaceCrops<T : Any>(
                 crops[faceId] = Crop.Without(readyCount)
                 // Named while this was on its way: that push won't come again.
                 val latest = pushes[faceId] ?: readyCount
-                if (latest != readyCount) ask(faceId, latest, key)
+                if (latest != readyCount) ask(faceId, latest, key, load)
             }
         }
         if (job.isActive) {
