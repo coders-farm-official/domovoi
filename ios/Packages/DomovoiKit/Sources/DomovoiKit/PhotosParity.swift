@@ -205,8 +205,13 @@ public enum SmallPicturesRules {
         (try? JSONSerialization.data(withJSONObject: ["paused": pause], options: [.sortedKeys])) ?? DomovoiClient.emptyObject
     }
 
-    /// The whole line for a screen reader: the count and why.
-    public static func spoken(_ s: SmallPictures) -> String { line(s) + " " + reason(s) }
+    /// The whole line for a screen reader: the count, a full stop, and why.
+    /// (The dashboard sets the reason in a muted colour after the count; the
+    /// phone shows it on a line of its own, and says it after a stop.)
+    public static func spoken(_ s: SmallPictures) -> String {
+        let count = line(s)
+        return (count.hasSuffix(".") ? count : count + ".") + " " + reason(s)
+    }
 }
 
 // MARK: - 3. the server's face crop
