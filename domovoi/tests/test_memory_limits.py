@@ -266,10 +266,97 @@ def test_a_long_line_and_a_value_over_several_lines(tmp_path, systemd):
     env.write_text("OLLAMA_URL=http://localhost:11434\n"
                    'NOTE="first line\nOLLAMA_URL=http://192.0.2.7:11434\nlast"\n'
                    "OLLAMA_URL=x" + " " * 60000 + "\n", encoding="utf-8", newline="\n")
+    # Nothing here is certain: recorded so, and nothing of Ollama's touched.
     started = time.monotonic()
     _script("apply", units, proc, env)
     assert time.monotonic() - started < 30
-    assert (tmp_path / "state" / "ollama").read_text() == "own\n"
+    assert (tmp_path / "state" / "ollama").read_text() == "unknown\n"
+
+
+# The reviewer's input: many lines just under the old cap.
+@requires_bash
+@pytest.mark.parametrize("spaces", [2030, 480])
+def test_many_long_address_lines_are_quick(tmp_path, spaces):
+    env = tmp_path / "env"
+    env.write_text(("OLLAMA_URL=x" + " " * spaces + "\n") * 32, newline="\n")
+    # The reader alone, inside one bash, so a slow CI machine's process
+    # starts aren't counted.
+    out = _read_url(env, 'start=${EPOCHREALTIME/./}; read_url >/dev/null; rc=$?; '
+                         'echo "$rc $(( ${EPOCHREALTIME/./} - start ))"')
+    status, micros = out.split()
+    assert int(micros) < 900_000, f"{int(micros) / 1e6:.2f} s"
+    assert status == ("2" if spaces > 500 else "0")
+
+
+def _read_url(env: Path, then: str) -> str:
+    """``then`` run in a bash that has the script's read_url for ``env``."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    function = text[text.index("read_url() {"):text.index("# Is ADDRESS one of")]
+    harness = env.parent / "read.sh"
+    harness.write_text(f'set -u\nENV_FILE="{env.as_posix()}" SVC_USER=""\n{function}\n{then}\n',
+                       encoding="utf-8", newline="\n")
+    out = subprocess.run([BASH, harness.as_posix()], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stdout + out.stderr
+    return out.stdout
+
+
+# The script answers as the core's parser does, or says it can't ("unsure").
+@requires_bash
+@pytest.mark.parametrize(("text", "certain"), [
+    ("OLLAMA_URL=http://192.0.2.7:11434\n", True),
+    ("export OLLAMA_URL = http://192.0.2.7:11434   # the big box\n", True),
+    ('OLLAMA_URL="http://192.0.2.7:11434" # quoted\n', True),
+    ("ollama_url='http://192.0.2.7:11434'\n", True),
+    ("OLLAMA_URL=http://a:1\r\nOLLAMA_URL=http://b:2\r\n", True),
+    ("# OLLAMA_URL=http://a:1\n\nOTHER=\"say \\\"hi\\\"\"\nOLLAMA_URL=http://b:2#frag\n", True),
+    ("OTHER=1\n", True),
+    ("\ufeff# saved by an editor\nOLLAMA_URL=http://b:2\n", True),
+    ("LONG=" + "k" * 3000 + "\nOLLAMA_URL=http://b:2\n", True),
+    ('A="abc\nOLLAMA_URL=http://192.0.2.7:11434\n', False),
+    ('A="first\nOLLAMA_URL=http://192.0.2.7:11434\nlast"\n', False),
+    ('A="a \\"b\\"\nOLLAMA_URL=http://c:3\n"\n', False),
+    ("OLLAMA_URL=http://${BOX}:11434\n", False),
+    ("OLLAMA_URL=http://a:1\nollama_url=http://b:2\n", False),
+    ("OLLAMA_URL=http://a:1\rOLLAMA_URL=http://b:2\r", False),
+    ("junk without a value\nOLLAMA_URL=http://b:2\n", False),
+])
+def test_the_reader_agrees_with_python_dotenv(tmp_path, text, certain):
+    from dotenv import dotenv_values
+
+    env = tmp_path / "env"
+    env.write_bytes(text.encode())
+    status, _, value = _read_url(env, 'out=$(read_url); echo "$?"; printf %s "$out"').partition("\n")
+    if not certain:
+        assert status == "2"
+        return
+    core = {k.upper(): v for k, v in dotenv_values(env).items()}.get("OLLAMA_URL") or ""
+    assert (status, value) == ("0", core)
+
+
+# A house's own .env is never the unsure kind: the shipped example, and what
+# the dashboard's writer makes of awkward values.
+@requires_bash
+def test_the_files_domovoi_writes_are_read_for_certain(tmp_path):
+    from domovoi import config_env_writer
+
+    env = tmp_path / "env"
+    env.write_bytes((REPO / "domovoi" / ".env.example").read_bytes())
+    config_env_writer.write_env_values({
+        "OLLAMA_URL": "http://192.0.2.7:11434", "MUSIC_DIR": "C:\\Users\\a b\\Music",
+        "ASSISTANT_NAME": "it's \"Dom\" # one", "EMPTY_ONE": ""}, env)
+    status, _, value = _read_url(env, 'out=$(read_url); echo "$?"; printf %s "$out"').partition("\n")
+    assert (status, value) == ("0", "http://192.0.2.7:11434"), env.read_text(encoding="utf-8")
+
+
+@requires_bash
+def test_a_file_it_cannot_read_for_certain_touches_nothing_of_ollamas(tmp_path, systemd):
+    units, proc = _box(tmp_path, 15900)
+    _run("apply", units, proc)
+    env = tmp_path / "env"
+    env.write_text('A="abc\nOLLAMA_URL=http://192.0.2.7:11434\n', newline="\n")
+    _script("apply", units, proc, env)
+    assert (tmp_path / "state" / "ollama").read_text() == "unknown\n"
+    assert (units / "ollama.service.d").exists()
 
 
 @requires_bash

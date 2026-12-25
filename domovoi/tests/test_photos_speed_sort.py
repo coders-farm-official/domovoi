@@ -407,7 +407,13 @@ def test_a_face_picture_is_named_for_the_photo_and_the_box() -> None:
 # ─── with the database ───────────────────────────────────────────────────
 
 
-from domovoi.tests.test_media_faces import _base as _face_base, _near, _photos, fh  # noqa: E402,F401
+from domovoi.tests.test_media_faces import (  # noqa: E402,F401
+    _base as _face_base,
+    _near,
+    _photos,
+    _same_faces_every_run,
+    fh,
+)
 from domovoi.tests.test_media_understanding import house  # noqa: E402,F401
 from domovoi.tests.test_photos_organize import _call, _item, ph  # noqa: E402,F401
 

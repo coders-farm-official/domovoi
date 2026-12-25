@@ -41,7 +41,65 @@ _SOCKS_REPLIES = {
 
 class Unreachable(Exception):
     """The friend house couldn't be reached right now. Plain words for the
-    log; the outbox simply tries again later."""
+    log; the outbox simply tries again later. ``code``: Tor's SOCKS reply,
+    when it was Tor's answer."""
+
+    def __init__(self, words: str, code: int | None = None) -> None:
+        super().__init__(words)
+        self.code = code
+
+
+class Shut(Unreachable):
+    """Their onion's descriptor was fetched and our key no longer opens it
+    (0xF5, "client authorization wrong"): they took our way in away."""
+
+
+class Gone(Unreachable):
+    """No descriptor for their onion (0xF0): switched off for hours, moved,
+    or gone. It says something only while this house's Tor is shown to work
+    (:func:`reaches_own_onion`, :func:`reached_other`)."""
+
+
+#: Tor's replies that say something about the other house. Everything else
+#: says nothing: "general failure", "host unreachable" (also a lookup Tor
+#: declines to repeat), "introduction failed" (a house just switched off),
+#: time-outs (also a house of ours with no network) and 0xF4, "client
+#: authorization missing" (no key held HERE).
+_ABOUT_THEM = {0xF0: Gone, 0xF5: Shut}
+
+#: House key -> when a call to it last got through (monotonic).
+_REACHED: dict[bytes, float] = {}
+
+
+#: Tor's replies that come only after it could read their descriptor with
+#: our key: introduction failed, rendezvous failed, introduction timed out.
+#: Their house is there (or was, hours ago) and still lets this one look.
+STILL_THERE = frozenset({0xF2, 0xF3, 0xF7})
+
+
+def reached_since(house_key: bytes, since: float) -> bool:
+    """Whether a stream to their house opened at or after ``since``
+    (monotonic), whatever became of it."""
+    at = _REACHED.get(house_key)
+    return at is not None and at >= since
+
+
+def reached_other(house_key: bytes, *, within: float) -> bool:
+    """Whether a call to any OTHER house got through in the last ``within``
+    seconds."""
+    now = time.monotonic()
+    return any(key != house_key and now - at < within for key, at in _REACHED.items())
+
+
+async def reaches_own_onion(socks_path: Path, onion: str) -> bool:
+    """Proof that this house's Tor can look onions up: it reaches one of its
+    own, as far as being told it holds no key for it (0xF4), or through."""
+    try:
+        _, writer = await open_stream(socks_path, onion=onion, timeout=60.0, own_cut=True)
+    except Unreachable as exc:
+        return exc.code == 0xF4
+    writer.close()
+    return True
 
 
 # ─── Tor's own health, as the calls see it ────────────────────────────────
@@ -167,7 +225,8 @@ async def socks_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     if head[0] != 5:
         raise Unreachable("the Tor daemon answered something other than SOCKS5")
     if head[1] != 0:
-        raise Unreachable(_SOCKS_REPLIES.get(head[1], f"SOCKS error {head[1]}"))
+        words = _SOCKS_REPLIES.get(head[1], f"SOCKS error {head[1]}")
+        raise _ABOUT_THEM.get(head[1], Unreachable)(words, head[1])
     atyp = head[3]
     if atyp == 1:
         await _readexactly(reader, 4 + 2)
@@ -316,6 +375,7 @@ async def open_session(
             tor_failed(str(exc))
             raise
         tor_ok()
+        _REACHED[friend.house_key] = time.monotonic()
         return stream
 
     try:

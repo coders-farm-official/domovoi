@@ -378,6 +378,17 @@ def schedule_reconcile(why: str = "scheduled") -> None:
     task.add_done_callback(_PENDING.discard)
 
 
+async def _finish_blocks_if_any() -> None:
+    """Start the cleanup of blocks that didn't finish, when there are any."""
+    from domovoi.friend_houses import blocking
+
+    try:
+        if await blocking.unfinished():
+            spawn(blocking.finish_blocks(), "friend-houses-finish-blocks")
+    except Exception as e:  # noqa: BLE001 — looked at again at the next reconcile
+        log.info("Friend Houses: a block's cleanup couldn't be looked at (%s)", type(e).__name__)
+
+
 async def reconcile(why: str = "") -> None:
     """Make Tor, the listener and their files say what the database says.
     One at a time (``_LOCK``). Its start (who asked, how long it waited for
@@ -392,6 +403,8 @@ async def reconcile(why: str = "") -> None:
                  why or "unnamed", began - asked)
         try:
             await _reconcile()
+            # A block whose cleanup didn't finish (it needs no friends left).
+            await _finish_blocks_if_any()
         except Exception as e:  # noqa: BLE001 — reported on the status, and retried
             _STATE["status"], _STATE["detail"] = "error", str(e)[:300]
             from domovoi.friend_houses.tor_runtime import DockerFailed
@@ -512,6 +525,8 @@ class _Peer:
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
     """The friends, the houses this one asked, and the open friend files."""
+    from sqlalchemy import text
+
     from domovoi.db.session import session_scope
     from domovoi.friend_houses import store
 
@@ -519,6 +534,7 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
         friends = await store.active_friends(s)
         asked = await store.requests(s, direction="out", states=("unsent", "sent"))
         invites = await store.open_invites(s)
+        blocked = {bytes(r[0]) for r in await s.execute(text("SELECT house_key FROM friend_houses_blocked"))}
     peers = [_Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key,
                    f.house_key, False, shard=f.shard,
                    moving_from=f.moving_from, move_ready=f.move_ready) for f in friends]
@@ -549,6 +565,9 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
             leaving_pins=(bool(g["pq_pinned"]), bytes(g["pq_commit"]) if g["pq_commit"] else None,
                           bool(g["v2_seen"])), leaving_until=float(g["until"] or 0),
             shard=int(g.get("shard") or 0)))
+    # A blocked house is refused from the moment it is blocked, whatever
+    # cleanup is still to do.
+    peers = [p for p in peers if p.house_key not in blocked or p.outbound_only]
     return peers, {i["id"]: i["expires_at"].timestamp() for i in invites}
 
 
@@ -2062,6 +2081,7 @@ def handle_event(event: dict) -> None:
             # finished (shard_move.py), settled with its presence.
             if socket_shard is not None:
                 presence.note_socket(house_key, socket_shard)
+            presence.note_call(house_key)
             _event(presence.saw(house_key, statement), "friend-houses-presence")
             if kind == "connected":
                 # A friend we could not reach just reached us: its route is
@@ -2118,10 +2138,9 @@ def handle_event(event: dict) -> None:
 
 
 async def _accept_and_answer(event: dict) -> None:
-    """An ``accepted`` event: handled, then the listener is told whether to
-    send ACCEPT_OK. Only a failure says no (the accepting house tries
-    again); an accept that is a repeat, or that this house drops on
-    purpose, is answered "stored" so it isn't sent for ever."""
+    """An ``accepted`` event: handled, then the listener is told what to
+    answer: ACCEPT_OK (stored, or a repeat), ACCEPT_NO (this house won't
+    have it), or nothing (a failure: the accepting house tries again)."""
     from domovoi.friend_houses import friending
 
     accept_id = str(event.get("id", ""))
@@ -2139,7 +2158,10 @@ async def _accept_and_answer(event: dict) -> None:
         done = await friending.on_accepted(event, settled=lambda: answer(True))
     except Exception:  # noqa: BLE001 — not acknowledged: the accepting house tries again
         log.exception("Friend Houses: handling an accept failed")
-    await answer(done)
+    if done is friending.DECLINED and valid and not answered:
+        answered = True
+        await _answer_listener(f"declined {accept_id}")
+    await answer(bool(done))
 
 
 async def _store_and_answer(event: dict, *, share: bool = False, unfriend: bool = False) -> None:
@@ -2510,6 +2532,9 @@ async def _retry_loop() -> None:
     # The friend names the voice patterns know ("ask the Smiths …"), read
     # once at start; a turn reads them again when they're a minute old.
     await _after_reconcile(voice.refresh_names)
+    from domovoi.friend_houses import goodbye
+
+    await _after_reconcile(goodbye.try_all_again)
     while True:
         await asyncio.sleep(RETRY_EVERY_SEC)
         _recheck_unknown_key()

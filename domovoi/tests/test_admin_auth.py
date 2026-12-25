@@ -625,6 +625,7 @@ async def test_gated_route_matrix_core() -> None:
         ("GET", "/v1/admin/config", None),
         ("POST", "/v1/admin/config", {"changes": {}}),
         ("POST", "/v1/admin/satellite/upgrade", {"room_id": "kitchen"}),
+        ("POST", "/v1/admin/satellites/update-all", None),
         ("POST", "/v1/admin/chat/resync", {}),
         ("POST", "/v1/plugins/nonexistent/enable", {}),
     ]
@@ -657,6 +658,7 @@ async def test_gated_route_matrix_web() -> None:
         ("GET", "/api/config/editable", None),
         ("PATCH", "/api/config/editable", {"changes": {}}),
         ("POST", "/api/satellites/kitchen/upgrade", None),
+        ("POST", "/api/satellites/update-all", None),
     ]
     # Fresh client: no cookie jar from the setup call — unauthenticated.
     async with _web() as fresh:

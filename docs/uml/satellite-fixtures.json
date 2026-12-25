@@ -289,12 +289,16 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
-          "log_push"
+          "log_push",
+          "problem_report",
+          "hang_up_while_opening",
+          "reply_beat"
         ]
       },
       "expect": {
@@ -516,12 +520,16 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
           "log_push",
+          "problem_report",
+          "hang_up_while_opening",
+          "reply_beat",
           "mic_dsp"
         ]
       },
@@ -756,12 +764,16 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
-          "log_push"
+          "log_push",
+          "problem_report",
+          "hang_up_while_opening",
+          "reply_beat"
         ]
       },
       "expect": {
@@ -1000,12 +1012,16 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
-          "log_push"
+          "log_push",
+          "problem_report",
+          "hang_up_while_opening",
+          "reply_beat"
         ]
       },
       "expect": {
@@ -1234,12 +1250,16 @@
           "claim": false
         },
         "audio_sample_rate_in": 16000,
+        "reply_beat_sec": 8.0,
         "features": [
           "speech_pause",
           "end_capture",
           "music_failed",
           "health",
           "log_push",
+          "problem_report",
+          "hang_up_while_opening",
+          "reply_beat",
           "room_display"
         ],
         "room_voice": null

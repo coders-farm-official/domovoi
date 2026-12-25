@@ -785,7 +785,9 @@ only).
   song that goes …", "… by X" — read with and without that artist as a
   filter; and the tool router's `lyrics` argument; a song the library lacks
   goes to an installed streaming provider while online, as any "play …"
-  did before), **identify** ("what's the
+  did before; before that, `handlers/shared/lyric_guess.py` asks the
+  house's Ollama for up to three guesses, tried against the library and,
+  where LRCLIB is on, checked against its lyrics), **identify** ("what's the
   song that goes …": names it and offers to play it), and **fallback** — the
   last resort of `MusicHandler._play`, after the spoken-name resolver and
   MPD's tag and file-name searches found nothing and before the podcast /

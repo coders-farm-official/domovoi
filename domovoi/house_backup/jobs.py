@@ -755,7 +755,7 @@ def _restart_now(loop: asyncio.AbstractEventLoop | None) -> bool:
         ok, _ = self_restart.capable()
         if not ok or loop is None:
             return False
-        asyncio.run_coroutine_threadsafe(self_restart.restart(), loop)
+        asyncio.run_coroutine_threadsafe(self_restart.restart(restart_anyway=True), loop)
         return True
     except Exception:  # noqa: BLE001 - the page says to restart by hand
         return False

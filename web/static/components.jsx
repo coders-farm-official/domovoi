@@ -733,6 +733,12 @@ const NeedsInternetNote = ({ compact = false }) => (
   </span>
 );
 
+/* What to say for a field a save answered with a reason: a change that is
+ * live but not saved (`off_unsaved`) says so itself; anything else wasn't
+ * saved. */
+const saveRefusal = (res, name, why) => (
+  ((res && res.off_unsaved) || []).includes(name) ? why : `not saved: ${why}`);
+
 /* Was this rejected apiFetch the server refusing because the internet is
  * turned off? 409 with INTERNET_OFF_MESSAGE as the detail — or the plugin
  * installer's coded envelope, code `internet_off`. */
@@ -1061,7 +1067,13 @@ const DeleteConfirmDialog = ({ open = true, title = 'Delete?', busy = false, con
  * backdrop cancel. `message` keeps its line breaks. */
 const InPageAsk = ({ ask, onDone }) => {
   const [text, setText] = React.useState(ask.value || '');
-  const done = (ok) => onDone(ask.input ? (ok ? text : null) : !!ok);
+  // `check` = { label, note, checked, onDone }: one optional tick beside the
+  // question; onDone hears its value when the person says yes.
+  const [checked, setChecked] = React.useState(!!(ask.check && ask.check.checked));
+  const done = (ok) => {
+    if (ok && ask.check) ask.check.onDone(checked);
+    onDone(ask.input ? (ok ? text : null) : !!ok);
+  };
   React.useEffect(() => {
     const h = (e) => { if (e.key === 'Escape') done(false); };
     window.addEventListener('keydown', h);
@@ -1081,6 +1093,16 @@ const InPageAsk = ({ ask, onDone }) => {
         <div style={{ padding: '14px 16px', fontSize: 13, color: 'var(--fg-muted)',
                       whiteSpace: 'pre-wrap', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div>{ask.message}</div>
+          {ask.check && (
+            <label className="ask-check" style={{ display: 'flex', gap: 8, alignItems: 'flex-start',
+                                                  color: 'var(--fg)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)}/>
+              <span>
+                {ask.check.label}
+                {ask.check.note && <span style={{ display: 'block', color: 'var(--fg-muted)' }}>{ask.check.note}</span>}
+              </span>
+            </label>
+          )}
           {ask.input && (
             <input autoFocus value={text} onChange={(e) => setText(e.target.value)}
                    onKeyDown={(e) => { if (e.key === 'Enter') done(true); }}
@@ -1116,6 +1138,10 @@ const inPageAsk = (message, o) => new Promise((resolve) => {
   inPageNext();
 });
 const askConfirm = (message, o = {}) => inPageAsk(message, o);
+/* What upgrading a satellite does to its room, in the same words wherever
+ * one is asked for: the room drawer, and About & updates. */
+const SAT_UPGRADE_EFFECT = 'It is out for a minute or so, then comes back on the house’s version. '
+  + 'If the new software won’t start, it goes back by itself.';
 const askPrompt = (message, o = {}) => inPageAsk(message, { title: message, confirmLabel: 'OK', ...o, input: true });
 
 /* The pending-delete state a list panel needs to put DeleteConfirmDialog
@@ -1892,7 +1918,13 @@ const restartDomovoiServer = async ({ core, fire, question, plain = false, confi
   };
 
   try {
-    const res = await apiPost('/api/config/version/restart', {});
+    let res = await apiPost('/api/config/version/restart', {});
+    // Something is switched off but not saved: the server says what, and
+    // asks before it restarts.
+    if (res && res.needs_confirm) {
+      if (!await askConfirm(`${res.error} Restart anyway?`, { confirmLabel: 'Restart anyway' })) return false;
+      res = await apiPost('/api/config/version/restart', { restart_anyway: true });
+    }
     if (res && res.ok) {
       underway();
       fire(how.updating ? 'updating…' : 'restarting…');
@@ -4324,7 +4356,13 @@ const InternetFirstRunStep = ({ onClose }) => {
     try {
       const res = await apiPatch('/api/config/editable', { changes: { internet_access: choice } });
       const refused = res && res.rejected && res.rejected.internet_access;
-      if (refused) { setErr(`not saved — ${refused}`); setBusy(false); return; }
+      if (refused) {
+        // "No" that couldn't be saved is off all the same: say so, and the
+        // pages follow it.
+        const unsaved = (res.off_unsaved || []).includes('internet_access');
+        if (unsaved) announceInternetChange(choice);
+        setErr(unsaved ? refused : `not saved — ${refused}`); setBusy(false); return;
+      }
       announceInternetChange(choice);
       onClose();
     } catch (e) {
@@ -4437,6 +4475,7 @@ const copyToClipboard = async (text) => {
 const FirstRun = (() => {
   let claiming = false;   // a claim from the welcome is on its way
   let allSet = false;     // a claim just landed in this tab
+  let naming = false;     // ... and "What's your name?" comes next
   // "claim it" asked for the welcome again; so did scanning the setup-code
   // QR (its code is in the form), past an earlier "Not now".
   let wanted = setupFragmentCode() !== '';
@@ -4450,6 +4489,7 @@ const FirstRun = (() => {
   return {
     get claiming() { return claiming; },
     get allSet() { return allSet; },
+    get naming() { return naming; },
     get wanted() { return wanted; },
     get tokenVersion() { return tokenVersion; },
     subscribe(fn) { subs.add(fn); return () => { subs.delete(fn); }; },
@@ -4472,6 +4512,13 @@ const FirstRun = (() => {
     finish() {
       allSet = false;
       tokenVersion = 0;
+      naming = true;
+      notify();
+    },
+    // The name step is over (answered, put off, or not needed).
+    named() {
+      if (!naming) return;
+      naming = false;
       notify();
       InternetAsk.offer();
     },
@@ -4751,6 +4798,78 @@ const FirstRunAllSet = () => {
   );
 };
 
+/* ---- First run: "What's your name?" -------------------------------
+ * The person who has just set the admin password gets a person of their
+ * own, and this browser becomes theirs: the same ask Home's "add me" sends,
+ * which the house does at once for a signed-in admin. Only right after a
+ * claim in this tab, and only on a house with nobody in it, so it never
+ * comes back. Not on a shared screen. "Not now" leaves Home's card. */
+const FirstRunName = () => {
+  const [ask, setAsk] = useState(false);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    (async () => {
+      let nobody = false;
+      try {
+        if (!DeviceIdentity.owner() && DeviceIdentity.sharedScreen() !== true) {
+          const r = await apiGet('/api/people', { quiet: true });
+          nobody = Array.isArray(r) && r.length === 0;
+        }
+      } catch { /* not asked: Home's card is still there */ }
+      if (nobody) setAsk(true); else FirstRun.named();
+    })();
+  }, []);
+  if (!ask) return null;
+  const save = async () => {
+    if (busy || !name.trim()) return;
+    setErr(null);
+    setBusy(true);
+    try {
+      await DeviceIdentity.refresh();   // this browser's row, with the sign-in
+      const r = await apiPost(`/api/devices/${encodeURIComponent(DeviceIdentity.id())}/claim-requests`,
+                              { kind: 'new_person', name: name.trim() });
+      if (r && r.device) DeviceIdentity.remember(r.device);
+      await DeviceIdentity.refresh();
+    } catch (e) {
+      setErr(apiErrorText(e));
+      setBusy(false);
+      return;
+    }
+    FirstRun.named();
+  };
+  return (
+    <div className="cal-modal-bg">
+      <div className="cal-modal first-run" role="dialog" aria-modal="true"
+           aria-label="What's your name?" onClick={(e) => e.stopPropagation()}>
+        <div className="cal-modal-body">
+          <div className="first-run-hero">
+            <span className="first-run-cat"><DomovoiGlyph size={44}/></span>
+            <div className="first-run-title">What’s your name?</div>
+            <div className="first-run-lede">
+              So your chats, music and reminders are yours. It stays in your home.
+            </div>
+          </div>
+          <div className="field">
+            <label>your name</label>
+            <input className="cal-inp" value={name} maxLength={60} autoFocus autoComplete="off"
+                   onChange={(e) => setName(e.target.value)}
+                   onKeyDown={(e) => { if (e.key === 'Enter') save(); }}/>
+          </div>
+          {err && <div className="err">{err}</div>}
+        </div>
+        <div className="cal-modal-foot">
+          <Button onClick={() => FirstRun.named()} disabled={busy}>Not now</Button>
+          <Button variant="primary" icon="user-check" onClick={save} disabled={busy || !name.trim()}>
+            {busy ? 'working…' : 'That’s me'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /* ---- Connect this browser (a claimed house, an unpaired browser) ----
  * Owner, 2026-11-04 (Train 1): a browser that isn't paired with a claimed
  * house got only a faint "pair this phone…" line on Home — "phone" even in
@@ -4916,6 +5035,7 @@ const AuthModalHost = () => {
     return <PairModal onClose={() => { Auth.closePairModal(); ConnectAsk.quietForPage(); }}/>;
   }
   if (FirstRun.allSet) return <FirstRunAllSet/>;
+  if (FirstRun.naming) return <FirstRunName/>;
   if (InternetAsk.open) return <InternetFirstRunStep onClose={() => InternetAsk.close()}/>;
   if (welcomeShows(Auth.status, { dismissed: FirstRun.dismissed(), wanted: FirstRun.wanted,
                                   claiming: FirstRun.claiming })) {
@@ -5908,6 +6028,8 @@ const SongRowMenu = ({ track, tracks = null, room = null, fire = null, label = n
 
 /* expose to other Babel scripts */
 Object.assign(window, {
+  SAT_UPGRADE_EFFECT,
+  saveRefusal,
   Icon, DomovoiGlyph, SleepingDomovoi, HeadphonesDomovoi, StatusDot, Pill, PreviewTag, PREVIEW_MEANS, RoomChip, Avatar,
   Card, Empty, Button, IconButton, InfoTip, Sidebar, Topbar, PageHeader, Stat, useToast, Tabs,
   CORE_NAV_ITEMS, NAV_GROUPS, resolveNavTree, NavGroupsStore,

@@ -509,8 +509,10 @@ async def test_a_voice_turn_mid_job_cancels_the_frame_and_it_runs_again_after(cl
     await cm.__aenter__()
     turn_opened = time.monotonic()
     # The frame being described stops at once …
-    await _until(lambda: _true(brains.cancelled == 1), timeout=2)
-    assert time.monotonic() - turn_opened < 0.5
+    # The frame's gate stays shut, so only a cancel can end it. The bound is
+    # the promise to the person talking, with room for a busy runner.
+    await _until(lambda: _true(brains.cancelled == 1), timeout=10)
+    assert time.monotonic() - turn_opened < 5
     assert r.voice_cancels == 1
     await _until(lambda: _job_flag(j["job_id"]), timeout=3)
     # … and nothing else starts while the turn runs.

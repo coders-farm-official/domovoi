@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import random
 import struct
 import tracemalloc
 import zipfile
@@ -232,10 +233,22 @@ def test_an_honest_bomb_is_refused_by_its_ratio(tmp_path):
 
 @pytest.mark.parametrize("cap", ["LIBRARY_MAX_PART", "LIBRARY_MAX_UNZIPPED"])
 def test_a_library_is_handed_no_part_or_total_over_its_cap(tmp_path, monkeypatch, cap):
-    path = _workbook_with(tmp_path / "x.xlsx", os.urandom(300_000))
+    # Incompressible, the same every run, and plainly not XML: a part that
+    # starts like XML and doesn't parse is refused, and fresh random bytes
+    # started with "<" about once in 250 runs.
+    path = _workbook_with(tmp_path / "x.xlsx", b"\x89PNG" + random.Random(1).randbytes(300_000))
     safe.check_for_library(path, "workbook")
     monkeypatch.setattr(safe, cap, 200_000)
     with pytest.raises(safe.Refused, match="more than Domovoi will open"):
+        safe.check_for_library(path, "workbook")
+
+
+@pytest.mark.parametrize("data", [b"<\x9a\x01\xfe", b" \r\n<\x00\xff", b"\x00" * 2048],
+                         ids=["angle", "spaces-then-angle", "nothing-but-zeros"])
+def test_a_part_that_starts_like_xml_and_is_not_is_refused(tmp_path, data):
+    """A DTD could hide in it from this parser and not from openpyxl's."""
+    path = _workbook_with(tmp_path / "x.xlsx", data + b"\x8f" * 100)
+    with pytest.raises(safe.Refused, match="damaged"):
         safe.check_for_library(path, "workbook")
 
 

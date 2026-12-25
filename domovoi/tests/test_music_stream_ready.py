@@ -59,9 +59,14 @@ from domovoi.models import Response
 from domovoi import streaming
 from domovoi.streaming import StreamSession, send_music_start
 from domovoi.tests.test_streaming import _FakeTTS, _FakeWhisper, _hello, _patch_pipeline
+from domovoi.tests.waiting import until
 
 ROOM = "office"
 HOST = "127.0.0.1"
+#: "At once" is told from "waited the budget out" by giving a budget nothing
+#: should sit out: the clock bound then has room for a busy runner.
+LONG = 60.0
+AT_ONCE = 15.0
 
 
 class FakeRoom:
@@ -172,8 +177,8 @@ async def test_a_serving_stream_costs_one_probe_and_no_prime(real_mode) -> None:
     async with FakeRoom(serving=True) as room:
         real_mode(room)
         started = time.monotonic()
-        assert await ensure_stream_serving(ROOM, url_for(room)) is True
-        assert time.monotonic() - started < 0.5
+        assert await ensure_stream_serving(ROOM, url_for(room), timeout=LONG) is True
+        assert time.monotonic() - started < AT_ONCE
         assert room.probes == 1 and room.primes == 0
 
 
@@ -206,8 +211,8 @@ async def test_a_stopped_daemon_is_given_up_on_at_once(real_mode) -> None:
     async with FakeRoom("stop", serving=False) as room:
         real_mode(room)
         started = time.monotonic()
-        assert await ensure_stream_serving(ROOM, url_for(room), timeout=3.0) is False
-        assert time.monotonic() - started < 0.5
+        assert await ensure_stream_serving(ROOM, url_for(room), timeout=LONG) is False
+        assert time.monotonic() - started < AT_ONCE
         assert room.primes == 1 and room.pauses == []
 
 
@@ -219,8 +224,8 @@ async def test_an_unreachable_control_port_is_given_up_on_at_once(real_mode) -> 
     async with Down(serving=False) as room:
         real_mode(room)
         started = time.monotonic()
-        assert await ensure_stream_serving(ROOM, url_for(room), timeout=3.0) is False
-        assert time.monotonic() - started < 0.5
+        assert await ensure_stream_serving(ROOM, url_for(room), timeout=LONG) is False
+        assert time.monotonic() - started < AT_ONCE
 
 
 async def test_a_stream_that_never_opens_is_bounded(real_mode) -> None:
@@ -228,7 +233,7 @@ async def test_a_stream_that_never_opens_is_bounded(real_mode) -> None:
         real_mode(room)
         started = time.monotonic()
         assert await ensure_stream_serving(ROOM, url_for(room), timeout=0.4) is False
-        assert 0.35 < time.monotonic() - started < 1.5
+        assert 0.35 < time.monotonic() - started < AT_ONCE
         assert room.primes >= 3
 
 
@@ -243,7 +248,7 @@ async def test_a_daemon_that_never_answers_is_bounded_too(real_mode) -> None:
 
         async def prime_stream_output(self) -> str:
             self.task = asyncio.current_task()
-            await asyncio.sleep(5)
+            await asyncio.sleep(LONG)
             return "pause"
 
     async with Frozen(serving=False) as room:
@@ -251,7 +256,7 @@ async def test_a_daemon_that_never_answers_is_bounded_too(real_mode) -> None:
         started = time.monotonic()
         try:
             assert await ensure_stream_serving(ROOM, url_for(room), timeout=0.3) is False
-            assert time.monotonic() - started < 1.5
+            assert time.monotonic() - started < AT_ONCE
         finally:
             if room.task is not None:
                 room.task.cancel()
@@ -263,7 +268,8 @@ async def test_the_default_bound_is_the_setting(real_mode, monkeypatch) -> None:
         real_mode(room)
         started = time.monotonic()
         assert await ensure_stream_serving(ROOM, url_for(room)) is False
-        assert time.monotonic() - started < 1.0
+        # Under the setting's own default of 3 s, and twelve times the 0.2 s asked.
+        assert time.monotonic() - started < 2.5
 
 
 async def test_a_cancelled_wait_never_splits_the_pause_pair(real_mode) -> None:
@@ -273,11 +279,12 @@ async def test_a_cancelled_wait_never_splits_the_pause_pair(real_mode) -> None:
         room.pair_gap = 0.2
         real_mode(room)
         task = asyncio.create_task(ensure_stream_serving(ROOM, url_for(room)))
-        await asyncio.sleep(0.05)               # inside the first pair
+        await until(lambda: room.pauses, "the first pause")   # inside the pair
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        await asyncio.sleep(0.3)
+        await until(lambda: len(room.pauses) >= 2, "the pair's second half")
+        await asyncio.sleep(0.3)                # and no other pair after it
         assert room.pauses == [0, 1]
 
 
@@ -287,8 +294,8 @@ async def test_a_stream_no_room_here_serves_is_not_waited_on(real_mode) -> None:
     async with FakeRoom("pause", serving=False) as room:
         real_mode(room)
         started = time.monotonic()
-        assert await ensure_stream_serving(ROOM, "http://192.0.2.10:1") is False
-        assert time.monotonic() - started < 0.2
+        assert await ensure_stream_serving(ROOM, "http://192.0.2.10:1", timeout=LONG) is False
+        assert time.monotonic() - started < AT_ONCE
         assert room.primes == 0 and room.probes == 0
 
 

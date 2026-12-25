@@ -144,17 +144,23 @@ async def test_a_slow_stream_in_one_room_does_not_hold_up_the_next_room(
 ) -> None:
     house.room("office", music=True)
     house.room("kitchen")
-    house.stream_wait["office"] = 1.5          # its stream will not open quickly
+    opens = asyncio.Event()                    # the office stream: not yet
 
-    began = time.monotonic()
-    reached = await broadcast(house, monkeypatch, "Dinner is ready.")
-    took = time.monotonic() - began
+    async def stream_check(room_id, stream_url=None, *, timeout=None):
+        if room_id == "office":
+            await opens.wait()
+        return True
+
+    monkeypatch.setattr(mpd_module, "ensure_stream_serving", stream_check)
+
+    # The office stream stays shut until the broadcast is back, so one that
+    # waited for it would never come back.
+    reached = await asyncio.wait_for(broadcast(house, monkeypatch, "Dinner is ready."), 20)
 
     assert reached == ["office", "kitchen"]
-    assert took < 0.75, f"the broadcast waited {took:.2f} s on the office stream"
     assert house.frames("kitchen")[-1] == "response_end"
-    assert house.at("kitchen", "response_start") - began < 0.75
     assert "music_start" not in house.frames("office")     # not yet
+    opens.set()
 
     # The office music still comes back, once its stream is ready.
     assert await restarts_done() == [None]
@@ -352,10 +358,9 @@ async def test_a_restart_is_bounded(house, monkeypatch, caplog) -> None:
     monkeypatch.setattr(settings, "music_stream_ready_timeout_sec", 0.1)
     monkeypatch.setattr(streaming, "_ANNOUNCE_MUSIC_RESTART_MARGIN_SEC", 0.1)
     sess = house.room("office", music=True)
-    house.stream_wait["office"] = 30.0                   # never answers
-    began = time.monotonic()
+    house.stream_wait["office"] = 600.0                  # never answers
     await sess.announce("The laundry is done.")
-    assert await restarts_done() == [None]
-    assert time.monotonic() - began < 1.5
+    # Bounded at 0.2 s; with no bound this would give up on the wait instead.
+    assert await asyncio.wait_for(restarts_done(), 20) == [None]
     assert "music_start" not in house.frames("office")
     assert "music restart for room=office gave up" in caplog.text

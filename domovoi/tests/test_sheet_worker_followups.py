@@ -20,6 +20,7 @@ from openpyxl import Workbook, load_workbook
 
 from web.backend import sheet_queue, sheet_runner
 from web.backend.api import documents
+from domovoi.tests.waiting import until
 
 
 def _workbook(path: Path, value: str = "mine") -> Path:
@@ -310,14 +311,14 @@ async def test_a_device_has_one_job_running_and_one_waiting():
     gate, ran = asyncio.Event(), []
     a, b = _request("tablet-aaa"), _request("phone-bbbb")
     jobs = [asyncio.create_task(_hold(a, gate, ran, "a1")), asyncio.create_task(_hold(a, gate, ran, "a2"))]
-    await asyncio.sleep(0.01)
+    await until(lambda: ran and sheet_queue._running.total == 2, "a1 to run and a2 to queue")
     assert ran == ["a1"]                       # the second waits its turn
     with pytest.raises(HTTPException) as e:
         async with sheet_queue.turn(a):
             pass
     assert e.value.status_code == 429 and e.value.detail == sheet_queue.BUSY
     jobs.append(asyncio.create_task(_hold(b, gate, ran, "b1")))
-    await asyncio.sleep(0.01)
+    await until(lambda: "b1" in ran, "the other device's turn")
     assert ran == ["a1", "b1"]                 # another device isn't behind a2
     gate.set()
     await asyncio.gather(*jobs)
