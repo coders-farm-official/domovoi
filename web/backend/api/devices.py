@@ -1198,7 +1198,7 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
             # named by its id still is, as before 1.5.0.
             # The same for a keyless row that is nobody's and owns private
             # chats (id_only_owns_chats): its claim needs a yes first.
-            admin=await caller_is_admin(request),
+            admin=admin_key is not None or await caller_is_admin(request),
             caller=ident if admin_key is not None else (
                     me.device_id if me is not None and me.proof != "unproven"
                     and not (me.proof == "asserted"
@@ -1252,6 +1252,10 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
             from web.backend.api import claim_requests as cr
 
             cancelled = await cr.cancel_pending(s, ident)
+            # The same history row "add me" leaves (who linked it, and how
+            # it reads for a kids' room: kids_room.TRUSTED_CLAIM_SQL).
+            await cr.record_link(s, ident, payload.person_id, "claim", None,
+                                 result._mapping["name"], result._mapping["platform"], by_admin=True)
     if admin_key is not None:
         _remember_device_key(response, admin_key)
         await cr._send(request, cancelled)

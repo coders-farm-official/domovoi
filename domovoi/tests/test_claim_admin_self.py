@@ -113,6 +113,10 @@ async def test_admin_without_a_key_picks_a_name_and_marks_shared(_db, clean) -> 
         assert r.status_code == 200, r.text
         assert r.json()["claim_key"] and r.json()["owner_person_name"] == "Robin"
         assert chat_access.key_matches((await _row())[1], _cookie_key(p))
+        linked = (await _sql(
+            "SELECT status, answered_by_admin, collected_at = (SELECT owner_claimed_at FROM devices "
+            "WHERE device_id = :d) FROM claim_requests", d=ME)).first()
+        assert tuple(linked) == ("collected", True, True)
         r = await p.patch(f"/api/devices/{ME}/shared-screen", json={"shared_screen": True}, headers=bearer(admin))
         assert r.status_code == 200 and r.json()["shared_screen"] is True
 

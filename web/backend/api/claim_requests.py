@@ -803,9 +803,27 @@ async def _link_now(
     asker's view with the claim key and the device row."""
     key = await devices_api.apply_claim(s, ident, person_id, devices_api.ClaimDecision(None, mint=True))
     await devices_api.adopt_ownerless_chats(s, ident, person_id)
-    # ``collected_at`` = the claim's own time for an admin's link, which is
-    # what marks it as an approved one (kids_room.TRUSTED_CLAIM_SQL).
-    row = (await s.execute(
+    row = await record_link(s, ident, person_id, kind, proposed, device_name, platform, by_admin=by_admin)
+    view = _asker_view(row)
+    view["claim_key"] = key
+    device = await devices_api._read_device(s, ident)
+    if device is not None:
+        out = devices_api._row_to_device(device)
+        out.claim_key = key
+        view["device"] = out.model_dump(mode="json")
+    return view
+
+
+async def record_link(
+    s: Any, ident: str, person_id: int, kind: str, proposed: str | None,
+    device_name: str, platform: str | None, *, by_admin: bool,
+) -> Any:
+    """The history row of a link made at once, or None before V090.
+    ``collected_at`` is the claim's own time for an admin's link, which is
+    what marks it as an approved one (kids_room.TRUSTED_CLAIM_SQL)."""
+    if not await has_tables(s):
+        return None
+    return (await s.execute(
         text(
             "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
             "match_code, proposed_name, expires_at, status, answered_at, answered_by_admin, collected_at) "
@@ -816,14 +834,6 @@ async def _link_now(
         {"id": _new_id(), "k": kind, "p": person_id, "d": ident, "n": device_name, "ak": kind_label(platform),
          "mc": _match_code(), "pn": proposed, "adm": by_admin},
     )).first()
-    view = _asker_view(row)
-    view["claim_key"] = key
-    device = await devices_api._read_device(s, ident)
-    if device is not None:
-        out = devices_api._row_to_device(device)
-        out.claim_key = key
-        view["device"] = out.model_dump(mode="json")
-    return view
 
 
 async def cancel_pending(s: Any, ident: str) -> list[tuple[str, dict[str, Any]]]:
