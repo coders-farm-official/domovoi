@@ -1379,3 +1379,56 @@ async def test_session_a_late_start_after_an_early_commit_is_dropped(turns) -> N
     assert tab.ws.sent[-1] == TURNS["duplicate_dropped_response_end"]
     await _settle(pi)
     assert [who for who, _, _ in turns] == ["k_sat"]
+
+
+async def test_taking_back_one_turn_leaves_another_s_answer_counted() -> None:
+    clock, arb, d = _clocked()
+    await _short_command(arb, clock, d["k_pi"])          # answered
+    first = d["k_pi"].ended_mark
+    d["k_pi"]._response_task.cancel()
+    clock[0] = 103.0
+    assert await arb.on_capture_start(d["k_pi"], _start(100))
+    assert arb.capture_over(d["k_pi"], answered=True)
+    second = d["k_pi"].ended_mark
+    assert second != first
+    arb.unanswered(second)                               # the TV
+    assert [e[3] for e in arb.ended] == [first] and arb.turns == []
+    clock[0] = 104.5                                     # the first wake, said late
+    assert await arb.on_capture_start(d["k_tab"], _start(4200)) is False
+
+
+async def test_session_an_early_commit_hands_its_turn_on_to_be_taken_back(monkeypatch) -> None:
+    seen: list[dict] = []
+
+    async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
+        seen.append(kw)
+
+    monkeypatch.setattr(StreamSession, "_process_utterance", turn)
+    app = _app()
+    old = Abilities(declared=True, names=frozenset({"capture_control"}))
+    pi, _tab = _session(app, "k_sat", "kitchen", old), _session(app, "k_tab", "kitchen", old)
+    await pi._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    pi._commit_early(None, tier="t", hold_ms=0, silence_ms=300)
+    await _settle(pi)
+    [kw] = seen
+    assert kw["arbiter_turn"] is not None
+    pi._turn_discarded(kw["arbiter_turn"])
+    assert wake_claims.arbiter(app).ended == []
+
+
+async def test_session_an_answer_from_another_device_s_audio_counts_as_answered(monkeypatch) -> None:
+    """The owner heard nothing, the picked stream is answered: a late old
+    device must not do it a second time."""
+    _, owner, phone, seen, false_wakes = await _picked_phone(monkeypatch)
+    arb = wake_claims.arbiter(owner.ws.app)
+    await phone._on_control(TURNS["quiet_end"])
+    await owner._on_control({"type": "utterance_end", "utt": 1,
+                             "exit_reason": "no_speech_after_wake"})
+    await _settle(owner)
+    assert len(seen) == 1 and false_wakes == []
+    assert [e[3] for e in arb.ended] == [seen[0][1]["arbiter_turn"]]
+    old = _session(owner.ws.app, "k_old", "kitchen",
+                   Abilities(declared=True, names=frozenset({"capture_control"})))
+    await old._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 9,
+                           "wake_ms": 4000})
+    assert old._dup_capture
