@@ -71,6 +71,19 @@ _ABOUT_THEM = {0xF0: Gone, 0xF5: Shut}
 _REACHED: dict[bytes, float] = {}
 
 
+#: Tor's replies that come only after it could read their descriptor with
+#: our key: introduction failed, rendezvous failed, introduction timed out.
+#: Their house is there (or was, hours ago) and still lets this one look.
+STILL_THERE = frozenset({0xF2, 0xF3, 0xF7})
+
+
+def reached_since(house_key: bytes, since: float) -> bool:
+    """Whether a stream to their house opened at or after ``since``
+    (monotonic), whatever became of it."""
+    at = _REACHED.get(house_key)
+    return at is not None and at >= since
+
+
 def reached_other(house_key: bytes, *, within: float) -> bool:
     """Whether a call to any OTHER house got through in the last ``within``
     seconds."""
