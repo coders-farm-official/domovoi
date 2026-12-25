@@ -7,9 +7,13 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
+from fastapi import APIRouter
 from httpx import ASGITransport, AsyncClient
 
 from domovoi import build_info, feature_flags, git_version
@@ -25,13 +29,25 @@ BASELINE = Path(__file__).parent / "data" / "web_routes_v1_6_1.json"
 NO_FLAG: dict[str, str] = {}
 
 
+_DUMP = "import json; from web.backend.main import app; print(json.dumps(app.openapi()['paths']))"
+
+
+@lru_cache(maxsize=1)
+def _paths() -> str:
+    """The web app's own route table, from a fresh interpreter. The shared
+    ``app`` holds whatever plugin routes an earlier test in the shard
+    mounted (and may have cached a schema with them)."""
+    done = subprocess.run(
+        [sys.executable, "-c", _DUMP], cwd=REPO, capture_output=True, text=True, encoding="utf-8",
+        timeout=300, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert done.returncode == 0, done.stderr[-4000:]
+    return done.stdout.strip().splitlines()[-1]
+
+
 def _routes() -> dict[str, set[str]]:
     return {
         f"{method.upper()} {path}": {p["name"] for p in op.get("parameters", []) if p["in"] == "query"}
-        for path, ops in app.openapi()["paths"].items()
-        # The bundled radio plugin's routes, there when another test in the
-        # same process loaded it: a plugin's routes aren't the house's.
-        if not path.startswith("/api/plugins/radio/")
+        for path, ops in json.loads(_paths()).items()
         for method, op in ops.items()
     }
 
@@ -76,6 +92,26 @@ def test_every_route_since_the_release_has_a_flag() -> None:
         unnamed += [f"{route} ?{p}" for p in params - before[route]
                     if (route, p) not in named_params and f"{route} ?{p}" not in NO_FLAG]
     assert not unnamed, f"add a flag in domovoi/feature_flags.py (or say why not in NO_FLAG): {unnamed}"
+
+
+def test_a_plugin_mounted_on_the_shared_app_is_not_a_new_route() -> None:
+    router = APIRouter()
+
+    @router.get("/things")
+    def things(colour: str = "") -> None: ...
+
+    before, schema = list(app.router.routes), app.openapi_schema
+    try:
+        app.include_router(router, prefix="/api/plugins/flagfake", tags=["plugin:flagfake"])
+        app.openapi_schema = None
+        # The control: the shared app does show it.
+        assert "/api/plugins/flagfake/things" in app.openapi()["paths"]
+        _paths.cache_clear()
+        test_every_route_since_the_release_has_a_flag()
+        assert not [r for r in _routes() if "flagfake" in r]
+    finally:
+        app.router.routes[:] = before
+        app.openapi_schema = schema
 
 
 def test_a_flag_written_ahead_of_its_feature_waits_for_the_code(monkeypatch) -> None:

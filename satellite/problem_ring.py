@@ -28,6 +28,7 @@ log = logging.getLogger("satellite.problem_ring")
 CODES = (
     "too_loud",
     "no_reply",
+    "reply_stalled",
     "unreachable_at_wake",
     "no_microphone",
     "startup_failed",

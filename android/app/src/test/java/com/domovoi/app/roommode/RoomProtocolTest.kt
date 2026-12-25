@@ -97,7 +97,7 @@ class RoomProtocolTest {
     @Test
     fun theReadyFeaturesGateTheNewMessageTypes() {
         val ready = RoomProtocol.parse(device["ready"]!!.toString()) as RoomProtocol.ServerFrame.Ready
-        assertEquals(setOf("speech_pause", "end_capture", "music_failed", "health", "log_push", "problem_report", "hang_up_while_opening", "room_display"), ready.features)
+        assertEquals(setOf("speech_pause", "end_capture", "music_failed", "health", "log_push", "problem_report", "hang_up_while_opening", "reply_beat", "room_display"), ready.features)
         val pause = buildJsonObject { put("type", "speech_pause") }
         assertTrue(RoomProtocol.maySend(pause, ready.features))
         assertFalse(RoomProtocol.maySend(pause, emptySet()))

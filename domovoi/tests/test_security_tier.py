@@ -82,6 +82,8 @@ async def test_security_tier_returns_501_before_setup_and_daily_routes_pass(_db)
         ("POST", "/v1/admin/config", {"changes": {}}),
         ("POST", "/v1/admin/version/restart", None),
         ("POST", "/v1/admin/satellite/upgrade", {"room_id": "kitchen"}),
+        ("POST", "/v1/admin/satellites/update-all", None),
+        ("POST", "/v1/admin/satellites/update-all/after-update", {"enabled": False}),
         ("POST", "/v1/admin/satellites/kitchen/pairing/preseed", {}),
         ("DELETE", "/v1/admin/satellites/kitchen/pairing", None),
         ("DELETE", "/v1/admin/satellites/kitchen", None),
@@ -107,6 +109,8 @@ async def test_security_tier_returns_501_before_setup_and_daily_routes_pass(_db)
             ("PATCH", "/api/config/editable", {"changes": {}}),
             ("POST", "/api/config/version/restart", None),
             ("POST", "/api/satellites/kitchen/upgrade", None),
+            ("POST", "/api/satellites/update-all", None),
+            ("POST", "/api/satellites/update-all/after-update", {"enabled": False}),
             ("POST", "/api/satellites/kitchen/pairing/reset", None),
             ("DELETE", "/api/satellites/kitchen", None),
         ]

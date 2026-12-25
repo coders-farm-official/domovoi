@@ -650,6 +650,552 @@ const itemsFromBook = (book) => {
 };
 
 /* ═══════════════════════════════════════════════════════════════════════
+ * Listen along (the dashboard's half of the phones' 1.5.0 feature).
+ *
+ * This browser plays a room's LIVE stream (the room's own music player,
+ * MP3) while the room plays on. The house does the following of the room
+ * (domovoi/music_listeners.py, the same routes the phones use): nothing
+ * here ever sends the room a command unless a person presses one of the
+ * bar's previous / pause / next buttons, as on the phones.
+ *
+ * Staying in step: a live stream carries every skip, seek and pause as it
+ * happens (a paused room's stream is silence), so there is no clock to
+ * agree on. What can drift is this browser's own buffer: more than
+ * LA_BEHIND_SEC buffered ahead of what is heard is jumped over (to
+ * LA_LAND_SEC behind the newest), at most once per LA_JUMP_GAP_MS, so an
+ * ordinary buffer never stutters.
+ *
+ * It plays on a plain <audio> element of its own, not the player's Web
+ * Audio graph: the graph needs the stream to allow cross-origin reads
+ * (another port), stops with a suspended AudioContext on a locked phone,
+ * and the equalizer is not one of the controls listening along has.
+ * ═══════════════════════════════════════════════════════════════════════ */
+const LA_TICK_MS = 3000;
+const LA_HEARTBEAT_SEC = 15;
+const LA_BEHIND_SEC = 4;
+const LA_BEHIND_ON_RETURN_SEC = 3;
+const LA_LAND_SEC = 1.5;
+const LA_REOPEN_BEHIND_SEC = 10;
+const LA_JUMP_GAP_MS = 20000;
+const LA_STUCK_TICKS = 4;
+const LA_RETRY_MS = [1000, 2000, 4000, 8000];
+const LA_GIVE_UP_AFTER = 4;           // failures of a stream that never played
+/* A browser the house forgot joins again by itself only this soon after it
+ * was last heard: hours later (a laptop that slept) nothing should start. */
+const LA_REJOIN_WITHIN_MS = 5 * 60 * 1000;
+const LA_BEAT_GIVEN_UP_MS = 30000;    // a heartbeat that never answered
+/* A hundredth of a second of silence, played inside the tap: a phone
+ * browser only lets an element make sound if a tap started it, and the
+ * house's answer comes after the tap is over. */
+const LA_SILENCE = 'data:audio/wav;base64,'
+  + 'UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICA'
+  + 'gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA'
+  + 'gICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+
+/* The household, not a guest: the listen routes are the device tier's
+ * (`require_device`): a paired browser, a signed-in admin, or a box not
+ * set up yet. A dashboard cookie alone is refused there, so it doesn't
+ * count here. */
+const _laAllowed = () => {
+  try {
+    if (typeof Auth === 'undefined') return false;
+    if (Auth.status && Auth.status.setup_complete === false) return true;
+    return !!((Auth.isPaired && Auth.isPaired()) || (Auth.isLoggedIn && Auth.isLoggedIn()));
+  } catch { return false; }
+};
+/* The house's stream is plain http on the music player's own port: a
+ * dashboard opened over https can't play it, and neither can a browser
+ * with no MP3. */
+const _laCanPlayHere = () => {
+  try {
+    if (typeof Audio !== 'function') return false;
+    if (window.location && window.location.protocol === 'https:') return false;
+    const probe = typeof document !== 'undefined' && document.createElement
+      ? document.createElement('audio') : null;
+    return !(probe && probe.canPlayType && probe.canPlayType('audio/mpeg') === '');
+  } catch { return false; }
+};
+/* The stream URL, only if it is this house's (the phones' rule, R7-APP-2):
+ * http, on the host this page reaches the house by. */
+const _laHouseStream = (raw) => {
+  if (!raw) return null;
+  try {
+    const page = new URL(API_BASE || window.location.href, window.location.href);
+    const u = new URL(raw);
+    return u.protocol === 'http:' && u.hostname.toLowerCase() === page.hostname.toLowerCase()
+      ? u.href : null;
+  } catch { return null; }
+};
+/* A listen-along call: never opens a pairing prompt over the music. */
+const _laCall = (verb, body) => (typeof apiFetch === 'function'
+  ? apiFetch(`/api/music/listen/${verb}`, { method: 'POST', body: JSON.stringify(body), noPrompt: true, quiet: true })
+  : apiPost(`/api/music/listen/${verb}`, body));
+const _laSaid = (e) => (e && e.detail && e.detail.detail && typeof e.detail.detail === 'object'
+  ? e.detail.detail : {});
+
+/* One per PlaybackProvider. `hooks`: onState(state|null), onNotice(text),
+ * beforeStart() (quiet this browser's own player), level() (the player's
+ * volume, 0 when muted). Its methods never change identity. */
+const _laController = (hooks) => {
+  let s = null;            // what the bar shows; null: not listening
+  let el = null;
+  let gen = 0;             // bumped by every join and end: older work stops
+  let chain = Promise.resolve();   // joins and leaves reach the house in order
+  let timer = null;
+  let retryTimer = null;
+  let failures = 0;
+  let everPlayed = false;
+  let lastBeat = 0;
+  let lastHeard = 0;       // the last answer that said "listening"
+  let beating = 0;         // when the heartbeat in flight was sent
+  let asked = 0;           // room readings are numbered; an older one that
+  let shown = 0;           // answers late is dropped
+  let beatMs = LA_HEARTBEAT_SEC * 1000;
+  let rejoined = false;
+  let lastJump = 0;
+  let lastTime = -1;
+  let stuck = 0;
+  let settable = true;
+  let tabs = null;
+  let takenOver = false;
+
+  const set = (next) => { s = next; hooks.onState(next); };
+  const patch = (change) => { if (s) set(Object.assign({}, s, change)); };
+  const device = () => DeviceIdentity.id();
+
+  const element = () => {
+    if (el) return el;
+    el = new Audio();
+    el.preload = 'none';
+    // iOS keeps its own volume: a slider there would do nothing.
+    try { el.volume = 0.5; settable = el.volume === 0.5; } catch { settable = false; }
+    const live = () => !!(s && s.phase === 'on');
+    el.addEventListener('playing', () => {
+      if (!live()) return;
+      failures = 0;
+      everPlayed = true;
+      patch({ reconnecting: false, needsTap: false });
+    });
+    el.addEventListener('error', () => { if (live()) dropped(); });
+    el.addEventListener('ended', () => { if (live()) dropped(); });   // a live stream has no end
+    // Paused by something else (a call, headphones pulled out, another
+    // app): say so, with a button that plays again. The room plays on.
+    el.addEventListener('pause', () => {
+      if (live() && el.paused && !el.ended && !el.error) patch({ needsTap: true });
+    });
+    return el;
+  };
+  const level = () => {
+    if (!el) return;
+    const v = hooks.level();
+    try { el.muted = v === 0; if (v > 0) el.volume = v; } catch {}
+  };
+  const play = () => {
+    const p = el && el.play();
+    if (p && p.catch) {
+      p.catch((e) => {
+        // Refused without a tap; any other failure comes as 'error'.
+        if (e && e.name === 'NotAllowedError' && s && s.phase === 'on') patch({ needsTap: true });
+      });
+    }
+  };
+  const quiet = () => {
+    if (!el) return;
+    try { el.pause(); } catch {}
+    try { el.removeAttribute('src'); el.load(); } catch {}
+  };
+  const open = (url) => {
+    element();
+    el.src = url;          // a new connection starts at the live edge
+    lastTime = -1; stuck = 0;
+    level();
+    // Paused by something else: nothing sounds again until the tap.
+    if (!(s && s.needsTap)) play();
+  };
+
+  const clearRetry = () => { if (retryTimer) clearTimeout(retryTimer); retryTimer = null; };
+  const dropped = () => {
+    if (retryTimer || !s || s.phase !== 'on') return;
+    failures += 1;
+    if (!everPlayed && failures >= LA_GIVE_UP_AFTER) {
+      end({ message: `This browser couldn't play the music from ${s.name}.` });
+      return;
+    }
+    patch({ reconnecting: true });
+    const mine = gen;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (mine === gen && s) open(s.url);
+    }, LA_RETRY_MS[Math.min(failures, LA_RETRY_MS.length) - 1]);
+  };
+
+  /* Catch up when this browser has fallen behind the room. */
+  const catchUp = (behindSec) => {
+    if (!el || el.paused || !el.buffered || !el.buffered.length) return;
+    const newest = el.buffered.end(el.buffered.length - 1);
+    const behind = newest - el.currentTime;
+    if (!(behind > behindSec) || Date.now() - lastJump < LA_JUMP_GAP_MS) return;
+    if (el.seekable && el.seekable.length) {
+      lastJump = Date.now();
+      try { el.currentTime = newest - LA_LAND_SEC; } catch {}
+    } else if (behind > LA_REOPEN_BEHIND_SEC) {
+      lastJump = Date.now();
+      open(s.url);
+    }
+  };
+
+  const stopTimers = () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+    clearRetry();
+  };
+  const end = ({ tell = true, message = null } = {}) => {
+    if (!s) return;
+    gen += 1;
+    stopTimers();
+    quiet();
+    set(null);
+    if (tell) {
+      const id = device();
+      // Nothing to undo if the house doesn't hear it: it drops a listener
+      // with no heartbeat within 60 s.
+      chain = chain.then(() => _laCall('leave', { device_id: id })).catch(() => {});
+    }
+    if (message) hooks.onNotice(message);
+  };
+
+  const apply = (a) => {
+    const url = _laHouseStream(a.stream_url);
+    const moved = !!url && url !== s.url;
+    if (a.stream_url && !url) return;     // not the house's: nothing of it is kept
+    // The room the house says this is (its queue handed on): the bar and
+    // its buttons name the same one.
+    if (a.room_id && a.room_id !== s.room) patch({ room: a.room_id, name: a.room_id });
+    patch({
+      host: a.host_room || s.host,
+      url: url || s.url,
+      state: a.state || s.state,
+      listeners: a.listeners || s.listeners,
+    });
+    // The music moved to another room's player: play that one's stream.
+    if (moved) { clearRetry(); open(url); readRoom(); }
+  };
+  const beat = () => {
+    if (!s || s.phase !== 'on' || (beating && Date.now() - beating < LA_BEAT_GIVEN_UP_MS)) {
+      return Promise.resolve();
+    }
+    beating = Date.now();
+    lastBeat = beating;
+    const mine = gen;
+    const room = s.room;
+    return _laCall('heartbeat', { device_id: device() }).then(async (a) => {
+      // (An answer that arrives after a move is about the room left.)
+      if (mine !== gen || !s || !a || s.room !== room) return;
+      if (a.listening) { rejoined = false; lastHeard = Date.now(); apply(a); return; }
+      if (a.reason === 'not_listening' && !rejoined && Date.now() - lastHeard < LA_REJOIN_WITHIN_MS) {
+        // The house forgot this browser (asleep too long, a restart): join
+        // again, quietly, once.
+        rejoined = true;
+        // In line with the joins and leaves: a Leave or another room picked
+        // meanwhile reaches the house after it.
+        const sent = chain.then(() => (mine === gen && s && s.room === room
+          ? _laCall('join', { room_id: room, device_id: device() }).catch(() => null) : null));
+        chain = sent.then(() => {}, () => {});
+        const again = await sent;
+        // (Moved to another room meanwhile: this answer is not about it.)
+        if (mine !== gen || !s || s.room !== room) return;
+        if (again && _laHouseStream(again.stream_url)) { lastHeard = Date.now(); apply(again); return; }
+      }
+      end({ tell: false,
+            message: a.reason === 'not_listening' ? "This browser isn't listening along any more."
+              : (a.message || `The music in ${s.name} stopped.`) });
+    }).catch((e) => {
+      // No answer: keep the music and try again. Refused: it is over.
+      if (mine === gen && s && e && (e.status === 401 || e.status === 403)) {
+        end({ tell: false,
+              message: "This browser isn't connected to the house any more, so it stopped listening along." });
+      }
+    }).finally(() => { beating = 0; });
+  };
+
+  /* How far what is heard here runs behind the stream, in seconds: what
+   * this browser has received and not yet played. null: it can't say. */
+  const behindSec = () => {
+    if (!el || !el.buffered || !el.buffered.length) return null;
+    const behind = el.buffered.end(el.buffered.length - 1) - el.currentTime;
+    return behind >= 0 && behind < 30 ? behind : null;
+  };
+
+  /* The bar's song and progress, and the room's play / pause, as the
+   * room's card shows them. */
+  const readRoom = () => {
+    if (!s || s.phase !== 'on') return Promise.resolve();
+    const mine = gen;
+    const host = s.host;
+    const n = ++asked;
+    return apiGet('/api/music/now-playing').then((rows) => {
+      if (mine !== gen || !s || s.host !== host || n < shown) return;
+      shown = n;
+      const np = (rows || []).find((r) => r && r.room_id === host);
+      if (!np) return;
+      // Stopped: the house says so, and why, on the heartbeat.
+      if (np.state !== 'play' && np.state !== 'pause') { beat(); return; }
+      // What the lyrics follow: the room's clock as heard HERE. A paused
+      // room has nothing left on the way.
+      const behind = np.state === 'play' ? behindSec() : 0;
+      patch({
+        np: {
+          room_id: host, track_id: np.track_id == null ? null : np.track_id, state: np.state,
+          elapsed_sec: (Number(np.elapsed_sec) || 0) - (behind || 0),
+          duration_sec: (np.song && np.song.duration_sec) || null, readAt: _roomClock(),
+        },
+        measured: s.measured || behind != null,
+        state: np.state,
+        title: (np.song && np.song.title) || null,
+        artist: (np.song && np.song.artist) || null,
+        elapsedSec: Number(np.elapsed_sec) || 0,
+        durationSec: (np.song && np.song.duration_sec) || 0,
+        trackId: np.track_id == null ? null : np.track_id,
+      });
+    }).catch(() => {});
+  };
+
+  const tick = () => {
+    if (!s || s.phase !== 'on') return;
+    if (Date.now() - lastBeat >= beatMs) beat();
+    readRoom();
+    if (!el || el.paused || retryTimer) return;
+    // A stream that stopped arriving without saying so (Wi-Fi gone).
+    stuck = el.currentTime === lastTime ? stuck + 1 : 0;
+    lastTime = el.currentTime;
+    if (stuck >= LA_STUCK_TICKS) { stuck = 0; dropped(); return; }
+    catchUp(LA_BEHIND_SEC);
+  };
+
+  const listen = (room, name, after = null) => {
+    takenOver = false;
+    if (!room || (s && s.room === room)) return chain;
+    const before = s && s.phase === 'on' ? s : null;
+    const mine = ++gen;
+    stopTimers();
+    element();
+    if (!before) {
+      // Inside the tap, before anything is awaited.
+      el.src = LA_SILENCE;
+      const p = el.play();
+      if (p && p.catch) p.catch(() => {});
+      set({ phase: 'joining', room, name: name || room, host: room, url: null, state: 'play' });
+    }
+    chain = Promise.all([chain, after]).then(async () => {
+      if (mine !== gen) return;
+      let a = null;
+      try { a = await _laCall('join', { room_id: room, device_id: device() }); }
+      catch (e) {
+        if (mine !== gen) return;
+        const said = _laSaid(e);
+        hooks.onNotice(said.code === 'too_many_listeners' ? 'Too many devices are listening along already.'
+          : (said.message || `Couldn't listen along in ${name || room}.`));
+        // A refused move leaves it listening where it was.
+        if (before) resume(before); else { quiet(); set(null); }
+        return;
+      }
+      if (mine !== gen) {
+        // Left (or something else started) while the house was answering:
+        // it has this browser as a listener now. (Not when another tab took
+        // over: the listener is that tab's now.)
+        if (!takenOver) await _laCall('leave', { device_id: device() }).catch(() => {});
+        return;
+      }
+      const url = _laHouseStream(a && a.stream_url);
+      if (!url) {
+        set(before || { room, name: name || room });
+        end({ message: `Couldn't listen along in ${name || room}.` });
+        return;
+      }
+      hooks.beforeStart();
+      failures = 0; everPlayed = false; rejoined = false;
+      const hb = Number(a.heartbeat_sec);
+      beatMs = 1000 * (hb > 0 ? Math.min(30, Math.max(5, hb)) : LA_HEARTBEAT_SEC);
+      lastBeat = Date.now();
+      lastHeard = lastBeat;
+      set({
+        phase: 'on', room, name: name || room, host: a.host_room || room, url,
+        state: a.state || 'play', listeners: a.listeners || [],
+        title: null, artist: null, elapsedSec: 0, durationSec: 0, trackId: null, np: null, measured: false,
+        reconnecting: false, needsTap: false, volumeSettable: settable,
+      });
+      open(url);
+      timer = setInterval(tick, LA_TICK_MS);
+      try { if (tabs) tabs.postMessage('took'); } catch {}
+      readRoom();
+    });
+    return chain;
+  };
+  // A refused move to another room: go on with the one before.
+  const resume = (before) => {
+    set(before);
+    timer = setInterval(tick, LA_TICK_MS);
+    // A reconnect that was waiting went with the timers.
+    if (before.reconnecting) open(before.url);
+  };
+
+  /* Previous, pause, resume and next act on the room that has the music,
+   * as on the phones: every room of its queue hears them. */
+  const control = (verb) => {
+    if (!s || s.phase !== 'on') return Promise.resolve();
+    const host = s.host;
+    return _roomControl(verb, host).then(
+      () => { if (verb === 'pause') patch({ state: 'pause' }); if (verb === 'resume') patch({ state: 'play' }); },
+      () => { hooks.onNotice(`That didn't reach ${host}. Try again.`); });
+  };
+
+  /* The page came back to the front: ask the house now, and catch up. */
+  const returned = () => {
+    if (!s || s.phase !== 'on') return;
+    beat();
+    readRoom();
+    if (el && (el.error || el.ended)) { clearRetry(); open(s.url); return; }
+    if (el && el.paused) { if (!s.needsTap) play(); return; }
+    lastJump = 0;
+    catchUp(LA_BEHIND_ON_RETURN_SEC);
+  };
+
+  // This browser is ONE listener to the house: a second tab that starts
+  // listening takes over from this one.
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      tabs = new BroadcastChannel('domovoi-listen-along');
+      tabs.onmessage = () => { takenOver = true; end({ tell: false }); };
+    }
+  } catch {}
+
+  return {
+    listen,
+    end,
+    control,
+    returned,
+    readRoom,
+    // Inside a tap: play again after something else paused it.
+    tapToHear: () => { if (s && s.phase === 'on') { patch({ needsTap: false }); if (el.error || el.ended) open(s.url); else play(); } },
+    level,
+    active: () => !!s,
+    element: () => el,
+    close: () => { stopTimers(); quiet(); try { if (tabs) tabs.close(); } catch {} },
+  };
+};
+
+/* "Listen along" on a room that is playing (or "Leave" while this browser
+ * listens to it). Nothing at all where it couldn't work: a guest, a quiet
+ * room, a browser that can't play the stream. */
+const ListenAlongButton = ({ np, name = null, className = '' }) => {
+  const p = usePlayback();
+  if (!np || !p || !p.canListenTo) return null;
+  const who = name || np.room_id;
+  const l = p.listening;
+  if (l && (l.room === np.room_id || (l.phase === 'on' && l.host === np.room_id))) {
+    return (
+      <div className={className}>
+        <Button variant="secondary" icon="headphones" onClick={p.stopListening}
+                aria-label={`stop listening along with ${who}`} title={`stop listening along with ${who}`}>
+          Leave
+        </Button>
+      </div>
+    );
+  }
+  if (!p.canListenTo(np)) return null;
+  return (
+    <div className={className}>
+      <Button variant="secondary" icon="headphones" onClick={() => { p.listenTo(np.room_id, who); }}
+              aria-label={`Listen along with ${who}`} title={`hear ${who} here too; it keeps playing`}>
+        Listen along
+      </Button>
+    </div>
+  );
+};
+
+/* The docked bar while listening along: what it is, the room's song,
+ * previous / pause / next (they act on the room, as on the phones), this
+ * browser's volume, and Leave. */
+const ListenAlongBar = ({ p, lyrics = false, showLyrics = false, onLyrics = null }) => {
+  const l = p.listening;
+  const joining = l.phase === 'joining';
+  const what = joining ? `Joining ${l.name}…`
+    : l.reconnecting && !l.needsTap ? 'Reconnecting…'
+      : `Listening along with ${l.name}`;
+  const paused = l.state === 'pause';
+  const dur = l.durationSec || 0;
+  const pct = dur > 0 ? Math.min(100, ((l.elapsedSec || 0) / dur) * 100) : 0;
+  return (
+    <div className="mini-player mp-listen" role="region" aria-label="listening along">
+      <div className="mp-line mp-phone" aria-hidden="true"><span style={{ width: `${pct}%` }}/></div>
+      <div className="mp-info">
+        <CoverTile item={{ coverUrl: l.trackId != null && typeof libraryCoverUrl === 'function'
+          ? libraryCoverUrl(l.trackId) : null }} size={44}/>
+        <span className="mp-text">
+          <span className="mp-title">{l.title || what}</span>
+          <span className="mp-sub mono" role="status">
+            <span style={{ color: 'var(--brand-ink)' }}>{l.title ? what : (l.artist || '')}</span>
+            {l.title && l.artist ? ` · ${l.artist}` : ''}
+            {paused && !joining ? ' · paused' : ''}
+          </span>
+        </span>
+      </div>
+      <div className="mp-center">
+        <div className="mp-transport">
+          {l.needsTap ? (
+            <button className="btn btn-primary" onClick={p.tapToHear}>
+              <Icon name="volume-2" size={14}/> Tap to hear
+            </button>
+          ) : !joining && (
+            <>
+              <button className="btn btn-ghost btn-icon mp-desk" onClick={() => p.listenControl('previous')}
+                      title={`previous song in ${l.name}`} aria-label={`previous song in ${l.name}`}>
+                <Icon name="skip-back" size={14}/>
+              </button>
+              <button className="btn btn-primary btn-icon mp-play"
+                      onClick={() => p.listenControl(paused ? 'resume' : 'pause')}
+                      title={`${paused ? 'resume' : 'pause'} ${l.name}`} aria-label={`${paused ? 'resume' : 'pause'} ${l.name}`}>
+                <Icon name={paused ? 'play' : 'pause'} size={16}/>
+              </button>
+              <button className="btn btn-ghost btn-icon" onClick={() => p.listenControl('skip')}
+                      title={`next song in ${l.name}`} aria-label={`next song in ${l.name}`}>
+                <Icon name="skip-forward" size={14}/>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      <div className="mp-side">
+        {/* At every width: there is no expanded player while listening. */}
+        {lyrics && (
+          <IconButton name="mic-vocal" title="lyrics" aria-label="lyrics" aria-pressed={showLyrics}
+                      onClick={onLyrics} style={showLyrics ? { color: 'var(--brand-ink)' } : undefined}/>
+        )}
+        <div className="mp-side-desk mp-desk">
+          <div className="mp-vol">
+            <IconButton name={p.muted || p.volume === 0 ? 'volume-x' : 'volume-2'} onClick={p.toggleMute}
+                        title={p.muted ? 'unmute' : 'mute'} aria-label={p.muted ? 'unmute' : 'mute'}/>
+            {l.volumeSettable !== false && (
+              <input type="range" min={0} max={1} step={0.01} value={p.muted ? 0 : p.volume}
+                     aria-label="volume" onChange={(e) => p.setVolume(Number(e.target.value))}
+                     style={{ width: 70 }}/>
+            )}
+          </div>
+          {!joining && typeof openRoomQueue === 'function' && (
+            <IconButton name="list-music" onClick={() => openRoomQueue(l.host)}
+                        title={`${l.name}'s queue`} aria-label={`${l.name}'s queue`}/>
+          )}
+        </div>
+        <button className="btn btn-ghost" onClick={p.stopListening}
+                title={`stop listening along with ${l.name}`} aria-label={`stop listening along with ${l.name}`}>
+          Leave
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/* ═══════════════════════════════════════════════════════════════════════
  * Playback context + provider.
  * ═══════════════════════════════════════════════════════════════════════ */
 
@@ -791,6 +1337,9 @@ const PlaybackContext = React.createContext({
   castTo: _noop,
   getAnalyser: () => null,
   offline: OfflineCache,
+  // Listen along: null, or what the bar shows (_laController).
+  listening: null, listenNotice: null, canListenTo: () => false,
+  listenTo: _noop, stopListening: _noop, listenControl: _noop, tapToHear: _noop,
 });
 
 const usePlayback = () => React.useContext(PlaybackContext);
@@ -875,6 +1424,56 @@ const PlaybackProvider = ({ children }) => {
   }, []);
 
   const current = index >= 0 && index < queue.length ? queue[index] : null;
+
+  // ── Listen along (a room's music, played here while it plays on) ────
+  const [listening, setListening] = React.useState(null);
+  const [listenNotice, setListenNotice] = React.useState(null);
+  const levelRef = React.useRef(1);
+  levelRef.current = muted ? 0 : volume;
+  const listenHooksRef = React.useRef({});
+  const listenCtlRef = React.useRef(null);
+  if (!listenCtlRef.current) {
+    listenCtlRef.current = _laController({
+      onState: setListening,
+      onNotice: (text) => setListenNotice({ text, at: Date.now() + Math.random() }),
+      beforeStart: () => listenHooksRef.current.beforeStart(),
+      level: () => levelRef.current,
+    });
+  }
+  const listenCtl = listenCtlRef.current;
+  React.useEffect(() => { listenCtl.level(); }, [volume, muted]); // eslint-disable-line
+  // Pairing or signing in changes whether "Listen along" is offered.
+  const [, authChanged] = React.useReducer((n) => n + 1, 0);
+  React.useEffect(() => {
+    if (typeof Auth === 'undefined' || !Auth.subscribe) return undefined;
+    try { return Auth.subscribe(authChanged); } catch { return undefined; }
+  }, []);
+  React.useEffect(() => {
+    const back = () => { if (!document.hidden) listenCtl.returned(); };
+    const offs = [];
+    try {
+      document.addEventListener('visibilitychange', back);
+      offs.push(() => document.removeEventListener('visibilitychange', back));
+    } catch {}
+    // A video or sound element on the page starting ends listening along
+    // (media events don't bubble: caught on the way down).
+    const other = (ev) => {
+      const m = ev && ev.target;
+      if (m && !m.muted && m !== listenCtl.element()) listenCtl.end();
+    };
+    try {
+      document.addEventListener('play', other, true);
+      offs.push(() => document.removeEventListener('play', other, true));
+    } catch {}
+    try {
+      offs.push(stateBus.subscribe((ev) => {
+        if (ev && ev.type === 'music.now_playing.changed') listenCtl.readRoom();
+      }));
+    } catch {}
+    return () => { offs.forEach((off) => { try { off(); } catch {} }); listenCtl.close(); };
+  }, []); // eslint-disable-line
+  const canListenTo = (np) => !!(np && np.room_id && np.stream_url
+    && (np.state === 'play' || np.state === 'pause') && _laAllowed() && _laCanPlayHere());
 
   // ── Up next (the session this browser's queue is following) ─────────
   // null: none. Else { id, mode, autoplay, person, seed, haveThrough,
@@ -1048,6 +1647,8 @@ const PlaybackProvider = ({ children }) => {
 
   /* ── Core: load an item into the active element and play ──────────── */
   const loadAndPlay = React.useCallback(async (item, { resumeSec = 0 } = {}) => {
+    // Never two things at once: this browser's own music ends listening along.
+    listenCtl.end();
     const g = buildGraph();
     if (!g || !item) return;
     if (g.ctx.state === 'suspended') { try { await g.ctx.resume(); } catch {} }
@@ -1062,6 +1663,8 @@ const PlaybackProvider = ({ children }) => {
     setStatus('loading');
     try {
       await el.play();
+      // Listening along started while this song was still loading.
+      if (listenCtl.active()) { el.pause(); setStatus('paused'); return; }
       if (resumeSec > 0 && item.seekable) { try { el.currentTime = resumeSec; } catch {} }
       setStatus('playing');
       pushRecent(item);
@@ -1153,6 +1756,12 @@ const PlaybackProvider = ({ children }) => {
     // Use the functional index to avoid a stale closure.
     setIndex((i) => {
       const ni = i + 1;
+      if (listenCtl.active()) {
+        setStatus('paused');
+        if (ni >= queueRef.current.length) return i;
+        cueAt(queueRef.current[ni], 0);
+        return ni;
+      }
       if (ni < queueRef.current.length) { advanceRef.current(ni, { crossfade: false }); return i; }
       // End of queue.
       setStatus('stopped');
@@ -1194,7 +1803,8 @@ const PlaybackProvider = ({ children }) => {
     if (after >= 0) {
       const ni = moved(after);
       setIndex(ni);
-      if (browser) { ListenLog.skip(); loadAndPlay(nq[ni]); }
+      if (browser && listenCtl.active()) cueAt(nq[ni], 0);
+      else if (browser) { ListenLog.skip(); loadAndPlay(nq[ni]); }
     } else {
       if (browser) stop();
       setIndex(-1);
@@ -1296,7 +1906,8 @@ const PlaybackProvider = ({ children }) => {
     if (sec > 0 && item.seekable) { try { el.currentTime = sec; } catch {} }
     readTimes(item.uid, sec > 0 ? sec : 0, 0);
     setStatus('paused');
-    updateMediaSession(item);
+    // Listening along, the lock screen names the room's music, not this.
+    if (!listenCtl.active()) updateMediaSession(item);
   }, [buildGraph, playbackRate]);
 
   /* ── Leaving a room ────────────────────────────────────────────────────
@@ -1683,6 +2294,7 @@ const PlaybackProvider = ({ children }) => {
   }, [queue, loadAndPlay, target]);
 
   function play() {
+    if (listenCtl.active()) return;
     if (target.kind === 'room') { roomDid('resume', target.roomId); return; }
     const el = activeEl();
     if (el) { el.play().then(() => setStatus('playing')).catch(() => {}); }
@@ -1720,6 +2332,7 @@ const PlaybackProvider = ({ children }) => {
   const toggle = () => { (status === 'playing' || status === 'loading') ? pause() : play(); };
 
   const next = React.useCallback(() => {
+    if (listenCtl.active()) return;
     // While casting: the room's next song. The core follows the queue the
     // room was cast (since 2026-10-01; before, skip swapped it for one
     // random library track).
@@ -1731,6 +2344,7 @@ const PlaybackProvider = ({ children }) => {
   }, [index, queue, advanceTo, target]);
 
   const prev = React.useCallback(() => {
+    if (listenCtl.active()) return;
     // While casting: back one song in the room's queue (/api/music/previous,
     // the core's MPD previous; on the queue's first song it starts again).
     // The buttons, the p / shift+left keys and the OS media controls'
@@ -1798,11 +2412,13 @@ const PlaybackProvider = ({ children }) => {
     sleepTimerRef.current = setInterval(() => {
       remaining -= 1;
       setSleepRemainingSec(remaining);
-      if (remaining <= 0) { cancelSleep(); pause(); }
+      if (remaining <= 0) { cancelSleep(); if (listenCtl.active()) listenCtl.end(); else pause(); }
     }, 1000);
   }, [cancelSleep]);
 
   // ── Media Session API ──────────────────────────────────────────────
+  const listeningNow = !!listening;
+  const currentRef = React.useRef(current); currentRef.current = current;
   const updateMediaSession = (item) => {
     if (!('mediaSession' in navigator) || !item) return;
     try {
@@ -1829,22 +2445,43 @@ const PlaybackProvider = ({ children }) => {
     if (!('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
     const set = (a, h) => { try { ms.setActionHandler(a, h); } catch {} };
-    set('play', play); set('pause', pause);
-    set('previoustrack', prev); set('nexttrack', next);
-    set('seekbackward', () => seekBy(-10));
-    set('seekforward', () => seekBy(10));
-    set('seekto', (d) => { if (d.seekTime != null) seek(d.seekTime); });
-    set('stop', stop);
+    if (listeningNow) {
+      // A headset key or a pulled headphone plug sends "pause": it stops
+      // THIS browser, never the room.
+      set('play', () => listenCtl.tapToHear());
+      set('pause', () => listenCtl.end()); set('stop', () => listenCtl.end());
+    } else {
+      set('play', play); set('pause', pause);
+      set('previoustrack', prev); set('nexttrack', next);
+      set('seekbackward', () => seekBy(-10));
+      set('seekforward', () => seekBy(10));
+      set('seekto', (d) => { if (d.seekTime != null) seek(d.seekTime); });
+      set('stop', stop);
+    }
     return () => ['play','pause','previoustrack','nexttrack','seekbackward','seekforward','seekto','stop']
       .forEach((a) => set(a, null));
-  }, [next, prev, seek, seekBy]);
+  }, [next, prev, seek, seekBy, listeningNow]);
+
+  // The lock screen says what this is, and puts the own song back after.
+  const listenTitle = listening ? listening.title : null;
+  const listenName = listening ? listening.name : null;
+  React.useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    if (!listeningNow) {
+      if (currentRef.current) updateMediaSession(currentRef.current);
+      else { try { navigator.mediaSession.metadata = null; } catch {} }
+      return;
+    }
+    updateMediaSession({ title: listenTitle || `Listening along with ${listenName}`,
+                         artist: [listening.artist, `with ${listenName}`].filter(Boolean).join(' · ') });
+  }, [listeningNow, listenTitle, listenName]); // eslint-disable-line
 
   React.useEffect(() => {
     if ('mediaSession' in navigator) {
       navigator.mediaSession.playbackState =
-        status === 'playing' ? 'playing' : status === 'paused' ? 'paused' : 'none';
+        listeningNow || status === 'playing' ? 'playing' : status === 'paused' ? 'paused' : 'none';
     }
-  }, [status]);
+  }, [status, listeningNow]);
 
   // ── Keyboard shortcuts (ignore when typing in a field) ─────────────
   React.useEffect(() => {
@@ -1854,6 +2491,8 @@ const PlaybackProvider = ({ children }) => {
       // Space on a focused button would both click it and toggle playback —
       // let the button handle its own key.
       if (e.key === ' ' && t && t.tagName === 'BUTTON') return;
+      // Listening along: the keys never reach the room; volume only.
+      if (listenCtl.active() && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
       switch (e.key) {
         case ' ': e.preventDefault(); toggle(); break;
         case 'ArrowRight': if (e.shiftKey) next(); else seekBy(5); break;
@@ -2073,11 +2712,44 @@ const PlaybackProvider = ({ children }) => {
    * waits its turn. */
   const castChainRef = React.useRef(Promise.resolve());
   const castTo = React.useCallback((nextTarget) => {
+    listenCtl.end();
     const gen = playHereGenRef.current;
     const run = castChainRef.current.then(() => castToNow(nextTarget, gen));
     castChainRef.current = run.catch(() => {});
     return run;
   }, [castToNow]);
+
+  /* The house took the join: this browser's own music pauses, and a cast
+   * is let go of with its room playing on (nothing is sent to it), as on
+   * the phones. A cast still on its way finishes first (listenTo). */
+  listenHooksRef.current.beforeStart = () => {
+    saveSpokenPosition(true);
+    const g = graphRef.current;
+    if (g) g.els.forEach((el) => { try { el.pause(); } catch {} });
+    if (targetRef.current.kind === 'room') {
+      remoteNpRef.current = null;
+      setRemoteNp(null);
+      moveTarget({ kind: 'browser' });
+      // The cast's Up next session stays with its room.
+      dropUpNext();
+      // The queue's row followed the room's song: this browser's player
+      // holds that row too, waiting, not the song it was cast from.
+      const row = queueRef.current[indexRef.current];
+      if (row && row.src) cueAt(row, 0);
+    }
+    // Set for this browser's own song, which is not what plays now.
+    if (sleepEndOfTrackRef.current || sleepEndOfChapterRef.current) cancelSleep();
+    // A video (or any sound) on the page stops.
+    try {
+      document.querySelectorAll('video, audio').forEach((m) => { if (!m.muted) m.pause(); });
+    } catch {}
+    if (statusRef.current !== 'stopped') setStatus('paused');
+  };
+  const listenTo = React.useCallback((roomId, name) => {
+    // After any cast still on its way, so joining lets go of where it landed.
+    return listenCtl.listen(roomId, name, castChainRef.current);
+  }, []); // eslint-disable-line
+  const stopListening = React.useCallback(() => listenCtl.end(), []); // eslint-disable-line
 
   // Remote-mode poller: mirror the room's now-playing into our state.
   React.useEffect(() => {
@@ -2176,6 +2848,9 @@ const PlaybackProvider = ({ children }) => {
     setSleep, cancelSleep,
     castTo, rereadRoom, getAnalyser,
     offline: OfflineCache,
+    // Listen along.
+    listening, listenNotice, canListenTo, listenTo, stopListening,
+    listenControl: listenCtl.control, tapToHear: listenCtl.tapToHear,
     // Spoken audio (podcasts / audiobooks).
     playSpoken, jumpToChapter, spoken: SpokenAudio,
     listenerPersonId, setListenerPersonId,
@@ -2261,6 +2936,7 @@ const MiniPlayer = () => {
   const [sheet, setSheet] = React.useState('closed');
   const sheetOpen = sheet !== 'closed';
   const hasItem = !!(p.available && p.current);
+  const listening = !!p.listening;
   // A failed "Stop and close" is said here, in the page's usual toast.
   const [fire, toastNode] = (typeof useToast === 'function' ? useToast : () => [null, null])();
   // A song deleted from the library while it played (S2-18): say what
@@ -2272,6 +2948,15 @@ const MiniPlayer = () => {
     const what = n.title ? `“${n.title}”` : 'That song';
     fire(`${what} isn't in the library any more, so ${n.skipped ? 'the next song is playing' : 'the music stopped'}.`);
   }, [goneAt]); // eslint-disable-line
+  // Why listening along didn't start, or ended: the house's sentence.
+  const noticeAt = p.listenNotice ? p.listenNotice.at : null;
+  React.useEffect(() => {
+    if (noticeAt && typeof fire === 'function') fire(p.listenNotice.text);
+  }, [noticeAt]); // eslint-disable-line
+  React.useEffect(() => {
+    if (!listening) return;
+    setShowQueue(false); setShowCast(false); setShowLyrics(false);
+  }, [listening]);
   const closeBar = async () => {
     try { await p.closePlayer(); }
     catch (e) {
@@ -2283,7 +2968,7 @@ const MiniPlayer = () => {
   // The library song whose lyrics the bar offers (lyrics.jsx, loaded after
   // this file); none for radio, podcasts, audiobooks and plugin streams. A
   // lyrics.jsx that failed to load must not take the player down with it.
-  const lyrId = hasItem && typeof lyricsTrackIdFor === 'function' ? lyricsTrackIdFor(p) : null;
+  const lyrId = (hasItem || listening) && typeof lyricsTrackIdFor === 'function' ? lyricsTrackIdFor(p) : null;
   // Read the song's lyrics as it starts — one quiet read, shared with every
   // lyrics surface (useLyrics): the float and the sheet open on them at
   // once, and a viewer the server refuses loses the button as the song
@@ -2346,14 +3031,14 @@ const MiniPlayer = () => {
   // openPlayerSheet() and #music/player reach this bar through the hub.
   const openRef = React.useRef(null);
   openRef.current = () => {
-    if (!hasItem) return false;
+    if (!hasItem || listening) return false;
     if (sheetRef.current === 'closed') openSheet('info');
     return true;
   };
   // openQueueFor(room): the queue panel, aimed at that room.
   const queueRef = React.useRef(null);
   queueRef.current = (room) => {
-    if (!hasItem) return false;
+    if (!hasItem || listening) return false;
     setQueueView(room || 'browser');
     let phone = false;
     try { phone = typeof window.matchMedia === 'function' && window.matchMedia(_MP_PHONE).matches; } catch {}
@@ -2429,16 +3114,17 @@ const MiniPlayer = () => {
     if (b && b.focus) { try { b.focus({ preventScroll: true }); } catch {} }
   }, [sheetOpen]);
   // Clearing the queue from the sheet empties the player out from under it.
-  React.useEffect(() => { if (sheetOpen && !hasItem) closeSheet(false, true); }, [sheetOpen, hasItem, closeSheet]);
+  React.useEffect(() => { if (sheetOpen && (!hasItem || listening)) closeSheet(false, true); },
+    [sheetOpen, hasItem, listening, closeSheet]);
   // While the bar shows, <html> carries .mp-docked: styles.css turns it
   // into --player-h, which toasts and notices add to their offset so they
   // float above the bar instead of over its play button.
   React.useEffect(() => {
     const root = document.documentElement;
-    if (!hasItem || !root || !root.classList) return undefined;
+    if (!(hasItem || listening) || !root || !root.classList) return undefined;
     root.classList.add('mp-docked');
     return () => root.classList.remove('mp-docked');
-  }, [hasItem]);
+  }, [hasItem, listening]);
   // The other way round: a desktop window narrowed to a phone's width
   // hides the buttons that toggle the floating queue, cast target and
   // lyrics (and the 380px queue is wider than the screen), so close them.
@@ -2451,7 +3137,25 @@ const MiniPlayer = () => {
     });
   }, [panelOpen]);
 
-  if (!hasItem) return null;
+  if (p.listening) {
+    const l = p.listening;
+    return (
+      <>
+        {showLyrics && lyrId != null && typeof LyricsFloat === 'function' && (
+          // The room's song at the moment it is heard here. A measured delay
+          // has its own nudge; else the room's clock and the room's nudge.
+          <LyricsFloat trackId={lyrId}
+                       follow={{ kind: 'room', roomId: l.host, np: l.np,
+                                 nudgeKey: l.measured ? `listening:${l.host}` : l.host }}
+                       onClose={() => setShowLyrics(false)}/>
+        )}
+        {toastNode}
+        <ListenAlongBar p={p} lyrics={lyrId != null && typeof LyricsFloat === 'function'}
+                        showLyrics={showLyrics} onLyrics={() => setShowLyrics((v) => !v)}/>
+      </>
+    );
+  }
+  if (!hasItem) return toastNode || null;
   const it = p.current;
   const dur = p.durationSec || it.durationSec || 0;
   const pct = dur > 0 ? Math.min(100, (p.positionSec / dur) * 100) : 0;
@@ -3755,6 +4459,9 @@ const PlayerCastTargets = ({ p, onPicked, big = false }) => {
     }
   };
   const remote = p.target.kind === 'room';
+  // Rooms this browser can hear while they play on (the list above moves
+  // this browser's own queue; picking "This browser" brings no room here).
+  const hear = (nowPlaying || []).filter((np) => p.canListenTo && p.canListenTo(np));
   return (
     <>
       <button onClick={() => pick({ kind: 'browser' })}
@@ -3777,6 +4484,17 @@ const PlayerCastTargets = ({ p, onPicked, big = false }) => {
           {loading ? 'looking for rooms…' : 'no rooms online — set up a room'}
         </div>
       )}
+      {hear.length > 0 && (
+        <div style={{ padding: '8px 14px 4px', fontSize: 11, color: 'var(--fg-muted)' }}>
+          hear a room here too (it keeps playing)
+        </div>
+      )}
+      {hear.map((np) => (
+        <button key={`hear-${np.room_id}`} disabled={busy != null} style={_castRow(false, big)}
+                onClick={() => { p.listenTo(np.room_id, np.room_id); if (onPicked) onPicked(); }}>
+          <Icon name="headphones" size={15}/> Listen along with {np.room_id}
+        </button>
+      ))}
       {err && <div style={{ padding: '10px 14px', fontSize: 11, color: 'var(--err-ink)', borderTop: '1px solid var(--border-soft)' }}>{err}</div>}
     </>
   );
@@ -3814,4 +4532,6 @@ Object.assign(window, {
   playerAddTracks, openQueueFor, PlayerQueueView,
   // A room's queue and its Up next (P4): music.jsx, satellites.jsx.
   RoomUpNext, PlayerQueueSave, upNextListenerFields,
+  // Listen along: home.jsx's and music.jsx's room cards.
+  ListenAlongButton,
 });

@@ -97,6 +97,11 @@ FLAGS: tuple[Flag, ...] = (
          code=(("web/backend/schemas.py", "imported: bool"),)),
     Flag("plugin_settings", "Settings saves take plugin.",
          code=(("web/backend/schemas.py", "plugin: str | None"),)),
+    Flag("satellite_upgrade_all",
+         "Upgrade every satellite that is behind the house, and after a house update.",
+         routes=("GET /api/satellites/update-all",
+                 "POST /api/satellites/update-all",
+                 "POST /api/satellites/update-all/after-update")),
     Flag("satellite_problems", "A satellite's last problem and the earlier ones (admin).",
          routes=("GET /api/satellites/{satellite_id}/problems",)),
     Flag("build_info", "The build's commit and channel.",
@@ -116,6 +121,9 @@ FLAGS: tuple[Flag, ...] = (
          where=ROOM, needs=("domovoi.handlers.dropin", "is_hang_up")),
     Flag("problem_report", "A paired device may report its own red lights (problem_report).",
          where=ROOM, in_core=True, code=(("domovoi/streaming.py", 't == "problem_report"'),)),
+    Flag("reply_beat",
+         "An open response gets reply_beat frames (ready.reply_beat_sec) and always its response_end.",
+         where=ROOM, code=(("domovoi/streaming.py", '"reply_beat_sec"'),)),
 )
 
 

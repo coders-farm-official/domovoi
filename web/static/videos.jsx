@@ -118,6 +118,7 @@ const VideoOverlay = ({ video, resumeSec, startSec, onClose, onInfo }) => {
   React.useEffect(() => {
     // One video at a time in the house^W browser — pause the music player.
     try { if (p && p.status === 'playing') p.pause(); } catch {}
+    try { if (p && p.stopListening) p.stopListening(); } catch {}
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

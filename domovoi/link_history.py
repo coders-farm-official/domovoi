@@ -142,6 +142,7 @@ ERROR_WORDS = {
 SATELLITE_WORDS = {
     "too_loud": "the room was too loud to make out what was said",
     "no_reply": "the house didn't answer in time",
+    "reply_stalled": "the house stopped part-way through a reply",
     "unreachable_at_wake": "it couldn't reach the house when the wake word was heard",
     "no_microphone": "its microphone couldn't be opened",
     "startup_failed": "it couldn't start up properly",

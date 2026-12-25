@@ -1751,8 +1751,7 @@ const SatMaintenance = ({ s, fire, onClose, refresh }) => {
     if (!await askConfirm(
       `Upgrade ${who} to ${coreSha || 'the latest domovoi code'}?\n\n` +
       `It pulls the new room software from the Domovoi server, backs up its current ` +
-      `tree, and restarts — dropping offline for a few seconds. If the new code won't ` +
-      `start, it rolls back automatically.\n\n` +
+      `tree, and restarts. ${SAT_UPGRADE_EFFECT}\n\n` +
       `Some updates finish at the next boot: if the Health section of its Settings tab then says ` +
       `"reboot needed", unplug it for a few seconds and plug it back in.`
     )) return;
@@ -4984,7 +4983,7 @@ const RoomUpgradeAll = ({ room, fire, refresh }) => {
       `Upgrade ${list.length === 1 ? '1 satellite' : `${list.length} satellites`} in the ${room.name}?\n\n${names.join('\n')}\n\n` +
       `One at a time: each pulls the new software from the Domovoi server and restarts, and the next ` +
       `starts once it is back. While one restarts the room may stop listening for a moment. ` +
-      `One that won't start on the new code rolls back by itself.`)) return;
+      `${SAT_UPGRADE_EFFECT}`)) return;
     const results = [];
     for (let i = 0; i < list.length; i += 1) {
       const s = list[i];
