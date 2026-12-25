@@ -578,8 +578,8 @@ async def test_a_pull_is_refused_while_a_satellite_is_mid_upgrade() -> None:
 async def test_nothing_is_asked_while_the_house_files_are_changing() -> None:
     house = _House("kitchen")
     m = house.manager()
+    await m.start()                 # the change begins before it asks anyone
     async with m.house_moving():
-        await m.start()
         await asyncio.sleep(0.05)
         assert house.asked == []
     await _finish(m)
