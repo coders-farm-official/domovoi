@@ -9,6 +9,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **"Play the song that goes …" can now find songs your library's lyrics <!-- manual: lyrics -->
+  don't have.** When nothing matches, the house's own AI model guesses up to
+  three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a
+  guess counts only if LRCLIB's words for that song really hold what you
+  said. A song you have then plays; one you don't have is named, or, if the
+  house can stream songs, offered. With LRCLIB off or the internet answer
+  No, a guess that is in your library is only asked about ("Did you mean
+  …?"). The words you said stay in the house: LRCLIB gets a guessed title and
+  artist (a title can be a line of the song). With the AI switch off there
+  are no guesses. It needs three words or more and may take a few seconds.
+
 * **Off switches work when the settings file can't be written** (a full or <!-- manual: dashboard-and-app, health -->
   read-only disk). Turning something off, or choosing something safer or
   quieter (internet: No, Friend Houses, calls, AI), now takes effect at once;
@@ -35,9 +46,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   here while their house kept waiting. Removing a friend also no longer stops
   working after a few hundred houses have been removed.
 
-* **A settings save that can't be written changes nothing.** Domovoi used to <!-- manual: dashboard-and-app -->
-  apply the new values at once and lose them at the next restart; now it says
-  they weren't saved. A setting's text is limited to 4096 characters.
+* **A settings save that can't be written is no longer half-kept.** Domovoi <!-- manual: dashboard-and-app -->
+  used to apply the new values at once and lose them at the next restart; now
+  it says they weren't saved and changes nothing, apart from the off switches
+  above. A setting's text is limited to 4096 characters.
 * **Two satellites in one room:** one whose answer to the wake word arrived <!-- manual: rooms -->
   late no longer leaves the server waiting on it. Existing satellites need
   "Upgrade satellite".

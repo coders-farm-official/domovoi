@@ -73,7 +73,7 @@ namespace Domovoi.Windows.Tray
             {
                 if (e.Button != MouseButtons.Left) return;
                 clickWait.Stop();
-                OpenUrl(opt.WebUrl + "/");
+                OpenDomovoi(opt.WebUrl + "/");
             };
             // While a request waits, a single click on the icon starts the
             // step; it waits out the double-click time first, so a
@@ -194,18 +194,18 @@ namespace Domovoi.Windows.Tray
             items.Clear();
             var head = new ToolStripMenuItem(v.Line) { Enabled = true, Image = Icons.Picture(v.State, 16) };
             head.Font = new Font(menu.Font, FontStyle.Bold);
-            head.Click += delegate { OpenUrl(opt.WebUrl + "/"); };
+            head.Click += delegate { OpenDomovoi(opt.WebUrl + "/"); };
             items.Add(head);
             if (v.Detail != null) items.Add(new ToolStripMenuItem(v.Detail) { Enabled = false });
             items.Add(new ToolStripSeparator());
 
             var open = new ToolStripMenuItem("Open Domovoi");
             open.Font = new Font(menu.Font, FontStyle.Bold);
-            open.Click += delegate { OpenUrl(opt.WebUrl + "/"); };
+            open.Click += delegate { OpenDomovoi(opt.WebUrl + "/"); };
             items.Add(open);
             AddressItems(items, lan);
             var manual = new ToolStripMenuItem("User manual");
-            manual.Click += delegate { OpenUrl(ManualUrl(opt.WebUrl)); };
+            manual.Click += delegate { OpenDomovoi(ManualUrl(opt.WebUrl)); };
             items.Add(manual);
             items.Add(new ToolStripSeparator());
 
@@ -365,7 +365,7 @@ namespace Domovoi.Windows.Tray
                 return;
             }
             string[] names = { "Open on this network", "Copy address", "Show a code for your phone" };
-            Action<string>[] acts = { delegate (string u) { OpenUrl(u + "/"); }, CopyAddress, ShowCode };
+            Action<string>[] acts = { delegate (string u) { OpenDomovoi(u + "/"); }, CopyAddress, ShowCode };
             for (int i = 0; i < names.Length; i++)
             {
                 Action<string> act = acts[i];
@@ -397,7 +397,7 @@ namespace Domovoi.Windows.Tray
             {
                 string named = Addresses.NameUrl(opt.WebUrl, fqdn);
                 var byName = new ToolStripMenuItem("Open as " + fqdn);
-                byName.Click += delegate { OpenUrl(named + "/"); };
+                byName.Click += delegate { OpenDomovoi(named + "/"); };
                 items.Add(byName);
             }
         }
@@ -407,6 +407,21 @@ namespace Domovoi.Windows.Tray
         // The dashboard's user manual (its #manual page), on the same
         // dashboard "Open Domovoi" opens.
         public static string ManualUrl(string webUrl) { return webUrl.TrimEnd('/') + "/#manual"; }
+
+        // The dashboard in the browser, where a person types the admin
+        // password: not while another program holds its port.
+        void OpenDomovoi(string url)
+        {
+            Uri u;
+            if (Uri.TryCreate(url, UriKind.Absolute, out u) && HouseDoor.SomeoneElse(u.Port))
+            {
+                log.Write("not opening " + url + ": another program on this PC holds port " + Inv.S(u.Port));
+                MessageBox.Show("Another program on this PC is answering in Domovoi's place, so the page wasn't opened. Restart this PC, then try again.",
+                    "Domovoi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            OpenUrl(url);
+        }
 
         public static void OpenUrl(string url)
         {
@@ -438,7 +453,7 @@ namespace Domovoi.Windows.Tray
         {
             if (wizard != null && !wizard.IsDisposed) { wizard.WindowState = FormWindowState.Normal; wizard.Activate(); return; }
             string web = opt.WebUrl;
-            wizard = new CardWizard(web, new WindowsDrives(opt.FakeCards, !opt.Dev), opt.Downloads ?? Folders.Downloads(), OpenUrl,
+            wizard = new CardWizard(web, new WindowsDrives(opt.FakeCards, !opt.Dev), opt.Downloads ?? Folders.Downloads(), OpenDomovoi,
                 delegate { return Probe.ServerIdentity(web); });
             wizard.FormClosed += delegate { wizard.Dispose(); wizard = null; };
             wizard.Show();
@@ -811,7 +826,7 @@ namespace Domovoi.Windows.Tray
         // again) asks the running tray for these.
         public void ShowIcon() { icon.Visible = true; }
 
-        public void OpenDashboard() { OpenUrl(opt.WebUrl + "/"); }
+        public void OpenDashboard() { OpenDomovoi(opt.WebUrl + "/"); }
 
         public void Invoke(Action a)
         {

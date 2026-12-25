@@ -671,6 +671,7 @@ async def test_an_add_has_a_deadline_and_frees_the_lock(auth, github, fonts_tabl
             await asyncio.sleep(5)
         return await real(url, max_bytes, accept)
 
+    deadline = fonts_api.ADD_DEADLINE_SEC
     monkeypatch.setattr(fonts_api, "_http_get", trickle)
     monkeypatch.setattr(fonts_api, "ADD_DEADLINE_SEC", 0.3)
     async with web_client() as c:
@@ -678,6 +679,10 @@ async def test_an_add_has_a_deadline_and_frees_the_lock(auth, github, fonts_tabl
         assert r.status_code == 504
         assert not fonts_api._add_lock.locked()
         monkeypatch.setattr(fonts_api, "_http_get", github)
+        # The next add has the real deadline: the short one is only for the
+        # add that trickles, and a loaded runner took longer than it to do a
+        # whole good add (504 here).
+        monkeypatch.setattr(fonts_api, "ADD_DEADLINE_SEC", deadline)
         ok = await c.post("/api/fonts/fetch", json={"family": "Gloock"}, headers=bearer(ADMIN))
     assert ok.status_code == 200
     assert [p.name for p in Path(core_settings.fonts_dir).iterdir()] == ["gloock"]

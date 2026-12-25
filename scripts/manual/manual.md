@@ -874,6 +874,13 @@ The **lyrics** button in the player bar, and the player's **Lyrics** tab,
 show a song's words, timed when it has them. Words come from the song file, or, if your household allows the
 internet, from LRCLIB.
 
+If none of your songs' words match what you say, the house's AI model
+guesses the song. It only plays a guess after checking the words (with
+LRCLIB); otherwise it asks you "Did you mean …?" first. A song you don't
+have is named, or offered to stream if your house can. Say three words or
+more; a guess may take a few seconds. With AI chat and questions off there
+are no guesses.
+
 **Try saying:** "play the song that goes …".
 
 [More detail](docs/RELEASE_NOTES.md#2026-10-06--lyrics-see-the-words-and-find-a-song-by-them)
@@ -3147,6 +3154,10 @@ off](#node:ai-off).
 - **Something needs attention on Home**: it opens [Health](#node:health).
 - **A room doesn't answer**: see [Your rooms](#node:rooms).
 - **Every satellite is offline**: see [Restarting](#node:restart).
+- **"Another program is using Domovoi's port"** (the Windows tray icon):
+  something else on the PC is answering in Domovoi's place, so the icon sends
+  it nothing, and **Open Domovoi** and the card helper won't use it. Restart
+  the PC. If it stays, a program there is set to use port 6369 or 6370.
 - **"One moment" or "Just a moment, I'm getting ready"**: the answer is
   taking a few seconds to start. Normal now and then, and once after a
   restart.
