@@ -19,6 +19,7 @@ import asyncio
 import ipaddress
 import logging
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -56,11 +57,13 @@ _AUDIO_REFUSALS = {
 #: Kept per satellite: this many closes and this many errors.
 KEEP = 20
 KEEP_DAYS = 30
-#: Writes waiting at once; past it, new events are dropped. Refusals before
-#: `ready` (anyone on the network can cause them) have their own, smaller
-#: allowance, so a flood of them never crowds out a connected satellite's.
-MAX_PENDING = 80
-MAX_PENDING_PER_SATELLITE = 30
+#: A connected satellite's events wait per satellite and kind, the newest
+#: :data:`KEEP` of each (the table keeps no more), and one writer takes them
+#: in turns: a burst loses only what the table would have pruned, and one
+#: satellite's flood takes nothing from another's. Past this many such
+#: queues a new one is refused. Refusals before `ready` (anyone on the
+#: network can cause them) have their own, smaller allowance.
+MAX_QUEUES = 200
 MAX_PENDING_REFUSALS = 20
 MAX_PENDING_REFUSALS_PER_SATELLITE = 3
 #: A refusal repeated for one satellite is written this often at most; what
@@ -204,7 +207,7 @@ def record(app: Any, satellite_id: str, *, kind: str, reason: str,
         state = app.state
         if not hasattr(state, "link_history_pending"):
             state.link_history_pending = set()
-            state.link_history_accepted = set()
+            state.link_history_queues = {}
             state.link_history_refusing = set()
             state.link_history_waiting = {}
             state.link_history_written = {}
@@ -247,22 +250,29 @@ def _hold(state: Any, task: asyncio.Task, group: set) -> None:
 
 
 def _queue_in_order(state: Any, loop: Any, event: dict[str, Any]) -> None:
-    accepted = state.link_history_accepted
-    sid = event["satellite_id"]
-    if len(accepted) >= MAX_PENDING or sum(
-            t.get_name() == sid for t in accepted) >= MAX_PENDING_PER_SATELLITE:
+    queues = state.link_history_queues
+    key = (event["satellite_id"], event["kind"])
+    waiting = queues.get(key)
+    if waiting is None:
+        if len(queues) >= MAX_QUEUES:
+            return
+        waiting = queues[key] = deque(maxlen=KEEP)
+    waiting.append(event)  # full: the oldest waiting goes
+    writer = getattr(state, "link_history_writer", None)
+    if writer is not None and not writer.done() and writer.get_loop() is loop:
         return
-    before = getattr(state, "link_history_tail", None)
-    if before is not None and (before.done() or before.get_loop() is not loop):
-        before = None
 
-    async def _next() -> None:
-        if before is not None:
-            await asyncio.wait({before})
-        await _write(event)
+    async def _drain_queues() -> None:
+        while queues:
+            key = next(iter(queues))
+            waiting = queues.pop(key)
+            event = waiting.popleft()
+            if waiting:
+                queues[key] = waiting  # to the back: each in turn
+            await _write(event)
 
-    state.link_history_tail = task = loop.create_task(_next(), name=sid)
-    _hold(state, task, accepted)
+    state.link_history_writer = task = loop.create_task(_drain_queues())
+    _hold(state, task, set())
 
 
 def _queue_refusal(state: Any, loop: Any, event: dict[str, Any]) -> None:

@@ -2721,13 +2721,7 @@ class StreamSession:
             # A turn cut off from here on lost its room, not a talk-over:
             # its history row says so (TURN-28).
             self._socket_closed = True
-            link_history.note_close(
-                self.ws.app, self.satellite_id, close_code,
-                replaced=room_devices.registry(self.ws.app).satellites.get(
-                    self.satellite_id) not in (self, None),
-                connected_since=self._connected_at,
-                version=getattr(self, "_said_version", None),
-                family=link_history.address_family(self.ws))
+            self._note_close(close_code)
             if self.room_display is not None:
                 feed, self.room_display = self.room_display, None
                 await feed.stop()
@@ -9918,6 +9912,16 @@ class StreamSession:
         task = asyncio.create_task(restart(), name=f"announce-music-{self.room_id}")
         _ANNOUNCE_MUSIC_RESTARTS.add(task)
         task.add_done_callback(_ANNOUNCE_MUSIC_RESTARTS.discard)
+
+    def _note_close(self, close_code: int | None) -> None:
+        """Keep when and why this socket closed (link_history)."""
+        link_history.note_close(
+            self.ws.app, self.satellite_id, close_code,
+            replaced=room_devices.registry(self.ws.app).satellites.get(
+                self.satellite_id) not in (self, None),
+            connected_since=self._connected_at,
+            version=getattr(self, "_said_version", None),
+            family=link_history.address_family(self.ws))
 
     def _note_error(self, payload: dict[str, Any]) -> None:
         """Keep an `error` this device is being sent (link_history), so a

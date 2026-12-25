@@ -464,13 +464,42 @@ def test_refusals_are_written_one_at_a_time_and_keep_their_places(monkeypatch):
         for _ in range(100):
             link_history.record(app, "loud", kind="error", reason="invalid_json",
                                 after_ready=True)
-        assert len(app.state.link_history_accepted) == link_history.MAX_PENDING_PER_SATELLITE
+        assert len(app.state.link_history_queues["loud", "error"]) == link_history.KEEP
         link_history.record(app, "office", kind="error", reason="chat_failed", after_ready=True)
         await link_history.drain(app, 10)
 
     asyncio.run(scenario())
     assert running[1] <= 2, "one refusal and one accepted event at most"
     assert "office" in written
+
+
+@pytest.mark.parametrize("sent", [20, 25])
+def test_a_burst_keeps_the_newest_twenty_of_each(monkeypatch, sent):
+    """A satellite that reconnects many times: every one of the last twenty is
+    stored, however fast they came."""
+    written: list[tuple] = []
+
+    async def _store(event):
+        await asyncio.sleep(0)
+        written.append((event["satellite_id"], event["kind"], event["close_code"]))
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+
+    async def scenario():
+        app = _app()
+        for n in range(sent):
+            link_history.note_close(app, "den", 4000 + n)
+            link_history.record(app, "den", kind="error", reason="speech_failed",
+                                after_ready=True)
+        link_history.note_close(app, "office", 1006)
+        await link_history.drain(app, 10)
+
+    asyncio.run(scenario())
+    newest = [4000 + n for n in range(sent - 20, sent)]
+    assert [c for s, k, c in written if (s, k) == ("den", "close")] == newest
+    assert len([1 for s, k, _ in written if (s, k) == ("den", "error")]) == 20
+    assert ("office", "close", 1006) in written
 
 
 def test_drain_with_nothing_waiting_returns():
