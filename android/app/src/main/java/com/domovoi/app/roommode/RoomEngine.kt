@@ -321,8 +321,12 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         healthJob?.cancel()
         batteryReceiver?.let { runCatching { context.unregisterReceiver(it) } }
         batteryReceiver = null
-        runCatching { ws?.close(1000, "room mode stopped") }
-        ws = null
+        // The lock [dialRoomSocket] stores under: an open socket is closed
+        // here, one still opening sees `running` false and is cancelled.
+        synchronized(this) {
+            runCatching { ws?.close(1000, "room mode stopped") }
+            ws = null
+        }
         _feed.value = null
         // The microphone is let go below, so nobody listens in any more.
         update { if (it.listenIn != null) it.copy(listenIn = null) else it }
@@ -475,7 +479,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             formFactor = RoomProtocol.formFactor(context.resources.configuration.smallestScreenWidthDp),
         )
         val request = RoomNetwork.streamRequest(RoomProtocol.streamUrl(enrol.coreUrl, enrol.roomId))
-        val socket = client.newWebSocket(request, object : WebSocketListener() {
+        val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(hello.toString())
             }
@@ -504,9 +508,16 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 result.end("failed: ${t.message ?: t.javaClass.simpleName}")
                 end.complete(Unit)
             }
-        })
-        dialled = socket
-        ws = socket
+        }
+        // `ws` is stored before the first frame is handled, so what answers
+        // `ready` has a socket to go out on.
+        dialled = dialRoomSocket(
+            dial = { client.newWebSocket(request, it) },
+            listener = listener,
+            lock = this,
+            wanted = { running && gen == sessionGen },
+            keep = { ws = it },
+        )
         return result.await()
     }
 
