@@ -21,6 +21,7 @@ for routing, ``ollama_qa_think`` for the QA-model calls) and
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -473,7 +474,7 @@ async def chat_stream(
     (:func:`domovoi.model_slots.current_priority`)."""
     import httpx
 
-    refused = model_place.offline_refusal("qa", model)
+    refused = await asyncio.to_thread(model_place.offline_refusal, "qa", model)
     if refused is not None:
         raise OllamaChatError(None, refused)
     if llm_endpoint.active():
@@ -1764,7 +1765,7 @@ class RealOllamaClient:
         only raises once iterated, so ``stream_qa`` carries its own
         first-chunk retry.
         """
-        refused = model_place.offline_refusal("qa", kwargs.get("model"))
+        refused = await asyncio.to_thread(model_place.offline_refusal, "qa", kwargs.get("model"))
         if refused is not None:
             raise OllamaChatError(None, refused)
         keep_alive = self._keep_alive_for(kwargs.get("model"))

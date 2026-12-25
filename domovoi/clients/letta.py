@@ -46,6 +46,8 @@ Two methods:
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from typing import AsyncIterator, Protocol
 
@@ -167,6 +169,26 @@ class RealLettaClient:
                     continue
                 config = getattr(a, "llm_config", None)
                 if model_place.agent_is_remote(
+                    getattr(config, "model", None), getattr(config, "model_endpoint", None),
+                ):
+                    return True
+        except Exception as e:  # noqa: BLE001 — can't tell
+            log.warning("letta: couldn't read the agents' models: %s", type(e).__name__)
+            return True
+        return False
+
+    async def agents_internet(self) -> bool:
+        """Whether any of the house's chat agents may send what is said to
+        the internet. True when Letta can't say."""
+        from domovoi import model_place
+
+        try:
+            for a in await self._alist_agents() or ():
+                if not str(getattr(a, "name", "")).startswith("domovoi-"):
+                    continue
+                config = getattr(a, "llm_config", None)
+                if await asyncio.to_thread(
+                    model_place.agent_is_internet,
                     getattr(config, "model", None), getattr(config, "model_endpoint", None),
                 ):
                     return True

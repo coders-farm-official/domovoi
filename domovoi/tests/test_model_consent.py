@@ -106,6 +106,65 @@ async def test_with_internet_no_an_online_model_is_not_used(monkeypatch) -> None
             await ollama.chat_stream([], model=CLOUD).__anext__()
 
 
+@pytest.mark.asyncio
+async def test_chat_mode_has_nowhere_to_agree_so_an_online_model_stays_off(monkeypatch) -> None:
+    from domovoi.handlers import HANDLER_BY_NAME
+    from domovoi.models import Context
+
+    monkeypatch.setattr(settings, "letta_model", "ollama/x:cloud")
+    assert await model_place.chat_voice_refusal() == model_place.CHAT_VOICE_ONLINE_LINE
+    reply = await HANDLER_BY_NAME["chat_mode"]._enter(Context(room_id="kitchen", online=True), None)
+    assert reply.text == model_place.CHAT_VOICE_ONLINE_LINE
+    with egress.override_policy("never"):
+        assert await model_place.chat_voice_refusal() == model_place.INTERNET_OFF_LINE
+    monkeypatch.setattr(settings, "letta_model", "ollama/qwen2.5:14b")
+    assert await model_place.chat_voice_refusal() is None
+
+
+def test_a_home_model_not_asked_yet_is_asked_before_refusing(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.20:11434")
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: False)
+    with egress.override_policy("never"):
+        assert model_place.offline_refusal("qa") is None
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: None)
+    monkeypatch.setattr(model_place, "_said", {})
+    with egress.override_policy("never"):
+        assert model_place.offline_refusal("qa") == model_place.UNSURE_LINE
+
+
+def test_only_a_model_call_refuses_in_typed_chat() -> None:
+    import inspect
+
+    from web.backend.api import chat
+
+    assert "offline_refusal" not in inspect.getsource(chat)
+    error = chat.ollama_client.OllamaChatError(None, model_place.INTERNET_OFF_LINE)
+    assert chat._failure(error, "m", "chat") == ("model_internet_off", model_place.INTERNET_OFF_LINE)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_video_frames_skipped_for_the_internet_are_tried_again() -> None:
+    from sqlalchemy import text
+
+    from domovoi.media_understanding import videos
+
+    async with SessionLocal() as s:
+        item = (await s.execute(text(
+            "INSERT INTO media_items (library_id, rel_path, kind, size_bytes, mtime, state) "
+            "VALUES ('l', 'v.mp4', 'video', 1, 1, 'done') RETURNING id"))).scalar_one()
+        for analyser, state, code in ((videos.FRAMES, "skipped", "vision-model-not-local"),
+                                      (videos.SUMMARY, "done", None)):
+            await s.execute(text(
+                "INSERT INTO media_item_stages (item_id, analyser, state, error_code) "
+                "VALUES (:i, :a, :s, :c)"), {"i": item, "a": analyser, "s": state, "c": code})
+        assert await videos.VideoFramesAnalyser().requeue(s, "llava", True) == 1
+        states = (await s.execute(text(
+            "SELECT state FROM media_item_stages WHERE item_id = :i"), {"i": item})).scalars().all()
+        assert set(states) == {"pending"}
+
+
 # ─── Not known yet ────────────────────────────────────────────────────────
 
 

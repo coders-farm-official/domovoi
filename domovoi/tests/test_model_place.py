@@ -61,7 +61,9 @@ def shows(monkeypatch):
 
 def test_ollama_is_asked_what_a_model_is(shows) -> None:
     assert not model_place.is_remote("qa") and model_place.library_ok("qa")
-    for model in ("fast", "not-installed", "x:cloud", "y-cloud"):
+    # A name Ollama doesn't have: nothing can be sent to it.
+    assert not model_place.is_remote("qa", "not-installed")
+    for model in ("fast", "x:cloud", "y-cloud"):
         assert model_place.is_remote("qa", model), model
         assert not model_place.library_ok("qa", model), model
 

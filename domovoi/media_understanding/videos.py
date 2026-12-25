@@ -600,6 +600,20 @@ class VideoFramesAnalyser:
     def wanted(self, item: Item, sw: dict[str, Any]) -> bool:
         return True
 
+    async def requeue(self, s: Any, model: str, ai_on: bool) -> int:
+        """Frames skipped for an internet model, once it is home again, and
+        those videos' summaries, which were written without them."""
+        from domovoi.media_understanding.photos import CODE_VISION_NOT_LOCAL, vision_is_local
+
+        if not ai_on or not model or not await asyncio.to_thread(vision_is_local, model):
+            return 0
+        await s.execute(text(
+            "UPDATE media_item_stages SET state = 'pending', progress = '{}'::jsonb, attempts = 0, "
+            "spent_s = 0, error_code = NULL, updated_at = now() WHERE analyser = :summary AND state = 'done' "
+            "AND item_id IN (SELECT item_id FROM media_item_stages WHERE analyser = :a AND state = 'skipped' "
+            "AND error_code = :c)"), {"summary": SUMMARY, "a": self.name, "c": CODE_VISION_NOT_LOCAL})
+        return await requeue_skipped(s, self.name, CODE_VISION_NOT_LOCAL)
+
     async def _described(self, item_id: int) -> dict[int, float]:
         async with session_scope() as s:
             rows = (await s.execute(text(

@@ -54,6 +54,7 @@ import re
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import model_place
 from domovoi import off_answers
 from domovoi.db.repositories import SessionRepository
 from domovoi.dropin_common import satellite_cancels_echo
@@ -215,6 +216,9 @@ class ChatModeHandler(Handler):
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
+        refusal = await model_place.chat_voice_refusal()
+        if refusal is not None:
+            return Response(text=refusal, session_id=ctx.session_id, matched_handler=self.name)
         app = ctx.app
         live_rooms = (
             getattr(getattr(app, "state", None), "active_sessions", None) or {}

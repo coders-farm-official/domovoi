@@ -690,6 +690,10 @@ def _plain(code: str, model: str, role: str) -> tuple[str, str]:
 def _failure(exc: BaseException, model: str, role: str) -> tuple[str, str]:
     """(code, plain sentence) for whatever stopped a reply. Never the
     exception's text: that is for the log."""
+    if isinstance(exc, ollama_client.OllamaChatError) and exc.detail in (
+        model_place.INTERNET_OFF_LINE, model_place.UNSURE_LINE,
+    ):
+        return "model_internet_off", exc.detail  # our own plain reason
     if isinstance(exc, ollama_client.OllamaChatError):
         said = exc.detail.lower()
         if exc.status == 404 or "not found" in said:
@@ -1733,11 +1737,6 @@ async def _answer(
         llm_endpoint.model("vision") if has_images else llm_endpoint.model("qa")
     )
     model_role = "override" if override else ("vision" if has_images else "chat")
-    # Internet access No and a model that isn't known to run at home: said
-    # plainly, not used.
-    refused_model = await asyncio.to_thread(model_place.offline_refusal, "qa", model)
-    if refused_model is not None:
-        return await _immediate_reply(thread_id, refused_model, {"model_role": "model_internet_off"})
 
     # A thread with documents: find, then answer (chat_documents.plan_reply).
     # A retry never has one: a document reply is not the chat model's to

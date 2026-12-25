@@ -103,7 +103,11 @@ def cloud_name(model: object) -> bool:
     return str(model or "").strip().lower().endswith(("-cloud", ":cloud"))
 
 
-def ask_ollama(url: str, model: str) -> bool | None:
+#: Ollama has no model of that name, so there is nothing to send to.
+MISSING = "missing"
+
+
+def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
     False for one on that computer, None when it can't say."""
     import httpx
@@ -114,6 +118,8 @@ def ask_ollama(url: str, model: str) -> bool | None:
         with httpx.Client(timeout=_PROBE_TIMEOUT_SEC, trust_env=False, follow_redirects=False) as client:
             with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
                                headers={"Accept-Encoding": "identity"}) as response:
+                if response.status_code == 404:
+                    return MISSING
                 if response.status_code != 200:
                     return None
                 body = b""
@@ -169,7 +175,10 @@ def _cloud_model(url: str, model: str) -> bool:
 def _refresh(url: str, model: str) -> bool | None:
     try:
         answer = ask_ollama(url or "http://localhost:11434", model)
-        _said[(url, model)] = (time.monotonic() + (_UNKNOWN_SEC if answer is None else _KNOWN_SEC), answer)
+        keep = _UNKNOWN_SEC if answer is None or answer == MISSING else _KNOWN_SEC
+        if answer == MISSING:
+            answer = False  # asked again soon: it may be pulled
+        _said[(url, model)] = (time.monotonic() + keep, answer)
         return answer
     finally:
         _asking.discard((url, model))
@@ -251,7 +260,15 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
     if host is None:
         return None
     here = not host or this_computer(host)
-    if not here:
+    if role == "chat_voice":
+        from domovoi.config import settings
+
+        letta = host_of(settings.letta_base_url)
+        if letta is None or (letta and not (this_computer(letta) or egress.is_local_host(letta))):
+            return INTERNET
+    if not host or this_computer(host):
+        pass
+    else:
         if not egress.is_local_host(host):
             return INTERNET
         try:
@@ -266,6 +283,10 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
         return None
     if cloud:
         return INTERNET
+    if role == "chat_voice":
+        from domovoi.config import settings
+
+        here = here and this_computer(host_of(settings.letta_base_url) or "")
     return COMPUTER if here else HOME
 
 
@@ -287,17 +308,59 @@ INTERNET_OFF_LINE = (
 )
 
 
+UNSURE_LINE = (
+    "Internet access is turned off, and Domovoi can't check just now that the AI model runs at home, "
+    "so it isn't used."
+)
+CHAT_VOICE_ONLINE_LINE = (
+    "Chat mode's model runs on the internet, or Domovoi can't tell that it doesn't, so chat mode "
+    "stays off. Pick a model that runs at home for it."
+)
+
+
+def agent_is_internet(model: object, endpoint: object) -> bool:
+    """A chat voice agent as it was made: whether what is said to it may
+    reach the internet. Unknown counts."""
+    name = str(model or "").strip().removeprefix("ollama/")
+    host = host_of(endpoint)
+    if not name or not host or not (this_computer(host) or egress.is_local_host(host)):
+        return True
+    url, _ = _ollama_role("chat_voice", name)
+    return _model_state(url, name, wait=True) is not False
+
+
+async def chat_voice_refusal() -> str | None:
+    """Why chat voice mode may not be used now, or None. Its model is set in
+    the server's settings file only, so there is nowhere to agree to one on
+    the internet: it isn't used."""
+    import asyncio
+
+    from domovoi.clients.letta import get_letta_client
+
+    where = await asyncio.to_thread(placement, "chat_voice")
+    if where in (COMPUTER, HOME):
+        made_online = getattr(get_letta_client(), "agents_internet", None)
+        if made_online is None or not await made_online():
+            return None
+        where = INTERNET
+    if egress.internet_turned_off():
+        return UNSURE_LINE if where is None else INTERNET_OFF_LINE
+    return CHAT_VOICE_ONLINE_LINE
+
+
 def offline_refusal(role: str, model: str | None = None, *, url: str | None = None) -> str | None:
-    """With internet access No, the plain reason an internet-placed model
-    isn't used; else None."""
+    """With internet access No, the plain reason a model that isn't known to
+    run at home isn't used; else None. Blocks."""
     if not egress.internet_turned_off():
         return None
     from domovoi.config import settings
 
     if settings.use_stubs and not cloud_name(model or llm_endpoint.model(role)):
         return None
-    where = placement(role, model, url=url, wait=False)
-    return None if where in (COMPUTER, HOME) else INTERNET_OFF_LINE
+    where = placement(role, model, url=url)
+    if where in (COMPUTER, HOME):
+        return None
+    return UNSURE_LINE if where is None else INTERNET_OFF_LINE
 
 
 def consent(model: str) -> dict[str, str]:
@@ -342,7 +405,11 @@ def config_consent(changes: dict, confirmed: bool) -> tuple[dict[str, str], list
     the internet. Blocks."""
     from domovoi.config import settings
 
+    from domovoi.config_env_writer import get_value
+
     fields = {"ollama_model": "qa", "ollama_tool_model": "tool", "ollama_vision_model": "vision"}
+    # The address as the next restart reads it: a saved one isn't live yet.
+    saved_url = str(get_value("ollama_url") or settings.ollama_url or "")
     new_url = changes.get("ollama_url")
     url = str(new_url) if new_url is not None else None
     refused: dict[str, str] = {}
@@ -355,8 +422,8 @@ def config_consent(changes: dict, confirmed: bool) -> tuple[dict[str, str], list
         name = str(changes.get(field_name, getattr(settings, field_name)) or "").strip()
         if not name:
             continue
-        server = url if url is not None else str(settings.ollama_url or "")
-        if name == getattr(settings, field_name) and server == settings.ollama_url:
+        server = url if url is not None else saved_url
+        if name == getattr(settings, field_name) and server == saved_url:
             continue
         where = placement(role, name, url=server)
         if where in (COMPUTER, HOME):
