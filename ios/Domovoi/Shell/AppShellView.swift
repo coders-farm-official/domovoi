@@ -50,9 +50,23 @@ struct AppShellView: View {
             // (map §7.10, ``ShellModel/toast``).
             .overlay(alignment: .bottom) {
                 if let toast = model.toast {
-                    Text(toast.text)
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
+                    // A server notice can run to 4,000 characters (a forget
+                    // notice names everyone involved): short text is drawn as
+                    // it is, and a long one scrolls inside a bounded height
+                    // instead of running off the screen.
+                    ViewThatFits(in: .vertical) {
+                        Text(toast.text)
+                            .font(.footnote)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ScrollView {
+                            Text(toast.text)
+                                .font(.footnote)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                        .frame(maxHeight: 280)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                         .frame(minHeight: toast.isNotice ? 44 : nil)

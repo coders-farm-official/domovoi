@@ -43,7 +43,12 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicInteger
+
+/** An item the engine is about to play and hasn't loaded any of yet. */
+internal fun loadingAtStart(playWhenReady: Boolean, state: Int, positionMs: Long): Boolean =
+    playWhenReady && state == Player.STATE_BUFFERING && positionMs == 0L
 
 /** Where transport controls are pointed: this device, or a satellite room. */
 sealed class PlayTarget {
@@ -113,6 +118,15 @@ class PlayerController(
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying
+
+    /**
+     * What a play/pause button shows: true (Pause) while the phone plays or
+     * is about to, including while the next song is still loading, when
+     * [isPlaying] is false. [isPlaying] stays "sound is coming out", for
+     * listens, lyrics and the saved places.
+     */
+    private val _showsPause = MutableStateFlow(false)
+    val showsPause: StateFlow<Boolean> = _showsPause
 
     private val _positionSec = MutableStateFlow(0.0)
     val positionSec: StateFlow<Double> = _positionSec
@@ -347,41 +361,84 @@ class PlayerController(
         }
     }
 
-    private fun attach(player: Player) {
-        player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _isPlaying.value = isPlaying
-                if (!isPlaying) flushSpokenPosition()
-                listens?.playing(isPlaying, current, _target.value is PlayTarget.Local, player.duration.takeIf { it > 0 }?.div(1000.0))
+    /** Whether the engine plays now or will as soon as it can: what a
+     *  play/pause button shows, and what a tap on it turns around. */
+    private fun playWanted(player: Player): Boolean =
+        player.playWhenReady &&
+            player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+    /**
+     * The engine's place, published at once: the seek bar and the times
+     * must not show the last song's under the new song's title until the
+     * next tick.
+     */
+    private fun publishPlace(player: Player) {
+        _positionSec.value = player.currentPosition / 1000.0
+        val dur = player.duration
+        _durationSec.value = if (dur > 0) dur / 1000.0 else (current?.durationSec ?: 0.0)
+    }
+
+    /** What the engine tells the controller. A method of its own so a JVM
+     *  test can fire it without the app's coroutines. */
+    internal fun engineListener(player: Player): Player.Listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _isPlaying.value = isPlaying
+            // A song still loading at its very start has no place of its
+            // own to keep: saving 0 would wipe the saved one.
+            if (!isPlaying && !loadingAtStart(player.playWhenReady, player.playbackState, player.currentPosition)) {
+                flushSpokenPosition()
             }
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            listens?.playing(isPlaying, current, _target.value is PlayTarget.Local, player.duration.takeIf { it > 0 }?.div(1000.0))
+        }
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            _index.value = player.currentMediaItemIndex
+            publishPlace(player)
+            val natural = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            listens?.transition(current, natural, _target.value is PlayTarget.Local, player.isPlaying)
+            // Up next asks for more when the queue is nearly over. Not
+            // while a play is replacing the queue: the engine calls this
+            // from inside setMediaItems, before that play's own start.
+            if (!holdUpNext) upNext?.check()
+        }
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            // A move or a removal around the song playing shifts its
+            // place without a transition: the queue's index follows the
+            // engine's, so Up next counts what is left from the right row.
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !player.currentTimeline.isEmpty) {
                 _index.value = player.currentMediaItemIndex
-                val natural = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-                listens?.transition(current, natural, _target.value is PlayTarget.Local, player.isPlaying)
-                // Up next asks for more when the queue is nearly over. Not
-                // while a play is replacing the queue: the engine calls this
-                // from inside setMediaItems, before that play's own start.
-                if (!holdUpNext) upNext?.check()
             }
-            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-                // A move or a removal around the song playing shifts its
-                // place without a transition: the queue's index follows the
-                // engine's, so Up next counts what is left from the right row.
-                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !player.currentTimeline.isEmpty) {
-                    _index.value = player.currentMediaItemIndex
-                }
-            }
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) listens?.ended()
-            }
-            override fun onPlaybackParametersChanged(params: androidx.media3.common.PlaybackParameters) {
-                _speed.value = params.speed
-            }
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                val item = current
-                _playFailures.tryEmit(PlayFailure(item?.title, item != null && ServerSwitch.fromServer(item)))
-            }
-        })
+        }
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            // A seek inside the item playing. A move to another item is
+            // [onMediaItemTransition]'s, which moves the index first.
+            if (newPosition.mediaItemIndex == _index.value) publishPlace(player)
+        }
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            _showsPause.value = playWanted(player)
+        }
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            _showsPause.value = playWanted(player)
+        }
+        override fun onPlaybackStateChanged(state: Int) {
+            _showsPause.value = playWanted(player)
+            if (state == Player.STATE_ENDED) listens?.ended()
+        }
+        override fun onPlaybackParametersChanged(params: androidx.media3.common.PlaybackParameters) {
+            _speed.value = params.speed
+        }
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            val item = current
+            _playFailures.tryEmit(PlayFailure(item?.title, item != null && ServerSwitch.fromServer(item)))
+        }
+    }
+
+    private fun attach(player: Player) {
+        player.addListener(engineListener(player))
         // Casting: the room logs its own listens; the phone's song stops here.
         scope.launch { _target.collect { if (it is PlayTarget.Room) listens?.stopped() } }
         // Position ticker + throttled spoken-position save (web: rAF ticker,
@@ -759,7 +816,8 @@ class PlayerController(
             roomAction(if (playing) "pause" else "resume", t.roomId)
             return
         }
-        if (exoPlayer.isPlaying) exoPlayer.pause() else resumeLocal()
+        // Pause while it is still loading too: the button shows Pause then.
+        if (playWanted(exoPlayer)) exoPlayer.pause() else resumeLocal()
     }
 
     /** Play: the room while casting, else this phone. */
@@ -1017,10 +1075,54 @@ class PlayerController(
     //  - The new room is told first; the old player is silenced only once
     //    it has taken the queue, so a failed cast changes nothing.
     private fun roomAction(action: String, roomId: String) {
+        // A reading asked before the press says nothing about after it.
+        dropReadingsAsked()
         scope.launch(Dispatchers.IO) {
             runCatching { api.post(roomActionPath(action, roomId)) }
+            rereadRoom(roomId)
         }
     }
+
+    /** Numbers the readings of the cast room as they are asked for; also the
+     *  lock for [roomReadFloor]. */
+    private val roomReadSeq = AtomicLong()
+
+    /** Readings asked at or before this one are no longer shown. */
+    private var roomReadFloor = 0L
+
+    /** The server the cast went to; only it is asked about the room. */
+    @Volatile private var castServer = ""
+
+    private fun dropReadingsAsked() = synchronized(roomReadSeq) { roomReadFloor = roomReadSeq.get() }
+
+    /** Read [roomId] and show it, unless a newer reading or a button press
+     *  came meanwhile, or the cast moved on. */
+    private suspend fun readAndShow(roomId: String, server: String) {
+        val asked = roomReadSeq.incrementAndGet()
+        val reading = readRoom(roomId, onlyTo = server) ?: return
+        synchronized(roomReadSeq) {
+            if (asked > roomReadFloor && (_target.value as? PlayTarget.Room)?.roomId == roomId) {
+                roomReadFloor = asked
+                _remote.value = reading
+            }
+        }
+    }
+
+    /**
+     * [roomId] has just done something asked of it (a button, a queue row):
+     * read it now instead of at the next 2 s poll. Nothing unless this phone
+     * is casting there.
+     */
+    fun rereadRoom(roomId: String) {
+        if ((_target.value as? PlayTarget.Room)?.roomId != roomId) return
+        dropReadingsAsked()
+        val server = castServer
+        scope.launch(Dispatchers.IO) { readAndShow(roomId, server) }
+    }
+
+    /** The room song's cover as the notification and the widget load it. */
+    fun roomArtworkUrl(remote: RemoteNowPlaying?): String? =
+        CoverArt.sized(CoverArt.model(roomCoverPath(_queue.value, remote), api::absolute), CoverSize.XL)
 
     /**
      * The same, waited for: whether the room DID it. A non-2xx is a no —
@@ -1294,12 +1396,12 @@ class PlayerController(
      */
     private fun startRemotePoll(roomId: String, server: String) {
         remotePollJob?.cancel()
+        castServer = server
+        // A (re-)cast: what was asked before it is the old queue's.
+        dropReadingsAsked()
         remotePollJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                readRoom(roomId, onlyTo = server)?.let { reading ->
-                    // A poll that lands after the cast moved on is dropped.
-                    if ((_target.value as? PlayTarget.Room)?.roomId == roomId) _remote.value = reading
-                }
+                readAndShow(roomId, server)
                 delay(2000)
             }
         }
@@ -1328,7 +1430,7 @@ class PlayerController(
             // without the ExoPlayer knowing, so say so whenever they do.
             scope.launch {
                 combine(_target, _remote) { t, r ->
-                    listOf(t, r?.roomId, r?.state, r?.title, r?.artist)
+                    listOf(t, r?.roomId, r?.state, r?.title, r?.artist, r?.trackId)
                 }.distinctUntilChanged().collect { p.refresh() }
             }
         }

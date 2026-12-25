@@ -306,6 +306,22 @@ SCENARIOS: dict[str, dict] = {
         files=PANEL, api={"GET /api/music/library/8/lyrics": _doc(8, status="instrumental", lines=[], text="")},
         setup=SESSION,
     ),
+    # Skipping in an open sheet nobody has picked a tab in (2026-12-24).
+    "sheet_skip_untouched": _scenario(
+        "await start(); await h.click(cls('mp-expand')); await settle(); const seen = [onTab()];"
+        "const song = async (n) => { const P = W().__P; P.current = W().__item(n); P.index = n === 7 ? 0 : 1;"
+        "  h.rerender(); seen.push(onTab()); await settle(); seen.push(onTab()); };"
+        "await song(8); await song(7);"
+        "return { seen };",
+        files=PANEL, api={"GET /api/music/library/8/lyrics": _doc(8, status="instrumental", lines=[], text="")},
+        setup=SESSION,
+    ),
+    # A song still loading keeps Pause on the button.
+    "sheet_loading_button": _scenario(
+        "await start(); await h.click(cls('mp-expand')); await settle();"
+        "const b = h.find(cls('mp-sheet-play')); return { aria: b.props['aria-label'] };",
+        files=PANEL, p={"status": "loading"},
+    ),
     "sheet_storage_throws": _scenario(
         "await start(); await h.click(cls('mp-expand')); await settle(); const before = onTab();"
         "await h.click(tab('Queue')); await settle();"
@@ -547,6 +563,14 @@ def test_a_song_without_lyrics_opens_on_the_equalizer(driven) -> None:
     assert d["picked"] == "Lyrics" and d["view"] is True
 
 
+def test_skipping_leaves_the_open_tab_alone(driven) -> None:
+    assert driven["sheet_skip_untouched"]["seen"] == ["Lyrics"] * 5
+
+
+def test_a_loading_song_keeps_pause_on_the_button(driven) -> None:
+    assert driven["sheet_loading_button"] == {"aria": "pause"}
+
+
 def test_a_picked_tab_stays_for_the_session_while_it_applies(driven) -> None:
     d = driven["sheet_session_memory"]
     assert d["seen"] == [
@@ -554,8 +578,8 @@ def test_a_picked_tab_stays_for_the_session_while_it_applies(driven) -> None:
         "Queue", "Queue", "Queue",    # picked; song 8, back to 7: kept
         "Hide", "Hide", "Hide",       # Hide is kept across songs too
         "Lyrics",                     # picked again on 7
-        "Equalizer",                  # song 8 has none: the equalizer
-        "Lyrics",                     # back on 7: the pick applies again
+        "Lyrics",                     # song 8 has none: the open tab stays
+        "Lyrics",                     # back on 7
     ]
     assert d["stored"] == "lyrics"
 

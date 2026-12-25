@@ -36,13 +36,20 @@ import Observation
 /// dashboard says. A line that says success is only ever said after the
 /// server answered 2xx.
 public enum ServerNotice {
-    /// The longest notice said. The server's own are a sentence or two.
-    public static let maxLength = 400
+    /// The longest notice said. A forget or delete notice is a real
+    /// instruction that names every other person involved (about 436
+    /// characters for one person with short names, 1,448 with 100-character
+    /// names, and 525–765 more for each extra person), so it has no small
+    /// fixed size. 4,000 is Android's cap, for these and for `merged_warning`.
+    public static let maxLength = 4000
     /// The most scalars looked at in one notice, so a body of combining
     /// marks can't make a short-looking line cost a lot to hold or draw.
-    public static let maxScalars = 1000
-    /// A body longer than this is not read for a notice at all.
-    public static let maxBody = 16 * 1024
+    /// Never below ``maxLength``, or the scalar cut would come first.
+    public static let maxScalars = 10_000
+    /// A body longer than this is not read for a notice at all. 64 KiB holds
+    /// a 4,000-character notice in any script with JSON around it, even when
+    /// every character is `\uXXXX`-escaped (6 bytes) or a 4-byte scalar.
+    public static let maxBody = 64 * 1024
 
     /// The notice in a 2xx body (`{"notice": "…"}`), nil for none: a `204`
     /// (empty), a body that is not an object, no `notice`, one that is not a

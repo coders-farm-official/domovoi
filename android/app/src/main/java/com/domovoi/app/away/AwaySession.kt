@@ -186,6 +186,18 @@ class AwaySession(
         if (currentServer() == server) {
             _readyAt.value = null
             clearStaleFailure()
+            clearConnecting()
+        }
+    }
+
+    /** "Connecting to your house…" over an answer the house has just given
+     *  is stale, though another dial may still be on its way (the answer came
+     *  on an earlier connection). That dial says how it went when it ends. */
+    private fun clearConnecting() {
+        synchronized(this) {
+            if (_link.value is AwayLink.Connecting) {
+                _link.value = if (current?.isOpen == true) AwayLink.Connected else AwayLink.Idle
+            }
         }
     }
 

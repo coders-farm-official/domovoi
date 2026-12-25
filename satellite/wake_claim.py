@@ -49,6 +49,8 @@ STAND_DOWN = "stand_down"
 #: ``quiet_end`` reasons.
 LIMIT = "limit"
 STOPPED = "stopped"
+MUTED = "muted"
+CALL = "call"
 
 
 def room_says_claim(room: Any) -> bool:
@@ -168,13 +170,19 @@ class ClaimBook:
             grant = self._grant if self._pending == claim else None
             self._pending = None
             self._grant = None
+            if grant is None or grant.get("role") != QUIET:
+                # Owned from here, under the same lock, so a `quiet` that
+                # arrives before `own` is called is not lost.
+                self._owned = claim
+                self._revoked = None
             return grant
 
     def own(self, claim: int) -> None:
         """This device owns ``claim``'s turn (granted, or failed open)."""
         with self._cond:
-            self._owned = claim
-            self._revoked = None
+            if self._owned != claim:
+                self._owned = claim
+                self._revoked = None
 
     def revoked(self, claim: int | None) -> bool:
         """A ``quiet`` grant came for ``claim`` after the device failed open."""

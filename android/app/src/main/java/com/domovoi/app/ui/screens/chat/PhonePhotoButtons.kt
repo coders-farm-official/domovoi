@@ -55,12 +55,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.domovoi.app.assistant.PendingPhoto
+import com.domovoi.app.calls.CallDialog
 import com.domovoi.app.ui.components.ConfirmDialog
 import com.domovoi.app.ui.components.openAppSettings
 import com.domovoi.app.ui.theme.Domovoi
@@ -367,7 +367,7 @@ private fun CameraCapture(onPhoto: (RawPhoto, Int) -> Unit, onError: (String) ->
     val previewView = remember { PreviewView(context).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
     val capture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build() }
     var taking by remember { mutableStateOf(false) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    CallDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         DisposableEffect(owner) {
             val future = ProcessCameraProvider.getInstance(context)
             future.addListener({

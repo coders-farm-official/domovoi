@@ -148,6 +148,8 @@ class Prefs(
     private val kLyricsSheetOpen = booleanPreferencesKey("lyrics_sheet_open")
     private val kLyricsRoomNudge = stringPreferencesKey("lyrics_room_nudge")
     private val kPreferLocal = booleanPreferencesKey("prefer_local")
+    /** Photos' Timeline order, as the browser keeps it ("newest" / "oldest"). */
+    private val kPhotosSort = stringPreferencesKey("domovoi.sort.photos")
     private val kUpNextAutoplay = booleanPreferencesKey("up_next_autoplay")
     private val kPhoneFolders = stringPreferencesKey("phone_folders")
     private val kPhoneBar = stringPreferencesKey("phone_bar")
@@ -386,6 +388,9 @@ class Prefs(
     private val _preferLocal = MutableStateFlow(false)
     val preferLocal: StateFlow<Boolean> = _preferLocal
 
+    private val _photosSort = MutableStateFlow<String?>(null)
+    val photosSort: StateFlow<String?> = _photosSort
+
     /** Up next's Autoplay on THIS phone (the web's localStorage
      *  `domovoi-upnext-autoplay`): null until the person flips the switch
      *  here, then what they chose. While null nothing is sent, so a start,
@@ -539,6 +544,7 @@ class Prefs(
             _lyricsSheetOpen.value = p[kLyricsSheetOpen] ?: false
             _lyricsRoomNudge.value = LyricsNudge.decode(p[kLyricsRoomNudge])
             _preferLocal.value = p[kPreferLocal] ?: false
+            _photosSort.value = p[kPhotosSort]
             _upNextAutoplay.value = p[kUpNextAutoplay]
             _phoneFolders.value = PhoneFolders.decode(p[kPhoneFolders])
             // The retired Assistant tab moves to Chat, written back once
@@ -932,6 +938,12 @@ class Prefs(
     fun setThemeMode(mode: ThemeMode) {
         _themeMode.value = mode
         scope.launch { context.dataStore.edit { it[kTheme] = mode.name } }
+    }
+
+    fun setPhotosSort(sort: String) {
+        if (_photosSort.value == sort) return
+        _photosSort.value = sort
+        scope.launch { context.dataStore.edit { it[kPhotosSort] = sort } }
     }
 
     fun setPreferLocal(local: Boolean) {

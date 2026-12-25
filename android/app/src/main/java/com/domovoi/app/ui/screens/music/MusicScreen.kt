@@ -187,7 +187,10 @@ fun MusicScreen() {
     fun roomCtl(action: String, room: String, failLabel: String) {
         scope.launchAction(
             action = { app.api.post(roomActionPath(action, room)) },
-            onSuccess = { nowPlaying.refresh() },
+            onSuccess = {
+                nowPlaying.refresh()
+                app.player.rereadRoom(room)
+            },
             onFailure = { toast(failureText(failLabel, it)) },
         )
     }

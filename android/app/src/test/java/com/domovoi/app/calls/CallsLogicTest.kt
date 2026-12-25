@@ -1,0 +1,119 @@
+package com.domovoi.app.calls
+
+import com.domovoi.app.dropin.DropinCallClient.CallState
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CallsLogicTest {
+    private fun obj(text: String) = Json.parseToJsonElement(text) as JsonObject
+
+    @Test fun theCorePortIsTheHousesOwn() {
+        assertEquals(8460, advertisedCorePort(obj("""{"domovoi_port":8460}""")))
+        assertEquals("none said: the convention", 6370, advertisedCorePort(obj("""{}""")))
+        assertEquals(6370, advertisedCorePort(obj("""{"domovoi_port":null}""")))
+        assertNull(advertisedCorePort(obj("""{"domovoi_port":0}""")))
+        assertNull(advertisedCorePort(obj("""{"domovoi_port":70000}""")))
+        assertNull(advertisedCorePort(obj("""{"domovoi_port":"x"}""")))
+    }
+
+    @Test fun aCallsSocketUsesThatPortAndTheSavedHost() {
+        assertEquals("ws://10.0.2.2:8460/v1/calls/listen", CallsController.coreSocketUrl("http://10.0.2.2:8459", "/v1/calls/listen", 8460))
+        assertNull(CallsController.coreSocketUrl("http://h:6369", "/v1/calls/listen", 70000))
+    }
+
+    private val rooms = listOf(CallRoom("kitchen", "Kitchen"))
+    private val up = AwayHouse(AwayReach.Reachable, audio = true)
+
+    private fun why(
+        carries: Boolean = true,
+        setUp: Boolean = true,
+        house: AwayHouse = up,
+        known: List<CallRoom>? = rooms,
+        busy: Boolean = false,
+    ) = callBlocker(carries, setUp, house, known, busy)
+
+    @Test fun theCallButtonSaysWhyItCannotCall() {
+        assertNull(why())
+        assertEquals(CallWhy.PHONE_CANT, why(carries = false))
+        assertEquals(CallWhy.SET_UP_AT_HOME, why(setUp = false))
+        assertEquals(CallWhy.BUSY, why(busy = true))
+        assertEquals(CallWhy.CHECKING, why(house = AwayHouse()))
+        assertEquals(CallWhy.CHECKING, why(house = AwayHouse(AwayReach.Checking)))
+        assertEquals(CallWhy.UNREACHABLE, why(house = AwayHouse(AwayReach.Unreachable)))
+        assertEquals("Calls are off.", why(house = AwayHouse(AwayReach.Reachable, refused = "Calls are off.")))
+        assertEquals(CallWhy.NO_AUDIO, why(house = AwayHouse(AwayReach.Reachable, audio = false)))
+        assertEquals(CallWhy.LEARN_ROOMS, why(known = null))
+        assertEquals(CallWhy.NO_ROOMS, why(known = emptyList()))
+    }
+
+    private fun notice(home: Boolean = false, away: Boolean = false, house: AwayHouse = AwayHouse(), status: String? = null) =
+        listenerNotice(home, away, house, status)
+
+    @Test fun theWaitingNoticeNeverClaimsReadinessItDoesNotHave() {
+        val ready = "Ready for calls from rooms"
+        assertEquals(ready, notice(home = true).title)
+        assertEquals(ready, notice(away = true, house = up).title)
+        assertFalse(notice(away = true, house = AwayHouse(AwayReach.Reachable, audio = false)).title == ready)
+        assertFalse(notice(away = true, house = AwayHouse(AwayReach.Reachable, refused = "off")).title == ready)
+        assertFalse(notice(away = true, house = AwayHouse(AwayReach.Checking)).title == ready)
+        assertEquals("Can't reach your house", notice(away = true, house = AwayHouse(AwayReach.Unreachable)).title)
+        val notHome = notice(status = CallsText.NOT_HOME)
+        assertEquals("Not at home, so rooms can't ring", notHome.title)
+        assertTrue("it says why the notice stays", notHome.text.startsWith("Android needs this notice"))
+        assertEquals(CallsText.LINE_UNREACHABLE, notice(status = CallsText.LINE_UNREACHABLE).text)
+    }
+
+    @Test fun theAwayListenStaysOnlyWhileWantedOrARingWaits() {
+        assertTrue(keepAwayListen(wanted = true, running = false, ringing = false))
+        assertTrue("the call screen covers the app", keepAwayListen(wanted = false, running = true, ringing = true))
+        assertFalse(keepAwayListen(wanted = false, running = true, ringing = false))
+        assertFalse(keepAwayListen(wanted = false, running = false, ringing = true))
+    }
+
+    @Test fun theInCallNotificationIsOnlyForACall() {
+        assertNull(liveCallTitle(CallState.Idle, AwayCallState.Idle))
+        assertNull(liveCallTitle(CallState.Ended("ended"), AwayCallState.Idle))
+        assertNull(liveCallTitle(CallState.Failed("x"), AwayCallState.Idle))
+        assertEquals("Connecting your call", liveCallTitle(CallState.Connecting, AwayCallState.Idle))
+        assertEquals("In a call with Office", liveCallTitle(CallState.Live("Office"), AwayCallState.Idle))
+    }
+
+    @Test fun aCallNothingCanShowEnds() {
+        assertTrue("off screen with no Hang up in the shade", callUnseen(screens = 0, hangUpInShade = false))
+        assertFalse(callUnseen(screens = 0, hangUpInShade = true))
+        assertFalse("the app on screen has its own Hang up", callUnseen(screens = 1, hangUpInShade = false))
+        assertFalse("its own picker is up", callUnseen(screens = 0, hangUpInShade = false, inPicker = true))
+    }
+
+    @Test fun aRefusedListenBacksOff() {
+        assertEquals(listOf(60_000L, 120_000L, 240_000L, 480_000L, 600_000L, 600_000L), (0..5).map(::refusedRetryMs))
+    }
+
+    @Test fun nothingIsSentToAHouseTheCallWasNotWith() {
+        var active = "a"
+        var sent = 0
+        val link = HouseBoundLink("a", { active }) { sent++; kotlinx.coroutines.channels.Channel() }
+        kotlinx.coroutines.runBlocking {
+            link.call(obj("{}"))
+            active = "b"
+            assertTrue(runCatching { link.call(obj("{}")) }.isFailure)
+        }
+        assertEquals(1, sent)
+    }
+
+    @Test fun theHouseMaySendItsRoomsOverTheAwayLink() {
+        assertNull("not sent: what the phone learned at home stands", listenRooms(obj("""{"calls":1}""")))
+        assertEquals(
+            listOf(CallRoom("office", "Office"), CallRoom("den", "den")),
+            listenRooms(obj("""{"rooms":[{"id":"office","name":"Office"},{"id":"den"},{"name":"no id"},{"id":"office"}]}""")),
+        )
+        val many = (1..50).joinToString(",") { """{"id":"r$it"}""" }
+        assertEquals(32, listenRooms(obj("""{"rooms":[$many]}"""))!!.size)
+        assertEquals(rooms, ListenAnswer.of(obj("""{"calls":1,"audio":true,"rooms":[{"id":"kitchen","name":"Kitchen"}]}""")).rooms)
+    }
+}

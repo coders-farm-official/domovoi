@@ -184,7 +184,7 @@ class ShellModeTest {
     // ---- the phone's-own-media layout says where it is ---------------------
 
     @Test fun theLocalLayoutsTitleSaysAwayFromHome() {
-        assertEquals("Away from home", ServerChoice.Unreachable("Hearth").localTitle())
+        assertEquals("Away", ServerChoice.Unreachable("Hearth").localTitle())
         assertEquals("Looking for home…", ServerChoice.Looking("Hearth").localTitle())
         assertEquals("On this phone", ServerChoice.NoServer.localTitle())
         // "This phone" chosen with the server right there is not "away".

@@ -98,13 +98,25 @@ object BackupWords {
         },
     )
 
-    /** The limit line, and that copies count toward it. */
-    fun limitLine(status: BackupStatus, makesCopies: Boolean): String {
+    /** Under the progress line: why its count isn't the "To back up" one
+     *  (files the house has are left out, copies and edits are added, and
+     *  folders are counted one after another). */
+    const val SENDING_COUNTS = "Counts only what the house still needs, including JPEG copies and edits. " +
+        "The total can grow as each folder is checked."
+
+    /** The limit line, and that copies count toward it. While a backup runs
+     *  the amount used isn't re-read, so it isn't said. */
+    fun limitLine(status: BackupStatus, makesCopies: Boolean, running: Boolean = false): String {
         val used = size(status.used_bytes)
         val limit = size(status.limit_bytes)
         val left = size(status.left_bytes.takeIf { it > 0 } ?: (status.limit_bytes - status.used_bytes).coerceAtLeast(0))
-        val base = "Your backups use $used of your $limit limit. $left left."
-        return if (makesCopies) "$base Includes JPEG copies of HEIC photos and your latest edits." else "$base Includes your latest edits."
+        val counted = if (makesCopies) "JPEG copies of HEIC photos and your latest edits" else "your latest edits"
+        val toward = "${counted.replaceFirstChar { it.uppercase() }} count toward it."
+        return when {
+            running -> "Your limit is $limit. The amount used updates when this backup finishes. $toward"
+            status.used_bytes <= 0 -> "Nothing backed up yet. Your limit is $limit. $toward"
+            else -> "Your backups use $used of your $limit limit. $left left. Includes $counted."
+        }
     }
 
     /** The house's space, as the summary shows it: Pictures' disk, and the

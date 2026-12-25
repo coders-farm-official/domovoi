@@ -22,7 +22,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -41,6 +40,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.ui.components.SectionLabel
 import com.domovoi.app.ui.components.runAction
 import com.domovoi.app.ui.screens.settings.SettingsDropdown
@@ -119,7 +119,7 @@ internal fun PrintSheet(
     val choices = p?.choices ?: printer?.choices
     val controls = printControls(choices, printing.size, p?.pagesTotal)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Domovoi.colors.raised) {
+    CallSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Domovoi.colors.raised) {
         Column(
             // The sheet is its own window (ADJUST_NOTHING): it lifts itself over the keyboard for "pages".
             Modifier.imePadding().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState()),

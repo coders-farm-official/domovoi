@@ -24,6 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,10 +42,15 @@ import com.domovoi.app.friendhouses.FhConversation
 import com.domovoi.app.friendhouses.FhFriend
 import com.domovoi.app.friendhouses.FhFriends
 import com.domovoi.app.friendhouses.FhRequest
+import com.domovoi.app.friendhouses.FhStatus
+import com.domovoi.app.friendhouses.fhNotices
+import com.domovoi.app.friendhouses.fhServerLine
+import com.domovoi.app.friendhouses.fhTrue
 import com.domovoi.app.friendhouses.fhUnfriendedKey
 import com.domovoi.app.friendhouses.FriendHousesAdminApi
 import com.domovoi.app.friendhouses.fhProblem
 import com.domovoi.app.net.AdminSession
+import com.domovoi.app.net.ServerChangedException
 import com.domovoi.app.ui.components.ConfirmDialog
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.theme.Domovoi
@@ -103,7 +109,26 @@ object FhAdminWords {
 
     fun accepted(r: FhRequest): String = "${r.name ?: r.theirName ?: "A house"}: accepted, telling them now"
 
-    fun declineBody(r: FhRequest): String = "${r.theirName?.takeIf { it.isNotBlank() } ?: "This house"} won’t become a friend of this house."
+    /** Another house's name inside one of these sentences. */
+    private fun theirs(r: FhRequest): String =
+        fhServerLine(r.theirName.orEmpty(), NAME_MAX).ifEmpty { "This house" }
+
+    fun declineBody(r: FhRequest): String =
+        if (fhTrue(r.unconfirmed)) "${theirs(r)} is also removed from your friends: their house doesn’t have the friendship."
+        else "${theirs(r)} won’t become a friend of this house."
+
+    const val AGAIN =
+        "They’re already in your friends, but their house doesn’t have the friendship yet. Accept to complete it."
+
+    const val UNCONFIRMED =
+        "Still trying to reach them. If their house never confirms the friendship, they’ll be removed from your friends."
+
+    const val NAME_MAX = 60
+
+    const val DISMISS = "dismiss"
+    const val DISMISS_ALL = "dismiss all"
+
+    fun moreNotices(n: Int): String = if (n == 1) "1 more notice on the dashboard" else "$n more notices on the dashboard"
 
     fun removeBody(): String = "They won’t be able to reach this house any more. (Block also stops them asking again.)"
 
@@ -114,8 +139,11 @@ object FhAdminWords {
         "Move this house to a new private address (recommended): the blocked house can’t even reach the door. " +
             "Your other friends are told the new address automatically; messages may take a few minutes to get through while it changes."
 
-    fun blocked(name: String, moving: Boolean): String =
-        if (moving) "$name is blocked · this house is moving to a new private address" else "$name is blocked"
+    fun blocked(name: String, moving: Boolean, finishing: Boolean = false): String = buildString {
+        append("$name is blocked")
+        if (finishing) append(" · cleanup is still running")
+        if (moving) append(" · this house is moving to a new private address")
+    }
 
     fun unblockBody(name: String): String = "Unblock $name? They aren’t friends again; they can ask with a new friend file."
 
@@ -133,6 +161,72 @@ object FhAdminWords {
 
     fun deleteBody(name: String): String =
         "Delete every message with $name? This can’t be undone. Save a copy first if you might need it."
+}
+
+/** Whether a waiting request offers Accept: not at the friend limit, unless
+ *  it is a friend asking again (accepting adds nobody). */
+internal fun fhCanAccept(full: Boolean, r: FhRequest): Boolean = !full || fhTrue(r.again)
+
+/** What an outgoing request shows under its line: why it isn't through yet. */
+internal fun fhOutgoingError(r: FhRequest): String? =
+    r.lastError?.takeIf { (r.state == "unsent" || r.state == "sent") && it.isNotBlank() }
+
+/** [work], sent only while the admin session is for [at], the server whose
+ *  rows the tap was on: one house's ids never go to another. */
+internal fun <T> fhOnServer(
+    at: String,
+    work: suspend (Map<String, String>, String) -> T,
+): suspend (Map<String, String>, String) -> T = { headers, server ->
+    if (server.trim().trimEnd('/') != at.trim().trimEnd('/')) throw ServerChangedException()
+    work(headers, server)
+}
+
+/** The newest notice, with Dismiss while this phone holds admin (never on a
+ *  shared screen). Dismiss clears every notice on the server, and nothing
+ *  is hidden until the server says it did. */
+@Composable
+internal fun FhNotices(status: FhStatus, server: String) {
+    val list = fhNotices(status)
+    val newest = list.firstOrNull() ?: return
+    val app = LocalApp.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val adminApi = remember(app) { FriendHousesAdminApi(app.api) }
+    val state by app.admin.state.collectAsState()
+    val controls = fhAdminControls(state, com.domovoi.app.net.LocalSharedScreen.current)
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember(newest) { mutableStateOf<String?>(null) }
+    DisposableEffect(context) {
+        onDispose { if (app.adminLocker.promptHost === context) app.adminLocker.promptHost = null }
+    }
+    NoticeLine(newest)
+    if (controls) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                problem = null
+                app.adminLocker.promptHost = context
+                scope.launch {
+                    try {
+                        app.admin.act(fhOnServer(server) { h, srv -> adminApi.dismissNotices(h, srv) })
+                        app.friendHouses.refresh()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: AdminSession.AdminUnavailable) {
+                        problem = e.message
+                    } catch (e: Exception) {
+                        problem = fhProblem("dismiss", e)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text(if (list.size > 1) FhAdminWords.DISMISS_ALL else FhAdminWords.DISMISS, color = Domovoi.colors.fgMuted) }
+            if (list.size > 1) {
+                FhPlain(FhAdminWords.moreNotices(list.size - 1), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgSubtle)
+            }
+        }
+        problem?.let { FhPlain(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.warn) }
+    }
 }
 
 /** A file name of safe characters only (the dashboard's `fhSafe`). */
@@ -157,6 +251,8 @@ internal fun fhConversationsByFriend(friends: List<FhFriend>, inbox: List<FhConv
 
 @Composable
 internal fun FriendsAndConnectionsTab(
+    /** The server this tab's rows are read from: a tap acts on it or not at all. */
+    server: String,
     onChanged: () -> Unit,
     /** Changes when a friend house removed this one ([fhUnfriendedKey]):
      *  the friends are read again, and that friend is gone from the list. */
@@ -180,6 +276,9 @@ internal fun FriendsAndConnectionsTab(
     var inbox by remember { mutableStateOf<List<FhConversation>>(emptyList()) }
     /** A copy fetched and waiting for the file picker. */
     var pendingCopy by remember { mutableStateOf<String?>(null) }
+    /** The friend whose Block dialog is open. Held here, not by the row, so
+     *  it stays when the row goes (they removed this house just now). */
+    var blocking by remember { mutableStateOf<FhFriend?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
@@ -212,7 +311,7 @@ internal fun FriendsAndConnectionsTab(
 
     LaunchedEffect(live, tick, reloadKey) { if (live) load(viaAct = false) }
     // The admin sign-in ended (R7-APP3-8): what it read goes off screen.
-    LaunchedEffect(live) { if (!live) { requests = null; blocked = emptyList() } }
+    LaunchedEffect(live) { if (!live) { requests = null; blocked = emptyList(); blocking = null } }
 
     // Save a copy: the file is fetched first (Face/fingerprint when needed),
     // then Android's picker asks where it goes; nothing is written until a
@@ -237,7 +336,7 @@ internal fun FriendsAndConnectionsTab(
         problem = null
         scope.launch {
             try {
-                pendingCopy = app.admin.act { h, srv -> adminApi.conversationFile(house, h, srv) }
+                pendingCopy = app.admin.act(fhOnServer(server) { h, srv -> adminApi.conversationFile(house, h, srv) })
                 pickFile.launch(fhExportName(name, LocalDate.now()))
             } catch (e: CancellationException) {
                 throw e
@@ -257,7 +356,7 @@ internal fun FriendsAndConnectionsTab(
         problem = null
         scope.launch {
             try {
-                toast(app.admin.act(work))
+                toast(app.admin.act(fhOnServer(server, work)))
                 tick++
                 onChanged()
             } catch (e: CancellationException) {
@@ -291,7 +390,8 @@ internal fun FriendsAndConnectionsTab(
                 if (reqs.isEmpty()) FhPlain(FhAdminWords.NO_REQUESTS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                 reqs.forEachIndexed { i, r ->
                     if (i > 0) HorizontalDivider(color = Domovoi.colors.border)
-                    RequestRow(r, busy, full = full, max = roster.friendMax ?: 0, change = ::change)
+                    // Keyed: an open dialog stays with its own request.
+                    key(r.id) { RequestRow(r, busy, full = full, fullWords = fhFriendsFullWords(roster), change = ::change) }
                 }
             }
             val (withMessages, former) = fhConversationsByFriend(friends, inbox)
@@ -305,10 +405,12 @@ internal fun FriendsAndConnectionsTab(
                 if (friends.isEmpty()) FhPlain(FhAdminWords.NO_FRIENDS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                 val row: @Composable (FhFriend, Boolean) -> Unit = { f, divider ->
                     if (divider) HorizontalDivider(color = Domovoi.colors.border)
-                    FriendAdminRow(f, busy, adminApi, groups = groups, controls = controls, change = ::change)
-                    if (f.house in withMessages) {
-                        ConversationActions(f.name.ifBlank { "this house" }, busy,
-                            onSave = { saveCopy(f.house, f.name) }, onDelete = { deleteConversation(f.house) })
+                    key(f.id) {
+                        FriendAdminRow(f, busy, adminApi, groups = groups, controls = controls, change = ::change, onBlock = { blocking = f })
+                        if (f.house in withMessages) {
+                            ConversationActions(f.name.ifBlank { "this house" }, busy,
+                                onSave = { saveCopy(f.house, f.name) }, onDelete = { deleteConversation(f.house) })
+                        }
                     }
                 }
                 if (groups.enabled && friends.isNotEmpty()) {
@@ -332,7 +434,9 @@ internal fun FriendsAndConnectionsTab(
                         if (i > 0) HorizontalDivider(color = Domovoi.colors.border)
                         val name = c.name?.takeIf { it.isNotBlank() } ?: "this house"
                         FhPlain(name, modifier = Modifier.padding(top = 6.dp), maxLines = 1)
-                        ConversationActions(name, busy, onSave = { saveCopy(c.house, c.name) }, onDelete = { deleteConversation(c.house) })
+                        key(c.house) {
+                            ConversationActions(name, busy, onSave = { saveCopy(c.house, c.name) }, onDelete = { deleteConversation(c.house) })
+                        }
                     }
                 }
             }
@@ -341,12 +445,21 @@ internal fun FriendsAndConnectionsTab(
                     Text("Blocked", style = MaterialTheme.typography.titleSmall, color = Domovoi.colors.fg)
                     blocked.forEachIndexed { i, b ->
                         if (i > 0) HorizontalDivider(color = Domovoi.colors.border)
-                        BlockedRow(b, busy, adminApi, change = ::change)
+                        key(b.house) { BlockedRow(b, busy, adminApi, change = ::change) }
                     }
                 }
             }
         }
         FhPlain(FhAdminWords.ON_DASHBOARD, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgSubtle)
+    }
+    blocking?.let { f ->
+        val name = f.name.ifBlank { "this house" }
+        BlockDialog(name, onDismiss = { blocking = null }) { keep, move ->
+            change("block") { h, srv ->
+                val done = adminApi.block(f.id, keep, move, h, srv, house = f.house)
+                FhAdminWords.blocked(name, done.moving, done.finishing)
+            }
+        }
     }
 }
 
@@ -355,7 +468,7 @@ private fun RequestRow(
     r: FhRequest,
     busy: Boolean,
     full: Boolean,
-    max: Int,
+    fullWords: String,
     change: (String, suspend (Map<String, String>, String) -> String) -> Unit,
 ) {
     val app = LocalApp.current
@@ -366,10 +479,14 @@ private fun RequestRow(
         when {
             r.direction == "in" && r.state == "waiting" -> {
                 FhPlain(FhAdminWords.incoming(r))
+                val again = fhTrue(r.again)
+                if (again) FhPlain(FhAdminWords.AGAIN, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fg)
                 r.code?.let { FhPlain("Code $it. Optional: call them and check they see the same code.", style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted) }
                 // At the friend limit the sentence stands in for the add controls.
-                if (full) {
-                    FhPlain(FhCloseWords.friendCap(max), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+                // A friend asking again adds nobody, so theirs stay.
+                val noRoom = !fhCanAccept(full, r)
+                if (noRoom) {
+                    FhPlain(fullWords, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                 } else {
                     OutlinedTextField(
                         value = name, onValueChange = { name = it.take(60) }, singleLine = true, enabled = !busy,
@@ -377,7 +494,7 @@ private fun RequestRow(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!full) TextButton(enabled = !busy && name.isNotBlank(), onClick = {
+                    if (!noRoom) TextButton(enabled = !busy && name.isNotBlank(), onClick = {
                         change("accept") { h, srv -> adminApi.accept(r.id, name, h, srv); "friends now" }
                     }) { Text("accept", color = Domovoi.colors.brand) }
                     TextButton(enabled = !busy, onClick = { confirm = true }) { Text("decline", color = Domovoi.colors.fgMuted) }
@@ -386,7 +503,7 @@ private fun RequestRow(
             r.direction == "in" -> FhPlain(FhAdminWords.accepted(r), color = Domovoi.colors.fgMuted)
             else -> {
                 FhPlain(FhAdminWords.outgoing(r), color = Domovoi.colors.fgMuted)
-                r.lastError?.takeIf { r.state == "unsent" }?.let {
+                fhOutgoingError(r)?.let {
                     FhPlain(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgSubtle)
                 }
             }
@@ -412,18 +529,21 @@ private fun FriendAdminRow(
     groups: FhFriendGroups,
     controls: Boolean,
     change: (String, suspend (Map<String, String>, String) -> String) -> Unit,
+    onBlock: () -> Unit,
 ) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     var removing by remember { mutableStateOf(false) }
-    var blocking by remember { mutableStateOf(false) }
     var check by remember(f.id) { mutableStateOf<FhCheck>(FhCheck.Idle) }
     var checkProblem by remember(f.id) { mutableStateOf<String?>(null) }
     val name = f.name.ifBlank { "this house" }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         FhPlain(name, modifier = Modifier.weight(1f), maxLines = 1)
         TextButton(enabled = !busy, onClick = { removing = true }) { Text("remove", color = Domovoi.colors.fgMuted) }
-        TextButton(enabled = !busy, onClick = { blocking = true }) { Text("block", color = Domovoi.colors.err) }
+        TextButton(enabled = !busy, onClick = onBlock) { Text("block", color = Domovoi.colors.err) }
+    }
+    if (fhTrue(f.unconfirmed)) {
+        FhPlain(FhAdminWords.UNCONFIRMED, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
     }
     // Whether the friend's house is on. A friend that isn't close is looked
     // at only when asked: pressing the line runs one check (it can take
@@ -458,14 +578,6 @@ private fun FriendAdminRow(
             onConfirm = { change("remove") { h, srv -> adminApi.remove(f.id, h, srv); "$name removed" } },
             onDismiss = { removing = false },
         )
-    }
-    if (blocking) {
-        BlockDialog(name, onDismiss = { blocking = false }) { keep, move ->
-            change("block") { h, srv ->
-                val moving = adminApi.block(f.id, keep, move, h, srv)
-                FhAdminWords.blocked(name, moving)
-            }
-        }
     }
 }
 

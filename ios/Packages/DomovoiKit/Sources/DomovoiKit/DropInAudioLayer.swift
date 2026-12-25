@@ -39,7 +39,7 @@ import Foundation
 ///   (`PhoneDropinCall.kt:129-198`), and a meter is a tap on the capture path
 ///   that would have to be right about silence to be worth drawing.
 /// * **No route picker.** Android sets `isSpeakerphoneOn = true` and offers
-///   no way back (`DropinCallClient.kt:159`); here the same thing is
+///   no way back (`CallAudio.kt:49`); here the same thing is
 ///   `.defaultToSpeaker` on ``PlayerAudioCategory/recording``, and iOS's own
 ///   route picker is in Control Centre. A picker of ours would have to claim
 ///   it could move audio to a device the session may refuse.
@@ -47,7 +47,7 @@ public protocol DropInAudio: AnyObject, Sendable {
 
     /// 16 kHz mono PCM16, in 30 ms frames of ``DropInAudioFormat/frameBytes``
     /// — Android's `frameBytes = 960`, "matching the Pi"
-    /// (`DropinCallClient.kt:67`). The closure is called off the main actor,
+    /// (`CallAudio.kt:129`). The closure is called off the main actor,
     /// from whatever thread the capture callback runs on.
     ///
     /// Throws ``DropInAudioFailed`` when the microphone cannot be opened at
@@ -61,7 +61,7 @@ public protocol DropInAudio: AnyObject, Sendable {
     func play(_ pcm: Data)
 
     /// Android drops frames while muted rather than sending silence
-    /// (`DropinCallClient.kt:205`): the microphone stays open, and nothing
+    /// (`CallAudio.kt:100`): the microphone stays open, and nothing
     /// goes up. Same here — a muted call that stopped the engine would have
     /// to re-negotiate the session to come back.
     func setMuted(_ muted: Bool)
@@ -75,12 +75,12 @@ public protocol DropInAudio: AnyObject, Sendable {
 /// The numbers the wire fixes, in one place.
 public enum DropInAudioFormat {
 
-    /// `DropinCallClient.kt:66`, and the `audio_sample_rate` the server
+    /// `CallAudio.kt:127`, and the `audio_sample_rate` the server
     /// states in both `phone-info` (`satellites.py:1553`) and `dropin_start`
     /// (`phone_dropin.py:30`).
     public static let sampleRate: Double = 16_000
 
-    /// 30 ms of 16 kHz mono PCM16 (`DropinCallClient.kt:67`). The bridge
+    /// 30 ms of 16 kHz mono PCM16 (`CallAudio.kt:129`). The bridge
     /// relays verbatim, so this is the Pi's frame and not ours to choose.
     public static let frameBytes = 960
 }
@@ -140,7 +140,7 @@ import AVFoundation
 ///
 /// Android gets it twice over — `MediaRecorder.AudioSource.VOICE_COMMUNICATION`
 /// picks the hardware-cancelled input, and `AcousticEchoCanceler` is attached
-/// to the record session as well (`DropinCallClient.kt:190-196`). That file's
+/// to the record session as well (`CallAudio.kt:85-90`). That file's
 /// header says what it is for: "voice-communication source = hardware AEC,
 /// which is what lets the phone claim full-duplex". iOS's counterpart is
 /// `setVoiceProcessingEnabled(true)` on the engine's input **and** output
@@ -291,7 +291,7 @@ public final class DropInAudioEngine: DropInAudio, @unchecked Sendable {
     /// One captured buffer, converted and cut into whole frames.
     ///
     /// Nil while muted: Android drops the frames rather than sending silence
-    /// (`DropinCallClient.kt:205`), and the held remainder goes with them so
+    /// (`CallAudio.kt:100`), and the held remainder goes with them so
     /// that unmuting cannot send a frame half of which is from before the
     /// mute.
     private func captured(_ buffer: AVAudioPCMBuffer, into wire: AVAudioFormat) -> [Data]? {
