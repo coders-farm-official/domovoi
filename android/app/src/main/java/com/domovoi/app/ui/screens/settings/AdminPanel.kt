@@ -1,5 +1,6 @@
 package com.domovoi.app.ui.screens.settings
 
+import com.domovoi.app.ui.screens.photos.signOutByChoice
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -186,7 +187,7 @@ internal fun AdminPanel() {
                                         perform { (app.admin.keepToday(adminLabel()) as? AdminSession.Keep.Refused)?.reason }
                                     }) { Text("keep admin today", color = Domovoi.colors.brand) }
                                 }
-                                TextButton(enabled = !busy, onClick = { perform { app.admin.signOut(); null } }) {
+                                TextButton(enabled = !busy, onClick = { perform { signOutByChoice(app.houseNotice) { app.admin.signOut() }; null } }) {
                                     Text("sign out", color = Domovoi.colors.fgMuted)
                                 }
                             }
@@ -194,7 +195,7 @@ internal fun AdminPanel() {
                                 TextButton(enabled = !busy, onClick = {
                                     perform { (app.admin.resume() as? AdminSession.SignIn.Refused)?.reason }
                                 }) { Text("go on as admin", color = Domovoi.colors.brand) }
-                                TextButton(enabled = !busy, onClick = { perform { app.admin.signOut(); null } }) {
+                                TextButton(enabled = !busy, onClick = { perform { signOutByChoice(app.houseNotice) { app.admin.signOut() }; null } }) {
                                     Text("sign out", color = Domovoi.colors.fgMuted)
                                 }
                             }

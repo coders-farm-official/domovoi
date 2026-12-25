@@ -90,4 +90,15 @@ class HeldAnnouncementsTest {
         assertEquals(HeldAnnouncements.MAX_LINES, h.waiting(here).size)
         assertEquals("r50", h.waiting(here).last())
     }
+
+    /** A shared tablet: the next person isn't told about the last one's. */
+    @Test fun aNoticeIsForThePersonWhoSentTheAnnouncement() {
+        val h = held()
+        h.add(here, listOf("a"), owner = 3)
+        h.apply(listOf(HeldAnswer("a", "not_said", unsaid)))
+        assertNull(h.notice(h.lines.value, here, 4))
+        assertNull(h.notice(h.lines.value, here, null))
+        assertEquals(unsaid, h.notice(h.lines.value, here, 3)?.notice)
+        assertEquals(unsaid, held().let { it.notice(it.lines.value, here, 3)?.notice })
+    }
 }

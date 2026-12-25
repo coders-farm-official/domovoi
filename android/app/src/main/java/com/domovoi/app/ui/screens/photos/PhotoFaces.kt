@@ -1,5 +1,6 @@
 package com.domovoi.app.ui.screens.photos
 
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -141,8 +142,10 @@ internal fun PeopleOverview(
     status: FacesStatus?,
     same: SamePerson,
 ) {
-    val suggestions = rememberApi("faces-suggestions", eventTypes = setOf("media_understanding.changed")) {
-        it.api.get(SUGGESTIONS_PATH).decode<FaceSuggestions>()
+    // A house before 1.6.2 has no "same person?" to ask about.
+    val asks = LocalServerCrops.current == true
+    val suggestions = rememberApi("faces-suggestions", asks, eventTypes = setOf("media_understanding.changed")) {
+        if (asks) it.api.get(SUGGESTIONS_PATH).decode<FaceSuggestions>() else null
     }
     var more by rememberSaveable { mutableStateOf(false) }
     val data = rememberApi("faces-people", more, eventTypes = setOf("media_understanding.changed")) {
@@ -215,14 +218,18 @@ private fun SameSaid(same: SamePerson, changed: () -> Unit) {
 /** One "same person?" pair (FacesSameCard). */
 @Composable
 private fun SamePair(pair: FaceSuggestion, same: SamePerson, changed: () -> Unit) {
+    var first by remember(pair.key) { mutableStateOf(false) }
+    var second by remember(pair.key) { mutableStateOf(false) }
+    // Nobody answers about a face they can't see.
+    val seen = first && second
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FaceCropImage(pair.into.cover, 96.dp)
-            FaceCropImage(pair.other.cover, 96.dp)
+            FaceCropImage(pair.into.cover, 96.dp, onShown = { first = it })
+            FaceCropImage(pair.other.cover, 96.dp, onShown = { second = it })
         }
         FlowRow2 {
-            Button(enabled = !same.busy, onClick = { same.yes(pair, changed) }) { Text(SAME_YES) }
-            OutlinedButton(enabled = !same.busy && notSameBody(pair) != null, onClick = { same.no(pair, changed) }) {
+            Button(enabled = !same.busy && seen, onClick = { same.yes(pair, changed) }) { Text(SAME_YES) }
+            OutlinedButton(enabled = !same.busy && seen && notSameBody(pair) != null, onClick = { same.no(pair, changed) }) {
                 Text(SAME_NO, color = Domovoi.colors.fg)
             }
         }
@@ -356,16 +363,17 @@ internal fun PersonPage(
             full("check-h") { CardHead("to check", "faces Domovoi thinks are $name") }
             items(toCheck, key = { "f${it.face_id}" }, span = { GridItemSpan(maxLineSpan) }) { f ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FaceCropImage(f, 72.dp)
+                    var seen by remember(f.face_id) { mutableStateOf(false) }
+                    FaceCropImage(f, 72.dp, onShown = { seen = it })
                     Column(Modifier.weight(1f)) {
                         Muted(faceLabel(f))
                         FlowRow2 {
-                            Button(enabled = !busy, onClick = {
+                            Button(enabled = !busy && seen, onClick = {
                                 act("confirmed: $name", asAdmin = false) { h, srv ->
                                     app.api.post("/api/faces/face/${f.face_id}/confirm", buildJsonObject { put("person_id", personId) }, h, onlyTo = srv)
                                 }
                             }) { Text("yes, $name") }
-                            OutlinedButton(enabled = !busy, onClick = {
+                            OutlinedButton(enabled = !busy && seen, onClick = {
                                 act("taken off", asAdmin = false) { h, srv ->
                                     app.api.post("/api/faces/face/${f.face_id}/not-this-person", null, h, onlyTo = srv)
                                 }
@@ -419,7 +427,7 @@ internal fun PersonPage(
                         if (out != null) {
                             crops?.clear()
                             val notice = noticeFrom(out)
-                            if (notice != null) app.houseNotice.value = HouseNotice(ask.key, notice) else toast("face forgotten")
+                            if (notice != null) app.houseNotice.value = HouseNotice(ask.key.server, NoticeFor.Asker(ask.key.generation), notice) else toast("face forgotten")
                             onGone()
                         } else {
                             // A 409 carries a warning this page didn't have yet: read People again.
@@ -451,6 +459,9 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
         }
     }
     var typed by rememberSaveable(groupId) { mutableStateOf("") }
+    // The faces on screen: naming or hiding the group waits for one.
+    val drawn = remember(groupId) { mutableStateMapOf<Long, Boolean>() }
+    val crops = LocalFaceCrops.current
     var busy by remember { mutableStateOf(false) }
 
     fun act(said: String?, after: (JsonElement) -> Unit = { tick++ }, send: suspend (Map<String, String>, String) -> JsonElement) {
@@ -464,6 +475,8 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
     }
 
     val g = group.data
+    // A face of the group as it is now, its picture still held.
+    val anyDrawn = g?.faces.orEmpty().any { drawn[it.face_id] == true && (it.kind == "video" || crops?.picture(it.face_id) != null) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(120.dp),
         contentPadding = PaddingValues(16.dp),
@@ -489,7 +502,7 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
-                            Button(enabled = !busy && typed.isNotBlank(), onClick = {
+                            Button(enabled = !busy && typed.isNotBlank() && anyDrawn, onClick = {
                                 val body = nameBody(typed, people.data.orEmpty()) ?: return@Button
                                 act("named", after = { out ->
                                     runCatching { out.decode<NamedGroup>().person_id }.getOrNull()?.let(onPerson) ?: onGone()
@@ -502,7 +515,7 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
                         if (known.isNotEmpty()) FlowRow2 {
                             known.forEach { p -> AssistChip(onClick = { typed = p.name }, label = { Text(p.name) }) }
                         }
-                        OutlinedButton(enabled = !busy, onClick = {
+                        OutlinedButton(enabled = !busy && anyDrawn, onClick = {
                             act("hidden", after = { onGone() }) { h, srv ->
                                 app.api.post("/api/faces/groups/$groupId/hide", buildJsonObject { put("hidden", true) }, h, onlyTo = srv)
                             }
@@ -511,10 +524,10 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
                 }
                 items(g.faces, key = { "f${it.face_id}" }) { f ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FaceCropImage(f, 96.dp)
+                        FaceCropImage(f, 96.dp, onShown = { drawn[f.face_id] = it })
                         Text(faceLabel(f), style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgMuted,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        TextButton(enabled = !busy, onClick = {
+                        TextButton(enabled = !busy && drawn[f.face_id] == true, onClick = {
                             act("taken out of this group") { h, srv ->
                                 app.api.post("/api/faces/split", buildJsonObject {
                                     put("face_ids", buildJsonArray { add(JsonPrimitive(f.face_id)) })

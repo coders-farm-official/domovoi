@@ -220,11 +220,21 @@ class PlayerController(
         val queued = queueServer
         if (queued != null && queued.isSameServer(to)) {
             queueServer = queued.merge(to)
+            followCast(before, to)
             return
         }
         val leaving = (queued != null) || (before != null && !before.isSameServer(to))
-        if (!leaving) return
+        if (!leaving) return followCast(before, to)
         dropServerMedia()
+    }
+
+    /** The same house at another address: its room is watched and controlled
+     *  there from now on. */
+    private fun followCast(before: ServerScope?, to: ServerScope) {
+        val room = (_target.value as? PlayTarget.Room)?.roomId ?: return
+        if (before == null || !before.isSameServer(to)) return
+        val now = api.baseUrl
+        if (now.isNotBlank() && castServer.isNotBlank() && now != castServer) startRemotePoll(room, now)
     }
 
     /**
@@ -1077,8 +1087,9 @@ class PlayerController(
     private fun roomAction(action: String, roomId: String) {
         // A reading asked before the press says nothing about after it.
         dropReadingsAsked()
+        val server = castHouse()
         scope.launch(Dispatchers.IO) {
-            runCatching { api.post(roomActionPath(action, roomId)) }
+            runCatching { api.post(roomActionPath(action, roomId), onlyTo = server) }
             rereadRoom(roomId)
         }
     }
@@ -1124,6 +1135,9 @@ class PlayerController(
     fun roomArtworkUrl(remote: RemoteNowPlaying?): String? =
         CoverArt.sized(CoverArt.model(roomCoverPath(_queue.value, remote), api::absolute), CoverSize.XL)
 
+    /** The server a room call of the cast goes to, and only it. */
+    private fun castHouse(): String? = castServer.ifBlank { null }
+
     /**
      * The same, waited for: whether the room DID it. A non-2xx is a no —
      * since 2026-10-01 the core answers a control its player never got with
@@ -1131,8 +1145,8 @@ class PlayerController(
      * with "I couldn't reach the music player." and every hand-off took the
      * room for paused — and so is a 2xx that says `ok: false`.
      */
-    private suspend fun roomActionNow(action: String, roomId: String): Boolean = runCatching {
-        val answer = api.post(roomActionPath(action, roomId))
+    private suspend fun roomActionNow(action: String, roomId: String, server: String? = castHouse()): Boolean = runCatching {
+        val answer = api.post(roomActionPath(action, roomId), onlyTo = server)
         (answer as? JsonObject)?.get("ok")?.jsonPrimitive?.booleanOrNull != false
     }.getOrDefault(false)
 
@@ -1148,8 +1162,9 @@ class PlayerController(
         remotePollJob = null
         _remote.value = null
         _target.value = PlayTarget.Local
+        val server = castHouse()
         scope.launch(Dispatchers.IO) {
-            val paused = roomActionNow("pause", room)
+            val paused = roomActionNow("pause", room, server)
             onLeft?.invoke(room, paused)
         }
         return room
@@ -1225,8 +1240,10 @@ class PlayerController(
 
     private suspend fun castToRoom(roomId: String, gen: Int): CastOutcome {
         val from = (_target.value as? PlayTarget.Room)?.roomId
+        // The room being left is on the server its cast went to.
+        val leftOn = castHouse()
         if (from != null) {
-            readRoom(from)?.let { _remote.value = it }
+            readRoom(from, onlyTo = leftOn)?.let { _remote.value = it }
             if (playHereGen.get() != gen) return CastOutcome.Superseded(roomId)
         }
         val plan = castPlan()
@@ -1238,11 +1255,13 @@ class PlayerController(
             exoPlayer.playWhenReady &&
                 exoPlayer.playbackState != Player.STATE_ENDED && exoPlayer.playbackState != Player.STATE_IDLE
         }
+        // Where this cast goes ([sendCast] reads the same), for its undoing.
+        val sentTo = api.baseUrl
         if (!sendCast(roomId, plan, startPaused = !playing, gen = gen)) {
-            return CastOutcome.Superseded(roomId, sent = true, undone = roomActionNow("pause", roomId))
+            return CastOutcome.Superseded(roomId, sent = true, undone = roomActionNow("pause", roomId, sentTo))
         }
         val left = from?.takeIf { it != roomId } ?: return CastOutcome.ToRoom(plan, roomId, paused = !playing)
-        return CastOutcome.ToRoom(plan, roomId, left, leftPaused = roomActionNow("pause", left), paused = !playing)
+        return CastOutcome.ToRoom(plan, roomId, left, leftPaused = roomActionNow("pause", left, leftOn), paused = !playing)
     }
 
     /**
@@ -1282,9 +1301,10 @@ class PlayerController(
         val room = (_target.value as? PlayTarget.Room)?.roomId
             ?: return CastOutcome.Here(left = null, playing = exoPlayer.isPlaying)
         // Where the room is now; the last poll's reading if that fails.
-        val reading = readRoom(room) ?: _remote.value?.takeIf { it.roomId == room }
+        val server = castHouse()
+        val reading = readRoom(room, onlyTo = server) ?: _remote.value?.takeIf { it.roomId == room }
         val wasPlaying = reading?.state == "play"
-        val paused = roomActionNow("pause", room)
+        val paused = roomActionNow("pause", room, server)
         if (playHereGen.get() != gen) return CastOutcome.Superseded(null)
         remotePollJob?.cancel()
         remotePollJob = null

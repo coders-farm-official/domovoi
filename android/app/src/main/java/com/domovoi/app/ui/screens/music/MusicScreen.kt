@@ -185,8 +185,10 @@ fun MusicScreen() {
 
     // ── Room transport ────────────────────────────────────────────────
     fun roomCtl(action: String, room: String, failLabel: String) {
+        // The room is on the server it was shown from.
+        val house = app.prefs.serverUrl.value
         scope.launchAction(
-            action = { app.api.post(roomActionPath(action, room)) },
+            action = { app.api.post(roomActionPath(action, room), onlyTo = house) },
             onSuccess = {
                 nowPlaying.refresh()
                 app.player.rereadRoom(room)

@@ -182,6 +182,30 @@ class PlayerServerSwitchTest {
         assertEquals("the new server heard about the old one's room", emptyList<String>(), logB.toList())
     }
 
+    /** The address has moved and the app hasn't been told yet: a press, and
+     *  coming back to this phone, send the new server nothing. */
+    @Test fun aCastsRoomCallsGoOnlyToTheServerItWentTo() {
+        playingFromTheBeelink()
+        runBlocking { player.castTo("office") }
+        connectedTo = serverB
+
+        player.toggle()
+        runBlocking { player.castTo(null) }
+
+        Thread.sleep(500)
+        assertEquals("the new server was sent the old one's room", emptyList<String>(), logB.toList())
+    }
+
+    @Test fun aCastFollowsTheSameServerToAnotherAddress() {
+        playingFromTheBeelink()
+        runBlocking { player.castTo("office") }
+
+        connect(serverB, scopeOf(serverB, "SHA256:beelink"))
+        runBlocking { player.castTo(null) }
+
+        assertTrue("$logB", logB.any { it.startsWith("POST /api/music/pause/office") })
+    }
+
     @Test fun forgettingTheServerClearsItsMediaToo() {
         playingFromTheBeelink()
         connect(serverA, ServerScope.NONE)

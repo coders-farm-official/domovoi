@@ -29,6 +29,8 @@ data class HeldLine(
     val fingerprint: String? = null,
     val sentAt: Long,
     val notice: String? = null,
+    /** Whose phone this was when it was sent: only they are told. */
+    val owner: Long? = null,
 ) {
     fun isFrom(server: ServerScope): Boolean = ServerScope(address, fingerprint).isSameServer(server)
 }
@@ -60,11 +62,11 @@ class HeldAnnouncements(
     /** The refs an announce to [server] answered with (none from an older
      *  server). */
     @Synchronized
-    fun add(server: ServerScope, refs: Collection<String>) {
+    fun add(server: ServerScope, refs: Collection<String>, owner: Long? = null) {
         val at = now()
         val fresh = refs.filter { it.isNotBlank() && it.length <= MAX_REF_LENGTH }
             .distinct()
-            .map { HeldLine(it, server.address, server.fingerprint, at) }
+            .map { HeldLine(it, server.address, server.fingerprint, at, owner = owner) }
         if (fresh.isEmpty()) return
         set((_lines.value.filterNot { old -> fresh.any { it.ref == old.ref } } + fresh).takeLast(MAX_LINES))
     }
@@ -82,9 +84,9 @@ class HeldAnnouncements(
     fun keepAsking(server: ServerScope): Boolean =
         _lines.value.any { it.notice == null && it.isFrom(server) && now() - it.sentAt < ASK_FOR_MS }
 
-    /** The oldest of [server]'s notices not yet dismissed. */
-    fun notice(lines: List<HeldLine>, server: ServerScope): HeldLine? =
-        lines.firstOrNull { it.notice != null && it.isFrom(server) }
+    /** The oldest of [server]'s notices for [owner] not yet dismissed. */
+    fun notice(lines: List<HeldLine>, server: ServerScope, owner: Long? = null): HeldLine? =
+        lines.firstOrNull { it.notice != null && it.owner == owner && it.isFrom(server) }
 
     fun dismiss(ref: String) = synchronized(this) { set(_lines.value.filterNot { it.ref == ref }) }
 

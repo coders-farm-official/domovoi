@@ -1,5 +1,8 @@
 package com.domovoi.app.ui.screens.photos
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -98,6 +101,7 @@ internal fun Thumb(
     modifier: Modifier = Modifier,
     size: String = "m",
     contentScale: ContentScale = ContentScale.Crop,
+    onShown: (Boolean) -> Unit = {},
 ) {
     val app = LocalApp.current
     val context = LocalContext.current
@@ -129,8 +133,8 @@ internal fun Thumb(
             model = request,
             contentDescription = null,
             contentScale = contentScale,
-            onError = { waiting = true },
-            onSuccess = { waiting = false },
+            onError = { waiting = true; onShown(false) },
+            onSuccess = { waiting = false; onShown(true) },
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -234,31 +238,64 @@ internal fun decodeFace(bytes: ByteArray): ImageBitmap? {
 /** The server makes them 192 across: more is not a face picture. */
 private const val FACE_EDGE_MAX = 256
 
+/** Whether the house serves face pictures ([serverCrops]); null: not said yet. */
+internal val LocalServerCrops = compositionLocalOf<Boolean?> { null }
+
+private const val PHOTO_THUMB_MAX_BYTES = 4L * 1024 * 1024
+private const val PHOTO_THUMB_EDGE_MAX = 2048
+private const val CUT_EDGE = 192
+
+/** One face cut out of its photo's thumbnail, as small as the server's own. */
+internal fun cutFace(bytes: ByteArray, box: List<Double>): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth !in 1..PHOTO_THUMB_EDGE_MAX || bounds.outHeight !in 1..PHOTO_THUMB_EDGE_MAX) return null
+    val photo = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    val (x, y, w, h) = faceRegion(box, photo.width, photo.height).toList()
+    val face = Bitmap.createBitmap(photo, x, y, w, h)
+    return Bitmap.createScaledBitmap(face, CUT_EDGE, CUT_EDGE, true).asImageBitmap()
+}
+
 /**
- * One face: the server's own square picture of it (held in memory only,
- * [FaceCrops]); a face in a video shows the video's poster (no frame to cut
- * from). [face] null: an empty square while the face is read.
+ * One face, held in memory only ([FaceCrops]): the server's own square
+ * picture of it, or cut from the photo's thumbnail on a house without that
+ * ([LocalServerCrops]). A face in a video shows the video's poster (no frame
+ * to cut from; the dashboard shows the same). [face] null: an empty square
+ * while the face is read. [onShown]: whether that picture is on screen, which
+ * anything that answers about this face waits for.
  */
 @Composable
-internal fun FaceCropImage(face: FaceRow?, size: Dp, modifier: Modifier = Modifier) {
+internal fun FaceCropImage(face: FaceRow?, size: Dp, modifier: Modifier = Modifier, onShown: (Boolean) -> Unit = {}) {
     Box(
         modifier.size(size).clip(RoundedCornerShape(size / 2)).background(Domovoi.colors.sunken)
             .semantics { contentDescription = "a face" },
     ) {
         if (face == null) return@Box
         if (face.kind == "video") {
-            Thumb(face.library_id, face.rel_path, video = true, modifier = Modifier.fillMaxSize())
+            Thumb(face.library_id, face.rel_path, video = true, modifier = Modifier.fillMaxSize(), onShown = onShown)
             return@Box
         }
+        val app = LocalApp.current
         val crops = LocalFaceCrops.current ?: return@Box
+        val serverCrops = LocalServerCrops.current
         val id = face.face_id
-        val ready = LocalThumbReady.current[faceIdent(id)] ?: 0
+        val ask = serverCrops?.let { faceAsk(face, it) }
+        val ready = ask?.let { LocalThumbReady.current[it.ident] } ?: 0
         // Asked again after a drop: by then nothing is known of this face.
         val known = crops.knows(id)
-        LaunchedEffect(id, ready, known, crops.epoch) { crops.want(id, ready) }
+        LaunchedEffect(id, ask, ready, known, crops.epoch) {
+            if (ask == null) return@LaunchedEffect
+            if (!ask.cut) crops.want(id, ready)
+            else crops.want(id, ready) { at ->
+                app.api.picture(ask.path, onlyTo = at, maxBytes = PHOTO_THUMB_MAX_BYTES)
+                    ?.let { withContext(Dispatchers.Default) { cutFace(it, face.box) } }
+            }
+        }
         val picture = crops.picture(id)
+        val shown = picture != null
+        LaunchedEffect(shown) { onShown(shown) }
         if (picture != null) {
-            Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Image(picture, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
         } else {
             Icon(
                 Icons.Outlined.Image, contentDescription = null, tint = Domovoi.colors.fgFaint,
