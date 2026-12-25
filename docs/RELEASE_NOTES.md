@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android: see the lyrics while listening along** (next Android app <!-- manual: phone-music -->
+  release). The "Listening along with…" bar has a **Lyrics** button that shows
+  the words of the room's song, moving line by line with what your phone is
+  playing, and following it to the next song.
 * **Mute in Android room mode now stops the very last bit of sound** (next <!-- manual: none (a timing fix; Mute works as before) -->
   Android app release). Tapping Mute could still send about one thirtieth of
   a second more from the microphone. Now nothing more is picked up and sent
