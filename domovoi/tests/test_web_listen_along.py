@@ -449,7 +449,7 @@ def test_lyrics_follow_the_rooms_clock_as_heard_here(results):
     r = results["lyrics_follow_what_is_heard"]
     assert r["first"]["np"]["elapsed_sec"] == 38 and r["first"]["measured"] is True
     assert r["first"]["np"]["track_id"] == 7 and r["first"]["np"]["room_id"] == "kitchen"
-    assert r["paused"] == 40 and r["unmeasured"] == [40, False]
+    assert r["paused"] == 40 and r["unmeasured"] == [40, True]
 
 
 def test_the_lyrics_are_the_rooms_song_never_this_browsers(results):

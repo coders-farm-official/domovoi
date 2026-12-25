@@ -748,6 +748,8 @@ const _laController = (hooks) => {
   let lastBeat = 0;
   let lastHeard = 0;       // the last answer that said "listening"
   let beating = 0;         // when the heartbeat in flight was sent
+  let asked = 0;           // room readings are numbered; an older one that
+  let shown = 0;           // answers late is dropped
   let beatMs = LA_HEARTBEAT_SEC * 1000;
   let rejoined = false;
   let lastJump = 0;
@@ -876,7 +878,7 @@ const _laController = (hooks) => {
       listeners: a.listeners || s.listeners,
     });
     // The music moved to another room's player: play that one's stream.
-    if (moved) { clearRetry(); open(url); }
+    if (moved) { clearRetry(); open(url); readRoom(); }
   };
   const beat = () => {
     if (!s || s.phase !== 'on' || (beating && Date.now() - beating < LA_BEAT_GIVEN_UP_MS)) {
@@ -930,8 +932,10 @@ const _laController = (hooks) => {
     if (!s || s.phase !== 'on') return Promise.resolve();
     const mine = gen;
     const host = s.host;
+    const n = ++asked;
     return apiGet('/api/music/now-playing').then((rows) => {
-      if (mine !== gen || !s || s.host !== host) return;
+      if (mine !== gen || !s || s.host !== host || n < shown) return;
+      shown = n;
       const np = (rows || []).find((r) => r && r.room_id === host);
       if (!np) return;
       // Stopped: the house says so, and why, on the heartbeat.
@@ -945,7 +949,7 @@ const _laController = (hooks) => {
           elapsed_sec: (Number(np.elapsed_sec) || 0) - (behind || 0),
           duration_sec: (np.song && np.song.duration_sec) || null, readAt: _roomClock(),
         },
-        measured: behind != null,
+        measured: s.measured || behind != null,
         state: np.state,
         title: (np.song && np.song.title) || null,
         artist: (np.song && np.song.artist) || null,
