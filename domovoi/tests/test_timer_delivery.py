@@ -1129,21 +1129,24 @@ async def test_busy_room_real_session_waits_out_the_reply_and_its_playback(stub_
     garage._response_task = asyncio.create_task(reply_done.wait())
     ledger.due.append(due(1, "garage"))
     await d.tick()
-    await asyncio.sleep(0.1)
+    await _until(lambda: ledger.row(-1, "garage")["detail"] == "responding")
     assert ws.frames == []
-    assert ledger.row(-1, "garage")["detail"] == "responding"
 
     # The reply streams 0.3 s of audio and ends; the announcement must come
     # after its playback, never interleaved with it.
     await garage._safe_send_text({"type": "response_start", "text": "It's ten."})
     await ws.send_bytes(b"\x00" * 9600)
+    # The speaker is busy until this test says the audio has played out: a
+    # real 0.3 s could be over before a loaded runner looked.
     garage._note_audio_sent(9600, 16_000)
+    garage._playout_until += 600
     await garage._safe_send_text(
         {"type": "response_end", "interrupted": False, "expect_followup": False})
     reply_done.set()
-    await asyncio.sleep(0.1)
+    await _until(lambda: ledger.row(-1, "garage")["detail"] in ("playing", "settling"))
     assert ws.spoken() == ["It's ten."]
     assert garage.announce_block()[0] in ("playing", "settling")
+    garage._playout_until -= 600          # played out
 
     await _until(lambda: ledger.row(-1, "garage")["outcome"] == "spoken")
     assert ws.spoken() == ["It's ten.", "Your 10 minute timer is done."]
