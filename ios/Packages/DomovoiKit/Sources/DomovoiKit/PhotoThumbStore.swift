@@ -79,6 +79,10 @@ public final class PhotoThumbStore {
     private var faceProbing = false
     var isProbingFaces: Bool { faceProbing }
     private let faceProbe: (@Sendable () async -> FaceCropSupport)?
+    /// What the house's `api_features` says of `face_thumbs`: true, false, or
+    /// nil when it has no list (then the probe decides, as at every house
+    /// before the list).
+    private let faceFlag: (@Sendable () -> Bool?)?
 
     private let fetch: @Sendable (String) async throws -> Data
 
@@ -86,9 +90,11 @@ public final class PhotoThumbStore {
     ///   (``PhotosRules/faceCropSupport(afterStatus:)``). Nil: it does (a
     ///   store with no house to ask, as in a test of the cache alone).
     public init(fetch: @Sendable @escaping (String) async throws -> Data,
-                faceProbe: (@Sendable () async -> FaceCropSupport)? = nil) {
+                faceProbe: (@Sendable () async -> FaceCropSupport)? = nil,
+                faceFlag: (@Sendable () -> Bool?)? = nil) {
         self.fetch = fetch
         self.faceProbe = faceProbe
+        self.faceFlag = faceFlag
         faceCrops = faceProbe == nil ? .server : .unknown
     }
 
@@ -96,6 +102,7 @@ public final class PhotoThumbStore {
     /// Not a pairing signal (a thumbnail never raises the pairing screen).
     public convenience init(in container: AppContainer) {
         let client = container.client
+        let features = container.houseFeatures
         self.init(fetch: { path in
             try await client.raw(method: "GET", path: path, trackPairing: false, timeout: 8)
         }, faceProbe: {
@@ -105,6 +112,8 @@ public final class PhotoThumbStore {
             } catch {
                 return PhotosRules.faceCropSupport(afterStatus: (error as? DomovoiError)?.failure?.status)
             }
+        }, faceFlag: {
+            features.has(HouseFeatures.faceThumbs)
         })
     }
 
@@ -114,6 +123,12 @@ public final class PhotoThumbStore {
     /// the next call; no face is asked for, and none is drawn, till then.
     public func settleFaceCrops() {
         guard faceCrops == .unknown, !faceProbing, let faceProbe else { return }
+        // A house with a list has said how: listed, it crops faces itself;
+        // not listed, a face is cut here. No probe either way. No list: ask.
+        if let listed = faceFlag?() {
+            faceCrops = listed ? .server : .local
+            return
+        }
         faceProbing = true
         let asked = epoch
         Task { @MainActor [weak self] in

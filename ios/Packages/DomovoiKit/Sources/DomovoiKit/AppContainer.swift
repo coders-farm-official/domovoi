@@ -537,6 +537,10 @@ public final class AppContainer: Sendable {
     /// The watch on announcements held for a call (``HeldAnnouncements``).
     public let heldAnnouncements: HeldAnnouncements
 
+    /// What this house says its code answers (`api_features`), read from the
+    /// manifest the shell already fetches (``ShellModel/refreshCapabilities()``).
+    public let houseFeatures: HouseFeatures
+
     /// When this phone last saw each room online (``RoomsSeenOnline``): in
     /// memory for the app's life, per server, so Home's "last seen" survives
     /// leaving the screen while the core is down.
@@ -709,6 +713,7 @@ public final class AppContainer: Sendable {
         }
         self.probeClient = graph.probe
         self.client = graph.app
+        self.houseFeatures = HouseFeatures(server: { store.serverURL })
         self.heldAnnouncements = HeldAnnouncements(
             client: graph.app,
             server: { store.serverURL },
@@ -984,6 +989,7 @@ public final class AppContainer: Sendable {
     /// the address to the one its last read was for, so a caller that shouts
     /// on every redraw costs nothing.
     public func serverAddressChanged() {
+        houseFeatures.dropIfMoved()
         serverObservers.fire()
     }
 

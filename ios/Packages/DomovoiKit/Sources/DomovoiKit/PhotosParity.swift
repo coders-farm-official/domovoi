@@ -469,8 +469,11 @@ public final class PhotoSameModel {
     public init(in container: AppContainer, now: @escaping @Sendable () -> Date = { Date() }) {
         self.container = container
         let client = container.client
+        let features = container.houseFeatures
         suggestions = ApiRead(in: container) {
-            try await client.get(SamePersonRules.suggestionsPath, as: FaceSuggestionsAnswer.self).suggestions
+            // A house whose list lacks `face_suggestions` answers 404: no call.
+            if features.has(HouseFeatures.faceSuggestions) == false { return [] }
+            return try await client.get(SamePersonRules.suggestionsPath, as: FaceSuggestionsAnswer.self).suggestions
         }
         caller = PhotoFacesCaller(container: container)
         self.now = now

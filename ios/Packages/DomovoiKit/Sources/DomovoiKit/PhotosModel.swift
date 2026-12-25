@@ -272,6 +272,12 @@ public final class PhotosModel {
     /// time Photos is opened.
     func settleSort() {
         guard sortSupport == .unknown, !sortProbing else { return }
+        // A house with a list has said whether it takes `sort`; no probe.
+        if let listed = container.houseFeatures.has(HouseFeatures.timelineSort) {
+            sortSupport = listed ? .supported : .absent
+            queryBox.set(sortSupported: listed, waiting: false)
+            return
+        }
         sortProbing = true
         let waits = sort == .oldest
         queryBox.set(sortSupported: false, waiting: waits)
