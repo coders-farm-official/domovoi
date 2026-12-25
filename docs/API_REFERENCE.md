@@ -996,8 +996,29 @@ next load.
 
 | Method & path | Auth | Response / purpose |
 |---|---|---|
-| `GET /api/capabilities` | Open | The live capability map (proxied view of the core registry) the sidebar's "+ add" affordances gate on. Each plugin entry carries `name`, `publisher` and the same `accent` object as `/api/plugins/manifest` (the phone apps' own screens for Coders Farm's plugins take their colour from it; a plugin adds no screens to the apps). Also `host_kind` — `linux`, `wsl`, `windows`, `darwin` or `mac` (`DOMOVOI_HOST_KIND` overrides the detection); `wsl` is a Windows install and `mac` the macOS installer's Linux VM, where Settings → Rooms explains that USB adoption and writing a card aren't available. `mac_card_helper` is `true` on a Mac whose menu-bar icon has **Prepare an SD card...** (its side.json says `"card_helper": 1`), `false` everywhere else. `features` holds `chat` (voice chat mode), `office` and `ai`: the household's AI switch (`AI_FEATURES`, Settings → Chat & AI → Models), read live from `.env`; `false` hides Chat in the app and turns the dashboard's Chat to house commands only (a notice at the top of every chat, no paperclip), and a server without the key has AI. |
+| `GET /api/capabilities` | Open | The live capability map (proxied view of the core registry) the sidebar's "+ add" affordances gate on. Each plugin entry carries `name`, `publisher` and the same `accent` object as `/api/plugins/manifest` (the phone apps' own screens for Coders Farm's plugins take their colour from it; a plugin adds no screens to the apps). Also `host_kind` — `linux`, `wsl`, `windows`, `darwin` or `mac` (`DOMOVOI_HOST_KIND` overrides the detection); `wsl` is a Windows install and `mac` the macOS installer's Linux VM, where Settings → Rooms explains that USB adoption and writing a card aren't available. `mac_card_helper` is `true` on a Mac whose menu-bar icon has **Prepare an SD card...** (its side.json says `"card_helper": 1`), `false` everywhere else. `features` holds `chat` (voice chat mode), `office` and `ai`: the household's AI switch (`AI_FEATURES`, Settings → Chat & AI → Models), read live from `.env`; `false` hides Chat in the app and turns the dashboard's Chat to house commands only (a notice at the top of every chat, no paperclip), and a server without the key has AI. `api_features` is the list of [feature flags for apps](#feature-flags-for-apps). |
+| `GET /api/capabilities/build` | **Device read** | Which build the web process runs: `{server_version, commit, channel, release, commits_since_release, modified}`. `server_version` alone is pyproject's number, which a house built from `main` between releases shares with the release. `commit` is git's short SHA, `channel` is `stable`, `main` or `other` (any other branch, never its name), `release` is `true` only for an unchanged tree at a release tag. A value git can't give is `null`. Read once, when the web process starts. |
 | `GET /api/capabilities/manual` | Open | Handler metadata + example phrases for the "What can I say?" manual page (from core `GET /v1/handlers`). |
+
+#### Feature flags for apps
+
+A released app meets houses older and newer than itself. It decides by name,
+never by version number or by probing for an error code.
+
+* `api_features` (`GET /api/capabilities`): web routes, parameters and fields.
+* `ready.features` (room socket): what the core does on that socket.
+
+A flag means "this house's code answers this", not "it is switched on" or
+"there is data": the route may still say the feature is off, or return nothing.
+No flag depends on a setting. **A missing `api_features` (1.6.1 and older)
+means none of them**: keep the app's behaviour for 1.6.1.
+
+`features` is something else (a name → true/false map of household switches).
+
+The names and what each covers are in `domovoi/feature_flags.py`. **Adding a
+feature an app can see: add its flag there, in the same change.** A test fails
+for a new web route or query parameter with no flag. Never rename or remove a
+flag while its feature exists.
 
 ### 3.4 Acquisitions
 
