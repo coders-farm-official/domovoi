@@ -9,6 +9,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
+  this browser?**, a signed-in admin who typed their name could be told the
+  browser "can't prove which it is" and to sign in as admin, which they had.
+  Now "add me" creates the person and makes that browser theirs at once, and
+  picking a name does the same. A house with nobody yet opens the name box
+  straight away. Someone who isn't signed in gets a **sign in as admin**
+  button beside the explanation.
+
 * **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
   satellite, **Controls**: an admin sees **Last problem** (when, and in plain
   words what the server told it went wrong), with earlier problems and
