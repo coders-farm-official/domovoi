@@ -1020,7 +1020,11 @@ def _picked_for_this_message(override: str | None, agreed_pick: bool) -> bool:
     admin agrees to those, on the Models page)."""
     if not agreed_pick or not override:
         return False
-    return override not in {llm_endpoint.model(r) for r in ("qa", "tool", "vision")}
+
+    def named(model: str) -> str:  # Ollama's "x" is its "x:latest"
+        return model.strip().lower().removesuffix(":latest")
+
+    return named(override) not in {named(llm_endpoint.model(r)) for r in ("qa", "tool", "vision")}
 
 
 async def _thread_has_attachments(thread_id: int) -> bool:

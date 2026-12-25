@@ -560,6 +560,8 @@ def test_a_persons_agreement_covers_only_their_own_pick(monkeypatch) -> None:
 
     monkeypatch.setattr(settings, "ollama_model", CLOUD)
     assert not chat._picked_for_this_message(CLOUD, True)  # the house's own
+    monkeypatch.setattr(settings, "ollama_tool_model", "fast")
+    assert not chat._picked_for_this_message("fast:latest", True)
     assert not chat._picked_for_this_message(None, True)
     assert not chat._picked_for_this_message("other:120b-cloud", False)
     assert chat._picked_for_this_message("other:120b-cloud", True)
