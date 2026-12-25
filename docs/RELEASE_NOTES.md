@@ -9,6 +9,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Upgrade every room satellite when you update the house.** <!-- manual: updates, rooms -->
+  **Update Domovoi** on **Settings → About & updates** now has a ticked box,
+  **Also upgrade the room satellites**. The house updates first, then each
+  room, one at a time; if the house update fails, no satellite is touched. The
+  same card offers **Upgrade all satellites** whenever one is behind, and says
+  how each room went. You'll see the box from the update after this one; right
+  after getting this release, use the button.
+
 * **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
   this browser?**, a signed-in admin who typed their name could be told the
   browser "can't prove which it is" and to sign in as admin, which they had.

@@ -1,0 +1,541 @@
+"""Upgrade all satellites (domovoi/satellite_update_all.py).
+
+The owner, 2026-12-25: "If they choose yes, we need to be sure to update
+core/house then the sats." Pinned here: no satellite is asked to upgrade
+before the house is healthy on the new version, and none at all after an
+update that failed or rolled back. Also: one satellite at a time, the busy
+ones wait, one run at a time, and a failure doesn't end it (two in a row
+do).
+
+Fakes throughout; the two ``requires_db`` tests run the real SQL.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from domovoi import git_version, self_restart
+from domovoi import satellite_update_all as ua
+from domovoi import satellite_upgrades as su
+from domovoi.tests.conftest import requires_db
+
+NEW = "new1234"
+OLD = "old1234"
+TARGET = "a" * 40
+
+
+class _Sat:
+    """A live satellite session, as much of one as the run looks at."""
+
+    def __init__(self, sid: str, *, room: str | None = None, code_sync: bool = True) -> None:
+        self.satellite_id = sid
+        self.room_id = room or sid
+        self.abilities = SimpleNamespace(allows=lambda a: code_sync if a == "code_sync" else True)
+        self.block: str | None = None
+        self.conversational_mode = False
+        self.music_started: list[str] = []
+
+    def announce_block(self):
+        return (self.block, True) if self.block else None
+
+    async def start_music(self, url: str) -> None:
+        self.music_started.append(url)
+
+
+class _House:
+    """The core around the run: satellites, their versions, and an upgrade
+    that answers the way each satellite is told to (``comes_back``)."""
+
+    def __init__(self, *sats: str) -> None:
+        self.state = SimpleNamespace(
+            satellite_synced_sha={}, satellite_upgrades={}, active_sessions={},
+            resumable_music={}, music_paused_by_person=set())
+        self.app = SimpleNamespace(state=self.state)
+        self.rows: list[dict] = []
+        self.live: dict[str, _Sat] = {}
+        self.asked: list[str] = []
+        self.most_at_once = 0
+        self.comes_back: dict[str, str] = {}    # done (default) | rolled_back | silent | refused | frozen
+        self.sha: str | None = NEW
+        self.stored: dict = {}
+        for sid in sats:
+            self.add(sid)
+
+    def add(self, sid: str, *, version: str | None = OLD, connected: bool = True,
+            code_sync: bool = True, seen: bool = True) -> "_Sat | None":
+        self.rows.append({"satellite_id": sid, "room_id": sid, "name": None,
+                          "room_name": sid.title(), "board": None, "seen": seen})
+        if not connected:
+            return None
+        sat = self.live[sid] = _Sat(sid, code_sync=code_sync)
+        self.state.active_sessions[sid] = sat
+        if version is not None:
+            self.state.satellite_synced_sha[sid] = version
+        return sat
+
+    async def upgrade(self, sid: str) -> dict:
+        how = self.comes_back.get(sid, "done")
+        if how == "frozen":
+            raise HTTPException(status_code=423, detail="frozen")
+        if how == "refused":
+            raise HTTPException(status_code=502, detail="couldn't reach the room device")
+        self.asked.append(sid)
+        table = self.state.satellite_upgrades
+        running = [k for k in table if su.running(table, k, _now())]
+        self.most_at_once = max(self.most_at_once, len(running) + 1)
+        su.start(table, sid, expected_sha=self.sha, from_sha=OLD, now=_now(),
+                 window=0.05 if how == "silent" else 60.0)
+        if how != "silent":
+            loop = asyncio.get_running_loop()
+
+            def back() -> None:
+                version = self.sha if how == "done" else OLD
+                self.state.satellite_synced_sha[sid] = version
+                su.on_hello(table, sid, version, _now())
+
+            loop.call_later(0.01, back)
+        return {"requested": True}
+
+    def manager(self) -> ua.UpdateAll:
+        m = ua.UpdateAll(self.app, upgrade=self.upgrade, live=self.live.get)
+
+        async def house_sha(cached=False):
+            return self.sha
+
+        async def rows():
+            return list(self.rows)
+
+        async def load():
+            return self.stored
+
+        async def save(value):
+            self.stored = value
+
+        async def pulled():
+            return TARGET
+
+        m.house_sha, m.load_rows, m.load, m.save, m.pulled_target = house_sha, rows, load, save, pulled
+        m.is_newer = lambda have, server: have == "newer99"
+        m.poll_sec = 0.005
+        m.settle_wait_sec = 0.02
+        m.retry_wait_sec = 0.1
+        m.reconnect_wait_sec = 0.05
+        m.house_wait_sec = 5
+        return m
+
+
+def _now() -> float:
+    import time
+
+    return time.time()
+
+
+async def _finish(m: ua.UpdateAll) -> dict:
+    await asyncio.wait_for(m._task, 5)
+    return (await m._read())["run"]
+
+
+def _results(run: dict) -> dict[str, tuple[str, str | None]]:
+    return {i["satellite_id"]: (i["state"], i["reason"]) for i in run["items"]}
+
+
+# ─── a run ────────────────────────────────────────────────────────────────
+
+
+async def test_every_satellite_that_is_behind_one_at_a_time() -> None:
+    house = _House("kitchen", "office", "den")
+    house.add("hall", version=NEW)                       # current
+    house.add("attic", connected=False)                  # offline
+    house.add("lab", version="newer99")                  # newer than the house
+    house.add("phone", code_sync=False)                  # updates from its store
+    house.add("spare", connected=False, seen=False)      # never set up
+    m = house.manager()
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen", "office", "den"]
+    assert house.most_at_once == 1
+    assert run["state"] == "done" and run["stop_reason"] is None
+    assert _results(run) == {
+        "kitchen": ("done", None), "office": ("done", None), "den": ("done", None),
+        "attic": ("skipped", "offline"), "lab": ("skipped", "newer"),
+    }
+    assert house.stored["run"] is run
+
+
+async def test_nothing_behind_is_refused_and_so_is_an_empty_house() -> None:
+    house = _House()
+    house.add("hall", version=NEW)
+    house.add("attic", connected=False)
+    with pytest.raises(ua.Refused, match="no connected satellite"):
+        await house.manager().start()
+    with pytest.raises(ua.Refused):
+        await _House().manager().start()
+    assert house.asked == []
+
+
+async def test_two_admins_pressing_make_one_run() -> None:
+    house = _House("kitchen", "office")
+    m = house.manager()
+    first, second = await asyncio.gather(m.start(), m.start(), return_exceptions=True)
+    assert isinstance(second, ua.Refused) and "already" in str(second)
+    assert first["state"] == "running"
+    await _finish(m)
+    assert house.asked == ["kitchen", "office"]
+
+
+async def test_a_house_that_is_not_settled_upgrades_nothing() -> None:
+    house = _House("kitchen")
+    house.sha = None
+    with pytest.raises(ua.Refused, match="house first"):
+        await house.manager().start()
+    assert house.asked == []
+
+
+async def test_the_house_changing_mid_run_stops_it() -> None:
+    house = _House("kitchen", "office")
+    m = house.manager()
+    real = house.upgrade
+
+    async def upgrade(sid):
+        out = await real(sid)
+        asyncio.get_running_loop().call_later(0.02, lambda: setattr(house, "sha", None))
+        return out
+
+    m._upgrade = upgrade
+    m.poll_sec = 0.05
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen"]
+    assert run["state"] == "stopped" and run["stop_reason"] == "house_changed"
+    assert _results(run)["office"] == ("skipped", "house_changed")
+
+
+@pytest.mark.parametrize("busy", ["in_call", "capturing", "responding", "recording"])
+async def test_a_busy_one_waits_and_is_tried_after_the_others(busy) -> None:
+    house = _House("kitchen", "office")
+    house.live["kitchen"].block = busy
+    m = house.manager()
+    m.retry_wait_sec = 3
+    await m.start()
+    while house.asked != ["office"]:
+        await asyncio.sleep(0.005)
+    await asyncio.sleep(0.03)
+    assert house.asked == ["office"]
+    house.live["kitchen"].block = None
+    run = await _finish(m)
+    assert house.asked == ["office", "kitchen"]
+    assert _results(run)["kitchen"] == ("done", None)
+
+
+async def test_one_that_stays_busy_is_skipped_with_the_reason() -> None:
+    house = _House("kitchen", "office")
+    house.live["kitchen"].block = "in_call"
+    m = house.manager()
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["office"]
+    assert _results(run)["kitchen"] == ("skipped", "busy_in_call")
+    assert run["state"] == "done"
+
+
+def test_what_counts_as_busy() -> None:
+    sat = _Sat("kitchen")
+    app = SimpleNamespace(state=SimpleNamespace())
+    assert ua.busy_reason(app, sat) is None
+    sat.conversational_mode = True
+    assert ua.busy_reason(app, sat) == "chat"
+    sat.conversational_mode = False
+    app.state.calls_ringing = {"kitchen": "c1"}
+    assert ua.busy_reason(app, sat) == "in_call"
+    app.state.calls_ringing = {}
+    app.state.support_sessions = SimpleNamespace(open_on=lambda *s: True)
+    assert ua.busy_reason(app, sat) == "support"
+    app.state.support_sessions = None
+    app.state.room_playout = SimpleNamespace(calibration=SimpleNamespace(_running={"kitchen"}))
+    assert ua.busy_reason(app, sat) == "tuning"
+
+
+@pytest.mark.parametrize(("how", "reason"), [
+    ("rolled_back", "rolled_back"), ("silent", "not_back"), ("refused", "refused"),
+])
+async def test_one_that_fails_is_named_and_the_others_go_on(how, reason) -> None:
+    house = _House("kitchen", "office")
+    house.comes_back["kitchen"] = how
+    m = house.manager()
+    await m.start()
+    run = await _finish(m)
+    assert _results(run) == {"kitchen": ("failed", reason), "office": ("done", None)}
+    assert run["state"] == "done"
+
+
+async def test_two_in_a_row_that_fail_leave_the_rest_alone() -> None:
+    house = _House("kitchen", "office", "den")
+    house.comes_back.update(kitchen="rolled_back", office="rolled_back")
+    m = house.manager()
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen", "office"]
+    assert run["stop_reason"] == "stopped_after_failures"
+    assert _results(run)["den"] == ("skipped", "stopped_after_failures")
+
+
+async def test_the_container_guard_stops_the_run() -> None:
+    house = _House("kitchen", "office")
+    house.comes_back["kitchen"] = "frozen"
+    m = house.manager()
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == [] and run["stop_reason"] == "frozen"
+
+
+async def test_music_playing_in_the_room_is_started_again() -> None:
+    house = _House("kitchen", "office")
+    house.state.resumable_music = {"kitchen": "http://house/kitchen", "office": "http://house/office"}
+    house.state.music_paused_by_person = {"office"}
+    m = house.manager()
+    await m.start()
+    await _finish(m)
+    assert house.live["kitchen"].music_started == ["http://house/kitchen"]
+    assert house.live["office"].music_started == []
+
+
+# ─── after a house update: the house first ────────────────────────────────
+
+
+async def test_the_choice_is_the_servers_own_target_and_can_be_withdrawn() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    assert await m.remember(True) is True
+    assert house.stored["pending"]["target"] == TARGET
+    assert house.stored["pending"]["connected"] == ["kitchen"]
+    assert (await m.status())["pending"] is True
+    assert await m.remember(False) is False
+    assert "pending" not in house.stored
+    assert house.asked == []
+
+
+async def test_nothing_to_wait_for_is_not_remembered(monkeypatch) -> None:
+    monkeypatch.setattr(git_version, "boot_sha", lambda: NEW)
+
+    async def current():
+        return NEW
+
+    monkeypatch.setattr(git_version, "current_sha", current)
+    monkeypatch.setattr(git_version, "_full_sha", lambda rev: TARGET)
+    with pytest.raises(ua.Refused):
+        await ua.pulled_target()
+    monkeypatch.setattr(git_version, "boot_sha", lambda: OLD)
+    assert await ua.pulled_target() == TARGET
+
+
+def _real_house(monkeypatch, *, boot=NEW, checkout=NEW, head=TARGET, mode="update",
+                underway=False, last=None) -> dict:
+    """The real ``house_sha`` / ``after_update_verdict`` over a scripted git
+    and update unit; change the returned dict to move time on."""
+    now = {"boot": boot, "checkout": checkout, "head": head, "underway": underway,
+           "last": {"status": "ok", "to_sha": TARGET} if last is None else last}
+
+    async def current():
+        return now["checkout"]
+
+    monkeypatch.setattr(git_version, "boot_sha", lambda: now["boot"])
+    monkeypatch.setattr(git_version, "current_sha", current)
+    monkeypatch.setattr(git_version, "_full_sha", lambda rev: now["head"])
+    monkeypatch.setattr(git_version, "read_last_update", lambda: now["last"])
+    monkeypatch.setattr(self_restart, "restart_mode", lambda: mode)
+    monkeypatch.setattr(self_restart, "underway", lambda last=None, mode=None: now["underway"])
+    return now
+
+
+async def test_the_verdict_on_an_update(monkeypatch) -> None:
+    now = _real_house(monkeypatch, underway=True)
+    assert await ua.after_update_verdict(TARGET) == "wait"
+    now["underway"] = False
+    assert await ua.after_update_verdict(TARGET) == "go"
+    now["last"] = {"status": "running", "to_sha": TARGET}
+    assert await ua.after_update_verdict(TARGET) == "wait"
+    for bad in ({"status": "rolled_back", "to_sha": TARGET}, {"status": "failed", "to_sha": TARGET},
+                {"status": "ok", "to_sha": "b" * 40}, {}):
+        now["last"] = bad
+        assert await ua.after_update_verdict(TARGET) == "failed", bad
+    now["last"] = {"status": "ok", "to_sha": TARGET}
+    now["head"] = "b" * 40                      # rolled back to the old commit
+    assert await ua.after_update_verdict(TARGET) == "failed"
+    now["head"], now["boot"] = TARGET, OLD      # not restarted onto it
+    assert await ua.after_update_verdict(TARGET) == "failed"
+
+
+async def test_no_satellite_is_asked_before_the_house_is_healthy_on_the_new_version(monkeypatch) -> None:
+    """The order, pinned: the update unit still running, then still checking
+    its health, then "ok". Only after that does the first upgrade go."""
+    house = _House("kitchen", "office")
+    house.stored = {"pending": {"target": TARGET, "at": ua._now_iso(), "connected": ["kitchen"]}}
+    now = _real_house(monkeypatch, underway=True, last={"status": "running", "to_sha": TARGET})
+    m = house.manager()
+    m.house_sha, m.verdict = ua.house_sha, ua.after_update_verdict
+    task = asyncio.create_task(m.boot())
+    await asyncio.sleep(0.05)
+    assert house.asked == []
+    now["underway"] = False                     # the unit's record still says running
+    await asyncio.sleep(0.05)
+    assert house.asked == []
+    now["last"] = {"status": "ok", "to_sha": TARGET}
+    await asyncio.wait_for(task, 5)
+    assert house.asked == ["kitchen", "office"]
+    assert "pending" not in house.stored        # used once
+    assert house.stored["run"]["source"] == "after_update"
+    await house.manager().boot()
+    assert house.asked == ["kitchen", "office"]
+
+
+@pytest.mark.parametrize("status", ["rolled_back", "failed"])
+async def test_a_failed_or_rolled_back_update_upgrades_nothing(monkeypatch, status) -> None:
+    house = _House("kitchen")
+    house.stored = {"pending": {"target": TARGET, "at": ua._now_iso(), "connected": []}}
+    _real_house(monkeypatch, boot=OLD, checkout=OLD, head="c" * 40,
+                last={"status": status, "to_sha": TARGET})
+    m = house.manager()
+    m.house_sha, m.verdict = ua.house_sha, ua.after_update_verdict
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == []
+    assert "pending" not in house.stored
+    assert house.stored["run"]["stop_reason"] == "house_update_failed"
+
+
+async def test_an_old_choice_is_dropped_unused() -> None:
+    house = _House("kitchen")
+    old = (datetime.now(timezone.utc) - timedelta(seconds=ua.PENDING_MAX_SEC + 60)).isoformat()
+    house.stored = {"pending": {"target": TARGET, "at": old, "connected": []}}
+    m = house.manager()
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == [] and house.stored["run"]["stop_reason"] == "expired"
+
+
+async def test_pressing_the_button_uses_up_a_waiting_choice() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    await m.remember(True)
+    await m.start()
+    await _finish(m)
+    assert "pending" not in house.stored and house.asked == ["kitchen"]
+
+
+async def test_an_unexpected_error_for_one_satellite_does_not_end_the_run() -> None:
+    house = _House("kitchen", "office")
+    m = house.manager()
+
+    async def upgrade(sid):
+        if sid == "kitchen":
+            raise RuntimeError("boom")
+        return await house.upgrade(sid)
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert _results(run) == {"kitchen": ("failed", "refused"), "office": ("done", None)}
+
+
+def test_only_a_commit_id_is_handed_to_git(monkeypatch) -> None:
+    asked: list = []
+    monkeypatch.setattr(git_version, "_ancestor", lambda a, b: bool(asked.append((a, b))) or True)
+    assert ua._is_newer("--output=x", "abc1234") is False and asked == []
+    assert ua._is_newer("def5678-dirty", "abc1234") is True
+    assert asked == [("abc1234", "def5678")]
+
+
+async def test_an_offline_one_is_listed_after_the_update_not_forgotten() -> None:
+    house = _House()
+    house.add("attic", connected=False)
+    house.stored = {"pending": {"target": TARGET, "at": ua._now_iso(), "connected": ["attic"]}}
+    m = house.manager()
+
+    async def go(target):
+        return "go"
+
+    m.verdict = go
+    await asyncio.wait_for(m.boot(), 5)
+    assert _results(house.stored["run"]) == {"attic": ("skipped", "offline")}
+
+
+# ─── a core restart in the middle ─────────────────────────────────────────
+
+
+def _interrupted(sha: str) -> dict:
+    item = lambda sid, state: {"satellite_id": sid, "name": None, "room_name": sid,  # noqa: E731
+                               "state": state, "reason": None}
+    return {"run": {"id": "r1", "state": "running", "stop_reason": None, "sha": sha,
+                    "source": "button", "started_at": ua._now_iso(), "finished_at": None,
+                    "items": [item("kitchen", "upgrading"), item("office", "waiting")]}}
+
+
+async def test_a_restart_resumes_the_rest_on_the_same_version() -> None:
+    house = _House("kitchen", "office")
+    house.stored = _interrupted(NEW)
+    await asyncio.wait_for(house.manager().boot(), 5)
+    assert house.asked == ["office"]
+    assert _results(house.stored["run"]) == {
+        "kitchen": ("failed", "interrupted"), "office": ("done", None)}
+
+
+async def test_a_restart_onto_another_version_stops_it() -> None:
+    house = _House("kitchen", "office")
+    house.stored = _interrupted(OLD)
+    await asyncio.wait_for(house.manager().boot(), 5)
+    assert house.asked == []
+    assert house.stored["run"]["stop_reason"] == "house_changed"
+
+
+# ─── the SQL ──────────────────────────────────────────────────────────────
+
+
+@requires_db
+async def test_the_state_round_trips_through_household_settings() -> None:
+    before = await ua._db_load()
+    try:
+        await ua._db_save({"pending": {"target": TARGET}})
+        assert await ua._db_load() == {"pending": {"target": TARGET}}
+    finally:
+        await ua._db_save(before or {})
+
+
+@requires_db
+async def test_the_satellite_list_leaves_phones_out() -> None:
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    ids = ("ua-pi", "ua-phone")
+    async with session_scope() as s:
+        await s.execute(text(
+            "INSERT INTO rooms (room_id, name) VALUES ('ua-room', 'Attic') ON CONFLICT DO NOTHING"))
+        for sid, board in (("ua-pi", None), ("ua-phone", "android_room")):
+            await s.execute(text(
+                "INSERT INTO satellites (satellite_id, room_id, board) VALUES (:s, 'ua-room', :b) "
+                "ON CONFLICT (satellite_id) DO UPDATE SET board = EXCLUDED.board"
+            ), {"s": sid, "b": board})
+    try:
+        rows = [r for r in await ua._db_satellites() if r["satellite_id"] in ids]
+        assert [r["satellite_id"] for r in rows] == ["ua-pi"]
+        assert rows[0]["room_name"] == "Attic" and not rows[0]["seen"]
+    finally:
+        async with session_scope() as s:
+            await s.execute(text("DELETE FROM satellites WHERE satellite_id IN ('ua-pi', 'ua-phone')"))
+            await s.execute(text("DELETE FROM rooms WHERE room_id = 'ua-room'"))
+
+
+def test_the_run_upgrades_through_the_single_room_buttons_own_function() -> None:
+    from domovoi import main
+
+    before = getattr(main.app.state, "satellite_update_all", None)
+    main.app.state.satellite_update_all = None
+    try:
+        manager = main._update_all()
+        assert manager._upgrade is main._request_satellite_upgrade
+        assert manager._live is main._live_device
+    finally:
+        main.app.state.satellite_update_all = before

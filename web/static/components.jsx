@@ -1017,7 +1017,13 @@ const DeleteConfirmDialog = ({ open = true, title = 'Delete?', busy = false, con
  * backdrop cancel. `message` keeps its line breaks. */
 const InPageAsk = ({ ask, onDone }) => {
   const [text, setText] = React.useState(ask.value || '');
-  const done = (ok) => onDone(ask.input ? (ok ? text : null) : !!ok);
+  // `check` = { label, note, checked, onDone }: one optional tick beside the
+  // question; onDone hears its value when the person says yes.
+  const [checked, setChecked] = React.useState(!!(ask.check && ask.check.checked));
+  const done = (ok) => {
+    if (ok && ask.check) ask.check.onDone(checked);
+    onDone(ask.input ? (ok ? text : null) : !!ok);
+  };
   React.useEffect(() => {
     const h = (e) => { if (e.key === 'Escape') done(false); };
     window.addEventListener('keydown', h);
@@ -1037,6 +1043,16 @@ const InPageAsk = ({ ask, onDone }) => {
         <div style={{ padding: '14px 16px', fontSize: 13, color: 'var(--fg-muted)',
                       whiteSpace: 'pre-wrap', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div>{ask.message}</div>
+          {ask.check && (
+            <label className="ask-check" style={{ display: 'flex', gap: 8, alignItems: 'flex-start',
+                                                  color: 'var(--fg)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)}/>
+              <span>
+                {ask.check.label}
+                {ask.check.note && <span style={{ display: 'block', color: 'var(--fg-muted)' }}>{ask.check.note}</span>}
+              </span>
+            </label>
+          )}
           {ask.input && (
             <input autoFocus value={text} onChange={(e) => setText(e.target.value)}
                    onKeyDown={(e) => { if (e.key === 'Enter') done(true); }}
@@ -1072,6 +1088,10 @@ const inPageAsk = (message, o) => new Promise((resolve) => {
   inPageNext();
 });
 const askConfirm = (message, o = {}) => inPageAsk(message, o);
+/* What upgrading a satellite does to its room, in the same words wherever
+ * one is asked for: the room drawer, and About & updates. */
+const SAT_UPGRADE_EFFECT = 'It is out for a minute or so, then comes back on the house’s version. '
+  + 'If the new software won’t start, it goes back by itself.';
 const askPrompt = (message, o = {}) => inPageAsk(message, { title: message, confirmLabel: 'OK', ...o, input: true });
 
 /* The pending-delete state a list panel needs to put DeleteConfirmDialog
@@ -5876,6 +5896,7 @@ const SongRowMenu = ({ track, tracks = null, room = null, fire = null, label = n
 
 /* expose to other Babel scripts */
 Object.assign(window, {
+  SAT_UPGRADE_EFFECT,
   saveRefusal,
   Icon, DomovoiGlyph, SleepingDomovoi, HeadphonesDomovoi, StatusDot, Pill, PreviewTag, PREVIEW_MEANS, RoomChip, Avatar,
   Card, Empty, Button, IconButton, InfoTip, Sidebar, Topbar, PageHeader, Stat, useToast, Tabs,

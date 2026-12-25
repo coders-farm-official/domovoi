@@ -92,6 +92,8 @@ CORE_FROZEN = [
     ("POST", "/v1/plugins/someplugin/upgrade", {}, "plugin_upgrade"),
     ("POST", "/v1/plugins/someplugin/enable", None, "plugin_enable"),
     ("POST", "/v1/admin/satellite/upgrade", {"room_id": "kitchen"}, "satellite_upgrade"),
+    ("POST", "/v1/admin/satellites/update-all", None, "satellite_upgrade"),
+    ("POST", "/v1/admin/satellites/update-all/after-update", {"enabled": True}, "satellite_upgrade"),
     ("POST", "/v1/admin/version/pull", None, "update_pull"),
     ("POST", "/v1/admin/android-app/fetch", None, "android_app"),
 ]

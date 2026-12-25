@@ -2359,7 +2359,10 @@ and why it last dropped off.
 - A Pi or spare computer acting up: the room's **Satellites** tab, the
   satellite, under **maintenance**, **Restart satellite**. Updating it:
   **Upgrade satellite**, in the same place, or **Upgrade all** on the
-  room's **Satellites** tab for every satellite there that needs it.
+  room's **Satellites** tab for every satellite there that needs it. For
+  every room at once: [Keeping it running](#node:updates), **Upgrade all
+  satellites**. Each is out for a minute or so, then comes back on the
+  house's version; if the new software won't start, it goes back by itself.
 - A room's satellite replaced with new hardware: **Reset pairing** (also
   under the satellite's **maintenance**), then approve the new device.
 - A second satellite in a room: open the room and press **Add a
@@ -2947,6 +2950,17 @@ notice, with its three highlights; nothing installs by itself.
 A failed update rolls itself back. **updates** chooses the channel:
 **stable** (releases only) or **main** (every change, as it lands).
 After an update, reload any open dashboard once.
+
+**Room satellites too.** The **Update Domovoi** question has a box, ticked:
+**Also upgrade the room satellites**. The house updates first; once it is
+back and healthy, each room's satellite is upgraded, one at a time, so the
+others keep listening. You can close the page. If the house update fails or
+rolls back, no satellite is touched. Any time a satellite is behind, this
+card also offers **Upgrade all satellites** (an admin) and then says how each
+room went. A room in a call or talking waits its turn and is tried once
+more. One that is switched off is offered again when it's back. Music in a
+room stops while its satellite restarts, then starts again. Phones and
+tablets used as rooms update through their app.
 
 **Not applied, and the files weren't installed?** An update can be refused
 (for example, a commit nobody signed). If the program files were changed

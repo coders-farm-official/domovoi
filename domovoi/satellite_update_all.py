@@ -1,0 +1,595 @@
+"""Upgrade every room satellite that is behind the house, one at a time.
+
+The owner, 2026-12-25: after updating the house from Settings → About &
+updates, each room satellite had to be upgraded on its own. Now one choice
+does both, and the order is fixed: **the house first, then the rooms**.
+
+Each satellite is upgraded by the very function the single-room Upgrade
+button uses (``main._request_satellite_upgrade``: the container-guard
+freeze, the ``code_sync`` ability, one upgrade per satellite, the signed
+manifest on the satellite's side, its own rollback watchdog). This module
+only decides *which* and *when*:
+
+* **One at a time**, so the house is never silent in every room at once.
+* **Busy ones wait** (a call or drop-in, a kid's room being listened in on,
+  someone talking to it, a reply being spoken, chat mode, a wake-word
+  recording, speaker tuning, a support session). They are tried once more
+  after the others; still busy, they are skipped with the reason.
+* **Two in a row that don't come back** stop the run, so a bad version
+  can't go round every room.
+* Music the room was playing is started again once it is back.
+
+**After a house update** (``remember``): the dashboard records the choice
+between the pull and the restart, bound to the commit just pulled. The NEW
+core carries it out at boot (:meth:`UpdateAll.boot`), and only once the
+house is running exactly that commit, nothing is restarting, and, where
+the update unit does the restart, the unit has said ``ok`` for it (its
+health check passed). A failed or rolled-back update upgrades nothing. The
+choice is used once and forgotten after :data:`PENDING_MAX_SEC`.
+
+State lives in ``household_settings`` (key :data:`STATE_KEY`): the run's
+progress survives a web restart (this is the core) and a core restart (the
+run resumes if the house still runs the same version, else it stops).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import secrets
+import time
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from domovoi import satellite_upgrades
+
+log = logging.getLogger(__name__)
+
+STATE_KEY = "satellite_update_all"
+
+#: A remembered choice older than this is dropped unused.
+PENDING_MAX_SEC = 24 * 3600
+#: A finished run is shown on the page this long.
+SHOW_FINISHED_SEC = 24 * 3600
+#: How long a new core waits for the update unit to finish its health check.
+HOUSE_WAIT_SEC = 40 * 60
+#: How long the satellites that were connected get to reconnect after it.
+RECONNECT_WAIT_SEC = 180.0
+#: How long busy rooms are waited for before the one retry gives up.
+RETRY_WAIT_SEC = 300.0
+#: Busy only because a turn just ended or it just connected: seconds.
+SETTLE_WAIT_SEC = 30.0
+POLL_SEC = 2.0
+#: This many satellites in a row not coming back good stops the run.
+MAX_FAILURES_IN_A_ROW = 2
+
+_SHA_RE = re.compile(r"^[0-9a-f]{4,64}\Z")
+
+_SOFT = frozenset({"connecting", "followup", "settling"})
+
+# Item states.
+WAITING, UPGRADING, DONE, FAILED, SKIPPED = "waiting", "upgrading", "done", "failed", "skipped"
+
+
+class Refused(Exception):
+    """Why a run or a remembered choice can't be taken, in words."""
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _age(iso: Any) -> float:
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(str(iso))).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def _clean(sha: str | None) -> str:
+    return str(sha or "").removesuffix("-dirty")
+
+
+# ─── what the house runs ──────────────────────────────────────────────────
+
+
+async def house_sha(cached: bool = False) -> str | None:
+    """The version the house is running, when it is settled: the checkout is
+    the code this process booted and no restart or update is under way.
+    None otherwise (then no satellite may be upgraded). ``cached``: for the
+    page's poll only, never to decide an upgrade."""
+    from domovoi import git_version, self_restart
+
+    boot = git_version.boot_sha()
+    checkout = await (git_version.cached_current_sha() if cached else git_version.current_sha())
+    if "unknown" in (boot, checkout) or _clean(boot) != _clean(checkout):
+        return None
+    mode = self_restart.restart_mode()
+    last = await asyncio.to_thread(git_version.read_last_update) if mode == "update" else None
+    if await asyncio.to_thread(self_restart.underway, last, mode):
+        return None
+    return checkout
+
+
+async def after_update_verdict(target: str) -> str:
+    """For a core that just booted: ``"go"`` when the house is healthy on
+    ``target`` (a full commit), ``"wait"`` while the update is still being
+    applied or checked, ``"failed"`` when it is not going to be."""
+    from domovoi import git_version, self_restart
+
+    mode = self_restart.restart_mode()
+    last = await asyncio.to_thread(git_version.read_last_update) if mode == "update" else None
+    if await asyncio.to_thread(self_restart.underway, last, mode):
+        return "wait"
+    head = await asyncio.to_thread(git_version._full_sha, "HEAD")
+    if head != target or await house_sha() is None:
+        return "failed"
+    if mode == "update":
+        status = (last or {}).get("status")
+        if status == "running":
+            return "wait"
+        if status != "ok" or (last or {}).get("to_sha") != target:
+            return "failed"
+    return "go"
+
+
+async def pulled_target() -> str:
+    """The full commit a restart would start, when it is newer code than
+    what runs now; :class:`Refused` otherwise."""
+    from domovoi import git_version
+
+    boot = git_version.boot_sha()
+    checkout = await git_version.current_sha()
+    head = await asyncio.to_thread(git_version._full_sha, "HEAD")
+    if head is None or "unknown" in (boot, checkout) or _clean(boot) == _clean(checkout):
+        raise Refused("there is no downloaded update waiting for a restart")
+    return head
+
+
+def _is_newer(satellite_sha: str, server_sha: str) -> bool:
+    """The satellite runs code that contains the house's and more (the house
+    went back to an older version): upgrading it would downgrade it."""
+    from domovoi import git_version
+
+    # The satellite's word for its version goes to git only as a commit id.
+    if not _SHA_RE.match(_clean(satellite_sha)):
+        return False
+    return git_version._ancestor(_clean(server_sha), _clean(satellite_sha))
+
+
+# ─── storage ──────────────────────────────────────────────────────────────
+
+
+async def _db_load() -> Any:
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        row = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"),
+                               {"k": STATE_KEY})).first()
+    value = row[0] if row is not None else None
+    return json.loads(value) if isinstance(value, str) else value
+
+
+async def _db_save(value: dict[str, Any]) -> None:
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        await s.execute(text(
+            "INSERT INTO household_settings (key, value, updated_at) VALUES (:k, CAST(:v AS jsonb), now()) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"
+        ), {"k": STATE_KEY, "v": json.dumps(value)})
+
+
+async def _db_satellites() -> list[dict[str, Any]]:
+    """Every satellite the house can upgrade in principle (not a phone),
+    with whether it was ever heard from."""
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+    from domovoi.room_health import PHONE_BOARDS
+
+    async with session_scope() as s:
+        rows = (await s.execute(text(
+            "SELECT s.satellite_id, s.room_id, s.name, s.board, r.name AS room_name, "
+            "(p.last_seen_at IS NOT NULL OR m.last_connected_at IS NOT NULL) AS seen "
+            "FROM satellites s "
+            "LEFT JOIN rooms r ON r.room_id = s.room_id "
+            "LEFT JOIN satellite_pairings p ON p.satellite_id = s.satellite_id "
+            "LEFT JOIN mpd_rooms m ON m.room_id = s.satellite_id "
+            "ORDER BY r.name, s.satellite_id"
+        ))).mappings().all()
+    return [dict(r) for r in rows if r["board"] not in PHONE_BOARDS]
+
+
+# ─── the manager ──────────────────────────────────────────────────────────
+
+
+class UpdateAll:
+    def __init__(
+        self,
+        app: Any,
+        *,
+        upgrade: Callable[[str], Awaitable[dict[str, Any]]],
+        live: Callable[[str], Any | None],
+    ) -> None:
+        self.app = app
+        self._upgrade = upgrade
+        self._live = live
+        # Injectable for tests.
+        self.house_sha = house_sha
+        self.verdict = after_update_verdict
+        self.pulled_target = pulled_target
+        self.is_newer = _is_newer
+        self.load_rows = _db_satellites
+        self.load = _db_load
+        self.save = _db_save
+        self.poll_sec = POLL_SEC
+        self.retry_wait_sec = RETRY_WAIT_SEC
+        self.reconnect_wait_sec = RECONNECT_WAIT_SEC
+        self.house_wait_sec = HOUSE_WAIT_SEC
+        self.settle_wait_sec = SETTLE_WAIT_SEC
+        self._state: dict[str, Any] | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._lock = asyncio.Lock()
+
+    # ── state ──────────────────────────────────────────────────────────
+
+    async def _read(self) -> dict[str, Any]:
+        if self._state is None:
+            value = await self.load()
+            self._state = value if isinstance(value, dict) else {}
+        return self._state
+
+    async def _write(self) -> None:
+        try:
+            await self.save(self._state or {})
+        except Exception as e:  # noqa: BLE001 — the run goes on in memory
+            log.warning("update all: progress not saved: %s", e)
+
+    def _busy_running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    # ── what needs doing ───────────────────────────────────────────────
+
+    async def plan(self, server_sha: str | None) -> dict[str, list[dict[str, Any]]]:
+        """``behind`` / ``newer`` / ``offline`` / ``updatable`` satellites.
+        With no ``server_sha`` (the house isn't settled) nothing is behind."""
+        synced = getattr(self.app.state, "satellite_synced_sha", None) or {}
+        out: dict[str, list[dict[str, Any]]] = {
+            "behind": [], "newer": [], "offline": [], "updatable": []}
+        for row in await self.load_rows():
+            sid = row["satellite_id"]
+            item = {"satellite_id": sid, "name": row.get("name"),
+                    "room_name": row.get("room_name")}
+            sess = self._live(sid)
+            if sess is None:
+                if row.get("seen"):
+                    out["offline"].append(item)
+                    out["updatable"].append(item)
+                continue
+            if not sess.abilities.allows("code_sync"):
+                continue
+            out["updatable"].append(item)
+            have = synced.get(sid)
+            # The dashboard's own "needs upgrade" (room_health.py).
+            if not (have and server_sha and server_sha != "unknown" and have != server_sha):
+                continue
+            newer = await asyncio.to_thread(self.is_newer, have, server_sha)
+            out["newer" if newer else "behind"].append(item)
+        return out
+
+    async def status(self) -> dict[str, Any]:
+        sha = await self.house_sha(cached=True)
+        state = await self._read()
+        run = state.get("run")
+        if run and run.get("state") != "running" and _age(run.get("finished_at")) > SHOW_FINISHED_SEC:
+            run = None
+        pending = state.get("pending")
+        return {
+            "house_ready": sha is not None,
+            **await self.plan(sha),
+            "pending": bool(pending) and _age(pending.get("at")) <= PENDING_MAX_SEC,
+            "run": run,
+        }
+
+    # ── the remembered choice ──────────────────────────────────────────
+
+    async def remember(self, enabled: bool) -> bool:
+        """Record (or withdraw) "upgrade the rooms after this update". The
+        target is the server's own checkout, never anything a caller sends."""
+        async with self._lock:
+            state = await self._read()
+            if not enabled:
+                state.pop("pending", None)
+                await self._write()
+                return False
+            target = await self.pulled_target()
+            synced = getattr(self.app.state, "satellite_synced_sha", None) or {}
+            connected = [r["satellite_id"] for r in await self.load_rows()
+                         if r["satellite_id"] in synced or self._live(r["satellite_id"]) is not None]
+            state["pending"] = {"target": target, "at": _now_iso(), "connected": connected}
+            await self.save(state)   # not saved is not remembered: raise
+            return True
+
+    async def boot(self) -> None:
+        """At start-up: carry out a remembered choice, or go on with a run a
+        restart interrupted."""
+        state = await self._read()
+        pending = state.get("pending")
+        if pending:
+            old = state.get("run")
+            if old and old.get("state") == "running":     # cut short by the update
+                await self._finish(old, "house_changed")
+            await self._after_update(pending)
+            return
+        run = state.get("run")
+        if run and run.get("state") == "running":
+            for item in run["items"]:
+                if item["state"] == UPGRADING:
+                    item.update(state=FAILED, reason="interrupted")
+            if await self.house_sha() != run.get("sha"):
+                await self._finish(run, "house_changed")
+                return
+            self._task = asyncio.current_task()
+            await self._wait_connected([i["satellite_id"] for i in run["items"] if i["state"] == WAITING])
+            await self._run(run)
+
+    async def _after_update(self, pending: dict[str, Any]) -> None:
+        give_up = time.monotonic() + self.house_wait_sec
+        while True:
+            state = await self._read()
+            if state.get("pending") is not pending:
+                return          # withdrawn or replaced
+            if _age(pending.get("at")) > PENDING_MAX_SEC:
+                await self._drop_pending("expired")
+                return
+            verdict = await self.verdict(str(pending.get("target")))
+            if verdict == "go":
+                break
+            if verdict == "failed" or time.monotonic() > give_up:
+                await self._drop_pending("house_update_failed")
+                return
+            await asyncio.sleep(self.poll_sec)
+        await self._wait_connected(list(pending.get("connected") or []))
+        async with self._lock:
+            state = await self._read()
+            if state.get("pending") is not pending or self._busy_running():
+                return
+            sha = await self.house_sha()
+            if sha is None:
+                await self._drop_pending("house_changed")
+                return
+            state.pop("pending")          # used once
+            await self._write()
+            run = await self._new_run(sha, "after_update")
+            if run is None:
+                return
+            self._task = asyncio.current_task()
+        await self._run(run)
+
+    async def _drop_pending(self, why: str) -> None:
+        state = await self._read()
+        state.pop("pending", None)
+        state["run"] = {"id": secrets.token_hex(8), "state": "stopped", "stop_reason": why,
+                        "items": [], "started_at": _now_iso(), "finished_at": _now_iso(),
+                        "source": "after_update", "sha": None}
+        await self._write()
+        log.warning("update all: rooms not upgraded after the house update (%s)", why)
+
+    async def _wait_connected(self, ids: list[str]) -> None:
+        give_up = time.monotonic() + self.reconnect_wait_sec
+        while time.monotonic() < give_up and any(self._live(i) is None for i in ids):
+            await asyncio.sleep(self.poll_sec)
+
+    # ── a run ──────────────────────────────────────────────────────────
+
+    async def _new_run(self, sha: str, source: str) -> dict[str, Any] | None:
+        """A new run over what is behind now, saved; None with nothing
+        behind. Offline and newer ones are listed as skipped."""
+        plan = await self.plan(sha)
+        if not plan["behind"] and not (source == "after_update" and plan["offline"]):
+            return None
+        items = [{**i, "state": WAITING, "reason": None} for i in plan["behind"]]
+        items += [{**i, "state": SKIPPED, "reason": "offline"} for i in plan["offline"]]
+        items += [{**i, "state": SKIPPED, "reason": "newer"} for i in plan["newer"]]
+        run = {"id": secrets.token_hex(8), "state": "running", "stop_reason": None,
+               "items": items, "started_at": _now_iso(), "finished_at": None,
+               "source": source, "sha": sha}
+        (await self._read())["run"] = run
+        await self._write()
+        return run
+
+    async def start(self) -> dict[str, Any]:
+        """"Upgrade all satellites" pressed. One run at a time."""
+        async with self._lock:
+            if self._busy_running():
+                raise Refused("the satellites are already being upgraded")
+            sha = await self.house_sha()
+            if sha is None:
+                raise Refused("finish updating the house first (restart it), then upgrade the satellites")
+            run = await self._new_run(sha, "button")
+            if run is None:
+                raise Refused("no connected satellite is behind the house")
+            # Pressed while a choice from the update still waited: this is it.
+            (await self._read()).pop("pending", None)
+            await self._write()
+            self._task = asyncio.create_task(self._run(run), name="satellite-update-all")
+        return run
+
+    async def stop(self) -> None:
+        task = self._task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+
+    async def _finish(self, run: dict[str, Any], why: str | None) -> None:
+        for item in run["items"]:
+            if item["state"] == WAITING:
+                item.update(state=SKIPPED, reason=item.get("reason") if why is None else why)
+        run.update(state="done" if why is None else "stopped", stop_reason=why,
+                   finished_at=_now_iso())
+        await self._write()
+
+    async def _run(self, run: dict[str, Any]) -> None:
+        why: str | None = None
+        failures = 0
+        try:
+            todo = [i for i in run["items"] if i["state"] == WAITING]
+            deferred: list[dict[str, Any]] = []
+            retrying = False
+            give_up = 0.0
+            while todo or deferred:
+                if not todo:
+                    # The one retry: each busy one as soon as it is free.
+                    if not retrying:
+                        retrying, give_up = True, time.monotonic() + self.retry_wait_sec
+                    free = [i for i in deferred if self._blocked(i) is None]
+                    if not free and time.monotonic() < give_up:
+                        await asyncio.sleep(self.poll_sec)
+                        continue
+                    todo = free or list(deferred)
+                    deferred = [i for i in deferred if i not in todo]
+                item = todo.pop(0)
+                # The house first: never a satellite on a version the house
+                # isn't running.
+                if await self.house_sha() != run["sha"]:
+                    todo.insert(0, item)
+                    why = "house_changed"
+                    break
+                blocked = await self._settled(item)
+                if blocked == "offline":
+                    item.update(state=SKIPPED, reason="offline")
+                elif blocked is not None:
+                    if retrying:
+                        item.update(state=SKIPPED, reason=f"busy_{blocked}")
+                    else:
+                        item.update(state=WAITING, reason=f"busy_{blocked}")
+                        deferred.append(item)
+                else:
+                    outcome = await self._one(item, run["sha"])
+                    if outcome == "frozen":
+                        why = "frozen"
+                        break
+                    failures = failures + 1 if item["state"] == FAILED else 0
+                    if failures >= MAX_FAILURES_IN_A_ROW and (todo or deferred):
+                        why = "stopped_after_failures"
+                        break
+                await self._write()
+        except asyncio.CancelledError:
+            # The core is stopping: the run stays "running" and boot resumes it.
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("update all: the run failed")
+            why = "error"
+        await self._finish(run, why)
+
+    def _blocked(self, item: dict[str, Any]) -> str | None:
+        """Why this satellite can't be upgraded right now, else None."""
+        sess = self._live(item["satellite_id"])
+        if sess is None:
+            return "offline"
+        return busy_reason(self.app, sess)
+
+    async def _settled(self, item: dict[str, Any]) -> str | None:
+        give_up = time.monotonic() + self.settle_wait_sec
+        blocked = self._blocked(item)
+        while blocked in _SOFT and time.monotonic() < give_up:
+            await asyncio.sleep(self.poll_sec)
+            blocked = self._blocked(item)
+        return blocked
+
+    async def _one(self, item: dict[str, Any], sha: str) -> str | None:
+        from fastapi import HTTPException
+
+        sid = item["satellite_id"]
+        synced = getattr(self.app.state, "satellite_synced_sha", None) or {}
+        if synced.get(sid) == sha:
+            item.update(state=DONE, reason="already")
+            return None
+        music = self._music_of(sid)
+        item.update(state=UPGRADING, reason=None)
+        await self._write()
+        try:
+            await self._upgrade(sid)
+        except Exception as e:  # noqa: BLE001 — one satellite never ends the run
+            status = e.status_code if isinstance(e, HTTPException) else None
+            if status == 423:
+                item.update(state=WAITING, reason=None)
+                return "frozen"
+            # A record still running: the request is out (its own Upgrade was
+            # pressed, or only what follows the send failed). Follow it.
+            if self._record(sid) != satellite_upgrades.RUNNING:
+                log.warning("update all: %s refused: %s", sid, getattr(e, "detail", e))
+                item.update(state=FAILED, reason="refused")
+                return None
+        state = self._record(sid)
+        while state == satellite_upgrades.RUNNING:
+            await asyncio.sleep(self.poll_sec)
+            state = self._record(sid)
+        if state == satellite_upgrades.DONE:
+            item.update(state=DONE, reason=None)
+            await self._restore_music(sid, music)
+        else:
+            item.update(state=FAILED, reason=(
+                "rolled_back" if state == satellite_upgrades.ROLLED_BACK else "not_back"))
+        return None
+
+    def _record(self, sid: str) -> str | None:
+        table = getattr(self.app.state, "satellite_upgrades", None) or {}
+        rec = satellite_upgrades.view(table, time.time()).get(sid)
+        return rec["state"] if rec else None
+
+    def _music_of(self, sid: str) -> tuple[str, str] | None:
+        """(room, stream URL) when this satellite is playing its room's
+        music, not paused by a person."""
+        sess = self._live(sid)
+        room = getattr(sess, "room_id", None)
+        url = (getattr(self.app.state, "resumable_music", None) or {}).get(room)
+        speaker = (getattr(self.app.state, "active_sessions", None) or {}).get(room)
+        paused = getattr(self.app.state, "music_paused_by_person", None) or set()
+        if not url or speaker is not sess or room in paused:
+            return None
+        return room, url
+
+    async def _restore_music(self, sid: str, music: tuple[str, str] | None) -> None:
+        if music is None:
+            return
+        room, url = music
+        sess = self._live(sid)
+        # Stopped or changed meanwhile: what the household chose stands.
+        if sess is None or (getattr(self.app.state, "resumable_music", None) or {}).get(room) != url:
+            return
+        try:
+            await sess.start_music(url)
+        except Exception as e:  # noqa: BLE001 — the next request brings it back
+            log.warning("update all: couldn't restart the music in %s: %s", room, e)
+
+
+def busy_reason(app: Any, sess: Any) -> str | None:
+    """Why a restart of this satellite would interrupt someone, else None."""
+    block = sess.announce_block()
+    if block is not None:
+        return block[0]
+    if getattr(sess, "conversational_mode", False):
+        return "chat"
+    state = app.state
+    room = getattr(sess, "room_id", None)
+    if room in (getattr(state, "calls_ringing", None) or {}):
+        return "in_call"
+    support = getattr(state, "support_sessions", None)
+    if support is not None and support.open_on(sess):
+        return "support"
+    calibration = getattr(getattr(state, "room_playout", None), "calibration", None)
+    if room in getattr(calibration, "_running", ()):
+        return "tuning"
+    return None

@@ -12816,6 +12816,81 @@
         }
       }
     },
+    "/api/satellites/update-all": {
+      "get": {
+        "tags": [
+          "satellites"
+        ],
+        "summary": "Update All Status",
+        "operationId": "update_all_status_api_satellites_update_all_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "satellites"
+        ],
+        "summary": "Update All Start",
+        "operationId": "update_all_start_api_satellites_update_all_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/satellites/update-all/after-update": {
+      "post": {
+        "tags": [
+          "satellites"
+        ],
+        "summary": "Update All After Update",
+        "operationId": "update_all_after_update_api_satellites_update_all_after_update_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_AfterUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/satellites/approvals": {
       "get": {
         "tags": [
@@ -48861,6 +48936,19 @@
           "rel_paths"
         ],
         "title": "ZipRequest"
+      },
+      "_AfterUpdateRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "_AfterUpdateRequest"
       },
       "web__backend__api__audiobooks__PositionSave": {
         "properties": {

@@ -42,6 +42,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
 from sqlalchemy import text
 
 from domovoi.room_ids import require_room_id_path
@@ -356,6 +357,39 @@ def _server_tz() -> str | None:
         return local_timezone_name()
     except Exception:
         return None
+
+
+# Upgrade all satellites (domovoi/satellite_update_all.py): the status for
+# Settings → About & updates, the "upgrade them all" press, and the choice
+# made with a house update. Same tiers at both hops; the run lives in the
+# core, so a web restart doesn't end it.
+@router.get("/update-all", dependencies=READ)
+async def update_all_status(request: Request):
+    status, payload = await get_admin(
+        "/v1/admin/satellites/update-all", headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
+@router.post("/update-all", dependencies=[Depends(require_admin_security)])
+async def update_all_start(request: Request):
+    status, payload = await post_admin(
+        "/v1/admin/satellites/update-all", {}, headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
+class _AfterUpdateRequest(BaseModel):
+    enabled: bool
+
+
+@router.post("/update-all/after-update", dependencies=[Depends(require_admin_security)])
+async def update_all_after_update(body: _AfterUpdateRequest, request: Request):
+    status, payload = await post_admin(
+        "/v1/admin/satellites/update-all/after-update", {"enabled": body.enabled},
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
 
 
 @router.get(

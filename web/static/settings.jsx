@@ -1403,8 +1403,165 @@ const updateNowAsked = () => {
   return parts[0] === 'settings' && parts[1] === 'about' && parts[2] === UPDATE_NOW_MARK;
 };
 
+/* ---- Upgrade the room satellites with the house ------------------
+ * GET/POST /api/satellites/update-all (domovoi/satellite_update_all.py).
+ * The house is updated first, then each room, one at a time; the choice made
+ * with the update is kept on the server and carried out by the new version
+ * once it is healthy, so the page can be closed. */
+const satAllName = (s) => (s.name && s.room_name && s.name !== s.room_name
+  ? `${s.room_name} (${s.name})` : (s.room_name || s.name || s.satellite_id));
+const satAllNames = (list) => list.map(satAllName).join(', ');
+const satAllCount = (n) => (n === 1 ? '1 room satellite' : `${n} room satellites`);
+
+const SAT_ALL_BUSY = {
+  in_call: 'in a call', chat: 'in a chat', recording: 'recording wake-word clips',
+  tuning: 'having its speakers tuned', support: 'in a support session',
+};
+const satAllBusy = (reason) => SAT_ALL_BUSY[String(reason || '').slice(5)] || 'busy talking';
+const SAT_ALL_WHY = {
+  offline: 'couldn’t be reached. Check it has power and is on the network; it is offered again when it’s back.',
+  newer: 'already runs newer software than the house, so it was left as it is.',
+  already: 'was already up to date.',
+  rolled_back: 'went back to its old software by itself: the new one didn’t start. Its Logs tab says why.',
+  not_back: 'didn’t report back. Check it has power (a computer set to ask first needs an OK on that computer), then look at its Logs.',
+  refused: 'couldn’t be asked. Try Upgrade on it under Satellites.',
+  interrupted: 'was interrupted by a restart. Try again.',
+};
+const SAT_ALL_STOPPED = {
+  house_changed: 'Stopped: the house started updating again, so the rest were left alone.',
+  house_update_failed: 'The house update didn’t go through, so no satellite was upgraded.',
+  expired: 'The house didn’t restart within a day, so the satellites weren’t upgraded.',
+  frozen: 'Stopped: updates are paused (Settings → Health).',
+  stopped_after_failures: 'Stopped after two in a row didn’t come back, so the rest were left on their old software.',
+  error: 'Stopped by an error on the server.',
+};
+const satAllLine = (item) => {
+  const why = String(item.reason || '');
+  if (item.state === 'done') return why === 'already' ? SAT_ALL_WHY.already : 'upgraded.';
+  if (item.state === 'upgrading') return 'upgrading now…';
+  if (item.state === 'waiting') {
+    return why.startsWith('busy_') ? `waiting: it is ${satAllBusy(why)}. It will be tried again.` : 'waiting its turn.';
+  }
+  if (why.startsWith('busy_')) return `was skipped: it was ${satAllBusy(why)}. Press Upgrade all satellites to try again.`;
+  return SAT_ALL_WHY[why] || 'was not upgraded.';
+};
+
+// The tick for the "Update Domovoi?" question, or null when there is no
+// satellite the house can upgrade (or nobody to ask, or an older server).
+// `plan` is the card's own read; null on a server without the route.
+const satAllOffer = (admin, plan) => {
+  if (!admin) return null;
+  const all = (plan && plan.updatable) || [];
+  const offline = (plan && plan.offline) || [];
+  // Nothing to upgrade, or nothing reachable to upgrade: no box.
+  if (all.length <= offline.length) return null;
+  const behind = plan.behind || [];
+  const offer = {
+    label: `Also upgrade the ${satAllCount(all.length)}`,
+    note: 'The house updates first, then each room, one at a time, so the others keep listening. '
+      + `Each: ${SAT_UPGRADE_EFFECT} Music playing there stops and starts again.`
+      + (behind.length ? ` Already behind now: ${satAllNames(behind)}.` : '')
+      + (offline.length ? ` Can’t be reached now: ${satAllNames(offline)} (offered again when back).` : ''),
+    checked: true,
+  };
+  offer.wanted = offer.checked;
+  offer.onDone = (v) => { offer.wanted = v; };
+  return offer;
+};
+
+// After the pull, before the restart: the server keeps the choice.
+const satAllRemember = async (offer, fire) => {
+  if (!offer) return;
+  try {
+    await apiPost('/api/satellites/update-all/after-update', { enabled: offer.wanted });
+  } catch {
+    if (offer.wanted) fire('Couldn’t keep the satellite choice. This card offers it again after the update.');
+  }
+};
+
+const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
+  const { data, refresh } = plan;
+  const [asking, setAsking] = React.useState(false);
+  const run = data && data.run;
+  const running = !!run && run.state === 'running';
+  // The house restarted under this card: ask again.
+  React.useEffect(() => { if (houseStarted) refresh(); }, [houseStarted]);
+  React.useEffect(() => {
+    if (!data) return undefined;
+    const t = setInterval(() => refresh(), running || data.pending ? 3000 : 30000);
+    return () => clearInterval(t);
+  }, [!!data, running, !!(data && data.pending)]);
+  if (!data) return null;
+  const behind = data.house_ready ? (data.behind || []) : [];
+  const offline = data.offline || [];
+  if (!running && !data.pending && !behind.length && !run) return null;
+  const items = (run && run.items) || [];
+  const upgradeAll = async () => {
+    if (asking) return;
+    if (!await askConfirm(
+      `Upgrade ${satAllCount(behind.length)}?\n\n${behind.map(satAllName).join('\n')}\n\n`
+      + `One at a time, so the others keep listening. ${SAT_UPGRADE_EFFECT} `
+      + 'Music playing there stops and starts again. One that is in a call or talking waits its turn.'
+    )) return;
+    setAsking(true);
+    try {
+      await apiPost('/api/satellites/update-all', {});
+    } catch (e) {
+      reportMutationFailure(fire, 'upgrade', e);
+    } finally {
+      setAsking(false);
+      refresh();
+    }
+  };
+  return (
+    <div className="version-satellites" style={{ padding: '10px 16px 14px', borderTop: '1px solid var(--border-soft)',
+                                                  display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+      {running && (
+        <div className="version-satellites-running" style={{ fontWeight: 600 }}>
+          Upgrading the room satellites, one at a time. You can leave this page; it carries on.
+        </div>
+      )}
+      {!running && data.pending && !behind.length && (
+        <div className="version-satellites-pending">
+          The house updates first. When it is back and healthy, each room satellite is upgraded in turn.
+        </div>
+      )}
+      {!running && behind.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span className="version-satellites-behind" style={{ flex: 1, minWidth: 200, color: 'var(--warn-ink)' }}>
+            {behind.length === 1 ? '1 room satellite is' : `${behind.length} room satellites are`} on an older
+            version than the house: {satAllNames(behind)}.
+            {offline.length > 0 && ` Can’t be reached now: ${satAllNames(offline)}.`}
+          </span>
+          {admin
+            ? <Button variant="primary" icon="download-cloud" disabled={asking} onClick={upgradeAll}>Upgrade all satellites</Button>
+            : <span style={{ color: 'var(--fg-muted)' }}>An admin can upgrade them here.</span>}
+        </div>
+      )}
+      {run && run.stop_reason && (
+        <div className="version-satellites-stopped" style={{ color: 'var(--warn-ink)' }}>
+          {SAT_ALL_STOPPED[run.stop_reason] || 'Stopped.'}
+        </div>
+      )}
+      {items.length > 0 && (
+        <ul className="version-satellites-results" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+          {items.map((i) => (
+            <li key={i.satellite_id} data-state={i.state}
+                style={{ color: i.state === 'done' ? 'var(--ok-ink)'
+                  : i.state === 'failed' || i.state === 'skipped' ? 'var(--warn-ink)' : 'var(--fg-muted)' }}>
+              {satAllName(i)}: {satAllLine(i)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
 const VersionSection = () => {
   const { data: cfg } = useApiObject('/api/config');
+  // The satellites behind the house, and any "upgrade them all" run.
+  const satPlan = useApiObject('/api/satellites/update-all', { quiet: true });
   // Checking and pulling talk to the git remote: greyed under "No"
   // (Settings → Privacy → Internet). Restarting stays — it never leaves the box.
   const internetOff = internetOffIn(cfg);
@@ -1645,6 +1802,7 @@ const VersionSection = () => {
   // update unit (backup, migrations, roll back); elsewhere the pull and the
   // restart stay two steps (pull, below).
   const updateOnePress = async () => {
+    const sats = satAllOffer(admin, satPlan.data);
     if (!await askConfirm(macStep
       ? 'Update Domovoi?\n\n' +
         'First the Linux part: Domovoi pulls the latest code, then backs up, applies it and restarts ' +
@@ -1665,7 +1823,8 @@ const VersionSection = () => {
           : 'you finish it on the PC (the Domovoi icon there shows a notification; Windows asks for an administrator’s permission).')
       : 'Update Domovoi?\n\n' +
         'Domovoi pulls the latest code, then backs up, applies it and restarts (the rooms, phones and ' +
-        'this dashboard lose Domovoi for a minute or two; it rolls back if it doesn’t come back healthy).'
+        'this dashboard lose Domovoi for a minute or two; it rolls back if it doesn’t come back healthy).',
+      sats ? { check: sats } : {}
     )) return;
     setPulling(true);
     let res = null;
@@ -1685,6 +1844,7 @@ const VersionSection = () => {
       return;
     }
     setStatus(null);
+    await satAllRemember(sats, fire);
     const ok = await restart(false, true);
     if (!ok || !host) return;
     let now = null;
@@ -1717,11 +1877,13 @@ const VersionSection = () => {
   };
 
   const pull = async () => {
+    const sats = satAllOffer(admin, satPlan.data);
     if (!await askConfirm(
       'Update Domovoi?\n\n' +
       'This puts the newest version on the Domovoi server but does not start it yet — ' +
-      'this panel will then offer the restart that does. Rooms can be ' +
-      'upgraded individually afterwards.'
+      'this panel will then offer the restart that does. Room satellites are ' +
+      'upgraded after that.',
+      sats ? { check: sats } : {}
     )) return;
     setPulling(true);
     try {
@@ -1731,6 +1893,7 @@ const VersionSection = () => {
       // (domovoi/git_lock.py), said in plain words rather than git's own.
       const notice = res && res.notice ? `${res.notice}. ` : '';
       if (res && res.pulled) {
+        await satAllRemember(sats, fire);
         fire(`${notice}pulled${res.new_sha ? ` — now ${res.new_sha}` : ''}. Restart to apply.`);
         setStatus(null);
         refreshCore();
@@ -2283,6 +2446,9 @@ const VersionSection = () => {
             {autoCheckLine(auto, admin)}
           </div>
         </div>
+      )}
+      {mode !== 'busy' && (
+        <SatellitesUpdate admin={admin} houseStarted={core && core.started_at} fire={fire} plan={satPlan}/>
       )}
       {notice && mode !== 'busy' && (
         // (b) A newer signed release: its words, from the stored notice too
