@@ -252,7 +252,7 @@ public final class CallsModel {
         appRunning = false
         // A ring this line carried can't be answered once it is gone.
         if let c = call, c.phase == .ringing || c.phase == .answering {
-            endCall(c, CallsStrings.callEnded, stop: .failed)
+            endCall(c, CallsStrings.connectionLost, stop: .failed)
         }
         closeLine(.notNow(CallsStrings.appClosed))
     }
@@ -628,7 +628,7 @@ public final class CallsModel {
         deadline = Task { @MainActor [weak self] in
             do { try await sleep(ms) } catch { return }
             guard let self, let c = self.call, c.id == id, c.phase == .ringing else { return }
-            self.endCall(c, CallsStrings.callEnded, stop: .unanswered)
+            self.endCall(c, CallsStrings.stoppedRinging, stop: .unanswered)
             self.ringer?.missed(c.ring)
         }
         Task { @MainActor [weak self] in
@@ -685,7 +685,7 @@ public final class CallsModel {
         case "answered_elsewhere":
             endCall(c, CallsStrings.answeredElsewhere, stop: .answeredElsewhere)
         case "timeout":
-            endCall(c, CallsStrings.callEnded, stop: .unanswered)
+            endCall(c, CallsStrings.stoppedRinging, stop: .unanswered)
             ringer?.missed(c.ring)
         default:
             endCall(c, CallsStrings.callEnded, stop: .callerEnded)
@@ -761,7 +761,7 @@ public final class CallsModel {
             failed: { [weak self] _ in
                 Task { @MainActor in self?.audioLost(mine, sentence: CallsStrings.connectionLost) }
             },
-            closed: { [weak self] in Task { @MainActor in self?.audioLost(mine, sentence: CallsStrings.ended) } },
+            closed: { [weak self] in Task { @MainActor in self?.audioLost(mine, sentence: CallsStrings.connectionLost) } },
             closedWith: { [weak self] code, _ in
                 guard code == CallsClose.proof else { return }
                 Task { @MainActor in self?.audioLost(mine, sentence: CallsStrings.proofRefused) }
@@ -807,7 +807,7 @@ public final class CallsModel {
         guard mine == audioAttempt, let c = call, !c.isOver,
               c.phase == .connecting || c.phase == .live
         else { return }
-        endCall(c, c.phase == .live && sentence == CallsStrings.ended ? CallsStrings.ended : sentence, stop: .failed)
+        endCall(c, sentence, stop: .failed)
     }
 
     public func setMuted(_ on: Bool) {

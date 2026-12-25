@@ -503,19 +503,12 @@ public enum AwayCallStrings {
     public static func line(_ err: AwayErr) -> String {
         let said = err.detail.trimmingCharacters(in: .whitespacesAndNewlines)
         if !said.isEmpty { return said }
-        return reasons[err.code] ?? "The call couldn't go through."
+        return reasons[err.code] ?? CallNotices.couldntConnect
     }
 
-    /// An `ended` event's reason, in words (the event carries no `detail`).
+    /// An `ended` event's reason, in words (the event carries no `detail`):
+    /// ``CallNotices/forReason(_:messagePath:)``, which also says what to try.
     public static func ended(_ reason: String) -> String {
-        switch reason {
-        case "ended": return "Call ended."
-        case "damaged": return "The call's connection was damaged."
-        case "declined": return "The room said no."
-        case "no_answer": return "Nobody answered."
-        case "target_busy": return reasons["room_busy"]!
-        case "failed": return "The call couldn't go through."
-        default: return reasons[reason] ?? "Call ended."
-        }
+        CallNotices.forReason(reason, messagePath: false).words
     }
 }

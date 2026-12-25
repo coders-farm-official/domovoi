@@ -292,6 +292,9 @@ public struct AwayCall: Equatable, Sendable {
     public internal(set) var linkPQ = false
     /// The system call screen didn't take the ring: the app's own rings.
     public internal(set) var ringsInApp = false
+    /// Once the call is over: what happened, what to try, and the action
+    /// offered (``CallNotices``). Nil while it runs.
+    public internal(set) var endNotice: CallNotice?
 
     public var isOver: Bool { if case .ended = phase { return true } else { return false } }
 
@@ -353,6 +356,9 @@ public final class AwayCallsModel {
     /// screen away from home (iOS lets nothing run once it is in the
     /// background but a call).
     public private(set) var ringWhenAway = false
+    /// A person chose "Send a message" on a call that failed: the shell opens
+    /// away chat and calls ``messageOpened()``.
+    public private(set) var messageRequested = false
 
     private let deps: AwayCallsDeps
     @ObservationIgnored private weak var ringer: (any AwayCallsRinger)?
@@ -445,6 +451,26 @@ public final class AwayCallsModel {
                                         phoneCarriesAudio: deps.carriesAudio)
     }
 
+    /// Why calling isn't on offer right now, or nil when it is
+    /// (``AwayCallUnavailable``). The Call buttons show this beside them,
+    /// disabled, instead of vanishing.
+    public var unavailable: AwayCallUnavailable? {
+        AwayCallUnavailable.evaluate(
+            carriesAudio: deps.carriesAudio, roomMode: deps.roomMode(), away: away, active: active,
+            statusCalls: statusCalls, ringWhenAway: ringWhenAway, hasLink: link != nil, listenAudio: listenAudio)
+    }
+
+    /// "Send a message" on a failed call: the call screen goes and the shell
+    /// is asked to open away chat.
+    public func requestMessage() {
+        guard let c = call, c.isOver else { return }
+        call = nil
+        messageRequested = true
+    }
+
+    /// The shell has opened away chat for ``messageRequested``.
+    public func messageOpened() { messageRequested = false }
+
     // MARK: - the app's word
 
     /// Away or home, on screen or not.
@@ -453,7 +479,7 @@ public final class AwayCallsModel {
         self.active = active
         if !listens {
             stopListening()
-            if let c = call, c.phase == .ringing { endCall(c, CallsStrings.callEnded, stop: .failed) }
+            if let c = call, c.phase == .ringing { endCall(c, CallsStrings.connectionLost, stop: .failed) }
         }
         relisten()
     }
@@ -573,7 +599,7 @@ public final class AwayCallsModel {
             case "answered_elsewhere":
                 endCall(c, CallsStrings.answeredElsewhere, stop: .answeredElsewhere)
             case "timeout":
-                endCall(c, CallsStrings.callEnded, stop: .unanswered)
+                endCall(c, CallsStrings.stoppedRinging, stop: .unanswered)
                 ringer?.missed(CallsRing(callID: callID, from: CallsCaller(kind: "room", roomID: c.roomID, label: c.label)))
             default:
                 endCall(c, CallsStrings.callEnded, stop: .callerEnded)
@@ -605,7 +631,7 @@ public final class AwayCallsModel {
         let ms = Int64(ringTimeoutSec + 5) * 1000
         armDeadline(ms, id: id) { model, c in
             guard c.phase == .ringing else { return }
-            model.endCall(c, CallsStrings.callEnded, stop: .unanswered)
+            model.endCall(c, CallsStrings.stoppedRinging, stop: .unanswered)
             model.ringer?.missed(ring)
         }
         Task { @MainActor [weak self] in
@@ -641,7 +667,7 @@ public final class AwayCallsModel {
         } catch {
             guard let now = current(token) else { return }
             let code = (error as? AwayErr)?.code
-            return endCall(now, Self.line(error), stop: code == "already_answered" ? .answeredElsewhere : .failed)
+            return endCall(now, notice: Self.notice(error), stop: code == "already_answered" ? .answeredElsewhere : .failed)
         }
         guard current(token) != nil else { return }
         armDeadline(Self.connectWithinMs, id: c.id) { model, c in
@@ -690,7 +716,7 @@ public final class AwayCallsModel {
             callID = said
         } catch {
             guard let now = current(token) else { return }
-            return endCall(now, Self.line(error), stop: .failed)
+            return endCall(now, notice: Self.notice(error), stop: .failed)
         }
         guard var now = current(token) else {
             // Hung up while it started: the house forgets it.
@@ -718,7 +744,7 @@ public final class AwayCallsModel {
             offer = try await media.prepare(knownStun: deps.memory.stun(for: deps.server()))
         } catch {
             guard let now = current(token) else { return }
-            return failBeforeMedia(now, callID: callID)
+            return failBeforeMedia(now, callID: callID, reason: (error as? DirectCallLinkFailed)?.reason ?? "failed")
         }
         guard current(token) != nil else { return }
         let pq = deps.random(32)
@@ -745,16 +771,16 @@ public final class AwayCallsModel {
                 self.endCall(now, CallsStrings.connectionLost, stop: .failed)
             } catch {
                 guard let self, let now = self.current(token) else { return }
-                self.endCall(now, Self.line(error), stop: .failed)
+                self.endCall(now, notice: Self.notice(error), stop: .failed)
             }
         }
     }
 
     /// The link couldn't even start: the house is told the call is off.
-    private func failBeforeMedia(_ c: AwayCall, callID: String) {
+    private func failBeforeMedia(_ c: AwayCall, callID: String, reason: String = "failed") {
         let link = self.link
         Task { _ = try? await Self.resp(link, .callHangup(callID: callID)) }
-        endCall(c, AwayCallStrings.ended("failed"), stop: .failed)
+        endCall(c, notice: CallNotices.forReason(reason, messagePath: true), stop: .failed)
     }
 
     private func openLink(_ house: AwayCallMediaAnswer, callID: String, raw: Data, pq: Data, token: Int) {
@@ -769,7 +795,7 @@ public final class AwayCallsModel {
               let attempt = AwayCallKeys.attemptID(callID: raw),
               let housePub = AwayKeyCodec.unbase64url(house.pub, size: 32),
               let houseToken = AwayKeyCodec.unbase64url(house.tokenHalf, size: 32)
-        else { return hangUpWith(c, AwayCallStrings.ended("failed")) }
+        else { return hangUpWith(c, notice: CallNotices.forReason("failed", messagePath: true)) }
         let params = DirectCallLinkParams(attemptID: attempt, psk: psk, housePub: housePub, houseTokenHalf: houseToken,
                                           houseCandidates: house.candidates, stun: house.stun,
                                           outsideLookups: house.outsideLookups, step: house.step,
@@ -807,7 +833,7 @@ public final class AwayCallsModel {
                 let sleep = self.deps.sleep
                 do { try await sleep(Self.resultGraceMs) } catch { return }
                 guard let now = self.current(token) else { return }
-                self.endCall(now, AwayCallStrings.ended(reason), stop: .failed)
+                self.endCall(now, notice: CallNotices.forReason(reason, messagePath: true), stop: .failed)
             }
         }
     }
@@ -830,7 +856,7 @@ public final class AwayCallsModel {
             startClock()
             ringer?.callConnected(id: c.id)
         case .ended(let reason):
-            endCall(c, AwayCallStrings.ended(reason), stop: .callerEnded)
+            endCall(c, notice: CallNotices.forReason(reason, messagePath: true), stop: .callerEnded)
         }
     }
 
@@ -847,7 +873,7 @@ public final class AwayCallsModel {
         do {
             codec = try media.makeCodec()
         } catch {
-            return hangUpWith(c, AwayCallStrings.ended("failed"))
+            return hangUpWith(c, notice: CallNotices.forReason("failed", messagePath: true))
         }
         guard deps.session.activate(.recording) else { return hangUpWith(c, CallsStrings.couldntOpen) }
         let session = AwayCallSession(
@@ -888,7 +914,7 @@ public final class AwayCallsModel {
             let link = self.link
             Task { _ = try? await Self.resp(link, .callHangup(callID: id)) }
         }
-        endCall(c, AwayCallStrings.ended(reason), stop: .failed)
+        endCall(c, notice: CallNotices.forReason(reason, messagePath: true), stop: .failed)
     }
 
     // MARK: - in the call
@@ -911,17 +937,21 @@ public final class AwayCallsModel {
     }
 
     private func hangUpWith(_ c: AwayCall, _ sentence: String) {
+        hangUpWith(c, notice: CallNotice(words: sentence))
+    }
+
+    private func hangUpWith(_ c: AwayCall, notice: CallNotice) {
         session?.end("ended", tellFar: true)
         if let id = c.callID {
             let link = self.link
             Task { _ = try? await Self.resp(link, .callHangup(callID: id)) }
         }
-        endCall(c, sentence, stop: .declinedHere)
+        endCall(c, notice: notice, stop: .declinedHere)
     }
 
     /// Not live in time.
     private func giveUp(_ c: AwayCall) {
-        hangUpWith(c, AwayCallStrings.ended("failed"))
+        hangUpWith(c, notice: CallNotices.forReason("timeout", messagePath: true))
     }
 
     /// Leave the ended call's sentence behind.
@@ -970,17 +1000,28 @@ public final class AwayCallsModel {
         throw AwayClosed.lost
     }
 
-    /// What a failed request says: an `ERR`'s `detail` as written.
-    static func line(_ error: any Error) -> String {
+    /// What a failed request says, with what to try: an `ERR`'s `detail` as
+    /// written (no try line, the house said it), the link closing, or a
+    /// request that failed some other way.
+    static func notice(_ error: any Error) -> CallNotice {
         switch error {
-        case let err as AwayErr: return AwayCallStrings.line(err)
-        case is AwayClosed: return AwayCallStrings.reasons["link_lost"]!
-        default: return AwayCallStrings.ended("failed")
+        case let err as AwayErr:
+            let words = AwayCallStrings.line(err)
+            switch err.code {
+            case "room_offline": return CallNotice(words: words, action: .sendMessage)
+            default: return CallNotice(words: words)
+            }
+        case is AwayClosed: return CallNotices.linkClosed(messagePath: true)
+        default: return CallNotices.forReason("failed", messagePath: true)
         }
     }
 
-    /// Everything a call held goes, and the ringer is told once.
     private func endCall(_ c: AwayCall, _ sentence: String, stop: CallsRingStop) {
+        endCall(c, notice: CallNotice(words: sentence), stop: stop)
+    }
+
+    /// Everything a call held goes, and the ringer is told once.
+    private func endCall(_ c: AwayCall, notice: CallNotice, stop: CallsRingStop) {
         callToken += 1
         deadline?.cancel(); deadline = nil
         clock?.cancel(); clock = nil
@@ -1002,7 +1043,8 @@ public final class AwayCallsModel {
         muted = false
         speakerOn = true
         var ended = c
-        ended.phase = .ended(sentence)
+        ended.phase = .ended(notice.words)
+        ended.endNotice = notice
         call = ended
         let wasRinging = c.incoming && (c.phase == .ringing || c.phase == .starting)
         if wasRinging { ringer?.ringStopped(id: c.id, reason: stop) } else { ringer?.callEnded(id: c.id) }

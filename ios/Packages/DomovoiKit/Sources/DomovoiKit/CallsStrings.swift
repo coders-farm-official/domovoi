@@ -64,6 +64,9 @@ public enum CallsStrings {
     public static let answeredElsewhere = "Answered on another phone."
     public static let callEnded = "That call has ended."
     public static let ended = "Call ended."
+    /// A ring that ran out before anyone answered it (a missed call), which
+    /// is not a hang-up.
+    public static let stoppedRinging = "It stopped ringing before it was answered."
     public static let roomHungUp = "The room hung up."
     public static let couldntOpen = "The call couldn’t open on this phone."
     public static let connectionLost = "The call’s connection was lost."
