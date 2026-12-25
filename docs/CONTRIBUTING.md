@@ -1002,6 +1002,24 @@ as a pull request ("Releasing", step 9).
 * PR description: what changed, why, how it was tested, and any invariant it
   touches.
 
+### Release notes and the manual
+
+A change a household or operator will notice gets a `*` bullet under
+`## Unreleased` in `docs/RELEASE_NOTES.md`. The bullet's **first line ends
+with one marker** (GitHub doesn't show it):
+
+* `<!-- manual: rooms -->`: the manual page that covers it, by its piece id
+  in `web/static/manual-content.json` (`start` for Start here; several:
+  `talk, rooms`). If the manual doesn't say it yet, write it in
+  `scripts/manual/manual.md` and run `python scripts/manual/build_manual.py`.
+* `<!-- manual: none (why) -->`: only when nobody needs the manual for it
+  (CI, tests, internals, a setting only someone running their own proxy
+  would touch), with the reason.
+
+`domovoi/tests/test_manual_content.py` fails on an entry with neither, an
+unknown page, an empty reason or a marker anywhere else. It checks what is
+above the newest released version; released sections stay as they are.
+
 ---
 
 ## Releasing
