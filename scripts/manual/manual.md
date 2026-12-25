@@ -606,6 +606,15 @@ Your music library, on the server, played in any room or in the browser.
 - **Dashboard:** the room cards are folded away on [Music](#music); press
   **Show rooms** to see them (it remembers your choice in that browser).
 - Each room has one shared queue, and anyone in the house can add to it.
+- **Dashboard: hear a room here.** While a room plays, its card on Home and
+  on [Music](#music) (press **Show rooms**) has **Listen along**: this
+  browser plays what the room plays, a moment behind it, and the room
+  keeps playing. The player's **play on** list offers it too (picking
+  **This browser** there moves your own queue, not the room's music). The
+  bar says which room. Its previous, pause and next act on the room, so
+  everyone there hears them; the volume is this browser's own; **Leave**
+  stops it here only. A headset or keyboard pause key also just leaves. It
+  needs a paired or signed-in browser, and isn't offered over https.
 - When Domovoi only half hears a request to play something, it asks
   first: "Did you mean ...?" or "What should I play?". Say yes, no or the
   name. It shuffles only when you ask for anything ("surprise me", "play

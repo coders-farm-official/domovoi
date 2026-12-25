@@ -235,6 +235,7 @@ const NPCard = ({ np, tick, guest, onPlayRandom, onPause, onResume, onSkip, onSt
       </div>
       {(playing || paused) ? (
         <div style={{ padding: '0 16px 12px' }}>
+          {typeof ListenAlongButton === 'function' && <ListenAlongButton np={np} className="np-listen"/>}
           <div style={{ height: 4, borderRadius: 2, background: 'var(--sunken)', overflow: 'hidden', marginBottom: 8 }}>
             <div style={{ height: '100%', width: `${progress}%`, background: 'var(--brand)' }}/>
           </div>

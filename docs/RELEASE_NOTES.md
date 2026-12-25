@@ -9,6 +9,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
+  card on Home and on Music has a **Listen along** button, the same as in the
+  phone apps: this browser plays what the room plays, while the room keeps
+  playing. **Leave** stops it here only. Previous, pause and next in the bar
+  act on the room, as on the phones. It's for paired browsers, not guests,
+  and isn't offered on a dashboard opened over https.
 * **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
   this browser?**, a signed-in admin who typed their name could be told the
   browser "can't prove which it is" and to sign in as admin, which they had.

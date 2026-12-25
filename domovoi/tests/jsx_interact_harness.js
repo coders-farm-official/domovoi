@@ -278,7 +278,7 @@ const run = async ({ files, component, props = {}, fnProps = [], api: table = {}
   const noop = () => {};
   const sandbox = {
     window, console, React, setTimeout, clearTimeout, setInterval: () => 0, clearInterval: noop,
-    URLSearchParams, FormData, encodeURIComponent, decodeURIComponent,
+    URL, URLSearchParams, FormData, encodeURIComponent, decodeURIComponent,
     document: { documentElement: { getAttribute: () => null, setAttribute: noop }, createElement: () => ({ setAttribute: noop, style: {} }),
                 addEventListener: noop, removeEventListener: noop },
     localStorage: { getItem: (k) => (k === 'domovoi.music.roomsOpen' ? '1' : null), setItem: noop, removeItem: noop },
