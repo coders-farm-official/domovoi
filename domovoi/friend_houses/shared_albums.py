@@ -46,9 +46,9 @@ OPS_KEPT = 2_000          # applied changes from a friend kept for spotting repe
 
 
 def _db():
-    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import store
 
-    return session_scope()
+    return store.gated_session()  # level 0 of the lock order (store.py)
 
 
 async def _queue_ops(s: Any, space_id: bytes, house_key: bytes, ops: list[sp.Op]) -> None:

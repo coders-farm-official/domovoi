@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import struct
+import time
 
 import pytest
 
@@ -47,7 +48,7 @@ def test_no_friends_means_no_main_onion_in_the_config() -> None:
         assert "ControlPort" not in text  # no control port, ever
         assert "SocksPort 9050" not in text
     client = tc.render_client_torrc(tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=1))
-    assert "SocksPort unix:/run/fh/socks OnionTrafficOnly" in client and "HiddenService" not in client
+    assert "SocksPort unix:/run/fh/socks OnionTrafficOnly ExtendedErrors\n" in client and "HiddenService" not in client
     assert "ControlPort" not in client
 
 
@@ -546,3 +547,21 @@ def test_main_onion_and_bridges_stay_restarts_everything_else_reloads() -> None:
     assert tc.plan_change(w(phones=1), w()) == "reload"                       # away going
     assert tc.plan_change(w(), w(invites=1)) == "reload"                      # pairing
     assert tc.plan_change(w(friends=0, invites=1), w(phones=1)) == "restart"  # main coming wins
+
+
+async def test_a_close_before_message_2_is_told_apart_on_the_classic_handshake_too(tmp_path) -> None:
+    """Review of #269 (L3): the DFH1 call, also the fallback's."""
+    us, them = fid.create(tmp_path / "us.json"), fid.create(tmp_path / "them.json")
+    hello = fs.Hello(us.address_statement(bytes([8]) * 32, int(time.time())), b"\x01" * 8)
+
+    async def close(reader, writer):
+        await reader.read(8)
+        writer.close()
+
+    server = await asyncio.start_server(close, "127.0.0.1", 0)
+    async with server:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+        with pytest.raises(fs.ClosedBeforeAnswer):
+            await fs.initiate(reader, writer, keys=us, me=hello,
+                              friend=fs.Friend(them.house_key, them.session_key))
+        writer.close()

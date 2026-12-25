@@ -374,7 +374,7 @@ def _spawn_restart(mode: str | None = None) -> None:
         log.warning("self-restart: systemctl accepted the bounce")
 
 
-async def restart() -> dict:
+async def restart(*, restart_anyway: bool = False) -> dict:
     """Schedule the restart, shortly after this response flushes: start the
     update unit when it's installed, else bounce both units.
 
@@ -397,6 +397,17 @@ async def restart() -> dict:
     if not ok:
         return {"ok": False, "mode": mode, "units": units, "delay_sec": None,
                 "error": why, "in_progress": False}
+    # Switched off but not saved (off_switches.py): save it first; still
+    # unsaved, a restart needs a yes, and never downloads past "no internet".
+    from domovoi import off_switches
+    from domovoi.config import settings
+
+    if off_switches.held_all():
+        await off_switches.before_restart(settings)
+        refusal = off_switches.restart_refusal(mode, anyway=restart_anyway)
+        if refusal is not None:
+            return {"ok": False, "mode": mode, "units": units, "delay_sec": None,
+                    "error": refusal[0], "needs_confirm": refusal[1], "in_progress": False}
     # Again, with no await between the look and the record: two presses
     # that both got past the check above must not both schedule.
     if _request_pending(last):

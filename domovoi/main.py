@@ -85,6 +85,7 @@ from domovoi.db.repositories import (  # noqa: E402
 from domovoi.db.repositories import VoicesRepository  # noqa: E402
 from domovoi import dropin_common, satellite_abilities, satellite_health  # noqa: E402
 from domovoi import satellite_diagnostics  # noqa: E402
+from domovoi import satellite_update_all  # noqa: E402
 from domovoi import satellite_upgrades  # noqa: E402
 from domovoi.guest_queue import (  # noqa: E402
     GUEST_ADD_MAX_TRACKS,
@@ -385,6 +386,45 @@ async def _drain_turn_writes(timeout: float) -> None:
         log.warning("shutdown: %d turn write(s) still running were cancelled", late)
 
 
+async def _load_held_off_switches() -> None:
+    """At start, before anything reads a setting or goes online: hold again
+    what was switched off and never saved (the records on this machine and in
+    the database), and try to save it now."""
+    from domovoi import egress, off_switches
+
+    saved_answer = egress.read_policy()
+    off_switches.load(settings)
+    await off_switches.load_db(settings)
+    off_switches.on_late_hold = lambda names: _apply_held(names, saved_answer)
+    held = off_switches.held_all()
+    if not held:
+        return
+    off_switches.save_held(settings)
+    await off_switches.save_db()
+    if held.get("internet_access") == "never":
+        _follow_held_never(saved_answer)
+
+
+def _follow_held_never(saved_answer: str) -> None:
+    """``settings`` was built from the old answer: follow "never" instead."""
+    from domovoi import config as config_mod
+    from domovoi import internet_profile
+
+    if not os.environ.get("HF_HUB_OFFLINE"):
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        config_mod.HF_HUB_OFFLINE_SET_BY_PROFILE = True  # not set by hand
+    internet_profile.apply_answer(saved_answer, "never")
+
+
+def _apply_held(names: list[str], saved_answer: str) -> None:
+    """The database answered after the start: what it held takes effect."""
+    from domovoi import reapply
+
+    if "internet_access" in names:
+        _follow_held_never(saved_answer)
+    reapply.run_for(names)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # A fresh start, then SIGTERM/SIGINT flip the shutdown event the moment
@@ -394,6 +434,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lifecycle.reset()
     install_signal_handlers()
     _register_core_reapply_hooks()
+    # Off switches that never made it into .env stay off (off_switches.py).
+    await _load_held_off_switches()
     # Pillow's picture-size limit, set explicitly for this whole process,
     # plugins included (domovoi/image_safety.py; delta review S7, OPS-16).
     from domovoi import image_safety
@@ -544,6 +586,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Serializes web-UI config saves so two concurrent PATCHes can't
     # interleave settings mutation + .env rewrite.
     app.state.config_apply_lock = asyncio.Lock()
+    from domovoi import off_switches as _off
+
+    _off.schedule_retry(app.state.config_apply_lock, settings)
 
     # Ensure the spoken-audio storage dirs exist so the MPD nested
     # bind mounts (podcasts/audiobooks → /music/…) succeed, the podcast
@@ -903,6 +948,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the satellite says hello again, then kept a while. NOT cleared on
     # disconnect: the restart in the middle of an upgrade is one.
     app.state.satellite_upgrades = {}
+    app.state.satellite_update_all = None
     # Live drop-in pairings: room_id → peer room_id (both directions).
     app.state.active_dropins = {}
     app.state.dropin_lock = asyncio.Lock()
@@ -1316,6 +1362,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi import loop_watchdog
 
     loop_watchdog.attach_running_loop()
+    from domovoi import link_history
+
+    # Carry out "upgrade the satellites after this update", or resume a run
+    # (domovoi/satellite_update_all.py). It waits for the house to be healthy
+    # by itself, so start-up never waits on it.
+    async def _update_all_at_boot() -> None:
+        try:
+            await _update_all().boot()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — the dashboard's offer still works
+            log.warning("update all: couldn't pick up at start: %s", e)
+
+    update_all_boot = asyncio.create_task(_update_all_at_boot(), name="satellite-update-all-boot")
+
+    async def _stop_update_all() -> None:
+        update_all_boot.cancel()
+        await _update_all().stop()
+        await asyncio.gather(update_all_boot, return_exceptions=True)
+
     try:
         yield
     finally:
@@ -1327,6 +1393,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # step: a step that overruns is cancelled and left behind, so no
         # plugin or worker can hold the stop open (domovoi/lifecycle.py).
         signal_shutdown("lifespan teardown")  # no-op after a signal
+        from domovoi import off_switches as _off_at_stop
+
+        if _off_at_stop.held_all():
+            await _off_at_stop.before_restart(settings)  # one more try
+        _off_at_stop.stop_retry()
         from domovoi.wake_preview import shutdown as wake_preview_shutdown
         from domovoi.wake_trainer_setup import shutdown as wake_trainer_setup_shutdown
         from domovoi.friend_houses.service import shutdown as friend_houses_shutdown
@@ -1345,6 +1416,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # grace, too short to cancel anything.
                 ("turn writes", lambda: _drain_turn_writes(TURN_WRITES_DRAIN_SEC),
                  TURN_WRITES_DRAIN_SEC + 1.5),
+                # The closes of the sockets the stop just dropped.
+                ("link history", lambda: link_history.drain(app), 2.5),
+                ("satellite upgrades", _stop_update_all, 1.0),
                 ("LLM warm-up", cancel_warm_up, 1.0),
                 ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),
@@ -3370,8 +3444,14 @@ async def admin_offline_kit_update_apply(sid: str) -> dict[str, Any]:
     """Every file is here: check the release, move the checkout to the
     kit's release and start the update unit with the kit as its source."""
     await container_freeze.require_unfrozen("offline_kit")
-    from domovoi import kit_update, self_restart
+    from domovoi import kit_update, off_switches, self_restart
 
+    # Before the checkout moves: the restart after it would be refused.
+    async with app.state.config_apply_lock:
+        if off_switches.held_all() and not off_switches.save_held(settings):
+            raise HTTPException(status_code=409, detail=(
+                f"Not saved yet: {off_switches.labels(off_switches.held_all())}. "
+                "Free up disk space, then update."))
     try:
         view = await asyncio.to_thread(kit_update.prepare_apply, sid)
     except kit_update.Refusal as e:
@@ -3607,6 +3687,7 @@ async def admin_snapshot() -> dict[str, Any]:
     """
     import time
 
+    from domovoi import off_switches
     from domovoi.models import PHONE_ROOM_PREFIX
     from domovoi.workers.lyrics_index import lyrics_index_status
     # active_dropins is keyed by room_id in both directions; emit one row
@@ -3816,6 +3897,12 @@ async def admin_snapshot() -> dict[str, Any]:
         # reason: the web hop refuses a guest itself while it is off, and
         # its own settings copy goes stale the moment Settings saves it.
         "guest_queue_editing": bool(settings.guest_queue_editing),
+        # Whether rooms waiting for adoption are listed (the web lists them).
+        "satellite_adoption_enabled": bool(settings.satellite_adoption_enabled),
+        # Off switches live but not saved to .env (domovoi/off_switches.py):
+        # the web process holds the same values.
+        "held_off": off_switches.held_all(),
+        "held_version": off_switches.version(),
         # How long after the admin password was entered a reloaded
         # dashboard tab may take its sign-in back (POST /api/auth/resume on
         # the web, owner decision 2026-10-14). Live here for the same
@@ -4485,7 +4572,11 @@ async def admin_version_pull() -> dict[str, Any]:
     423 while the container guard has an open tamper incident (the freeze,
     docs/CONTAINER_GUARD.md)."""
     await container_freeze.require_unfrozen("update_pull")
-    return await git_version.pull()
+    try:
+        async with _update_all().house_moving():
+            return await git_version.pull()
+    except satellite_update_all.Refused as e:
+        return git_version._not_pulled(str(e))
 
 
 class _ChannelBody(BaseModel):
@@ -4555,7 +4646,27 @@ async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
 
     Not held by the container guard's freeze: it moves the files back to
     the version the update unit installed, never to new code."""
-    return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
+    try:
+        async with _update_all().house_moving():
+            return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
+    except satellite_update_all.Refused as e:
+        return {"ok": False, "changed": False, "sha": None, "version": None,
+                "message": str(e), "error": str(e), "restart_needed": False}
+
+
+@app.post("/v1/admin/held-off/dismiss", dependencies=[Depends(require_admin_security)])
+async def admin_held_off_dismiss() -> dict[str, Any]:
+    """Put away the house check's line about settings that were switched off,
+    could not be saved before a restart, and are on again."""
+    from domovoi import off_switches
+
+    gone, left = off_switches.dismiss_lost(settings)
+    return {"dismissed": gone, "left": left}
+
+
+class _RestartBody(BaseModel):
+    # Yes to restarting with switched-off settings not saved yet.
+    restart_anyway: bool = False
 
 
 @app.post(
@@ -4565,7 +4676,7 @@ async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
     # Fails closed (501) until an admin password exists.
     dependencies=[Depends(require_admin_security)],
 )
-async def admin_version_restart() -> dict[str, Any]:
+async def admin_version_restart(body: _RestartBody | None = None) -> dict[str, Any]:
     """Bounce domovoi-core + domovoi-web so pulled code actually loads.
 
     Returns immediately; the restart fires a beat later so this response
@@ -4576,10 +4687,14 @@ async def admin_version_restart() -> dict[str, Any]:
     While the container guard has an open tamper incident, a restart that
     would LOAD something new — pulled code, a staged plugin upgrade — is
     the update's apply step and answers 423 (docs/CONTAINER_GUARD.md); a
-    plain restart with nothing new to load still goes ahead."""
+    plain restart with nothing new to load still goes ahead.
+
+    While a switched-off setting isn't saved to ``.env``
+    (``domovoi/off_switches.py``) it answers ``ok: false`` naming them, with
+    ``needs_confirm`` when ``restart_anyway: true`` may override it."""
     if await container_freeze.is_frozen() and await _restart_would_apply():
         await container_freeze.require_unfrozen("update_apply")
-    return await self_restart.restart()
+    return await self_restart.restart(restart_anyway=bool(body and body.restart_anyway))
 
 
 async def _restart_would_apply() -> bool:
@@ -5023,7 +5138,18 @@ class _AdminSatelliteUpgradeBody(BaseModel):
 async def admin_satellite_upgrade(
     body: _AdminSatelliteUpgradeBody,
 ) -> dict[str, Any]:
-    """Ask a connected satellite to sync its code from the Domovoi server and
+    # Also checked in the shared function; here so the route says it is one
+    # the container guard holds.
+    await container_freeze.require_unfrozen("satellite_upgrade")
+    return await _request_satellite_upgrade(body.room_id)
+
+
+async def _request_satellite_upgrade(room_id: str, expect: str | None = None) -> dict[str, Any]:
+    """The one way a satellite is upgraded: the single-room button above and
+    "upgrade all satellites" (domovoi/satellite_update_all.py) both come
+    through here, so neither has a check the other lacks.
+
+    Ask a connected satellite to sync its code from the Domovoi server and
     self-restart. The Pi tarballs its satellite/ tree, mirrors the
     /v1/satellite-code manifest (verifying each file's sha256), records the
     new synced SHA, then restarts — rolling back from the tarball if it
@@ -5045,36 +5171,40 @@ async def admin_satellite_upgrade(
     sessions: dict[str, Any] = app.state.active_sessions
     if not sessions:
         raise HTTPException(status_code=503, detail="no rooms connected")
-    target = _live_device(body.room_id)
+    target = _live_device(room_id)
     if target is None:
         raise HTTPException(
-            status_code=404, detail=f"room {body.room_id!r} not connected"
+            status_code=404, detail=f"room {room_id!r} not connected"
         )
     _require_declared(target, "code_sync", "a code sync")
 
     expected_sha = await git_version.current_sha()
+    # "Upgrade all" names the version it is for: a pull since then (from
+    # anywhere) means this would send code the house isn't running.
+    if expect is not None and expected_sha != expect:
+        raise HTTPException(status_code=409, detail="the house is being updated")
     # No await between the check and the record: two presses can't both pass.
     upgrades: dict[str, Any] | None = getattr(app.state, "satellite_upgrades", None)
     if upgrades is None:
         upgrades = app.state.satellite_upgrades = {}
     now = time.time()
-    under_way = satellite_upgrades.running(upgrades, body.room_id, now)
+    under_way = satellite_upgrades.running(upgrades, room_id, now)
     if under_way is not None:
         asked = int(now - under_way["started_at"])
         left = max(0, int(under_way["deadline"] - now))
         raise HTTPException(
             status_code=409,
             detail=(
-                f"{body.room_id} is already upgrading (asked {asked} s ago); "
+                f"{room_id} is already upgrading (asked {asked} s ago); "
                 f"it is done when the room device is back on the new code, "
                 f"or in {left} s if it never says"
             ),
         )
     reconnect = settings.satellite_upgrade_reconnect_timeout_sec
     record = satellite_upgrades.start(
-        upgrades, body.room_id,
+        upgrades, room_id,
         expected_sha=expected_sha,
-        from_sha=(getattr(app.state, "satellite_synced_sha", None) or {}).get(body.room_id),
+        from_sha=(getattr(app.state, "satellite_synced_sha", None) or {}).get(room_id),
         now=now,
         window=satellite_upgrades.window_sec(reconnect),
     )
@@ -5086,15 +5216,15 @@ async def admin_satellite_upgrade(
         )
     except Exception as e:
         # Nothing went out: nothing is under way.
-        satellite_upgrades.forget(upgrades, body.room_id, record)
-        log.warning("admin upgrade to room=%s failed: %s", body.room_id, e)
+        satellite_upgrades.forget(upgrades, room_id, record)
+        log.warning("admin upgrade to room=%s failed: %s", room_id, e)
         raise HTTPException(
             status_code=502, detail=f"couldn't reach the room device: {e}"
         ) from e
 
     async with session_scope() as s:
         await IntentLogRepository(s).log(
-            room_id=body.room_id,
+            room_id=room_id,
             transcript="[ui] upgrade satellite",
             matched_handler="satellite",
             matched_path=None,
@@ -5103,12 +5233,67 @@ async def admin_satellite_upgrade(
         )
     return {
         "requested": True,
-        "room_id": body.room_id,
+        "room_id": room_id,
         "expected_sha": expected_sha,
         # The record the snapshot carries from now on (its started_at is
         # what a page that pressed compares later answers with).
-        "upgrade": satellite_upgrades.view(upgrades, time.time()).get(body.room_id),
+        "upgrade": satellite_upgrades.view(upgrades, time.time()).get(room_id),
     }
+
+
+# ─── Upgrade all satellites (domovoi/satellite_update_all.py) ─────────────
+
+
+def _update_all() -> satellite_update_all.UpdateAll:
+    manager = getattr(app.state, "satellite_update_all", None)
+    if manager is None:
+        manager = app.state.satellite_update_all = satellite_update_all.UpdateAll(
+            app, upgrade=_request_satellite_upgrade, live=_live_device)
+    return manager
+
+
+class _AfterUpdateBody(BaseModel):
+    enabled: bool
+
+
+@app.get("/v1/admin/satellites/update-all", dependencies=[Depends(require_device_read)])
+async def admin_satellites_update_all_status() -> dict[str, Any]:
+    """Which satellites are behind the house, whether an "after the update"
+    choice is waiting, and the current or last run."""
+    return await _update_all().status()
+
+
+@app.post(
+    "/v1/admin/satellites/update-all",
+    # The single-room upgrade's tier: it makes Pis run new code.
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_satellites_update_all() -> dict[str, Any]:
+    """Upgrade every connected satellite that is behind the house, one at a
+    time. 409 while a run goes, while the house isn't settled on what it
+    downloaded, or with nothing behind; 423 under the container guard."""
+    await container_freeze.require_unfrozen("satellite_upgrade")
+    try:
+        run = await _update_all().start()
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"ok": True, "run": run}
+
+
+@app.post(
+    "/v1/admin/satellites/update-all/after-update",
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_satellites_after_update(body: _AfterUpdateBody) -> dict[str, Any]:
+    """Remember (or withdraw) "upgrade the satellites once the house has
+    updated", for the update that is downloaded and waiting to restart."""
+    if body.enabled:
+        await container_freeze.require_unfrozen("satellite_upgrade")
+    try:
+        pending = await _update_all().remember(body.enabled)
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"ok": True, "pending": pending}
 
 
 # ─── Custom wake-word admin endpoints (Feature 5) ────────────────────────
@@ -5246,7 +5431,8 @@ async def admin_friend_houses_status() -> dict[str, Any]:
     out["shares_unread"] = await fh_shares.unread()
     out["invite_days"] = await friending.invite_days_default()
     out["changes"] = await friending.recent_changes()  # new friends, shared lists (R6 FH-8)
-    out["notice"] = await friending.notice()  # e.g. a friend file closed after failed tries
+    out["notices"] = await friending.notices()  # e.g. a friend file closed after failed tries
+    out["notice"] = out["notices"][0] if out["notices"] else None  # the newest (the apps)
     out["limits"] = {"min_days": friending.MIN_DAYS, "max_days": friending.MAX_DAYS,
                      "max_open_files": friending.MAX_OPEN_INVITES,
                      **await friending.max_friends_view()}
@@ -5362,7 +5548,11 @@ async def admin_friend_houses_accept(request_id: str, body: _FhNameBody) -> dict
 async def admin_friend_houses_decline(request_id: str) -> dict[str, Any]:
     from domovoi.friend_houses import friending
 
-    if not await friending.decline(request_id):
+    try:
+        declined = await friending.decline(request_id)
+    except friending.FriendingError as e:
+        raise _fh_error(e) from e
+    if not declined:
         raise HTTPException(status_code=404, detail="That request isn't waiting any more.")
     return {"declined": True}
 
@@ -5524,7 +5714,11 @@ async def admin_friend_houses_rename(friend_id: str, body: _FhNameBody) -> dict[
 async def admin_friend_houses_unfriend(friend_id: str) -> dict[str, Any]:
     from domovoi.friend_houses import friending
 
-    if not await friending.unfriend(friend_id):
+    try:
+        removed = await friending.unfriend(friend_id)
+    except friending.FriendingError as e:
+        raise _fh_error(e) from e
+    if not removed:
         raise HTTPException(status_code=404, detail="No such friend house.")
     return {"removed": True}
 
@@ -5759,6 +5953,8 @@ async def admin_friend_houses_leave_list(space: str) -> dict[str, Any]:
 class _FhBlockBody(BaseModel):
     keep_messages: bool = True
     new_address: bool = True
+    # The house's key (hex), so a block still lands when its row just went.
+    house: str | None = None
 
 
 @app.post("/v1/admin/friend-houses/friends/{friend_id}/block", dependencies=_FH_WRITE)
@@ -5769,8 +5965,12 @@ async def admin_friend_houses_block(friend_id: str, body: _FhBlockBody) -> dict[
     from domovoi.friend_houses import blocking
 
     try:
+        house = bytes.fromhex(body.house) if body.house else None
+    except ValueError:
+        house = None
+    try:
         return await blocking.block(friend_id, keep_messages=body.keep_messages,
-                                    new_address=body.new_address)
+                                    new_address=body.new_address, house=house)
     except blocking.BlockError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 
@@ -6771,7 +6971,14 @@ async def admin_wake_trainer_disable() -> dict[str, Any]:
     from domovoi import wake_trainer_setup
 
     try:
-        return await wake_trainer_setup.turn_off()
+        out = await wake_trainer_setup.turn_off()
+        from domovoi import off_switches
+
+        await off_switches.save_db()
+        if out.get("not_saved"):
+            out["not_saved"] = off_switches.words("wake_word_trainer_enabled", False)
+        off_switches.schedule_retry(app.state.config_apply_lock, settings)
+        return out
     except wake_trainer_setup.Refused as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
 
@@ -7993,7 +8200,8 @@ class _MergeRoomsBody(BaseModel):
 
 def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
                     upgrades: dict[str, Any] | None = None,
-                    sample_at: dict[str, Any] | None = None) -> dict[str, Any]:
+                    sample_at: dict[str, Any] | None = None,
+                    closes: dict[str, Any] | None = None) -> dict[str, Any]:
     from domovoi import link_history, room_devices, room_health
 
     reg = room_devices.registry(app)
@@ -8058,9 +8266,10 @@ def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
         "last_seen_at": last_seen.isoformat() if last_seen is not None else None,
         "health": health,
         # How a connected device gets the room's music, and when its voice
-        # socket last closed (domovoi/link_history.py; memory only).
+        # socket last closed (domovoi/link_history.py; the close is kept
+        # over a restart).
         "music": link_history.music_path(app, live, sid, row["room_id"]),
-        "last_close": link_history.last_close(app, sid),
+        "last_close": link_history.last_close(app, sid) or (closes or {}).get(sid),
     }
 
 
@@ -8120,6 +8329,9 @@ async def _rooms_payload(s: Any) -> dict[str, Any]:
         "LEFT JOIN mpd_rooms m ON m.room_id = s.satellite_id ORDER BY s.satellite_id"
     ))).mappings().all()
     sample_at = await _health_sample_times()
+    from domovoi import link_history
+
+    closes = await link_history.stored_last_closes()
     # What "needs upgrade" compares against: the version the upgrade route
     # sends (cached; the snapshot reads the same), and the upgrade records.
     try:
@@ -8133,7 +8345,7 @@ async def _rooms_payload(s: Any) -> dict[str, Any]:
         reg.note(d["satellite_id"], d["room_id"])
         by_room.setdefault(d["room_id"], []).append(
             _satellite_view(dict(d), server_sha=server_sha, upgrades=upgrades,
-                            sample_at=sample_at))
+                            sample_at=sample_at, closes=closes))
     out = []
     names: dict[str, list[dict[str, Any]]] = {}
     from domovoi.room_calibration import get_calibration
@@ -8177,6 +8389,22 @@ async def admin_list_rooms() -> dict[str, Any]:
     """Every room with its satellites, and the merges on offer."""
     async with session_scope() as s:
         return await _rooms_payload(s)
+
+
+@app.get("/v1/admin/satellites/{satellite_id}/problems",
+         dependencies=[Depends(require_admin_read), Depends(require_id_paths)])
+async def admin_satellite_problems(satellite_id: str) -> dict[str, Any]:
+    """What went wrong between this satellite and the house lately: the
+    errors the house sent it and each time its voice socket closed
+    (domovoi/link_history.py). Admin."""
+    from domovoi import link_history
+
+    # What is still queued shows on the next read: a flood of refusals
+    # must not hold this one up.
+    async with session_scope() as s:
+        got = await link_history.history(s, satellite_id)
+    got["unknown_attempts"] = link_history.unknown_attempts(app)
+    return got
 
 
 @app.post("/v1/admin/rooms", dependencies=[Depends(require_admin_mutation)])
@@ -10460,7 +10688,10 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     fields mutate the live settings singleton, and 'restart' fields are
     returned in restart_required. When ``.env`` can't be written nothing
     changes, and every unsaved field (and ``__persist__``) is rejected with
-    the reason. Unknown or out-of-range fields are rejected and nothing is
+    the reason — except a change toward off, safer or quieter
+    (``domovoi/off_switches.py``): that applies for this run, is listed in
+    ``off_unsaved`` (and ``applied``, and ``rejected`` with words saying
+    so), and is retried until it is saved. Unknown or out-of-range fields are rejected and nothing is
     applied for them. Serialized behind app.state.config_apply_lock.
 
     The internet answer (``internet_access``) is saved on its own, after
@@ -10472,7 +10703,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     follow the answer again; the response lists them in ``followed``."""
     import time
 
-    from domovoi import ai_features, ai_memory, internet_profile
+    from domovoi import ai_features, ai_memory, egress, internet_profile, off_switches
     from domovoi import reapply as reapply_registry
     from domovoi.config_env_writer import write_env_values
     from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
@@ -10535,6 +10766,16 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     internet_saved = False
     followed: list[str] = []
     normalized: dict[str, str] = {}
+    # Off, safer or quieter changes applied although .env couldn't take them.
+    off_unsaved: list[str] = []
+
+    def _seen_now(name: str) -> Any:
+        """What the readers of ``name`` see now."""
+        if name == "internet_access":
+            return egress.policy() or settings.internet_access
+        if name == "ai_features":
+            return ai_features.enabled() and settings.ai_features
+        return getattr(settings, name)
 
     async with app.state.config_apply_lock:
         for name, raw in (body.changes or {}).items():
@@ -10587,10 +10828,25 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 # its own field doesn't say "saved".
                 rejected.update({name: not_saved for name in persist})
                 rejected["__persist__"] = not_saved
+                # An off switch still works: live for this run, held, retried.
+                for name, value in persist.items():
+                    spec = FIELD_BY_NAME[name]
+                    if spec.tier == "restart" or not off_switches.is_off(
+                        name, _seen_now(name), value
+                    ):
+                        continue
+                    off_switches.hold(name, value)
+                    setattr(settings, name, value)
+                    applied.append(name)
+                    off_unsaved.append(name)
+                    rejected[name] = off_switches.words(name, value)
+                    if spec.tier == "reapply":
+                        reapply_fields.append(name)
                 persist.clear()
                 restart_required.clear()
                 normalized.clear()
             else:
+                off_switches.release(persist)
                 # hot / reapply — now the live singleton.
                 for name, value in persist.items():
                     spec = FIELD_BY_NAME[name]
@@ -10609,28 +10865,47 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
 
         # The internet answer. .env is where BOTH processes read it
         # (egress.policy), so an answer that can't be written there is not
-        # an answer. Not tried when the other changes weren't saved: a
-        # follower pinned in this same write would follow the answer.
-        if internet_answer is not None and not_saved is not None:
-            rejected["internet_access"] = not_saved
-        elif internet_answer is not None:
+        # an answer — except "never", held for both (off_switches). Not
+        # written when the other changes weren't saved: a follower pinned
+        # in this same write would follow the answer.
+        if internet_answer is not None:
             old_answer = settings.internet_access
-            try:
-                write_env_values({"internet_access": internet_answer})
-            except Exception as e:
-                log.warning("config save: internet answer not saved, .env write failed: %s", e)
-                rejected["internet_access"] = _env_write_refusal(e)
+            failure = not_saved
+            if failure is None:
+                try:
+                    write_env_values({"internet_access": internet_answer})
+                except Exception as e:
+                    log.warning("config save: internet answer not saved, .env write failed: %s", e)
+                    failure = _env_write_refusal(e)
+            off_now = failure is not None and off_switches.is_off(
+                "internet_access", _seen_now("internet_access"), internet_answer
+            )
+            if failure is not None and not off_now:
+                rejected["internet_access"] = failure
             else:
+                if off_now:
+                    off_switches.hold("internet_access", internet_answer)
+                    off_unsaved.append("internet_access")
+                    rejected["internet_access"] = off_switches.words("internet_access", internet_answer)
+                else:
+                    off_switches.release(["internet_access"])
+                    internet_saved = True
                 setattr(settings, "internet_access", internet_answer)
-                internet_saved = True
                 applied.append("internet_access")
                 reapply_fields.append("internet_access")
                 outcome = internet_profile.apply_answer(old_answer, internet_answer)
                 applied.extend(n for n in outcome.applied if n not in applied)
-                restart_required.extend(
-                    n for n in outcome.restart_required if n not in restart_required
-                )
-                normalized.update(outcome.notes)
+                # Unsaved: a restart reads the old answer, so nothing waits on
+                # one; say what only a restart would have changed.
+                if off_now and "internet_access" in outcome.notes:
+                    normalized["internet_access"] = (
+                        "the speech models keep their download checks until this is saved "
+                        "and Domovoi restarts")
+                if not off_now:
+                    restart_required.extend(
+                        n for n in outcome.restart_required if n not in restart_required
+                    )
+                    normalized.update(outcome.notes)
 
         # "Follow the internet answer again" for settings pinned by hand.
         if body.follow_internet and not_saved is not None:
@@ -10656,18 +10931,31 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             if ran:
                 log.info("config save: reapply hooks ran: %s", ", ".join(ran))
 
-        logged = set(persist) | set(followed) | ({"internet_access"} if internet_saved else set())
+        # The disk takes writes: save what was held before, too.
+        if (persist or internet_saved) and off_switches.held_all() and not off_unsaved:
+            off_switches.save_held(settings)
+        await off_switches.save_db()
+        # The database may have taken what the disk didn't: say how long now.
+        for name in off_unsaved:
+            rejected[name] = off_switches.words(name, off_switches.held(name))
+        off_switches.schedule_retry(app.state.config_apply_lock, settings)
+
+        logged = (set(persist) | set(followed) | set(off_unsaved)
+                  | ({"internet_access"} if internet_saved else set()))
         if logged:
             latency_ms = int((time.monotonic() - started) * 1000)
-            async with session_scope() as s:
-                await IntentLogRepository(s).log(
-                    room_id="",
-                    transcript=f"[ui] update config {','.join(sorted(logged))}",
-                    matched_handler="config",
-                    matched_path=None,
-                    online=True,
-                    latency_ms=latency_ms,
-                )
+            try:
+                async with session_scope() as s:
+                    await IntentLogRepository(s).log(
+                        room_id="",
+                        transcript=f"[ui] update config {','.join(sorted(logged))}",
+                        matched_handler="config",
+                        matched_path=None,
+                        online=True,
+                        latency_ms=latency_ms,
+                    )
+            except Exception as e:  # noqa: BLE001 - a full disk must not hide the answer
+                log.warning("config save: history line not written: %s", e)
 
     return {
         "applied": applied,
@@ -10679,6 +10967,9 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         "normalized": normalized,
         # Settings that follow the internet answer again (follow_internet).
         "followed": followed,
+        # Turned off (or made safer) for this run, not saved yet.
+        "off_unsaved": off_unsaved,
+        "held_version": off_switches.version(),
     }
 
 

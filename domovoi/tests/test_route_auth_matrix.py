@@ -324,6 +324,8 @@ SECURITY_TIER_ROUTES = [
     ("web", "POST", "/api/offline-kit/update/{sid}/apply"),
     ("web", "DELETE", "/api/offline-kit/update"),
     ("core", "POST", "/v1/admin/satellite/upgrade"),
+    ("core", "POST", "/v1/admin/satellites/update-all"),
+    ("core", "POST", "/v1/admin/satellites/update-all/after-update"),
     ("core", "POST", "/v1/admin/satellites/{room_id}/pairing/preseed"),
     ("core", "DELETE", "/v1/admin/satellites/{room_id}/pairing"),
     ("core", "DELETE", "/v1/admin/satellites/{room_id}"),
@@ -352,6 +354,8 @@ SECURITY_TIER_ROUTES = [
     ("web", "POST", "/api/config/version/restart"),
     ("web", "POST", "/api/config/version/channel"),
     ("web", "POST", "/api/satellites/{room_id}/upgrade"),
+    ("web", "POST", "/api/satellites/update-all"),
+    ("web", "POST", "/api/satellites/update-all/after-update"),
     ("web", "POST", "/api/satellites/{room_id}/pairing/reset"),
     ("web", "POST", "/api/satellites/pending/{pending_id}/adopt"),
     ("web", "DELETE", "/api/satellites/{room_id}"),
@@ -372,7 +376,9 @@ SECURITY_TIER_ROUTES = [
     # ...and "Turn off and free the space": two settings off, Docker's
     # image and volume removed.
     ("core", "POST", "/v1/admin/wake/trainer/disable"),
+    ("core", "POST", "/v1/admin/held-off/dismiss"),
     ("web", "POST", "/api/wake-words/trainer/disable"),
+    ("web", "POST", "/api/config/held-off/dismiss"),
     # "Delete all listening history" (V051, Up next P1, 2026-11-12):
     # everyone's songs, the household's too, like "Delete all voice history".
     ("web", "POST", "/api/music/listens/delete-all"),

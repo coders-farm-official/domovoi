@@ -458,7 +458,7 @@ async def list_fonts() -> dict[str, Any]:
     return {
         "families": families,
         "css": "/fonts/fonts.css",
-        "internet_off": egress.internet_turned_off(),
+        "internet_off": egress.stated_policy() == "never",
         "categories": list(fs.CATEGORY_ORDER),
     }
 

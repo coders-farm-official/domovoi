@@ -194,7 +194,7 @@ async def gather_facts(rooms: list[dict[str, Any]] | None = None,
     if plugins is None:
         plugins = await _plugins()
     return help_facts.build(
-        version=await running_version(), internet=egress.policy(), ai_on=ai_features.enabled(),
+        version=await running_version(), internet=egress.stated_policy(), ai_on=ai_features.stated_enabled(),
         rooms=rooms, plugins=plugins,
     )
 
@@ -208,7 +208,7 @@ async def gather_state(rooms: list[dict[str, Any]] | None = None,
     samples, outages = await _room_records()
     return troubleshoot.State(
         health=await _health(), rooms=rooms, sat_health=samples, outages=outages, plugins=plugins,
-        last_update=await _last_update(), guard=await _guard(), internet=egress.policy(),
+        last_update=await _last_update(), guard=await _guard(), internet=egress.stated_policy(),
     )
 
 

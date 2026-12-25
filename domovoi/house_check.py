@@ -476,6 +476,50 @@ async def check_memory(*, admin: bool, now: float | None = None) -> Check | None
     return None
 
 
+async def check_unsaved_settings(*, admin: bool) -> Check | None:
+    """Off switches that are live but not in domovoi/.env yet
+    (domovoi/off_switches.py): None while there are none."""
+    from domovoi import off_switches
+    from domovoi.config_schema import FIELD_BY_NAME
+
+    held = sorted(off_switches.held_all())
+    if not held:
+        return None
+    names = join_words([FIELD_BY_NAME[n].label if n in FIELD_BY_NAME else n for n in held])
+    text = (f"not saved yet: {names}. {off_switches.how_long()}"
+            if admin else "a settings change isn't saved yet; an admin can see which.")
+    return Check("unsaved_settings", "settings", WARN, text,
+                 say="A settings change isn't saved yet, because the server couldn't write it.",
+                 problem="a settings change isn't saved")
+
+
+async def check_lost_settings(*, admin: bool) -> Check | None:
+    """Off switches that no restart kept (domovoi/off_switches.py
+    :func:`~domovoi.off_switches.lost`), until an admin dismisses the line."""
+    from domovoi import off_switches
+    from domovoi.config import settings
+
+    names = off_switches.lost(settings) if admin else []
+    if not names:
+        return None
+    text = ("These were turned down but not saved, and a restart put them back: "
+            f"{off_switches.labels(names)}.")
+    return Check("lost_settings", "settings", WARN, text, say=text,
+                 problem="something you turned down is back")
+
+
+async def check_held_copy(*, admin: bool) -> Check | None:
+    """The database's copy of the unsaved off switches made no sense."""
+    from domovoi import off_switches
+
+    if not admin or not off_switches.copy_unreadable():
+        return None
+    text = ("Domovoi couldn't read its database copy of switched-off settings, so one that was only there "
+            "may be on again. Check your switches.")
+    return Check("held_copy", "settings", WARN, text, say=text,
+                 problem="a copy of your switched-off settings couldn't be read")
+
+
 async def _bounded(key: str, label: str, coro: Awaitable[Check | None]) -> Check | None:
     try:
         return await asyncio.wait_for(coro, CHECK_TIMEOUT_SEC)
@@ -574,6 +618,9 @@ async def gather_checks(app: Any, *, admin: bool = False) -> list[Check]:
         _bounded("backup", "last backup", check_backup()),
         _bounded("docker_names", "Domovoi's Docker names", check_docker_names(admin=admin)),
         _bounded("memory_limit", "memory", check_memory(admin=admin)),
+        _bounded("unsaved_settings", "settings", check_unsaved_settings(admin=admin)),
+        _bounded("lost_settings", "settings", check_lost_settings(admin=admin)),
+        _bounded("held_copy", "settings", check_held_copy(admin=admin)),
     )
     return [c for c in results if c is not None]
 

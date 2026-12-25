@@ -882,6 +882,9 @@ def _switch_on() -> None:
         # A hand-written command was there: "Turn on" means the repo's own.
         cmd = default_train_command()
     write_env_values({"wake_word_trainer_enabled": True, "wake_word_train_command": cmd})
+    from domovoi import off_switches
+
+    off_switches.release(["wake_word_trainer_enabled", "wake_word_train_command"])
     settings.wake_word_train_command = cmd
     settings.wake_word_trainer_enabled = True
     _start_worker()
@@ -1148,6 +1151,7 @@ async def turn_off() -> dict[str, Any]:
     recorded clips stay; queued words go back to "recording". Refused
     while a job or a training runs. Returns what was freed."""
     global _STARTING, _STATE, _REQ_CACHE
+    from domovoi import off_switches
     from domovoi.config_env_writer import write_env_values
     from domovoi.workers import wake_word_trainer as wwt
 
@@ -1158,10 +1162,20 @@ async def turn_off() -> dict[str, Any]:
     _STARTING = True
     try:
         before = await asyncio.to_thread(footprint)
-        write_env_values({"wake_word_trainer_enabled": False, "wake_word_train_command": ""})
+        errors: list[str] = []
+        not_saved = None
+        try:
+            write_env_values({"wake_word_trainer_enabled": False, "wake_word_train_command": ""})
+            off_switches.release(["wake_word_trainer_enabled", "wake_word_train_command"])
+        except OSError as e:
+            # Off all the same, and still remove the files: that frees the
+            # disk. Saved again later (domovoi/off_switches.py).
+            log.warning("turning wake-word training off: .env not written: %s", e)
+            off_switches.hold("wake_word_trainer_enabled", False)
+            off_switches.hold("wake_word_train_command", "")  # its image is removed
+            not_saved = off_switches.words("wake_word_trainer_enabled", False)
         settings.wake_word_trainer_enabled = False
         settings.wake_word_train_command = ""
-        errors: list[str] = []
         steps = []
         if before["image_present"]:
             steps.append(["docker", "image", "rm", "-f", before["image"]])
@@ -1193,7 +1207,10 @@ async def turn_off() -> dict[str, Any]:
             _STATE.update(message="Turned off; the trainer and its data were removed.")
             _save()
         log.info("wake-word training turned off; freed %s bytes", before.get("total_bytes"))
-        return {"freed": before, "errors": errors}
+        out = {"freed": before, "errors": errors}
+        if not_saved:
+            out["not_saved"] = not_saved
+        return out
     finally:
         _REQ_CACHE = None
         _STARTING = False

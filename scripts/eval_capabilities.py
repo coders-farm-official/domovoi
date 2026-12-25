@@ -889,6 +889,8 @@ def _previous_chat_row(h: dict, p: dict) -> list[dict[str, Any]]:
 
 # The database reads a house fixture answers: (what, SQL pattern, rows).
 FIXTURE_READS: list[tuple[str, re.Pattern[str], Any]] = [
+    # Friend Houses' gate (friend_houses/store.py): a lock, no data.
+    ("friend houses gate", re.compile(r"^SELECT pg_advisory_xact_lock_shared\(", re.I), lambda h, p: []),
     ("home location", re.compile(r"FROM household_settings WHERE key", re.I),
      lambda h, p: [{"value": _home_value(h)}] if (p or {}).get("k") == "home_location" else []),
     ("command recordings", re.compile(r"FROM command_capture_rooms", re.I),

@@ -11,6 +11,7 @@ from domovoi.friend_houses import friend_file as ff
 from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import pairing as fp
 from domovoi.friend_houses import tor_config as tc
+from domovoi.tests.waiting import Served
 
 # ─── the friend file ──────────────────────────────────────────────────────
 
@@ -93,7 +94,9 @@ async def _inviter(keys, open_ids: set[bytes], results: list):
         finally:
             writer.close()
 
-    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    counted = Served(handler)
+    server = await asyncio.start_server(counted, "127.0.0.1", 0)
+    server.counted = counted
     return server, server.sockets[0].getsockname()[1]
 
 
@@ -109,7 +112,7 @@ async def test_a_request_arrives_and_both_houses_get_the_same_code(tmp_path) -> 
                                   statement=b_statement, reach_private=reach.private,
                                   name="The Patels‮")
         w.close()
-        await asyncio.sleep(0.05)
+        await server.counted.done()
     request = results[0]
     assert isinstance(request, fp.Request)
     assert request.code == asker_code and len(asker_code) == 6 and asker_code.isdigit()
@@ -145,7 +148,7 @@ async def test_a_used_or_unknown_invite_is_refused_silently(tmp_path) -> None:
         with pytest.raises(fp.PairingRefused):
             await fp.ask(r, w, file=f, keys=b_keys, statement=b_statement,
                          reach_private=b"\x00" * 32, name="B")
-        await asyncio.sleep(0.05)
+        await server.counted.done()
     assert isinstance(results[0], fp.PairingRefused)
 
 
@@ -161,7 +164,7 @@ async def test_a_guessed_or_wrong_secret_gets_nothing(tmp_path) -> None:
         with pytest.raises(fp.PairingRefused):
             await fp.ask(r, w, file=forged, keys=b_keys, statement=b_statement,
                          reach_private=b"\x00" * 32, name="B")
-        await asyncio.sleep(0.05)
+        await server.counted.done()
     assert isinstance(results[0], fp.PairingRefused)
 
 
@@ -177,7 +180,7 @@ async def test_a_statement_for_another_session_key_is_refused(tmp_path) -> None:
         with pytest.raises(fp.PairingRefused):
             await fp.ask(r, w, file=f, keys=b_keys, statement=c_statement,
                          reach_private=b"\x00" * 32, name="B")
-        await asyncio.sleep(0.05)
+        await server.counted.done()
     assert isinstance(results[0], fp.PairingRefused)
 
 

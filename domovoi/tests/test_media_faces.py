@@ -37,6 +37,7 @@ from domovoi.tests.test_media_understanding import (  # noqa: F401 — fixtures
     _sync,
     house,
 )
+from domovoi.tests.waiting import Heartbeat
 
 REPO = Path(__file__).resolve().parents[2]
 NIGHT = datetime(2026, 11, 22, 23, 0)
@@ -45,6 +46,14 @@ NIGHT = datetime(2026, 11, 22, 23, 0)
 # ─── vectors for fake faces ──────────────────────────────────────────────
 
 _rng = np.random.default_rng(7)
+
+
+@pytest.fixture(autouse=True)
+def _same_faces_every_run():
+    """Every test gets the same made-up faces, whatever ran before it in
+    this process (test_photos_speed_sort.py imports this fixture too)."""
+    global _rng
+    _rng = np.random.default_rng(7)
 
 
 def _base() -> np.ndarray:
@@ -239,9 +248,6 @@ async def test_a_large_library_regroup_does_not_block_the_event_loop(monkeypatch
     """H4 (security review 2026-11-23): the nightly re-group's maths runs
     in a one-thread child process waited on from a worker thread, so the
     event loop (voice, sockets, requests) keeps its turns."""
-    import asyncio
-    import time
-
     rng = np.random.default_rng(11)
     bases = rng.normal(size=(400, 128)).astype(np.float32)
     n = 12000
@@ -260,16 +266,6 @@ async def test_a_large_library_regroup_does_not_block_the_event_loop(monkeypatch
 
     monkeypatch.setattr(F, "_load_regroup", load)
     monkeypatch.setattr(F, "_apply_regroup", apply)
-    lag = 0.0
-    done = False
-
-    async def ticker() -> None:
-        nonlocal lag
-        while not done:
-            t0 = time.perf_counter()
-            await asyncio.sleep(0.01)
-            lag = max(lag, time.perf_counter() - t0 - 0.01)
-
     # The test process's own heap (earlier tests' garbage, coverage, xdist)
     # is not the re-group's: collect it now and freeze what is left, so a
     # full collection or a stray finalizer (seen in CI: an earlier test's
@@ -280,17 +276,14 @@ async def test_a_large_library_regroup_does_not_block_the_event_loop(monkeypatch
     gc.collect()
     gc.freeze()
     try:
-        tick = asyncio.ensure_future(ticker())
-        t0 = time.perf_counter()
-        out = await F.regroup(None, pause=None)
-        took = time.perf_counter() - t0
-        done = True
-        await tick
+        async with Heartbeat() as beat:
+            out = await F.regroup(None, pause=None)
     finally:
         gc.unfreeze()
     assert out == {"faces": n} and len(set(applied["labels"].tolist())) <= 400
-    assert took > 0.2, "the pass should take long enough for the lag figure to mean something"
-    assert lag < 0.25, f"the event loop stalled {lag:.3f}s during the re-group"
+    assert beat.took > 0.2, "the pass should take long enough for the gaps to mean something"
+    assert beat.kept_turning(0.25), \
+        f"the event loop stalled {beat.longest:.3f}s of the re-group's {beat.took:.3f}s"
 
 
 # ─── H4: the re-group child's maths library runs on one thread ───────────

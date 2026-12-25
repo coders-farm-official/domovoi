@@ -19,6 +19,7 @@ from domovoi.tests.test_timer_during_calls import (  # noqa: F401 — `quiet`
     _room, _talk, _types, quiet,
 )
 from domovoi.timer_delivery import AnnounceNotStarted
+from domovoi.tests.waiting import until
 
 
 async def _capture(sess, trigger: str = "wake_word") -> None:
@@ -322,10 +323,14 @@ async def test_the_recording_ends_with_as_many_clips_as_were_asked(
     mine._alarm_over_recording_at = streaming.time.monotonic()
     await clip()                    # spoiled
     await clip()                    # spoiled: the satellite has sent all 3
-    await asyncio.sleep(0.05)
+
+    def no_ask_pending() -> bool:
+        return not any(t.get_name().startswith("wake-reask") for t in streaming._ASK_WATCHERS)
+
+    await until(no_ask_pending, "the ask for more clips")
     assert len(saved) == 1 and asked() == [2]
     mine._alarm_over_recording_at = 0.0
     await clip()
     await clip()
-    await asyncio.sleep(0.05)
+    await until(no_ask_pending, "any further ask")
     assert len(saved) == 3 and asked() == [2]
