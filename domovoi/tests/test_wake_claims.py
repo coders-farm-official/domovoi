@@ -1291,3 +1291,91 @@ async def test_session_waiting_music_does_not_return_over_this_device_s_next_com
         await a._on_audio(VOICE)
         await asyncio.sleep(0.01)
     assert "k_sat" not in resumed
+
+
+# ─── a late start from a device that doesn't claim ────────────────────────
+
+
+async def _answering(dev: _Dev) -> asyncio.Task:
+    dev._response_task = asyncio.create_task(asyncio.sleep(60))
+    return dev._response_task
+
+
+def _start(wake_ms: int | None, **more: Any) -> dict[str, Any]:
+    frame: dict[str, Any] = {"type": "utterance_start", "trigger": "wake_word", "utt": 1, **more}
+    if wake_ms is not None:
+        frame["wake_ms"] = wake_ms
+    return frame
+
+
+async def _short_command(arb: wake_claims.Arbiter, clock: list[float], pi: _Dev) -> asyncio.Task:
+    """An old Pi hears the wake at 0 s and its command is committed at 1.5 s."""
+    clock[0] = 100.3
+    assert await arb.on_capture_start(pi, _start(300))
+    clock[0] = 101.5
+    assert arb.capture_over(pi, answered=True)
+    return await _answering(pi)
+
+
+def _clocked() -> tuple[list[float], wake_claims.Arbiter, dict[str, _Dev]]:
+    clock = [100.0]
+    reg = SimpleNamespace(satellites={}, devices_in=lambda room: ["k_pi", "k_tab"])
+    arb = wake_claims.Arbiter(reg, clock=lambda: clock[0])
+    devs = {sid: _Dev(sid, "kitchen") for sid in ("k_pi", "k_tab")}
+    reg.satellites.update(devs)
+    return clock, arb, devs
+
+
+@pytest.mark.parametrize("answer_over", [False, True])
+async def test_a_tablet_s_start_after_its_greeting_does_not_cut_the_pi_s_answer(answer_over) -> None:
+    clock, arb, d = _clocked()
+    answer = await _short_command(arb, clock, d["k_pi"])
+    if answer_over:                      # a short answer, finished already
+        answer.cancel()
+        await asyncio.gather(answer, return_exceptions=True)
+    clock[0] = 104.3                     # the same wake, 4 s of greeting later
+    assert await arb.on_capture_start(d["k_tab"], _start(4300)) is False
+    if not answer_over:
+        await asyncio.sleep(0)
+        assert not answer.cancelled() and not answer.done()
+        answer.cancel()
+
+
+async def test_a_wake_heard_six_seconds_into_the_answer_still_interrupts() -> None:
+    clock, arb, d = _clocked()
+    answer = await _short_command(arb, clock, d["k_pi"])
+    clock[0] = 111.5                     # heard at 107.5, then 4 s of greeting
+    assert await arb.on_capture_start(d["k_tab"], _start(4000)) is True
+    await asyncio.gather(answer, return_exceptions=True)
+    assert answer.cancelled()
+
+
+async def test_a_claiming_device_and_an_owner_that_heard_nothing_are_as_before() -> None:
+    clock, arb, d = _clocked()
+    answer = await _short_command(arb, clock, d["k_pi"])
+    clock[0] = 101.6                     # a claim carries no wake time
+    grant = await arb.on_claim(d["k_tab"], {"claim": 1, "floor_dbfs": -40.0})
+    assert grant["role"] == "owner"
+    await asyncio.gather(answer, return_exceptions=True)
+    # A false wake ends unanswered: the other device's start is its own.
+    clock, arb, d = _clocked()
+    assert await arb.on_capture_start(d["k_pi"], _start(300))
+    await arb.on_owner_end(d["k_pi"], answered=False)
+    clock[0] = 104.0
+    assert await arb.on_capture_start(d["k_tab"], _start(4200)) is True
+
+
+async def test_session_a_late_start_after_an_early_commit_is_dropped(turns) -> None:
+    app = _app()
+    old = Abilities(declared=True, names=frozenset({"capture_control", "speech_pause"}))
+    pi, tab = _session(app, "k_sat", "kitchen", old), _session(app, "k_tab", "kitchen", old)
+    await pi._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1, "wake_ms": 0})
+    await pi._on_audio(VOICE)
+    pi._commit_early(None, tier="t", hold_ms=0, silence_ms=300)
+    await tab._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 7,
+                           "wake_ms": 4000})
+    assert tab.ws.sent[-1] == {"type": "end_capture", "utt": 7}
+    await tab._on_control({"type": "utterance_end", "utt": 7})
+    assert tab.ws.sent[-1] == TURNS["duplicate_dropped_response_end"]
+    await _settle(pi)
+    assert [who for who, _, _ in turns] == ["k_sat"]

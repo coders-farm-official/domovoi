@@ -85,6 +85,28 @@ a way that would otherwise get reported as a bug.
   * **Update the server for mute to cover every device in a room.** With an
     older server, muting a device that is only listening along (another one
     heard the wake word first) can still have its words used.
+  * On Pi and spare-computer satellites, **"hang up" now works for the whole
+    call**: after one command said during a call, it was no longer heard.
+    Needs "Upgrade satellite".
+  * While a call is still opening ("Dropping in on the kitchen."), only "hang
+    up" is acted on. Anything else said then is ignored, with no reply.
+
+* **Calls and drop-in in the Android app** (next app release):
+  * A drop-in or other live call keeps going when you leave the app, with a
+    Hang up button; full-screen pages and sheets show Hang up too, and a file,
+    photo or camera picker the app opened no longer ends the call.
+  * Away from home the calls screen says so, and says why it can't call.
+  * A refused drop-in or ring key is explained in words, and you can hang up
+    while a person is still being rung.
+
+* **Away notes in the Android app** (next app release): a new message is kept
+  even if the phone closes the app before it was saved, and a deleted one
+  stays deleted.
+
+* **Friend requests in the Android app** (next app release): where your house
+  and a friend's disagree, the app says so ("Still trying to reach them",
+  "cleanup is still running"), and notices can be dismissed. These appear once
+  your house has the matching Friend Houses update, which comes later.
 
 * **Documents are read in a locked-down account** (Linux, Windows and Mac
   houses). Chat documents, Word copies, print previews and scans are now

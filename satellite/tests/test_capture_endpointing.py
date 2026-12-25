@@ -979,3 +979,38 @@ def test_a_command_begun_while_a_call_waits_to_open_is_not_cancelled_by_it() -> 
         assert sat._stream_capture([]) is True
     finally:
         loop.close()
+
+
+def test_a_clip_cut_by_mute_is_recorded_again() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop)
+        _ready_for_begin(sat)
+        sat.wake_recording = threading.Event()
+        sat.wake_recording.set()
+        sat._wake_rec_params = {"slug": "s", "clip_seconds": 0.3, "target_count": 2}
+
+        def mute_and_unmute() -> None:
+            _mute(sat)
+            sat._muted = False
+
+        hooked = HookedQueue(4, mute_and_unmute)
+        sat._drain_mic = lambda *a, **k: 0
+        for f in [FRAME] * 30:
+            hooked.put(f)
+        sat.raw_q = hooked
+        sat.shutdown_event.wait = lambda t=None: False
+        t = threading.Thread(target=sat._wake_recording_loop, daemon=True)
+        t.start()
+        t.join(timeout=5)
+        done = not t.is_alive()
+        sat.wake_recording.clear()
+        t.join(timeout=2)
+        loop.run_until_complete(asyncio.sleep(0))
+        kinds = []
+        while not sat.send_q.empty():
+            kinds.append(sat.send_q.get_nowait()[0])
+    finally:
+        loop.close()
+    # Both clips asked for were sent, ten frames each, and the loop ended.
+    assert done and kinds.count("bytes") == 20
