@@ -30,6 +30,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from domovoi import model_place
 from domovoi import llm_endpoint
 from domovoi import ai_features, egress
 from domovoi.handlers.shared.lyric_search import align, lyric_query
@@ -258,7 +259,9 @@ async def guess_songs(words: str, *, artist: str | None = None) -> list[SongGues
     """Up to :data:`MAX_GUESSES` songs the words may be from; ``[]`` with
     the AI switch off, too few words, a slow or failing model, or a reply
     that makes no sense. Never raises."""
-    if not ai_features.enabled():
+    # A model on another computer doesn't pick what the house then asks
+    # about (and isn't sent the words).
+    if not ai_features.enabled() or model_place.is_remote("qa"):
         return []
     heard = clean_text(words, MAX_WORDS_CHARS)
     if not enough_words(heard):

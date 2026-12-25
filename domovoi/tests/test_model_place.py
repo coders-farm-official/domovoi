@@ -245,6 +245,69 @@ async def test_an_unreadable_share_counts_as_shared() -> None:
     assert await _shared_with_a_friend(_Broken(), 1) is True
 
 
+# ─── Chat voice mode's agent, and the other things a model writes ─────────
+
+
+def test_an_agent_is_judged_by_the_model_it_was_made_with(shows, monkeypatch) -> None:
+    here = f"{settings.ollama_url}/v1"
+    assert not model_place.agent_is_remote("here", here)
+    assert not model_place.agent_is_remote("here", "http://host.docker.internal:11434/v1")
+    for model, endpoint in (("fast", here), ("x:cloud", here), ("here", "http://192.0.2.7/v1"),
+                            (None, here), ("here", None)):
+        assert model_place.agent_is_remote(model, endpoint), (model, endpoint)
+    monkeypatch.setattr(settings, "letta_base_url", "http://192.0.2.7:6283")
+    assert model_place.is_remote("chat_voice")
+
+
+@pytest.mark.asyncio
+async def test_agents_that_cannot_be_read_count_as_remote() -> None:
+    from domovoi.clients.letta import RealLettaClient
+
+    class _Broken:
+        async def _alist_agents(self, **k):
+            raise RuntimeError("letta is down")
+
+    assert await RealLettaClient.agents_remote(_Broken()) is True
+
+
+def test_another_computers_ollama_is_never_waited_for(monkeypatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(url, model):
+        started.set()
+        release.wait(5)
+        return False
+
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(model_place, "_said", {})
+    monkeypatch.setattr(model_place, "_asking", set())
+    monkeypatch.setattr(model_place, "ask_ollama", slow)
+    try:
+        assert model_place._cloud_model("http://192.0.2.7:11434", "m") is True
+        assert started.wait(5)
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_remote_model_writes_nothing_for_every_room_and_guesses_no_song(monkeypatch) -> None:
+    from domovoi.handlers.shared import lyric_guess
+
+    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+
+    async def asked(*a, **k):
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(lyric_guess, "_ask_model", asked)
+    assert await lyric_guess.guess_songs("paper boats sailing down the hall") == []
+    monkeypatch.setattr("domovoi.clients.ollama.get_ollama_client",
+                        lambda: (_ for _ in ()).throw(AssertionError("asked")))
+    reply = await HANDLER_BY_NAME["intercom"]._make_tale(
+        {"tale": "a joke"}, Context(room_id="kitchen", online=True), None)
+    assert not reply.announce_to_rooms
+
+
 # ─── Nothing decides it any other way ─────────────────────────────────────
 
 #: Files that may look at a server's address or a model's name, and why.

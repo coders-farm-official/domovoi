@@ -25,6 +25,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import socket
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -41,6 +42,9 @@ _KNOWN_SEC = 60.0
 _UNKNOWN_SEC = 5.0
 _PROBE_TIMEOUT_SEC = 1.5
 _said: dict[tuple[str, str], tuple[float, bool]] = {}
+_asking: set[tuple[str, str]] = set()
+#: What a container or VM calls the computer it runs on.
+_CONTAINER_NAMES = frozenset({"host.docker.internal", "host.lima.internal"})
 
 
 def host_of(url: object) -> str | None:
@@ -119,14 +123,28 @@ def _cloud_model(url: str, model: str) -> bool:
     if not model or settings.use_stubs:
         return False
     key = (url, model)
-    now = time.monotonic()
     hit = _said.get(key)
-    if hit is not None and hit[0] > now:
+    if hit is not None and hit[0] > time.monotonic():
         return hit[1]
-    answer = ask_ollama(url or "http://localhost:11434", model)
-    cloud = True if answer is None else answer
-    _said[key] = (now + (_UNKNOWN_SEC if answer is None else _KNOWN_SEC), cloud)
-    return cloud
+    host = host_of(url)
+    if host is not None and this_computer(host):
+        return _refresh(url, model)  # this computer answers in milliseconds
+    # Another computer's Ollama is never waited for: what it last said
+    # stands (nothing yet: elsewhere) while it is asked again.
+    if key not in _asking:
+        _asking.add(key)
+        threading.Thread(target=_refresh, args=(url, model), daemon=True).start()
+    return True if hit is None else hit[1]
+
+
+def _refresh(url: str, model: str) -> bool:
+    try:
+        answer = ask_ollama(url or "http://localhost:11434", model)
+        cloud = True if answer is None else answer
+        _said[(url, model)] = (time.monotonic() + (_UNKNOWN_SEC if answer is None else _KNOWN_SEC), cloud)
+        return cloud
+    finally:
+        _asking.discard((url, model))
 
 
 def _ollama_role(role: str, model: str | None) -> tuple[str, str]:
@@ -139,9 +157,9 @@ def _ollama_role(role: str, model: str | None) -> tuple[str, str]:
         host = host_of(base)
         # Blank, or a container's name for this computer: the house's own
         # address is how this process reaches it.
-        if base and not (host is not None and this_computer(host)):
+        if base and host not in _CONTAINER_NAMES:
             url = base
-        name = model or str(settings.letta_model or "").removeprefix("ollama/")
+        name = str(model or settings.letta_model or "").removeprefix("ollama/")
         return url, name
     names = {"tool": settings.ollama_tool_model, "qa": settings.ollama_model,
              "vision": settings.ollama_vision_model}
@@ -154,9 +172,27 @@ def is_remote(role: str, model: str | None = None) -> bool:
     if role != "chat_voice" and llm_endpoint.active():
         return True
     url, name = _ollama_role(role, model)
+    if role == "chat_voice":
+        from domovoi.config import settings
+
+        # Chat voice mode's own server (Letta) elsewhere is elsewhere.
+        letta = host_of(settings.letta_base_url)
+        if letta is None or not this_computer(letta):
+            return True
     host = host_of(url)
     if host is None or not this_computer(host):
         return True
+    return _cloud_model(url, name)
+
+
+def agent_is_remote(model: object, endpoint: object) -> bool:
+    """:func:`is_remote` for a chat voice agent as it was made: it keeps
+    the model and address it was created with. Unknown is remote."""
+    name = str(model or "").strip().removeprefix("ollama/")
+    host = host_of(endpoint)
+    if not name or not host or not this_computer(host):
+        return True
+    url, _ = _ollama_role("chat_voice", name)
     return _cloud_model(url, name)
 
 
@@ -178,4 +214,13 @@ def library_ok(role: str, model: str | None = None) -> bool:
     host = host_of(url)
     if host is None or (host and not (this_computer(host) or egress.is_local_host(host))):
         return False
+    if host and not this_computer(host):
+        # A home-looking name can still answer with a public address.
+        try:
+            if llm_endpoint.classify(host)[0] == llm_endpoint.INTERNET:
+                return False
+        except llm_endpoint.Refused as e:
+            # A name nothing answers to (a container's) has nowhere to send to.
+            if e.code != "unresolved":
+                return False
     return not _cloud_model(url, name)

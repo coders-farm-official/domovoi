@@ -1958,6 +1958,8 @@ async def _answer(
     stream_knobs: dict[str, Any] = (
         {"think": False, "num_ctx": core_settings.ollama_vision_num_ctx} if vision_call else {}
     )
+    if media_rules and llm_endpoint.active():
+        stream_knobs["home_only"] = True  # the photo results in the prompt
     async with session_scope() as s:
         in_thread = (
             await s.execute(

@@ -316,7 +316,13 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
 
     from domovoi import model_place, model_tools
 
+    # The setting, and the model the agent was really made with.
+    from domovoi.clients.letta import get_letta_client
+
     remote = model_place.is_remote("chat_voice")
+    agents_remote = getattr(get_letta_client(), "agents_remote", None) if not remote else None
+    if agents_remote is not None:
+        remote = await agents_remote()
     if not model_tools.may_offer(handler, remote_model=remote):
         log.warning("chat-mode tool call for %r, which this model may not start", name)
         return f"I can't do {name} from a conversation."

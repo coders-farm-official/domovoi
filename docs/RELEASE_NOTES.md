@@ -55,7 +55,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   …?"). The words you said stay in the house: LRCLIB gets a guessed title and
   artist (a title can be a line of the song). With the AI switch off there
   are no guesses. It needs three words or more and may take a few seconds.
-  (If you chose your own model server, the guessing happens there.)
+  (With a model server elsewhere, or a cloud model, there are no guesses.)
 
 * **Off switches work when the settings file can't be written** (a full or <!-- manual: dashboard-and-app, health -->
   read-only disk). Turning something off, or choosing something safer or

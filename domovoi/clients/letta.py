@@ -155,6 +155,26 @@ class RealLettaClient:
         self._model = settings.letta_model
         self._embedding = settings.letta_embedding_model
 
+    async def agents_remote(self) -> bool:
+        """Whether any of the house's chat agents runs a model that isn't on
+        this computer (domovoi/model_place.py). True when Letta can't say."""
+        from domovoi import model_place
+
+        try:
+            agents = await self._alist_agents()
+            for a in agents or ():
+                if not str(getattr(a, "name", "")).startswith("domovoi-"):
+                    continue
+                config = getattr(a, "llm_config", None)
+                if model_place.agent_is_remote(
+                    getattr(config, "model", None), getattr(config, "model_endpoint", None),
+                ):
+                    return True
+        except Exception as e:  # noqa: BLE001 — can't tell
+            log.warning("letta: couldn't read the agents' models: %s", type(e).__name__)
+            return True
+        return False
+
     async def ensure_agent(self, *, agent_key: str) -> str:
         """Find the household agent by name, creating it on first use.
 
