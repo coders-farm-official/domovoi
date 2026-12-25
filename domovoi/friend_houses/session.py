@@ -500,9 +500,12 @@ async def initiate(
     try:
         writer.write(PREFACE + frame(hs.write_message(me.to_bytes())))
         await writer.drain()
-        msg2 = await read_frame(reader, max_size=_MSG2_SIZE, timeout=HANDSHAKE_TIMEOUT_SEC)
+    except ConnectionError as exc:
+        raise ClosedBeforeAnswer("the stream closed before message 2") from exc
+    msg2 = await _read_answer(reader, _MSG2_SIZE)
+    try:
         peer = Hello.parse(hs.read_message(msg2))
-    except (NoiseError, ConnectionError) as exc:
+    except NoiseError as exc:
         raise SessionRefused("handshake failed") from exc
     _check_peer(peer, friend, hybrid=False)
     return Session(reader, writer, hs.transport(), peer)

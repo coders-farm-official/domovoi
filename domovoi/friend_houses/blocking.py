@@ -29,6 +29,7 @@ address (spike S1), so messages either way wait in the outboxes meanwhile.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -144,26 +145,48 @@ async def unfinished() -> bool:
     async with _db() as s:
         return (await s.execute(text(
             "SELECT 1 FROM friend_houses_friends WHERE state = 'blocked' "
-            "UNION ALL SELECT 1 FROM friend_houses_blocked WHERE move_shards IS NOT NULL LIMIT 1"))).first() is not None
+            "UNION ALL SELECT 1 FROM friend_houses_blocked WHERE move_from IS NOT NULL LIMIT 1"))).first() is not None
 
 
 async def _move(house_key: bytes) -> bool:
-    """Hand over the new address a block asked for. It stays asked for while
-    none of those addresses is running (Tor down, or nobody on them now). A
+    """Hand over the new address a block asked for. ``move_from`` holds, per
+    address still to move, the onion it had; it stays until Tor runs that
+    address with another one, however many tries and restarts that takes. A
     friend blocked mid-move knew two addresses: both get new onions."""
     async with _db() as s:
         row = (await s.execute(text(
-            "SELECT move_shards FROM friend_houses_blocked WHERE house_key = :h"), {"h": house_key})).first()
-    if row is None or not row[0]:
+            "SELECT move_from FROM friend_houses_blocked WHERE house_key = :h"), {"h": house_key})).first()
+    if row is None or row[0] is None:
         return False
-    shards = [int(n) for n in row[0]]
-    if not _service().tor_wanted() or not set(shards) & set(_service().shard_onions()):
-        return False
-    moved = await _service().move_to_new_address(shards[0], *shards[1:])
-    async with _db() as s:
-        await s.execute(text("UPDATE friend_houses_blocked SET move_shards = NULL WHERE house_key = :h"),
-                        {"h": house_key})
-    return bool(moved)
+    stored = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+    waiting: dict[int, str | None] = {int(n): old for n, old in stored.items()}
+
+    def running() -> dict[int, str]:
+        return {n: key.hex() for n, key in _service().shard_onions().items()}
+
+    async def keep() -> None:
+        async with _db() as s:
+            await s.execute(text(
+                "UPDATE friend_houses_blocked SET move_from = CAST(:m AS jsonb) WHERE house_key = :h"),
+                {"m": json.dumps(waiting) if waiting else None, "h": house_key})
+
+    def drop_moved() -> None:
+        now = running()
+        for n, old in list(waiting.items()):
+            if old is not None and now.get(n) not in (None, old):
+                del waiting[n]
+
+    drop_moved()
+    now = running()
+    ask = sorted(n for n in waiting if n in now)
+    if ask and _service().tor_wanted():
+        for n in ask:
+            waiting[n] = waiting[n] or now[n]
+        await keep()  # before: a restart must still know what it replaces
+        await _service().move_to_new_address(*ask)
+        drop_moved()
+    await keep()
+    return not waiting
 
 
 async def finish_blocks() -> None:
@@ -178,7 +201,7 @@ async def finish_blocks() -> None:
         await _finish(friend_id, keep_messages=bool(keep_messages), new_address=bool(new_address))
     async with _db() as s:
         waiting = [bytes(r[0]) for r in await s.execute(text(
-            "SELECT house_key FROM friend_houses_blocked WHERE move_shards IS NOT NULL"))]
+            "SELECT house_key FROM friend_houses_blocked WHERE move_from IS NOT NULL"))]
     for house in waiting:
         await _move(house)
 
@@ -222,8 +245,11 @@ async def _finish(friend_id: str, *, keep_messages: bool, new_address: bool) -> 
                 moved_from = list(dict.fromkeys(
                     [friend.shard, *([] if friend.moving_from is None else [friend.moving_from])]))
                 # Kept until the move has been handed over (:func:`_move`).
-                await s.execute(text("UPDATE friend_houses_blocked SET move_shards = :sh WHERE house_key = :h"),
-                                {"sh": moved_from, "h": friend.house_key})
+                onions = _service().shard_onions()
+                await s.execute(text(
+                    "UPDATE friend_houses_blocked SET move_from = CAST(:m AS jsonb) WHERE house_key = :h"),
+                    {"m": json.dumps({n: onions[n].hex() if n in onions else None for n in moved_from}),
+                     "h": friend.house_key})
                 # Only the friends on the blocked house's address learn a new one.
                 await s.execute(text(
                     "UPDATE friend_houses_friends SET announce_needed = TRUE "

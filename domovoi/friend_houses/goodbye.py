@@ -227,11 +227,6 @@ async def prepare(s: Any, friend_id: str) -> tuple[Any, ...] | None:
     return keys, row, pq, word
 
 
-async def forget(s: Any, house_key: bytes) -> None:
-    """Drop the notice still queued for a house."""
-    await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house_key})
-
-
 async def store_notice(s: Any, notice: tuple[Any, ...]) -> bool | None:
     """Queue the notice :func:`prepare` read (it takes the state row, for the
     sequence). True or None as :func:`queue` says."""
@@ -262,13 +257,21 @@ async def store_notice(s: Any, notice: tuple[Any, ...]) -> bool | None:
     return True if word else None
 
 
+#: While this house is asking that one again, its notice waits: it is about
+#: the friendship before, and a 1.6.0 or 1.6.1 house would drop the new
+#: request with it. A new friendship deletes the notice; a request declined,
+#: expired or taken back lets it go.
+_HELD = ("EXISTS (SELECT 1 FROM friend_houses_requests r WHERE r.house_key = g.house_key "
+         "AND r.direction = 'out' AND r.state IN ('unsent', 'sent') AND r.expires_at > now())")
+
+
 async def _pending(house_key: bytes | None = None) -> list[dict[str, Any]]:
     """The notices due now (or one house's, due or not), word known."""
     async with _db() as s:
         rows = (await s.execute(text(
             "SELECT house_key, session_key, onion_key, pq_pinned, pq_commit, v2_seen, msg_id, envelope, "
             "sent_once, attempts, last_error, shard "
-            "FROM friend_houses_goodbyes WHERE word_known AND "
+            f"FROM friend_houses_goodbyes g WHERE word_known AND NOT {_HELD} AND "
             "(CAST(:h AS bytea) IS NULL AND next_at <= now() OR house_key = :h)"),
             {"h": house_key})).mappings().all()
     return [dict(r) for r in rows]
@@ -277,6 +280,10 @@ async def _pending(house_key: bytes | None = None) -> list[dict[str, Any]]:
 async def _expire() -> int:
     """Notices past their seven days: gone, logged once."""
     async with _db() as s:
+        # A held notice keeps its full time for when it is let go.
+        await s.execute(text(
+            "UPDATE friend_houses_goodbyes g SET expires_at = now() + make_interval(days => :d) "
+            f"WHERE word_known AND {_HELD}"), {"d": KEEP_DAYS})
         gone = (await s.execute(text(
             "DELETE FROM friend_houses_goodbyes WHERE word_known AND expires_at <= now() RETURNING house_key"))).all()
     if gone:

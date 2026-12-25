@@ -8,9 +8,9 @@ a way that would otherwise get reported as a bug.
 
 * **Friendships that were never completed are cleared up.** If you accept a
   request the other house has since taken back, or that expired, your house
-  notices it can't deliver the answer (they say no on 3 different days, or
-  can't be reached on 14, counting only days your house was on), takes them off
-  your friends and says why. A new request from them is never removed by this,
+  notices (their house no longer lets yours in on 3 different days, or there
+  is no trace of it on 14, counting only days your house was on and its
+  connection worked), takes them off your friends and says why. A new request from them is never removed by this,
   or by an old "removed you" message that arrives late. Declining a second request
   from a house you accepted but never heard from removes them too. **Block**
   always works at once, and a removal that fails leaves your shares with that

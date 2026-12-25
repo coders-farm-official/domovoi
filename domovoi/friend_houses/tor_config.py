@@ -192,8 +192,10 @@ def render_client_torrc(w: Wanted) -> str:
         "# Written by Domovoi (Friend Houses). Changes here are overwritten.",
         f"DataDirectory {DATA_MOUNT}/tor",
         # Onions only: the SOCKS port can't be used to reach the clear web
-        # (audit R6 FH-12).
-        f"SocksPort unix:{RUN_MOUNT}/{SOCKS_NAME} OnionTrafficOnly",
+        # (audit R6 FH-12). ExtendedErrors: an onion that won't have our key
+        # or has no descriptor says so (0xF0-0xF7), where it otherwise
+        # answers "general failure" like our own trouble does.
+        f"SocksPort unix:{RUN_MOUNT}/{SOCKS_NAME} OnionTrafficOnly ExtendedErrors",
         f"ClientOnionAuthDir {DATA_MOUNT}/clientauth",
         "AvoidDiskWrites 1",
         "Log notice stdout",

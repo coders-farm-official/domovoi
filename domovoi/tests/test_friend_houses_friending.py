@@ -65,6 +65,7 @@ async def house(tmp_path, monkeypatch, db_session):
         reconcile_within=reconcile_within, apply_soon=apply_soon, reconcile=reconcile, spawn=spawn,
         schedule_deliveries=lambda: calls.append("deliver"),
         pairing_onion=lambda: PAIRING, hello_for=hello_for, socks_path=lambda: tmp_path / "socks",
+        shard_onions=lambda: {},
     )
     monkeypatch.setattr(fr, "_service", lambda: fake)
 

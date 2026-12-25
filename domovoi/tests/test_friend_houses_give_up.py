@@ -3,8 +3,10 @@ the accept sent the real way (review of PR #262, M1).
 
 Two houses: this one (database, ``connect.open_session``, a Tor daemon's
 socket) and theirs (its real listener, over loopback, with its core played
-by a task). Only their explicit ACCEPT_NO, or Tor saying their address
-can't be reached, counts.
+by a task). Only their ACCEPT_NO, their onion no longer opening to our key
+(0xF5), or no descriptor for it (0xF0) while our Tor is shown to work,
+counts. The SOCKS replies are what C tor 0.4.9 answered in the two-house
+run of the review of #269 (H1).
 """
 
 from __future__ import annotations
@@ -32,19 +34,26 @@ from domovoi.tests.test_friend_houses_friending import _other, _request_event, h
 pytestmark = [requires_db,
               pytest.mark.skipif(sys.platform == "win32", reason="the Tor daemon's socket is a Unix socket")]
 
-#: their side: "answer" runs their listener; "lists" = it knows this house
+#: core: their core's answer; lists: they know this house; socks: Tor's reply
+#: for their onion; own: its reply for this house's own onion.
 CASES = {
     "they-say-no": (dict(core="declined"), "refused"),
     "they-take-it": (dict(core="stored"), "taken"),
     "their-core-failed": (dict(core="refused"), None),
     "they-dont-list-us": (dict(core="declined", lists=False), None),
-    "tor-cant-reach-them": (dict(socks=0x04), "silent"),
-    "tor-onion-error": (dict(socks=0xF4), "silent"),
-    "tor-general-failure": (dict(socks=0x01), None),
+    "our-key-no-longer-opens": (dict(socks=0xF5), "refused"),
+    "no-key-held-here": (dict(socks=0xF4), None),
+    "no-descriptor-tor-proven": (dict(socks=0xF0, own=0xF4), "silent"),
+    "no-descriptor-tor-unproven": (dict(socks=0xF0, own=0x06), None),
+    "no-descriptor-another-friend-reached": (dict(socks=0xF0, own=0x06, reached=True), "silent"),
+    "introduction-failed": (dict(socks=0xF2, own=0xF4), None),
+    "host-unreachable": (dict(socks=0x04, own=0xF4), None),
+    "tor-general-failure": (dict(socks=0x01, own=0xF4), None),
     "no-answer-in-time": (dict(socks="hang"), None),
     "no-tor-daemon": (dict(socks="absent"), None),
     "this-house-not-ready": (dict(core="declined", not_ready=True), None),
 }
+OWN_ONION = bytes([6]) * 32
 
 
 async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -58,9 +67,9 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         writer.close()
 
 
-def _fake_tor(answer: object, port: int):
-    """SOCKS5 as connect.socks_connect speaks it: the reply ``answer``, or
-    (0) a stream to their listener on ``port``."""
+def _fake_tor(theirs: object, port: int, own: int):
+    """SOCKS5 as connect.socks_connect speaks it: the reply ``theirs``, or
+    (0) a stream to their listener on ``port``; ``own`` for our own onion."""
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             await reader.readexactly(3)
@@ -70,7 +79,8 @@ def _fake_tor(answer: object, port: int):
             await reader.readexactly((await reader.readexactly(1))[0])
             writer.write(b"\x01\x00")
             head = await reader.readexactly(5)
-            await reader.readexactly(head[4] + 2)
+            host = (await reader.readexactly(head[4] + 2))[:-2].decode("ascii")
+            answer = own if host == fid.onion_address(OWN_ONION) else theirs
             if answer == "hang":
                 await reader.read()
                 return
@@ -126,6 +136,8 @@ async def test_only_their_word_or_tors_about_them_counts(house, monkeypatch, cap
     async def nothing(*_a):
         return None
 
+    fr._service().shard_onions = lambda: {0: OWN_ONION}
+    monkeypatch.setattr(fc, "_REACHED", {b"\x0f" * 32: time.monotonic()} if how.get("reached") else {})
     monkeypatch.setattr(fc, "PLAN", plan)
     monkeypatch.setattr(fc, "HYBRID_HELLO", nothing)
     if how.get("socks") == "hang":
@@ -143,7 +155,8 @@ async def test_only_their_word_or_tors_about_them_counts(house, monkeypatch, cap
     tor = None
     if how.get("socks") != "absent":
         tor = await asyncio.start_unix_server(
-            _fake_tor(how.get("socks", 0), listener.sockets[0].getsockname()[1]), str(short / "s"))
+            _fake_tor(how.get("socks", 0), listener.sockets[0].getsockname()[1], how.get("own", 0x01)),
+            str(short / "s"))
     core = asyncio.create_task(_their_core(state, capsys, how.get("core", "declined"), stop))
     try:
         await fr.deliver_pending()

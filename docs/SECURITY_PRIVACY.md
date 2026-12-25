@@ -4651,15 +4651,17 @@ refused.
 accept it any more. A request that has expired is the same: a late accept is
 neither taken nor acknowledged. A house that had already pressed **Accept**
 listed this one, and finds out from its own side. It gives the friendship up
-only for the other house's own answer "no" on 3 separate days (50 tries), or
-for Tor saying that house can't be reached on 14 separate days (200 tries),
-counting only days this house was on and trying: its own failures, a dropped
-connection and time it was off count for nothing, and a house that has been
-heard from since accepting, or that has a request waiting, is never given up.
-It then stops listing the other house, tells its admin why, and queues the
-removal notice in case that house did list it. **Blocking can't be refused:**
-the block is recorded and obeyed first, and the cleanup (including the new
-address, once Tor is running) follows.
+only when the other house's onion no longer opens to it, or that house answers
+"no", on 3 separate days (50 tries), or when there is no trace of that house's
+onion on 14 separate days (200 tries) while this house's Tor is shown to be
+working. Only days this house was on and trying count; its own failures, a
+dropped connection, a house that is merely slow or just switched off and time
+it was off count for nothing, and a house that has been heard from since
+accepting, or that has a request waiting, is never given up. It then stops
+listing the other house, tells its admin why, and queues the removal notice in
+case that house did list it. **Blocking can't be refused:** the block is
+recorded and obeyed first, and the cleanup (including the new address, once
+Tor has published it) follows.
 
 **Two houses can still disagree** in these cases: the other house runs a
 Domovoi older than this (it keeps listing you; an accept it couldn't deliver

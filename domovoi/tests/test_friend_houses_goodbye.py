@@ -628,6 +628,24 @@ async def test_r20_friending_again_drops_a_queued_notice_and_retries_back_off_an
     assert await goodbye.deliver() == 1 and await _goodbyes() == []
 
 
+@pytest.mark.parametrize("hybrid_first", [True, False], ids=["unpinned", "classic"])
+async def test_a_house_that_dropped_this_one_ends_the_notice_the_real_way(
+        tmp_path, house, monkeypatch, hybrid_first) -> None:  # noqa: F811
+    """L3: their real listener no longer lists this house. It went out once;
+    closed on the handshake twice running, it counts as applied."""
+    state = _their_listener(tmp_path, house.them, house.us, pq_ok=True)
+    (state.folder / fl.FRIENDS_FILE).write_text("{}", encoding="utf-8")
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    _dial_into(monkeypatch, server.sockets[0].getsockname()[1], house, hybrid_first=hybrid_first)
+    await _a_notice(house, sent_once=True)
+    async with server:
+        for applied in (False, True):
+            async with fm._db() as s:
+                await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+            assert await goodbye.deliver() == int(applied)
+    assert await _goodbyes() == []
+
+
 async def test_r20_removed_before_the_word_came_the_notice_waits_and_goes_when_it_does(
         tmp_path, house, monkeypatch, capsys) -> None:  # noqa: F811
     """A friendship's first moments: no CAPS from the friend yet. The notice

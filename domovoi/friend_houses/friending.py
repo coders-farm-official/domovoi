@@ -383,11 +383,6 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
             session_key=f.session_key, their_name=f.name, local_name=name,
             invite_id=f.invite_id.hex(), reach_public=reach.public, reach_gift=reach.private,
             friend_file=f.to_text(), days=min(days, MAX_DAYS + ACCEPT_GRACE_DAYS), shard=shard)
-        # A removal notice still queued for that house was about the
-        # friendship before: it must not reach them after this request.
-        from domovoi.friend_houses import goodbye
-
-        await goodbye.forget(s, f.house_key)
     log.info("Friend Houses: friend file imported; asking %s", f.fingerprint)
     await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()
@@ -766,6 +761,9 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
             if replaces:
                 # The request being accepted stays: its ACCEPT is sent from it.
                 old, pairs, ended = await _remove_friend(s, old_friend.id, keep_request=request_id)
+            # The friend file is used up here, if the request didn't already
+            # (a repeat request leaves it open, and may outlive the old friend).
+            if row["invite_id"] is not None:
                 await store.use_invite(s, row["invite_id"])
             if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
                 raise FriendingError("That house's address clashes with another friend house's. "
@@ -850,15 +848,17 @@ async def decline(request_id: str) -> bool:
 # both are needed. A run is of one kind: the other kind starts it again, and
 # a failure that says nothing about them neither adds to it nor breaks it.
 
-#: Their house says ACCEPT_NO over the authenticated session: not waiting for
-#: anything. Three days of it is long enough for a restart or an update there
-#: to have put anything right.
+#: Their house says no: ACCEPT_NO over the authenticated session, or (what a
+#: taken-back or expired request really looks like) their onion no longer
+#: opens to our key. Not waiting for anything. Three days of it is long
+#: enough for a restart, an update or an old descriptor to have passed.
 GIVE_UP_REFUSED_DAYS = 3
 GIVE_UP_REFUSED_TRIES = 50
-#: Tor answers that their house can't be reached: a taken-back request looks
-#: like this, and so does a house that is just off, so it takes two weeks of
-#: days (a holiday). A house that has confirmed the friendship is never given
-#: up, however long it is off.
+#: Their address has no descriptor while our Tor demonstrably works: a house
+#: with no other friend that took the request back looks like this, and so
+#: does a house switched off, so it takes two weeks of days (a holiday). A
+#: house that has confirmed the friendship is never given up, however long
+#: it is off.
 GIVE_UP_SILENT_DAYS = 14
 GIVE_UP_SILENT_TRIES = 200
 #: No accept left to send (a repeat request replaced it): days alone.
@@ -944,6 +944,22 @@ async def give_up_orphans() -> None:
         await give_up(house)
 
 
+#: How recently a call to another house proves this house's Tor works.
+TOR_PROOF_SEC = 3600.0
+
+
+async def _our_tor_works(house_key: bytes) -> bool:
+    """Asked before "their address has no descriptor" is counted against
+    them: a call to another friend got through lately, or one of this
+    house's own onions can be looked up now."""
+    if fc.reached_other(house_key, within=TOR_PROOF_SEC):
+        return True
+    service = _service()
+    for key in service.shard_onions().values():
+        return await fc.reaches_own_onion(service.socks_path(), fid.onion_address(key))
+    return False
+
+
 async def deliver_accept(row: dict[str, Any]) -> bool:
     """Tell the asking house it was accepted. True when it arrived."""
     keys = fid.load()
@@ -978,8 +994,11 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
             await store.update_request(s, row["id"], attempts=row["attempts"] + 1,
                                        last_error=str(e)[:200])
         _unreached(row["id"], f"{e}; {stage}; {time.monotonic() - began:.1f} s in all", what="an accept")
-        outcome = ("refused" if isinstance(e, fs.AcceptRefused)
-                   else "silent" if isinstance(e, fc.NoAnswer) else None)
+        outcome = None
+        if isinstance(e, (fs.AcceptRefused, fc.Shut)):
+            outcome = "refused"
+        elif isinstance(e, fc.Gone) and await _our_tor_works(statement.house_key):
+            outcome = "silent"
         if outcome is not None:  # anything else is ours, or says nothing about them
             async with _db() as s:
                 await note_attempt(s, statement.house_key, outcome)
