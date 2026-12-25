@@ -641,6 +641,8 @@ final class RoomWakeClaimEngineTests: XCTestCase {
 
     private static let dropinStart =
         #"{"type":"dropin_start","peer_room":"den","peer_label":"Den","audio_sample_rate":16000,"full_duplex":true,"await_ready":true}"#
+    /// `ready.features`: the house acts on a wake heard while a call opens.
+    private static let hangUp = "hang_up_while_opening"
     private static let dropinStartNow =
         #"{"type":"dropin_start","peer_room":"den","peer_label":"Den","audio_sample_rate":16000,"full_duplex":true}"#
 
@@ -678,7 +680,7 @@ final class RoomWakeClaimEngineTests: XCTestCase {
     /// capture would start just after `dropin_start` starts nothing, and the
     /// next one, once the call is gone, is a turn again.
     func testAWakeJustAfterDropinStartOnAnOldHouseTakesTheInCallWakePathWithNoOrdinaryTurn() throws {
-        let r = rig(ready: Self.ready(features: ["speech_pause", "end_capture"], room: nil))
+        let r = rig(ready: Self.ready(features: ["speech_pause", "end_capture", Self.hangUp], room: nil))
         let socket = try up(r, held: true)
         openingCall(socket, r)
         wakeAndSpeak(r)
@@ -698,7 +700,7 @@ final class RoomWakeClaimEngineTests: XCTestCase {
     /// A new house (`capture_cancel`) that also claims: the wake is dropped
     /// before the claim, so there is nothing to cancel either.
     func testAWakeJustAfterDropinStartOnANewHouseTakesTheInCallWakePathAndSendsNoClaim() throws {
-        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom))
+        let r = rig(ready: Self.ready(features: Self.withCancel + [Self.hangUp], room: Self.claimRoom))
         let socket = try up(r, held: true)
         openingCall(socket, r)
         wakeAndSpeak(r)
@@ -706,7 +708,7 @@ final class RoomWakeClaimEngineTests: XCTestCase {
     }
 
     func testAWakeJustAfterDropinStartOnANewHouseWithNoClaimTakesTheInCallWakePath() throws {
-        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.soloRoom))
+        let r = rig(ready: Self.ready(features: Self.withCancel + [Self.hangUp], room: Self.soloRoom))
         let socket = try up(r, held: true)
         openingCall(socket, r)
         wakeAndSpeak(r)

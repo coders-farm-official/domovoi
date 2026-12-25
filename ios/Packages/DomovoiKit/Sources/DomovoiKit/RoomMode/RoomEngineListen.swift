@@ -20,6 +20,9 @@ final class RoomListening {
     /// The word that opened the next turn (its `utterance_start.wake_word`).
     var wakeFired: String?
     var uttSeq = 0
+    /// ``RoomEngine/Shared/muteCount`` when the turn in hand began: a Mute
+    /// since then ends it, though the phone was unmuted again.
+    var mutes = 0
     /// The levels (dBFS) of the last frames heard while listening, newest
     /// last: what a wake claim's floor is made of (``WakeClaim/floorDbfs(_:)``).
     var preWake: [Double] = []
@@ -232,6 +235,7 @@ extension RoomEngine {
     /// A whole turn from the wake: acknowledge, capture, reply, follow-ups.
     func turn(_ l: RoomListening, _ ears: any RoomEars, firstTrigger: String) throws {
         let wokeAt = parts.clock()
+        l.mutes = shared.withLock { $0.muteCount }
         // Taken once: a wake's score and word are about the capture right
         // after it.
         let wakeScore = l.wakePeak
@@ -249,8 +253,11 @@ extension RoomEngine {
         // still playing, before `dropin_ready`) the house hears a wake but
         // acts only on "hang up", so the in-call wake path runs: a command
         // framed as the call's own (``callCommand``). Muted: nothing at all.
+        // A house that does not list `hang_up_while_opening` does not act on
+        // it: the wake is ignored, nothing is sent, until the call is entered
+        // or ends.
         if callOpening {
-            if !inCall && !muted {
+            if !inCall && !muted && hangsUpWhileOpening {
                 try callCommand(l, ears, wakeScore: wakeScore ?? 0, wakeWord: wakeWord)
             }
             ears.resetWake()
@@ -275,6 +282,8 @@ extension RoomEngine {
             }
             claim = n
         }
+        let seam = seams.withLock { $0.afterWake }
+        seam?()
         try turnAfterWake(l, ears, firstTrigger: firstTrigger, wokeAt: wokeAt, wakeScore: wakeScore, wakeWord: wakeWord, claim: claim)
     }
 
@@ -366,8 +375,12 @@ extension RoomEngine {
         if callOpening {
             if claim == nil && !inCall && !muted {
                 // A call began opening between the wake and here (nothing
-                // was claimed): the same in-call wake path as in ``turn``.
-                try callCommand(l, ears, wakeScore: wakeScore ?? 0, wakeWord: wakeWord)
+                // was claimed): the same in-call wake path as in ``turn``,
+                // for a house that lists `hang_up_while_opening`; any other
+                // ignores the wake and nothing is sent.
+                if hangsUpWhileOpening {
+                    try callCommand(l, ears, wakeScore: wakeScore ?? 0, wakeWord: wakeWord)
+                }
             } else if claim == nil || features.contains(WakeClaim.cancelAbility) {
                 tellStopped(claim: claim, utt: nil, reason: muted ? WakeClaim.muted : WakeClaim.call)
             } else {
@@ -412,8 +425,9 @@ extension RoomEngine {
                 clips.chime()
             }
         }
-        if muted {
-            // Muted during the acknowledgement: no capture. The core is told
+        if muteHit(l) {
+            // Muted during the acknowledgement (even if unmuted again since:
+            // the Mute ended this turn, as on Android): no capture. The core is told
             // at once: a revoked claim still has its quiet stream open
             // (`quiet_end`), an owned one its turn (`capture_cancel`).
             tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted)
@@ -421,12 +435,14 @@ extension RoomEngine {
             setPhase(.listening)
             return
         }
+        let seam = seams.withLock { $0.afterGreeting }
+        seam?()
         let ack = CaptureMachine.ackFields(greetingClip: greeting.withLock { $0 }?.lastPathComponent, ackBeforeCapture: true)
         var trigger = firstTrigger
         var preSpeech: Int?
         var wakeMS: Int? = Int(parts.clock() - wokeAt)
         var first = true
-        while isRunning(l.run) && !muted {
+        while isRunning(l.run) && !muteHit(l) {
             // The wake's word and score go with the first capture only: a
             // follow-up was not woken by a word.
             let outcome = try capture(l, ears, trigger: trigger, ack: first ? ack : [:], wakeMS: wakeMS,
@@ -448,7 +464,7 @@ extension RoomEngine {
         // Muted before the loop began, with nothing sent for the wake: no
         // capture closed it, so the house is told here (a wake given up
         // before its capture; ``WakeClaim/stoppedFrame(claim:revoked:utt:reason:)``).
-        if first && muted { tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted) }
+        if first && muteHit(l) { tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted) }
         ears.resetWake()
         ears.resetVoice()
         setPhase(.listening)
@@ -521,9 +537,9 @@ extension RoomEngine {
         // already sent to a house with no `capture_cancel` is closed only by
         // an `utterance_start` and its `utterance_end`, so that capture
         // starts and ends at once, with no audio (``shutdown``).
-        if muted || (callOpening && !inCallCommand && (canCancel || claim == nil)) {
+        if muteHit(l) || (callOpening && !inCallCommand && (canCancel || claim == nil)) {
             shared.withLock { $0.captureUtt = nil }
-            tellStopped(claim: claim, utt: nil, reason: muted ? WakeClaim.muted : WakeClaim.call)
+            tellStopped(claim: claim, utt: nil, reason: muteHit(l) ? WakeClaim.muted : WakeClaim.call)
             return .cancelled
         }
         // Mute means mute: whatever else ends the capture, a muted phone
@@ -545,7 +561,7 @@ extension RoomEngine {
         while isRunning(l.run) {
             // Mute is asked first: it wins over an end that lands with it.
             closeStaleReply()
-            if muted { return cancelledByMute() }
+            if muteHit(l) { return cancelledByMute() }
             if shared.withLock({ $0.endCaptureFor }) == utt {
                 m.endNow(.server)
                 break
@@ -553,7 +569,7 @@ extension RoomEngine {
             let n = l.mic.read(&l.frame)
             // Muted mid-command: the turn is CANCELLED, never sent for
             // transcription (no utterance_end).
-            if n == RoomMic.mutedRead || muted { return cancelledByMute() }
+            if n == RoomMic.mutedRead || muteHit(l) { return cancelledByMute() }
             // An end (or a revoke) that landed while the frame was read: the
             // frame is not sent.
             if shared.withLock({ $0.endCaptureFor }) == utt {
@@ -586,7 +602,7 @@ extension RoomEngine {
             let step = m.onFrame(isSpeech: speech)
             if step.resumeBefore { send(m.resumePayload(frame: step.resumeFrame, clock: clock())) }
             // Muted since the read: this frame is not sent (a cancel is).
-            if step.sendAudio && muted { return cancelledByMute() }
+            if step.sendAudio && muteHit(l) { return cancelledByMute() }
             if step.sendAudio && !sendAudio(l.frame, n) {
                 shared.withLock { $0.captureUtt = nil }
                 return .dropped
@@ -603,10 +619,10 @@ extension RoomEngine {
         if m.ended == .maxLength { shared.withLock { $0.quietNextWake = true } }
         // Muted with the end (the endpointer's last frame, a server end): no
         // `utterance_end`.
-        if muted { return cancelledByMute() }
+        if muteHit(l) { return cancelledByMute() }
         let afterEnd = (m.ended == .server && m.speaking) ? try listenAfterEnd(l, ears, m) : [:]
         // Muted while listening on after the end: still no `utterance_end`.
-        if muted { return cancelledByMute() }
+        if muteHit(l) { return cancelledByMute() }
         shared.withLock { $0.captureUtt = nil }
         setPhase(.thinking)
         return send(m.endPayload(ack: ack, clock: clock(), afterEnd: afterEnd)) ? .sent : .dropped
@@ -672,6 +688,7 @@ extension RoomEngine {
     /// A command in the middle of a call: framed as a turn, so the core
     /// transcribes it instead of relaying it; the call goes on after.
     func callCommand(_ l: RoomListening, _ ears: any RoomEars, wakeScore: Float, wakeWord: String? = nil) throws {
+        l.mutes = shared.withLock { $0.muteCount }
         let outcome = try capture(l, ears, trigger: "wake_word", ack: CaptureMachine.ackFields(greetingClip: nil, ackBeforeCapture: false),
                                   wakeMS: 0, preSpeech: nil, wakeScore: wakeScore, wakeWord: wakeWord,
                                   inCallCommand: true)
@@ -679,4 +696,14 @@ extension RoomEngine {
         ears.resetWake()
         setPhase(inCall ? .call : .listening)
     }
+
+    /// Muted now, or Mute was tapped since this turn began (even if the phone
+    /// was unmuted again): the turn is over and unmuting does not resume it.
+    func muteHit(_ l: RoomListening) -> Bool {
+        shared.withLock { $0.muted || $0.muteCount != l.mutes }
+    }
+
+    /// The house acts on a wake heard while a call opens (it answers "hang
+    /// up"): it lists `hang_up_while_opening`. Others ignore that wake.
+    var hangsUpWhileOpening: Bool { features.contains(Self.hangUpWhileOpening) }
 }

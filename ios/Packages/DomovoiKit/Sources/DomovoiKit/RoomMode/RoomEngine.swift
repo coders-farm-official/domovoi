@@ -27,6 +27,8 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     // MARK: - timings (RoomEngine.kt:1176-1188)
 
     public static let nudgeFloorMS: Int64 = 10_000
+    /// `ready.features`: a wake while a call is opening is acted on (PC #268).
+    public static let hangUpWhileOpening = "hang_up_while_opening"
     public static let replyTimeoutMS: Int64 = 60_000
     /// A socket the core accepted but never finished with `ready` is given
     /// up after this (the Pi satellite's `ready_deadline_sec`, PR #218).
@@ -72,6 +74,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         // the turn
         var phase = RoomPhase.listening
         var muted = false
+        /// How many times Mute was tapped on: a turn that began before one is
+        /// over, though the phone was unmuted again (``RoomEngine/muteHit(_:)``).
+        var muteCount = 0
         var captureUtt: Int?
         var endCaptureFor: Int?
         /// One turn per wake word (``WakeClaim``): the room says `claim`
@@ -142,6 +147,16 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     let claims = WakeClaimBook()
     /// Closes a reply the house never finishes (``ReplyWatch``).
     let replyWatch: ReplyWatch
+    /// Package-test seams: run on the listening thread at one point of a
+    /// turn, so a test can land a mute or a call at exactly that point. Both
+    /// nil in production.
+    struct Seams {
+        /// Just before the turn goes on to its greeting (after the claim).
+        var afterWake: (@Sendable () -> Void)?
+        /// After the greeting's mute check, before the capture loop.
+        var afterGreeting: (@Sendable () -> Void)?
+    }
+    let seams = RoomLock(Seams())
 
     /// Sleeps that `stop()`, Wi-Fi and "check now" wake.
     let waiter = NSCondition()
@@ -486,9 +501,13 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
 
     public func setMuted(_ on: Bool) {
         // Muted first: the listening thread asks before every audio frame
-        // it sends (quiet stream, drop-in relay, capture), so no audio frame
-        // follows the cancel that tells the house of it.
-        shared.withLock { $0.muted = on }
+        // it sends (``RoomEngine/quietListen(_:_:claim:decision:)``,
+        // ``RoomEngine/callFrame(_:_:)``, ``RoomEngine/capture(_:_:trigger:ack:wakeMS:preSpeech:wakeScore:wakeWord:claim:inCallCommand:)``),
+        // so no audio frame follows the cancel that tells the house of it.
+        shared.withLock { s in
+            s.muted = on
+            if on { s.muteCount += 1 }
+        }
         store.setMuted(on)
         if on { muteQuietStream() }
         update {
