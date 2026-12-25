@@ -13,6 +13,7 @@ import com.domovoi.app.testing.phoneSong
 import com.domovoi.app.testing.setField
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -204,6 +205,99 @@ class PlayerServerSwitchTest {
         runBlocking { player.castTo(null) }
 
         assertTrue("$logB", logB.any { it.startsWith("POST /api/music/pause/office") })
+    }
+
+    // ---- the same house at another address, with tokens ------------------------
+
+    private val tokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** The token header each request to B carried ("" for none). */
+    private val tokensAtB = CopyOnWriteArrayList<String>()
+
+    /** Runs while a token house is taking a cast. */
+    @Volatile private var duringCast: () -> Unit = {}
+
+    private fun url(s: MockWebServer) = s.url("/").toString().trimEnd('/')
+
+    /** A house that turns away room calls without the token [expected]. */
+    private fun tokenServer(log: MutableList<String>, seen: MutableList<String>, expected: String) =
+        object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val got = request.getHeader("X-Device-Token").orEmpty()
+                seen += got
+                log += "${request.method} ${request.path}"
+                if (got != expected) {
+                    return MockResponse().setResponseCode(401)
+                        .setBody("""{"detail":"X-Device-Token or admin session required"}""")
+                }
+                if (request.path == "/api/music/play-tracks") duringCast()
+                if (request.path == "/api/music/now-playing") {
+                    return MockResponse().setBody("""[{"room_id":"office","state":"play","elapsed_sec":3.0}]""")
+                }
+                return MockResponse().setBody("""{"ok":true}""")
+            }
+        }
+
+    private inner class Paired {
+        init {
+            serverA.dispatcher = tokenServer(logA, CopyOnWriteArrayList(), "house-token")
+            serverB.dispatcher = tokenServer(logB, tokensAtB, "house-token")
+            tokens[url(serverA)] = "house-token"
+        }
+        val api = ApiClient({ url(connectedTo) }, { tokens[url(connectedTo)] }, tokenForServer = { tokens[it.trimEnd('/')] })
+        val player = PlayerController(ContextWrapper(null), api, allocateWithoutConstructor(Prefs::class.java))
+            .also { setField(it, "exoPlayer\$delegate", lazyOf(exo.player)) }
+        val notes = CopyOnWriteArrayList<String>()
+        val listening = CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
+            player.roomNotes.collect { notes.add(it) }
+        }
+        fun moveTo(server: MockWebServer) {
+            connectedTo = server
+            player.serverChanged(scopeOf(server, "SHA256:beelink"))
+        }
+        fun close() {
+            listening.cancel()
+            (field(player, "scope") as CoroutineScope).cancel()
+        }
+    }
+
+    @Test fun anUnpairedNewAddressGetsNoTokenAndSaysToReconnect() {
+        val p = Paired()
+        try {
+            p.moveTo(serverA)
+            p.player.playItems(libraryQueue("Zora (Interlude)"), 0)
+            runBlocking { p.player.castTo("office") }
+
+            p.moveTo(serverB)
+            assertEquals(listOf(ROOM_RECONNECT_TEXT), p.notes.toList())
+            assertFalse(runBlocking { p.player.stopAndClose() })
+            assertTrue(tokensAtB.isNotEmpty() && tokensAtB.all { it.isEmpty() })
+            assertEquals(PlayTarget.Room("office"), p.player.target.value)
+
+            tokens[url(serverB)] = "house-token" // paired there
+            assertTrue(runBlocking { p.player.stopAndClose() })
+            assertTrue("house-token" in tokensAtB)
+        } finally {
+            p.close()
+        }
+    }
+
+    @Test fun aCastStillOnItsWayFollowsTheHouseOnceItSettles() {
+        val p = Paired()
+        try {
+            p.moveTo(serverA)
+            p.player.playItems(libraryQueue("Zora (Interlude)"), 0)
+            tokens[url(serverB)] = "house-token"
+            duringCast = { p.moveTo(serverB) }
+
+            runBlocking { p.player.castTo("office") }
+
+            assertTrue(runBlocking { p.player.stopAndClose() })
+            assertTrue("$logB", logB.any { it == "POST /api/music/stop/office" })
+            assertTrue(p.notes.isEmpty())
+        } finally {
+            p.close()
+        }
     }
 
     @Test fun forgettingTheServerClearsItsMediaToo() {

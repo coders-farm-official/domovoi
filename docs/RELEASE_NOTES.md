@@ -6,6 +6,10 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Casting from the Android app when the house changes address** (next app
+  release): the controls follow to the new address. If the phone isn't paired
+  there, it now says "Reconnect to the house to control this room." instead
+  of doing nothing.
 * **A phone or tablet in room mode no longer waits for ever for the server**
   (next Android app release). If the server takes the connection but has not
   finished it after 120 s, the room screen says "The server didn't finish
