@@ -31,7 +31,7 @@ import SwiftUI
 struct ShellTopBar<Trailing: View>: View {
 
     let leading: String
-    /// The local shell's title says where the app is ("Away from home"), so
+    /// The local shell's title says where the app is ("Away"), so
     /// it is drawn as a title rather than a muted breadcrumb (2026-11-19).
     var leadingProminent = false
     let pill: ShellPill?

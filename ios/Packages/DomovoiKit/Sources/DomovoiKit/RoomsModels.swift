@@ -116,6 +116,10 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
     public let version: String?
     public let fullDuplex: Bool
     public let inCallWith: String?
+    /// The room is ringing someone's phone and no call has opened yet
+    /// (`ringing_person` in `GET /api/satellites`). Absent (an older house)
+    /// is false.
+    public let ringingPerson: Bool
 
     /// "Only reminders for this device": on means this room announces only the
     /// timers and reminders set on it. Absent (an older server) is off, which
@@ -174,6 +178,7 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         version: String? = nil,
         fullDuplex: Bool = false,
         inCallWith: String? = nil,
+        ringingPerson: Bool = false,
         timersOwnOnly: Bool = false,
         upgrade: RoomsUpgrade? = nil,
         supports: [String]? = nil,
@@ -197,6 +202,7 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         self.version = version
         self.fullDuplex = fullDuplex
         self.inCallWith = inCallWith
+        self.ringingPerson = ringingPerson
         self.timersOwnOnly = timersOwnOnly
         self.upgrade = upgrade
         self.supports = supports
@@ -218,6 +224,7 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         case volume, voice, version
         case fullDuplex = "full_duplex"
         case inCallWith = "in_call_with"
+        case ringingPerson = "ringing_person"
         case timersOwnOnly = "timers_own_only"
         case upgrade, supports
         case satType = "sat_type"
@@ -260,6 +267,7 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         version = try c.decodeIfPresent(String.self, forKey: .version)
         fullDuplex = try c.decodeIfPresent(Bool.self, forKey: .fullDuplex) ?? false
         inCallWith = try c.decodeIfPresent(String.self, forKey: .inCallWith)
+        ringingPerson = (try? c.decodeIfPresent(Bool.self, forKey: .ringingPerson)) ?? false
         timersOwnOnly = try c.decodeIfPresent(Bool.self, forKey: .timersOwnOnly) ?? false
         upgrade = try c.decodeIfPresent(RoomsUpgrade.self, forKey: .upgrade)
         supports = try? c.decodeIfPresent([String].self, forKey: .supports)

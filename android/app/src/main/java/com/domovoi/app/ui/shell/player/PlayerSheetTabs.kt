@@ -27,26 +27,37 @@ internal fun sheetTabs(lyricsTab: Boolean): List<SheetTab> =
 
 /**
  * Which panel shows (the web's playerSheetTab, minus the Equalizer).
- * [here]: the tab picked for THIS song — it stays, even Lyrics on a song with
- * none found: the person asked to look. Else the session's [picked] while it
- * still applies — Hide and Queue always do, Lyrics while the song has some
- * (or they are still loading) — else the default: Lyrics when the song has
- * them, otherwise the Queue.
+ * [shown]: the tab the open sheet has settled on ([settledTab]). It stays
+ * through every song, even Lyrics on a song with none found: skipping a
+ * song moves nothing the person didn't touch. Else the session's [picked]
+ * while it still applies — Hide and Queue always do, Lyrics while the song
+ * has some (or they are still loading) — else the default: Lyrics when the
+ * song has them, otherwise the Queue. A song that can't have lyrics at all
+ * (radio, a podcast) has no Lyrics tab, so the Queue shows for as long as
+ * it plays.
  */
 internal fun playerSheetTab(
-    here: SheetTab?,
+    shown: SheetTab?,
     picked: SheetTab?,
     lyricsTab: Boolean,
     lyricsFound: Boolean,
     lyricsLoading: Boolean,
 ): SheetTab {
     fun usable(t: SheetTab) = t != SheetTab.Lyrics || lyricsTab
-    if (here != null && usable(here)) return here
+    if (shown != null) return if (usable(shown)) shown else SheetTab.Queue
     val withLyrics = lyricsTab && (lyricsFound || lyricsLoading)
     if (picked == SheetTab.Hide || picked == SheetTab.Queue) return picked
     if (withLyrics) return SheetTab.Lyrics
     return SheetTab.Queue
 }
+
+/**
+ * What the open sheet holds on to after showing [tab]: what it already held,
+ * else [tab] once it is an answer. While the first song's lyrics are still
+ * loading the default is only a guess, so nothing is held yet.
+ */
+internal fun settledTab(shown: SheetTab?, tab: SheetTab, lyricsLoading: Boolean): SheetTab? =
+    shown ?: tab.takeUnless { lyricsLoading && it == SheetTab.Lyrics }
 
 /** Whether a lyrics answer has words to show: timed lines or plain text. */
 internal fun lyricsFound(result: LyricsResult?): Boolean {

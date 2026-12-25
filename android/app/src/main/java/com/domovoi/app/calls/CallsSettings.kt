@@ -18,8 +18,9 @@ object CallsSettings {
     const val HOUSE_CALLS = "house_calls|"
     const val ROOMS = "away_rooms|"
     const val STUN = "away_stun|"
+    const val PORT = "core_port|"
 
-    private val PER_SERVER = listOf(RING_HOME, REGISTERED, HALTED, RING_AWAY, HOUSE_CALLS, ROOMS, STUN)
+    private val PER_SERVER = listOf(RING_HOME, REGISTERED, HALTED, RING_AWAY, HOUSE_CALLS, ROOMS, STUN, PORT)
 
     /** Forget a server: its "ring this phone" opt-ins (at home and away) and
      *  every note kept about its calls. [key] is the normalised address. */

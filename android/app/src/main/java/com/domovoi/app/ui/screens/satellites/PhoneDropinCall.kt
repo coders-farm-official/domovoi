@@ -2,6 +2,7 @@ package com.domovoi.app.ui.screens.satellites
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -25,14 +26,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +41,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.calls.CallNotifier
+import com.domovoi.app.calls.CallWhy
+import com.domovoi.app.calls.LEAVING_ENDS_CALL
 import com.domovoi.app.dropin.DropinCallClient
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.components.Pill
@@ -50,7 +52,6 @@ import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * "Drop in from this phone" — phone ↔ room two-way audio over the
@@ -62,36 +63,50 @@ fun PhoneDropinRow(s: Satellite, roomName: String? = null) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    val client = remember { DropinCallClient(context.applicationContext, app.api, app.prefs) }
+    // The app's one call client, so the call goes on when the person leaves
+    // this screen or the app; its notification carries Hang up.
+    val client = app.calls.audio
+    val callState by client.state.collectAsState()
+    val calledRoom by app.calls.dropinRoom.collectAsState()
     var showCall by remember { mutableStateOf(false) }
+    val onThisRoom = calledRoom == s.room_id &&
+        (callState is DropinCallClient.CallState.Connecting || callState is DropinCallClient.CallState.Live)
 
     fun begin() {
-        showCall = true
-        scope.launch { client.start(s.room_id, roomName) }
+        if (app.calls.dropIn(s.room_id, roomName)) showCall = true else toast(CallWhy.BUSY)
     }
 
+    // The microphone is needed; notifications (Android 13+) let the call go
+    // on off screen with a Hang up in the shade.
     val permission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestMultiplePermissions()
     ) { granted ->
-        if (granted) begin() else toast("microphone permission is required to drop in")
+        val mic = granted[Manifest.permission.RECORD_AUDIO] ?: (
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            )
+        if (mic) begin() else toast("microphone permission is required to drop in")
     }
 
-    val enabled = s.online && s.full_duplex && s.in_call_with == null
+    // A room ringing a person would refuse a call as busy.
+    val enabled = s.online && s.full_duplex && s.in_call_with == null && !s.ringing_person
     OutlinedButton(
         onClick = {
-            val has = ContextCompat.checkSelfPermission(
-                context, Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (has) begin() else permission.launch(Manifest.permission.RECORD_AUDIO)
+            val wanted = buildList {
+                add(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+            }.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+            when {
+                onThisRoom -> showCall = true
+                wanted.isEmpty() -> begin()
+                else -> permission.launch(wanted.toTypedArray())
+            }
         },
-        enabled = enabled,
+        enabled = enabled || onThisRoom,
         modifier = Modifier.padding(top = 8.dp),
     ) {
         Icon(Icons.Filled.PhoneInTalk, contentDescription = null, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(6.dp))
-        Text("drop in from this phone")
+        Text(if (onThisRoom) "back to the call" else "drop in from this phone")
     }
 
     if (showCall) {
@@ -121,11 +136,6 @@ private fun PhoneCallDialog(client: DropinCallClient, roomTitle: String, onClose
             }
         }
     }
-    // Safety net: tear the call down if this UI ever leaves composition.
-    DisposableEffect(Unit) {
-        onDispose { client.hangUp() }
-    }
-
     Dialog(onDismissRequest = onClose) {
         DomovoiCard(Modifier.fillMaxWidth(), padding = 24) {
             Column(
@@ -188,6 +198,14 @@ private fun PhoneCallDialog(client: DropinCallClient, roomTitle: String, onClose
                             if (state is DropinCallClient.CallState.Live) "hang up" else "close"
                         )
                     }
+                }
+                val context = LocalContext.current
+                if (!CallNotifier.canShowLive(context)) {
+                    Text(
+                        LEAVING_ENDS_CALL,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Domovoi.colors.warn,
+                    )
                 }
                 Text(
                     "two-way audio with $roomTitle — speakerphone is on",

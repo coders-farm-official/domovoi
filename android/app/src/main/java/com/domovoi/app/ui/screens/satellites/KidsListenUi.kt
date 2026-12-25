@@ -59,12 +59,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.domovoi.app.AppContainer
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.calls.CallDialog
 import com.domovoi.app.dropin.KidsListenLog
 import com.domovoi.app.dropin.KidsListenProtocol
 import com.domovoi.app.dropin.KidsListenWords
@@ -306,7 +306,7 @@ fun KidsListenHost() {
     val s by app.kidsListen.state.collectAsState()
     if (s.phase == ListenPhase.IDLE) return
     val muted by app.kidsListen.talkBackMuted.collectAsState()
-    Dialog(
+    CallDialog(
         onDismissRequest = { if (!s.active) app.kidsListen.dismiss() },
         properties = DialogProperties(dismissOnBackPress = !s.active, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
     ) {

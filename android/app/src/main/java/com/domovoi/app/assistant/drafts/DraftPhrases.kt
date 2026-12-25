@@ -13,9 +13,17 @@ data class DraftAsk(val kind: String, val template: String, val topic: String)
  * holds both to the same answers).
  */
 object DraftPhrases {
-    private val POLITE = Regex(
-        "^(?:(?:ok|okay|now|and|also|great|thanks|thank you|please|hey domovoi|domovoi|so|then|right)[,.!]* )*" +
-            "(?:(?:can|could|would|will) you (?:please )?|i(?:'d| would) like you to |i (?:want|need) you to |please )?" +
+    /* The polite opening and ending are taken off a piece at a time: as one
+     * pattern each, and applied until nothing changed, they took quadratic
+     * time or ran out of stack on a long message (on the main thread). */
+
+    /** One filler word of the opening. */
+    private val FILLER = Regex(
+        "(?:ok|okay|now|and|also|great|thanks|thank you|please|hey domovoi|domovoi|so|then|right)[,.!]* ",
+    )
+    /** What may follow the filler (it can match nothing). */
+    private val OPENER = Regex(
+        "(?:(?:can|could|would|will) you (?:please )?|i(?:'d| would) like you to |i (?:want|need) you to |please )?" +
             "(?:please )?",
     )
     private val QUESTION = Regex(
@@ -92,7 +100,7 @@ object DraftPhrases {
     )
     /** A polite ending ("shorter please", "more formal, thanks"); the polite
      *  opening goes in [normalize]. */
-    private val POLITE_END = Regex("(?:,? (?:please|thanks|thank you))+$")
+    private val POLITE_END = listOf(" please", " thanks", " thank you")
     private val PRINT = Regex(
         "^print(?: (?:it|this|that|out|it out|this out|that out|a copy|me a copy|" +
             "(?:the|my) (?:draft|letter|resume|cv|cover letter|document)))?$",
@@ -122,12 +130,32 @@ object DraftPhrases {
         var s = plain.toString().replace('’', '\'').replace('‘', '\'').lowercase()
         s = collapse(s)
         s = pyRstrip(s, " .!?")
-        var prev: String? = null
-        while (prev != s) {
-            prev = s
-            s = POLITE.replaceFirst(s, "").trim { it.isWhitespace() }
+        return withoutOpening(s)
+    }
+
+    /** [s] (spaces collapsed, none at either end) without its polite opening,
+     *  however many times over. */
+    internal fun withoutOpening(s: String): String {
+        var from = 0
+        while (true) {
+            var end = from
+            while (true) end = (FILLER.matchAt(s, end) ?: break).range.last + 1
+            end = OPENER.matchAt(s, end)!!.range.last + 1
+            while (end < s.length && s[end].isWhitespace()) end++
+            if (end == from) return s.substring(from)
+            from = end
         }
-        return s
+    }
+
+    /** [s] without the "please"s and "thanks" (a comma before or not) it ends in. */
+    internal fun withoutPoliteEnd(s: String): String {
+        var end = s.length
+        while (true) {
+            val word = POLITE_END.firstOrNull { end >= it.length && s.startsWith(it, end - it.length) }
+                ?: return s.substring(0, end)
+            end -= word.length
+            if (end > 0 && s[end - 1] == ',') end--
+        }
     }
 
     fun draftRequest(text: String): DraftAsk? {
@@ -174,14 +202,14 @@ object DraftPhrases {
      * card's Revise box revises whatever it says).
      */
     fun revisionRequest(text: String, afterDraft: Boolean = false): Boolean {
-        val s = POLITE_END.replace(normalize(text), "").trimEnd(' ', ',')
+        val s = withoutPoliteEnd(normalize(text)).trimEnd(' ', ',')
         if (s.isEmpty()) return false
         if (ELSEWHERE.containsMatchIn(s)) return false
         if (NAMES_DRAFT.find(s) != null || EDITS_IT.find(s) != null) return true
         return afterDraft && EDIT_ONLY.find(s) != null
     }
 
-    fun printRequest(text: String): Boolean = PRINT.find(normalize(text)) != null
+    fun printRequest(text: String): Boolean = PRINT.find(withoutPoliteEnd(normalize(text))) != null
 
     fun titleFor(kindLabel: String, topic: String): String {
         val t = topic.trim()

@@ -136,9 +136,11 @@ on Google's video site); paste the link.
 ### specialUse (calls, 1.6.0: `calls/CallRingService.kt`) *(draft, not yet filed)*
 
 Calls add one new type, `specialUse`, and its permission
-`FOREGROUND_SERVICE_SPECIAL_USE`; the same service is a `microphone`
-service too while a call is live (the existing microphone entry's
-permission). Play asks a `specialUse` service for the subtype in the
+`FOREGROUND_SERVICE_SPECIAL_USE`. A call that is on (a drop-in, an answered
+ring, a call from away) is held by `calls/CallLiveService.kt`, type
+`microphone|mediaPlayback`, with a notification carrying Hang up, so it goes
+on when the user leaves the app (the existing microphone and media playback
+entries' permissions). Play asks a `specialUse` service for the subtype in the
 manifest (`PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, set to the first sentence of
 the description below) and a justification in the Console
 ([help](https://support.google.com/googleplay/android-developer/answer/13392821)).

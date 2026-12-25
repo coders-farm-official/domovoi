@@ -174,7 +174,7 @@ fun ImagesScreen() {
 
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            PageHeader("Images", "generate locally on your own GPU · browse in Files")
+            PageHeader("Image Gen", "generate locally on your own GPU · browse in Files")
         }
 
         item {
@@ -186,11 +186,11 @@ fun ImagesScreen() {
                 )
                 !state.data!!.installed -> EngineNote(
                     "engine not installed",
-                    "set it up from the web dashboard's Images page (one click)",
+                    "set it up from the web dashboard's Image Gen page (one click)",
                 )
                 !state.data!!.engine_online -> EngineNote(
                     "engine offline",
-                    "start it from the web dashboard's Images page",
+                    "start it from the web dashboard's Image Gen page",
                 )
                 else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusDot(Tone.Ok, live = true)

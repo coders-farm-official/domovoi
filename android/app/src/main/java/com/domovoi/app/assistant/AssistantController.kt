@@ -3367,11 +3367,7 @@ class AssistantController(
             val why = (_state.value.engine as? EngineState.Failed)?.reason ?: "the model did not load"
             return finishReply(asked, StoredMessage(Speaker.DOMOVOI, "", clock(), error = "The model could not start: $why"))
         }
-        val passes: List<Pair<String, String>> = if (base == null) {
-            listOf(DraftPrompts.firstDraft(ask!!.kind, ask.template, question, draftToday()))
-        } else {
-            DraftRevise.passes(base.second, question)
-        }
+        var passes: List<Pair<String, String>> = emptyList()
         val sent = nanos()
         var firstMs: Long? = null
         val text = StringBuilder()
@@ -3381,6 +3377,11 @@ class AssistantController(
         fun live(): StoredMessage = StoredMessage(Speaker.DOMOVOI, text.toString(), clock(), backend = backend.label)
         _state.update { it.copy(conversation = asked.withMetaOf(it.conversation).copy(messages = asked.messages + live())) }
         try {
+            // Reading a long draft is work: not on the main thread.
+            passes = withContext(io) {
+                if (base == null) listOf(DraftPrompts.firstDraft(ask!!.kind, ask.template, question, draftToday()))
+                else DraftRevise.passes(base.second, question)
+            }
             for ((i, pass) in passes.withIndex()) {
                 if (i > 0) text.append("\n\n")
                 val one = StringBuilder()
@@ -3401,14 +3402,16 @@ class AssistantController(
         } catch (e: Throwable) {
             return finishReply(asked, live().copy(text = "", error = "The model stopped: ${plainReason(e)}", firstTextMs = firstMs))
         }
-        val body = DraftBlocks.xmlSafe(
-            outputs.map { DraftPrompts.clean(it) }.filter { it.isNotEmpty() }.joinToString("\n\n").take(MAX_DRAFT_CHARS))
-        if (DraftBlocks.parse(body).isEmpty()) {
+        val (body, words) = withContext(io) {
+            val body = DraftBlocks.xmlSafe(
+                outputs.map { DraftPrompts.clean(it) }.filter { it.isNotEmpty() }.joinToString("\n\n").take(MAX_DRAFT_CHARS))
+            body to if (DraftBlocks.parse(body).isEmpty()) null else DraftBlocks.wordCount(body)
+        }
+        if (words == null) {
             return finishReply(asked, live().copy(text = "", error = "The model wrote no draft. Try again, or ask it another way.",
                 firstTextMs = firstMs))
         }
         val now = clock()
-        val words = DraftBlocks.wordCount(body)
         val (draft, line, ref) = withContext(io) {
             if (base == null) {
                 val k = DraftKinds.get(ask!!.kind)

@@ -707,3 +707,107 @@ def test_a_pi_whose_config_does_not_load_still_raises_as_before(tmp_path, monkey
     with pytest.raises(ValueError, match="sat_type"):
         client.main(["--config", str(cfg_path)])
     assert not_started.read() is None
+
+
+def test_mute_drops_what_was_heard_and_not_yet_sent():
+    sat = pc_sat()
+    sat._input_stream = Stream()
+    sat._voice_input_started = True
+    sat.raw_q.put(b"heard")
+    sat._wake_prefix = [b"heard"]
+    sat._barge_prefix = [b"heard"]
+    sat._set_muted(True)
+    assert sat.raw_q.empty() and sat._wake_prefix == [] and sat._barge_prefix == []
+    assert sat._mute_count == 1
+
+
+def test_mute_after_a_quiet_stream_still_tells_the_server():
+    sat = pc_sat()
+    sat._input_stream = Stream()
+    sat._voice_input_started = True
+    said = []
+    sat._emit_text = lambda m: said.append(m) or True
+    sat._core_features = frozenset({"capture_cancel"})
+    sat._last_quiet = (7, pc_engine.time.monotonic())
+    sat._set_muted(True)
+    assert said == [{"type": "capture_cancel", "claim": 7, "reason": "muted"}]
+    sat._set_muted(False)
+    sat._input_stream = Stream()
+    sat._set_muted(True)                          # nothing left to name
+    assert len(said) == 1
+    sat._set_muted(False)
+    sat._last_quiet = (8, pc_engine.time.monotonic() - 61)
+    sat._input_stream = Stream()
+    sat._set_muted(True)
+    assert len(said) == 1
+
+
+def test_mute_forgets_a_wake_heard_in_a_call():
+    import threading
+    sat = pc_sat()
+    sat._input_stream = Stream()
+    sat._voice_input_started = True
+    sat._call_wake_detected = threading.Event()
+    sat._call_wake_detected.set()
+    sat._set_muted(True)
+    assert not sat._call_wake_detected.is_set()
+
+
+def _quiet_pc(monkeypatch):
+    """A spare computer with a session, ready to stream quietly."""
+    import threading
+
+    sat = pc_sat()
+    said: list = []
+    sat._emit_text = lambda m: said.append(m) or True
+    sat._leds = types.SimpleNamespace(set_state=lambda state: None)
+    sat._capture_gate = lambda pre_wake: None
+    sat.shutdown_event, sat.dropin_active = threading.Event(), threading.Event()
+    return sat, said
+
+
+def test_a_call_ends_a_spare_computer_s_quiet_stream(monkeypatch):
+    sat, said = _quiet_pc(monkeypatch)
+    sent: list = []
+
+    def emit(frame):
+        sent.append(frame)
+        if len(sent) == 2:
+            sat.dropin_active.set()
+        return True
+
+    sat._emit_audio = emit
+    monkeypatch.setattr(client.webrtcvad, "Vad",
+                        lambda level: types.SimpleNamespace(is_speech=lambda f, r: False),
+                        raising=False)
+    for _ in range(10):
+        sat.raw_q.put(bytes(client.FRAME_BYTES))
+    sat._quiet_listen(5, client.wake_claim.Decision(client.wake_claim.QUIET, 2000), None)
+    assert said == [{"type": "quiet_end", "claim": 5, "frames": 2, "reason": "call"}]
+
+
+def test_a_mute_while_offline_goes_after_the_next_ready(monkeypatch):
+    sat = pc_sat()
+    sat._input_stream = Stream()
+    sat._voice_input_started = True
+    said: list = []
+    sat._emit_text = lambda m: said.append(m) or True
+    sat._core_features = frozenset()                  # offline
+    sat._last_quiet = (7, pc_engine.time.monotonic())
+    sat._set_muted(True)
+    assert said == []
+    sat._handle_text_frame({"type": "ready", "features": ["capture_cancel"]})
+    cancel = {"type": "capture_cancel", "claim": 7, "reason": "muted"}
+    assert [m for m in said if m.get("type") == "capture_cancel"] == [cancel]
+    sat._handle_text_frame({"type": "ready", "features": ["capture_cancel"]})
+    assert said.count(cancel) == 1                    # once after a ready
+
+
+def test_a_mute_older_than_the_window_is_not_sent_after_ready():
+    sat = pc_sat()
+    said: list = []
+    sat._emit_text = lambda m: said.append(m) or True
+    sat._core_features = frozenset({"capture_cancel"})
+    sat._pending_mute = (7, pc_engine.time.monotonic() - 61)
+    sat._resend_pending_mute()
+    assert said == [] and sat._pending_mute is None

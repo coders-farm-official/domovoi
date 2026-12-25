@@ -104,7 +104,9 @@ public enum CallsFrame: Equatable, Sendable {
     case ring(CallsRing)
     case ringCancel(callID: String, reason: String)
     case answered(callID: String, audioPath: String, openWithinSec: Int?)
-    case error(code: String, callID: String?)
+    /// `detail`: the house's own sentence, when it sent a string; whether it
+    /// is shown is ``DropInStrings/houseRefusalSentence(_:)``'s call.
+    case error(code: String, callID: String?, detail: String? = nil)
     case pong
     /// A frame this build doesn't know: ignored, never a failure.
     case other(String)
@@ -152,7 +154,7 @@ public enum CallsFrames {
                              openWithinSec: (object["open_within_sec"] as? NSNumber)?.intValue)
         case "error":
             let id = callID.flatMap { isCallID($0) ? $0 : nil }
-            return .error(code: object["code"] as? String ?? "unavailable", callID: id)
+            return .error(code: object["code"] as? String ?? "unavailable", callID: id, detail: object["detail"] as? String)
         case "pong":
             return .pong
         default:

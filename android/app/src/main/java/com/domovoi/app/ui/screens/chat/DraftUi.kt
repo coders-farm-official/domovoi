@@ -13,17 +13,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Description
@@ -64,13 +68,15 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.net.failureText
-import com.domovoi.app.ui.components.MarkdownText
+import com.domovoi.app.ui.components.documentBlocks
+import com.domovoi.app.ui.components.markdownItems
 import com.domovoi.app.ui.screens.documents.MarkdownToolbar
 import com.domovoi.app.ui.screens.documents.applyMdTool
 import com.domovoi.app.ui.theme.Domovoi
@@ -183,50 +189,43 @@ internal object DraftSeen {
     }
 }
 
-/** A removed run long enough to stand as its own block: a line break in
- *  it, or [GAP_WORDS] words or more (the web's chat_drafts.jsx). */
-internal const val GAP_WORDS = 8
-
-internal fun longRun(t: String): Boolean =
-    '\n' in t || t.trim().split(Regex("\\s+")).count { it.isNotEmpty() } >= GAP_WORDS
-
-/** A paragraph gap after run [i]: a long removed run with an added run
- *  straight after it (the server's over-budget diff puts everything between
- *  the shared start and end there, old then new), unless the line already
- *  breaks at the join. Inline, the old last word ran into the new first one. */
-internal fun gapAfter(ops: List<Pair<String, String>>, i: Int): Boolean {
-    val (op, t) = ops[i]
-    val next = ops.getOrNull(i + 1) ?: return false
-    return op == "-" && next.first == "+" && longRun(t) && !t.endsWith('\n') && !next.second.startsWith('\n')
-}
-
-/** What a screen reader says for the changes: every run, the removed and
- *  added ones named as such (strike-through and the wash are not read out),
- *  and no gap ([gapAfter] is for the eye only). */
-internal fun changesSpoken(ops: List<Pair<String, String>>): String = ops.mapNotNull { (op, t) ->
-    val s = t.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-    val end = if (s.last() in ".!?,;:") "" else "."
-    when (op) {
-        "+" -> "added: $s$end"
-        "-" -> "removed: $s$end"
-        else -> s
-    }
-}.joinToString(" ")
-
-/** The added and removed words, never green or red. */
+/** The added and removed words, never green or red (the paragraph gaps are
+ *  [changeLines]'s). */
 @Composable
 internal fun changesText(ops: List<Pair<String, String>>): AnnotatedString {
     val add = SpanStyle(background = Domovoi.colors.brandSoft, color = Domovoi.colors.fg)
     val del = SpanStyle(color = Domovoi.colors.fgSubtle, textDecoration = TextDecoration.LineThrough)
     return buildAnnotatedString {
-        ops.forEachIndexed { i, (op, t) ->
+        ops.forEach { (op, t) ->
             when (op) {
                 "+" -> withStyle(add) { append(t) }
                 "-" -> withStyle(del) { append(t) }
                 else -> append(t)
             }
-            if (gapAfter(ops, i)) append("\n\n")
         }
+    }
+}
+
+/** The changes, a lazy item per line: they look as one text would. */
+private fun LazyListScope.changesItems(lines: List<List<Pair<String, String>>>) {
+    itemsIndexed(lines) { i, ops ->
+        // One text trims the extra line height above its first line and below
+        // its last only; so do the pieces together.
+        val trim = when {
+            lines.size == 1 -> LineHeightStyle.Trim.Both
+            i == 0 -> LineHeightStyle.Trim.FirstLineTop
+            i == lines.lastIndex -> LineHeightStyle.Trim.LastLineBottom
+            else -> LineHeightStyle.Trim.None
+        }
+        val spoken = changesSpoken(ops)
+        Text(
+            changesText(ops),
+            style = MaterialTheme.typography.bodyMedium.copy(
+                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Proportional, trim),
+            ),
+            color = Domovoi.colors.fg,
+            modifier = if (spoken.isEmpty()) Modifier else Modifier.semantics { contentDescription = spoken },
+        )
     }
 }
 
@@ -554,20 +553,30 @@ internal fun DraftCanvas(
                 TextButton(onClick = { editing = null }) { Text("cancel", color = Domovoi.colors.fgMuted) }
             }
         } else {
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+            // Lazy: a long draft's blocks are laid out as they come into view.
+            val scroll = rememberLazyListState()
+            val changes = v?.changes?.takeIf { showChanges }
+            val lines = remember(changes) { changes?.let(::changeLines) }
+            val blocks = if (v != null && lines == null) documentBlocks(v.body) else null
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = scroll, contentPadding = PaddingValues(vertical = 6.dp)) {
                 when {
-                    v == null -> Text(if (error == null) "reading the draft…" else "", style = MaterialTheme.typography.bodySmall,
-                        color = Domovoi.colors.fgMuted)
-                    showChanges && v.changes != null -> Text(changesText(v.changes), style = MaterialTheme.typography.bodyMedium,
-                        color = Domovoi.colors.fg,
-                        modifier = Modifier.semantics { contentDescription = changesSpoken(v.changes) })
-                    else -> MarkdownText(v.body)
+                    v == null -> item {
+                        Text(if (error == null) "reading the draft…" else "", style = MaterialTheme.typography.bodySmall,
+                            color = Domovoi.colors.fgMuted)
+                    }
+                    lines != null -> changesItems(lines)
+                    blocks != null -> markdownItems(blocks)
+                    else -> item {
+                        Text("reading the draft…", style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+                    }
                 }
                 v?.saved?.takeIf { it.isNotEmpty() }?.let { files ->
-                    Column(Modifier.padding(top = 12.dp)) {
-                        files.forEach {
-                            Text(it, style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgMuted,
-                                modifier = Modifier.heightIn(min = 18.dp))
+                    item {
+                        Column(Modifier.padding(top = 12.dp)) {
+                            files.forEach {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgMuted,
+                                    modifier = Modifier.heightIn(min = 18.dp))
+                            }
                         }
                     }
                 }

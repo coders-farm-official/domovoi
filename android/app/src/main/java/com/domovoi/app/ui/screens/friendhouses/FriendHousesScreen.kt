@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,7 +72,6 @@ import com.domovoi.app.friendhouses.FhSharePaths
 import com.domovoi.app.friendhouses.FhShares
 import com.domovoi.app.friendhouses.fhConversationShares
 import com.domovoi.app.friendhouses.FhStatus
-import com.domovoi.app.friendhouses.fhNotice
 import com.domovoi.app.friendhouses.fhSharesUnread
 import com.domovoi.app.friendhouses.fhUnfriendedKey
 import com.domovoi.app.friendhouses.fhLength
@@ -158,7 +158,7 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
     val reload: () -> Unit = { tick++ }
     // A friend house removed this one (the "unfriended" notice): read the
     // lists again, so that friend is gone from them at once.
-    val unfriended = status?.let(::fhNotice)?.let(::fhUnfriendedKey)
+    val unfriended = status?.let { fhUnfriendedKey(it) }
     LaunchedEffect(unfriended) { if (unfriended != null) reload() }
 
     val inboxList = (inbox as? FhRead.Ok)?.value.orEmpty()
@@ -169,7 +169,8 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
         if (conv == null) {
             PageHeader(FhWords.TITLE, FH_DESCRIPTION)
             status?.let { StatusLine(it) }
-            status?.let(::fhNotice)?.let { NoticeLine(it) }
+            // Keyed by server: a problem or a tap never carries to another house.
+            status?.let { key(server) { FhNotices(it, server) } }
             status?.let { ThisWeek(it) }
             Spacer(Modifier.height(12.dp))
             Tabs(tabs, tab, unread = status?.unread ?: 0, sharesUnread = sharesUnread?.total ?: 0) { tab = it }
@@ -179,7 +180,8 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
                     FhTab.Messages -> InboxTab(inbox) { open = it }
                     FhTab.Shared -> SharedTab(shared, server, navigate, onChanged = reload)
                     FhTab.Shares -> SharesTab(sharesRead, onChanged = reload)
-                    FhTab.Connections -> FriendsAndConnectionsTab(onChanged = reload, reloadKey = unfriended)
+                    // Keyed by server: a house switch drops its rows and closes its dialogs.
+                    FhTab.Connections -> key(server) { FriendsAndConnectionsTab(server, onChanged = reload, reloadKey = unfriended) }
                 }
             }
         } else {
@@ -271,8 +273,8 @@ private fun StatusLine(status: FhStatus) {
 
 /** The page's notice (status.notice), as the server wrote it: a friend
  *  file closed after failed tries, or a friend house that removed this
- *  one ("The Smiths removed you as a friend."). Dismissing it is an
- *  admin's, on the dashboard, so the phone only shows it. */
+ *  one ("The Smiths removed you as a friend."). Dismissing is an admin's
+ *  ([FhNotices]). */
 @Composable
 internal fun NoticeLine(notice: FhNotice) {
     Row(

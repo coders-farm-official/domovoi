@@ -267,7 +267,15 @@ internal data class HomeEvent(
 )
 
 @Serializable
-internal data class HomeAnnounceResult(val announced_to: List<String> = emptyList())
+internal data class HomeAnnounceResult(
+    val announced_to: List<String> = emptyList(),
+    /** Rooms on a call, which hear it when the call ends (absent from an
+     *  older server). */
+    val after_call: List<String> = emptyList(),
+    /** Room to ref, for asking what became of a held line
+     *  (alerts/HeldAnnouncements.kt). */
+    val held: Map<String, String> = emptyMap(),
+)
 
 // ─── Small helpers ────────────────────────────────────────────────────────
 
