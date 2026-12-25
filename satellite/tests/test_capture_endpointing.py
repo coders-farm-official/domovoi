@@ -935,3 +935,47 @@ def test_a_mute_while_the_watcher_is_scoring_wakes_nothing(monkeypatch) -> None:
     finally:
         loop.close()
     assert not detected.is_set()
+
+
+def test_the_call_s_wake_watcher_hears_a_second_command(monkeypatch) -> None:
+    """One command, then "hang up": the watcher stopped after its first hit."""
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop)
+        monkeypatch.setattr(client, "_reset_wake_model", lambda oww: None)
+        sat._wake_hit = lambda pred: "hey_jarvis"
+        wake_q: queue.Queue = queue.Queue()
+        detected, stop = threading.Event(), threading.Event()
+        oww = types.SimpleNamespace(predict=lambda chunk: {})
+        t = threading.Thread(target=sat._dropin_wake_watch,
+                             args=(oww, wake_q, detected, stop), daemon=True)
+        t.start()
+        heard = []
+        for _ in range(2):
+            for _ in range(4):
+                wake_q.put(FRAME)
+            heard.append(detected.wait(2))
+            detected.clear()
+        stop.set()
+        t.join(timeout=2)
+    finally:
+        loop.close()
+    assert heard == [True, True] and not t.is_alive()
+
+
+def test_a_command_begun_while_a_call_waits_to_open_is_not_cancelled_by_it() -> None:
+    """"Hang up" over "Dropping in on the kitchen.": the call opens under it."""
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop, features=frozenset({"capture_cancel"}))
+        _ready_for_begin(sat)
+        sat.dropin_active = threading.Event()
+        sat._dropin_pending = 1
+        sat._begin_utterance("barge_in")
+        hooked = HookedQueue(5, sat.dropin_active.set)
+        for f in [FRAME] * 10 + [SILENCE] * 30:
+            hooked.put(f)
+        sat.raw_q = hooked
+        assert sat._stream_capture([]) is True
+    finally:
+        loop.close()

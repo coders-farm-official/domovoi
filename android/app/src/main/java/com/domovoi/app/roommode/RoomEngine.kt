@@ -212,6 +212,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     private val muteCount = java.util.concurrent.atomic.AtomicInteger()
     /** The last quiet claim and when it streamed, for a mute after it. */
     @Volatile private var lastQuiet: Pair<Int, Long>? = null
+    private val lateMute = WakeClaim.LateMute()
     @Volatile private var forgetCallWake = false
     /** The speaker is on the call's 16 kHz track (not a reply's). */
     @Volatile private var callTrack = false
@@ -336,7 +337,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             // A quiet stream already over, whose turn may still be running.
             val last = lastQuiet
             lastQuiet = null
-            WakeClaim.muteQuietFrame(last?.first, SystemClock.elapsedRealtime() - (last?.second ?: 0L))
+            val now = SystemClock.elapsedRealtime()
+            lateMute.mute(last?.first, now - (last?.second ?: 0L), now)
                 // Sent from here: it only queues on the socket, and the
                 // worker may be busy with a download.
                 ?.let { frame -> send(frame) }
@@ -555,6 +557,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         readyAt = SystemClock.elapsedRealtime()
         reconnects.incrementAndGet()
         update { it.copy(link = Link.Ready) }
+        // A mute this house may not have heard (offline, or a dead socket).
+        lateMute.onReady(SystemClock.elapsedRealtime())?.let { send(it) }
         outcome?.complete("ready")
         send(RoomProtocol.volumeStatus(volume.level()))
         sendConfigStatus()
@@ -1193,7 +1197,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             claims.endQuiet()
             update { it.copy(micLive = false) }
         }
-        if (inCall) reason = WakeClaim.CALL // as with mute: not to be used
+        reason = WakeClaim.quietReason(inCall, reason)
         send(RoomProtocol.quietEnd(claim, stream.frames, reason))
         Log.i(TAG, "quiet stream $claim ended ($reason) after ${stream.frames} frames")
     }
@@ -1302,8 +1306,10 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         wakeScore: Float? = null,
         wakeWord: String? = null,
         claim: Int? = null,
-        startedInCall: Boolean = false,
+        calledInCall: Boolean = false,
     ): CaptureOutcome {
+        // Said during a call, or knowing one is about to open ("hang up").
+        val startedInCall = calledInCall || dropin.waiting
         val utt = ++uttSeq
         val hints = "speech_pause" in features
         val m = CaptureMachine(utt, CaptureRules(), hints, preSpeech)
@@ -1468,7 +1474,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     /** A command in the middle of a call: framed as a turn, so the core
      *  transcribes it instead of relaying it; the call goes on after. */
     private fun callCommand(mic: RoomMic, frame: ShortArray, e: Ears, heard: Heard) {
-        val outcome = capture(mic, frame, e, "wake_word", CaptureMachine.ackFields(null, false), 0, null, heard.score, heard.slug, startedInCall = true)
+        val outcome = capture(mic, frame, e, "wake_word", CaptureMachine.ackFields(null, false), 0, null, heard.score, heard.slug, calledInCall = true)
         if (outcome == CaptureOutcome.SENT) awaitReply(mic, frame)
         e.wake.reset()
         if (inCall) setPhase(Phase.CALL) else setPhase(Phase.LISTENING)

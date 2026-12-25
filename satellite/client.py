@@ -2873,7 +2873,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
         if trigger == "wake_word":
             count, self._woke_mute_count = getattr(self, "_woke_mute_count", None), None
         self._utt_mute_count = getattr(self, "_mute_count", 0) if count is None else count
-        self._utt_in_call = False  # the call's own loop says otherwise
+        # A wake while a call is waiting for the reply to finish is said
+        # knowing of it ("hang up"): the call opening doesn't cancel it. The
+        # call's own loop sets this for its commands.
+        self._utt_in_call = getattr(self, "_dropin_pending", None) is not None
         # A wake-word training clip is recorded by its own loop.
         self._utt_start_sent = trigger == "wake_clip" or not getattr(self, "_muted", False)
         if not self._utt_start_sent:
@@ -9114,7 +9117,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     self._woke_at = time.monotonic()   # the capture's wake_ms
                     self._wake_fired = hit
                     detected.set()
-                    return
+                    # Keep watching (a second command, "hang up"): forget
+                    # what made this hit so it can't fire twice.
+                    pending = np.empty(0, dtype=np.int16)
+                    try:
+                        _reset_wake_model(oww)
+                    except Exception:
+                        pass
+                    break
 
     # ── Wake-word training: clip recording + model switch (Feature #5) ──
 
@@ -9753,6 +9763,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 # Whether this room claims its wakes (1.5.0): `ready.room`,
                 # updated later by the `room` frame. False on an older core.
                 self._room_claim = wake_claim.room_says_claim(payload.get("room"))
+                self._resend_pending_mute()
                 # Which room this device is in and its name (1.5.0; an older
                 # core sends none and the last one known stays).
                 self._room_place = wake_claim.room_place(
