@@ -1,5 +1,11 @@
 package com.domovoi.app.ui.screens.photos
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.delay
+import com.domovoi.app.net.PersonScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -84,9 +90,72 @@ internal fun whyNot(e: Exception, action: String = "change it"): String =
         ?: (e as? com.domovoi.app.net.AdminSession.AdminUnavailable)?.message
         ?: failureText(action, e)
 
-/** The server's notice, held until dismissed, and shown only at the house
- *  and to the asker it was said to. */
-internal data class HouseNotice(val key: HouseKey, val text: String)
+/** Who a held notice may be shown to, at its house. */
+internal sealed interface NoticeFor {
+    /** The asker at the tap (a forgotten face). */
+    data class Asker(val generation: Long) : NoticeFor
+
+    /** Whoever the phone belongs to AFTER a person delete (null: nobody).
+     *  Not by generation: deleting the phone's own person moves it, more
+     *  than once, around the delete's answer. */
+    data class Owner(val personId: Long?) : NoticeFor
+}
+
+/** The server's notice, held until dismissed (or an explicit admin sign-out). */
+internal data class HouseNotice(val server: String, val audience: NoticeFor, val text: String)
+
+/** Whether the phone, as it is [now], may show [notice]: at its house, to
+ *  its audience, never on a shared screen or a room. */
+internal fun noticeShows(
+    notice: HouseNotice,
+    server: String,
+    generation: Long,
+    now: PersonScope.Key,
+    shared: Boolean = false,
+): Boolean {
+    if (notice.server != server || shared || now.sharedScreen || now.roomMode) return false
+    return when (val a = notice.audience) {
+        is NoticeFor.Asker -> a.generation == generation
+        is NoticeFor.Owner -> a.personId == now.personId
+    }
+}
+
+/** A person delete, as read at the tap. */
+internal data class DeleteAsk(val server: String, val ownerAtTap: Long?, val personId: Long) {
+    /** Deleting the phone's own person leaves it nobody's. */
+    val ownerAfter: Long? get() = ownerAtTap.takeUnless { it == personId }
+}
+
+/**
+ * What a confirmed delete says: the house's notice if it has one (held in
+ * [houseNotice], shown by [noticeShows]), else [usual]. Nothing at another
+ * house; [usual] never to someone who switched in while it was on its way.
+ */
+internal fun deleteSaid(
+    ask: DeleteAsk,
+    notice: String?,
+    usual: String,
+    server: String,
+    now: PersonScope.Key,
+    houseNotice: MutableStateFlow<HouseNotice?>,
+    toast: (String) -> Unit,
+    forgotten: () -> Unit,
+) {
+    if (server != ask.server) return
+    if (notice != null) {
+        houseNotice.value = HouseNotice(ask.server, NoticeFor.Owner(ask.ownerAfter), notice)
+    } else if (!now.sharedScreen && !now.roomMode && (now.personId == ask.ownerAtTap || now.personId == ask.ownerAfter)) {
+        toast(usual)
+    }
+    forgotten()
+}
+
+/** The admin's own "sign out": the held notice goes with them. Not tied to
+ *  the admin state, which also ends when the phone's own person is deleted. */
+internal suspend fun signOutByChoice(houseNotice: MutableStateFlow<HouseNotice?>, signOut: suspend () -> Unit) {
+    houseNotice.value = null
+    signOut()
+}
 
 // ─── 1. order ────────────────────────────────────────────────────────────
 
@@ -118,6 +187,16 @@ internal const val SMALL_PICTURES_PATH = "/api/media-understanding/small-picture
 
 /** Nothing pushes the count, so it is read again this often. */
 internal const val SMALL_POLL_MS = 15_000L
+
+/** [read] every [everyMs] while [visible]; nothing while the screen isn't. */
+internal suspend fun pollWhileVisible(visible: Flow<Boolean>, everyMs: Long, read: () -> Unit) {
+    visible.distinctUntilChanged().collectLatest { on ->
+        while (on) {
+            delay(everyMs)
+            read()
+        }
+    }
+}
 
 /** Shown while some are left, and while paused (where Resume is). */
 internal fun smallShown(s: SmallPictures?): Boolean = s != null && (s.paused || s.done < s.total)

@@ -1,5 +1,8 @@
 package com.domovoi.app.ui.screens.photos
 
+import kotlinx.coroutines.flow.map
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -9,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.net.ServerChangedException
@@ -368,10 +370,12 @@ private fun Timeline(
     val data = mu.data
     val searching = asked.isNotBlank()
     val small = data?.small_pictures
-    LaunchedEffect(smallPolls(small)) {
-        while (smallPolls(small)) {
-            delay(SMALL_POLL_MS)
-            mu.refresh()
+    // Read again while some are left, only while the screen is visible.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(smallPolls(small), lifecycle) {
+        if (smallPolls(small)) {
+            val visible = lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }
+            pollWhileVisible(visible, SMALL_POLL_MS) { mu.refresh() }
         }
     }
     // The month jump, "On this day", and whether this phone may add to albums.
@@ -545,13 +549,16 @@ private fun SmallPicturesRow(small: SmallPictures, admin: Boolean, toast: (Strin
 }
 
 /** The server's notice after a forget or a delete: plain text, until
- *  dismissed, and only at the house it was said at. */
+ *  dismissed, only to whom it was said ([noticeShows]). */
 @Composable
 internal fun HouseNoticeCard(modifier: Modifier = Modifier) {
     val app = LocalApp.current
     val held by app.houseNotice.collectAsState()
     val server by app.prefs.serverUrl.collectAsState()
-    val notice = held?.takeIf { it.key == HouseKey(server, app.prefs.personScope.observed) } ?: return
+    val shared = LocalSharedScreen.current
+    // Reading `observed` draws this again when who the phone is changes.
+    val generation = app.prefs.personScope.observed
+    val notice = held?.takeIf { noticeShows(it, server, generation, app.prefs.personScope.key, shared) } ?: return
     DomovoiCard(modifier.fillMaxWidth()) {
         // Scrolls in its own box, so "dismiss" is never pushed off the screen.
         Text(notice.text, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg,

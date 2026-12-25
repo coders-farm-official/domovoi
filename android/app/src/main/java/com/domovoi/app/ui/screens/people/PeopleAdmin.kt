@@ -1,5 +1,9 @@
 package com.domovoi.app.ui.screens.people
 
+import com.domovoi.app.ui.screens.photos.deleteSaid
+import com.domovoi.app.ui.screens.photos.DeleteAsk
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,7 +32,6 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.net.ServerChangedException
-import com.domovoi.app.ui.screens.photos.HouseNotice
 import com.domovoi.app.ui.screens.photos.noticeFrom
 import com.domovoi.app.net.AdminSession
 import com.domovoi.app.net.ApiClient
@@ -81,7 +84,12 @@ internal object PeopleAdminWords {
         return "This is a cascade delete. Domovoi will lose:\n" +
             "• $samples voice profile${if (samples == 1) "" else "s"}\n" +
             "• what they said: $turns$sessions, with Domovoi's answers\n" +
-            "• their memories, favorites and preferences\n\n" +
+            "• their memories, favorites and preferences\n" +
+            "• their name on faces in Photos: their faces become unnamed, they are not removed. To remove them, " +
+            "use Forget face on their page in Photos first. (Faces that were put together with another person’s " +
+            "stay with that person.)\n" +
+            "• their photo hearts and their “Only me” photo albums (the albums only: the photos stay in Pictures; " +
+            "albums they made for everyone at home stay)\n\n" +
             "Turns where someone else said their name stay: Domovoi goes by who was speaking."
     }
 
@@ -227,7 +235,8 @@ internal fun PersonForget(person: Person, sessionCount: Int, turnCount: Int, onF
         containerColor = Domovoi.colors.raised,
         title = { Text(PeopleAdminWords.forgetTitle(person), style = MaterialTheme.typography.titleMedium) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Scrolls: the list is long on a small screen.
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(PeopleAdminWords.forgetBody(person, sessionCount, turnCount), style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fgMuted)
                 Text(PeopleAdminWords.typeToConfirm(person.name), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                 OutlinedTextField(
@@ -246,20 +255,19 @@ internal fun PersonForget(person: Person, sessionCount: Int, turnCount: Int, onF
                 // The house this person was read from: nowhere else. On the app's
                 // scope: deleting this phone's own person rebuilds the screens.
                 val key = app.houseKey()
+                val ask = DeleteAsk(key.server, app.prefs.personScope.key.personId, person.id)
                 app.scope.launch {
                     try {
                         val notice = app.admin.act { h, srv ->
                             if (ServerCredentials.normalize(srv) != ServerCredentials.normalize(key.server)) throw ServerChangedException()
                             api.forget(person.id, h, srv)
                         }
-                        // The same house is enough here: the delete itself moves who
-                        // this phone is when the person was its owner.
-                        if (app.prefs.serverUrl.value == key.server) {
-                            // The notice is said instead of "forgot …", until dismissed.
-                            if (notice != null) app.houseNotice.value = HouseNotice(app.houseKey(), notice)
-                            else toast(PeopleAdminWords.forgot(person.name))
-                            onForgotten()
-                        }
+                        // Not by generation: the delete itself moves who this
+                        // phone is when the person was its owner.
+                        deleteSaid(
+                            ask, notice, PeopleAdminWords.forgot(person.name), app.prefs.serverUrl.value,
+                            app.prefs.personScope.key, app.houseNotice, toast, onForgotten,
+                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

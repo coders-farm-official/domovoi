@@ -419,7 +419,7 @@ internal fun PersonPage(
                         if (out != null) {
                             crops?.clear()
                             val notice = noticeFrom(out)
-                            if (notice != null) app.houseNotice.value = HouseNotice(ask.key, notice) else toast("face forgotten")
+                            if (notice != null) app.houseNotice.value = HouseNotice(ask.key.server, NoticeFor.Asker(ask.key.generation), notice) else toast("face forgotten")
                             onGone()
                         } else {
                             // A 409 carries a warning this page didn't have yet: read People again.

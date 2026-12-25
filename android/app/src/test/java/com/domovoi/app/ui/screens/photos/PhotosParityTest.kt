@@ -1,5 +1,12 @@
 package com.domovoi.app.ui.screens.photos
 
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.Dispatcher
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
+import com.domovoi.app.ui.screens.people.PeopleAdminApi
+import com.domovoi.app.net.PersonScope
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.ApiException
 import com.domovoi.app.net.DomovoiJson
@@ -333,5 +340,116 @@ class PhotosParityTest {
         } finally {
             mock.shutdown()
         }
+    }
+
+    // ─── a person delete's notice ────────────────────────────────────────
+
+    private fun identity(owner: Long?, shared: Boolean = false, room: Boolean = false) = PersonScope.Key.of(
+        server = home.server, deviceId = "phone", token = "t", tokenRefused = false, deviceKey = null,
+        personId = owner, sharedScreen = shared, roomMode = room,
+    )
+
+    private fun shows(n: HouseNotice, scope: PersonScope) = noticeShows(n, home.server, scope.generation.value, scope.key)
+
+    /** The house says whose the phone is BEFORE it answers the delete of
+     *  the phone's own person, and the phone registers again after. */
+    @Test fun aDeletesNoticeSurvivesTheOwnerChangeThatArrivesFirst() {
+        val scope = PersonScope(identity(owner = 7))
+        val houseNotice = MutableStateFlow<HouseNotice?>(null)
+        val said = mutableListOf<String>()
+        var forgotten = 0
+        val mock = MockWebServer()
+        mock.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                scope.invalidate() // device_owner_changed, ahead of the answer
+                return MockResponse().setBody("""{"notice":"some faces stay with Alex"}""")
+            }
+        }
+        mock.start()
+        try {
+            val base = mock.url("").toString().trimEnd('/')
+            val ask = DeleteAsk(home.server, scope.key.personId, personId = 7)
+            val notice = runBlocking { PeopleAdminApi(ApiClient({ base })).forget(7, emptyMap(), base) }
+            deleteSaid(ask, notice, "forgot Sam", home.server, scope.key, houseNotice, { said.add(it) }) { forgotten++ }
+        } finally {
+            mock.shutdown()
+        }
+        scope.update(identity(owner = null)) // the registration lands
+        val held = houseNotice.value!!
+        assertEquals("some faces stay with Alex", held.text)
+        assertTrue(shows(held, scope))
+        assertTrue(said.isEmpty())
+        assertEquals(1, forgotten)
+        // Someone else switches in: not theirs to read.
+        scope.update(identity(owner = 9))
+        assertFalse(shows(held, scope))
+    }
+
+    @Test fun aNoticeIsNeverShownToAnotherPersonOrOnASharedScreenOrRoom() {
+        val n = HouseNotice(home.server, NoticeFor.Owner(3), "x")
+        assertTrue(noticeShows(n, home.server, 1, identity(3)))
+        assertFalse(noticeShows(n, home.server, 1, identity(4)))
+        assertFalse(noticeShows(n, home.server, 1, identity(null)))
+        assertFalse(noticeShows(n, cabin.server, 1, identity(3)))
+        assertFalse(noticeShows(n, home.server, 1, identity(3, shared = true)))
+        assertFalse(noticeShows(n, home.server, 1, identity(3, room = true)))
+        assertFalse(noticeShows(n, home.server, 1, identity(3), shared = true))
+        val face = n.copy(audience = NoticeFor.Asker(5))
+        assertTrue(noticeShows(face, home.server, 5, identity(3)))
+        assertFalse(noticeShows(face, home.server, 6, identity(3)))
+    }
+
+    @Test fun forgotIsNotSaidToSomeoneWhoSwitchedInOrAtAnotherHouse() {
+        val ask = DeleteAsk(home.server, ownerAtTap = 3, personId = 7)
+        val houseNotice = MutableStateFlow<HouseNotice?>(null)
+        val said = mutableListOf<String>()
+        fun answer(server: String, owner: Long?, notice: String? = null) =
+            deleteSaid(ask, notice, "forgot Sam", server, identity(owner), houseNotice, { said.add(it) }) {}
+        answer(home.server, 9)
+        answer(cabin.server, 3, notice = "kept")
+        assertTrue(said.isEmpty())
+        assertNull(houseNotice.value)
+        answer(home.server, 3)
+        assertEquals(listOf("forgot Sam"), said)
+        // Deleting the phone's own person: said before and after it registers again.
+        val own = DeleteAsk(home.server, ownerAtTap = 7, personId = 7)
+        for (owner in listOf(7L, null)) {
+            deleteSaid(own, null, "forgot me", home.server, identity(owner), houseNotice, { said.add(it) }) {}
+        }
+        assertEquals(listOf("forgot Sam", "forgot me", "forgot me"), said)
+    }
+
+    @Test fun theAdminsOwnSignOutClearsTheNotice() = runBlocking {
+        val houseNotice = MutableStateFlow<HouseNotice?>(HouseNotice(home.server, NoticeFor.Owner(null), "x"))
+        var signedOut = false
+        signOutByChoice(houseNotice) { signedOut = true }
+        assertNull(houseNotice.value)
+        assertTrue(signedOut)
+    }
+
+    @Test fun theCountIsReadOnlyWhileTheScreenIsVisible() = runBlocking {
+        val visible = MutableStateFlow(false)
+        var reads = 0
+        val job = launch { pollWhileVisible(visible, 5) { reads++ } }
+        delay(60)
+        assertEquals(0, reads)
+        visible.value = true
+        withTimeout(5_000) { while (reads < 2) delay(5) }
+        visible.value = false
+        delay(30)
+        val then = reads
+        delay(60)
+        assertEquals(then, reads)
+        job.cancel()
+    }
+
+    /** The house's forget notes, several at once, are shown whole. */
+    @Test fun aLongNoticeFromTheHouseIsNotCut() {
+        val name = "Alexandria Montgomery-Vance"
+        val note = "$name’s faces were put together with $name’s in the last day, so they are filed under $name " +
+            "and were not removed. To remove them, open $name and split them off as $name, then forget $name again."
+        val notice = "$note $note"
+        assertTrue(notice.length in 401..SERVER_TEXT_MAX)
+        assertEquals(notice, serverText(notice))
     }
 }
