@@ -56,6 +56,10 @@ internal class CastRig : AutoCloseable {
 
     val exo = StatefulExoPlayer(log)
 
+    /** Set: the next now-playing read takes its answer now and sends it only
+     *  once this opens, as a reading overtaken on the way. */
+    @Volatile var holdRead: java.util.concurrent.CountDownLatch? = null
+
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -67,7 +71,13 @@ internal class CastRig : AutoCloseable {
                 failing[path]?.let { return MockResponse().setResponseCode(it).setBody("""{"detail":"refused"}""") }
                 answers[path]?.let { return MockResponse().setBody(it) }
                 if (request.method == "GET" && path == "/api/music/now-playing") {
-                    return MockResponse().setBody(JsonArray(rooms.values.toList()).toString())
+                    val body = JsonArray(rooms.values.toList()).toString()
+                    holdRead?.let { held ->
+                        holdRead = null
+                        log += "held now-playing"
+                        held.await(10, TimeUnit.SECONDS)
+                    }
+                    return MockResponse().setBody(body)
                 }
                 return MockResponse().setBody("""{"ok":true}""")
             }
@@ -88,11 +98,19 @@ internal class CastRig : AutoCloseable {
     private fun targetTag(): String = " [target=${roomTarget ?: "phone"}]"
 
     /** The room's now-playing row, as the web's /api/music/now-playing has it. */
-    fun room(id: String, state: String, title: String?, elapsedSec: Double, artist: String? = "Kettle Band") {
+    fun room(
+        id: String,
+        state: String,
+        title: String?,
+        elapsedSec: Double,
+        artist: String? = "Kettle Band",
+        trackId: Long? = null,
+    ) {
         rooms[id] = buildJsonObject {
             put("room_id", id)
             put("state", state)
             put("elapsed_sec", elapsedSec)
+            if (trackId != null) put("track_id", trackId)
             if (title != null) {
                 put("song", buildJsonObject {
                     put("title", title)

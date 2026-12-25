@@ -133,6 +133,9 @@ data class Satellite(
     val version: String? = null,
     val full_duplex: Boolean = false,
     val in_call_with: String? = null,
+    // The room is ringing someone's phone and no call is open yet: Hang up
+    // ends the ring. Absent from an older server.
+    val ringing_person: Boolean = false,
     // "Only reminders for this device": ON = this room announces only the
     // timers and reminders set on it. Absent (an older server, or no V018
     // yet) = OFF, the default for every room.
@@ -311,7 +314,11 @@ data class SatConfigResponse(
 )
 
 @Serializable
-data class AnnounceResult(val announced_to: List<String> = emptyList())
+data class AnnounceResult(
+    val announced_to: List<String> = emptyList(),
+    val after_call: List<String> = emptyList(),
+    val held: Map<String, String> = emptyMap(),
+)
 
 @Serializable
 data class VersionInfo(val sha: String? = null)

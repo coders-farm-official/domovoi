@@ -7167,6 +7167,54 @@
    "print": false
   },
   {
+   "in": "print it please",
+   "normalized": "print it please",
+   "draft": null,
+   "revise": false,
+   "revise_after": false,
+   "print": true
+  },
+  {
+   "in": "Print it, please.",
+   "normalized": "print it, please",
+   "draft": null,
+   "revise": false,
+   "revise_after": false,
+   "print": true
+  },
+  {
+   "in": "print the letter, thanks",
+   "normalized": "print the letter, thanks",
+   "draft": null,
+   "revise": false,
+   "revise_after": false,
+   "print": true
+  },
+  {
+   "in": "can you print a copy please?",
+   "normalized": "print a copy please",
+   "draft": null,
+   "revise": false,
+   "revise_after": false,
+   "print": true
+  },
+  {
+   "in": "print it, thank you",
+   "normalized": "print it, thank you",
+   "draft": null,
+   "revise": false,
+   "revise_after": false,
+   "print": true
+  },
+  {
+   "in": "print my cover letter please now",
+   "normalized": "print my cover letter please now",
+   "draft": null,
+   "revise": false,
+   "revise_after": false,
+   "print": false
+  },
+  {
    "in": "turn on the kitchen lights",
    "normalized": "turn on the kitchen lights",
    "draft": null,

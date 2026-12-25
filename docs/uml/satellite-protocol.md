@@ -331,7 +331,7 @@ claim, **zero added delay**.
 | device → core | *binary* (quiet) | 30 ms frames, 16 kHz mono int16 LE | A quiet device streams its mic from the grant on, with no `utterance_start`: the core knows the socket is in its quiet stream. |
 | core → device | `capture_keep` | `claim`, `turn` | This quiet stream was picked: keep capturing past `stream_ms` until the device's own end of speech (its normal capture-end rules, the 30 s cap included), still with no chime. |
 | core → device | `end_capture` | `claim` | This quiet stream was NOT picked (or its turn ended): stop streaming now and throw the audio away. (The `utt` form of `end_capture`, early commit, is unchanged.) |
-| device → core | `quiet_end` | `claim`, `frames` (frames streamed), `reason`: `"limit"` (`stream_ms` reached) \| `"stopped"` (`end_capture`) \| `"vad_silence_after_speech"` \| `"max_record_seconds"` (after `capture_keep`) | The quiet stream is over. The device listens for its wake word again after a 1 s cooldown. |
+| device → core | `quiet_end` | `claim`, `frames` (frames streamed), `reason`: `"limit"` (`stream_ms` reached) \| `"stopped"` (`end_capture`) \| `"vad_silence_after_speech"` \| `"max_record_seconds"` (after `capture_keep`) \| `"muted"` / `"call"` (muted, or a call opened on the device: the server uses none of the stream) | The quiet stream is over. The device listens for its wake word again after a 1 s cooldown. |
 | core → owner | `response_start` | adds `room_audio: true` | The answer plays from every speaker of the room on the synced playout ([ROOM_AUDIO_PROTOCOL.md](../ROOM_AUDIO_PROTOCOL.md)); no PCM follows on this socket. Only when the owner itself plays room audio in a room with another live device. Announcements (timers, alarms, intercom) use the same two fields. |
 | core → owner | `response_end` | adds `play_end_us` (with `room_audio`) | When the answer's last sample leaves the speakers, on the room-audio server clock (µs): open a follow-up mic, and end the LED's speaking state, then. |
 
@@ -363,6 +363,71 @@ sequenceDiagram
     S-->>A: response_start {..., room_audio:true}
     S-->>A: response_end {..., play_end_us}
 ```
+
+**Revoked while capturing.** When the late `quiet` arrives after the
+capture's `utterance_start`, the device stops streaming at the next frame
+and still sends `utterance_end` (`exit_reason: "server_endpoint"`), as after
+any `end_capture`. The core closed the claim's quiet stream at that
+`utterance_start` and drops the capture as a duplicate, whether or not the
+owner is still capturing: a claim it answered `quiet` is never a capture
+(`end_capture` `{utt}`, `capture_control`). It answers the `utterance_end`
+with `response_end` `{"ignored": true, "duplicate": true}`. A `quiet_end`
+here does nothing and does NOT replace the `utterance_end`, without which
+the core holds the capture open until the next `utterance_start`.
+
+**When the owner's capture is over.** At its `utterance_end`, and also when
+the core ends it early (`end_capture` `{utt}`), when it is thrown away
+(`noisy_capture`, an alarm, a call), when the device cancels it, starts a
+follow-up or push-to-talk capture, or disconnects. From then on the core
+sends no `capture_keep` for that turn. A quiet stream nothing will read is
+told `end_capture` `{claim}`; the device stops and may still send
+`quiet_end`.
+
+**Cancelled captures (`capture_cancel`).** A device that stops a capture it
+owns with no `utterance_end` (muted; a call opened before or during it;
+chat or wake-word recording took the microphone before it began) says so at
+once, when `ready.features` lists `"capture_cancel"`. A command that began
+during a call (the wake word, "hang up") is not cancelled by that call, and
+neither is one the server has already ended. The frame:
+`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"}`.
+`utt` is sent once `utterance_start` has gone, `claim` when the wake was
+claimed; either may be alone. With neither (a wake given up before its
+capture, nothing claimed) the server only brings back what the wake paused.
+Nothing of it is answered, kept or used (early speech recognition may have
+decoded its start in memory).
+
+**Mute and quiet streams.** A call that opens on a quiet device ends its
+stream with `reason: "call"`, used like `"muted"`. A device muted while or
+after it streamed
+quietly says so: `quiet_end` with `reason: "muted"` while streaming, else
+`capture_cancel` `{claim, reason: "muted"}` (within 60 s). The server uses
+none of that stream, and likewise none of a stream that ended without a
+`quiet_end`; it transcribes the owner's own capture instead, or ends the
+turn as a false wake when the owner heard no speech.
+
+A late mute that may not have arrived (the link was down) is sent once more
+right after the next `ready`, within 60 s of the mute; the server matches it
+by device and claim.
+
+**When a call opens** the server itself drops what each device of the call
+was saying: a live capture (`end_capture` `{utt}`; its remaining audio is
+neither answered nor relayed, and its `utterance_end` gets `ignored`), a
+wake claimed but not yet capturing, and a live quiet stream (`end_capture`
+`{claim}`). A command that starts in the call is a normal turn. While the call
+is still opening (its reply playing, before `dropin_ready`) a wake is heard
+but only "hang up" is acted on. A dropped capture whose audio had stalled is
+still answered when its `utterance_end` comes (a bare `response_end`).
+
+**A server without `capture_cancel`** is sent nothing for a cancelled
+capture: it drops it at the next `utterance_start`. It ignores the `muted`
+reason, so a muted quiet stream it had already picked is still used.
+
+**A late start from a device that doesn't claim.** Such a device may play
+its greeting (up to 4 s) before `utterance_start`, after another device's
+command has already ended. Its `wake_ms` says when it heard the wake: heard
+before that capture ended (give or take 0.25 s), the start is dropped as a
+duplicate (`end_capture`, then `ignored`) and the answer goes on. A wake heard
+after it is a new one and interrupts the answer as ever.
 
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —

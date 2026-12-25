@@ -44,7 +44,7 @@ extend every plane of the system:
 **What a plugin does not get: phone-app screens.** A plugin adds dashboard
 pages, voice handlers, workers, routes, and the rest of the table above. It
 adds nothing to the Android or iPhone app: the apps run no plugin code and
-render no plugin pages. The Stations and Images screens in the apps are the
+render no plugin pages. The Stations and Image Gen screens in the apps are the
 apps' own native screens, written by Coders Farm for its own plugins (Radio
 and image generation) and shown only when the server has that plugin; they
 call the plugin's HTTP routes like any client. A third-party plugin is used

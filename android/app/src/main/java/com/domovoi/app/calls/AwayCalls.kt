@@ -122,6 +122,8 @@ class AwayRingLink(
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     /** Where a refusal's line is said while the link waits to try again. */
     private val say: (String) -> Unit = {},
+    /** How each try ended (a link that never opened counts as dropped). */
+    private val onEnd: (StreamEnd) -> Unit = {},
 ) {
     @Volatile private var stopWanted = false
     @Volatile private var current: CallLink? = null
@@ -160,6 +162,7 @@ class AwayRingLink(
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    onEnd(StreamEnd.Dropped(null))
                     sleep(backoff(attempt++))
                     continue
                 }
@@ -171,6 +174,7 @@ class AwayRingLink(
                 current = null
                 runCatching { link.close() }
                 if (stopWanted) break
+                if (!refusedByPhone) onEnd(end)
                 if (refusedByPhone) {
                     // The house can't carry the audio now (its call helper
                     // restarting, say): said, and looked at again after the

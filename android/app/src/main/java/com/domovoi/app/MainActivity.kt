@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +16,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import com.domovoi.app.alerts.CHAT_ROUTE
+import com.domovoi.app.calls.CallBarFrame
+import com.domovoi.app.calls.LocalCallBar
 import com.domovoi.app.alerts.CONTAINERS_ROUTE
 import com.domovoi.app.alerts.EXTRA_CHAT_THREAD
 import com.domovoi.app.alerts.EXTRA_CHAT_TITLE
@@ -62,9 +65,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by container.prefs.themeMode.collectAsState()
             val developerOptions by container.developerOptions.on.collectAsState()
-            CompositionLocalProvider(LocalApp provides container, LocalDeveloperOptionsOn provides developerOptions) {
+            CompositionLocalProvider(
+                LocalApp provides container,
+                LocalDeveloperOptionsOn provides developerOptions,
+                LocalCallBar provides container.calls,
+            ) {
                 DomovoiTheme(mode = themeMode) {
-                    AppShell()
+                    // While a call is on, its Hang up sits above every screen.
+                    CallBarFrame { AppShell() }
                 }
             }
         }
@@ -96,6 +104,7 @@ class MainActivity : ComponentActivity() {
     // a spell in the background.
     override fun onStart() {
         super.onStart()
+        (application as DomovoiApplication).container.calls.screenShown()
         (application as DomovoiApplication).container.onScreen = true
         Diagnostics.watchdog.start()
         (application as DomovoiApplication).container.identity.appForegrounded()
@@ -104,6 +113,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        (application as DomovoiApplication).container.calls.screenGone()
         if (!isChangingConfigurations) (application as DomovoiApplication).container.onScreen = false
         Diagnostics.watchdog.stop()
         if (!isChangingConfigurations) (application as DomovoiApplication).container.identity.appBackgrounded()
@@ -111,6 +121,21 @@ class MainActivity : ComponentActivity() {
         // Listening history waiting in the outbox goes when the app leaves the screen.
         if (!isChangingConfigurations) (application as DomovoiApplication).container.listens.flushNow()
         super.onStop()
+    }
+
+    // Every picker, camera and share menu starts here: a call with no
+    // notification waits a bounded while for it (calls/PickerGrace.kt).
+    @Deprecated("Deprecated in Java")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        super.startActivityForResult(intent, requestCode, options)
+        (application as DomovoiApplication).container.calls.appStarted(intent.action)
+    }
+
+    // A picker shown beside or over the app may never stop it: a touch here
+    // says the app is in front again.
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) (application as DomovoiApplication).container.calls.appTouched()
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onResume() {

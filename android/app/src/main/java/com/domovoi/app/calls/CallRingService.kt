@@ -11,12 +11,12 @@ import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.domovoi.app.DomovoiApplication
-import com.domovoi.app.dropin.DropinCallClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -26,10 +26,18 @@ import kotlinx.coroutines.launch
  * room phone, stopped when the setting goes off.
  *
  * Type `specialUse` (android/play/DECLARATIONS.md, "Calls"): none of the
- * other types fits a line that waits for a room to ring a person. While a
- * call is live (started from the app on screen: the person pressed Answer
- * or, away, Call) it is a `microphone` service too, so the call keeps its microphone when
- * the person leaves the app.
+ * other types fits a line that waits for a room to ring a person. A call
+ * that is on is [CallLiveService]'s, with its own notification.
+ *
+ * It is not stopped when the phone leaves the home network, although there is
+ * then nothing for the home line to hear: Android 12 and later don't let an
+ * app in the background start a foreground service again, and neither a
+ * network callback nor WorkManager is an exemption
+ * (developer.android.com, "Restrictions on starting a foreground service from
+ * the background"). Stopped away, the phone would not ring at home until the
+ * app was opened. The exemptions that could apply (battery optimisation
+ * turned off for the app, exact alarms used as a poll) are not ones to rely
+ * on or ask for without the owner's say.
  */
 class CallRingService : Service() {
     private var scope: CoroutineScope? = null
@@ -52,13 +60,13 @@ class CallRingService : Service() {
                 // Started through startForegroundService: Android requires
                 // startForeground within seconds or it throws. Show the
                 // minimal notification, then take it down and stop.
-                goForeground(CallsText.CONNECTING, inCall = false)
+                goForeground(ListenerNotice("Getting ready for calls", CallsText.CONNECTING))
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
             return START_NOT_STICKY
         }
-        if (!goForeground(calls.status.value ?: CallsText.CONNECTING, inCall = inCall(calls))) {
+        if (!goForeground(notice(calls))) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -70,48 +78,36 @@ class CallRingService : Service() {
             val s = CoroutineScope(SupervisorJob() + Dispatchers.Main)
             scope = s
             s.launch {
-                combine(calls.status, calls.callLive) { line, live -> line to live }.collect { (line, live) ->
-                    if (live != wasInCall) goForeground(line ?: CallsText.CONNECTING, live)
-                    else update(line ?: CallsText.CONNECTING)
-                }
+                combine(calls.status, calls.listening, calls.ringWhenAway, calls.awayHouse) { _, _, _, _ -> notice(calls) }
+                    .distinctUntilChanged()
+                    .collect { update(it) }
             }
         }
         return START_STICKY
     }
 
-    private var wasInCall = false
+    private fun notice(calls: CallsController): ListenerNotice =
+        listenerNotice(calls.listening.value, calls.ringWhenAway.value, calls.awayHouse.value, calls.status.value)
 
-    private fun inCall(calls: CallsController): Boolean = calls.away.busy || calls.audio.state.value.let {
-        it is DropinCallClient.CallState.Connecting || it is DropinCallClient.CallState.Live
-    }
-
-    private fun goForeground(line: String, inCall: Boolean): Boolean {
-        val n = CallNotifier.listening(this, line, away = (application as DomovoiApplication).container.calls.ringWhenAway.value, inCall = inCall)
+    private fun goForeground(notice: ListenerNotice): Boolean {
+        val n = CallNotifier.listening(this, notice)
         val special = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
             0
         }
-        val mic = if (inCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         return try {
-            ServiceCompat.startForeground(this, CallNotifier.LISTENING_ID, n, special or mic)
-            wasInCall = inCall
+            ServiceCompat.startForeground(this, CallNotifier.LISTENING_ID, n, special)
             true
         } catch (e: Exception) {
-            // The microphone type from the background is refused: keep the
-            // line, without it (the call screen is what holds the mic then).
-            if (mic != 0) {
-                runCatching { ServiceCompat.startForeground(this, CallNotifier.LISTENING_ID, n, special) }.isSuccess
-            } else {
-                Log.w(TAG, "couldn't start in the foreground: ${e.javaClass.simpleName}")
-                false
-            }
+            Log.w(TAG, "couldn't start in the foreground: ${e.javaClass.simpleName}")
+            false
         }
     }
 
-    private fun update(line: String) {
+    private fun update(notice: ListenerNotice) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        runCatching { nm.notify(CallNotifier.LISTENING_ID, CallNotifier.listening(this, line, away = (application as DomovoiApplication).container.calls.ringWhenAway.value, inCall = wasInCall)) }
+        runCatching { nm.notify(CallNotifier.LISTENING_ID, CallNotifier.listening(this, notice)) }
     }
 
     override fun onDestroy() {

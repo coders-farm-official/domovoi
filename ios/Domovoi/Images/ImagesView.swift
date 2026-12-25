@@ -229,7 +229,7 @@ struct ImagesView: View {
 
     // MARK: - the page
 
-    /// `PageHeader("Images", …)` — `ImagesScreen.kt:186`. Spelt out here the
+    /// `PageHeader("Image Gen", …)` — `ImagesScreen.kt:186`. Spelt out here the
     /// way ``FilesView``'s header is, because this app has no shared
     /// `PageHeader` and one invented for a single screen would be a shape
     /// guessed from one example.

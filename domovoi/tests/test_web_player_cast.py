@@ -377,6 +377,8 @@ SCENARIOS = {
     ),
     "queue_row_while_casting": _scenario(
         "await castingToOffice();"
+        # The stub room never moves, so it is not read again after the pick.
+        "W().__fail.push('/api/music/now-playing');"
         "P().jumpTo(3); await step(); const lib = { acts: acts(), state: state() };"
         "clear(); h.rerender(); P().jumpTo(0); await step();"
         "return { lib, again: { acts: acts(), state: state() } };",
@@ -397,7 +399,7 @@ SCENARIOS["follow_room"] = _scenario(
     "  song: title ? { title } : null });"
     "return {"
     " later: f(q, 1, np('Track 3', 42.4)),"
-    " before_index_is_not_matched: f(q, 1, np('Track 1', 5)),"
+    " earlier_is_found: f(q, 1, np('Track 1', 5)),"
     " phone_copy_skipped: f([W().__pod(1), Object.assign(W().__lib(2), { title: 'Episode 1' })], 0,"
     "   np('Episode 1', 9)),"
     " no_reading: f(q, 1, null),"
@@ -1170,10 +1172,11 @@ def test_the_picker_shows_a_refusal_as_it_is(driven):
     assert out["picked"] == []
 
 
-def test_follow_room_matches_library_titles_from_the_current_item(driven):
+def test_follow_room_finds_the_rooms_song_from_the_current_item_on_then_before(driven):
     out = driven["follow_room"]
     assert out["later"] == {"at": 2, "sec": 42.4, "known": True}
-    assert out["before_index_is_not_matched"] == {"at": 1, "sec": 0, "known": False}
+    # The room went back (Previous): the earlier row (2026-12-24).
+    assert out["earlier_is_found"] == {"at": 0, "sec": 5, "known": True}
     assert out["phone_copy_skipped"] == {"at": 1, "sec": 9, "known": True}
     assert out["no_reading"] == {"at": 1, "sec": 0, "known": False}
     assert out["stopped_room"] == {"at": 1, "sec": 0, "known": False}

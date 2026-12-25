@@ -56,6 +56,7 @@ import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.components.relTime
 import com.domovoi.app.ui.components.toneColor
+import com.domovoi.app.ui.screens.home.announceRoomToast
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -363,19 +364,20 @@ private fun AnnounceSection(s: Satellite, roomName: String? = null) {
             return
         }
         scope.launch {
+            // The server the refs belong to, read before the send.
+            val url = app.prefs.serverUrl.value
+            val house = app.activeServerScope()
             runCatching {
                 app.api.post(
                     satPath(s.room_id, "/announce"),
                     buildJsonObject { put("message", m) },
+                    onlyTo = url,
                 ).decode<AnnounceResult>()
             }.onSuccess { res ->
+                app.heldAnnouncements.add(house, res.held.values)
                 // 200 with an empty announced_to means the WS to this room is
                 // dead underneath the active-sessions map — say so honestly.
-                if (res.announced_to.contains(s.room_id)) {
-                    toast("announced to ${s.room_id}")
-                } else {
-                    toast("${s.room_id} accepted the request but didn't play — connection may be dead")
-                }
+                toast(announceRoomToast(s.room_id, res.announced_to, res.after_call))
                 msg = ""
             }.onFailure { toast(failureText("announce", it)) }
         }
@@ -476,6 +478,9 @@ private fun TimerScopeSection(s: Satellite, onChanged: () -> Unit) {
 
 /* ---- Drop-in --------------------------------------------------------------- */
 
+/** The dashboard's words while a room rings a person (web satellites.jsx). */
+internal const val RINGING_PERSON = "calling someone…"
+
 @Composable
 private fun DropInSection(s: Satellite, roomName: String? = null) {
     val app = LocalApp.current
@@ -494,12 +499,12 @@ private fun DropInSection(s: Satellite, roomName: String? = null) {
         SectionLabel("drop in")
         val inCallWith = s.in_call_with
         when {
-            inCallWith != null -> Row(
+            inCallWith != null || s.ringing_person -> Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Pill("in call with $inCallWith", Tone.Brand, live = true)
+                Pill(if (inCallWith != null) "in call with $inCallWith" else RINGING_PERSON, Tone.Brand, live = true)
                 OutlinedButton(onClick = { hangUp() }) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))

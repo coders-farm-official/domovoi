@@ -52,7 +52,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -82,15 +81,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
+import com.domovoi.app.ui.components.EdgeToEdgeDialogWindow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import android.os.Build
-import android.view.WindowManager
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -105,6 +99,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.SubcomposeAsyncImage
 import com.domovoi.app.LocalApp
+import com.domovoi.app.calls.CallDialog
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.ui.components.fmtBytes
 import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.theme.Domovoi
@@ -317,7 +313,7 @@ fun VideoFeedPlayer(
 
     fun close() = onClose(queue.getOrNull(current)?.key)
 
-    Dialog(
+    CallDialog(
         onDismissRequest = ::close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
@@ -502,42 +498,6 @@ fun VideoFeedPlayer(
     }
 }
 
-/**
- * A Compose Dialog's window is laid out below the status bar yet keeps the
- * full screen height, so its bottom (title, counter, scrubber) hangs off
- * the screen. Stretch it over the whole display, draw behind both bars with
- * them transparent, and let the content pad itself with the bar insets.
- */
-@Composable
-private fun EdgeToEdgeDialogWindow() {
-    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
-    SideEffect {
-        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.setDimAmount(0f)
-        // A dialog window is fitted inside the system bars by default, which is
-        // what shifted it down; opt out so MATCH_PARENT means the whole display.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.attributes = window.attributes.apply { fitInsetsTypes = 0 }
-        } else {
-            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-        @Suppress("DEPRECATION")
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        @Suppress("DEPRECATION")
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
-    }
-}
-
 @AndroidxOptIn(UnstableApi::class)
 @Composable
 private fun FeedSurface(player: ExoPlayer, keepScreenOn: Boolean) {
@@ -681,7 +641,7 @@ private fun FeedScrubber(
 
 @Composable
 private fun FeedSheetFrame(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Domovoi.colors.raised) {
+    CallSheet(onDismissRequest = onDismiss, containerColor = Domovoi.colors.raised) {
         Column(Modifier.navigationBarsPadding()) {
             Text(
                 title, style = MaterialTheme.typography.titleMedium, color = Domovoi.colors.fg,

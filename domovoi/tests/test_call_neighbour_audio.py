@@ -46,6 +46,16 @@ async def _call_beside_a_second_satellite(monkeypatch, role: str = "owner"):
     app.state.active_satellites = {"kitchen": holder, "kitchen2": other, "office": far}
 
     class _Arbiter:
+        # What a call asks of the arbiter as it pairs (nothing to drop here).
+        def owned_claim(self, session):
+            return None
+
+        def capture_over(self, session, **kw):
+            return False
+
+        def discard_live_stream(self, session):
+            return False
+
         async def on_claim(self, session, ctrl):
             return {"type": "wake_grant", "role": role}
 
