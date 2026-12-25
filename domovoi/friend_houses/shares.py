@@ -85,9 +85,9 @@ class ShareError(Exception):
 
 
 def _db():
-    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import store
 
-    return session_scope()
+    return store.gated_session()  # level 0 of the lock order (store.py)
 
 
 def _service():
@@ -1412,18 +1412,23 @@ async def retry(actor: Actor, share_hex: str) -> dict[str, Any]:
     return {"id": share_hex, "state": row[1]}
 
 
-async def _end(s: Any, sid: bytes, state: str, *, reason: str | None, by: str | None) -> bool:
+async def _end(s: Any, sid: bytes, state: str, *, reason: str | None, by: str | None,
+               files: bool = True) -> bool:
+    """``files`` False: only the database; the caller's transaction may still
+    roll back, so it calls :func:`clear_ended` once it has committed."""
     cols = {"declined": "declined", "cancelled": "cancelled"}.get(state)
     extra = f", {cols}_by = :by, {cols}_at = now()" if cols else ""
     r = await s.execute(text(
         f"UPDATE friend_shares SET state = :st, reason = :r, finished_at = now(), updated_at = now(){extra} "
         "WHERE id = :i AND state <> ALL(:ended)"),
         {"st": state, "r": reason, "by": (by or "")[:60], "i": sid, "ended": list(ENDED)})
-    await _clean_staging(s, sid)
+    if files:
+        _drop_staging(sid)
+    await s.execute(text("DELETE FROM friend_share_have WHERE share_id = :i"), {"i": sid})
     return bool(r.rowcount)
 
 
-async def _clean_staging(s: Any, sid: bytes) -> None:
+def _drop_staging(sid: bytes) -> None:
     """Partial data and the sender's prepared copies go when a share ends
     (photos that already arrived stay)."""
     for d in (_outbox(), _inbox()):
@@ -1432,7 +1437,14 @@ async def _clean_staging(s: Any, sid: bytes) -> None:
                 p.unlink(missing_ok=True)
         except OSError:
             pass
-    await s.execute(text("DELETE FROM friend_share_have WHERE share_id = :i"), {"i": sid})
+
+
+def clear_ended(sids: list[bytes]) -> None:
+    """After a removal committed: its shares' transfers stop and their
+    partial and prepared files go."""
+    for sid in sids:
+        _stop_transfer(sid)
+        _drop_staging(sid)
 
 
 async def _set_state(sid: bytes, state: str, *, reason: str | None = None) -> None:
@@ -1915,51 +1927,24 @@ async def expire() -> int:
     return len(rows)
 
 
-UNFRIEND_TELL_SEC = 20.0
-
-
-async def before_unfriend(friend_id: str, *, tell: bool = True) -> int:
+async def end_for_removal(s: Any, friend_id: str) -> list[bytes]:
     """A friendship is ending (FRIEND-SHARES 3.5, owner question 9; Testing
-    r17 step 8: the transfer went on to "Sent" / "Arrived"). Every live
-    share with that friend stops at once (its transfer cancelled, partial
-    data deleted), ending as cancelled; albums shared either way become
-    ordinary albums here. With ``tell`` (a removal, not a block) the friend
-    hears it while it is still a friend: each share's "cancelled" and each
-    album's "leave", so its side stops too and its copies stay ordinary
-    albums. What already arrived stays at both houses."""
-    from domovoi.friend_houses import shared_albums
-
-    async with _LOCK, _db() as s:
-        row = (await s.execute(text("SELECT house_key FROM friend_houses_friends WHERE id = :f"),
-                               {"f": friend_id})).first()
-        if row is None:
-            return 0
-        house = bytes(row[0])
-        live = [bytes(r[0]) for r in await s.execute(text(
-            "SELECT id FROM friend_shares WHERE friend_id = :f AND state = ANY(:live)"),
-            {"f": friend_id, "live": list(LIVE)})]
-        for sid in live:
-            await _end(s, sid, "cancelled", reason="cancelled", by=FRIENDSHIP_ENDED)
-            if tell:
-                await _queue_state(s, sid, house, "cancelled", int(dw.Reason.CANCELLED))
-            _stop_transfer(sid)
-        spaces = [bytes(r[0]) for r in await s.execute(text(
-            "SELECT id FROM friend_houses_spaces WHERE friend_id = :f AND kind = 'album' AND state <> 'left'"),
-            {"f": friend_id})]
-        for space_id in spaces:
-            if tell:
-                await shared_albums.leave(s, space_id)
-            else:
-                await s.execute(text("UPDATE friend_houses_spaces SET state = 'left', local_album_id = NULL "
-                                     "WHERE id = :i"), {"i": space_id})
-    if tell and (live or spaces):
-        from domovoi.friend_houses import messages
-
-        try:
-            await asyncio.wait_for(messages.flush(house), UNFRIEND_TELL_SEC)
-        except Exception as e:  # noqa: BLE001 — offline: their side stops at its own next check
-            log.info("Friend Houses: a leaving friend couldn't be told about shares (%s)", type(e).__name__)
-    return len(live)
+    r17 step 8: the transfer went on to "Sent" / "Arrived"), in the removal's
+    own transaction, so a removal that fails changes no share. Every live
+    share with that friend ends as cancelled; albums shared either way become
+    ordinary albums here. Returns the ended shares: once the removal has
+    committed, :func:`clear_ended` stops their transfers and drops their files.
+    The other house does the same when the removal notice reaches it. What
+    already arrived stays at both houses."""
+    live = [bytes(r[0]) for r in await s.execute(text(
+        "SELECT id FROM friend_shares WHERE friend_id = :f AND state = ANY(:live)"),
+        {"f": friend_id, "live": list(LIVE)})]
+    for sid in live:
+        await _end(s, sid, "cancelled", reason="cancelled", by=FRIENDSHIP_ENDED, files=False)
+    await s.execute(text(
+        "UPDATE friend_houses_spaces SET state = 'left', local_album_id = NULL "
+        "WHERE friend_id = :f AND kind = 'album' AND state <> 'left'"), {"f": friend_id})
+    return live
 
 
 async def stop_for_gone_friends() -> int:

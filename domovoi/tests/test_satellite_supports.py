@@ -35,6 +35,7 @@ from domovoi.handlers.chat_mode import ChatModeHandler
 from domovoi.handlers.wifi import WifiHandler
 from domovoi.models import Context
 from domovoi.satellite_config_schema import EDITABLE_FIELDS
+from domovoi.feature_flags import room_features
 from domovoi.streaming import CORE_FEATURES, StreamSession
 from domovoi.timer_delivery import AnnounceNotStarted, TimerDelivery
 
@@ -175,7 +176,7 @@ def test_the_core_s_ready_features_are_the_fixtures():
         ab = sa.from_hello(device["hello"])
         extra = ["room_display"] if ab.allows("room_display") else []
         extra += ["mic_dsp"] if ab.allows("mic_dsp") else []
-        assert device["ready"]["features"] == list(CORE_FEATURES) + extra
+        assert device["ready"]["features"] == list(CORE_FEATURES) + room_features() + extra
         assert device["ready"]["protocol_version"] == streaming.PROTOCOL_VERSION == "0.1"
 
 

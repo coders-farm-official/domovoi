@@ -200,7 +200,7 @@ const
   WM_VSCROLL = $0115;
   SB_BOTTOM = 7;
   InternetDoc = '{#DomovoiRepoUrl}/blob/main/docs/INTERNET.md#what-goes-out';
-  DashboardUrl = 'http://localhost:6369';
+  DashboardUrl = 'http://127.0.0.1:6369';
   { What "Open Domovoi" opens: the dashboard with this build's mark. A
     browser that ran an earlier Domovoi on this port may still have that
     dashboard's service worker, and the old ones answered from their cache
@@ -209,7 +209,7 @@ const
     which installs the current worker (network-first; it takes over at
     once: skipWaiting, clients.claim). The hash after it is the page:
     DashboardRoute, above. }
-  OpenUrl = 'http://localhost:6369/?installed={#Copy(DomovoiCommit, 1, 7)}-{#BuildStamp}#{#DashboardRoute}';
+  OpenUrl = 'http://127.0.0.1:6369/?installed={#Copy(DomovoiCommit, 1, 7)}-{#BuildStamp}#{#DashboardRoute}';
   InstallPortCheck = 'preflight --ports-only --installing';
   LogsHint = 'Logs: C:\ProgramData\Domovoi\logs (only administrators can open it). Copy logs puts a copy in a new folder in Documents\Domovoi logs and opens that folder.';
 
@@ -1704,8 +1704,9 @@ begin
     first, as Copy does. }
   if CodeEdit.Visible and (CodeEdit.Text <> '') then
     CopyCodeClick(Sender);
-  { localhost, not the LAN address: a secure context for the browser (PLAN
-    4.12); with this build's mark, so no old service worker answers it
+  { This PC's loopback, not the LAN address: a secure context for the
+    browser (PLAN 4.12). 127.0.0.1, not localhost: Domovoi listens on IPv4,
+    and a browser tries [::1] first, where another program could be; with this build's mark, so no old service worker answers it
     from its cache (OpenUrl). }
   ShellExecAsOriginalUser('open', OpenUrl, '', '', SW_SHOWNORMAL, ewNoWait, Err);
 end;

@@ -29,6 +29,10 @@ namespace Domovoi.Windows.Tray
                 MessageBox.Show(e.Message, "Domovoi", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 2;
             }
+            // A developer run may talk to a throwaway Domovoi that is an
+            // ordinary Windows program, on other ports than the installed
+            // one's (HouseDoor.Exempt).
+            HouseDoor.Developer = opt.Dev;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 

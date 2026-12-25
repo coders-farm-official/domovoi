@@ -1,6 +1,5 @@
 name: Hardware report
 description: Tell us how Domovoi ran on a satellite board, microphone, speaker, phone or server.
-labels: ["hardware"]
 body:
   - type: markdown
     attributes:

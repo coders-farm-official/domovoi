@@ -6,7 +6,7 @@ later updates from a newer one. The stick holds everything an install
 would otherwise download: the installers, the models, the phone app, the
 packages.
 
-> **Coming in 1.5.0, being built.** This page describes the kit's format,
+> **In Domovoi since 1.5.0.** This page describes the kit's format,
 > how to check a stick, how a server makes a kit, how a Linux computer
 > (Ubuntu 26.04), a Windows 11 PC and a Mac with an Apple chip install from
 > one, and how a server updates from a newer one.

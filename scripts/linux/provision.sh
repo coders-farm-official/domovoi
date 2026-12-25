@@ -1184,6 +1184,9 @@ case $WSL_OPT in
   no) WSL=0 ;;
   *) WSL=$(detect_wsl) ;;
 esac
+# A Windows browser tries [::1] first for "localhost", where Domovoi doesn't
+# listen and another program could: WSL prints the IPv4 address.
+[ "$WSL" != 1 ] || DASHBOARD_URL=http://127.0.0.1:6369
 if [ "$WSL" = 1 ] && [ -z "$INTERNET" ] && [ "$DRY_RUN" = 0 ]; then
   usage_error "--internet is required on WSL (the Windows installer always has the household's answer)"
 fi

@@ -65,10 +65,12 @@ namespace Domovoi.Windows.Tray
                 string bad = Path.Combine(dir, "not-a-card.zip");
                 File.WriteAllBytes(bad, new byte[] { 0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
                 w.SetZip(bad);
+                w.WaitForCheck();
                 FormShot(w, "card-2-zip-refused.png");
                 if (CardZip.Newest(downloads) != null)
                 {
                     w.SetZip(CardZip.Newest(downloads));
+                    w.WaitForCheck();
                     if (w.ZipAccepted)
                     {
                         w.GoTo(CardStep.Card);
@@ -79,6 +81,7 @@ namespace Domovoi.Windows.Tray
             if (CardZip.Newest(downloads) == null) { log.Write("no zip in " + downloads + ": the card steps after the zip are not pictured"); return 0; }
             using (var w = new CardWizard(opt.WebUrl, drives, downloads, delegate { }, delegate { return Probe.ServerIdentity(opt.WebUrl); }))
             {
+                w.WaitForCheck();
                 w.GoTo(CardStep.Zip);
                 FormShot(w, "card-2-zip.png");
                 if (!w.ZipAccepted) { log.Write("the zip in " + downloads + " was not accepted: the card steps after it are not pictured"); return 0; }

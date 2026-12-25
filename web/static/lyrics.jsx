@@ -191,6 +191,8 @@ const useLyrics = (trackId) => {
  * viewer has been refused (not the household tier). */
 const lyricsTrackIdFor = (p) => {
   if (!p || _lyrIsDenied()) return null;
+  // Listening along: the room's song, from the room's own reading.
+  if (p.listening) return p.listening.np && p.listening.np.track_id != null ? p.listening.np.track_id : null;
   const t = p.target || {};
   if (t.kind === 'room') {
     const np = p.remoteNp;
@@ -293,7 +295,9 @@ const LyricsLine = React.memo(function LyricsLine({ text, state, t, seek }) {
 
 /* ── LyricsView ─────────────────────────────────────────────────────── */
 /* trackId: the library song. follow: {kind: 'local'} (this browser's
- * playback) or {kind: 'room', roomId}. height: px (CSS may override, see
+ * playback) or {kind: 'room', roomId} (the cast room, read by the player),
+ * with `np` and `nudgeKey` when the caller reads the room itself (listening
+ * along). height: px (CSS may override, see
  * styles.css "Lyrics"). compact: the smaller type of the float and the
  * phone sheet. */
 const LyricsView = ({ trackId, follow, height = 240, compact = false }) => {
@@ -302,14 +306,16 @@ const LyricsView = ({ trackId, follow, height = 240, compact = false }) => {
   const kind = follow && follow.kind === 'room' ? 'room' : 'local';
   const roomId = kind === 'room' ? (follow.roomId || null) : null;
   // (A nudge from any surface notifies the store, which useLyrics follows.)
-  const offset = _lyrNudgeGet(roomId);
+  const nudgeKey = roomId ? (follow.nudgeKey || roomId) : null;
+  const offset = _lyrNudgeGet(nudgeKey);
   const lines = state === 'ready' && doc && doc.status === 'synced' && Array.isArray(doc.lines)
     && doc.lines.length ? doc.lines : null;
 
   // Where the song is. Local: the player's own clock. Room: its reading,
   // carried forward on animation frames while it plays (re-rendering only
   // when the line changes); the 2 s poll re-anchors it.
-  const np = roomId && p.remoteNp && p.remoteNp.room_id === roomId ? p.remoteNp : null;
+  const read = follow && follow.np !== undefined ? follow.np : p.remoteNp;
+  const np = roomId && read && read.room_id === roomId ? read : null;
   const [, setFrameLine] = React.useState(-1);
   React.useEffect(() => {
     if (kind !== 'room' || !lines || !np || np.state !== 'play'
@@ -414,13 +420,13 @@ const LyricsView = ({ trackId, follow, height = 240, compact = false }) => {
     <span className="lyr-nudge">
       <span>timing{offset ? ` ${_lyrNudgeText(offset)}` : ''}</span>
       <button type="button" aria-label="lyrics earlier"
-              onClick={() => _lyrNudgeSet(roomId, offset - _lyrNudgeStepMs)}>{'−¼ s'}</button>
+              onClick={() => _lyrNudgeSet(nudgeKey, offset - _lyrNudgeStepMs)}>{'−¼ s'}</button>
       <span aria-hidden="true">·</span>
       <button type="button" aria-label="lyrics later"
-              onClick={() => _lyrNudgeSet(roomId, offset + _lyrNudgeStepMs)}>{'+¼ s'}</button>
+              onClick={() => _lyrNudgeSet(nudgeKey, offset + _lyrNudgeStepMs)}>{'+¼ s'}</button>
       <span aria-hidden="true">·</span>
       <button type="button" aria-label="reset lyrics timing" disabled={!offset}
-              onClick={() => _lyrNudgeSet(roomId, 0)}>reset</button>
+              onClick={() => _lyrNudgeSet(nudgeKey, 0)}>reset</button>
     </span>
   ) : null;
   const followBtn = held && lines ? (

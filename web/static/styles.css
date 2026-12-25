@@ -1119,6 +1119,7 @@ html.mp-docked { --player-h: 64px; }
    than half the window's height (a phone on its side is wider than 760px
    but only a few hundred pixels tall: the page must stay reachable). */
 .lyr-view { display: flex; flex-direction: column; height: min(var(--lyr-h, 240px), 50vh); min-height: 0; }
+.lyr-float { max-width: calc(100vw - 28px); }
 .lyr-float .lyr-view, .mp-panel .lyr-view { flex: 1 1 auto; height: auto; }
 .lyr-scroll {
   position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
@@ -1999,6 +2000,11 @@ a.sat-hicon:hover, .sat-hmore:hover { background: var(--brand-soft); }
 /* Home's room card: the icons are a row of their own at the bottom. */
 .home-room { flex-wrap: wrap; }
 .home-room-sats { flex-basis: 100%; padding-left: 16px; }
+/* "Listen along" (player.jsx ListenAlongButton), under a playing room. */
+.home-room-listen { flex-basis: 100%; padding-left: 16px; }
+.np-listen { margin-bottom: 8px; }
+/* The bar says which room in full: two lines where one would cut the name. */
+.mini-player.mp-listen .mp-sub { white-space: normal; line-height: 1.3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .home-room[data-health="ok"] { box-shadow: inset 3px 0 0 var(--ok), var(--inner-highlight); }
 .home-room[data-health="warn"] { box-shadow: inset 3px 0 0 var(--warn), var(--inner-highlight); }
 .home-room[data-health="deaf"] { box-shadow: inset 3px 0 0 var(--err), var(--inner-highlight); }

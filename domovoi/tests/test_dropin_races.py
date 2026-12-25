@@ -16,6 +16,7 @@ from domovoi.config import settings
 from domovoi.models import Response
 from domovoi.streaming import StreamSession
 from domovoi.tests.test_dropin import FakeWS, make_app
+from domovoi.tests.waiting import until
 
 
 @pytest.fixture(autouse=True)
@@ -494,12 +495,18 @@ async def test_a_held_start_on_a_busy_second_satellite_is_not_lost(monkeypatch):
     monkeypatch.setattr(streaming, "send_music_start", send)
     monkeypatch.setattr(streaming, "MUSIC_HOLD_POLL_SEC", 0.01)
     second.utterance_active = True
-    second._capturing = lambda _now: second.utterance_active
+    looked: list[bool] = []
+
+    def capturing(_now) -> bool:
+        looked.append(second.utterance_active)
+        return second.utterance_active
+
+    second._capturing = capturing
     await speaker._restore_music_for(speaker)
-    await asyncio.sleep(0.05)
+    await until(lambda: len(looked) >= 3, "the hold to look again and again")
     assert sent == []
     second.utterance_active = False
-    await asyncio.sleep(0.05)
+    await until(lambda: sent, "the held start")
     assert sent == ["second_pi"]
 
 

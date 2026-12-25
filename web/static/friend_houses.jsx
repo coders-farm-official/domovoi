@@ -202,20 +202,25 @@ const FhChangesNote = ({ status }) => {
   );
 };
 
-/* A notice from core (status.notice), e.g. a friend file it closed after
-   repeated failed tries. Stays until dismissed or a new file is made. */
+/* Notices from core (status.notices), e.g. a friend file it closed after
+   repeated failed tries. They stay until dismissed. */
 const FhNoticeNote = ({ status, fire, onDismissed }) => {
-  const n = status && status.notice;
+  const list = ((status && status.notices) || (status && status.notice ? [status.notice] : []))
+    .filter((n) => n && n.text);
   const [busy, setBusy] = React.useState(false);
-  if (!n || !n.text) return null;
+  if (!list.length) return null;
   const dismiss = async () => {
     setBusy(true);
     try { await apiDelete(`${FH_API}/notice`); onDismissed(); } catch (e) { fhFail(fire, e); } finally { setBusy(false); }
   };
   return (
     <div className="chat-note" role="note" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-      <span style={{ flex: 1 }}>{String(n.text)} <span style={fhMuted}>{fhDay(n.at)}</span></span>
-      <Button variant="ghost" disabled={busy} onClick={dismiss}>Dismiss</Button>
+      <div style={{ flex: 1 }}>
+        {list.map((n, i) => (
+          <div key={i}>{String(n.text)} <span style={fhMuted}>{fhDay(n.at)}</span></div>
+        ))}
+      </div>
+      <Button variant="ghost" disabled={busy} onClick={dismiss}>{list.length > 1 ? 'Dismiss all' : 'Dismiss'}</Button>
     </div>
   );
 };
@@ -666,6 +671,11 @@ const FhIncoming = ({ req, fire, onChanged, full }) => {
       <div style={{ fontSize: 13 }}>
         <strong>{String(req.their_name || '')}</strong> <span style={fhMuted}>(calls itself)</span> wants to be friends
       </div>
+      {req.again && (
+        <div style={{ fontSize: 13 }}>
+          They’re already in your friends, but their house doesn’t have the friendship yet. Accept to complete it.
+        </div>
+      )}
       {req.code && (
         <div style={fhRow}>
           <FhCode code={req.code}/>
@@ -680,12 +690,14 @@ const FhIncoming = ({ req, fire, onChanged, full }) => {
         <label htmlFor={`fh-accept-${req.id}`} style={{ fontSize: 13 }}>What do you call them?</label>
         <input id={`fh-accept-${req.id}`} value={name} maxLength={FH_NAME_MAX} disabled={busy} autoComplete="off"
                style={{ ...fhFieldStyle, flex: '1 1 160px' }} onChange={(e) => setName(e.target.value)}/>
-        <Button variant="primary" icon="check" disabled={busy || full || !name.trim()} onClick={accept}>Accept</Button>
+        <Button variant="primary" icon="check" disabled={busy || (full && !req.again) || !name.trim()} onClick={accept}>Accept</Button>
         <Button icon="x" disabled={busy} onClick={() => setConfirm(true)}>Decline</Button>
       </div>
       <DeleteConfirmDialog open={confirm} title="Decline this request?" icon="x" confirmLabel="Decline" busy={busy}
                            onCancel={() => setConfirm(false)} onConfirm={decline}>
-        <div>{`${String(req.their_name || 'This house')} won’t become a friend of this house.`}</div>
+        <div>{req.unconfirmed
+          ? `${String(req.their_name || 'This house')} is also removed from your friends: their house doesn’t have the friendship.`
+          : `${String(req.their_name || 'This house')} won’t become a friend of this house.`}</div>
       </DeleteConfirmDialog>
     </div>
   );
@@ -726,7 +738,7 @@ const FhOutgoing = ({ req, fire, onChanged }) => {
         Still trying to reach them{req.last_error ? <>: {String(req.last_error)}</> : '.'}
       </div>
     )}
-    {!req.trying && req.state === 'unsent' && req.last_error && (
+    {!req.trying && (req.state === 'unsent' || req.state === 'sent') && req.last_error && (
       <div style={fhMuted}>{String(req.last_error)}</div>
     )}
     {req.state === 'unsent' && (
@@ -930,7 +942,7 @@ const FhBlockDialog = ({ friend, open, onCancel, onBlocked, fire }) => {
     setBusy(true);
     try {
       const r = await apiPost(`${FH_API}/friends/${encodeURIComponent(friend.id)}/block`,
-                              { keep_messages: keep, new_address: move });
+                              { keep_messages: keep, new_address: move, house: friend.house });
       fire(r && r.new_address
         ? `${name} is blocked · this house is moving to a new private address`
         : `${name} is blocked`, { tone: 'ok' });
@@ -1113,6 +1125,11 @@ const FhFriend = ({ friend, quiet, fire, onChanged, onMessage, onShare, explaine
         )}
       </div>
       <FhProtection friend={friend} explainer={explainer} fire={fire} onChanged={onChanged}/>
+      {friend.unconfirmed && (
+        <div style={fhMuted}>
+          Still trying to reach them. If their house never confirms the friendship, they’ll be removed from your friends.
+        </div>
+      )}
       {!friend.verified && friend.code && (
         <div style={fhRow}>
           <FhCode code={friend.code}/>

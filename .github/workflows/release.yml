@@ -964,7 +964,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Exact, not "20": npm (bundled with Node) writes the tar's files, and the
           # pin in domovoi/fh_direct/vendor.json came from this one (CI run 47926975290).
@@ -1025,10 +1025,10 @@ jobs:
           # The Gradle the wrapper downloads, held to Gradle's published
           # SHA-256, as in the release job.
           props=gradle/wrapper/gradle-wrapper.properties
-          grep -qF gradle-8.14.7-bin.zip "$props" \
-            || { echo "::error::the wrapper moved off Gradle 8.14.7: update its pinned SHA-256 in release.yml"; exit 1; }
+          grep -qF gradle-8.14.8-bin.zip "$props" \
+            || { echo "::error::the wrapper moved off Gradle 8.14.8: update its pinned SHA-256 in release.yml"; exit 1; }
           grep -qF distributionSha256Sum "$props" \
-            || echo 'distributionSha256Sum=903bfc4bc7622323124054c10f509246212a1902948bdaf26c379cca8735e856' >>"$props"
+            || echo 'distributionSha256Sum=94da89692fc3ca6d2d0ce6bb48548762ea0f1897ba444286f5c7f3759c7af651' >>"$props"
           export JAVA_HOME="$JAVA_HOME_17_X64"
           # Google's mirror of Maven Central right after google(), as
           # build-apks.sh does for the APKs: release 1.4.0's first run lost
