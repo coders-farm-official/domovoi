@@ -967,7 +967,8 @@ async def test_the_databases_copy_against_postgres(db_session, tmp_path, monkeyp
         assert await row() is None
 
         await db_session.execute(text(
-            "INSERT INTO household_settings (key, value) VALUES ('held_off', CAST('\"junk\"' AS jsonb))"))
+            "INSERT INTO household_settings (key, value) VALUES ('held_off', CAST(:v AS jsonb))"),
+            {"v": '{"seq": "junk"}'})  # the table takes only JSON objects
         await db_session.commit()
         await off_switches.load_db(fake)
         assert off_switches.copy_unreadable() and await row() is None
