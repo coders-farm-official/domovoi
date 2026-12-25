@@ -923,6 +923,26 @@ public enum PhotosRules {
 
     // MARK: faces
 
+    /// Where one face sits in its photo's thumbnail, with a margin round it
+    /// (`FacesCrop`): the picture drawn `scaleX` × `scaleY` the tile, moved
+    /// left and up by `offsetX` and `offsetY` of the tile. How faces are drawn
+    /// at a house that has no face-crop route (``FaceCropSupport/local``).
+    public struct FaceCrop: Equatable, Sendable {
+        public let scaleX: Double, scaleY: Double, offsetX: Double, offsetY: Double
+    }
+
+    public static func faceCrop(_ box: [Double]) -> FaceCrop {
+        let b = box.count == 4 ? box : [0, 0, 1, 1]
+        let pad = 0.35
+        let w = min(1, b[2] * (1 + 2 * pad))
+        let h = min(1, b[3] * (1 + 2 * pad))
+        let x = max(0, min(1 - w, b[0] - b[2] * pad))
+        let y = max(0, min(1 - h, b[1] - b[3] * pad))
+        let sx = 1 / max(w, 0.01)
+        let sy = 1 / max(h, 0.01)
+        return FaceCrop(scaleX: sx, scaleY: sy, offsetX: x * sx, offsetY: y * sy)
+    }
+
     /// A face's line under it: its file, and in a video when they appear
     /// (`facesSpan`).
     public static func faceLabel(_ f: FaceRow) -> String {
