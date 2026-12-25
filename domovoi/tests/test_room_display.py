@@ -119,6 +119,7 @@ def test_the_ability_is_never_assumed_for_a_pi():
     (None, True, False),                  # a Pi
 ])
 def test_who_gets_the_room_display(supports, paired, wanted):
+    from domovoi.feature_flags import room_features
     from domovoi.streaming import CORE_FEATURES, StreamSession
 
     s = FakeSession(supports=supports, paired=paired)
@@ -130,7 +131,7 @@ def test_who_gets_the_room_display(supports, paired, wanted):
     assert ("room_display" in features) is wanted
     assert features[: len(features) - wanted] == [
         f for f in CORE_FEATURES if paired or f not in ("health", "log_push", "problem_report")
-    ]
+    ] + room_features()
 
 
 async def test_room_control_without_the_feature_is_ignored_silently():
