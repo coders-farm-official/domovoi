@@ -17,7 +17,11 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from domovoi.admin_auth import require_admin_mutation, require_device_read
+from domovoi.admin_auth import (
+    require_admin_mutation,
+    require_admin_read,
+    require_device_read,
+)
 from domovoi.room_devices import require_id_paths
 from web.backend.domovoi_client import (
     auth_forward_headers,
@@ -68,6 +72,15 @@ def _bridge(result: tuple[int, Any]) -> Any:
 async def list_rooms(request: Request) -> Any:
     """Every room with its satellites, and the merges on offer."""
     return _bridge(await get_admin("/v1/admin/rooms", headers=auth_forward_headers(request)))
+
+
+@router.get("/satellites/{satellite_id}/problems",
+            dependencies=[Depends(require_admin_read)])
+async def satellite_problems(satellite_id: str, request: Request) -> Any:
+    """What went wrong between a satellite and the house lately. Admin."""
+    return _bridge(await get_admin(
+        f"/v1/admin/satellites/{quote(satellite_id, safe='')}/problems",
+        headers=auth_forward_headers(request)))
 
 
 @router.post("/rooms", dependencies=ADMIN)

@@ -1362,6 +1362,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi import loop_watchdog
 
     loop_watchdog.attach_running_loop()
+    from domovoi import link_history
+
     try:
         yield
     finally:
@@ -1396,6 +1398,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # grace, too short to cancel anything.
                 ("turn writes", lambda: _drain_turn_writes(TURN_WRITES_DRAIN_SEC),
                  TURN_WRITES_DRAIN_SEC + 1.5),
+                # The closes of the sockets the stop just dropped.
+                ("link history", lambda: link_history.drain(app), 2.5),
                 ("LLM warm-up", cancel_warm_up, 1.0),
                 ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),
@@ -8097,7 +8101,8 @@ class _MergeRoomsBody(BaseModel):
 
 def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
                     upgrades: dict[str, Any] | None = None,
-                    sample_at: dict[str, Any] | None = None) -> dict[str, Any]:
+                    sample_at: dict[str, Any] | None = None,
+                    closes: dict[str, Any] | None = None) -> dict[str, Any]:
     from domovoi import link_history, room_devices, room_health
 
     reg = room_devices.registry(app)
@@ -8162,9 +8167,10 @@ def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
         "last_seen_at": last_seen.isoformat() if last_seen is not None else None,
         "health": health,
         # How a connected device gets the room's music, and when its voice
-        # socket last closed (domovoi/link_history.py; memory only).
+        # socket last closed (domovoi/link_history.py; the close is kept
+        # over a restart).
         "music": link_history.music_path(app, live, sid, row["room_id"]),
-        "last_close": link_history.last_close(app, sid),
+        "last_close": link_history.last_close(app, sid) or (closes or {}).get(sid),
     }
 
 
@@ -8224,6 +8230,9 @@ async def _rooms_payload(s: Any) -> dict[str, Any]:
         "LEFT JOIN mpd_rooms m ON m.room_id = s.satellite_id ORDER BY s.satellite_id"
     ))).mappings().all()
     sample_at = await _health_sample_times()
+    from domovoi import link_history
+
+    closes = await link_history.stored_last_closes()
     # What "needs upgrade" compares against: the version the upgrade route
     # sends (cached; the snapshot reads the same), and the upgrade records.
     try:
@@ -8237,7 +8246,7 @@ async def _rooms_payload(s: Any) -> dict[str, Any]:
         reg.note(d["satellite_id"], d["room_id"])
         by_room.setdefault(d["room_id"], []).append(
             _satellite_view(dict(d), server_sha=server_sha, upgrades=upgrades,
-                            sample_at=sample_at))
+                            sample_at=sample_at, closes=closes))
     out = []
     names: dict[str, list[dict[str, Any]]] = {}
     from domovoi.room_calibration import get_calibration
@@ -8281,6 +8290,19 @@ async def admin_list_rooms() -> dict[str, Any]:
     """Every room with its satellites, and the merges on offer."""
     async with session_scope() as s:
         return await _rooms_payload(s)
+
+
+@app.get("/v1/admin/satellites/{satellite_id}/problems",
+         dependencies=[Depends(require_admin_read), Depends(require_id_paths)])
+async def admin_satellite_problems(satellite_id: str) -> dict[str, Any]:
+    """What went wrong between this satellite and the house lately: the
+    errors the house sent it and each time its voice socket closed
+    (domovoi/link_history.py). Admin."""
+    from domovoi import link_history
+
+    await link_history.drain(app)
+    async with session_scope() as s:
+        return await link_history.history(s, satellite_id)
 
 
 @app.post("/v1/admin/rooms", dependencies=[Depends(require_admin_mutation)])

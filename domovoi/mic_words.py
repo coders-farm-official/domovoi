@@ -18,7 +18,7 @@ _DROP_IN_RE = re.compile(
 #: The same ask naming a room, in words too loose to act on.
 _ROOM_ASK_RE = re.compile(
     r"^(?:check(?: in)? on|listen to|open (?:up )?(?:the |a )?(?:line|channel) to|get me|"
-    r"i(?:'d like| want) a word with) (?P<room>.+)$"
+    r"i(?:'d like| want) a word with) (?P<room>.+)\Z"
 )
 _CHAT_RE = re.compile(_LEAD + r"(?:chat|conversation) mode\b")
 

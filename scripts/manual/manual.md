@@ -71,7 +71,8 @@ network.
    Where the code is: the Windows installer shows it on its last page; on
    a Mac the Domovoi Setup window shows it (closed it? click the Domovoi
    cat in the menu bar, **Repair or Uninstall Domovoi...**, then **Show
-   Setup Code...**); on Linux it is in a file on the server. Then keep the household token it shows: every phone and
+   Setup Code...**); on Linux the installer shows it, with a QR code, when
+   you run it at a terminal, and it is also in a file on the server. Then keep the household token it shows: every phone and
    browser asks for it once. [More detail](README.md#2-claim-the-admin-account)
 2. **Answer the internet question**: Yes, Sometimes or No. You can change
    it later in [Settings → Privacy → Internet](#settings/internet).
@@ -218,6 +219,13 @@ A graphics card is optional everywhere. [More detail](docs/WINDOWS_HOST.md#which
   & scanners), Voice, Chat & AI, Privacy, Documents (Fonts) and System
   (About & updates, Health, App layout, Advanced). The search box at the
   top finds a setting by name: try "wake", "voice history" or "token".
+- If a settings change can't be saved (a full or read-only disk), Domovoi
+  says so and nothing changes. Turning something off, or choosing something
+  safer or quieter (internet: No, Friend Houses, calls, AI), is the
+  exception: it takes effect at once, and Domovoi keeps trying to save it.
+  If a restart turned one back on, [Health](#node:health) says which until
+  an admin dismisses it.
+  A setting's text can be up to 4096 characters.
 
 [More detail](README.md#what-each-interface-can-do)
 
@@ -365,6 +373,12 @@ two-way call into a room.
 A drop-in opens a microphone, so it starts only from these words or a tap:
 the AI never starts one by itself.
 
+An announcement for a room that's on a call waits until the call is over. If
+it can't be said after all (the call ran past 30 minutes, too many were
+waiting, quiet hours, or a restart), Domovoi tells whoever sent it from the
+dashboard, by voice, in chat or from a routine. The phone app's **Announce**
+button doesn't report this back yet.
+
 **Friend Houses** (message and share lists with friends’ houses, house
 to house, with no company server in between): friends are other Domovoi houses. On the dashboard,
 [Settings → Household → Friend Houses](#settings/friend-houses) shows the messages and shared lists to
@@ -376,6 +390,10 @@ A friend request that doesn't get through is tried again by itself, after 30 sec
 2 minutes and then every 2 minutes, about 11 minutes in all; after that the house keeps trying every
 5 minutes. A new friend's house may need a few minutes to come online: a request that hasn't arrived
 yet hasn't failed.
+If you accept a request the other house has since taken back, or one that has
+expired, your house can't deliver the answer. It takes them off your friends
+and says why, after 3 days if their house refuses it, or 14 if their house is
+silent. **Block** always works at once.
 A friend whose house has the newer, post-quantum protection shows **Future-proof** on its card:
 traffic between your houses recorded today is protected against being decrypted later by a future
 quantum computer. **What does
@@ -395,7 +413,8 @@ time you heard from them; opening their card checks once. They can still message
 Friend Houses is for friends and family: a house takes 42 friends (counting requests sent and friend
 files not used yet). An admin can change **The most friends** under **This house**; above 64 you're asked
 to confirm (starting up and reaching friends can take longer), and above 150, the old limit, you're asked
-twice. No house anywhere near that size has been run.
+twice. No house anywhere near that size has been run. A house that already had
+more than 42 keeps every friend, and that number becomes its limit.
 A house on Domovoi 1.5 or older can't open a friend file made by this one; it can still make a friend
 file for you to open here. Friends on 1.5 aren't told when you remove them.
 To send one a message, say "message" and its name with the message, like
@@ -531,6 +550,11 @@ voices](#node:people)).
 
 **Also:** notes show in each room's **Notes** tab ([Settings → Household → Rooms](#settings/rooms)). Memories show on [Settings → Household → People](#settings/people),
 under each person's **Memory** tab.
+
+*(admin)* To stop Domovoi picking up new memories from conversations, turn
+off **Memory extractor worker** in [Settings → System →
+Advanced](#settings/advanced), **show the settings**, **Workers**. It applies
+at once.
 
 [More detail](docs/FAQ.md#does-it-support-multiple-people)
 
@@ -866,7 +890,10 @@ internet, from LRCLIB.
 
 If none of your songs' words match what you say, the house's AI model
 guesses the song. It only plays a guess after checking the words (with
-LRCLIB); otherwise it asks you "Did you mean …?" first.
+LRCLIB); otherwise it asks you "Did you mean …?" first. A song you don't
+have is named, or offered to stream if your house can. Say three words or
+more; a guess may take a few seconds. With AI chat and questions off there
+are no guesses.
 
 **Try saying:** "play the song that goes …".
 
@@ -920,6 +947,8 @@ internet is allowed, online, and offers what it finds there. It goes by
 how a name sounds: "lo-fi 24 slash 7" finds "Lofi 24/7". If it isn't sure it heard the name right, it asks "Did you mean …?":
 answer yes, no, or the name. To hear a station in a room from the page,
 pick the room next to it, or send it to a room from the player.
+For FM in the US, an admin picks **Your state** in the radio plugin's card
+on the [Plugins](#plugins) page; **Import FCC FM** asks for it.
 
 **Try saying**
 
@@ -1236,6 +1265,10 @@ the whole home. Off, nothing in Domovoi asks a language model.
   **AI chat and questions**. Turning it on shows the download size first
   (about 6.4 GB, or 9.1 GB on a server with 24 GB of memory or more), then
   downloads the models.
+- AI needs a computer with at least 16 GB of memory. On a smaller one the
+  Linux installer says why and installs without AI, and turning AI on in
+  Settings is refused. The Windows and Mac installers don't install on a
+  computer under 16 GB. A home that already has AI on keeps it.
 - Both installers ask "Include AI chat and questions?". No skips those
   downloads, and turning it on later needs no reinstall.
 
@@ -1311,6 +1344,10 @@ the document, and shows you where.
   and up to 4 a message.
 - **App:** in a home-server chat, the paperclip's **a document (PDF,
   Word, sheet, text)**; in a phone chat, **a document** under **+**.
+- Domovoi reads documents, makes Word copies and print previews, and reads
+  scans in a separate locked-down account with no network and no view of
+  your files or settings. Updating sets it up; if your computer can't, these
+  work as before and the update card says so.
 - Ask what you want to know. The answer names the pages or sections it
   came from; press one to see the passage, or to open a PDF at that page.
 - When the document doesn't say, Domovoi answers "I couldn't find that in
@@ -2311,6 +2348,9 @@ pairing**), **Settings** (its Health, microphone, light ring and the
 rest), **Logs** and, when it offers them, **Diagnostics**. **Upgrade
 all** upgrades every satellite in the room that needs it, one after
 another. A satellite that isn't in a room yet opens on its own.
+Under a satellite's **Controls**, **music** says how it gets the room's
+music (and why, when it isn't in step), and **last disconnect** says when
+and why it last dropped off.
 
 **How to** *(admin)*
 
@@ -2384,10 +2424,24 @@ same rooms.
 
 - *offline*: power and Wi-Fi first. If **every** satellite says *can't
   connect*, see [Restarting](#node:restart).
+- A satellite's light stays **solid red**: a call or drop-in is on in that
+  room (a grown-up listening in on a kids' room shows it too). That isn't a
+  fault; it goes out when the call ends. If there is no call, the satellite
+  couldn't start: check its microphone is plugged in and restart it.
+- A satellite's light went or blinked red *(admin)*: open the room, the
+  satellite, **Controls**. **Last problem** says when and what the server
+  went wrong: what the server told it, or what it noted itself (the room too
+  loud to make out, no answer in time, the server out of reach at the wake
+  word) and sent once it could. **details** lists earlier ones and each
+  disconnect. A satellite notes its own only after it has been upgraded.
 - The Wi-Fi bar is amber or red: move the satellite or the router
   closer.
 - A satellite says "having trouble reaching the network": it has lost the
   server.
+- A satellite that can't finish connecting for two minutes gives up, shows
+  its no-server light and tries again. After three times in a row it
+  restarts itself, at most once an hour. A satellite set up earlier needs
+  **Upgrade satellite** to do this.
 - [Health](#node:health) lists satellites that are offline, or were set up but
   never connected.
 
@@ -2409,7 +2463,8 @@ About the price of a smart speaker. [Parts list](docs/SATELLITE_HARDWARE.md)
    **download for the card helper**, then write the card with the tray
    icon's **Prepare a room's SD card**. It fills in the setup Wi-Fi
    password by itself. You'll still need that password for your phone:
-   **show setup details** shows it.
+   **show setup details** shows it. The card helper only takes a download
+   your own Domovoi signed: if it refuses an older one, download it again.
 4. Start the Pi with the card. It makes its own Wi-Fi network,
    `Domovoi-Setup-<id>`. Join it from your phone, pick your home Wi-Fi and
    name the room.
@@ -3091,6 +3146,9 @@ Updates are checked only when you press **Check for updates** on a plugin,
 or **Check all**: nothing is checked by itself. An "update" badge says when
 it was checked; **Update to** goes through the trust screen again.
 
+Each plugin's settings are in its card on the [Plugins](#plugins) page, for
+an admin.
+
 [live slot: plugins]
 
 [More detail](docs/FAQ.md#what-are-plugins-and-are-they-safe)
@@ -3120,6 +3178,10 @@ off](#node:ai-off).
 - **Something needs attention on Home**: it opens [Health](#node:health).
 - **A room doesn't answer**: see [Your rooms](#node:rooms).
 - **Every satellite is offline**: see [Restarting](#node:restart).
+- **"Another program is using Domovoi's port"** (the Windows tray icon):
+  something else on the PC is answering in Domovoi's place, so the icon sends
+  it nothing, and **Open Domovoi** and the card helper won't use it. Restart
+  the PC. If it stays, a program there is set to use port 6369 or 6370.
 - **"One moment" or "Just a moment, I'm getting ready"**: the answer is
   taking a few seconds to start. Normal now and then, and once after a
   restart.
