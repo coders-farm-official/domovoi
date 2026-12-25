@@ -15,6 +15,7 @@ disk — core down ⇒ the stale cache is served with ``"stale": true``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -22,8 +23,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from domovoi import feature_flags
+from domovoi.admin_auth import require_device_read
+from domovoi.build_info import build_info
 from domovoi.host_kind import host_kind, mac_card_helper
 from domovoi.plugins_runtime.accent import manifest_accent
 
@@ -159,6 +163,9 @@ async def capabilities() -> dict[str, Any]:
         "handler_display": handler_display,
         "source_tones": CORE_SOURCE_TONES,
         "features": _features(),
+        # What this house's code can answer, for apps that also meet older
+        # houses (domovoi/feature_flags.py). Missing: none of them.
+        "api_features": feature_flags.api_features(),
         # linux | wsl | windows | darwin (domovoi/host_kind.py). The
         # Satellites page reads "wsl" to explain why USB adoption and
         # writing a card aren't offered on a Windows install.
@@ -167,6 +174,16 @@ async def capabilities() -> dict[str, Any]:
         # Satellites page's empty state points there instead of Finder).
         "mac_card_helper": mac_card_helper(),
     }
+
+
+# ─── /build — which build this is ──────────────────────────────────────────
+
+
+@router.get("/build", dependencies=[Depends(require_device_read)])
+async def capabilities_build() -> dict[str, Any]:
+    """The release number with what git knows about the code running
+    (domovoi/build_info.py). Device tier: the manifest above is open."""
+    return {"server_version": SERVER_VERSION, **await asyncio.to_thread(build_info)}
 
 
 # ─── /manual — proxied + disk-cached core handler registry ─────────────────

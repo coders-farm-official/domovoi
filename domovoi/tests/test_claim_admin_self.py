@@ -346,6 +346,12 @@ async def test_an_admin_is_never_told_to_sign_in(_db, clean) -> None:
             assert "sign in as admin on" not in r.json()["detail"]
 
 
+def test_apps_can_tell_a_house_where_an_admin_adds_themself() -> None:
+    from domovoi.feature_flags import api_features
+
+    assert "admin_adds_self" in api_features()
+
+
 # ─── The card ────────────────────────────────────────────────────────────
 
 _SETUP = r"""

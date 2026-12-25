@@ -5,7 +5,6 @@ channel naming, core-config whitelist, stub double."""
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from uuid import UUID
 
@@ -19,6 +18,7 @@ from domovoi.sdk import build_sdk
 from domovoi.sdk.coreconfig import CoreConfigView
 from domovoi.sdk.testing import make_stub_sdk
 from domovoi.tests.conftest import requires_db
+from domovoi.tests.waiting import until
 
 pytestmark = pytest.mark.asyncio
 
@@ -265,7 +265,7 @@ async def test_ingest_track_sanitizes_upserts_and_notifies(
         found = await sdk.library.get_by_source_id(db_session, "testplug", "vid001")
         assert found is not None and found.id == track.id
 
-        await asyncio.sleep(0.05)
+        await until(lambda: events, "the track-added event")
         assert events and events[0].payload["track_id"] == track.id
     finally:
         EVENTS.unsubscribe(sub)
@@ -329,7 +329,7 @@ async def test_events_view_force_prefixes_and_teardown(sdk) -> None:
     sdk.events.subscribe("plugin.testplug.thing_happened", cb)
     sdk.events.emit("thing_happened", {"n": 1})            # force-prefixed
     sdk.events.emit("plugin.testplug.thing_happened", {"n": 2})  # already prefixed
-    await asyncio.sleep(0.05)
+    await until(lambda: len(seen) >= 2, "both events")
     assert [e.payload["n"] for e in seen] == [1, 2]
 
     sdk.teardown()

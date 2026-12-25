@@ -17,6 +17,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   straight away. Someone who isn't signed in gets a **sign in as admin**
   button beside the explanation.
 
+* **The server tells the phone apps what it can do,** so an app can hide <!-- manual: none (nothing to see; used by the apps) -->
+  what an older house can't answer instead of guessing from the version
+  number. A signed-in app can also read which commit and update channel the
+  house runs.
 * **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
   satellite, **Controls**: an admin sees **Last problem** (when, and in plain
   words what the server told it went wrong), with earlier problems and

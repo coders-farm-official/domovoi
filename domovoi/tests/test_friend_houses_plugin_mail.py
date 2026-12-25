@@ -29,6 +29,7 @@ from domovoi.tests.fh_plugin_mail_kit import (  # noqa: F401  (fixtures)
     settle,
 )
 from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F401  (autouse)
+from domovoi.tests.waiting import until
 
 pytestmark = requires_db
 
@@ -432,7 +433,7 @@ async def test_the_10s_deadline_frees_the_slot_and_ignores_a_late_result(house, 
     assert pm._RUNNING == {} or all(t.done() for t in pm._RUNNING.values())   # the slot is free
     assert [(r[1], r[2]) for r in await _inbox()] == [("decoded", 1)]
     release.set()
-    await asyncio.sleep(0.05)
+    await until(lambda: finished, "the released handler")
     assert finished == [1]
     # The late result changed nothing: its attempt no longer matches.
     assert [(r[1], r[2]) for r in await _inbox()] == [("decoded", 1)]
