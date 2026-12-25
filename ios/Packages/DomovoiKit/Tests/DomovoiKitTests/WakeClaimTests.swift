@@ -302,4 +302,53 @@ final class WakeClaimTests: XCTestCase {
         XCTAssertEqual("max_record_seconds", s.due(kept: true))
         XCTAssertEqual(CaptureRules().maxFrames, 1_000)
     }
+
+    // MARK: - a mute after a quiet stream (``WakeClaim/LateMute``)
+
+    func testAMuteWithinSixtySecondsOfAQuietStreamSaysMutedForItsClaimAlone() {
+        let frame = WakeClaim.muteQuietFrame(claim: 4, sinceMS: 10_000)
+        XCTAssertEqual(RoomProtocol.captureCancel(claim: 4, utt: nil, reason: "muted"), frame)
+        XCTAssertEqual(false, frame?.keys.contains("utt"))
+        // The window's edge is in; past it, out; no stream at all, nothing.
+        XCTAssertNotNil(WakeClaim.muteQuietFrame(claim: 4, sinceMS: 60_000))
+        XCTAssertNil(WakeClaim.muteQuietFrame(claim: 4, sinceMS: 60_001))
+        XCTAssertNil(WakeClaim.muteQuietFrame(claim: nil, sinceMS: 0))
+    }
+
+    func testALateMuteIsSaidOnceMoreAfterTheNextReadyWithinSixtySecondsOfTheMute() {
+        var late = WakeClaim.LateMute()
+        XCTAssertNotNil(late.mute(claim: 2, sinceMS: 5_000, now: 100_000, house: "a"))
+        XCTAssertEqual(RoomProtocol.captureCancel(claim: 2, utt: nil, reason: "muted"), late.onReady(now: 160_000, house: "a"))
+        XCTAssertNil(late.onReady(now: 160_001, house: "a"), "once")
+    }
+
+    func testALateMuteIsDroppedAfterSixtySecondsAndOnAnotherHouse() {
+        var late = WakeClaim.LateMute()
+        XCTAssertNotNil(late.mute(claim: 2, sinceMS: 5_000, now: 100_000, house: "a"))
+        XCTAssertNil(late.onReady(now: 160_001, house: "a"))
+        XCTAssertFalse(late.isPending, "dropped, not kept for later")
+        XCTAssertNotNil(late.mute(claim: 3, sinceMS: 5_000, now: 200_000, house: "a"))
+        XCTAssertNil(late.onReady(now: 201_000, house: "b"), "never to a different house")
+        XCTAssertFalse(late.isPending)
+    }
+
+    func testAMuteWithNoRecentQuietStreamSendsNothingAndLeavesAnEarlierPendingMuteAlone() {
+        var late = WakeClaim.LateMute()
+        XCTAssertNotNil(late.mute(claim: 2, sinceMS: 5_000, now: 100_000, house: "a"))
+        XCTAssertNil(late.mute(claim: nil, sinceMS: 0, now: 101_000, house: "a"))
+        XCTAssertNil(late.mute(claim: 2, sinceMS: 90_000, now: 101_500, house: "a"))
+        XCTAssertEqual(RoomProtocol.captureCancel(claim: 2, utt: nil, reason: "muted"), late.onReady(now: 102_000, house: "a"))
+        var fresh = WakeClaim.LateMute()
+        XCTAssertNil(fresh.mute(claim: 2, sinceMS: 90_000, now: 101_500, house: "a"))
+        XCTAssertNil(fresh.onReady(now: 102_000, house: "a"), "nothing was ever kept")
+    }
+
+    func testAWakeGivenUpBeforeItsCaptureSaysOnlyItsReason() {
+        XCTAssertEqual(RoomProtocol.captureCancel(claim: nil, utt: nil, reason: "muted"),
+                       WakeClaim.stoppedFrame(claim: nil, revoked: false, utt: nil, reason: "muted"))
+        XCTAssertEqual(RoomProtocol.captureCancel(claim: nil, utt: nil, reason: "call"),
+                       WakeClaim.stoppedFrame(claim: nil, revoked: false, utt: nil, reason: "call"))
+        let bare = RoomProtocol.captureCancel(claim: nil, utt: nil, reason: "muted")
+        XCTAssertEqual(["type", "reason"], Set(bare.keys).sorted(by: >))
+    }
 }

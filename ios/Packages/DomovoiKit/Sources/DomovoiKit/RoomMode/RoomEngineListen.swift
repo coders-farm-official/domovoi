@@ -309,6 +309,13 @@ extension RoomEngine {
         let rules = CaptureRules()
         var stream = QuietStream(limit: decision.streamFrames, maxFrames: rules.maxFrames, silenceLimit: rules.silenceLimit)
         var reason = WakeClaim.stopped
+        // A mute soon after this stream is over still reaches its turn
+        // (``setMuted(_:)``).
+        let began = parts.clock()
+        shared.withLock { $0.lastQuiet = (claim, began, $0.house ?? "") }
+        // Said as `muted` or `call` only to a house that takes
+        // `capture_cancel`; an older one is told `stopped`, as ever.
+        let canCancel = features.contains(WakeClaim.cancelAbility)
         ears.resetVoice()
         update { $0.micLive = true }
         while isRunning(l.run) && !callOpening && !claims.stopped {
@@ -317,7 +324,10 @@ extension RoomEngine {
                 break
             }
             let n = l.mic.read(&l.frame)
-            if n <= 0 { break }  // muted (RoomMic.mutedRead), or the mic failed
+            if n <= 0 {  // muted (RoomMic.mutedRead), or the mic failed
+                if canCancel && (n == RoomMic.mutedRead || muted) { reason = WakeClaim.muted }
+                break
+            }
             noteFrame()
             if !sendAudio(l.frame, n) { break }
             let speech = (try? ears.isSpeech(l.slice(n))) ?? false
@@ -328,6 +338,8 @@ extension RoomEngine {
         }
         claims.endQuiet()
         update { $0.micLive = false }
+        // A call that opened under the stream: none of it is to be used.
+        if canCancel && callOpening { reason = WakeClaim.call }
         send(RoomProtocol.quietEnd(claim: claim, frames: stream.frames, reason: reason))
     }
 
@@ -424,6 +436,10 @@ extension RoomEngine {
             trigger = "followup"
             preSpeech = CaptureRules().followupPreSpeech
         }
+        // Muted before the loop began, with nothing sent for the wake: no
+        // capture closed it, so the house is told here (a wake given up
+        // before its capture; ``WakeClaim/stoppedFrame(claim:revoked:utt:reason:)``).
+        if first && muted { tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted) }
         ears.resetWake()
         ears.resetVoice()
         setPhase(.listening)

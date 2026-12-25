@@ -117,6 +117,14 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         /// The last turn went wrong: the next wake waits out the cooldown.
         var quietNextWake = false
 
+        /// The last quiet stream's claim and when it began (the engine's
+        /// clock), for a mute after it (``WakeClaim/muteQuietFrame(claim:sinceMS:)``).
+        var lastQuiet: (claim: Int, at: Int64, house: String)?
+        /// A mute the house may not have heard (offline, or a dead socket).
+        var lateMute = WakeClaim.LateMute()
+        /// The house this run dials, as ``RoomEngine/houseKey(_:)`` names it.
+        var house: String?
+
         // health
         var lastFrameAt: Int64 = 0
         var framesThisMinute = 0
@@ -323,6 +331,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             s.micRelease = release
             s.downSince = parts.clock()
             s.muted = store.muted
+            if s.house != Self.houseKey(enrol) {
+                s.lastQuiet = nil
+                s.lateMute = WakeClaim.LateMute()
+            }
+            s.house = Self.houseKey(enrol)
             s.wakeWord = store.wakeWord
             s.wakeThreshold = store.wakeThreshold
             s.wakeExtras = Self.capped(store.wakeExtras, max: parts.wakeWordsMax)
@@ -388,6 +401,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             return r ?? {}
         }
         guard let release else { return }
+        // A quiet stream or a mute of this run says nothing to a later one.
+        shared.withLock { s in
+            s.lastQuiet = nil
+            s.lateMute = WakeClaim.LateMute()
+        }
         // A call still waiting for its announcement never opens now.
         dropin.cancel()
         poke()
@@ -455,13 +473,37 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         displayChannel.finish()
     }
 
+    /// The house an enrolment names: a mute is only ever said to the house it
+    /// was made under.
+    static func houseKey(_ e: RoomEnrolment) -> String {
+        "\(e.coreURL)|\(e.roomID)|\(e.fingerprint)"
+    }
+
     public func setMuted(_ on: Bool) {
+        // Muted first: no audio frame can follow the cancel that tells the
+        // house of it.
         shared.withLock { $0.muted = on }
         store.setMuted(on)
+        if on { muteQuietStream() }
         update {
             $0.muted = on
             if on { $0.micLive = false }
         }
+    }
+
+    /// A mute after a quiet stream already over, whose turn may still be
+    /// running: the house is told to use none of it (`capture_cancel {claim,
+    /// muted}`, within 60 s of the stream). Sent from here, and kept for one
+    /// more send right after the next `ready` (offline, or a dead socket).
+    func muteQuietStream() {
+        let now = parts.clock()
+        let frame: RoomProtocol.Frame? = shared.withLock { s in
+            let last = s.lastQuiet
+            s.lastQuiet = nil
+            // The house the stream was made under, not the one enrolled now.
+            return s.lateMute.mute(claim: last?.claim, sinceMS: now - (last?.at ?? now), now: now, house: last?.house ?? "")
+        }
+        if let frame { send(frame) }
     }
 
     /// "Check now" while waiting for approval: one retry, at most every 10 s.

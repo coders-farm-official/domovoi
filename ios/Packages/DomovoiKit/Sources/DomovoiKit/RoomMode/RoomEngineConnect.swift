@@ -295,6 +295,12 @@ extension RoomEngine {
             return s.outcome
         }
         update { $0.link = .ready }
+        // A mute this house may not have heard: said once more, within 60 s
+        // of it, and never to a house other than the one it was made under.
+        let again: RoomProtocol.Frame? = shared.withLock { s in
+            s.lateMute.onReady(now: parts.clock(), house: s.house ?? "")
+        }
+        if let again { send(again) }
         outcome?.complete("ready")
         send(RoomProtocol.volumeStatus(level: parts.gain.level))
         sendConfigStatus()
