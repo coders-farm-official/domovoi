@@ -50,6 +50,13 @@ namespace Domovoi.Windows.Tray
         readonly Label zipResult = new Label();
         // Shown when this PC's Domovoi didn't answer: ask it again.
         readonly Button checkAgain = new Button { Text = "Check again" };
+        // Shown while the zip is checked, which is done off the window's own
+        // thread (a big one takes a while).
+        readonly Button stopCheck = new Button { Text = "Stop checking" };
+        readonly Control marshal = new Control();
+        CancellationTokenSource checking;       // null: no check running
+        // Whether something other than Domovoi holds the dashboard's port.
+        public Func<bool> Intruder;
         // Card page
         readonly ListView cardList = new ListView();
         readonly Label cardNote = new Label();
@@ -89,6 +96,9 @@ namespace Domovoi.Windows.Tray
             this.drives = drives;
             this.openUrl = openUrl;
             this.serverKey = serverKey;
+            Uri at;
+            int port = Uri.TryCreate(this.webUrl, UriKind.Absolute, out at) ? at.Port : 0;
+            Intruder = delegate { return HouseDoor.SomeoneElse(port); };
             Text = "Prepare a room's SD card";
             Icon = Icons.App(32);
             Font = SystemFonts.MessageBoxFont;
@@ -183,7 +193,15 @@ namespace Domovoi.Windows.Tray
             checkAgain.SetBounds(0, 210, 120, 28);
             checkAgain.Visible = false;
             checkAgain.Click += delegate { SetZip(zipPath.Text); };
-            p.Controls.AddRange(new Control[] { zipPath, browse, zipResult, checkAgain });
+            stopCheck.SetBounds(0, 210, 120, 28);
+            stopCheck.Visible = false;
+            stopCheck.Click += delegate
+            {
+                StopCheck();
+                Note(zipResult, "Stopped checking. Click Check again, or pick another zip.", WarnColor);
+                checkAgain.Visible = true;
+            };
+            p.Controls.AddRange(new Control[] { zipPath, browse, zipResult, checkAgain, stopCheck });
             string newest = CardZip.Newest(downloads);
             if (newest != null) SetZip(newest);
             else Note(zipResult, "No card files in " + (downloads ?? "your Downloads folder") + " yet. Build them in the dashboard (step 1), or Browse to where you saved them.", WarnColor);
@@ -378,44 +396,103 @@ namespace Domovoi.Windows.Tray
             }
         }
 
+        public bool Checking { get { return checking != null; } }
+        public string ZipResultText { get { return zipResult.Text; } }
+
+        // Keeps the window's messages going until the check is over (the
+        // tests and --snapshot).
+        public void WaitForCheck()
+        {
+            while (checking != null) { Application.DoEvents(); Thread.Sleep(5); }
+        }
+
+        void StopCheck()
+        {
+            if (checking == null) return;
+            checking.Cancel();
+            checking = null;
+            stopCheck.Visible = false;
+        }
+
+        // What a check found, back on the window's thread; dropped when that
+        // check is no longer the one wanted.
+        void Back(CancellationTokenSource mine, Action a)
+        {
+            try { marshal.BeginInvoke(new Action(delegate { if (checking == mine) a(); })); }
+            catch (InvalidOperationException) { }       // the window has gone
+        }
+
         public void SetZip(string path)
         {
+            StopCheck();
             zipPath.Text = path;
             checkAgain.Visible = false;
             package = null;
             key = null;
-            try
-            {
-                Cursor = Cursors.WaitCursor;
-                CardPackage p = CardZip.Open(path);
-                string where = "\n" + Path.GetFileName(path) + ", saved " + File.GetLastWriteTime(path).ToString("d MMM yyyy, HH:mm") + ".";
-                CardZip.Origin origin = CardZip.Check(p, serverKey());
-                checkAgain.Visible = origin == CardZip.Origin.Unknown;
-                switch (origin)
-                {
-                    case CardZip.Origin.ThisServer:
-                        package = p;
-                        Note(zipResult, package.Summary() + " Built by the Domovoi on this PC." + where, OkColor);
-                        break;
-                    case CardZip.Origin.OtherServer:
-                        Note(zipResult, "These card files were built by a different Domovoi server, not the one on this PC, so a room made from them would never pair with it. Build them in this PC's dashboard (step 1)." + where, ErrorColor);
-                        break;
-                    case CardZip.Origin.Unknown:
-                        Note(zipResult, "Domovoi on this PC isn't answering, so these card files can't be checked. Wait until Domovoi is running, then click Check again." + where, WarnColor);
-                        break;
-                    case CardZip.Origin.Unsigned:
-                        Note(zipResult, "These card files aren't signed by the Domovoi on this PC, so they won't be written to a card. Build them again in its dashboard (step 1). If that doesn't help, update Domovoi first: its icon by the clock > Update Domovoi." + where, ErrorColor);
-                        break;
-                    default:
-                        Note(zipResult, "These card files were changed after Domovoi built them, so they won't be written to a card. Build them again in this PC's dashboard (step 1)." + where, ErrorColor);
-                        break;
-                }
-            }
-            catch (CardZipException e) { Note(zipResult, e.Message, ErrorColor); }
-            catch (Exception e) { Note(zipResult, "That zip couldn't be read: " + e.Message, ErrorColor); }
-            finally { Cursor = Cursors.Default; }
             chosen = null;
+            var mine = new CancellationTokenSource();
+            checking = mine;
+            CancellationToken token = mine.Token;
+            IntPtr made = marshal.Handle;      // made on the window's thread
+            Note(zipResult, "Checking these card files...", SystemColors.ControlText);
+            stopCheck.Visible = true;
             UpdateButtons();
+            var t = new Thread(delegate ()
+            {
+                CardPackage p = null;
+                string words = null;
+                Color color = ErrorColor;
+                bool again = false;
+                try
+                {
+                    CardPackage read = CardZip.Open(path);
+                    string where = "\n" + Path.GetFileName(path) + ", saved " + File.GetLastWriteTime(path).ToString("d MMM yyyy, HH:mm") + ".";
+                    ServerKey server = serverKey();
+                    token.ThrowIfCancellationRequested();
+                    CardZip.Origin origin = CardZip.Check(read, server, token, delegate (int percent)
+                    {
+                        Back(mine, delegate { zipResult.Text = "Checking these card files... " + Inv.S(percent) + "%"; });
+                    });
+                    switch (origin)
+                    {
+                        case CardZip.Origin.ThisServer:
+                            p = read;
+                            words = read.Summary() + " Built by the Domovoi on this PC." + where;
+                            color = OkColor;
+                            break;
+                        case CardZip.Origin.OtherServer:
+                            words = "These card files were built by a different Domovoi server, not the one on this PC, so a room made from them would never pair with it. Build them in this PC's dashboard (step 1)." + where;
+                            break;
+                        case CardZip.Origin.Unknown:
+                            words = (Intruder()
+                                ? "Another program on this PC is answering in Domovoi's place, so these card files can't be checked. Restart this PC, then click Check again."
+                                : "Domovoi on this PC isn't answering, so these card files can't be checked. Wait until Domovoi is running, then click Check again.") + where;
+                            color = WarnColor;
+                            again = true;
+                            break;
+                        case CardZip.Origin.Unsigned:
+                            words = "These card files aren't signed by the Domovoi on this PC, so they won't be written to a card. Build them again in its dashboard (step 1). If that doesn't help, update Domovoi first: its icon by the clock > Update Domovoi." + where;
+                            break;
+                        default:
+                            words = "These card files were changed after Domovoi built them, so they won't be written to a card. Build them again in this PC's dashboard (step 1)." + where;
+                            break;
+                    }
+                }
+                catch (OperationCanceledException) { return; }
+                catch (CardZipException e) { words = e.Message; }
+                catch (Exception e) { words = "That zip couldn't be read: " + e.Message; }
+                Back(mine, delegate
+                {
+                    checking = null;
+                    stopCheck.Visible = false;
+                    package = p;
+                    checkAgain.Visible = again;
+                    Note(zipResult, words, color);
+                    UpdateButtons();
+                });
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         public void RefreshCards()
@@ -557,8 +634,8 @@ namespace Domovoi.Windows.Tray
             keyJob.Text = package.JobLine() + ".";
             keyNext.Text = CardKeyWords.NextStep(key);
             // No pass, or nothing the server can recover: signing in can't help.
-            adminOffered = key.Problem != KeyProblem.NoClaim && key.Problem != KeyProblem.Unrecoverable;
-            retryOffered = key.Problem == KeyProblem.Unreachable;
+            adminOffered = key.Problem != KeyProblem.NoClaim && key.Problem != KeyProblem.Unrecoverable && key.Problem != KeyProblem.NotDomovoi;
+            retryOffered = key.Problem == KeyProblem.Unreachable || key.Problem == KeyProblem.NotDomovoi;
             adminButton.Visible = adminOffered;
             retryButton.Visible = retryOffered;
         }
@@ -675,13 +752,14 @@ namespace Domovoi.Windows.Tray
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (writing) { e.Cancel = true; return; }
+            StopCheck();
             rescan.Enabled = false;
             base.OnFormClosing(e);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) rescan.Dispose();
+            if (disposing) { StopCheck(); rescan.Dispose(); marshal.Dispose(); }
             base.Dispose(disposing);
         }
     }

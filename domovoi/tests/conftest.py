@@ -13,6 +13,10 @@ import sys
 from domovoi.tests import home_isolation as _home_isolation  # imports nothing of domovoi
 
 _home_isolation.isolate()
+# The record of unsaved off switches (domovoi/off_switches.py) never touches
+# the real /run or account home; on Linux the latter isn't read from $HOME.
+os.environ["DOMOVOI_HELD_OFF_HOME"] = os.path.expanduser("~")
+os.environ["DOMOVOI_HELD_OFF_RUN"] = os.path.join(os.path.expanduser("~"), "no-run-dir")
 
 # Force stub clients for the entire test run — BEFORE any domovoi import.
 # Real clients would try to load Whisper models, connect to Ollama, etc., which
@@ -294,6 +298,7 @@ TABLES_TO_TRUNCATE = [
     # Satellite inventory rows (V003) — adoption/type metadata written by
     # tests, never reference data.
     "satellites",
+    "satellite_link_events",  # V131
     # The house's rooms (V073) and which hear each other.
     "room_hear_links",
     "rooms",

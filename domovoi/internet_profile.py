@@ -39,7 +39,7 @@ from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter
 
-from domovoi import config_env_writer, egress
+from domovoi import config_env_writer, egress, off_switches
 from domovoi.config import (
     PROFILE_BY_NAME,
     PROFILE_CONDITION_INPUTS,
@@ -239,7 +239,8 @@ def _rederive(names: list[str], answer: str, result: InternetApplyResult) -> Non
     hand = hand_set_fields()
     for name in names:
         pd = PROFILE_BY_NAME[name]
-        if name in hand:
+        # Switched off but not saved yet (off_switches) is hand set too.
+        if name in hand or off_switches.held(name) is not None:
             continue
         target = _derived(pd, answer, settings)
         live = getattr(settings, name)
@@ -328,6 +329,7 @@ def follow_again(names: list[str]) -> tuple[list[str], dict[str, str], list[str]
     if not followed:
         return [], refused, []
     config_env_writer.remove_env_keys([n.upper() for n in followed])
+    off_switches.release(followed)  # asked for by name: the hold ends
     result = InternetApplyResult()
     _rederive(followed, settings.internet_access, result)
     log.info("internet answer: %s follow the answer again", ", ".join(followed))

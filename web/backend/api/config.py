@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 # Imported at module top on purpose: the web import guard refuses a NEW
 # domovoi.* import once startup is done (web/backend/plugin_host.py).
-from domovoi import admin_auth, egress, local_peer
+from domovoi import admin_auth, egress, local_peer, off_switches
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -66,7 +66,7 @@ def home_problems_visibility() -> str:
     live = (get_cached_snapshot() or {}).get("home_problems_visibility")
     if live in HOME_PROBLEMS_VISIBILITY_CHOICES:
         return live
-    return core_settings.home_problems_visibility
+    return off_switches.held("home_problems_visibility", core_settings.home_problems_visibility)
 
 
 @router.get("/config", response_model=ConfigResponse)
@@ -98,7 +98,7 @@ async def get_config() -> ConfigResponse:
         # The internet answer, read the way both processes read it
         # (environment, then domovoi/.env — egress.policy), so a save in
         # Settings → Privacy → Internet shows here on the next read.
-        internet_access=egress.policy(),
+        internet_access=egress.stated_policy(),
     )
 
 
@@ -150,6 +150,9 @@ async def patch_editable_config(body: ConfigUpdateRequest, request: Request):
         payload,
         headers=auth_forward_headers(request),
     )
+    if status == 200 and not body.plugin:
+        # This process reads some of these from .env too (off_switches).
+        off_switches.note_answer(body.changes or {}, answer)
     return bridge_response(status, answer)
 
 
@@ -454,12 +457,24 @@ async def check_version(request: Request):
     )
 
 
+@router.post("/config/held-off/dismiss", dependencies=[Depends(require_admin_security)])
+async def dismiss_lost_settings(request: Request):
+    """Health's line about settings that are on again after a restart: put it
+    away (the core's ``/v1/admin/held-off/dismiss``)."""
+    return bridge_response(
+        *await post_admin("/v1/admin/held-off/dismiss", {}, headers=auth_forward_headers(request)))
+
+
+class RestartRequest(BaseModel):
+    restart_anyway: bool = False
+
+
 @router.post(
     "/config/version/restart",
     # Security tier at both hops: Bearer-only, 501 before setup.
     dependencies=[Depends(require_admin_security)],
 )
-async def restart_version(request: Request):
+async def restart_version(request: Request, body: RestartRequest | None = None):
     """Bounce the Domovoi services so pulled code actually loads, or just
     restart them (Settings → About & updates's "Restart Domovoi"); where
     domovoi-update.service is installed, start it instead: sync, migrate,
@@ -475,7 +490,7 @@ async def restart_version(request: Request):
     return bridge_response(
         *await post_admin(
             "/v1/admin/version/restart",
-            {},
+            {"restart_anyway": True} if body and body.restart_anyway else {},
             headers=auth_forward_headers(request),
         )
     )

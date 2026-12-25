@@ -674,6 +674,21 @@ asked for from another device waits, a single click finishes it.
 | **Restart Domovoi...** | Asks first, then Windows asks for an administrator, then `Restart-Service DomovoiHost`: for when the dashboard itself can't be reached. |
 | **Hide this icon** | Hides it until the next sign-in; Domovoi keeps running, and so does **Keep this PC awake**. **Domovoi** in the Start menu brings it back. |
 
+### Another program on Domovoi's ports
+
+While Domovoi is stopped or restarting, another program on the PC could
+answer on port 6369 or 6370 in its place. Before the icon (or Setup's
+helper) sends anything on a connection, it looks in Windows' own table of
+connections for what holds the other end: Domovoi runs inside Linux and
+isn't listed there, a Windows program is. If one is, nothing is sent and
+nothing it says is used: the icon reads **Another program is using Domovoi's
+port**, the card helper says so, and **Open Domovoi** doesn't open the
+page. Restart the PC; if it stays, some program there is set to use that
+port. (A program inside another Linux system on the PC, a second WSL
+distribution that you or anyone else with an account on it installed, is not
+told apart from Domovoi. Nor is a browser you point at the address
+yourself.)
+
 ### Prepare a room's SD card
 
 Domovoi's Linux system can't see SD cards here, so the dashboard builds the
@@ -687,11 +702,13 @@ card's files as a zip and the icon's card helper puts them on the card:
    card helper**. Keep the setup network password it shows on screen.
 3. **Prepare a room's SD card...** in the icon's menu. It picks the newest
    `domovoi-satellite-overlay*.zip` in Downloads (or **Browse**), checks it
-   (its shape, the payload against its SHA-256, and that the Domovoi on
-   this PC signed it: every file in the zip is listed in a manifest signed
-   with the house's identity key, checked against the key the dashboard
-   reports), and **refuses** anything else: a zip from elsewhere, one that
-   was changed, one built before this signing (build it again), or any zip
+   (its size and shape, then that the Domovoi on this PC signed it: every
+   file in the zip is listed in a manifest signed with the house's identity
+   key, checked against the key the dashboard reports; then every file
+   against that list, which takes a moment and can be stopped with **Stop
+   checking**), and **refuses** anything else: a zip from elsewhere, one that
+   was changed, one built before this signing (build it again), one over
+   1 GB, or any zip
    while Domovoi isn't answering (**Check again**). Then it lists only removable
    drives that look like a freshly flashed Raspberry Pi card (never a hard
    disk or the Windows drive), asks for the setup network password, writes

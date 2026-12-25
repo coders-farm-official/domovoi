@@ -1175,13 +1175,32 @@ const HealthRecentProblems = () => {
  * The server follows "Who sees problems" itself; this card only shows on
  * the page's full view (an admin, or "everyone"). */
 const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup', 'docker_names',
-  'memory_limit'];
+  'memory_limit', 'unsaved_settings', 'lost_settings', 'held_copy'];
 const healthHouseRows = (doc) => {
   const checks = doc && Array.isArray(doc.checks) ? doc.checks : [];
   return checks.filter((c) => c && HEALTH_HOUSE_ONLY.includes(c.key)).map((c) => ({
     key: `house-${c.key}`, label: c.label, text: c.text, at: c.at || null,
     tone: c.tone === 'info' ? 'brand' : c.tone, fix: c.fix || null, fixLabel: c.fix_label || null,
+    dismiss: c.key === 'lost_settings',
   }));
+};
+/* The one row an admin puts away: settings that are on again after a restart
+ * that couldn't keep them off. */
+const HealthDismissLost = () => {
+  const [gone, setGone] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  if (gone) return <span className="health-fix">dismissed</span>;
+  return (
+    <button type="button" className="home-link health-fix health-dismiss-lost"
+            onClick={async () => {
+              try {
+                const res = await apiPost('/api/config/held-off/dismiss', {});
+                if (res && res.left && res.left.length) setFailed(true); else setGone(true);
+              } catch { setFailed(true); }
+            }}>
+      {failed ? 'try dismiss again' : 'dismiss'}
+    </button>
+  );
 };
 /* What the Health header counts: the page's own problems, plus the house
  * check's that no row below shows (a freeze, a backup, Friend Houses), so
@@ -1306,6 +1325,7 @@ const HealthRow = ({ c }) => {
       {problem && c.fix && (
         <a className="home-link health-fix" href={c.fix}>open {c.fixLabel || 'it'}</a>
       )}
+      {c.dismiss && <HealthDismissLost/>}
       {c.coreDown && <span className="health-fix"><CoreRestart/></span>}
       {c.memory && (
         <button type="button" className="home-link health-fix health-mem-toggle" aria-expanded={open}

@@ -12132,6 +12132,49 @@
         }
       }
     },
+    "/api/satellites/{satellite_id}/problems": {
+      "get": {
+        "tags": [
+          "rooms"
+        ],
+        "summary": "Satellite Problems",
+        "description": "What went wrong between a satellite and the house lately. Admin.",
+        "operationId": "satellite_problems_api_satellites__satellite_id__problems_get",
+        "parameters": [
+          {
+            "name": "satellite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Satellite Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Satellite Problems Api Satellites  Satellite Id  Problems Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/rooms/{room_id}": {
       "patch": {
         "tags": [
@@ -16935,6 +16978,26 @@
         }
       }
     },
+    "/api/config/held-off/dismiss": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Dismiss Lost Settings",
+        "description": "Health's line about settings that are on again after a restart: put it\naway (the core's ``/v1/admin/held-off/dismiss``).",
+        "operationId": "dismiss_lost_settings_api_config_held_off_dismiss_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/config/version/restart": {
       "post": {
         "tags": [
@@ -16943,12 +17006,39 @@
         "summary": "Restart Version",
         "description": "Bounce the Domovoi services so pulled code actually loads, or just\nrestart them (Settings \u2192 About & updates's \"Restart Domovoi\"); where\ndomovoi-update.service is installed, start it instead: sync, migrate,\nrestart, roll back on failure, and with nothing new to apply only the\nrestart and its health check.\n\nAdmin-gated at both hops. The response comes back before the restart\nfires, so a client that then sees the connection drop should treat that\nas the restart succeeding, not as an error. Hosts without the sudoers\ngrant return ``ok: false`` with the reason instead, and so does a press\nwhile a restart or update is already under way (``in_progress: true``):\nthe client follows that one rather than reporting a failure.",
         "operationId": "restart_version_api_config_version_restart_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RestartRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -44260,6 +44350,17 @@
           "member_ids"
         ],
         "title": "ResolveBody"
+      },
+      "RestartRequest": {
+        "properties": {
+          "restart_anyway": {
+            "type": "boolean",
+            "title": "Restart Anyway",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "RestartRequest"
       },
       "RestoreRequest": {
         "properties": {

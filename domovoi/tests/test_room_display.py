@@ -129,7 +129,7 @@ def test_who_gets_the_room_display(supports, paired, wanted):
     features = session._ready_features()
     assert ("room_display" in features) is wanted
     assert features[: len(features) - wanted] == [
-        f for f in CORE_FEATURES if paired or f not in ("health", "log_push")
+        f for f in CORE_FEATURES if paired or f not in ("health", "log_push", "problem_report")
     ]
 
 

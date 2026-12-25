@@ -33,6 +33,11 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 UMask=0027
 PrivateTmp=yes
+# /run/domovoi: off switches that couldn't be saved to .env, kept across
+# restarts of either service (domovoi/off_switches.py).
+RuntimeDirectory=domovoi
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 ProtectSystem=strict
 ReadWritePaths=/opt/domovoi
 # Media disks and removable cards (a missing path is skipped).

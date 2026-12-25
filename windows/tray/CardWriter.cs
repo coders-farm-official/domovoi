@@ -138,9 +138,13 @@ namespace Domovoi.Windows.Tray
             if (!FreeSpace.Get(root, out free, out total)) throw new CardWriteException("Windows can't say how much space the card has. Put it back in and try again.");
             CheckFree(free, pkg.CopyBytes + Margin);
 
+            // Only files CardZip.Check held to the house's signature.
+            foreach (CardFile f in pkg.Files)
+                if (!pkg.EntryHashes.ContainsKey(f.Entry)) throw new CardWriteException("These card files haven't been checked. Pick the zip again.");
+
             var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             Directory.CreateDirectory(Path.Combine(root, "domovoi"));
-            using (ZipArchive zip = ZipFile.OpenRead(pkg.ZipPath))
+            using (ZipArchive zip = CardZip.OpenArchive(pkg.ZipPath))
             {
                 long done = 0, all = Math.Max(1, pkg.CopyBytes);
                 // The payload first (the big one), the hook's files after it.
@@ -153,19 +157,24 @@ namespace Domovoi.Windows.Tray
                     if (e == null || e.Length != f.Size) throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
                     string dest = Path.Combine(root, f.Dest);
                     progress("Copying " + f.Dest.Replace('\\', '/'), 5 + (int)(80 * done / all));
-                    using (Stream s = e.Open())
-                    using (var hashing = new HashingStream(s))
-                    {
-                        WriteStream(dest, hashing);
-                        hashes[f.Dest] = hashing.Hex();
-                    }
                     // What was checked against the house's signature, and
-                    // nothing swapped in since (CardZip.Check).
-                    string signed;
-                    if (pkg.EntryHashes.TryGetValue(f.Entry, out signed) && hashes[f.Dest] != signed)
+                    // nothing swapped in since (CardZip.Check): a copy that
+                    // isn't that, or stops partway, doesn't stay on the card.
+                    bool good = false;
+                    try
                     {
-                        File.Delete(dest);
-                        throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
+                        using (Stream s = e.Open())
+                        using (var hashing = new HashingStream(s, f.Size))
+                        {
+                            WriteStream(dest, hashing);
+                            hashes[f.Dest] = hashing.Hex();
+                        }
+                        good = hashes[f.Dest] == pkg.EntryHashes[f.Entry];
+                        if (!good) throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
+                    }
+                    finally
+                    {
+                        if (!good) File.Delete(dest);
                     }
                     if (f.Entry == "domovoi/payload.tar.gz" && hashes[f.Dest] != pkg.PayloadSha256)
                         throw new CardWriteException("The room software in the zip is damaged (its SHA-256 doesn't match). Download the card files again.");
@@ -262,7 +271,9 @@ namespace Domovoi.Windows.Tray
         readonly System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create();
         byte[] digest;
 
-        public HashingStream(Stream inner) { this.inner = inner; }
+        long left;      // never more than the size that was checked
+
+        public HashingStream(Stream inner, long size) { this.inner = inner; left = size; }
 
         public string Hex()
         {
@@ -275,6 +286,8 @@ namespace Domovoi.Windows.Tray
         public override int Read(byte[] buffer, int offset, int count)
         {
             int n = inner.Read(buffer, offset, count);
+            left -= Math.Max(0, n);
+            if (left < 0) throw new CardWriteException("The zip changed while the card was being written. Pick it again.");
             if (n > 0) sha.TransformBlock(buffer, offset, n, null, 0);
             return n;
         }

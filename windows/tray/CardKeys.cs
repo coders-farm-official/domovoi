@@ -25,8 +25,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Net;
 using System.Text;
 
 namespace Domovoi.Windows.Tray
@@ -50,6 +48,7 @@ namespace Domovoi.Windows.Tray
         WrongPassword,  // the admin sign-in was refused (Detail: the server's words)
         SignInRefused,  // any other sign-in refusal (Detail: the server's words)
         Unrecoverable,  // signed in, and the server can't make a password for these files
+        NotDomovoi,     // another program answers on the dashboard's port: nothing was sent to it
     }
 
     public sealed class KeyAnswer
@@ -86,6 +85,9 @@ namespace Domovoi.Windows.Tray
         public const string Refused = "Your Domovoi server didn't accept this card's one-time pass.";
         public const string Unrecoverable = "Your Domovoi server can't recover this card's password. Prepare the card again on the dashboard.";
 
+        public const string NotDomovoi = "Another program on this PC is answering in Domovoi's place, so nothing was sent to it.";
+        public const string RestartPc = "Restart this PC, then try again.";
+
         public const string SignInOrPrepare = "Sign in as admin to fetch it, or prepare the card again on the dashboard.";
         public const string CheckRunning = "Check that Domovoi is running (its tray icon says so), then try again.";
         public const string OrType = "Or type the password the dashboard showed.";
@@ -101,6 +103,7 @@ namespace Domovoi.Windows.Tray
                 case KeyProblem.Unreachable: return Unreachable;
                 case KeyProblem.NoClaim: return NoClaim;
                 case KeyProblem.Unrecoverable: return Unrecoverable;
+                case KeyProblem.NotDomovoi: return NotDomovoi;
                 // The dashboard's sign-in shows the server's own words ("wrong password").
                 case KeyProblem.WrongPassword:
                 case KeyProblem.SignInRefused: return string.IsNullOrEmpty(a.Detail) ? "wrong password" : a.Detail;
@@ -114,6 +117,7 @@ namespace Domovoi.Windows.Tray
             {
                 case KeyProblem.Unreachable: return CheckRunning + " " + OrType;
                 case KeyProblem.Unrecoverable: return OrType;
+                case KeyProblem.NotDomovoi: return RestartPc + " " + OrType;
                 case KeyProblem.WrongPassword:
                 case KeyProblem.SignInRefused: return "Try the admin password again. " + OrType;
                 default: return SignInOrPrepare + " " + OrType;
@@ -172,6 +176,7 @@ namespace Domovoi.Windows.Tray
             Reply r = Send("POST", "/api/satellites/media/claim",
                 "{\"job_id\": " + Inv.S(claim.JobId) + ", \"secret\": " + Quote(claim.Secret) + "}", null);
             if (r == null) return KeyAnswer.Fail(KeyProblem.Unreachable);
+            if (r.Refused) return KeyAnswer.Fail(KeyProblem.NotDomovoi);
             if (r.Status == 200) return Psk(r, KeyProblem.Refused, false);
             switch (Json.Str(r.Body, "reason"))
             {
@@ -187,6 +192,7 @@ namespace Domovoi.Windows.Tray
             Reply login = Send("POST", "/api/auth/login",
                 "{\"password\": " + Quote(adminPassword) + ", \"label\": \"tray card helper\"}", null);
             if (login == null) return KeyAnswer.Fail(KeyProblem.Unreachable);
+            if (login.Refused) return KeyAnswer.Fail(KeyProblem.NotDomovoi);
             string token = null;
             if (login.Status == 200) token = Json.Str(login.Body, "token");
             else if (login.Status == 401) return KeyAnswer.Fail(KeyProblem.WrongPassword, Json.Str(login.Body, "detail"));
@@ -197,6 +203,7 @@ namespace Domovoi.Windows.Tray
                 string path = "/api/satellites/media/jobs/" + Inv.S(jobId);
                 Reply got = Send("GET", path + "/credentials", null, token);
                 if (got == null) return KeyAnswer.Fail(KeyProblem.Unreachable);
+                if (got.Refused) return KeyAnswer.Fail(KeyProblem.NotDomovoi);
                 // The build's own (not made again): the zip's userconf.txt
                 // already matches its console login.
                 if (got.Status == 200 && Json.Str(Json.Obj(got.Body, "ap"), "ssid") == ssid && Json.Bool(got.Body, "reissued") != true)
@@ -206,6 +213,7 @@ namespace Domovoi.Windows.Tray
                 // only in setup-key's answer), or no such network: ask setup-key.
                 Reply made = Send("POST", path + "/setup-key", "{\"ssid\": " + Quote(ssid) + "}", token);
                 if (made == null) return KeyAnswer.Fail(KeyProblem.Unreachable);
+                if (made.Refused) return KeyAnswer.Fail(KeyProblem.NotDomovoi);
                 if (made.Status == 200) return Psk(made, KeyProblem.Unrecoverable, Json.Bool(made.Body, "reissued") == true);
                 return KeyAnswer.Fail(KeyProblem.Unrecoverable);
             }
@@ -232,57 +240,25 @@ namespace Domovoi.Windows.Tray
         sealed class Reply
         {
             public int Status;
+            public bool Refused;    // not Domovoi: nothing was sent
             public Dictionary<string, object> Body = new Dictionary<string, object>();
         }
 
         // Null when the server didn't answer at all.
         Reply Send(string method, string path, string json, string bearer)
         {
-            try
-            {
-                var req = (HttpWebRequest)WebRequest.Create(web + path);
-                req.Method = method;
-                req.Timeout = TimeoutMs;
-                req.ReadWriteTimeout = TimeoutMs;
-                req.Proxy = null;              // straight to loopback, never through a proxy
-                req.AllowAutoRedirect = false;
-                req.Accept = "application/json";
-                req.UserAgent = "DomovoiTray";
-                // The dashboard's write guard (WEB-6) wants it on every write.
-                req.Headers["X-Requested-With"] = "DomovoiTray";
-                if (bearer != null) req.Headers[HttpRequestHeader.Authorization] = "Bearer " + bearer;
-                if (json != null)
-                {
-                    byte[] b = new UTF8Encoding(false).GetBytes(json);
-                    req.ContentType = "application/json";
-                    req.ContentLength = b.Length;
-                    using (Stream s = req.GetRequestStream()) s.Write(b, 0, b.Length);
-                }
-                HttpWebResponse resp;
-                try { resp = (HttpWebResponse)req.GetResponse(); }
-                catch (WebException e)
-                {
-                    resp = e.Response as HttpWebResponse;
-                    if (resp == null) return null;
-                }
-                using (resp)
-                using (Stream s = resp.GetResponseStream())
-                using (var rd = new StreamReader(s, Encoding.UTF8))
-                {
-                    var reply = new Reply { Status = (int)resp.StatusCode };
-                    char[] buf = new char[65536];
-                    int n = rd.ReadBlock(buf, 0, buf.Length);
-                    try { reply.Body = Json.ParseObject(new string(buf, 0, n)); }
-                    catch (FormatException) { }
-                    catch (ArgumentException) { }
-                    catch (InvalidOperationException) { }
-                    return reply;
-                }
-            }
-            catch (WebException) { return null; }
-            catch (IOException) { return null; }
-            catch (UriFormatException) { return null; }
-            catch (NotSupportedException) { return null; }
+            // The dashboard's write guard (WEB-6) wants it on every write.
+            var headers = new List<string> { "X-Requested-With", "DomovoiTray" };
+            if (bearer != null) { headers.Add("Authorization"); headers.Add("Bearer " + bearer); }
+            DoorReply r = HouseDoor.Send(method, web + path, json, headers, TimeoutMs, 64 * 1024);
+            if (r == null) return null;
+            var reply = new Reply { Status = r.Status, Refused = r.Refused };
+            if (r.Refused) return reply;
+            try { reply.Body = Json.ParseObject(r.Body) ?? reply.Body; }
+            catch (FormatException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            return reply;
         }
 
         // A JSON string.

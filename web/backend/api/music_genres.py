@@ -92,7 +92,7 @@ def musicbrainz_lookup_possible() -> bool:
     """Whether the core's MusicBrainz genre lookup can ever run here: song
     recognition on and the Internet answer not "never" (being offline for
     now is a wait, not a never)."""
-    return bool(core_settings.library_enricher_enabled) and egress.internet_allowed()
+    return bool(core_settings.library_enricher_enabled) and egress.stated_policy() != "never"
 
 
 async def _progress(s) -> tuple[int, int, int, int]:

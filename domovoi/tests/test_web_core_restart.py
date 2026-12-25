@@ -71,7 +71,7 @@ def systemd(monkeypatch):
         state["ended"].append(pid)
         return True
 
-    async def restart():
+    async def restart(**kw):
         state["restarted"] += 1
         return {"ok": True, "mode": "update", "units": ["domovoi-update.service"],
                 "delay_sec": 1.0, "error": None, "in_progress": False}

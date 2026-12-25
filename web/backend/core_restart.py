@@ -484,7 +484,8 @@ async def _restart_unanswering_core() -> dict[str, Any]:
             return {**base, "ok": False, "how": "signal",
                     "error": f"the core (pid {pid}) did not end; restart it by hand"}
         return {**base, "ok": True, "how": "signal", "error": None}
-    res = await self_restart.restart()
+    # A core that doesn't answer is started again; what it holds is on record.
+    res = await self_restart.restart(restart_anyway=True)
     return {**base, "ok": bool(res.get("ok")), "how": "sudo", "error": res.get("error"),
             "starting": bool(res.get("in_progress"))}
 

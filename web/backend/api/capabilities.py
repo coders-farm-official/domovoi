@@ -98,7 +98,7 @@ def _features() -> dict[str, bool]:
     # like the core does (domovoi/ai_features.py): false hides Chat in the
     # dashboard and the app, which treat a missing key as true (an older
     # server). Not restart-tier, unlike the flags below.
-    ai = ai_features.enabled()
+    ai = ai_features.stated_enabled()
     try:
         from domovoi.config import settings
 

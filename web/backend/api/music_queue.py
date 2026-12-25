@@ -58,7 +58,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from domovoi.room_ids import require_room_id_path
-from domovoi import guest_bans
+from domovoi import guest_bans, off_switches
 from domovoi.library_cover_version import cover_url
 from domovoi.admin_auth import (
     GUEST_BANNED_DETAIL,
@@ -125,7 +125,7 @@ def guests_may_edit() -> bool:
     live = (get_cached_snapshot() or {}).get("guest_queue_editing")
     if isinstance(live, bool):
         return live
-    return bool(core_settings.guest_queue_editing)
+    return bool(off_switches.held("guest_queue_editing", core_settings.guest_queue_editing))
 
 
 async def _guest_ban(request: Request, device_id: str | None) -> dict[str, Any] | None:
