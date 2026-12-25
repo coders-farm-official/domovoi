@@ -309,7 +309,10 @@ struct PhotosView: View {
     @ViewBuilder
     private func smallPictures(_ small: SmallPictures, _ photos: PhotosModel) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            PhotoMuted(SmallPicturesRules.line(small) + " " + SmallPicturesRules.reason(small))
+            VStack(alignment: .leading, spacing: 2) {
+                PhotoMuted(SmallPicturesRules.line(small))
+                PhotoMuted(SmallPicturesRules.reason(small))
+            }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: SmallPicturesRules.spoken(small)))
             if adminHeld && !shared {

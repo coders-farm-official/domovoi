@@ -127,7 +127,7 @@ struct FhTabsScreen: View {
             // cannot grow. The inbox, friends and lists are short.
             VStack(alignment: .leading, spacing: 12) {
                 FhHeader(status: fh?.status)
-                if let fh, let notice = fh.status?.notice {
+                if let fh, let notice = fhNoticeShown(fh.status, admin: model.admin.state, sharedScreen: model.visibility.sharedScreen) {
                     FhNoticeNote(notice: notice) { Task { await fh.dismissNotice() } }
                 }
                 if let fh {
@@ -280,7 +280,7 @@ struct FhTabContent: View {
         case .shares:
             FhSharesList(shares: fh.shares, onToast: { model.showToast($0) }) { model.navigate(.photos) }
         case .connections:
-            FhConnectionsTab(model: model, onChanged: { Task { await fh.readAll() } })
+            FhConnectionsTab(model: model, onChanged: { Task { await fh.readAll() } }, reloadKey: fh.status?.unfriendedKey)
         }
     }
 }

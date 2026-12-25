@@ -224,7 +224,7 @@ public func fhPresenceLine(_ friend: FhFriend, check: FhCheckState?, nowMs: Int6
         let fresh = FhFriend(
             id: friend.id, name: friend.name, house: friend.house, alert: friend.alert,
             verified: friend.verified, addedAt: friend.addedAt, online: result.online,
-            lastSeenAt: result.lastSeenAt, close: friend.close
+            lastSeenAt: result.lastSeenAt, close: friend.close, unconfirmed: friend.unconfirmed
         )
         return fhPresence(fresh, nowMs: nowMs)
     case nil:

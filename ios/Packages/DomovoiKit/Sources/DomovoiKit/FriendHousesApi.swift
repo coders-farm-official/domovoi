@@ -71,9 +71,21 @@ public struct FhStatus: Equatable, Sendable, Decodable {
     /// Shares waiting for an answer or arrived unseen (1.6.0), or nil from a
     /// server before photos between friend houses: no Shares tab there.
     public let sharesUnread: FhSharesUnread?
-    /// The page's one notice (a friend file closed, a friend that removed
-    /// this house), or nil.
+    /// The page's newest notice (a friend file closed, a friend that removed
+    /// this house, a friendship given up), or nil. A server with automatic
+    /// removals sends `notices` (newest first) and the same newest as
+    /// `notice`; an older one sends only `notice`. Dismissing clears them all.
     public let notice: FhNotice?
+    /// Every notice not yet dismissed, newest first (at most 10 are kept,
+    /// 20 read); empty from a server that sends only `notice`.
+    public let notices: [FhNotice]
+
+    /// A key that changes with each "unfriended" notice, wherever it sits in
+    /// the list: the friends are read again when it does. Nil without one.
+    public var unfriendedKey: String? {
+        (notices.first { $0.kind == FhNotice.unfriended } ?? notice.flatMap { $0.kind == FhNotice.unfriended ? $0 : nil })
+            .map { "\($0.at ?? "")|\($0.text)" }
+    }
 
     public init(
         status: String = "",
@@ -82,7 +94,8 @@ public struct FhStatus: Equatable, Sendable, Decodable {
         unread: Int = 0,
         changes: [FhChange]? = nil,
         sharesUnread: FhSharesUnread? = nil,
-        notice: FhNotice? = nil
+        notice: FhNotice? = nil,
+        notices: [FhNotice] = []
     ) {
         self.status = status
         self.detail = detail
@@ -90,11 +103,12 @@ public struct FhStatus: Equatable, Sendable, Decodable {
         self.unread = unread
         self.changes = changes
         self.sharesUnread = sharesUnread
-        self.notice = notice
+        self.notice = notice ?? notices.first
+        self.notices = notices
     }
 
     enum CodingKeys: String, CodingKey {
-        case status, detail, unread, changes, notice
+        case status, detail, unread, changes, notice, notices
         case houseName = "house_name"
         case sharesUnread = "shares_unread"
     }
@@ -107,8 +121,17 @@ public struct FhStatus: Equatable, Sendable, Decodable {
         unread = c.fhOptional(Int.self, .unread) ?? 0
         changes = c.fhOptional([FhMaybe<FhChange>].self, .changes).map { $0.compactMap(\.value) }
         sharesUnread = c.fhOptional(FhSharesUnread.self, .sharesUnread)
-        notice = c.fhOptional(FhNotice.self, .notice).flatMap { fhBlank($0.text) ? nil : $0 }
+        let many = (c.fhOptional([FhMaybe<FhNotice>].self, .notices) ?? []).prefix(20)
+            .compactMap(\.value).filter { !fhBlank($0.text) }
+        notices = Array(many)
+        notice = many.first ?? c.fhOptional(FhNotice.self, .notice).flatMap { fhBlank($0.text) ? nil : $0 }
     }
+}
+
+/// The notice the page shows: only while this phone holds admin and is not a
+/// shared screen (the dashboard shows it to the admin who can dismiss it).
+public func fhNoticeShown(_ status: FhStatus?, admin: AdminSession.State, sharedScreen: Bool) -> FhNotice? {
+    fhTabsFor(admin, sharedScreen: sharedScreen).contains(.connections) ? status?.notice : nil
 }
 
 /// One of the week's trust changes (`friending.recent_changes`):
@@ -169,6 +192,10 @@ public struct FhFriend: Equatable, Sendable, Decodable {
     /// A close friend (1.6.0): the house keeps an eye on them. False from a
     /// house that doesn't send it.
     public let close: Bool
+    /// Server batch 7: their house doesn't have the friendship yet, and this
+    /// house is still trying to reach it. False from a house that doesn't
+    /// send it.
+    public let unconfirmed: Bool
 
     public init(
         id: String = "",
@@ -179,7 +206,8 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         addedAt: String? = nil,
         online: Bool? = nil,
         lastSeenAt: String? = nil,
-        close: Bool = false
+        close: Bool = false,
+        unconfirmed: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -190,10 +218,11 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         self.online = online
         self.lastSeenAt = lastSeenAt
         self.close = close
+        self.unconfirmed = unconfirmed
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, house, alert, verified, online, close
+        case id, name, house, alert, verified, online, close, unconfirmed
         case addedAt = "added_at"
         case lastSeenAt = "last_seen_at"
     }
@@ -209,6 +238,7 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         online = c.fhOptional(Bool.self, .online)
         lastSeenAt = c.fhOptional(String.self, .lastSeenAt)
         close = c.fhOptional(Bool.self, .close) ?? false
+        unconfirmed = c.fhOptional(Bool.self, .unconfirmed) ?? false
     }
 }
 
