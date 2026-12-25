@@ -61,15 +61,15 @@ struct FhConnectionsTab: View {
         // A check can take minutes: it ends with the screen.
         .onDisappear { zone?.cancelChecks() }
         .onAppear {
-            if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin) }
+            if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin, personScope: model.container.personScope) }
         }
         .onChange(of: zone?.generation) { _, _ in
             // Another house: no question about the last one stays open.
             ask = nil
             blocking = nil
         }
-        .task(id: "\(live)|\(reloadKey ?? "")") {
-            if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin) }
+        .task(id: "\(live)|\(reloadKey ?? "")|\(zone?.generation ?? 0)") {
+            if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin, personScope: model.container.personScope) }
             // Signed in: read. Lapsed to kept (or out): nothing admin-only
             // stays drawn (R7-APP3-8).
             if live { await zone?.load(viaAct: false) } else { zone?.forget() }

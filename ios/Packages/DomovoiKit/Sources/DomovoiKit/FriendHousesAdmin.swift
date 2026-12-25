@@ -481,10 +481,17 @@ public final class FriendHousesAdminModel {
     private let api: FriendHousesAdminApi
     private let household: FriendHousesApi
 
-    public init(admin: AdminSession) {
+    /// With `personScope`, whose phone it is (or a shared screen) changing at
+    /// the same house also ends what was read: nothing asked under the last
+    /// person is sent for the next (the Photos pattern).
+    public init(admin: AdminSession, personScope: PersonScope? = nil) {
         self.admin = admin
         api = FriendHousesAdminApi(client: admin.client)
         household = FriendHousesApi(client: admin.client)
+        personScope?.observe(self, on: .person) { model in
+            model.generation += 1
+            model.forgetData()
+        }
     }
 
     public func load(viaAct: Bool) async {

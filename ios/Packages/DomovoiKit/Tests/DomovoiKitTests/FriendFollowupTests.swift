@@ -129,4 +129,30 @@ final class FriendFollowupTests: XCTestCase {
         XCTAssertNil(declined)
         XCTAssertNil(sent("POST", "/api/friend-houses/requests/r1/decline"))
     }
+
+    @MainActor
+    func testAPersonChangeAtTheSameHouseSendsNothingFromAnOpenQuestion() async throws {
+        let fh = FhHouse()
+        let container = await admin(fh)
+        container.personScope.update(PersonIdentity(server: server, token: "household-a"))
+        let zone = FriendHousesAdminModel(admin: container.admin, personScope: container.personScope)
+        await zone.load(viaAct: false)
+        let request = try XCTUnwrap(zone.requests?.first)
+        let friend = try XCTUnwrap(zone.friends.first)
+        let opened = zone.generation
+        fh.answer("POST", "/api/friend-houses/requests/r1/decline", "{}")
+        fh.answer("POST", "/api/friend-houses/requests/r1/accept", "{}")
+        fh.answer("POST", "/api/friend-houses/friends/f1/block", "{}")
+        container.personScope.update(PersonIdentity(server: server, token: "household-b"))
+        XCTAssertNotEqual(opened, zone.generation)
+        let declined = await zone.decline(request, expecting: opened)
+        let accepted = await zone.accept(request, name: "x", expecting: opened)
+        let blocked = await zone.block(friend, keepMessages: true, newAddress: true, expecting: opened)
+        XCTAssertNil(declined)
+        XCTAssertNil(accepted)
+        XCTAssertNil(blocked)
+        XCTAssertNil(sent("POST", "/api/friend-houses/requests/r1/decline"))
+        XCTAssertNil(sent("POST", "/api/friend-houses/requests/r1/accept"))
+        XCTAssertNil(sent("POST", "/api/friend-houses/friends/f1/block"))
+    }
 }
