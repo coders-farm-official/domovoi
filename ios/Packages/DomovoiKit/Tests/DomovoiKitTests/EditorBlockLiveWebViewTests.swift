@@ -154,6 +154,7 @@ final class EditorBlockLiveWebViewTests: XCTestCase {
             var w = new WebSocket('ws://127.0.0.1:\(port)/ws?' + tag);
             w.onopen = function () { mark('ws', 'open'); };
             w.onerror = function () { mark('ws', 'failed'); };
+            w.onclose = function (e) { mark('ws', 'closed:' + e.code); };
           } catch (e) { mark('ws', 'threw'); }
           return 1;
         }
@@ -221,18 +222,29 @@ final class EditorBlockLiveWebViewTests: XCTestCase {
         let barrier = await eval(web, "1")
         XCTAssertNotNil(barrier, "the page answers behind the install")
 
-        // a. blocked, page already loaded.
+        // a. blocked, page already loaded. The socket goes ALONE and first, so
+        // no HTTP request to the same host is in flight: whatever stops it is
+        // the rule, not the in-flight-request failure the lifted half avoids.
+        // (The positive control below shows a lone socket does connect.)
         var ran: [String: String?] = [:]
-        for channel in ["probeFetch", "probeXhr", "probeWs"] {
+        ran["probeWs"] = await eval(web, "probeWs('blocked')", within: 8)
+        try await Task.sleep(for: .seconds(2))
+        for channel in ["probeFetch", "probeXhr"] {
             ran[channel] = await eval(web, "\(channel)('blocked')", within: 8)
         }
         print("LIVEWEB blocked probes returned: \(ran)")
         XCTAssertFalse(ran.values.contains { $0 == nil }, "every probe ran: \(ran)")
         try await Task.sleep(for: .seconds(5))
         let blockedPage = await eval(web, "JSON.stringify(window.results)") ?? "(no answer)"
+        let blockedWs = await eval(web, "String(window.results.ws)") ?? "(no answer)"
+        let blockedFetch = await eval(web, "String(window.results.fetch)") ?? "(no answer)"
+        let blockedXhr = await eval(web, "String(window.results.xhr)") ?? "(no answer)"
         _ = await eval(web, "go('blocked')")
         try await Task.sleep(for: .seconds(4))
         print("LIVEWEB blocked: \(server.summary) page=\(blockedPage) navigationFailures=\(waiter.failed)")
+        XCTAssertTrue(blockedWs.hasPrefix("failed") || blockedWs.hasPrefix("closed:"), "the blocked socket failed or closed, never opened: \(blockedPage)")
+        XCTAssertEqual("failed", blockedFetch, "the blocked fetch failed, never arrived: \(blockedPage)")
+        XCTAssertEqual("failed", blockedXhr, "the blocked XHR failed, never arrived: \(blockedPage)")
         XCTAssertEqual(0, server.arrived("fetch"), "fetch")
         XCTAssertEqual(0, server.arrived("xhr"), "XMLHttpRequest")
         XCTAssertEqual(0, server.arrived("ws"), "WebSocket")
@@ -244,14 +256,14 @@ final class EditorBlockLiveWebViewTests: XCTestCase {
         let after = await eval(web, "1")
         XCTAssertNotNil(after, "the page still answers after the rule is lifted")
         // Fetch and XHR first, and let their responses finish before the
-        // socket opens. A WebSocket opened while an HTTP request to the same
-        // host and port is still in flight fails at once (readyState 3, close
-        // 1006) without ever reaching the listener. That is true with no rule
-        // list at all on macOS 26's WebKit, so it says nothing about the lift.
+        // socket opens. Observed on macOS 26 (PR #320): a WebSocket opened while
+        // an HTTP request to the same host and port is still in flight fails at
+        // once (readyState 3, close code 1006) without reaching the listener,
+        // with no rule list at all, so it says nothing about the lift.
         for channel in ["probeFetch", "probeXhr"] { _ = await eval(web, "\(channel)('open')", within: 8) }
         await waitUntil(15) { server.arrived("fetch") >= 1 && server.arrived("xhr") >= 1 }
         for _ in 0..<150 {
-            let done = await eval(web, "window.results.fetch === 'arrived' && window.results.xhr === 'arrived'")
+            let done = await eval(web, "window.results.fetch === 'arrived' && window.results.xhr === 'arrived'", within: 2)
             if done == "1" || done == "true" { break }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -266,5 +278,39 @@ final class EditorBlockLiveWebViewTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(server.arrived("xhr"), 1, "XMLHttpRequest arrives once lifted")
         XCTAssertGreaterThanOrEqual(server.arrived("ws"), 1, "WebSocket arrives once lifted")
         XCTAssertGreaterThanOrEqual(server.arrived("nav"), 1, "navigation arrives once lifted")
+    }
+
+    /// Positive control for the blocked half: with NO rule list, a lone
+    /// WebSocket probed the same way reaches the listener, so the blocked
+    /// half's 0 is the rule and not the socket failing on its own.
+    func testALoneWebSocketReachesTheListenerWithNoRuleList() async throws {
+        let server = Listener()
+        let port = try await server.start()
+        defer { server.stop() }
+        let configuration = WKWebViewConfiguration()
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: configuration)
+        #if canImport(UIKit)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        window.addSubview(web)
+        window.makeKeyAndVisible()
+        #else
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 480),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView?.addSubview(web)
+        window.makeKeyAndOrderFront(nil)
+        #endif
+        withExtendedLifetime(window) {}
+        let waiter = LoadWaiter()
+        web.navigationDelegate = waiter
+        await withCheckedContinuation { continuation in
+            waiter.finished = continuation
+            web.loadHTMLString(page(port: port), baseURL: URL(string: "http://127.0.0.1:\(port)")!)
+        }
+        _ = await eval(web, "probeWs('blocked')", within: 8)
+        await waitUntil(15) { server.arrived("ws") >= 1 }
+        print("LIVEWEB control: \(server.summary)")
+        XCTAssertEqual(1, server.arrived("ws"), "a lone WebSocket reaches the listener with no rule list")
     }
 }
