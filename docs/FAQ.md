@@ -465,7 +465,7 @@ friend, with its limit set to the number it had.
 
 If you accepted their request and their house never confirmed it, yours gives
 it up after a while and says so on the Friend Houses page. If the other house
-has not confirmed and can't be found for 14 days while yours is working, yours
+has not confirmed and can't be found for 14 days in a row while yours is working, yours
 stops listing it and tells you; ask again when they're back. A house that has
 confirmed the friendship is never dropped this way, however long it is off.
 

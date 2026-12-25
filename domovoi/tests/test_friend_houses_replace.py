@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -462,19 +463,22 @@ async def _accepted(house, monkeypatch, fails: type[Exception]) -> tuple[fid.Hou
 async def _runs() -> dict:
     """kind -> (days, tries)."""
     stored = (await _rows("SELECT give_up_runs FROM friend_houses_friends"))[0][0]
-    return {kind: (v[0], v[1]) for kind, v in fr._runs(stored).items()}
+    return {kind: (v[0], v[1]) for kind, v in fr._runs(stored).items() if kind in fr._RUN_KINDS}
 
 
-async def _store_runs(runs: dict) -> None:
+async def _store_runs(runs: object) -> None:
     async with fr._db() as s:
         await s.execute(text("UPDATE friend_houses_friends SET give_up_runs = CAST(:r AS jsonb)"),
                         {"r": json.dumps(runs)})
 
 
-async def _next_day() -> None:
-    """What was counted was counted before today."""
+async def _next_day(days: int = 1) -> None:
+    """Everything stored happened ``days`` earlier."""
+    def back(day: str) -> str:
+        return (date.fromisoformat(day) - timedelta(days=days)).isoformat()
+
     stored = fr._runs((await _rows("SELECT give_up_runs FROM friend_houses_friends"))[0][0])
-    await _store_runs({kind: [v[0], v[1], "2000-01-01"] for kind, v in stored.items()})
+    await _store_runs({k: back(v) if isinstance(v, str) else [v[0], v[1], back(v[2])] for k, v in stored.items()})
 
 
 def _tor_proven(monkeypatch) -> None:
@@ -538,7 +542,7 @@ async def test_a_house_off_every_night_still_counts_its_refusals(house, monkeypa
     await fr.deliver_pending()
     _fail(monkeypatch, fc.Gone)  # the night
     await fr.deliver_pending()
-    assert await _runs() == {"refused": (1, 1), "silent": (1, 1)}
+    assert await _runs() == {"refused": (1, 1)}  # a day it refused isn't a silent one
     await _next_day()
     _fail(monkeypatch, fs.AcceptRefused)
     await fr.deliver_pending()
@@ -546,10 +550,83 @@ async def test_a_house_off_every_night_still_counts_its_refusals(house, monkeypa
 
 
 @requires_db
+async def test_found_by_day_and_gone_by_night_is_never_given_up(house, monkeypatch) -> None:
+    """The docs' "can't be found for 14 days": nights with no descriptor add
+    nothing while days find the house, however the day's try then fails."""
+    _, friend = await _accepted(house, monkeypatch, fc.Gone)
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_DAYS", 2)
+    monkeypatch.setattr(fr, "GIVE_UP_SILENT_TRIES", 1)
+
+    async def through_then_nothing(*_a, **_k):
+        fc._REACHED[_a_key[0]] = time.monotonic()
+        raise fs.SessionRefused("no answer in time")
+
+    _a_key = [(await _rows("SELECT house_key FROM friend_houses_friends"))[0][0]]
+    monkeypatch.setattr(fc, "_REACHED", {})
+    for _ in range(4):
+        _fail(monkeypatch, fc.Gone)  # the night before
+        await fr.deliver_pending()
+        monkeypatch.setattr(fc, "open_session", through_then_nothing)
+        await fr.deliver_pending()
+        _fail(monkeypatch, fc.Gone)  # that evening
+        await fr.deliver_pending()
+        assert await _runs() == {}
+        await _next_day()
+    assert await _friend_ids() == [friend]
+
+
+@requires_db
+async def test_only_days_in_a_row_add_up(house, monkeypatch) -> None:
+    await _accepted(house, monkeypatch, fc.Gone)
+    await fr.deliver_pending()
+    await _next_day()
+    await fr.deliver_pending()
+    assert await _runs() == {"silent": (2, 2)}
+    await _next_day(2)  # a day with no countable try
+    await fr.deliver_pending()
+    assert await _runs() == {"silent": (1, 1)}
+
+
+def test_a_clock_stepping_back_and_forth_counts_each_day_once() -> None:
+    runs: dict = {}
+    first = date(2026, 12, 24)
+    for n in range(20):
+        fr._count(runs, "silent", first + timedelta(days=n % 2))
+    assert runs["silent"][0] == 2
+    for n in range(20):  # or jumping further: nothing adds up
+        fr._count(runs, "refused", first + timedelta(days=10 * (n % 2)))
+    assert runs["refused"][0] == 1
+
+
+BAD_RUNS = ['"x"', '[1, 2]', '5', 'true', '{"silent": [1, 2]}', '{"other": [99, 999, "2026-01-01"]}',
+            '{"silent": {"days": 99}}', '{"silent": [99, 999, 5]}', '{"silent": [99, 999, "soon"]}',
+            '{"silent": [1e30, 999, "2026-01-01"]}', '{"silent": [99, 100000000000000000000, "2026-01-01"]}',
+            '{"silent": [true, 999, "2026-01-01"]}', '{"there": [1]}', '{"silent": [[99], 999, "2026-01-01"]}',
+            '{"refused": [99, 999, "2026-01-01"], "silent": "x"}']
+
+
+@pytest.mark.parametrize("stored", BAD_RUNS)
+def test_a_damaged_count_reads_as_empty(stored) -> None:
+    assert fr._runs(json.loads(stored)) == {}
+
+
+@requires_db
+@pytest.mark.parametrize("stored", ['"x"', '[1, 2]', '{"other": [99, 999, "2026-01-01"]}'])
+async def test_a_damaged_count_never_stops_the_pass(house, monkeypatch, stored) -> None:
+    a, friend = await _accepted(house, monkeypatch, fc.Gone)
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET give_up_runs = CAST(:r AS jsonb)"), {"r": stored})
+    assert await fr.give_up(a.house_key) is False
+    await fr.deliver_pending()
+    assert await _runs() == {"silent": (1, 1)} and await _friend_ids() == [friend]
+
+
+@requires_db
 async def test_a_confirmation_between_the_decision_and_the_removal_wins(house, monkeypatch, meanwhile) -> None:
     """L1."""
     a, friend = await _accepted(house, monkeypatch, fc.Gone)
-    await _store_runs({"refused": [99, 999, "2000-01-01"]})
+    today = (await _rows("SELECT CAST(now() AS date)"))[0][0].isoformat()
+    await _store_runs({"refused": [99, 999, today]})
 
     async def they_confirm() -> None:
         await fr.confirmed(a.house_key)
@@ -567,10 +644,11 @@ async def test_a_new_request_from_them_is_never_given_up_over(house, monkeypatch
     a, friend = await _accepted(house, monkeypatch, fc.Gone)
     await fr.deliver_pending()
     second = await fr.make_invite()
-    await _store_runs({"silent": [99, 999, "2000-01-01"]})
+    today = (await _rows("SELECT CAST(now() AS date)"))[0][0].isoformat()
+    await _store_runs({"silent": [99, 999, today]})
     await fr.on_request(_request_event(second["id"], a, code="222222"))
     assert await _runs() == {}
-    await _store_runs({"orphan": [99, 999, "2000-01-01"]})
+    await _store_runs({"orphan": [99, 999, today]})
     await fr.deliver_pending()
     assert await _friend_ids() == [friend]
     assert [(r["state"], r["code"]) for r in await fr.list_requests()] == [("waiting", "222222")]

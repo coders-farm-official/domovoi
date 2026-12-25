@@ -143,7 +143,8 @@ same socket (an apology after "Just a moment." may start again inside the one
 response, which one `response_end` closes), however the reply ends: finished, talked
 over, cancelled by a new capture or a timer, a voice that failed part-way, or
 any other error (then `interrupted: true`, sometimes after an `error`). While
-a response is open the server sends `reply_beat`; one whose audio has stopped
+a response is open the server sends `reply_beat` (`ready.features` lists
+`reply_beat`); one whose audio has stopped
 for longer than a turn may ever take (about ten minutes) is given up and
 ended. Only a dead socket ends a response without the frame.
 

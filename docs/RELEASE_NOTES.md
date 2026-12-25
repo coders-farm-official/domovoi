@@ -17,6 +17,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   an older server) goes back to listening by itself and notes it under the
   room's **Last problem**. A satellite gets this with **Upgrade satellite**.
 
+* **Setting up a new house now asks your name.** After the admin password, <!-- manual: people -->
+  **What's your name?** makes you a profile and makes that browser yours
+  (**Not now** skips it). An "add me" request approved earlier can no longer
+  undo what a signed-in admin chose since, and a signed-in admin is no longer
+  told to ask an admin.
+
 * **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
   this browser?**, a signed-in admin who typed their name could be told the
   browser "can't prove which it is" and to sign in as admin, which they had.
@@ -67,13 +73,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   once; it used to need a restart.
 * **A friend who never finished connecting is dropped after two weeks away.** <!-- manual: talk -->
   If their house hasn't confirmed the friendship and can't be found for more
-  than 14 days while yours is working, it comes off your friends with a note.
+  than 14 days in a row while yours is working, it comes off your friends with a note.
   You can simply ask them again when they're back, with a new friend file.
 
 * **Friendships that were never completed are cleared up.** If you accept a <!-- manual: talk -->
   request the other house has since taken back, or that expired, your house
-  notices (their house no longer lets yours in on 3 different days, or there
-  is no trace of it on 14, counting only days your house was on and its
+  notices (their house no longer lets yours in 3 days in a row, or there is
+  no trace of it for 14 in a row, counting only days your house was on and its
   connection worked), takes them off your friends and says why. A new request from them is never removed by this,
   or by an old "removed you" message that arrives late. Declining a second request
   from a house you accepted but never heard from removes them too. **Block**

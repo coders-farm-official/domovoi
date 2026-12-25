@@ -4653,13 +4653,14 @@ accept it any more. A request that has expired is the same: a late accept is
 neither taken nor acknowledged. A house that had already pressed **Accept**
 listed this one, and finds out from its own side. It gives the friendship up
 only when the other house's onion no longer opens to it, or that house answers
-"no", on 3 separate days (50 tries), or when there is no trace of that house's
-onion on 14 separate days (200 tries) while this house's Tor is shown to be
+"no", on 3 days in a row (50 tries), or when there is no trace of that house's
+onion on 14 days in a row (200 tries) while this house's Tor is shown to be
 working. In plain words: **if the other house has not confirmed and can't be
-found for 14 days while yours is working, yours stops listing it and tells
+found for 14 days in a row while yours is working, yours stops listing it and tells
 you; ask again when they're back.** A house that was just switched off counts
 for nothing for the first few hours; once its address has dropped out of Tor
-it counts toward those 14 days. Only days this house was on and trying count;
+it counts toward those 14 days. A day on which that house could be reached at
+all starts the count again. Only days this house was on and trying count;
 its own failures, a dropped connection and time it was off count for nothing,
 and a house that has been heard from since accepting, or that has a request
 waiting, is never given up. It then stops listing the other house, tells its
