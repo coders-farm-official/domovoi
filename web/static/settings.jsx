@@ -1459,7 +1459,8 @@ const satAllLine = (item) => {
 const SAT_ALL_HELD = {
   moving: 'The house is being updated. The satellites can be upgraded when that is done.',
   tray: 'The computer is updating Domovoi. The satellites can be upgraded when that is done.',
-  host_step: 'Finish the Windows or Mac part of the update first (or withdraw it above), then upgrade the satellites.',
+  host_step: 'The Windows or Mac part of the update is waiting or under way. The satellites can be upgraded '
+    + 'when it is done; if nothing has started yet, you can withdraw it above.',
   host_update: 'Waiting for the Windows or Mac part of the update. The satellites are upgraded once it is done.',
 };
 

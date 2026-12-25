@@ -807,10 +807,24 @@ def test_a_claimed_step_counts_as_running_until_it_is_answered(monkeypatch) -> N
     assert windows_side.step_running() is True
     windows_side.record_result({"outcome": "ok", "request_id": req["id"], "claim": token}, None)
     assert windows_side.step_running() is False
+    windows_side.record_result({"outcome": "ok"}, None)  # the tray menu's own run
+    assert windows_side.step_running() is False
     req, _ = windows_side.make_request(on_this_pc=True)
     windows_side.claim_request(req["id"])
     t[0] += windows_side.STEP_RUNNING_MAX_SEC + 1
     assert windows_side.step_running() is False          # that tray is gone
+
+
+def test_a_new_windows_side_with_no_setup_outcome_yet_is_at_work(monkeypatch) -> None:
+    t = 1_800_000_000.0
+    monkeypatch.setattr(windows_side, "_now", lambda: t)
+    side = {"version": "1.6.2", "written_at": windows_side._iso(t - 60), "setup": {"version": "1.6.1"}}
+    monkeypatch.setattr(windows_side, "read_side", lambda: side)
+    assert windows_side.setup_at_work() is True
+    side["setup"] = {"version": "1.6.2"}
+    assert windows_side.setup_at_work() is False
+    side["setup"], side["written_at"] = {"version": "1.6.1"}, windows_side._iso(t - 4 * 3600)
+    assert windows_side.setup_at_work() is False
 
 
 @pytest.mark.asyncio

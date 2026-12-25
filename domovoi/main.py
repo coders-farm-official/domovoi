@@ -4935,7 +4935,12 @@ async def admin_windows_request(body: _WindowsRequestBody) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail=_MAC_WHY_NOT.get(why, "there is nothing to update on the Mac"))
         why = st.get("why_not") or "no_windows_side"
         raise HTTPException(status_code=409, detail=_WINDOWS_WHY_NOT.get(why, "there is nothing to update on the PC"))
-    req, joined = await asyncio.to_thread(windows_side.make_request, body.on_this_pc, body.after_linux)
+    try:        # Setup restarts the house: never under a satellite mid-upgrade.
+        async with _update_all().house_moving():
+            req, joined = await asyncio.to_thread(
+                windows_side.make_request, body.on_this_pc, body.after_linux)
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     return {"ok": True, "request": req, "joined": joined, "tray": windows_side.tray_seen()}
 
 

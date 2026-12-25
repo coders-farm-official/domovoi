@@ -242,5 +242,5 @@ def test_stop_is_offered_while_running_and_says_what_it_does(driven) -> None:
 def test_no_button_while_the_windows_part_is_still_to_do(driven) -> None:
     o = driven["held"]
     assert "Upgrade all satellites" not in o["buttons"]
-    assert "Finish the Windows or Mac part" in o["card"]
+    assert "The Windows or Mac part of the update is waiting" in o["card"]
 

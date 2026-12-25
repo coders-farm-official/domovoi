@@ -1035,6 +1035,7 @@ async def test_what_the_windows_part_says(monkeypatch, card, want) -> None:
     monkeypatch.setattr(windows_side, "read_host_side", lambda: {"kind": "windows"})
     monkeypatch.setattr(windows_side, "card_state", state)
     monkeypatch.setattr(windows_side, "step_running", lambda: False)
+    monkeypatch.setattr(windows_side, "setup_at_work", lambda: False)
     assert await ua.host_half(ua._now_iso()) == want
     if card.get("present") and want is None:        # Setup still at work
         monkeypatch.setattr(windows_side, "step_running", lambda: True)
@@ -1104,4 +1105,64 @@ async def test_the_tray_sees_an_upgrade_under_way(monkeypatch, state, age, want)
 
     monkeypatch.setattr(ua, "_db_load", load)
     assert await ua.mid_upgrade_elsewhere() is want
+
+
+async def test_a_bad_version_stops_even_when_every_satellite_failed_before() -> None:
+    house = _House("attic", "den", "hall")
+    house.stored = {"failed": ["attic", "den", "hall"]}
+    house.comes_back.update(attic="rolled_back", den="rolled_back", hall="rolled_back")
+    m = house.manager()
+    await m.start()
+    assert (await _finish(m))["stop_reason"] == "stopped_after_failures"
+    assert house.asked == ["attic", "den"]
+
+
+async def test_a_pull_that_lands_during_the_last_look_is_not_raced() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    looks = []
+
+    async def holdoff():
+        looks.append(1)
+        if len(looks) == 4:                 # start, loop, loop, the last look
+            m._moving += 1
+            asyncio.get_running_loop().call_later(0.05, lambda: setattr(m, "_moving", 0))
+        return None
+
+    m.holdoff = holdoff
+    asked_while_moving = []
+    real = house.upgrade
+
+    async def upgrade(sid, expect=None):
+        asked_while_moving.append(m._moving)
+        return await real(sid, expect)
+
+    m._upgrade = upgrade
+    await m.start()
+    await _finish(m)
+    assert asked_while_moving == [0]
+
+
+async def test_a_git_that_raises_after_an_update_keeps_the_choice() -> None:
+    house = _House("kitchen")
+    house.stored = _waiting_choice()
+    m = house.manager()
+    calls = []
+
+    async def verdict(target):
+        calls.append(1)
+        if len(calls) == 1:
+            raise TimeoutError("git")
+        return "go"
+
+    real = m.load_rows
+
+    async def rows():
+        if len(calls) == 2:
+            raise TimeoutError("git")
+        return await real()
+
+    m.verdict, m.load_rows = verdict, rows
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == ["kitchen"]
 

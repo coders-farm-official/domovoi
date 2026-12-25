@@ -673,6 +673,10 @@ def record_result(body: dict, target_tag: str | None, host: str = "windows") -> 
         "after_linux": bool(req["after_linux"]) if answered else (rid is None and body.get("after_linux") is True),
     }
     _write_json("result.json", doc)
+    if claimed:
+        # Kept (a repeated report still proves itself), marked answered: a
+        # later result for no request mustn't make it look unanswered.
+        _write_json(f"claim-{rid}.json", {**(_read_json(f"claim-{rid}.json") or {}), "answered": True})
     if req is not None and claimed and rid == req["id"]:
         clear_request()
     if outcome == "no_signed_setup" and target_tag and claimed:
@@ -743,7 +747,24 @@ def core_boot_sha() -> str | None:
 
 
 #: A claimed step with no answer for this long is a tray that went away.
-STEP_RUNNING_MAX_SEC = 30 * 60
+STEP_RUNNING_MAX_SEC = 60 * 60
+#: How long a new Windows side may take to say how its Setup went.
+SETUP_AT_WORK_MAX_SEC = 3 * 3600
+
+
+def setup_at_work() -> bool:
+    """Whether a newer DomovoiHost has reported itself but not yet how its
+    Setup's bring-up went (``setup`` still names the version before it):
+    true however Setup was started. Root's file, so nothing local fakes it."""
+    side = read_side()
+    setup = (side or {}).get("setup")
+    if not setup or not setup.get("version") or setup["version"] == side["version"]:
+        return False
+    try:
+        written = datetime.fromisoformat(str(side.get("written_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return 0 <= _now() - written.timestamp() < SETUP_AT_WORK_MAX_SEC
 
 
 def step_running() -> bool:
@@ -753,8 +774,11 @@ def step_running() -> bool:
     answered = (_read_json("result.json") or {}).get("request_id")
     for claim in d.glob("claim-*.json") if d.is_dir() else ():
         rid = claim.name[len("claim-"):-len(".json")]
+        doc = _read_json(claim.name) or {}
+        if doc.get("answered"):
+            continue
         try:
-            at = datetime.fromisoformat(str((_read_json(claim.name) or {}).get("at")).replace("Z", "+00:00"))
+            at = datetime.fromisoformat(str(doc.get("at")).replace("Z", "+00:00"))
         except ValueError:
             continue
         if rid != answered and 0 <= _now() - at.timestamp() < STEP_RUNNING_MAX_SEC:
