@@ -647,6 +647,22 @@ async def test_a_queued_notice_waits_while_this_house_asks_again(house, monkeypa
 
 
 @requires_db
+async def test_a_full_house_can_still_accept_a_house_it_already_lists(house, monkeypatch) -> None:
+    """Accepting an "again" request adds nobody."""
+    b, old, request_id = await _half_friends(house)
+
+    async def one(_s):
+        return 1
+
+    monkeypatch.setattr(store, "friend_max", one)
+    async with fr._db() as s:
+        assert await store.is_full(s) is True
+    assert [r["again"] for r in await fr.list_requests() if r["id"] == request_id] == [True]
+    new = (await fr.accept(request_id, local_name="Patels"))["friend_id"]
+    assert await _friend_ids() == [new] and new != old
+
+
+@requires_db
 async def test_a_request_kept_past_a_removal_still_uses_up_its_friend_file(house, monkeypatch) -> None:
     """L1: a repeat request leaves its file open; accepting it closes it,
     also when the old friendship has gone meanwhile."""

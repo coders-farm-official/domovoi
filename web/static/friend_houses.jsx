@@ -690,7 +690,7 @@ const FhIncoming = ({ req, fire, onChanged, full }) => {
         <label htmlFor={`fh-accept-${req.id}`} style={{ fontSize: 13 }}>What do you call them?</label>
         <input id={`fh-accept-${req.id}`} value={name} maxLength={FH_NAME_MAX} disabled={busy} autoComplete="off"
                style={{ ...fhFieldStyle, flex: '1 1 160px' }} onChange={(e) => setName(e.target.value)}/>
-        <Button variant="primary" icon="check" disabled={busy || full || !name.trim()} onClick={accept}>Accept</Button>
+        <Button variant="primary" icon="check" disabled={busy || (full && !req.again) || !name.trim()} onClick={accept}>Accept</Button>
         <Button icon="x" disabled={busy} onClick={() => setConfirm(true)}>Decline</Button>
       </div>
       <DeleteConfirmDialog open={confirm} title="Decline this request?" icon="x" confirmLabel="Decline" busy={busy}

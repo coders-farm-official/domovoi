@@ -463,6 +463,26 @@ def test_the_page_says_when_a_listed_house_asks_again(again) -> None:
     assert ("Accept to complete it" in got) is again, got
 
 
+@pytest.mark.parametrize("again", [True, False])
+def test_at_the_limit_only_a_house_already_listed_can_be_accepted(again) -> None:
+    node = shutil.which("node")
+    assert node, "node is required to drive the page"
+    req = {"id": "r1", "their_name": "The Smiths", "fingerprint": "abcd", "again": again}
+    script = """
+const accept = (e) => e.type === 'button'
+  && (e.text === 'Accept' || (Array.isArray(e.props.children) && e.props.children.includes('Accept')));
+h.render();
+return { disabled: !!h.find(accept).props.disabled };
+"""
+    sc = {"files": ["web/static/components.jsx", "web/static/friend_houses.jsx"],
+          "component": (_AGAIN % json.dumps(req)).replace("full: false", "full: true"), "script": script}
+    out = subprocess.run([node, str(Path(__file__).with_name("jsx_interact_harness.js")), str(REPO_ROOT),
+                          json.dumps({"s": sc})], capture_output=True, text=True, encoding="utf-8",
+                         timeout=120, check=True)
+    got = json.loads(out.stdout)["s"]
+    assert got == {"disabled": not again}, got
+
+
 _CARD = """(() => function Wrap() { return React.createElement(FhFriend,
   { friend: %s, quiet: null, fire: () => {}, onChanged: () => {}, onMessage: () => {}, onShare: () => {},
     explainer: null, closeFull: false }); })()"""
