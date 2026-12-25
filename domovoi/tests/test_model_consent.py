@@ -186,6 +186,32 @@ def test_a_library_question_waits_for_the_first_answer(monkeypatch) -> None:
     assert model_place.library_ok("qa")
 
 
+@pytest.mark.parametrize(("body", "missing"), [
+    (b'{"error": "model \'x\' not found"}', True), (b"404 page not found", False), (b'{"detail": "no"}', False),
+])
+def test_only_ollamas_own_404_means_no_such_model(body, missing) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        answer = model_place.ask_ollama(f"http://127.0.0.1:{server.server_address[1]}", "x")
+        assert (answer == model_place.MISSING) is missing and (answer is None) is not missing
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.mark.parametrize("drip", [True, False])
 def test_the_question_to_ollama_is_bounded(monkeypatch, drip) -> None:
     class Handler(BaseHTTPRequestHandler):

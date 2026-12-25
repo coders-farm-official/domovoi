@@ -8427,16 +8427,19 @@ class StreamSession:
         pending = ""           # delta buffer not yet a full sentence
         started = False        # have we emitted response_start yet?
         interrupted = False     # barge-in mid-stream → response_end interrupted
-        # Asked on every turn: the agent keeps the model it was made with.
-        refusal = await model_place.chat_voice_refusal()
-
-        async def _refused() -> Any:
-            yield refusal
+        async def _replies() -> Any:
+            # Asked on every turn: the agent keeps the model it was made
+            # with. Inside the stream, so a barge-in while it is asked ends
+            # the turn like any other.
+            refusal = await model_place.chat_voice_refusal()
+            if refusal is not None:
+                yield refusal
+                return
+            async for piece in client.chat_stream(agent_id=agent_id, user_text=user_text):
+                yield piece
 
         try:
-            async for delta in (
-                client.chat_stream(agent_id=agent_id, user_text=user_text) if refusal is None else _refused()
-            ):
+            async for delta in _replies():
                 if not delta:
                     continue
                 full_parts.append(delta)

@@ -25,6 +25,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import os
 import socket
 import threading
 import time
@@ -118,9 +119,10 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
         with httpx.Client(timeout=_PROBE_TIMEOUT_SEC, trust_env=False, follow_redirects=False) as client:
             with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
                                headers={"Accept-Encoding": "identity"}) as response:
-                if response.status_code == 404:
-                    return MISSING
-                if response.status_code != 200:
+                # Ollama's own "model 'x' not found"; another server's bare
+                # 404 (no such route) says nothing about the model.
+                missing = response.status_code == 404
+                if response.status_code != 200 and not missing:
                     return None
                 body = b""
                 for piece in response.iter_raw():
@@ -128,6 +130,9 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
                     if len(body) > _PROBE_MAX_BYTES or time.monotonic() > deadline:
                         return None
         payload = json.loads(body)
+        if missing:
+            said = payload.get("error") if isinstance(payload, dict) else None
+            return MISSING if "not found" in str(said or "").lower() else None
     except Exception as e:  # noqa: BLE001 — unknown
         log.debug("couldn't ask what %s is: %s", model, type(e).__name__)
         return None
@@ -409,7 +414,8 @@ def config_consent(changes: dict, confirmed: bool) -> tuple[dict[str, str], list
 
     fields = {"ollama_model": "qa", "ollama_tool_model": "tool", "ollama_vision_model": "vision"}
     # The address as the next restart reads it: a saved one isn't live yet.
-    saved_url = str(get_value("ollama_url") or settings.ollama_url or "")
+    in_env = next((v for k, v in os.environ.items() if k.upper() == "OLLAMA_URL"), None)
+    saved_url = str(in_env or get_value("ollama_url") or settings.ollama_url or "")
     new_url = changes.get("ollama_url")
     url = str(new_url) if new_url is not None else None
     refused: dict[str, str] = {}
