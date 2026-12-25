@@ -984,7 +984,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     @Volatile private var captureMark = 0
 
     private fun listenLoop() {
-        val mic = RoomMic(muted = { muted }, onOpenChanged = { open -> update { it.copy(micOpen = open) } })
+        val mic = RoomMic(muted = { muted }, onOpenChanged = { open -> update { it.copy(micOpen = open) } }, mutes = { gate.mutes })
         val frame = ShortArray(RoomProtocol.FRAME_SAMPLES)
         var ears: Ears? = null
         try {

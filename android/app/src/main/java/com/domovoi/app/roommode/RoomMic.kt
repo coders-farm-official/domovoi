@@ -24,11 +24,18 @@ import com.domovoi.app.assistant.AudioSource
  * [open] refuses while muted. [onOpenChanged] hears every open and close,
  * which is what the screen's mic chip shows (it never says "mic off" while
  * a recorder is open).
+ *
+ * A Mute undone before the next [read] (a slow step, a full buffer) leaves
+ * what was said meanwhile in the recorder: [mutes] moving opens a fresh one,
+ * so none of it is ever read.
  */
 class RoomMic(
     private val muted: () -> Boolean = { false },
     private val onOpenChanged: (Boolean) -> Unit = {},
+    /** [MicSendGate.mutes]. */
+    private val mutes: () -> Int = { 0 },
 ) {
+    private var openedAtMutes = 0
     private var source: AudioSource? = null
     private var aec: AcousticEchoCanceler? = null
     private var zeroFrames = 0
@@ -43,6 +50,8 @@ class RoomMic(
 
     fun open(call: Boolean) {
         close()
+        // Before the muted check: a Mute between the two is still seen.
+        openedAtMutes = mutes()
         if (muted()) return
         val feed = RoomTestHooks.feed
         val mic = feed ?: AndroidMic(
@@ -64,6 +73,13 @@ class RoomMic(
         if (muted()) {
             close()
             return MUTED
+        }
+        val call = openAs
+        if (call != null && openedAtMutes != mutes()) {
+            // Muted and unmuted since it opened: drop what it buffered.
+            // No fresh recorder is still MUTED, never "the mic failed",
+            // which would end a capture as if nobody had muted it.
+            if (runCatching { open(call) }.isFailure || source == null) return MUTED
         }
         val s = source ?: return -1
         var got = 0
