@@ -1063,6 +1063,13 @@ ROOM_PHONE_BOARDS: frozenset[str] = frozenset({"android_room", "ios_room"})
 # the call's, and the capture is over — for a device that always ends its
 # captures with utterance_end (a gap shorter than this is the link).
 QUIET_CAPTURE_OVER_SEC = 6.0
+# After a device cancels or mutes a capture, frames it had already queued can
+# still arrive; in a call they would fall through to the relay and be heard in
+# the other room. That much of its audio is dropped: 0.3 s (ten 30 ms frames)
+# of 16 kHz mono 16-bit. Counted in audio, not wall time, so a stalled link
+# can't outlast it, and each cancel costs at most this much call audio (plus
+# the rest of the frame that crosses the line).
+CANCELLED_TAIL_BYTES = 9600
 
 # When a room can take an out-of-turn announcement (a timer or reminder
 # going off elsewhere, domovoi/timer_delivery.py): StreamSession.
@@ -2411,6 +2418,9 @@ class StreamSession:
         # Only for a satellite whose hello declared `dropin_ready`.
         self._dropin_awaiting_ready: bool = False
         self._dropin_ready_task: asyncio.Task[None] | None = None
+        # Audio still to be dropped after a cancelled or muted capture
+        # (CANCELLED_TAIL_BYTES).
+        self._cancelled_tail_bytes = 0
         # The `utt` of a follow-up capture a drop-in took the mic from
         # (`_drop_followup_capture`; "?" when it had none): its late
         # utterance_end gets an empty reply instead of a turn.
@@ -2917,6 +2927,11 @@ class StreamSession:
                 self._tail_until = None
                 await self._on_audio(data)
                 return
+        # The last frames of a capture the device cancelled or muted: not
+        # for the other room of a call (nor anyone else).
+        if self._cancelled_tail_bytes > 0 and not self.utterance_active:
+            self._cancelled_tail_bytes -= len(data)
+            return
         # ── Drop-in relay (Feature 4) ───────────────────────────────
         # While paired AND not capturing a command utterance, every raw
         # mic frame is forwarded verbatim to the peer room's socket — no
@@ -4936,14 +4951,21 @@ class StreamSession:
             return
         if t == "quiet_end":
             self._call_swallow_until = 0.0
+            if ctrl.get("reason") in ("muted", "call"):
+                self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
             return
         if t == "capture_cancel":
+            # Every form, whatever it turns out to end: audio behind it is
+            # from before the cancel.
+            self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
             if self.abilities.allows(wake_claims.ABILITY):
                 await self._on_capture_cancel(ctrl)
             return
         if t == "utterance_start":
             self._wake_ack_over()  # its wake sound is over
+            # Frames arrive in order: nothing older can follow this.
+            self._cancelled_tail_bytes = 0
             self._tail_until = 0.0
             self._hang_up_only = False
             self._dup_capture = False
@@ -5390,6 +5412,7 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
+            self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
             if self._dup_capture:
                 # Another device's turn: dropped, with no apology over it.
                 self._dup_capture = False
