@@ -297,6 +297,7 @@
           "health",
           "log_push",
           "problem_report",
+          "hang_up_while_opening",
           "reply_beat"
         ]
       },
@@ -527,6 +528,7 @@
           "health",
           "log_push",
           "problem_report",
+          "hang_up_while_opening",
           "reply_beat",
           "mic_dsp"
         ]
@@ -770,6 +772,7 @@
           "health",
           "log_push",
           "problem_report",
+          "hang_up_while_opening",
           "reply_beat"
         ]
       },
@@ -1017,6 +1020,7 @@
           "health",
           "log_push",
           "problem_report",
+          "hang_up_while_opening",
           "reply_beat"
         ]
       },
@@ -1254,6 +1258,7 @@
           "health",
           "log_push",
           "problem_report",
+          "hang_up_while_opening",
           "reply_beat",
           "room_display"
         ],

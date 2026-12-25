@@ -31,6 +31,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from domovoi import music_groups
+from domovoi.feature_flags import room_features
 from domovoi import room_display as rd
 from domovoi import satellite_abilities as sa
 from domovoi.clients import mpd as mpd_module

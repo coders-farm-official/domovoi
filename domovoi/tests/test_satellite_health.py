@@ -472,7 +472,7 @@ def test_ready_lists_health_and_log_push_only_to_an_authenticated_session():
     assert "log_push" not in tokenless._ready_features()
     assert "music_failed" in tokenless._ready_features()
     assert paired(ws)._ready_features() == list(CORE_FEATURES) + room_features()
-    src =inspect.getsource(StreamSession.run)
+    src = inspect.getsource(StreamSession.run)
     assert '"features": self._ready_features()' in src
 
 
