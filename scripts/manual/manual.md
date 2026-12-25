@@ -2721,7 +2721,8 @@ are personal.
   Jr. Replies always use the name as it's written on People ("Joe Jr").
 - Make this phone or browser yours: open your name there and press
   **this is me** (or pick your name in **Who's using this browser?** on
-  Home; on a browser where you're signed in as admin it just happens, "add me"
+  Home; on a new house, setting it up asks **What's your name?** for you.
+  On a browser where you're signed in as admin it just happens, "add me"
   included, which is how you make your own profile on a new house). What you
   play on it then counts as your listening, your private
   chats are yours there, and the player's "listening as" starts at you.

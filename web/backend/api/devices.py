@@ -538,6 +538,11 @@ SHARED_SCREEN_CLAIM_DETAIL = (
     "anyone's. An admin can unmark it in Settings → Phones & browsers first."
 )
 
+SHARED_SCREEN_ADMIN_DETAIL = (
+    "this is a shared screen, so it is the whole household's and can't be "
+    "anyone's. Unmark it in Settings → Phones & browsers first."
+)
+
 #: The header a device proves its claim with (the key it was handed when it
 #: said "this is me"). Never logged, never forwarded to the core.
 CLAIM_KEY_HEADER = "X-Domovoi-Claim-Key"
@@ -1186,7 +1191,10 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
         # prove itself yet: it gets its device key with the claim, so what
         # is theirs shows on it (admin_browser_key).
         admin_key: str | None = None
-        if payload.person_id is not None and await check_admin_request(request) == "ok":
+        # A signed-in admin saying whose it is, or that it is nobody's (an
+        # admin write: it restarts the sign-in's idle hour).
+        naming = await check_admin_request(request, activity=True) == "ok"
+        if naming and payload.person_id is not None:
             admin_key = await admin_browser_key(s, ident, request)
         decision = await claim_decision(
             s, ident, payload.person_id,
@@ -1225,7 +1233,10 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
                 return JSONResponse(status_code=403, content={
                     "detail": decision.refusal[1], "code": "claim_needs_approval",
                 })
-            raise HTTPException(status_code=decision.refusal[0], detail=decision.refusal[1])
+            detail = decision.refusal[1]
+            if naming and detail == SHARED_SCREEN_CLAIM_DETAIL:
+                detail = SHARED_SCREEN_ADMIN_DETAIL
+            raise HTTPException(status_code=decision.refusal[0], detail=detail)
         if payload.person_id is not None and not decision.mint:
             # A link with no claim time reads as "set by an admin" (it counts
             # for a kids' room parent, kids_room.TRUSTED_CLAIM_SQL). Before
@@ -1248,16 +1259,19 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
             s, ident, before, after, request, caller_is_device=me is not None and me.device_id == ident,
         )
         cancelled: list[tuple[str, dict[str, Any]]] = []
-        if admin_key is not None:
+        if naming:
             from web.backend.api import claim_requests as cr
 
-            cancelled = await cr.cancel_pending(s, ident)
+            # An ask approved earlier and not yet read must not undo this.
+            cancelled = await cr.cancel_pending(s, ident, keys=admin_key is not None)
+        if admin_key is not None:
             # The same history row "add me" leaves (who linked it, and how
             # it reads for a kids' room: kids_room.TRUSTED_CLAIM_SQL).
             await cr.record_link(s, ident, payload.person_id, "claim", None,
                                  result._mapping["name"], result._mapping["platform"], by_admin=True)
     if admin_key is not None:
         _remember_device_key(response, admin_key)
+    if naming:
         await cr._send(request, cancelled)
     if result is None:  # pragma: no cover — claim_decision found the row
         raise HTTPException(status_code=404, detail=f"device {ident!r} hasn't registered yet")
