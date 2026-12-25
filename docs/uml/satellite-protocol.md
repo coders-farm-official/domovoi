@@ -366,8 +366,8 @@ cancelled command queued. So after `capture_cancel` (any form),
 `noisy_capture`, or `quiet_end` with `reason` `"muted"` or `"call"`, the
 server drops the next 0.3 s of audio (9600 bytes) that device sends outside a
 capture. Counted in audio, not wall time; `utterance_start` ends it. A device
-needs to do nothing. Muting during the call itself sends no frame: the device
-stops sending audio.
+needs to do nothing new. There is no frame for muting the call itself: the
+device stops sending audio.
 
 **Cancelled captures (`capture_cancel`).** A device that stops a capture it
 owns with no `utterance_end` (muted; a call opened before or during it;

@@ -5965,9 +5965,9 @@ a room that pretends to ring, would be a control that lies. Speakers that
 connected without pairing can't call a person, and no record is kept of when
 anyone's phone could be rung.
 
-**Mute during a call.** Muting is done on the device: it stops sending
-audio, and the house is not told. A command said during a call (after the wake
-word) is kept for that room's own turn and is not passed to the other room.
+**Mute during a call.** Muting during the call itself is done on the device:
+it stops sending audio, and the house does not check that. A command said
+during a call (after the wake word) is kept for that room's own turn and is not passed to the other room.
 If it is muted or cancelled, the house also throws away the next 0.3 s of that
 device's audio, so a last piece of the command that was already on its way is
 not played in the other room. An older app that mutes part-way through a

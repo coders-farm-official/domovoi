@@ -1066,7 +1066,8 @@ QUIET_CAPTURE_OVER_SEC = 6.0
 # still arrive; in a call they would fall through to the relay and be heard in
 # the other room. That much of its audio is dropped: 0.3 s (ten 30 ms frames)
 # of 16 kHz mono 16-bit. Counted in audio, not wall time, so a stalled link
-# can't outlast it, and it can never cost more call audio than this.
+# can't outlast it, and each cancel costs at most this much call audio (plus
+# the rest of the frame that crosses the line).
 CANCELLED_TAIL_BYTES = 9600
 
 # When a room can take an out-of-turn announcement (a timer or reminder
