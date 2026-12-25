@@ -375,9 +375,9 @@ too (if their house is off, it's told when it comes back, for up to a week; a ho
 isn't told). Messages, photos and files that already arrived stay in both houses. Blocking tells
 them nothing.
 If you accept a request and their house never confirms it, Domovoi takes them off your friends and
-says why on the Friend Houses page: after their house has refused yours on 3 different days, or there
-has been no trace of it on 14, counting only days your house was on and its connection worked. A new
-request from them is kept.
+says why on the Friend Houses page: after their house has refused yours on 3 different days, or if the
+other house has not confirmed and can't be found for 14 days while yours is working, yours stops listing
+it and tells you; ask again when they're back. A new request from them is kept.
 **Close friends** *(admin picks)*: the house keeps an eye on up to 8 close friends, checking them every
 10 minutes so they show **Online** when their house is up. Press **Make close friend** on a friend's
 card (or **Not a close friend** to free the place). Other friends show **Last seen** from the last

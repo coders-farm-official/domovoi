@@ -4654,12 +4654,16 @@ listed this one, and finds out from its own side. It gives the friendship up
 only when the other house's onion no longer opens to it, or that house answers
 "no", on 3 separate days (50 tries), or when there is no trace of that house's
 onion on 14 separate days (200 tries) while this house's Tor is shown to be
-working. Only days this house was on and trying count; its own failures, a
-dropped connection, a house that is merely slow or just switched off and time
-it was off count for nothing, and a house that has been heard from since
-accepting, or that has a request waiting, is never given up. It then stops
-listing the other house, tells its admin why, and queues the removal notice in
-case that house did list it. **Blocking can't be refused:** the block is
+working. In plain words: **if the other house has not confirmed and can't be
+found for 14 days while yours is working, yours stops listing it and tells
+you; ask again when they're back.** A house that was just switched off counts
+for nothing for the first few hours; once its address has dropped out of Tor
+it counts toward those 14 days. Only days this house was on and trying count;
+its own failures, a dropped connection and time it was off count for nothing,
+and a house that has been heard from since accepting, or that has a request
+waiting, is never given up. It then stops listing the other house, tells its
+admin why, and queues the removal notice in case that house did list it.
+**Blocking can't be refused:** the block is
 recorded and obeyed first, and the cleanup (including the new address, once
 Tor has published it) follows.
 

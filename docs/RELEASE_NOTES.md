@@ -6,6 +6,11 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **A friend who never finished connecting is dropped after two weeks away.**
+  If their house hasn't confirmed the friendship and can't be found for more
+  than 14 days while yours is working, it comes off your friends with a note.
+  You can simply ask them again when they're back, with a new friend file.
+
 * **Friendships that were never completed are cleared up.** If you accept a
   request the other house has since taken back, or that expired, your house
   notices (their house no longer lets yours in on 3 different days, or there

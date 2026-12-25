@@ -170,10 +170,10 @@ async def test_only_their_word_or_tors_about_them_counts(house, monkeypatch, cap
 
     async with fr._db() as s:
         row = (await s.execute(text(
-            "SELECT give_up_kind, give_up_tries, unconfirmed_since FROM friend_houses_friends"))).one()
+            "SELECT give_up_runs, unconfirmed_since FROM friend_houses_friends"))).one()
         left = (await s.execute(text("SELECT count(*) FROM friend_houses_requests"))).scalar()
     if counted == "taken":
-        assert row[2] is None and left == 0
+        assert row[1] is None and left == 0
     else:
-        assert (row[0], row[1]) == (counted, 0 if counted is None else 1)
-        assert row[2] is not None and left == 1
+        assert {kind: v[1] for kind, v in fr._runs(row[0]).items()} == ({} if counted is None else {counted: 1})
+        assert row[1] is not None and left == 1

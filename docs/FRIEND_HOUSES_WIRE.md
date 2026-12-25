@@ -309,7 +309,7 @@ takes the sender's Tor client key off this house's onion, so the sender is
 stopped at Tor: its SOCKS port answers `0xF5` (client authorization wrong;
 the client Tor's `SocksPort` has `ExtendedErrors`, without which C tor says
 only "general failure"). A sender whose Tor still holds the old descriptor
-gets through for up to a few hours and is closed at the handshake. Where the
+can get through for up to a day and is closed at the handshake. Where the
 sender is still listed but core won't have the accept, the listener answers
 **`ACCEPT_NO`** (kind `0x42`, empty body; new in this release) after core
 says so (`declined <id>` on the listener's stdin).
@@ -327,10 +327,14 @@ accepted, either:
 * no accept is left to send (the house asked again and the request was then
   declined or expired) on 14 days.
 
-The two counts don't add up: a failure of the other kind starts the run again.
+Each kind keeps its own count, so a house that is off every night doesn't
+wipe the days it refused; only their confirmation, or a new request from them,
+starts the counts again. In plain words: if the other house has not confirmed
+and can't be found for 14 days while yours is working, yours stops listing it
+and tells you; ask again when they're back.
 Every other failure counts as nothing: this house not ready, no Tor daemon,
 "general failure", "host unreachable" (also a lookup Tor declines to repeat),
-introduction or rendezvous failed (a house just switched off), `0xF4` (no key
+introduction or rendezvous failed (a house switched off in the last few hours), `0xF4` (no key
 held here), time-outs (also a house with no network) and a connection closed
 or dropped without `ACCEPT_NO`. Time this house was off counts as nothing.
 While a request from that house waits here, nothing is given up, and a new

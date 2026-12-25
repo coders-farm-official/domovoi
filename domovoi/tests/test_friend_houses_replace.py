@@ -8,6 +8,7 @@ kept, the friend tables are emptied, and this house "becomes" the other one.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from pathlib import Path
@@ -458,15 +459,22 @@ async def _accepted(house, monkeypatch, fails: type[Exception]) -> tuple[fid.Hou
     return a, friend
 
 
-async def _next_day() -> None:
-    """The last counted try was yesterday."""
+async def _runs() -> dict:
+    """kind -> (days, tries)."""
+    stored = (await _rows("SELECT give_up_runs FROM friend_houses_friends"))[0][0]
+    return {kind: (v[0], v[1]) for kind, v in fr._runs(stored).items()}
+
+
+async def _store_runs(runs: dict) -> None:
     async with fr._db() as s:
-        await s.execute(text("UPDATE friend_houses_friends SET give_up_day = give_up_day - 1"))
+        await s.execute(text("UPDATE friend_houses_friends SET give_up_runs = CAST(:r AS jsonb)"),
+                        {"r": json.dumps(runs)})
 
 
-async def _run() -> tuple:
-    return tuple((await _rows(
-        "SELECT give_up_kind, give_up_days, give_up_tries FROM friend_houses_friends"))[0])
+async def _next_day() -> None:
+    """What was counted was counted before today."""
+    stored = fr._runs((await _rows("SELECT give_up_runs FROM friend_houses_friends"))[0][0])
+    await _store_runs({kind: [v[0], v[1], "2000-01-01"] for kind, v in stored.items()})
 
 
 def _tor_proven(monkeypatch) -> None:
@@ -511,26 +519,45 @@ async def test_time_passing_and_our_own_failures_give_nothing_up(house, monkeypa
     monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 1)
     await fr.deliver_pending()
     async with fr._db() as s:
-        await s.execute(text("UPDATE friend_houses_friends SET unconfirmed_since = now() - interval '30 days', "
-                             "give_up_day = give_up_day - 30"))
+        await s.execute(text("UPDATE friend_houses_friends SET unconfirmed_since = now() - interval '30 days'"))
+    await _next_day()
     _fail(monkeypatch, ours)
     for _ in range(3):
         await fr.deliver_pending()
         await _next_day()
     assert await _friend_ids() == [friend]
-    assert await _run() == ("refused", 1, 1)
+    assert await _runs() == {"refused": (1, 1)}
 
 
 @requires_db
-async def test_the_other_kind_of_failure_starts_the_run_again(house, monkeypatch) -> None:
-    await _accepted(house, monkeypatch, fc.Gone)
+async def test_a_house_off_every_night_still_counts_its_refusals(house, monkeypatch) -> None:
+    """L3: each kind keeps its own days."""
+    await _accepted(house, monkeypatch, fs.AcceptRefused)
+    monkeypatch.setattr(fr, "GIVE_UP_REFUSED_DAYS", 2)
+    monkeypatch.setattr(fr, "GIVE_UP_REFUSED_TRIES", 2)
     await fr.deliver_pending()
+    _fail(monkeypatch, fc.Gone)  # the night
+    await fr.deliver_pending()
+    assert await _runs() == {"refused": (1, 1), "silent": (1, 1)}
     await _next_day()
-    await fr.deliver_pending()
-    assert await _run() == ("silent", 2, 2)
     _fail(monkeypatch, fs.AcceptRefused)
     await fr.deliver_pending()
-    assert await _run() == ("refused", 1, 1)
+    assert await _friend_ids() == []
+
+
+@requires_db
+async def test_a_confirmation_between_the_decision_and_the_removal_wins(house, monkeypatch, meanwhile) -> None:
+    """L1."""
+    a, friend = await _accepted(house, monkeypatch, fc.Gone)
+    await _store_runs({"refused": [99, 999, "2000-01-01"]})
+
+    async def they_confirm() -> None:
+        await fr.confirmed(a.house_key)
+
+    meanwhile["do"] = they_confirm
+    assert await fr.give_up(a.house_key) is False
+    assert await _friend_ids() == [friend] and await fr.notice() is None
+    assert await _rows("SELECT 1 FROM friend_houses_goodbyes") == []
 
 
 @requires_db
@@ -540,13 +567,10 @@ async def test_a_new_request_from_them_is_never_given_up_over(house, monkeypatch
     a, friend = await _accepted(house, monkeypatch, fc.Gone)
     await fr.deliver_pending()
     second = await fr.make_invite()
-    async with fr._db() as s:
-        await s.execute(text("UPDATE friend_houses_friends SET give_up_days = 99, give_up_tries = 999"))
+    await _store_runs({"silent": [99, 999, "2000-01-01"]})
     await fr.on_request(_request_event(second["id"], a, code="222222"))
-    assert await _run() == (None, 0, 0)
-    async with fr._db() as s:
-        await s.execute(text("UPDATE friend_houses_friends SET give_up_kind = 'orphan', give_up_days = 99, "
-                             "give_up_tries = 999"))
+    assert await _runs() == {}
+    await _store_runs({"orphan": [99, 999, "2000-01-01"]})
     await fr.deliver_pending()
     assert await _friend_ids() == [friend]
     assert [(r["state"], r["code"]) for r in await fr.list_requests()] == [("waiting", "222222")]
@@ -564,7 +588,7 @@ async def test_an_orphan_is_given_up_by_days_this_house_was_up(house, monkeypatc
     monkeypatch.setattr(fr, "GIVE_UP_ORPHAN_DAYS", 2)
     await fr.deliver_pending()
     await fr.deliver_pending()
-    assert await _run() == ("orphan", 1, 2)
+    assert await _runs() == {"orphan": (1, 2)}
     assert [f["unconfirmed"] for f in await fr.list_friends()] == [False]  # nothing is being sent
     await _next_day()
     await fr.deliver_pending()
