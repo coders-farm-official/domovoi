@@ -20,6 +20,9 @@ would notice. So:
   handler's fast path; a Q&A phrase must reach no fast path at all;
   pending phrases (behaviour another branch is building) must not reach
   their handler yet, and fail here once they do, so their mark comes off.
+* every unreleased release-notes entry names the manual page that covers
+  it, or says why none does (docs/CONTRIBUTING.md, "Release notes and the
+  manual").
 
 Pure file reads and the router's pure planner: no DB, never skips.
 """
@@ -463,6 +466,158 @@ def test_every_doc_link_and_heading_exists() -> None:
         assert f.is_file(), f"doc link to a missing file: {t}"
         if anchor:
             assert anchor in _github_anchors(f.read_text(encoding="utf-8")), f"doc link to a missing heading: {t}"
+
+
+# ── release notes ↔ manual ────────────────────────────────────────────────
+#
+# Every entry above the newest released version in docs/RELEASE_NOTES.md ends
+# its FIRST line with one marker, a comment GitHub doesn't show:
+#     <!-- manual: talk -->            the manual page(s) that cover it
+#     <!-- manual: none (why) -->      no manual change, and why
+# Released sections are left as they are.
+
+NOTES = REPO / "docs" / "RELEASE_NOTES.md"
+_RELEASED = re.compile(r"## \d{4}-\d\d-\d\d — \d+\.\d+\.\d+(?:-rc\d+)?(?::|\s*$)")
+_ENTRY = re.compile(r"(?:[*+-]|\d+\.)\s")
+_ANY_MARKER = re.compile(r"<!--\s*manual\b", re.IGNORECASE)
+_MARKER = re.compile(r"<!-- manual: (?P<value>(?:(?!-->).)*?) -->\s*$")
+_HOW = ("end its first line with <!-- manual: PAGE --> (PAGE is a piece id in web/static/manual-content.json, "
+        "or several with commas) or <!-- manual: none (why no manual change) -->")
+
+
+def _manual_pages() -> set[str]:
+    return {"start", *(p["id"] for p in DOC["pieces"])}
+
+
+def _marker_problem(first_line: str, pages: set[str]) -> str | None:
+    found = len(_ANY_MARKER.findall(first_line))
+    if not found:
+        return f"no manual marker: {_HOW}"
+    if found > 1:
+        return "two manual markers: keep one, and separate several pages with commas"
+    m = _MARKER.search(first_line)
+    if not m:
+        return f"the manual marker is mistyped or not at the end of the line: {_HOW}"
+    value = m.group("value").strip()
+    if value == "none" or value.startswith(("none ", "none(")):
+        why = re.fullmatch(r"none \((?P<why>.*)\)", value)
+        if not why or len(why.group("why").split()) < 2:
+            return "\"none\" needs a reason of a few words: <!-- manual: none (why no manual change) -->"
+        return None
+    unknown = [a for a in (part.strip() for part in value.split(",")) if a not in pages]
+    if unknown:
+        return (f"no such manual page: {', '.join(repr(a) for a in unknown)}. The pages are: "
+                f"{', '.join(sorted(pages))}")
+    return None
+
+
+def _notes_problems(notes: str, pages: set[str]) -> list[str]:
+    """What is wrong with the entries above the newest released version."""
+    problems: list[str] = []
+    entry = 0            # the line number of the entry being read, 0: none
+    in_section = highlights = False
+
+    def bad(number: int, line: str, why: str) -> None:
+        problems.append(f"docs/RELEASE_NOTES.md line {number} ({line.strip()[:60]!r}): {why}")
+
+    for number, line in enumerate(notes.splitlines(), 1):
+        if _RELEASED.match(line):
+            break
+        bare = re.sub(r"`[^`]*`", "", line)     # a marker quoted in `code` is only text
+        if line.startswith("## "):
+            in_section, highlights, entry = True, False, 0
+            if "unreleased" not in line.lower():
+                bad(number, line, "a section above the newest version must be called \"## Unreleased\"")
+        elif line.startswith("#"):
+            entry = 0
+            highlights = line.lstrip("#").strip() == "Highlights"   # the release's own three lines
+        elif _ENTRY.match(line):
+            entry = number
+            if not in_section:
+                bad(number, line, "an entry goes under \"## Unreleased\"")
+            elif not highlights:
+                why = _marker_problem(bare, pages)
+                if why:
+                    bad(number, line, why)
+        elif line[:1] in (" ", "\t") and entry:
+            if _ANY_MARKER.search(bare):
+                bad(number, line, f"the manual marker belongs at the end of the entry's first line (line {entry})")
+        elif line.strip():
+            if _ANY_MARKER.search(bare):
+                bad(number, line, "the manual marker belongs at the end of an entry's first line, not on its own")
+            elif in_section and not line.startswith("<!--"):
+                entry = 0
+                bad(number, line, "write each entry as a \"* \" bullet, with its other lines indented")
+    return problems
+
+
+def test_every_unreleased_release_note_names_its_manual_page() -> None:
+    problems = _notes_problems(NOTES.read_text(encoding="utf-8"), _manual_pages())
+    assert not problems, (
+        "Release notes and the manual (docs/CONTRIBUTING.md). Add or change the manual "
+        "(scripts/manual/manual.md, then python scripts/manual/build_manual.py), and mark the entry:\n"
+        + "\n".join(problems)
+    )
+
+
+_FIXTURE = """# Release notes
+
+Newest first.
+
+## Unreleased
+
+{entries}
+
+## 2026-12-19 — 1.6.1
+
+* An old entry, released before the rule.
+"""
+
+
+def _fixture_problems(entries: str) -> list[str]:
+    return _notes_problems(_FIXTURE.format(entries=entries), {"talk", "rooms"})
+
+
+@pytest.mark.parametrize("entries", [
+    "",
+    "* **A change.** <!-- manual: talk -->",
+    "- **A change** that wraps <!-- manual: talk, rooms -->\n  onto a second line.\n\n  And a paragraph.\n  - A sub-point.",
+    "* **A CI change.** <!-- manual: none (only our test runs change) -->",
+    "* Writing `<!-- manual: x -->` in code is just text. <!-- manual: talk -->",
+    "### Operator notes\n\n* **A change.** <!-- manual: rooms -->\n\n### Highlights\n\n- A highlight line",
+])
+def test_the_release_notes_check_accepts(entries: str) -> None:
+    assert _fixture_problems(entries) == []
+
+
+@pytest.mark.parametrize(("entries", "says"), [
+    ("* **A change.**", "no manual marker"),
+    ("* **A change.** <!-- manual: kitchen-sink -->", "no such manual page: 'kitchen-sink'"),
+    ("* **A change.** <!-- manual: talk, nowhere -->", "no such manual page: 'nowhere'"),
+    ("* **A change.** <!-- manual: none -->", "needs a reason"),
+    ("* **A change.** <!-- manual: none () -->", "needs a reason"),
+    ("* **A change.** <!-- manual: none (internal) -->", "needs a reason"),
+    ("* **A change.** <!-- manual:  -->", "no such manual page"),
+    ("* **A change.** <!--manual talk-->", "mistyped"),
+    ("* **A change.** <!-- Manual: talk -->", "mistyped"),
+    ("* **A change.** <!-- manual: talk", "mistyped"),
+    ("* **A change.** <!-- manual: talk --> and more words", "mistyped"),
+    ("* **A change.** <!-- manual: talk --> <!-- manual: rooms -->", "two manual markers"),
+    ("* **A change**\n  that wraps. <!-- manual: talk -->", "end of the entry's first line"),
+    ("* **A change.** <!-- manual: talk -->\n  More. <!-- manual: rooms -->", "end of the entry's first line"),
+    ("<!-- manual: talk -->\n* **A change.**", "not on its own"),
+    ("A change written as a paragraph. <!-- manual: talk -->", "belongs at the end of an entry's first line"),
+    ("A change written as a paragraph.", "as a \"* \" bullet"),
+])
+def test_the_release_notes_check_catches(entries: str, says: str) -> None:
+    assert any(says in p for p in _fixture_problems(entries)), _fixture_problems(entries)
+
+
+def test_the_release_notes_check_stops_at_the_newest_version_only() -> None:
+    dated = "# Release notes\n\n## 2026-12-30 — A change with its own heading\n\n* **It.**\n\n## 2026-12-19 — 1.6.1\n"
+    assert any("## Unreleased" in p for p in _notes_problems(dated, {"talk"}))
+    released = "# Release notes\n\n## 2027-01-02 — 1.7.0\n\n* **Released.**\n\n## Unreleased\n\n* Old.\n"
+    assert _notes_problems(released, {"talk"}) == []
 
 
 # ── phrases ───────────────────────────────────────────────────────────────

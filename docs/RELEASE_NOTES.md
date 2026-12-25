@@ -4,9 +4,12 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+<!-- Under Unreleased, every bullet ends its first line with a manual marker:
+docs/CONTRIBUTING.md, "Release notes and the manual". -->
+
 ## Unreleased
 
-* **"Play the song that goes …" can now find songs your library's lyrics
+* **"Play the song that goes …" can now find songs your library's lyrics <!-- manual: lyrics -->
   don't have.** When nothing matches, the house's own AI model guesses up to
   three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a
   guess counts only if LRCLIB's words for that song really hold what you
@@ -17,16 +20,16 @@ a way that would otherwise get reported as a bug.
   artist (a title can be a line of the song). With the AI switch off there
   are no guesses. It needs three words or more and may take a few seconds.
 
-* **Off switches work when the settings file can't be written** (a full or
+* **Off switches work when the settings file can't be written** (a full or <!-- manual: dashboard-and-app, health -->
   read-only disk). Turning something off, or choosing something safer or
   quieter (internet: No, Friend Houses, calls, AI), now takes effect at once;
   Settings says it isn't saved and Domovoi keeps trying. It stays off through
   a restart where Domovoi could note it down (it says when it couldn't), and
   Restart asks first. If a restart did put one back, Health says which until an
   admin dismisses it. Turning things on still needs the save.
-* **The memory extractor switch** (Settings → Advanced → Workers) applies at
+* **The memory extractor switch** (Settings → Advanced → Workers) applies at <!-- manual: notes -->
   once; it used to need a restart.
-* **Friendships that were never completed are cleared up.** If you accept a
+* **Friendships that were never completed are cleared up.** If you accept a <!-- manual: talk -->
   request the other house has since taken back, or that expired, your house
   notices it can't deliver the answer (3 days if refused, 14 if their house is
   silent), takes them off your friends and says why. Declining a second request
@@ -37,19 +40,20 @@ a way that would otherwise get reported as a bug.
   removal notice is now tried for that whole week (it used to be dropped after
   about 40 minutes).
 
-* **Accepting a friend request from a house you were already half-friends
+* **Accepting a friend request from a house you were already half-friends <!-- manual: talk -->
   with now reaches the other house.** If they had removed you without your
   house hearing of it and then asked again, accepting showed them as a friend
   here while their house kept waiting. Removing a friend also no longer stops
   working after a few hundred houses have been removed.
 
-* **A settings save that can't be written changes nothing.** Domovoi used to
-  apply the new values at once and lose them at the next restart; now it says
-  they weren't saved. A setting's text is limited to 4096 characters.
-* **Two satellites in one room:** one whose answer to the wake word arrived
+* **A settings save that can't be written is no longer half-kept.** Domovoi <!-- manual: dashboard-and-app -->
+  used to apply the new values at once and lose them at the next restart; now
+  it says they weren't saved and changes nothing, apart from the off switches
+  above. A setting's text is limited to 4096 characters.
+* **Two satellites in one room:** one whose answer to the wake word arrived <!-- manual: rooms -->
   late no longer leaves the server waiting on it. Existing satellites need
   "Upgrade satellite".
-* **Friend Houses is for friends and family: the default limit is now 42
+* **Friend Houses is for friends and family: the default limit is now 42 <!-- manual: talk -->
   friends** (it was 150). An admin can change it in Settings → Household →
   Friend Houses, under This house. Above 64 you're asked to confirm (more than
   one hidden address, so starting up and reaching friends can take longer);
@@ -58,7 +62,7 @@ a way that would otherwise get reported as a bug.
   already has more than 42 keeps every friend and gets its current number as
   its limit; nothing about its addresses changes.
 
-* **Domovoi's memory use is now limited, so it is much less likely to freeze
+* **Domovoi's memory use is now limited, so it is much less likely to freeze <!-- manual: health -->
   the computer** (Linux). The next update puts its services (the server, the
   dashboard, document jobs and the AI the installer set up) under one memory
   limit sized from the computer (it keeps back 2 to 4 GB, or a quarter on a
@@ -75,26 +79,26 @@ a way that would otherwise get reported as a bug.
   slowly may now have the AI stopped instead.
   `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in `/etc/default/domovoi-update` leaves the
   shared limit out; the containers' ceilings stay.
-* **Printing a spreadsheet (.xlsx) works again.** It was refused with
+* **Printing a spreadsheet (.xlsx) works again.** It was refused with <!-- manual: printers -->
   "couldn't be drawn for printing".
 
-* **Documents are read in a locked-down account** (Linux, Windows and Mac
+* **Documents are read in a locked-down account** (Linux, Windows and Mac <!-- manual: ask-document -->
   houses). Chat documents, Word copies, print previews and scans are now
   handled by a throwaway system user with no network and no view of your
   files or settings. The update sets it up itself. If it can't on your
   system, everything keeps working as before and the update card says so.
-* **The Linux installer shows the setup code** at the end when you run it at
+* **The Linux installer shows the setup code** at the end when you run it at <!-- manual: start -->
   a terminal: the address to open, the code and its QR, on the terminal only
   (never in the output, journal or logs). Unattended runs, and the Windows
   and Mac installers, are unchanged.
-* **AI needs a computer with at least 16 GB of memory.** The Linux installer
+* **AI needs a computer with at least 16 GB of memory.** The Linux installer <!-- manual: ai-off -->
   still asks "Include AI chat and questions?" on a smaller one, says why, and
   installs without AI; `--ai-models` there stops the run. **Turn AI on** in
   Settings is refused with the same reason. A home that already has AI on
   keeps it. Models on another computer are not affected, and
   `--ai-any-memory` overrides. The Windows and Mac installers already refuse
   a computer under 16 GB.
-* **Announcements that wait for a call now report back.** If one is never
+* **Announcements that wait for a call now report back.** If one is never <!-- manual: talk -->
   said (the call ran past 30 minutes, too many were waiting, quiet hours, a
   restart), the sender is told when it was sent from the dashboard, by voice
   or intercom, in chat, or by a routine: the dashboard shows a notice, a room
@@ -104,27 +108,27 @@ a way that would otherwise get reported as a bug.
   a room that is on a call; that comes with the next app releases. Needs the
   V127 migration. The words of the announcement are not stored, so a restart
   drops it (you are told).
-* **A reverse proxy under a public name** that rewrites the `Host` header
+* **A reverse proxy under a public name** that rewrites the `Host` header <!-- manual: none (only for people who run their own reverse proxy) -->
   must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
   pages that carry the household token are answered `401`.
-* **A satellite can restart itself when the server never finishes its
+* **A satellite can restart itself when the server never finishes its <!-- manual: rooms -->
   connection.** After `[health] ready_deadline_sec` (120 s) without `ready`
   it drops the connection and shows the no-server light; after three in a
   row it restarts, at most once an hour.
-* **Two new rows for each satellite in a room's drawer:** how it gets the
+* **Two new rows for each satellite in a room's drawer:** how it gets the <!-- manual: rooms -->
   room's music (and why not in step), and when and why it last disconnected.
-* **Existing satellites need "Upgrade satellite"** to get the new recovery.
-* **Card zips built before this update must be built again.** The Windows
+* **Existing satellites need "Upgrade satellite"** to get the new recovery. <!-- manual: rooms -->
+* **Card zips built before this update must be built again.** The Windows <!-- manual: pi-room -->
   card helper now takes only zips the Domovoi on the PC signed.
-* **Windows installs: a proxy or tunnel on the server PC** no longer gets a
+* **Windows installs: a proxy or tunnel on the server PC** no longer gets a <!-- manual: none (only for people who run their own proxy or tunnel) -->
   caller's address believed. Everyone who comes through one shares one
   sign-in throttle. For calls and kids' room listen-in, one that labels its
   callers (`X-Forwarded-For`) can't make an outside caller look at home; one
   that adds no header behaves as before this update.
-* **Plugin settings are in each plugin's card** on the Plugins page, for an
+* **Plugin settings are in each plugin's card** on the Plugins page, for an <!-- manual: plugins, radio -->
   admin. Radio (1.5.5) picks your state from a list, and Import FCC FM asks
   for it.
-* **Radio's SDR listener address** refuses every spelling of "all
+* **Radio's SDR listener address** refuses every spelling of "all <!-- manual: none (the setting itself refuses the bad address) -->
   interfaces" (`0.0.0.0`, `::0`, ...).
 
 ## 2026-12-19 — 1.6.1
