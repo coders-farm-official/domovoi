@@ -52,7 +52,10 @@ public enum WakeClaim {
     /// nil. `revoked`: `claim` was answered `quiet` late. Nil: nothing to say.
     public static func stoppedFrame(claim: Int?, revoked: Bool, utt: Int?, reason: String) -> RoomProtocol.Frame? {
         if utt != nil { return RoomProtocol.captureCancel(claim: claim, utt: utt, reason: reason) }
-        guard let claim else { return nil }
+        // A wake given up before its capture, nothing claimed: only the
+        // reason, so the core brings back what the wake paused (the Pi's
+        // `_cancel_capture`, Android's `stoppedFrame`).
+        guard let claim else { return RoomProtocol.captureCancel(claim: nil, utt: nil, reason: reason) }
         // A claim answered `quiet` late is no capture: its quiet stream
         // is closed as it always was.
         if revoked { return RoomProtocol.quietEnd(claim: claim, frames: 0, reason: stopped) }
@@ -62,6 +65,53 @@ public enum WakeClaim {
     /// `quiet_end` reasons (the other two are ``CaptureExitReason``'s).
     public static let limit = "limit"
     public static let stopped = "stopped"
+
+    /// A mute this soon after a quiet stream began still reaches the turn
+    /// that stream belongs to (the longest a turn can go on capturing).
+    public static let quietClaimMutableMS: Int64 = 60_000
+
+    /// What a mute tells the core about a quiet stream already over, so the
+    /// turn still running uses none of it: `capture_cancel {claim, muted}`
+    /// when the stream began at most ``quietClaimMutableMS`` ago, else nil.
+    public static func muteQuietFrame(claim: Int?, sinceMS: Int64) -> RoomProtocol.Frame? {
+        guard let claim, sinceMS <= quietClaimMutableMS else { return nil }
+        return RoomProtocol.captureCancel(claim: claim, utt: nil, reason: muted)
+    }
+
+    /// A mute not yet known to have reached the house: sent when the mute
+    /// happens, and once more right after the next `ready`, if that is still
+    /// within ``quietClaimMutableMS`` of the mute and the same house. The
+    /// house matches it by device and claim, and ignores a repeat. Times are
+    /// the engine's clock.
+    public struct LateMute: Equatable, Sendable {
+        private var pending: (claim: Int, at: Int64, house: String)?
+
+        public init() {}
+
+        public static func == (a: LateMute, b: LateMute) -> Bool {
+            a.pending?.claim == b.pending?.claim && a.pending?.at == b.pending?.at && a.pending?.house == b.pending?.house
+        }
+
+        /// A mute `sinceMS` after the quiet stream of `claim` began, to
+        /// `house`: the frame to send now, or nil (no stream, or too old; an
+        /// earlier mute still pending is left as it is).
+        public mutating func mute(claim: Int?, sinceMS: Int64, now: Int64, house: String) -> RoomProtocol.Frame? {
+            guard let frame = WakeClaim.muteQuietFrame(claim: claim, sinceMS: sinceMS), let claim else { return nil }
+            pending = (claim, now, house)
+            return frame
+        }
+
+        /// Right after `ready` from `house`: the mute to say once more, or nil.
+        public mutating func onReady(now: Int64, house: String) -> RoomProtocol.Frame? {
+            guard let p = pending else { return nil }
+            pending = nil
+            guard p.house == house, now - p.at <= WakeClaim.quietClaimMutableMS else { return nil }
+            return RoomProtocol.captureCancel(claim: p.claim, utt: nil, reason: WakeClaim.muted)
+        }
+
+        /// A pending mute exists (for tests).
+        public var isPending: Bool { pending != nil }
+    }
 
     // satellite/adaptive_gate.py `GateSettings`, the floor's part.
     static let floorWindowFrames = 2_000 / RoomAudioFrame.milliseconds

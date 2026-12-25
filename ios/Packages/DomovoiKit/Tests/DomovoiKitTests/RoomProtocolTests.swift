@@ -393,7 +393,26 @@ final class RoomProtocolTests: XCTestCase {
         // Revoked, nothing started: the quiet stream closes, as ever.
         XCTAssertEqual(RoomProtocol.quietEnd(claim: 3, frames: 0, reason: "stopped"),
                        WakeClaim.stoppedFrame(claim: 3, revoked: true, utt: nil, reason: "muted"))
-        // Nothing claimed, nothing started: nothing to say.
-        XCTAssertNil(WakeClaim.stoppedFrame(claim: nil, revoked: false, utt: nil, reason: "muted"))
+        // Nothing claimed, nothing started (a wake given up before its
+        // capture): the reason alone, so the core brings back what the wake
+        // paused.
+        XCTAssertEqual(RoomProtocol.captureCancel(claim: nil, utt: nil, reason: "muted"),
+                       WakeClaim.stoppedFrame(claim: nil, revoked: false, utt: nil, reason: "muted"))
+    }
+
+    /// The fixture's bare `response_end` (a dropped capture's answer), and the
+    /// call variant of the cancel, when the fixture has them (PC #265/#268).
+    func testTheFixturesCallCancelAndDuplicateDroppedResponseEnd() throws {
+        let turns = try fixtures()["room_turns"]
+        guard let call = turns?["capture_cancel_call"], let dropped = turns?["duplicate_dropped_response_end"] else {
+            throw XCTSkip("docs/uml/satellite-fixtures.json has no room_turns.capture_cancel_call / duplicate_dropped_response_end yet (PC #265, #268): not checked against the fixture")
+        }
+        XCTAssertEqual(call, .object(RoomProtocol.captureCancel(claim: 7, utt: 1, reason: "call")))
+        guard case let .responseEnd(interrupted, followup, ignored) = RoomProtocol.parse(dropped.serialized) else {
+            return XCTFail("the fixture's response_end did not parse as one")
+        }
+        XCTAssertTrue(interrupted)
+        XCTAssertFalse(followup)
+        XCTAssertTrue(ignored)
     }
 }

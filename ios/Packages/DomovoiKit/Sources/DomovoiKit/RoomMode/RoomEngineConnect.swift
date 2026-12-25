@@ -295,6 +295,12 @@ extension RoomEngine {
             return s.outcome
         }
         update { $0.link = .ready }
+        // A mute this house may not have heard: said once more, within 60 s
+        // of it, and never to a house other than the one it was made under.
+        let again: RoomProtocol.Frame? = shared.withLock { s in
+            s.lateMute.onReady(now: parts.clock(), house: s.house ?? "")
+        }
+        if let again { send(again) }
         outcome?.complete("ready")
         send(RoomProtocol.volumeStatus(level: parts.gain.level))
         sendConfigStatus()
@@ -382,7 +388,10 @@ extension RoomEngine {
         // announcement the person spoke over): its audio is over, this
         // turn's wait for its own reply is not (the Pi's `_turn_mark`).
         let earlier: Bool = shared.withLock { s in
-            if s.phase == .capturing && s.responseStarts == s.captureMark {
+            // (Unless the core has ended this capture, `end_capture {utt}`: a
+            // bare `response_end` then answers it. A capture whose audio
+            // stalled as a call paired is answered so, and the turn is over.)
+            if s.phase == .capturing && s.responseStarts == s.captureMark && !(s.captureUtt != nil && s.endCaptureFor == s.captureUtt) {
                 s.acceptingAudio = false
                 return true
             }
