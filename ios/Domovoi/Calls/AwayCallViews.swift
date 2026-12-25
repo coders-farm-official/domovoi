@@ -2,45 +2,54 @@ import DomovoiKit
 import SwiftUI
 
 /// Calls from away (1.6.0, C2/C3) on the away screen: the rooms this phone
-/// can call, each with a Call button. Drawn only while ``AwayCallsModel/canCall``
-/// (``AwayCallGate``): today never, until the native call library is in.
+/// can call, each with a Call button. Where calling isn't on offer
+/// (``AwayCallsModel/unavailable``) the buttons are drawn disabled and the
+/// card says why in one line, never just absent: a control that can't work
+/// must say so.
 struct AwayCallRoomsCard: View {
 
     let calls: AwayCallsModel
 
     var body: some View {
-        if calls.canCall {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(AwayCallStrings.callARoom)
-                    .font(.subheadline.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                if calls.rooms.isEmpty {
-                    Text(AwayCallStrings.noRoomsYet)
-                        .font(.footnote)
-                        .foregroundStyle(Color.fgMuted)
+        let why = calls.unavailable
+        let busy = calls.call.map { !$0.isOver } ?? false
+        VStack(alignment: .leading, spacing: 6) {
+            Text(AwayCallStrings.callARoom)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let why {
+                Text(why.words)
+                    .font(.footnote)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if calls.rooms.isEmpty && why == nil {
+                Text(AwayCallStrings.noRoomsYet)
+                    .font(.footnote)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(calls.rooms) { room in
+                HStack(spacing: 12) {
+                    Text(verbatim: room.label)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(calls.rooms) { room in
-                    HStack(spacing: 12) {
-                        Text(verbatim: room.label)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        Button {
-                            Task { await calls.dial(room) }
-                        } label: {
-                            Label(AwayCallStrings.call, systemImage: "phone.fill")
-                        }
-                        .buttonStyle(BrandFillButtonStyle())
-                        .frame(minHeight: 44)
-                        .disabled(calls.call.map { !$0.isOver } ?? false)
-                        .accessibilityLabel(AwayCallStrings.callRoom(room.label))
+                    Spacer(minLength: 0)
+                    Button {
+                        Task { await calls.dial(room) }
+                    } label: {
+                        Label(AwayCallStrings.call, systemImage: "phone.fill")
                     }
+                    .buttonStyle(BrandFillButtonStyle())
+                    .frame(minHeight: 44)
+                    .disabled(busy || why != nil)
+                    .accessibilityLabel(AwayCallStrings.callRoom(room.label))
+                    .accessibilityHint(why?.words ?? "")
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 }
 
@@ -69,6 +78,13 @@ struct AwayCallScreen: View {
                     .font(.body)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                if case .ended = call.phase, let tryLine = call.endNotice?.tryLine {
+                    Text(verbatim: tryLine)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.fgMuted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if case .live = call.phase {
                     Text(Duration.seconds(calls.elapsedSec).formatted(.time(pattern: .minuteSecond)))
                         .font(.title3.monospacedDigit())
@@ -103,9 +119,17 @@ struct AwayCallScreen: View {
                     .frame(minHeight: 44)
             }
         case .ended:
-            Button("OK") { calls.dismiss() }
-                .buttonStyle(.bordered)
-                .frame(minHeight: 44)
+            VStack(spacing: 12) {
+                // The honest fallback: a message, where the message path is.
+                if let action = call.endNotice?.action {
+                    Button(action.title) { calls.requestMessage() }
+                        .buttonStyle(BrandFillButtonStyle())
+                        .frame(minHeight: 44)
+                }
+                Button("OK") { calls.dismiss() }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+            }
         default:
             VStack(spacing: 16) {
                 HStack(spacing: 16) {

@@ -70,12 +70,20 @@ struct LocalShellView: View {
     }
 
     var body: some View {
-        if settingsOpen {
-            LocalSettingsView(model: model, onBack: { settingsOpen = false })
-        } else if awayChatOpen && offersAwayChat {
-            AwayChatView(model: model, onBack: { awayChatOpen = false })
-        } else {
-            shell
+        Group {
+            if settingsOpen {
+                LocalSettingsView(model: model, onBack: { settingsOpen = false })
+            } else if awayChatOpen && offersAwayChat {
+                AwayChatView(model: model, onBack: { awayChatOpen = false })
+            } else {
+                shell
+            }
+        }
+        // "Send a message" on a call that didn't work (``CallNotice``).
+        .onChange(of: awayCalls?.messageRequested ?? false, initial: true) { _, asked in
+            guard asked else { return }
+            if offersAwayChat { settingsOpen = false; awayChatOpen = true }
+            awayCalls?.messageOpened()
         }
     }
 

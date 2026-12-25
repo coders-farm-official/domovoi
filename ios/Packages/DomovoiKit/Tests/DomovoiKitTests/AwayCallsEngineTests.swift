@@ -57,6 +57,8 @@ final class FakeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
         ])
     /// What `open` does: connect at this step, or fail with this reason.
     var opens: Result<String, DirectCallLinkFailed> = .success("punch")
+    /// Set, `prepare` fails with it (the socket or the network's STUN).
+    var prepareFails: DirectCallLinkFailed?
     /// Whether the link mixed the psk in.
     var pq = true
     private(set) var knownStun: [String]?
@@ -74,6 +76,7 @@ final class FakeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
     func prepare(knownStun: [String]) async throws -> DirectCallOffer {
         prepared += 1
         self.knownStun = knownStun
+        if let prepareFails { throw prepareFails }
         return offer
     }
 
@@ -437,8 +440,18 @@ final class AwayCallsModelTests: XCTestCase {
         ]
     }
 
+    /// A model whose result grace (the wait for the house's own `ended` after
+    /// a failed link) is over at once, and whose deadlines never fire.
+    private func modelWithoutGrace() -> AwayCallsModel {
+        model(sleep: { ms in
+            if ms == 5_000 { return }  // AwayCallsModel.resultGraceMs
+            try await Task.sleep(for: .seconds(3600))
+        })
+    }
+
     private func model(carriesAudio: Bool = true, permission: Bool = true,
-                       using other: (any AwayCallMemory)? = nil) -> AwayCallsModel {
+                       using other: (any AwayCallMemory)? = nil,
+                       sleep: @escaping @Sendable (Int64) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }) -> AwayCallsModel {
         let media = self.media, ticker = self.ticker
         let server = self.server
         let m = AwayCallsModel(deps: AwayCallsDeps(
@@ -453,7 +466,7 @@ final class AwayCallsModelTests: XCTestCase {
             permission: FixedMicPermission(permission),
             arbiter: PlayerMicOwnership(),
             speaker: { [weak self] in self?.speaker.append($0) },
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+            sleep: sleep,
             nowMs: { 0 },
             random: { [phonePQ] n in phonePQ.prefix(n) },
             clientID: { "00000000-0000-4000-8000-000000000000" }
@@ -813,7 +826,137 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertFalse(audio.open, "nothing goes up without a link")
         link.event("call.media", ["type": "ended", "reason": "no_direct_path"])
         await waitFor { m.call?.isOver == true }
-        XCTAssertEqual(m.call?.phase, .ended(AwayCallStrings.reasons["no_direct_path"]!))
+        XCTAssertEqual(m.call?.phase, .ended("Couldn't reach home from this network."))
+    }
+
+    // MARK: honest failures (a failed link says what happened)
+
+    /// Dials a kitchen call whose link fails with `reason`, with no word from
+    /// the house, and waits for the call to end.
+    private func failedLink(_ reason: String) async -> AwayCallsModel {
+        media.opens = .failure(DirectCallLinkFailed(reason: reason))
+        let m = modelWithoutGrace()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor("the call ended after \(reason)") { m.call?.isOver == true }
+        return m
+    }
+
+    func testALinkThatTimedOutSaysItTimedOut() async {
+        let m = await failedLink("timeout")
+        XCTAssertEqual(m.call?.phase, .ended("The call couldn't connect in time."))
+    }
+
+    func testABlockedNetworkSaysSo() async {
+        let m = await failedLink("udp_blocked")
+        XCTAssertEqual(m.call?.phase, .ended("This network blocks the call's direct connection."))
+    }
+
+    /// The phone's own link finding no way through is not "no address": the
+    /// address was offered. Only the house's own refusal says that.
+    func testALinkWithNoWayThroughNeverBlamesTheAddress() async {
+        let m = await failedLink("no_direct_path")
+        XCTAssertEqual(m.call?.phase, .ended("Couldn't reach home from this network."))
+        if case .ended(let words)? = m.call?.phase { XCTAssertFalse(words.contains("address"), words) }
+    }
+
+    func testALinkThatFailedForNoNamedReasonSaysItCouldntConnect() async {
+        let m = await failedLink("failed")
+        XCTAssertEqual(m.call?.phase, .ended("The call couldn't connect."))
+    }
+
+    /// No socket, or no STUN answer, before anything is offered.
+    func testANetworkThatCannotOpenALinkSaysItCouldntConnect() async {
+        media.prepareFails = DirectCallLinkFailed(reason: "udp_blocked")
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("This network blocks the call's direct connection."))
+        XCTAssertFalse(link.ops().contains("call.media"), "nothing is offered without a link")
+    }
+
+    /// The house's own `ended`: a timeout is a timeout, and "Call ended."
+    /// stays for the far end hanging up.
+    func testTheHousesEndedSaysTimedOutOrEndedHonestly() async {
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { self.audio.open }
+        link.event("call.media", ["type": "ended", "reason": "timeout"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("The call couldn't connect in time."))
+
+        m.dismiss()
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { self.audio.open }
+        link.event("call.media", ["type": "ended", "reason": "ended"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("Call ended."))
+    }
+
+    /// A ring that ran out unanswered is a missed call, not a hang-up.
+    func testARingThatRanOutIsNotACallEnded() async {
+        let m = model()
+        await listening(m)
+        link.event("call.listen", ["type": "ring", "call_id": callID,
+                                   "from": ["kind": "room", "room_id": "kitchen", "label": "Kitchen"]])
+        await waitFor { m.call?.phase == .ringing }
+        link.event("call.listen", ["type": "ring_cancel", "call_id": callID, "reason": "timeout"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("It stopped ringing before it was answered."))
+    }
+
+    /// Each failure carries the action it offers: a message, where the room
+    /// couldn't be reached. A real hang-up offers none.
+    func testAFailedCallOffersAMessageAndAHangUpOffersNothing() async {
+        let m = await failedLink("timeout")
+        XCTAssertEqual(m.call?.endNotice?.action, .sendMessage)
+        XCTAssertEqual(m.call?.endNotice?.tryLine, "Try again, or try from another network.")
+        m.requestMessage()
+        XCTAssertNil(m.call)
+        XCTAssertTrue(m.messageRequested)
+        m.messageOpened()
+        XCTAssertFalse(m.messageRequested)
+    }
+
+    func testAHangUpOffersNoAction() async {
+        let m = model()
+        await live(m)
+        m.hangUp()
+        XCTAssertEqual(m.call?.phase, .ended("Call ended."))
+        XCTAssertNil(m.call?.endNotice?.action)
+        XCTAssertNil(m.call?.endNotice?.tryLine)
+    }
+
+    // MARK: no hidden Call button
+
+    func testEveryStateThatHidesTheCallButtonSaysWhy() async {
+        // Away, on screen, the house takes calls, the link up and listening: on offer.
+        let m = model()
+        XCTAssertEqual(m.unavailable, .notSetUp, "before the app says it is away")
+        m.update(away: true, active: true)
+        XCTAssertEqual(m.unavailable, .linkOff, "no link, and nothing holds one up")
+        m.linkChanged(link)
+        await waitFor("listen answered") { m.listenAudio != nil }
+        XCTAssertNil(m.unavailable)
+        XCTAssertTrue(m.canCall)
+
+        let silent = model(carriesAudio: false)
+        silent.update(away: true, active: true)
+        XCTAssertEqual(silent.unavailable, .notInThisBuild)
+
+        let unknown = InMemoryAwayCallMemory()
+        let none = model(using: unknown)
+        none.update(away: true, active: true)
+        XCTAssertEqual(none.unavailable, .houseDoesntTakeCalls)
+
+        link.replies["call.listen"] = .err("bad_request", "")
+        let old = model()
+        old.update(away: true, active: true)
+        old.linkChanged(link)
+        await waitFor("an older house refused the listen") { old.listenAudio == false }
+        XCTAssertEqual(old.unavailable, .houseCantCarry)
     }
 
     /// The microphone refused: nothing is started at the house.
