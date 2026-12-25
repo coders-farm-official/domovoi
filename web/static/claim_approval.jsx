@@ -334,7 +334,14 @@ const ClaimApprovalHost = () => {
     let offOwner = null;
     let offKey = null;
     let offAuth = null;
-    try { offOwner = DeviceIdentity.subscribeOwner(() => refresh()); } catch {}
+    try {
+      offOwner = DeviceIdentity.subscribeOwner(() => {
+        // An admin's "this is me" can give this browser its key too: ask
+        // again, so a "lost its key" notice doesn't outlive it.
+        if (DeviceIdentity.keyPending && DeviceIdentity.keyPending()) DeviceIdentity.refresh();
+        refresh();
+      });
+    } catch {}
     try { offKey = DeviceIdentity.subscribeKeyPending((p) => { setKeyPending(p); setKeyDismissed(false); }); } catch {}
     try { offAuth = Auth.subscribe(() => refresh()); } catch {}
     return () => { if (offOwner) offOwner(); if (offKey) offKey(); if (offAuth) offAuth(); };
@@ -466,7 +473,9 @@ const ClaimApprovalHost = () => {
           text={kp.reason === 'lost'
             ? 'This browser lost its key, so its private chats are hidden here.'
             : 'This browser needs a yes before its private chats show here.'}
-          detail={(kp.via || []).includes('approval') && keyWho
+          detail={claimIsAdmin()
+            ? 'You’re signed in as admin: press ask, then say yes on the card that appears.'
+            : (kp.via || []).includes('approval') && keyWho
             ? `Ask ${keyWho}’s devices or an admin to confirm this browser.`
             : 'Ask an admin to confirm this browser.'}
           onDismiss={() => setKeyDismissed(true)}
@@ -541,6 +550,9 @@ const WhoIsUsingCard = () => {
   const [newName, setNewName] = React.useState('');
   const [adding, setAdding] = React.useState(false);
   const [dup, setDup] = React.useState(null);
+  // The house's "only an admin can" for an "add me": kept on the card, with
+  // the sign-in it points at.
+  const [needsAdmin, setNeedsAdmin] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const ask = useClaimAsk();
   const can = (() => { try { return DeviceIdentity.canRegister(); } catch { return false; } })();
@@ -554,30 +566,53 @@ const WhoIsUsingCard = () => {
     apiGet('/api/people', { quiet: true }).then((r) => setPeople(Array.isArray(r) ? r : [])).catch(() => setPeople([]));
   }, [show, people]);
   if (!show && !(ask && ask.kind !== 'device_key')) return null;
+  // Nobody is in this house yet (a new one): the name box is open at once.
+  const firstPerson = !!people && people.length === 0;
+
+  // A signed-in admin's yes is given here, so this browser registers with
+  // that sign-in first (its row, and its key if it has none), and again
+  // afterwards so the "lost its key" notice goes.
+  const reregister = async () => {
+    if (!claimIsAdmin()) return;
+    try { await DeviceIdentity.refresh(); } catch { /* the next register catches up */ }
+  };
 
   const pick = async (p) => {
     setBusy(true);
     setDup(null);
+    setNeedsAdmin(null);
     try {
+      await reregister();
       const r = await claimTry(p);
       if (r.offer) setOffer(r.offer);
-      else fire(`this browser is ${p.name}’s now`);
+      else { fire(`this browser is ${p.name}’s now`); await reregister(); }
     } catch (e) { fire(apiErrorText(e), 'err'); }
     finally { setBusy(false); }
   };
   const addNew = async () => {
     setBusy(true);
     setDup(null);
-    try { await ClaimAsk.ask({ kind: 'new_person', name: newName }); setAdding(false); }
-    catch (e) {
+    setNeedsAdmin(null);
+    try {
+      await reregister();
+      await ClaimAsk.ask({ kind: 'new_person', name: newName });
+      setAdding(false);
+      await reregister();
+    } catch (e) {
       const b = e && e.detail;
       if (e && e.status === 409 && b && b.code === 'person_exists' && Array.isArray(b.people)) setDup(b);
+      else if (b && b.code === 'claim_needs_admin' && !claimIsAdmin()) setNeedsAdmin(apiErrorText(e));
       else fire(apiErrorText(e), 'err');
     } finally { setBusy(false); }
+  };
+  const signInAndAdd = async () => {
+    try { await Auth.ensureLoggedIn(); } catch { return; }
+    if (claimIsAdmin()) await addNew();
   };
   const markShared = async () => {
     setBusy(true);
     try {
+      await reregister();
       // Admin tier on the server: a household browser gets the sign-in.
       const row = await apiPatch(`/api/devices/${encodeURIComponent(claimDeviceId())}/shared-screen`, { shared_screen: true });
       DeviceIdentity.remember(row);
@@ -605,12 +640,15 @@ const WhoIsUsingCard = () => {
                 {(people || []).map((p) => (
                   <Button key={p.id} icon="user" disabled={busy} onClick={() => pick(p)}>{p.name}</Button>
                 ))}
-                <Button icon="user-plus" disabled={busy} onClick={() => { setAdding(!adding); setDup(null); }}>
-                  someone new? welcome!
-                </Button>
+                {!firstPerson && (
+                  <Button icon="user-plus" disabled={busy}
+                          onClick={() => { setAdding(!adding); setDup(null); setNeedsAdmin(null); }}>
+                    someone new? welcome!
+                  </Button>
+                )}
               </div>
               {offer && <ClaimOffer offer={offer} fire={fire} onDone={() => setOffer(null)}/>}
-              {adding && (
+              {(adding || firstPerson) && (
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={60}
                          placeholder="your name" aria-label="your name"
@@ -618,6 +656,12 @@ const WhoIsUsingCard = () => {
                                   borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
                                   background: 'var(--card)', color: 'var(--fg)' }}/>
                   <Button variant="primary" disabled={busy || !newName.trim()} onClick={addNew}>add me</Button>
+                </div>
+              )}
+              {needsAdmin && !claimIsAdmin() && (
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 220px' }}>{needsAdmin}</span>
+                  <Button variant="primary" disabled={busy} onClick={signInAndAdd}>sign in as admin</Button>
                 </div>
               )}
               {dup && (

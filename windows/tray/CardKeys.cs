@@ -49,6 +49,7 @@ namespace Domovoi.Windows.Tray
         SignInRefused,  // any other sign-in refusal (Detail: the server's words)
         Unrecoverable,  // signed in, and the server can't make a password for these files
         NotDomovoi,     // another program answers on the dashboard's port: nothing was sent to it
+        WrongNetwork,   // the same refusal, and WSL isn't in mirrored mode
     }
 
     public sealed class KeyAnswer
@@ -104,6 +105,7 @@ namespace Domovoi.Windows.Tray
                 case KeyProblem.NoClaim: return NoClaim;
                 case KeyProblem.Unrecoverable: return Unrecoverable;
                 case KeyProblem.NotDomovoi: return NotDomovoi;
+                case KeyProblem.WrongNetwork: return NetworkMode.Problem + ", so nothing was sent.";
                 // The dashboard's sign-in shows the server's own words ("wrong password").
                 case KeyProblem.WrongPassword:
                 case KeyProblem.SignInRefused: return string.IsNullOrEmpty(a.Detail) ? "wrong password" : a.Detail;
@@ -118,6 +120,7 @@ namespace Domovoi.Windows.Tray
                 case KeyProblem.Unreachable: return CheckRunning + " " + OrType;
                 case KeyProblem.Unrecoverable: return OrType;
                 case KeyProblem.NotDomovoi: return RestartPc + " " + OrType;
+                case KeyProblem.WrongNetwork: return NetworkMode.WhatToDo + " " + OrType;
                 case KeyProblem.WrongPassword:
                 case KeyProblem.SignInRefused: return "Try the admin password again. " + OrType;
                 default: return SignInOrPrepare + " " + OrType;
@@ -176,7 +179,7 @@ namespace Domovoi.Windows.Tray
             Reply r = Send("POST", "/api/satellites/media/claim",
                 "{\"job_id\": " + Inv.S(claim.JobId) + ", \"secret\": " + Quote(claim.Secret) + "}", null);
             if (r == null) return KeyAnswer.Fail(KeyProblem.Unreachable);
-            if (r.Refused) return KeyAnswer.Fail(KeyProblem.NotDomovoi);
+            if (r.Refused) return Refusal();
             if (r.Status == 200) return Psk(r, KeyProblem.Refused, false);
             switch (Json.Str(r.Body, "reason"))
             {
@@ -192,7 +195,7 @@ namespace Domovoi.Windows.Tray
             Reply login = Send("POST", "/api/auth/login",
                 "{\"password\": " + Quote(adminPassword) + ", \"label\": \"tray card helper\"}", null);
             if (login == null) return KeyAnswer.Fail(KeyProblem.Unreachable);
-            if (login.Refused) return KeyAnswer.Fail(KeyProblem.NotDomovoi);
+            if (login.Refused) return Refusal();
             string token = null;
             if (login.Status == 200) token = Json.Str(login.Body, "token");
             else if (login.Status == 401) return KeyAnswer.Fail(KeyProblem.WrongPassword, Json.Str(login.Body, "detail"));
@@ -203,7 +206,7 @@ namespace Domovoi.Windows.Tray
                 string path = "/api/satellites/media/jobs/" + Inv.S(jobId);
                 Reply got = Send("GET", path + "/credentials", null, token);
                 if (got == null) return KeyAnswer.Fail(KeyProblem.Unreachable);
-                if (got.Refused) return KeyAnswer.Fail(KeyProblem.NotDomovoi);
+                if (got.Refused) return Refusal();
                 // The build's own (not made again): the zip's userconf.txt
                 // already matches its console login.
                 if (got.Status == 200 && Json.Str(Json.Obj(got.Body, "ap"), "ssid") == ssid && Json.Bool(got.Body, "reissued") != true)
@@ -213,7 +216,7 @@ namespace Domovoi.Windows.Tray
                 // only in setup-key's answer), or no such network: ask setup-key.
                 Reply made = Send("POST", path + "/setup-key", "{\"ssid\": " + Quote(ssid) + "}", token);
                 if (made == null) return KeyAnswer.Fail(KeyProblem.Unreachable);
-                if (made.Refused) return KeyAnswer.Fail(KeyProblem.NotDomovoi);
+                if (made.Refused) return Refusal();
                 if (made.Status == 200) return Psk(made, KeyProblem.Unrecoverable, Json.Bool(made.Body, "reissued") == true);
                 return KeyAnswer.Fail(KeyProblem.Unrecoverable);
             }
@@ -222,6 +225,11 @@ namespace Domovoi.Windows.Tray
                 // The session was for this one call: ended at once.
                 if (token != null) Send("POST", "/api/auth/logout", "{}", token);
             }
+        }
+
+        static KeyAnswer Refusal()
+        {
+            return KeyAnswer.Fail(NetworkMode.WrongNow() ? KeyProblem.WrongNetwork : KeyProblem.NotDomovoi);
         }
 
         static KeyAnswer Psk(Reply r, KeyProblem otherwise, bool reissued)

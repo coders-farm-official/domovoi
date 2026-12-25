@@ -17,10 +17,23 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   an older server) goes back to listening by itself and notes it under the
   room's **Last problem**. A satellite gets this with **Upgrade satellite**.
 
+* **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
+  this browser?**, a signed-in admin who typed their name could be told the
+  browser "can't prove which it is" and to sign in as admin, which they had.
+  Now "add me" creates the person and makes that browser theirs at once, and
+  picking a name does the same. A house with nobody yet opens the name box
+  straight away. Someone who isn't signed in gets a **sign in as admin**
+  button beside the explanation.
+
 * **The server tells the phone apps what it can do,** so an app can hide <!-- manual: none (nothing to see; used by the apps) -->
   what an older house can't answer instead of guessing from the version
   number. A signed-in app can also read which commit and update channel the
   house runs.
+* **Windows: the dashboard on the server PC now opens at** <!-- manual: troubleshooting -->
+  `http://127.0.0.1:6369`, not `localhost`. A browser there keeps the two
+  apart, so sign in (or pair the browser) once more. The tray icon also says
+  when WSL isn't in the network mode Domovoi needs, and a restart or an
+  update on a normal install isn't reported as another program.
 * **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
   satellite, **Controls**: an admin sees **Last problem** (when, and in plain
   words what the server told it went wrong), with earlier problems and

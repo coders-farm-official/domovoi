@@ -5253,7 +5253,7 @@
        "text": "*offline*: power and Wi-Fi first. If **every** satellite says *can't connect*, see [Restarting](node:restart)."
       },
       {
-       "text": "A satellite's light stays **solid red**: a call or drop-in is on in that room (a grown-up listening in on a kids' room shows it too). That isn't a fault; it goes out when the call ends. If there is no call, the satellite couldn't start: check its microphone is plugged in and restart it."
+       "text": "A satellite's light stays **solid red**: usually a call or drop-in is on in that room (a grown-up listening in on a kids' room shows it too). That isn't a fault; it goes out when the call ends. If there is no call, the satellite couldn't start: check its microphone is plugged in and restart it."
       },
       {
        "text": "A satellite's light went or blinked red {admin}: open the room, the satellite, **Controls**. **Last problem** says when and what the server went wrong: what the server told it, or what it noted itself (the room too loud to make out, no answer in time, the server out of reach at the wake word) and sent once it could. **details** lists earlier ones and each disconnect. A satellite notes its own only after it has been upgraded."
@@ -5862,7 +5862,7 @@
        "text": "Said aloud, the exact full name wins: \"call Joe\" is Joe, not Joe Jr. A first name several people share is asked: \"call Amber\" gets \"Amber B or Amber C?\"; say \"Amber B\" (or just \"B\"). A one-letter part can be said as the letter (\"Amber Bee\"), and \"Jr\", \"Sr\", \"the Second\" as you'd say them. When speech runs a last initial or a suffix into the first name (\"Amberby\", \"JoJR\"), Domovoi still finds the household's Amber B or Joe Jr. Replies always use the name as it's written on People (\"Joe Jr\")."
       },
       {
-       "text": "Make this phone or browser yours: open your name there and press **this is me** (or pick your name in **Who's using this browser?** on Home). What you play on it then counts as your listening, your private chats are yours there, and the player's \"listening as\" starts at you. Someone who already has a phone or browser presses **ask Sam's devices** on the second one: a card asks on Sam's other phones and browsers (\"A phone wants to be Sam's too … Is it yours?\", with a code to check) and the first **yes** adds it; an admin can say yes too, or add it on People. A **no** makes it wait an hour. **Someone new? Welcome!** on Home asks an admin to add a new person by name; with several waiting, an admin can say **no to all** of them at once on [Settings → Household → Phones & browsers](route:settings/phones-and-browsers). A shared screen can't be anyone's."
+       "text": "Make this phone or browser yours: open your name there and press **this is me** (or pick your name in **Who's using this browser?** on Home; on a browser where you're signed in as admin it just happens, \"add me\" included, which is how you make your own profile on a new house). What you play on it then counts as your listening, your private chats are yours there, and the player's \"listening as\" starts at you. Someone who already has a phone or browser presses **ask Sam's devices** on the second one: a card asks on Sam's other phones and browsers (\"A phone wants to be Sam's too … Is it yours?\", with a code to check) and the first **yes** adds it; an admin can say yes too, or sign in as admin on the new one and pick the name there. A **no** makes it wait an hour. **Someone new? Welcome!** on Home asks an admin to add a new person by name (signed in as admin, it adds them at once); with several waiting, an admin can say **no to all** of them at once on [Settings → Household → Phones & browsers](route:settings/phones-and-browsers). A shared screen can't be anyone's."
       },
       {
        "text": "**This is not me** stops the phone or browser being yours: your private chats and other personal things are hidden on it (never deleted) until you say **this is me** on it again. Each person's page lists their phones and browsers and how each was added; an admin can remove one."
@@ -6763,6 +6763,12 @@
       },
       {
        "text": "**\"Another program is using Domovoi's port\"** (the Windows tray icon): something else on the PC is answering in Domovoi's place, so the icon sends it nothing, and **Open Domovoi** and the card helper won't use it. Restart the PC. If it stays, a program there is set to use port 6369 or 6370."
+      },
+      {
+       "text": "**\"Domovoi's Linux side isn't using the network mode it needs\"** (the Windows tray icon): rooms and phones can't reach it like that. Update Windows and WSL (`wsl --update`), then restart the PC."
+      },
+      {
+       "text": "**Asked to sign in again on the server PC after an update** (Windows): the dashboard there is now at `http://127.0.0.1:6369`, and a browser keeps that apart from `localhost`."
       },
       {
        "text": "**\"One moment\" or \"Just a moment, I'm getting ready\"**: the answer is taking a few seconds to start. Normal now and then, and once after a restart."

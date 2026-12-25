@@ -10099,6 +10099,11 @@ class StreamSession:
 
     async def _safe_send_text(self, payload: dict[str, Any]) -> None:
         if payload.get("type") == "error":
+            if not (getattr(self, "_ready_sent", False)
+                    and getattr(self, "token_authenticated", False)):
+                # Judged against the names the house has now.
+                await link_history.refresh_for(
+                    getattr(self.ws, "app", None), getattr(self, "satellite_id", ""))
             self._note_error(payload)
         # Remember the reply we're about to speak, so a barge-triggered
         # capture can be tested against it (see `self_echo_filter`). Hooked

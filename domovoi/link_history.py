@@ -86,6 +86,9 @@ MAX_PENDING_REFUSALS = 20
 MAX_PENDING_REFUSALS_PER_SATELLITE = 3
 #: How often the names the house has are read again (a new satellite).
 KNOWN_REFRESH_S = 30.0
+#: Before an unfamiliar name is judged they are read again, at most this
+#: often, and waited for only so long.
+JUDGE_REFRESH_S = 1.0
 #: A refusal repeated for one satellite is written this often at most; what
 #: arrives meanwhile is counted into the one waiting.
 REFUSAL_GAP_S = 5.0
@@ -147,6 +150,8 @@ SATELLITE_WORDS = {
 }
 #: Kept after a code whose time came from a clock that was wrong.
 CLOCK_MARK = ":clock"
+#: A time before this is no satellite's: its clock was never set.
+CLOCK_FLOOR = datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp()
 #: One satellite's own problems taken in :data:`REPORT_WINDOW_S`.
 REPORT_MAX = 30
 REPORT_WINDOW_S = 600.0
@@ -181,12 +186,16 @@ def _check_report(app: Any, satellite_id: str, events: Any,
             continue
         if len(recent) >= REPORT_MAX:
             break
-        recent.append(mono)
         at = event.get("at")
-        # A Pi with no network at boot has no clock: keep the problem, with
-        # the time it arrived and a mark. (A NaN fails both comparisons.)
-        sound = (type(at) in (int, float)
-                 and now - KEEP_DAYS * 86400 <= at <= now + 300)
+        # A Pi with no network at boot has no clock: a time that cannot be
+        # (never set, or ahead) is kept as the time it arrived, with a mark.
+        # (A NaN fails both comparisons.) An honest one past the window is
+        # dropped, and acknowledged so it leaves the card.
+        sound = type(at) in (int, float) and CLOCK_FLOOR <= at <= now + 300
+        if sound and at < now - KEEP_DAYS * 86400:
+            refused.append(ident)
+            continue
+        recent.append(mono)
         rows.append({
             "satellite_id": satellite_id, "kind": "error",
             "at": datetime.fromtimestamp(at if sound else now, timezone.utc),
@@ -259,12 +268,32 @@ async def load_known(app: Any) -> None:
         log.debug("link history: satellite names unread: %s", type(e).__name__)
 
 
-def _refresh_known(state: Any, app: Any, loop: Any) -> None:
+async def refresh_for(app: Any, satellite_id: str) -> None:
+    """Read the house's names again before a name not among them is judged: a
+    satellite added a moment ago is not a stranger. Bounded in time and rate
+    (callers share one read). Never raises."""
+    try:
+        state = app.state
+        known = getattr(state, "link_history_known", None)
+        if known is not None and satellite_id in known:
+            return
+        loop = asyncio.get_running_loop()
+        _refresh_known(state, app, loop, every=JUDGE_REFRESH_S)
+        task = getattr(state, "link_history_known_task", None)
+        if task is not None and not task.done() and task.get_loop() is loop:
+            await asyncio.wait({task}, timeout=JUDGE_REFRESH_S)
+    except Exception as e:  # noqa: BLE001
+        log.debug("link history: names not refreshed: %s", type(e).__name__)
+
+
+def _refresh_known(state: Any, app: Any, loop: Any, *,
+                   every: float | None = None) -> None:
     task = getattr(state, "link_history_known_task", None)
     if task is not None and not task.done() and task.get_loop() is loop:
         return
     now = time.monotonic()
-    if now - getattr(state, "link_history_known_at", float("-inf")) < KNOWN_REFRESH_S:
+    every = KNOWN_REFRESH_S if every is None else every
+    if now - getattr(state, "link_history_known_at", float("-inf")) < every:
         return
     state.link_history_known_at = now
     state.link_history_known_task = loop.create_task(load_known(app))
