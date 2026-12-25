@@ -875,10 +875,8 @@ def _for_admin(e: ClaimRefused) -> ClaimRefused:
             " You're signed in as admin: clear the wait under Settings → Phones & browsers, then try again."
         )
     elif code == "claim_request_pending" and "ask an admin" in detail:
-        detail = (
-            "another ask to confirm this phone or browser is already waiting. You're signed in as admin: "
-            "answer it under Settings → Phones & browsers, or try again in 5 minutes."
-        )
+        # Not "answer it": a yes needs the code the OTHER caller was shown.
+        detail = "another ask to confirm this phone or browser is already waiting: try again in 5 minutes"
     elif code == "shared_screen":
         detail = devices_api.SHARED_SCREEN_ADMIN_DETAIL
     return ClaimRefused(e.status_code, {**e.body, "detail": detail})
@@ -982,8 +980,8 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
         await _expire_now(request)
         async with session_scope() as s:
             await _require_tables(s)
-            linked = await _admin_link(s, ident, body, request) if admin else None
             try:
+                linked = await _admin_link(s, ident, body, request) if admin else None
                 if linked is not None:
                     view, status, events, key = linked
                 elif body.kind == "device_key":

@@ -185,6 +185,29 @@ async def test_an_approved_unread_ask_never_overrides_the_admin(_db, clean, how)
         assert (await p.get("/api/admin/claim-requests", headers=bearer(admin))).status_code == 200
 
 
+@requires_db
+@pytest.mark.asyncio
+async def test_an_admins_remove_closes_an_approved_ask_and_shared_reads_as_admin(_db, clean) -> None:
+    ids = await _people("Alex")
+    admin, token = await _house()
+    async with _browser(token) as p:
+        await _reg(p, ME, platform="browser")
+        rid = (await _ask(p, ME, kind="new_person", name="Sam")).json()["id"]
+        await p.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"}, headers=bearer(admin))
+        r = await p.put(f"/api/devices/{ME}/person", json={"person_id": None}, headers=bearer(admin))
+        assert r.status_code == 200, r.text
+        await p.get(f"/api/devices/{ME}/claim-requests/{rid}")
+        assert (await _row())[0] is None
+    admin2 = admin
+    async with _browser(token, "browser-wall") as wall:
+        await _reg(wall, "browser-wall", platform="browser")
+        assert (await wall.patch("/api/devices/browser-wall/shared-screen", json={"shared_screen": True},
+                                 headers=bearer(admin2))).status_code == 200
+        for body in ({"kind": "new_person", "name": "Robin"}, {"person_id": ids["Alex"]}):
+            r = await wall.post("/api/devices/browser-wall/claim-requests", json=body, headers=bearer(admin2))
+            assert r.status_code == 409 and "An admin can" not in r.json()["detail"], r.text
+
+
 def test_a_signed_in_admin_never_reads_ask_an_admin() -> None:
     from web.backend.api import claim_requests as cr
 

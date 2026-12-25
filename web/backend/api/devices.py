@@ -1191,11 +1191,10 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
         # prove itself yet: it gets its device key with the claim, so what
         # is theirs shows on it (admin_browser_key).
         admin_key: str | None = None
-        # A signed-in admin naming whose it is (an admin write: it restarts
-        # the sign-in's idle hour).
-        naming = (payload.person_id is not None
-                  and await check_admin_request(request, activity=True) == "ok")
-        if naming:
+        # A signed-in admin saying whose it is, or that it is nobody's (an
+        # admin write: it restarts the sign-in's idle hour).
+        naming = await check_admin_request(request, activity=True) == "ok"
+        if naming and payload.person_id is not None:
             admin_key = await admin_browser_key(s, ident, request)
         decision = await claim_decision(
             s, ident, payload.person_id,
