@@ -9,6 +9,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android: switching the phone's chat model between CPU and GPU while it <!-- manual: none (nothing new to do; the switch now works) -->
+  is still loading now loads it on the new one** (next Android app release).
+  It could stay unloaded until your next question, and "retry" after a failed
+  load could do nothing for a few seconds.
+* **Android room mode no longer drops its first answers to the house** <!-- manual: none (a timing fix; nothing to do or see) -->
+  (next Android app release). Rarely, just after connecting, the phone could
+  lose what it sends back, such as its volume or the first wake word's claim.
+
 * **Android: see the lyrics while listening along** (next Android app <!-- manual: phone-music -->
   release). The "Listening along with…" bar has a **Lyrics** button that shows
   the words of the room's song, moving line by line with what your phone is

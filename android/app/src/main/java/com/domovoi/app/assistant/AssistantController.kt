@@ -401,7 +401,7 @@ class AssistantController(
     /** One change to a conversation's name, archive mark or title state at
      *  a time, so archive and the title job can't undo each other. */
     private val changeLock = Mutex()
-    private var loadJob: Job? = null
+    @Volatile private var loadJob: Job? = null
     private var unloadTimer: Job? = null
     /** The photo encoder failed to load this run though it passed before
      *  (memory, a driver update): no photos until the app starts again. */
@@ -715,8 +715,12 @@ class AssistantController(
         readVision()
         scope.launch {
             stopReply()
-            closeEngine()
-            if (screensShowing > 0) prepare()
+            closeOtherBackend()
+            // Not prepare(): a load still finishing (the failed one, or the
+            // voice's warm-up after it) would make it do nothing, and the
+            // model would stay unloaded.
+            val ui = _state.value
+            if (screensShowing > 0 && ui.installed && ui.tier != DeviceTier.Unsupported) startLoad()
         }
         say("the model runs on the ${backend.name}")
     }
@@ -783,14 +787,20 @@ class AssistantController(
         val ui = _state.value
         if (!ui.installed || ui.tier == DeviceTier.Unsupported) return
         if (ui.engine is EngineState.Unloaded && loadJob?.isActive != true) {
-            loadJob = scope.launch {
-                ensureEngine()
-                // The voice's parts next, so the first spoken turn does not
-                // wait for them.
-                if (_state.value.voiceReady) warmVoice()
-            }
+            startLoad()
         } else if (ui.voiceReady && ui.voiceName == null) {
             scope.launch { warmVoice() }
+        }
+    }
+
+    /** Loads on the chosen backend; [ensureEngine] waits its turn and keeps
+     *  an engine that already fits. */
+    private fun startLoad() {
+        loadJob = scope.launch {
+            ensureEngine()
+            // The voice's parts next, so the first spoken turn does not
+            // wait for them.
+            if (_state.value.voiceReady) warmVoice()
         }
     }
 
@@ -801,9 +811,11 @@ class AssistantController(
     }
 
     fun retryLoad() {
-        if (loadJob?.isActive == true) return
+        // Keyed on the state, not on [loadJob]: after a failed load that job
+        // is still warming the voice up, and "retry" must not do nothing.
+        if (_state.value.engine !is EngineState.Failed) return
         _state.update { it.copy(engine = EngineState.Unloaded) }
-        prepare()
+        if (_state.value.installed) startLoad()
     }
 
     private suspend fun ensureEngine(): LlmEngine? = engineLock.withLock {
@@ -945,6 +957,19 @@ class AssistantController(
             engineBackend = null
         }
         _state.update { if (it.engine is EngineState.Loading) it else it.copy(engine = EngineState.Unloaded) }
+    }
+
+    /** After a backend switch: once any load under way has finished (the
+     *  lock), closes what isn't on the chosen backend and forgets a failure.
+     *  An engine already on it (a reply sent since the switch) stays. */
+    private suspend fun closeOtherBackend() {
+        engineLock.withLock {
+            if (engine != null && engineBackend == settings.backend) return@withLock
+            engine?.let { e -> withContext(io) { runCatching { e.close() } } }
+            engine = null
+            engineBackend = null
+            _state.update { it.copy(engine = EngineState.Unloaded) }
+        }
     }
 
     /** Frees the model's memory now (it loads again on next use). */

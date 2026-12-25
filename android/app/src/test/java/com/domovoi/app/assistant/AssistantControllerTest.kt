@@ -67,6 +67,7 @@ class AssistantControllerTest {
         titleDelayMs: Long = 0,
         helpIndex: HelpIndex? = null,
         drafts: com.domovoi.app.assistant.drafts.PhoneDraftStore? = null,
+        voiceKit: VoiceKit? = null,
     ): AssistantController = AssistantController(
         memory = PhoneMemory((memoryGib * (1L shl 30)).toLong(), lowRamDevice = false),
         store = store,
@@ -83,6 +84,7 @@ class AssistantControllerTest {
         clockStyle = { style },
         helpIndex = { helpIndex },
         drafts = drafts,
+        voiceKit = voiceKit,
     ).also { c -> scope.launch(start = CoroutineStart.UNDISPATCHED) { c.messages.collect { said += it } } }
 
     private fun install(m: CatalogModel = llm) {
@@ -349,6 +351,67 @@ class AssistantControllerTest {
         until("loaded on the cpu") { (c.ui().engine as? EngineState.Ready)?.backend == LlmBackend.CPU }
         assertEquals(listOf(LlmBackend.GPU), engines.first().loads)
         assertEquals(listOf(LlmBackend.CPU), engines.last().loads)
+    }
+
+    /** A voice whose warm-up lasts until [warm] opens: it keeps the load job
+     *  alive after the model's load has ended. */
+    private fun slowVoice(warm: CompletableDeferred<Unit>) = object : VoiceKit {
+        override val mic = MicCapture(source = { FakeAudioSource(emptyList()) })
+        override suspend fun detector(): SpeechDetector = error("no voice turn here")
+        override suspend fun recognizer(): SpeechToText = error("no voice turn here")
+        override suspend fun speech(): SpeechOut = error("no voice turn here")
+        override val voiceName: String? = null
+        override suspend fun warmUp() = warm.await()
+        override fun close() {}
+    }
+
+    /** The screen up and the first load on the CPU held at [load]. Waits for
+     *  the controller's start to be over first, so only the screen's own
+     *  call starts a load. */
+    private fun loadHeld(load: CompletableDeferred<Unit>, warm: CompletableDeferred<Unit>, fails: Boolean): AssistantController {
+        install()
+        configure = {
+            it.loadGate = load
+            if (fails) it.failLoad = IllegalStateException("no OpenCL")
+        }
+        val c = controller(voiceKit = slowVoice(warm))
+        until("started") { jobs.flow.subscriptionCount.value > 0 }
+        c.screenShown()
+        until("loading") { engines.singleOrNull()?.loads?.isNotEmpty() == true }
+        configure = {}
+        return c
+    }
+
+    private fun switchWhileLoading(fails: Boolean) {
+        val load = CompletableDeferred<Unit>()
+        val warm = CompletableDeferred<Unit>()
+        val c = loadHeld(load, warm, fails)
+        c.setBackend(LlmBackend.GPU)
+        load.complete(Unit)
+        // The warm-up is still held: the new load must not wait for it, nor
+        // be skipped because of it.
+        until("loaded on the gpu") { (c.ui().engine as? EngineState.Ready)?.backend == LlmBackend.GPU }
+        assertEquals(listOf(LlmBackend.CPU), engines.first().loads)
+        assertEquals(listOf(LlmBackend.GPU), engines.last().loads)
+        warm.complete(Unit)
+    }
+
+    @Test fun switchingTheBackendDuringALoadThatFailsStillLoadsTheNewOne() = switchWhileLoading(fails = true)
+
+    @Test fun switchingTheBackendDuringALoadThatWorksReloadsOnTheNewOne() {
+        switchWhileLoading(fails = false)
+        assertEquals(1, engines.first().closes)
+    }
+
+    @Test fun retryWorksWhileTheVoiceIsStillWarmingUp() {
+        val load = CompletableDeferred<Unit>()
+        val warm = CompletableDeferred<Unit>()
+        val c = loadHeld(load, warm, fails = true)
+        load.complete(Unit)
+        until("failed") { c.ui().engine is EngineState.Failed }
+        c.retryLoad()
+        until("loaded") { c.ui().engine is EngineState.Ready }
+        warm.complete(Unit)
     }
 
     @Test fun theModelLeavesMemoryAfterTheScreenDoesAndReturnsWithIt() {
@@ -803,6 +866,8 @@ class ScriptedEngine : LlmEngine {
     /** The clock line each reply was given ("" for none). */
     val nows = CopyOnWriteArrayList<String>()
     var failLoad: Throwable? = null
+    /** A load waits here before it ends. */
+    var loadGate: CompletableDeferred<Unit>? = null
     var script = listOf("Hello", " there.")
     var gate: CompletableDeferred<Unit>? = null
     /** The next reply throws this (then it is cleared). */
@@ -818,6 +883,7 @@ class ScriptedEngine : LlmEngine {
 
     override suspend fun load(model: File, backend: LlmBackend) {
         loads += backend
+        loadGate?.await()
         failLoad?.let { throw it }
         isLoaded = true
     }
