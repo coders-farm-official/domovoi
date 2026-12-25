@@ -10,11 +10,11 @@ a way that would otherwise get reported as a bug.
   satellite, **Controls**: an admin sees **Last problem** (when, and in plain
   words what the server told it went wrong), with earlier problems and
   disconnects under **details**. The last 20 of each are kept for 30 days,
-  over a restart. Codes and times only: nothing said, no recording. Not every
-  red light is a problem the server sent: a call is solid red, and a light
-  the satellite turned on by itself (it couldn't reach the server, or the
-  room was too loud to make out) isn't listed. Needs the database update
-  (V132), applied by the usual update.
+  over a restart. Codes and times only: nothing said, no recording. A satellite
+  also notes its own (too loud to make out, no answer in time, server out of
+  reach at the wake word, a failed start) once you **upgrade** it. A light
+  that stays solid red is a call or drop-in, not a fault. Needs the database update
+  (V131), applied by the usual update.
 * **Off switches work when the settings file can't be written** (a full or
   read-only disk). Turning something off, or choosing something safer or
   quieter (internet: No, Friend Houses, calls, AI), now takes effect at once;

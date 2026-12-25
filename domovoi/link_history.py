@@ -3,7 +3,7 @@ its voice socket last closed, what went wrong lately, and whether its music
 plays in step with the room.
 
 Closes and the `error` frames the house sends are kept in
-``satellite_link_events`` (V132), so they survive a restart: per satellite
+``satellite_link_events`` (V131), so they survive a restart: per satellite
 the last :data:`KEEP` of each, nothing older than :data:`KEEP_DAYS` days.
 What is stored is the time, a code from the lists below, how long the
 connection had lasted, the satellite's software version and whether it came
@@ -108,6 +108,60 @@ ERROR_WORDS = {
 }
 
 
+#: A satellite's own problems (satellite/problem_ring.py), by the code it
+#: sends: red lights the house can't see. Any other code is dropped.
+SATELLITE_WORDS = {
+    "too_loud": "the room was too loud to make out what was said",
+    "no_reply": "the house didn't answer in time",
+    "unreachable_at_wake": "it couldn't reach the house when the wake word was heard",
+    "no_microphone": "its microphone couldn't be opened",
+    "startup_failed": "it couldn't start up properly",
+    "wifi_join_failed": "it couldn't join the Wi-Fi network",
+}
+#: One satellite's own problems taken in :data:`REPORT_WINDOW_S`.
+REPORT_MAX = 30
+REPORT_WINDOW_S = 600.0
+
+
+def record_report(app: Any, satellite_id: str, events: Any, *,
+                  family: str | None = None) -> int:
+    """A satellite's own problems (`problem_report`, or a `noisy_capture`
+    the house saw): only codes from :data:`SATELLITE_WORDS` and a time, a
+    limited number per satellite. Returns how many were taken. Never
+    raises."""
+    taken = 0
+    try:
+        if not isinstance(events, list):
+            return 0
+        budgets = getattr(app.state, "link_history_reports", None)
+        if budgets is None:
+            budgets = app.state.link_history_reports = {}
+        mono = time.monotonic()
+        recent = [t for t in budgets.get(satellite_id, ()) if mono - t < REPORT_WINDOW_S]
+        budgets[satellite_id] = recent
+        now = datetime.now(timezone.utc).timestamp()
+        for event in events[:KEEP]:
+            code = event.get("code") if isinstance(event, dict) else None
+            if not isinstance(code, str) or code not in SATELLITE_WORDS:
+                continue
+            at = event.get("at")
+            if isinstance(at, bool) or not isinstance(at, (int, float)):
+                at = now
+            if at < now - KEEP_DAYS * 86400:
+                continue
+            if not at <= now + 300:  # a wrong clock (or not a number)
+                at = now
+            if len(recent) >= REPORT_MAX:
+                break
+            recent.append(mono)
+            record(app, satellite_id, kind="error", reason=code, after_ready=True,
+                   family=family, at=datetime.fromtimestamp(at, timezone.utc))
+            taken += 1
+    except Exception as e:  # noqa: BLE001
+        log.debug("link history: report not taken: %s", type(e).__name__)
+    return taken
+
+
 def error_code(payload: dict[str, Any], hint: str | None = None) -> str:
     """The stored code of an `error` frame: its ``reason``, else what the
     sender said it was (``hint``), else what its fixed message says. The
@@ -140,7 +194,7 @@ def address_family(ws: Any) -> str | None:
 def record(app: Any, satellite_id: str, *, kind: str, reason: str,
            after_ready: bool, close_code: int | None = None,
            connected_since: float | None = None, version: str | None = None,
-           family: str | None = None) -> None:
+           family: str | None = None, at: datetime | None = None) -> None:
     """Keep one close or error, in the background. Never raises: a
     diagnostic must not break the connection it describes."""
     try:
@@ -152,7 +206,7 @@ def record(app: Any, satellite_id: str, *, kind: str, reason: str,
         event = {
             "satellite_id": str(satellite_id),
             "kind": kind,
-            "at": datetime.now(timezone.utc),
+            "at": at or datetime.now(timezone.utc),
             "reason": reason,
             "close_code": close_code if isinstance(close_code, int) else None,
             "after_ready": bool(after_ready),
@@ -278,8 +332,13 @@ def _close_label(reason: str, code: int | None) -> str:
 
 
 def _entry(row: Any) -> dict[str, Any]:
-    label = (_close_label(row["reason"], row["close_code"]) if row["kind"] == "close"
-             else ERROR_WORDS.get(row["reason"], ERROR_WORDS["other"]))
+    if row["kind"] == "close":
+        label = _close_label(row["reason"], row["close_code"])
+    else:
+        label = (ERROR_WORDS.get(row["reason"]) or SATELLITE_WORDS.get(row["reason"])
+                 or ERROR_WORDS["other"])
+        if not row["after_ready"]:
+            label += ", while connecting (unverified device)"
     return {
         "at": row["at"].astimezone(timezone.utc).isoformat(),
         "reason": row["reason"],
@@ -294,8 +353,9 @@ def _entry(row: Any) -> dict[str, Any]:
 
 
 async def history(s: Any, satellite_id: str) -> dict[str, Any]:
-    """One satellite's kept closes and errors, newest first, and the newest
-    error as ``last_problem`` (None: nothing went wrong in 30 days)."""
+    """One satellite's kept closes and errors, newest first, and
+    ``last_problem``: the newest error of a connection the house accepted,
+    else the newest refusal (anyone can cause those), else None."""
     rows = (await s.execute(text(
         "SELECT kind, at, reason, close_code, connected_sec, version, "
         "address_family, repeats, after_ready FROM satellite_link_events "
@@ -306,7 +366,8 @@ async def history(s: Any, satellite_id: str) -> dict[str, Any]:
     errors = [_entry(r) for r in rows if r["kind"] == "error"]
     return {
         "satellite_id": satellite_id,
-        "last_problem": errors[0] if errors else None,
+        "last_problem": next((e for e in errors if not e["before_ready"]),
+                             errors[0] if errors else None),
         "errors": errors,
         "closes": [_entry(r) for r in rows if r["kind"] == "close"],
     }

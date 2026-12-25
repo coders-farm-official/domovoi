@@ -232,6 +232,11 @@ Client → Server
                            detected an unusably-loud capture and bailed.
                            Server should respond with a stock apology TTS
                            rather than transcribing the audio buffer.
+  text  problem_report     {"type":"problem_report","events":[{"at":epoch_s,
+                            "code":...}, ...]} — only when `ready.features`
+                           lists "problem_report": the satellite's own red
+                           lights, codes from a closed list
+                           (domovoi/link_history.py SATELLITE_WORDS)
   text  wifi_status        {"type":"wifi_status","rx_mbits":N,"tx_mbits":N,"ssid":...,
                             "signal_dbm":N,"mode":"managed"|"ap"}
                            — Pi pushes its current link every poll
@@ -1000,6 +1005,9 @@ CORE_FEATURES: tuple[str, ...] = (
     # 2026-10-09: the satellite's minute-by-minute health sample, and its
     # log lines pushed to the retained per-room log (domovoi/satellite_health.py).
     "health", "log_push",
+    # The satellite's own problems, red lights the house can't see
+    # (satellite/problem_ring.py, domovoi/link_history.py).
+    "problem_report",
 )
 # Listed in `ready` only for a session whose hello proved its room with the
 # pairing token (`token_authenticated`): these two write to the database and
@@ -1007,7 +1015,7 @@ CORE_FEATURES: tuple[str, ...] = (
 # lenient fallback) is never told about them, so a current satellite there
 # neither sends them nor lets go of its `prev_health` record; and the
 # handlers drop them from such a session regardless.
-AUTHENTICATED_FEATURES: frozenset[str] = frozenset({"health", "log_push"})
+AUTHENTICATED_FEATURES: frozenset[str] = frozenset({"health", "log_push", "problem_report"})
 
 # A drop-in leg whose satellite declared `dropin_ready` (hello key, see
 # domovoi/satellite_abilities.py) finishes the reply it is still playing
@@ -5133,6 +5141,14 @@ class StreamSession:
             # 30 s of its ring. Only because `ready.features` lists it.
             await self._on_log_push(ctrl)
             return
+        if t == "problem_report":
+            # The satellite's own problems since it last could say (only
+            # because `ready.features` lists it). Never answered.
+            if self._health_frame_allowed(t) and getattr(self, "_ready_sent", False):
+                link_history.record_report(
+                    self.ws.app, self.satellite_id, ctrl.get("events"),
+                    family=link_history.address_family(self.ws))
+            return
         if t == "wifi_status":
             # Periodic self-report from the Pi's WiFiWatcher (~every
             # poll, default 60 s). Cached by room_id so WifiHandler's
@@ -5269,6 +5285,11 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
+            if getattr(self, "_ready_sent", False):
+                # Its light is red until the apology starts.
+                link_history.record_report(
+                    self.ws.app, self.satellite_id, [{"code": "too_loud"}],
+                    family=link_history.address_family(self.ws))
             if self._timer_took_capture and not self.utterance_active:
                 # The capture a timer dropped, ending as too noisy (the
                 # timer itself, into its mic): no apology over the timer.

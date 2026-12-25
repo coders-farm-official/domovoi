@@ -3040,7 +3040,6 @@ const SatProblems = ({ satelliteId }) => {
           <li key={`${e.at}-${i}`}>
             {relTime(e.at)}: {e.label}
             <span style={{ color: 'var(--fg-faint)' }}>
-              {e.before_ready ? ' · while connecting' : ''}
               {e.times > 1 ? ` · ${e.times} times` : ''}
               {e.connected_sec != null ? ` · after ${satConnectedFor(e.connected_sec)} connected` : ''}
               {e.version ? ` · version ${e.version}` : ''}
@@ -3136,6 +3135,15 @@ const SatDeviceView = ({ sat, room, roomRow, sats, fire, refresh, onBack, onClos
               </>
             )}
             <SatProblems satelliteId={sat.satellite_id}/>
+            {(s.kind || 'voice') === 'voice' && (
+              <>
+                <div className="label">red light</div>
+                <div className="sat-red-light">
+                  A red light that stays solid means a call or drop-in is on in this room, not a fault.
+                  If none is, the satellite couldn't start: check its microphone and restart it.
+                </div>
+              </>
+            )}
             <div className="label">type</div>
             <div className="mono">
               {s.sat_type}

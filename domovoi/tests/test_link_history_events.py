@@ -1,5 +1,5 @@
 """What a satellite's red ring leaves behind (domovoi/link_history.py,
-V132): every `error` the house sends is kept as a code, with each close of
+V131): every `error` the house sends is kept as a code, with each close of
 its voice socket, bounded per satellite, pruned by age, over a restart."""
 
 from __future__ import annotations
@@ -360,6 +360,77 @@ def test_a_repeated_refusal_waits_before_it_is_written_again(monkeypatch):
 
     asyncio.run(scenario())
     assert written == [1, 3]
+
+
+# ── the satellite's own problems ─────────────────────────────────────
+
+
+def test_both_ends_hold_the_same_closed_list():
+    from satellite import problem_ring
+
+    assert set(problem_ring.CODES) == set(link_history.SATELLITE_WORDS)
+    assert not set(problem_ring.CODES) & set(link_history.ERROR_WORDS)
+
+
+def test_a_report_takes_only_a_time_and_a_listed_code(kept):
+    app = _app()
+    now = datetime.now(timezone.utc).timestamp()
+    events = [
+        {"code": "no_reply", "at": now - 60, "text": "my shopping list"},
+        {"code": "made_up", "at": now},
+        {"code": ["no_reply"]},
+        "no_reply",
+        {"code": "too_loud", "at": float("nan")},
+        {"code": "too_loud", "at": 10**300},
+        {"code": "too_loud", "at": now - 40 * 86400},
+        {"code": "startup_failed"},
+    ]
+    assert link_history.record_report(app, "den", events) == 4
+    assert [e["reason"] for e in kept] == ["no_reply", "too_loud", "too_loud",
+                                          "startup_failed"]
+    assert all(e["satellite_id"] == "den" and e["at"].timestamp() <= now + 5 for e in kept)
+    assert "shopping" not in repr(kept)
+    assert link_history.record_report(app, "den", "no_reply") == 0
+
+
+def test_reports_are_limited_per_satellite(kept):
+    app = _app()
+    for _ in range(10):
+        link_history.record_report(app, "den", [{"code": "no_reply"}] * 500)
+    assert len(kept) == link_history.REPORT_MAX
+    assert link_history.record_report(app, "office", [{"code": "no_reply"}]) == 1
+
+
+@pytest.mark.asyncio
+async def test_only_a_paired_session_reports_and_only_for_itself(kept):
+    sess = _session()
+    frame = {"type": "problem_report", "satellite_id": "kitchen",
+             "events": [{"code": "no_reply"}]}
+    await sess._on_control(dict(frame))
+    assert kept == [] and sess.ws.sent == []
+    assert "problem_report" not in sess._ready_features()
+    sess.token_authenticated = True
+    assert "problem_report" in sess._ready_features()
+    await sess._on_control(dict(frame))
+    assert [(e["satellite_id"], e["reason"]) for e in kept] == [("office", "no_reply")]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_refusal_is_the_headline_only_when_there_is_nothing_else(db_session):
+    await _house("den")
+    app = _app()
+    link_history.record(app, "den", kind="error", reason="pairing_rejected",
+                        after_ready=False)
+    await link_history.drain(app, 30)
+    first = (await _history("den"))["last_problem"]
+    assert first["label"].endswith("while connecting (unverified device)")
+    link_history.record_report(app, "den", [
+        {"code": "no_reply", "at": datetime.now(timezone.utc).timestamp() - 3600}])
+    await link_history.drain(app, 30)
+    got = await _history("den")
+    assert got["last_problem"]["label"] == "the house didn't answer in time"
+    assert got["errors"][0]["reason"] == "pairing_rejected"
 
 
 def test_drain_with_nothing_waiting_returns():
