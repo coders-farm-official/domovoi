@@ -1016,7 +1016,8 @@ const _laController = (hooks) => {
     held = false;
     stopTimers();
     element();
-    level();               // a mute left from a sleep would spoil the tap
+    // A mute left from a sleep would spoil the tap (open() sets it again).
+    try { el.muted = false; } catch {}
     if (!before) {
       // Inside the tap, before anything is awaited.
       el.src = LA_SILENCE;
