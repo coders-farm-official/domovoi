@@ -20,6 +20,7 @@ import pytest
 
 from domovoi import satellite_health as sh
 from domovoi import streaming
+from domovoi.feature_flags import room_features
 from domovoi.streaming import CORE_FEATURES, StreamSession
 from domovoi.tests.conftest import requires_db
 
@@ -470,7 +471,7 @@ def test_ready_lists_health_and_log_push_only_to_an_authenticated_session():
     assert "health" not in tokenless._ready_features()
     assert "log_push" not in tokenless._ready_features()
     assert "music_failed" in tokenless._ready_features()
-    assert paired(ws)._ready_features() == list(CORE_FEATURES)
+    assert paired(ws)._ready_features() == list(CORE_FEATURES) + room_features()
     src = inspect.getsource(StreamSession.run)
     assert '"features": self._ready_features()' in src
 
