@@ -753,8 +753,10 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "for 5,000 songs, about a night, longer when LRCLIB asks it to slow "
         "down), and asks again after a few weeks about songs it didn't have — "
         "only while the server is online. Lyrics in .lrc files and in the "
-        "songs' own tags are used either way. Follows the internet answer "
-        "unless you set it. Applies immediately.",
+        "songs' own tags are used either way. Also checks a guessed song "
+        "when you ask for one by words your lyrics don't have (sends the "
+        "guessed title and artist, not your words). Follows the internet "
+        "answer unless you set it. Applies immediately.",
         "bool", tier="hot", needs_internet=True,
     ),
     FieldSpec(

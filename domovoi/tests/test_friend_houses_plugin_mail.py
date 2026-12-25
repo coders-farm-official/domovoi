@@ -573,14 +573,27 @@ async def test_m3_a_slow_cold_start_and_a_docker_restart_charge_nobody(house, tm
     await settle()
     assert [(r[1], r[2]) for r in await _inbox()] == [("stored", 0)]
     assert (await _pair())["fault_events"] == []
-    # Docker restarts: two containers die within seconds of each other.
+    # Docker restarts: two containers die within seconds of each other. Both
+    # die only once both have their request, so they die together however far
+    # apart the two items' database work is: the pool's host-event window here
+    # is 50 ms, and a loaded runner spent more than that between them.
     await house.pool.stop()
-    house.pool, _ = await make_pool("games", lambda rid, k, m, p: "crash")
+    asked: list[int] = []
+
+    def die_together(rid: int, kind: int, meta: dict, payload: bytes) -> None:
+        asked.append(rid)
+        if len(asked) == 2:
+            for p in procs:
+                p.returncode = 1
+                p.stdout.feed_eof()
+
+    house.pool, procs = await make_pool("games", die_together, timeout=30.0)
     other = fid.create(tmp_path / "fb2.json")
     await q("UPDATE friend_houses_friends SET house_key = :h WHERE id = 'fb'", h=other.house_key)
     await q("UPDATE friend_houses_plugin_inbox SET next_try_at = NULL")
     await pm.store_mail(inbound(other, house.keys, {"a": "c"})[0])
     await settle()
+    assert len(asked) == 2
     assert (await _pair("fa"))["fault_events"] == [] and (await _pair("fb"))["fault_events"] == []
     assert iso.DOCKER_NOTICE["at"] is not None
     assert any(n["kind"] == "docker" for n in await pm.notices())

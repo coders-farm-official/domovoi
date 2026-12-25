@@ -850,6 +850,10 @@ The **lyrics** button in the player bar, and the player's **Lyrics** tab,
 show a song's words, timed when it has them. Words come from the song file, or, if your household allows the
 internet, from LRCLIB.
 
+If none of your songs' words match what you say, the house's AI model
+guesses the song. It only plays a guess after checking the words (with
+LRCLIB); otherwise it asks you "Did you mean …?" first.
+
 **Try saying:** "play the song that goes …".
 
 [More detail](docs/RELEASE_NOTES.md#2026-10-06--lyrics-see-the-words-and-find-a-song-by-them)
