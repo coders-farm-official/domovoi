@@ -257,6 +257,7 @@ class UpdateAll:
         self.update_failed_since = _update_failed_since
         self.stable_sec = STABLE_SEC
         self._moving = 0
+        self._watcher: asyncio.Task[None] | None = None
         self.is_newer = _is_newer
         self.load_rows = _db_satellites
         self.load = _db_load
@@ -357,16 +358,39 @@ class UpdateAll:
         async with self._lock:
             state = await self._read()
             if not enabled:
-                state.pop("pending", None)
-                await self.save(state)   # not saved is not withdrawn: raise
+                old = state.pop("pending", None)
+                try:
+                    await self.save(state)   # not saved is not withdrawn: raise
+                except Exception:
+                    if old is not None:
+                        state["pending"] = old      # and the page still says so
+                    raise
                 return False
             target = await self.pulled_target()
             synced = getattr(self.app.state, "satellite_synced_sha", None) or {}
             connected = [r["satellite_id"] for r in await self.load_rows()
                          if r["satellite_id"] in synced or self._live(r["satellite_id"]) is not None]
             state["pending"] = {"target": target, "at": _now_iso(), "connected": connected}
-            await self.save(state)   # not saved is not remembered: raise
+            try:
+                await self.save(state)   # not saved is not remembered: raise
+            except Exception:
+                state.pop("pending", None)
+                raise
+            if self._watcher is None or self._watcher.done():
+                self._watcher = asyncio.create_task(self._watch(), name="satellite-update-all-watch")
             return True
+
+    async def _watch(self) -> None:
+        """While this core still runs with a choice waiting: an update that
+        ends without applying takes the choice with it, page open or not."""
+        while True:
+            await asyncio.sleep(self.poll_sec * 5)
+            pending = (await self._read()).get("pending")
+            if not pending:
+                return
+            if await asyncio.to_thread(self.update_failed_since, str(pending.get("at"))):
+                await self._drop_pending("house_update_failed")
+                return
 
     async def boot(self) -> None:
         """At start-up: carry out a remembered choice, or go on with a run a
@@ -490,24 +514,33 @@ class UpdateAll:
         return run
 
     async def stop(self) -> None:
-        task = self._task
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+        for task in (self._watcher, self._task):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
 
     async def _finish(self, run: dict[str, Any], why: str | None) -> None:
+        self._late_rollbacks(run)
         for item in run["items"]:
-            # Back, and then its watchdog put the old code back.
-            if item["state"] == DONE and self._record(item["satellite_id"]) == satellite_upgrades.ROLLED_BACK:
-                item.update(state=FAILED, reason="rolled_back")
             if item["state"] == WAITING:
                 item.update(state=SKIPPED, reason=item.get("reason") if why is None else why)
         run.update(state="done" if why is None else "stopped", stop_reason=why,
                    finished_at=_now_iso())
         await self._write()
+
+    def _late_rollbacks(self, run: dict[str, Any]) -> int:
+        """Satellites counted done whose watchdog has since put the old code
+        back (its record flips): failed after all. Looked at before every
+        next room, while the records are still kept. How many flipped."""
+        flipped = 0
+        for item in run["items"]:
+            if item["state"] == DONE and self._record(item["satellite_id"]) == satellite_upgrades.ROLLED_BACK:
+                item.update(state=FAILED, reason="rolled_back")
+                flipped += 1
+        return flipped
 
     async def _run(self, run: dict[str, Any]) -> None:
         why: str | None = None
@@ -528,6 +561,12 @@ class UpdateAll:
                         continue
                     todo = free or list(deferred)
                     deferred = [i for i in deferred if i not in todo]
+                late = self._late_rollbacks(run)
+                if late:
+                    failures += late
+                    if failures >= MAX_FAILURES_IN_A_ROW:
+                        why = "stopped_after_failures"
+                        break
                 item = todo.pop(0)
                 # The house first: never a satellite on a version the house
                 # isn't running.
@@ -618,6 +657,12 @@ class UpdateAll:
             # A hello is not the end of it: new code that dies right after
             # must not send the run on to the next room.
             await asyncio.sleep(self.stable_sec)
+            # A Wi-Fi blip at that moment gets the same time again to return.
+            give_up = time.monotonic() + self.stable_sec
+            while (self._record(sid) == satellite_upgrades.DONE
+                   and (self._live(sid) is None or synced.get(sid) != sha)
+                   and time.monotonic() < give_up):
+                await asyncio.sleep(self.poll_sec)
             state = self._record(sid)
             if state == satellite_upgrades.DONE and (self._live(sid) is None or synced.get(sid) != sha):
                 state = satellite_upgrades.NO_NEWS

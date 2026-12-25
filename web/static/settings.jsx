@@ -1475,7 +1475,9 @@ const satAllRemember = async (offer, fire) => {
   try {
     await apiPost('/api/satellites/update-all/after-update', { enabled: offer.wanted });
   } catch {
-    if (offer.wanted) fire('Couldn’t keep the satellite choice. This card offers it again after the update.');
+    fire(offer.wanted
+      ? 'Couldn’t keep the satellite choice. This card offers it again after the update.'
+      : 'Couldn’t save that the satellites should be left alone. Check this card after the update.');
   }
 };
 
@@ -1524,6 +1526,7 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
       {running && (
         <div className="version-satellites-running" style={{ fontWeight: 600 }}>
           Upgrading the room satellites, one at a time. You can leave this page; it carries on.
+          Domovoi can be updated again when this finishes.
         </div>
       )}
       {!running && data.pending && (
@@ -1566,8 +1569,10 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
 
 const VersionSection = () => {
   const { data: cfg } = useApiObject('/api/config');
-  // The satellites behind the house, and any "upgrade them all" run.
+  // The satellites behind the house, and any "upgrade them all" run. While
+  // one runs the server refuses a pull, so Update Domovoi waits.
   const satPlan = useApiObject('/api/satellites/update-all', { quiet: true });
+  const satsRunning = !!(satPlan.data && satPlan.data.run && satPlan.data.run.state === 'running');
   // Checking and pulling talk to the git remote: greyed under "No"
   // (Settings → Privacy → Internet). Restarting stays — it never leaves the box.
   const internetOff = internetOffIn(cfg);
@@ -2399,8 +2404,9 @@ const VersionSection = () => {
         )}
         {mode === 'pull' && (
           <Button variant="primary" icon="download" onClick={onePress ? updateOnePress : pull}
-                  disabled={pulling || internetOff || !!restarting || requesting}
+                  disabled={pulling || internetOff || !!restarting || requesting || satsRunning}
                   title={internetOff ? NEEDS_INTERNET_TEXT
+                    : satsRunning ? 'the room satellites are being upgraded; this waits until they are done'
                     : macStep ? 'the Linux part (pull, then the update unit’s restart), then the Mac part when a newer one is out'
                     : win ? 'the Linux part (pull, then the update unit’s restart), then the Windows part when a newer one is out'
                       : onePress ? 'pulls the latest code and restarts with it through the update unit'
@@ -2409,7 +2415,7 @@ const VersionSection = () => {
           </Button>
         )}
         {windowsUpdate && (
-          <Button variant="primary" icon="download" onClick={updateWindowsSide} disabled={requesting || checking || pulling || !!restarting}
+          <Button variant="primary" icon="download" onClick={updateWindowsSide} disabled={requesting || checking || pulling || !!restarting || satsRunning}
                   title={macStep
                     ? 'the Mac part: the Domovoi app on the Mac downloads the release’s signed package, checks it, and installs it behind one administrator password (and the Linux part first, when that is behind too)'
                     : 'the Windows part: the tray on the PC downloads the release’s signed Setup, checks it, and runs it behind one Windows permission prompt (and the Linux part first, when that is behind too)'}>

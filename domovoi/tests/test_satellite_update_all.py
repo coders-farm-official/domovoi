@@ -695,3 +695,70 @@ def test_a_stored_value_of_the_wrong_shape_is_left_out() -> None:
 def test_a_dirty_house_is_not_an_older_one(monkeypatch) -> None:
     monkeypatch.setattr(git_version, "_ancestor", lambda a, b: True)
     assert ua._is_newer("abc1234", "abc1234-dirty") is False
+
+
+async def test_a_withdrawal_that_is_not_saved_leaves_the_choice_showing() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    await m.remember(True)
+
+    async def broken(value):
+        raise OSError("database away")
+
+    m.save = broken
+    with pytest.raises(OSError):
+        await m.remember(False)
+    assert (await m.status())["pending"] is True
+    await m.stop()
+
+
+async def test_an_update_that_does_not_apply_takes_the_choice_with_no_page_open() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    failed = []
+    m.update_failed_since = lambda at: bool(failed)
+    await m.remember(True)
+    await asyncio.sleep(0.06)
+    assert "pending" in house.stored
+    failed.append(1)
+    await asyncio.wait_for(m._watcher, 5)
+    assert "pending" not in house.stored
+    assert house.stored["run"]["stop_reason"] == "house_update_failed"
+
+
+async def test_a_late_rollback_counts_before_the_next_room() -> None:
+    house = _House("kitchen", "office", "den", "hall")
+    house.comes_back["office"] = "rolled_back"
+    m = house.manager()
+    real = house.upgrade
+
+    async def upgrade(sid, expect=None):
+        if sid == "office":     # the kitchen's watchdog fires about now
+            su.on_hello(house.state.satellite_upgrades, "kitchen", OLD, _now())
+        return await real(sid, expect)
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen", "office"]
+    assert run["stop_reason"] == "stopped_after_failures"
+    assert _results(run)["kitchen"] == ("failed", "rolled_back")
+
+
+async def test_a_blip_just_after_coming_back_is_waited_out() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    m.stable_sec = 0.1
+    real = house.upgrade
+
+    async def upgrade(sid, expect=None):
+        out = await real(sid, expect)
+        sat = house.live[sid]
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.05, lambda: house.live.pop(sid))
+        loop.call_later(0.16, lambda: house.live.__setitem__(sid, sat))
+        return out
+
+    m._upgrade = upgrade
+    await m.start()
+    assert _results(await _finish(m))["kitchen"] == ("done", None)

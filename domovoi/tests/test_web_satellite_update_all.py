@@ -44,6 +44,7 @@ return {
   items: h.findAll((x) => x.type === 'li' && x.props['data-state']).map((li) => w.__deep(li)),
   buttons: h.findAll({ type: 'button' }).map((b) => w.__deep(b).trim()).filter(Boolean),
   confirms: w.__confirms, checks: w.__checks,
+  update_disabled: (() => { const b = h.find((e) => e.type === 'button' && w.__deep(e).trim() === 'Update Domovoi'); return b ? !!b.props.disabled : null; })(),
   calls: h.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}${c.body && Object.keys(c.body).length ? ' ' + JSON.stringify(c.body) : ''}`),
 };
 """
@@ -105,6 +106,7 @@ SCENARIOS = {
         {**KITCHEN, "state": "done", "reason": None},
         {**OFFICE, "state": "upgrading", "reason": None},
         {**ATTIC, "state": "waiting", "reason": "busy_in_call"}]))),
+    "running_behind": _scenario(_plan([OFFICE], run=_run("running")), CHECK_FIRST),
     "results": _scenario(_plan(run=_run(items=[
         {**KITCHEN, "state": "failed", "reason": "rolled_back"},
         {**OFFICE, "state": "skipped", "reason": "busy_capturing"},
@@ -218,3 +220,9 @@ def test_no_tick_and_the_update_still_goes(driven, name) -> None:
     assert not [c for c in o["calls"] if "satellites" in c]
     if name != "update_member":
         assert "POST /api/config/version/pull" in o["calls"]
+
+
+def test_update_domovoi_waits_while_the_rooms_are_upgraded(driven) -> None:
+    o = driven["running_behind"]
+    assert "Domovoi can be updated again when this finishes." in o["card"]
+    assert o["update_disabled"] is True
