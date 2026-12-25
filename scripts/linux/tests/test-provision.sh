@@ -2399,7 +2399,7 @@ case_phone_app_failure_is_not_fatal() {
   check "a warning, with fetch's own word" said "WARNING: The phone app couldn't be downloaded: this server needs the internet once, at some point, to put it here (or upload it in Settings) (2 of 2 app files failed"
   check "counted with the warnings" eq "$(final_field warnings)" 2
   check "the end of the install repeats it" eq "$(grep -v '^@@DOMOVOI ' "$CASE/output.log" | grep -cF "The phone app couldn't be downloaded")" 2
-  check "the second time in the finish step" eq "$(sed -n '/dashboard: http:\/\/localhost:6369/,$p' "$CASE/output.log" | grep -c "^provision: The phone app couldn't be downloaded: this server needs the internet once")" 1
+  check "the second time in the finish step" eq "$(sed -n '/dashboard: http:\/\/\(localhost\|127\.0\.0\.1\):6369/,$p' "$CASE/output.log" | grep -c "^provision: The phone app couldn't be downloaded: this server needs the internet once")" 1
   check "phone_app false in the final line" eq "$(final_field phone_app)" false
   check "the steps after it ran" eq "$(state_of start)" done
   check "nothing in the cache" absent "$ROOT/home/domovoi/.domovoi/satellite_media/cache/android_app/26111301/domovoi-1.2.0-arm64-v8a.apk"
@@ -2463,7 +2463,7 @@ case_wake_failure_is_not_fatal() {
   check "the step's summary says it" grep -qF "The wake words couldn't be downloaded: the server fetches the Domovoi wake word itself when it can reach the internet" "$CASE/progress.jsonl"
   check "a warning with the reason" said "WARNING: The wake words couldn't be downloaded: the server fetches the Domovoi wake word itself when it can reach the internet, and an admin can get the rest with Refresh caches (Settings, Household, Rooms, prepare a room's SD card) (base wake models: 17 of 17"
   check "counted with the warnings" eq "$(final_field warnings)" 2
-  check "the finish step repeats it" eq "$(sed -n '/dashboard: http:\/\/localhost:6369/,$p' "$CASE/output.log" | grep -c "^provision: The wake words couldn't be downloaded")" 1
+  check "the finish step repeats it" eq "$(sed -n '/dashboard: http:\/\/\(localhost\|127\.0\.0\.1\):6369/,$p' "$CASE/output.log" | grep -c "^provision: The wake words couldn't be downloaded")" 1
   check "the steps after it ran" eq "$(state_of start)" done
   check "nothing put there" absent "$ROOT/home/domovoi/.domovoi/wake_models/domovoi_v1.onnx"
   rm -f "$STATE/wake-fail"
@@ -2485,7 +2485,7 @@ case_wake_failure_under_never_says_what_works() {
   check "piper done" eq "$(state_of piper)" done
   check "the never words" said "WARNING: The wake words couldn't be downloaded: run the installer again when this box has internet, or set Internet to Yes or Sometimes (Settings, Privacy, Internet) and press Refresh caches"
   check "in the step's summary" grep -qF "run the installer again when this box has internet" "$CASE/progress.jsonl"
-  check "and in the finish step" eq "$(sed -n '/dashboard: http:\/\/localhost:6369/,$p' "$CASE/output.log" | grep -c "^provision: The wake words couldn't be downloaded: run the installer again")" 1
+  check "and in the finish step" eq "$(sed -n '/dashboard: http:\/\/\(localhost\|127\.0\.0\.1\):6369/,$p' "$CASE/output.log" | grep -c "^provision: The wake words couldn't be downloaded: run the installer again")" 1
   check "no promise the server fetches it" not_said "the server fetches the Domovoi wake word itself"
   end_case
 }

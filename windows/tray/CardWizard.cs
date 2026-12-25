@@ -464,7 +464,9 @@ namespace Domovoi.Windows.Tray
                             words = "These card files were built by a different Domovoi server, not the one on this PC, so a room made from them would never pair with it. Build them in this PC's dashboard (step 1)." + where;
                             break;
                         case CardZip.Origin.Unknown:
-                            words = (Intruder()
+                            words = (NetworkMode.WrongNow()
+                                ? NetworkMode.Problem + ", so these card files can't be checked. " + NetworkMode.WhatToDo
+                                : Intruder()
                                 ? "Another program on this PC is answering in Domovoi's place, so these card files can't be checked. Restart this PC, then click Check again."
                                 : "Domovoi on this PC isn't answering, so these card files can't be checked. Wait until Domovoi is running, then click Check again.") + where;
                             color = WarnColor;
@@ -634,8 +636,8 @@ namespace Domovoi.Windows.Tray
             keyJob.Text = package.JobLine() + ".";
             keyNext.Text = CardKeyWords.NextStep(key);
             // No pass, or nothing the server can recover: signing in can't help.
-            adminOffered = key.Problem != KeyProblem.NoClaim && key.Problem != KeyProblem.Unrecoverable && key.Problem != KeyProblem.NotDomovoi;
-            retryOffered = key.Problem == KeyProblem.Unreachable || key.Problem == KeyProblem.NotDomovoi;
+            adminOffered = key.Problem != KeyProblem.NoClaim && key.Problem != KeyProblem.Unrecoverable && key.Problem != KeyProblem.NotDomovoi && key.Problem != KeyProblem.WrongNetwork;
+            retryOffered = key.Problem == KeyProblem.Unreachable || key.Problem == KeyProblem.NotDomovoi || key.Problem == KeyProblem.WrongNetwork;
             adminButton.Visible = adminOffered;
             retryButton.Visible = retryOffered;
         }

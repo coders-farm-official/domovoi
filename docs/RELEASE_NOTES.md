@@ -13,6 +13,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   what an older house can't answer instead of guessing from the version
   number. A signed-in app can also read which commit and update channel the
   house runs.
+* **Windows: the dashboard on the server PC now opens at** <!-- manual: troubleshooting -->
+  `http://127.0.0.1:6369`, not `localhost`. A browser there keeps the two
+  apart, so sign in (or pair the browser) once more. The tray icon also says
+  when WSL isn't in the network mode Domovoi needs, and a restart or an
+  update on a normal install isn't reported as another program.
 * **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
   satellite, **Controls**: an admin sees **Last problem** (when, and in plain
   words what the server told it went wrong), with earlier problems and

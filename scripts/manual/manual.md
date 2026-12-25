@@ -3172,6 +3172,12 @@ off](#node:ai-off).
   something else on the PC is answering in Domovoi's place, so the icon sends
   it nothing, and **Open Domovoi** and the card helper won't use it. Restart
   the PC. If it stays, a program there is set to use port 6369 or 6370.
+- **"Domovoi's Linux side isn't using the network mode it needs"** (the
+  Windows tray icon): rooms and phones can't reach it like that. Update
+  Windows and WSL (`wsl --update`), then restart the PC.
+- **Asked to sign in again on the server PC after an update** (Windows): the
+  dashboard there is now at `http://127.0.0.1:6369`, and a browser keeps that
+  apart from `localhost`.
 - **"One moment" or "Just a moment, I'm getting ready"**: the answer is
   taking a few seconds to start. Normal now and then, and once after a
   restart.
