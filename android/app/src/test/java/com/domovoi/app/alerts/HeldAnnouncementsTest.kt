@@ -1,0 +1,93 @@
+package com.domovoi.app.alerts
+
+import com.domovoi.app.net.ApiClient
+import com.domovoi.app.player.ServerScope
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** Announcements held for a call: kept, asked about, and said when lost. */
+class HeldAnnouncementsTest {
+    private lateinit var server: MockWebServer
+    private var saved: String? = null
+    private var clock = 1_000_000L
+    private val here = ServerScope("http://house:6369", null)
+    private val there = ServerScope("http://other:6369", null)
+    private val unsaid = "Your announcement for the kitchen wasn't said: the call ran too long."
+
+    private fun held() = HeldAnnouncements({ saved }, { saved = it }, { clock })
+
+    @Before fun up() {
+        server = MockWebServer().also { it.start() }
+    }
+
+    @After fun down() {
+        server.shutdown()
+    }
+
+    private fun answer(vararg states: Pair<String, String>) = states.joinToString(",", "{\"announcements\":[", "]}") {
+        val notice = if (it.second == "not_said") "\"$unsaid\"" else "null"
+        "{\"ref\":\"${it.first}\",\"room_id\":\"kitchen\",\"state\":\"${it.second}\",\"notice\":$notice}"
+    }
+
+    @Test fun aLineNeverSaidStaysInTheServersWordsUntilDismissed() = runBlocking {
+        val h = held()
+        h.add(here, listOf("a", "b", "c", "d"))
+        val url = server.url("/").toString().trimEnd('/')
+        val api = ApiClient({ url }, { null })
+        server.enqueue(MockResponse().setBody(answer("a" to "waiting", "b" to "said", "c" to "not_said", "d" to "unknown")))
+        h.poll(api, url, here)
+        assertEquals("/api/satellites/announcements/held?ref=a&ref=b&ref=c&ref=d", server.takeRequest().path)
+        assertEquals(listOf("a"), h.waiting(here))
+        assertEquals(unsaid, h.notice(h.lines.value, here)?.notice)
+        assertNull(h.notice(h.lines.value, there))
+        // Kept across the app closing.
+        assertEquals(unsaid, held().let { it.notice(it.lines.value, here)?.notice })
+        h.dismiss("c")
+        assertNull(h.notice(h.lines.value, here))
+    }
+
+    @Test fun aFailedAskKeepsTheRef() = runBlocking {
+        val h = held()
+        h.add(here, listOf("a"))
+        val url = server.url("/").toString().trimEnd('/')
+        server.enqueue(MockResponse().setResponseCode(503))
+        h.poll(ApiClient({ url }, { null }), url, here)
+        assertEquals(listOf("a"), h.waiting(here))
+    }
+
+    @Test fun anotherHousesRefsAreNotAskedAbout() {
+        val h = held()
+        h.add(here, listOf("a"))
+        assertEquals(emptyList<String>(), h.waiting(there))
+        assertFalse(h.keepAsking(there))
+    }
+
+    @Test fun askingIsBoundedAndARefLastsADay() {
+        val h = held()
+        h.add(here, listOf("a"))
+        clock += HeldAnnouncements.ASK_FOR_MS - 1
+        assertTrue(h.keepAsking(here))
+        clock += 1
+        assertFalse(h.keepAsking(here))
+        assertEquals(listOf("a"), h.waiting(here))
+        clock += HeldAnnouncements.KEEP_MS
+        assertEquals(emptyList<String>(), h.waiting(here))
+    }
+
+    @Test fun onlySoManyAreKeptAndNoneFromAnOlderServer() {
+        val h = held()
+        h.add(here, emptyList())
+        assertNull(saved)
+        h.add(here, (1..50).map { "r$it" })
+        assertEquals(HeldAnnouncements.MAX_LINES, h.waiting(here).size)
+        assertEquals("r50", h.waiting(here).last())
+    }
+}

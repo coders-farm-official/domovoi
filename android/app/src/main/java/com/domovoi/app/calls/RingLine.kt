@@ -278,7 +278,8 @@ object CallsText {
             "you anywhere. It uses more battery. The house renews it every 24 hours, never during a call."
     const val LISTENING = "Rooms can ring this phone."
     const val CONNECTING = "Connecting to the house…"
-    const val NOT_HOME = "Waiting for the home network."
+    const val LINE_UNREACHABLE = "Can't reach the house's calls line. Domovoi keeps trying."
+    const val NOT_HOME = "You're not at home, so rooms can't ring this phone right now."
     const val ROOM_MODE = "This phone is a room now, so it isn't rung as a person's phone."
     const val NOT_PAIRED = "Pair this phone with your Domovoi first."
     const val PROOF_FAILED =
@@ -294,6 +295,9 @@ object CallsText {
     const val NOT_PROVEN = "The house hasn't proved who it is on this network, so the phone isn't listening for calls."
     const val LAN_ONLY = "Calls are set up on the home network only. Try again at home."
     const val GUEST = "Calls are for household members' own phones, not a guest or a shared screen."
+    const val BAD_KEY = "The house couldn't use this phone's ring key. Turn \"$RING_AT_HOME\" on again to make a new one."
+    const val RING_KEY_REFUSED =
+        "The house couldn't set up calls for this phone. Try again at home, and update Domovoi on both if it keeps happening."
     const val FINGERPRINT_CHANGED =
         "The house answered with an identity this phone didn't pin, so calls weren't set up."
     const val NOTIFICATIONS_OFF =

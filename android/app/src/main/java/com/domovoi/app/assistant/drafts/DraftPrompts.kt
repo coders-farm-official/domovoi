@@ -94,9 +94,11 @@ object DraftPrompts {
     fun clean(reply: String): String {
         val lines = reply.replace("\r\n", "\n").replace("\r", "\n").split("\n")
             .filter { ln -> FENCE.find(ln) == null && ln.trim() !in setOf("DOCUMENT>>>", "<<<DOCUMENT") }
-            .toMutableList()
-        while (lines.isNotEmpty() && (lines.first().isBlank() || remark(lines.first()))) lines.removeAt(0)
-        while (lines.isNotEmpty() && (lines.last().isBlank() || remark(lines.last()))) lines.removeAt(lines.lastIndex)
-        return lines.joinToString("\n") { it.trimEnd() }.trim()
+        // By index: taking lines off the front one at a time was quadratic.
+        var from = 0
+        var to = lines.size
+        while (from < to && (lines[from].isBlank() || remark(lines[from]))) from++
+        while (to > from && (lines[to - 1].isBlank() || remark(lines[to - 1]))) to--
+        return lines.subList(from, to).joinToString("\n") { it.trimEnd() }.trim()
     }
 }

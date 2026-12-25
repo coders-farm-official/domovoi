@@ -356,7 +356,7 @@ internal fun AwayHomeHost(atHome: Boolean) {
                 is HomeCheck.Fine -> {
                     awayKeysChecked += clean
                     // Calls from away (1.6.0): whether the house's signed status says it can carry them.
-                    app.calls.noteHouseCalls(clean, r.houseCalls)
+                    app.calls.noteHouseCalls(clean, r.houseCalls ?: 0)
                     return@LaunchedEffect
                 }
                 is HomeCheck.SetUpAgain -> {

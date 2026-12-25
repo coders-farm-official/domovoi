@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -36,13 +39,22 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.domovoi.app.LocalApp
 import com.domovoi.app.calls.CallNotifier
+import com.domovoi.app.calls.CallPhone
 import com.domovoi.app.calls.CallsApi
 import com.domovoi.app.calls.CallsMe
 import com.domovoi.app.calls.CallsText
+import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.net.ApiException
 import com.domovoi.app.net.LocalSharedScreen
+import com.domovoi.app.net.encodePathSegment
+import com.domovoi.app.net.requireSameServer
+import com.domovoi.app.ui.screens.people.rememberAdminHere
+import com.domovoi.app.ui.shell.Route
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Settings → Household → Calls (1.6.0): "Ring this phone at home" (opt-in,
@@ -51,7 +63,7 @@ import kotlinx.coroutines.launch
  * shared screen.
  */
 @Composable
-internal fun CallsPanel() {
+internal fun CallsPanel(navigate: (Route) -> Unit) {
     val app = LocalApp.current
     val context = LocalContext.current
     val shared = LocalSharedScreen.current
@@ -64,13 +76,18 @@ internal fun CallsPanel() {
     var line by remember { mutableStateOf<String?>(null) }
     var me by remember { mutableStateOf<CallsMe?>(null) }
     var meLine by remember { mutableStateOf<String?>(null) }
+    val server by app.prefs.serverUrl.collectAsState()
+    val owners by app.prefs.deviceOwners.collectAsState()
+    var notClaimed by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<CallPhone?>(null) }
+    val adminHere = rememberAdminHere()
     var notificationsOff by remember { mutableStateOf(!CallNotifier.canRing(context)) }
 
     fun turnOn() {
         busy = true
         line = null
         scope.launch {
-            line = runCatching { calls.turnOn() }.getOrElse { "Couldn't set up calls: ${it.message}" }
+            line = runCatching { calls.turnOn() }.getOrElse { "Couldn't set up calls. Try again at home." }
             busy = false
             notificationsOff = !CallNotifier.canRing(context)
         }
@@ -80,11 +97,16 @@ internal fun CallsPanel() {
         turnOn()
     }
 
-    LaunchedEffect(token, shared) {
+    LaunchedEffect(token, shared, owners) {
         if (shared || token.isNullOrBlank()) return@LaunchedEffect
         me = try {
-            calls.me()
+            calls.me().also {
+                notClaimed = false
+                meLine = null
+            }
         } catch (e: ApiException) {
+            notClaimed = CallsApi.refusalCode(e) == "not_claimed"
+
             meLine = when (CallsApi.refusalCode(e)) {
                 "not_claimed" -> CallsText.NOT_CLAIMED
                 "guest" -> CallsText.GUEST
@@ -109,6 +131,44 @@ internal fun CallsPanel() {
             }
             busy = false
         }
+    }
+
+    fun removePhone(phone: CallPhone) {
+        busy = true
+        val here = ServerCredentials.normalize(server)
+        scope.launch {
+            try {
+                app.admin.act { headers, srv ->
+                    requireSameServer(srv, here)
+                    app.api.put(
+                        "/api/devices/${encodePathSegment(phone.deviceId)}/person",
+                        buildJsonObject { put("person_id", JsonNull) },
+                        headers = headers,
+                        onlyTo = srv,
+                    )
+                }
+                me = calls.me()
+                meLine = null
+            } catch (e: Exception) {
+                meLine = "Couldn't remove that phone. Sign in as admin and try again."
+            }
+            busy = false
+        }
+    }
+
+    removing?.let { phone ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${phone.name ?: "this phone"}?") },
+            text = { Text(REMOVE_PHONE_WARNING) },
+            confirmButton = {
+                TextButton(onClick = {
+                    removing = null
+                    removePhone(phone)
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        )
     }
 
     LazyColumn(
@@ -148,6 +208,12 @@ internal fun CallsPanel() {
                         }
                         (line ?: status?.takeIf { on })?.let { Muted(it) }
                         if (on && notificationsOff) Warn(CallsText.NOTIFICATIONS_OFF)
+                        if (on) {
+                            Muted(WAITING_NOTICE)
+                            TextButton(onClick = {
+                                runCatching { context.startActivity(CallNotifier.hideNotice(context)) }
+                            }) { Text("Hide the waiting notice") }
+                        }
                     }
                 }
             }
@@ -179,6 +245,17 @@ internal fun CallsPanel() {
             item {
                 PanelCard("When rooms can ring you", "Your choices at the house, for all your phones.") {
                     val m = me
+                    if (m == null && notClaimed) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(NOT_YOURS, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg)
+                            Button(onClick = {
+                                // Home's "Who's using this phone?" card, shown again.
+                                app.prefs.setWhoSnooze(ServerCredentials.normalize(server), null)
+                                navigate(Route.Home)
+                            }) { Text("This is me") }
+                        }
+                        return@PanelCard
+                    }
                     if (m == null) {
                         Muted(meLine ?: "Reading…")
                         return@PanelCard
@@ -214,7 +291,11 @@ internal fun CallsPanel() {
                         m.phones.forEach { p ->
                             val name = (p.name ?: "a phone") + if (p.deviceId == m.thisDevice) " (this phone)" else ""
                             Muted(if (p.canRing) name else "$name · can't ring: ${CallsText.whyNot(p.whyNot)}")
+                            if (p.deviceId != m.thisDevice && adminHere) {
+                                TextButton(onClick = { removing = p }, enabled = !busy) { Text("Remove") }
+                            }
                         }
+                        if (!adminHere && m.phones.any { it.deviceId != m.thisDevice }) Muted(REMOVE_NEEDS_ADMIN)
                         meLine?.let { Warn(it) }
                     }
                 }
@@ -222,6 +303,13 @@ internal fun CallsPanel() {
         }
     }
 }
+
+internal const val NOT_YOURS = "This phone isn't yours on the house yet: tap This is me."
+internal const val WAITING_NOTICE =
+    "Android shows a notice while this phone waits for calls. You can switch that notice off and calls still ring."
+internal const val REMOVE_PHONE_WARNING =
+    "It stops being yours at the house and rooms stop ringing it. If it's still in use, open Domovoi on it and tap This is me again."
+internal const val REMOVE_NEEDS_ADMIN = "To remove an old phone, sign in as admin on this phone."
 
 @Composable
 private fun Muted(text: String) {

@@ -19,12 +19,12 @@ import org.junit.Test
 class PlayerSheetTabsTest {
 
     private fun tab(
-        here: SheetTab? = null,
+        shown: SheetTab? = null,
         picked: SheetTab? = null,
         lyricsTab: Boolean = true,
         found: Boolean = false,
         loading: Boolean = false,
-    ) = playerSheetTab(here, picked, lyricsTab, found, loading)
+    ) = playerSheetTab(shown, picked, lyricsTab, found, loading)
 
     @Test fun lyricsByDefaultWhenTheSongHasThem() {
         assertEquals(Lyrics, tab(found = true))
@@ -49,11 +49,58 @@ class PlayerSheetTabsTest {
         assertEquals(Queue, tab(picked = Lyrics, lyricsTab = false))
     }
 
-    @Test fun aTabPickedForThisSongStaysEvenLyricsWithNone() {
-        assertEquals(Lyrics, tab(here = Lyrics, found = false))
-        assertEquals(Queue, tab(here = Queue, picked = Hide, found = true))
+    @Test fun theTabOnShowStaysEvenLyricsWithNone() {
+        assertEquals(Lyrics, tab(shown = Lyrics, found = false))
+        assertEquals(Queue, tab(shown = Queue, picked = Hide, found = true))
         // ...but not a Lyrics tab the song can't have.
-        assertEquals(Queue, tab(here = Lyrics, lyricsTab = false))
+        assertEquals(Queue, tab(shown = Lyrics, lyricsTab = false))
+    }
+
+    // ── what the open sheet holds across a skip (the 2026-12-24 recording) ──
+
+    /** One frame of the sheet: the tab drawn, and what it holds after. */
+    private class Sheet(var shown: SheetTab? = null, var picked: SheetTab? = null) {
+        fun frame(lyricsTab: Boolean = true, found: Boolean = false, loading: Boolean = false): SheetTab {
+            val t = playerSheetTab(shown, picked, lyricsTab, found, loading)
+            shown = settledTab(shown, t, loading)
+            return t
+        }
+        fun tap(t: SheetTab) { shown = t; picked = t }
+    }
+
+    @Test fun skippingFromASongWithoutLyricsStaysOnTheQueue() {
+        val sheet = Sheet()
+        assertEquals(Queue, sheet.frame(found = false))       // nothing tapped
+        assertEquals(Queue, sheet.frame(loading = true))      // Next: loading
+        assertEquals(Queue, sheet.frame(found = true))        // words arrive
+        assertEquals(Queue, sheet.frame(loading = true))      // Next, Next
+        assertEquals(Queue, sheet.frame(found = false))
+    }
+
+    @Test fun lyricsOnShowStayThroughASongWithNone() {
+        val sheet = Sheet()
+        assertEquals(Lyrics, sheet.frame(found = true))
+        assertEquals(Lyrics, sheet.frame(loading = true))
+        assertEquals(Lyrics, sheet.frame(found = false))
+        // A radio station can't have the tab; the next song gets it back.
+        assertEquals(Queue, sheet.frame(lyricsTab = false))
+        assertEquals(Lyrics, sheet.frame(found = true))
+    }
+
+    @Test fun theFirstGuessIsNotHeldWhileItsLyricsLoad() {
+        val sheet = Sheet()
+        assertEquals(Lyrics, sheet.frame(loading = true))
+        assertEquals(Queue, sheet.frame(found = false))
+        assertEquals(Queue, sheet.frame(loading = true))
+    }
+
+    @Test fun aTapMovesWhatIsHeld() {
+        val sheet = Sheet()
+        sheet.frame(found = false)
+        sheet.tap(Hide)
+        assertEquals(Hide, sheet.frame(loading = true))
+        sheet.tap(Lyrics)
+        assertEquals(Lyrics, sheet.frame(found = false))
     }
 
     @Test fun theTabsOffered() {

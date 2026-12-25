@@ -79,6 +79,10 @@ public enum Route: String, CaseIterable, Sendable {
         switch self {
         case .satellites: return "Rooms"
         case .friendHouses: return "Friend houses"
+        // The image generation plugin's screen is "Image Gen" on the
+        // phone (2026-12-22). The raw value stays `Images`: that is the
+        // name a saved bar, a link and the manual store.
+        case .images: return "Image Gen"
         default: return rawValue
         }
     }

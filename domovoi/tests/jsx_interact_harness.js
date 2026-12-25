@@ -29,7 +29,8 @@
 //   refs     — true: an object `ref` on a host element gets a stand-in
 //              node whose focus() is recorded (h.focused()); off by
 //              default, so components that measure or scroll through a
-//              ref keep seeing null.
+//              ref keep seeing null. What such a node needs beyond focus()
+//              comes from `window.__refNode(el)`, set in `setup`.
 //   script   — a JS function body run with (h) — the helpers below —
 //              whose return value is the scenario's result (JSON).
 // Helpers on h: render(), rerender(), tree(), find(sel), findAll(sel),
@@ -81,7 +82,7 @@ const depsEqual = (a, b) =>
   Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
 
 /* ── the tiny React ─────────────────────────────────────────────────── */
-const createRuntime = ({ refs = false } = {}) => {
+const createRuntime = ({ refs = false, refNode = null } = {}) => {
   const Fragment = Symbol('Fragment');
   const fibers = new Map();          // path → { hooks, pending, alive }
   let current = null;
@@ -192,7 +193,8 @@ const createRuntime = ({ refs = false } = {}) => {
     const el = { type: String(node.type), props: node.props, text: textOf(node.props.children) };
     out.push(el); parentOf.set(el, parentEl);
     if (refs && node.props.ref && typeof node.props.ref === 'object') {
-      node.props.ref.current = { focus: () => { focused.push(el); } };
+      node.props.ref.current = Object.assign({ focus: () => { focused.push(el); } },
+        refNode ? refNode(el) : null);
     }
     renderNode(node.props.children, `${pathKey}/${el.type}`, el);
   };
@@ -266,7 +268,8 @@ const makeApi = (table) => {
 
 /* ── one scenario ───────────────────────────────────────────────────── */
 const run = async ({ files, component, props = {}, fnProps = [], api: table = {}, setup = '', refs = false, script }) => {
-  const rt = createRuntime({ refs });
+  // `window.__refNode(el)` (from `setup`) adds to a ref's stand-in node.
+  const rt = createRuntime({ refs, refNode: (el) => (window.__refNode ? window.__refNode(el) : null) });
   const React = rt.React;
   const api = makeApi(table);
   const window = {

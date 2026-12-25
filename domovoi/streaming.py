@@ -129,6 +129,12 @@ Client → Server
                            Full contract: docs/uml/satellite-protocol.md,
                            "One turn per wake word"; domovoi/wake_claims.py.
   text  quiet_end          see wake_claim.
+  text  capture_cancel     {"type":"capture_cancel","claim":N,"utt":N,"reason":...}
+                           — ONLY when `ready.features` lists "capture_cancel":
+                           the device stopped a capture it owns (muted) and
+                           sends no `utterance_end`. `utt`: the capture it had
+                           started; `claim`: the turn it owns. Either may be
+                           alone. Nothing of it is answered, kept or used.
   text  utterance_start    {"type":"utterance_start","trigger":"wake_word"|"barge_in"|"push_to_talk"|"followup"|"wake_clip",
                             "utt":N,"backlog_ms":N,"wake_ms":N,"wake_score":F,"wake_word":...,"claim":N}
                            — `claim` (1.5.0): the claim this owner capture
@@ -622,6 +628,7 @@ import dataclasses
 import io
 import json
 import logging
+import math
 import re
 import secrets
 import socket
@@ -642,6 +649,7 @@ from domovoi import fast_lane
 from domovoi import room_ids
 from domovoi.interim import while_waiting as _interim_while_waiting
 from domovoi import smart_memory, voice_activity
+from domovoi.handlers import dropin as dropin_handler
 from domovoi.admin_auth import SlidingWindowLimiter, proxy_trusted, token_sha256
 from domovoi.clients.letta import get_letta_client
 from domovoi.clients.tts import get_tts_client
@@ -848,6 +856,8 @@ async def drain_writes(
 WORKING_EVERY_SEC = 30.0
 # Same for opted-in rooms' command recordings (StreamSession._keep_capture).
 _CAPTURE_WRITES: set[asyncio.Task[str | None]] = set()
+#: Paused music waiting for another device's turn to be over.
+_MUSIC_WAITS: set[asyncio.Task[None]] = set()
 # Same for the music restart that follows an announcement
 # (StreamSession._restart_music_after_announce): it runs after `announce`
 # has returned, so a broadcast loop never waits on a room's stream.
@@ -948,6 +958,18 @@ PCM_INPUT_SAMPLE_RATE = 16_000  # Whisper requirement; clients must send at this
 # muted this much longer than the audio (the speaker's own buffer).
 CALL_ALARM_CHUNK_MS = 40
 CALL_ALARM_LEAD_SEC = 0.12
+#: How long the last frames of a quiet stream a call stopped are thrown
+#: away, should its `quiet_end` not come.
+CALL_DROPPED_STREAM_SEC = 5.0
+#: And the longest a capture a call dropped is swallowed.
+CALL_DROPPED_CAPTURE_SEC = 35.0
+#: After a stall, how long the rest of a dropped sentence is thrown away once
+#: audio comes again (its `utterance_end` ends this sooner).
+CALL_STALL_TAIL_SEC = 2.0
+#: A wake given up while another device of the room is busy: how often the
+#: paused music looks whether it may come back, and when it does regardless.
+MUSIC_WAIT_POLL_SEC = 0.5
+MUSIC_WAIT_MAX_SEC = 45.0
 CALL_ALARM_TAIL_SEC = 0.5
 
 # `make_way_for_alarm`: how long a reply gets to stop when told to, and how
@@ -2541,6 +2563,23 @@ class StreamSession:
         # `wake_grant` (role quiet) to its `quiet_end`; its frames go to
         # the arbiter, never to `audio_buf`.
         self.quiet_stream: Any = None
+        # The claim answered `quiet` (never a capture of this device's).
+        self.quiet_claim: int | None = None
+        # The room this capture's microphone was in when it opened.
+        self._utt_room_id: str | None = None
+        # A call took this device mid-command: between the pairing and its
+        # `dropin_start`, the claim that was waiting for its capture, and how
+        # long a stopped quiet stream's last frames are thrown away.
+        self._call_opening = False
+        self._call_dropped_claim: int | None = None
+        # When a capture a call dropped is over whatever still arrives.
+        self._dup_until = math.inf
+        # The rest of a stalled, dropped sentence: None, waiting for its
+        # first frame; 0, nothing to throw away; else until when.
+        self._tail_until: float | None = 0.0
+        # A wake while a call is still opening may only hang it up.
+        self._hang_up_only = False
+        self._call_swallow_until = 0.0
         # The claim this device owns a turn by (its `wake_grant` owner).
         self.owner_claim: int | None = None
         # The capture in flight is a duplicate of another device's turn:
@@ -2847,6 +2886,14 @@ class StreamSession:
         # capture from one that went quiet without an utterance_end.
         now = time.monotonic()
         previous_audio_at, self._last_audio_at = self._last_audio_at, now
+        if now < self._call_swallow_until and not self.utterance_active:
+            return  # the tail of a quiet stream a call stopped
+        if self._tail_until != 0.0 and not self.utterance_active:
+            if self._tail_until is None:
+                self._tail_until = now + CALL_STALL_TAIL_SEC
+            if now < self._tail_until:
+                return  # the rest of a sentence a call dropped
+            self._tail_until = 0.0
         # 1.5.0: a quiet stream of another device's turn (wake_claims): to
         # the arbiter, which keeps it only until the pick.
         if self.quiet_stream is not None and (
@@ -2854,7 +2901,21 @@ class StreamSession:
         ):
             return
         if self._dup_capture:
-            return
+            # A duplicate capture ends with its `utterance_end`. One that
+            # went quiet without it (muted, or a client that just stopped)
+            # must not go on swallowing this room's side of a later call.
+            if self.dropin_peer is None or (
+                    now - previous_audio_at < self._quiet_capture_over_sec()
+                    and now < self._dup_until):
+                return
+            self._dup_capture = False
+            by_call = self._dup_until != math.inf
+            await self._drop_followup_capture(None, why="its duplicate capture went quiet")
+            if by_call:
+                # Its sentence stalled: what comes now is still its rest.
+                self._tail_until = None
+                await self._on_audio(data)
+                return
         # ── Drop-in relay (Feature 4) ───────────────────────────────
         # While paired AND not capturing a command utterance, every raw
         # mic frame is forwarded verbatim to the peer room's socket — no
@@ -3457,6 +3518,8 @@ class StreamSession:
         (`end_capture`) before anything else."""
         received_at = time.perf_counter()
         self.utterance_active = False
+        # The turn's capture is over here, before any `utterance_end`.
+        wake_claims.arbiter(self.ws.app).capture_over(self, answered=True)
         # No utterance_end to time: the server ended this one itself.
         clock = self._take_clock(end_rx=None, end_sat={})
         # The fast lane's capture ends here too (its lead is measured to
@@ -3512,6 +3575,7 @@ class StreamSession:
                 capture_meta=capture_meta,
                 capture_clock=clock,
                 wake_score=self._wake_score, wake_word=self._wake_fired,
+                audio_room_id=self._utt_room_id,
             )
         )
 
@@ -4870,10 +4934,17 @@ class StreamSession:
                     smart_memory.preload("wake word")
             return
         if t == "quiet_end":
+            self._call_swallow_until = 0.0
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
+            return
+        if t == "capture_cancel":
+            if self.abilities.allows(wake_claims.ABILITY):
+                await self._on_capture_cancel(ctrl)
             return
         if t == "utterance_start":
             self._wake_ack_over()  # its wake sound is over
+            self._tail_until = 0.0
+            self._hang_up_only = False
             self._dup_capture = False
             self._dropped_followup_utt = None
             # Speaking again: nothing to say about a command a timer took.
@@ -4887,11 +4958,31 @@ class StreamSession:
                 # turn and its audio stays in the relay.
                 await self._drop_followup_capture(ctrl.get("utt"), why="the room is in a drop-in")
                 return
+            if self.dropin_peer is not None and ctrl.get("trigger") != "wake_clip":
+                claim = wake_claims.clean_claim_id(ctrl.get("claim"))
+                opening = (self._call_opening
+                           or getattr(self, "_dropin_awaiting_ready", False) is True)
+                if claim is not None and claim == self._call_dropped_claim:
+                    # Woken before the call, not a command said in it.
+                    self.utterance_active = True
+                    self._utt_id = ctrl.get("utt")
+                    self.audio_buf.clear()
+                    self._last_audio_at = time.monotonic()
+                    self._dup_capture = True
+                    self._dup_until = time.monotonic() + CALL_DROPPED_CAPTURE_SEC
+                    if self._capture_control and ctrl.get("utt") is not None:
+                        await self._safe_send_text({"type": "end_capture", "utt": ctrl.get("utt")})
+                    return
+                # A wake while the call opens (over "Dropping in on …", or
+                # just before): heard, but only "hang up" is acted on.
+                self._hang_up_only = opening
             if not await wake_claims.arbiter(self.ws.app).on_capture_start(self, ctrl):
                 # Another device's turn is capturing in this room's group:
                 # this capture is its duplicate. Nothing of it is kept.
                 self._dup_capture = True
+                self._dup_until = math.inf
                 self.utterance_active = True
+                self._utt_id = ctrl.get("utt")
                 self.audio_buf.clear()
                 self._last_audio_at = time.monotonic()
                 if self._capture_control and ctrl.get("utt") is not None:
@@ -4947,6 +5038,7 @@ class StreamSession:
                          f" (score {self._wake_score:.2f})" if self._wake_score is not None else "")
             self._utterance_in_call = self.dropin_peer is not None
             self._utt_id = ctrl.get("utt")
+            self._utt_room_id = self.room_id
             self._reset_utterance_tracking(self._utterance_trigger)
             self._fastlane = fast_lane.open_capture(
                 self.room_id, self._utterance_trigger,
@@ -4964,6 +5056,7 @@ class StreamSession:
             # The capture a timer dropped is over on the satellite.
             self._timer_mic_muted_until = 0.0
         if t == "utterance_end":
+            self._tail_until = 0.0
             if self._dup_capture:
                 self._dup_capture = False
                 self.utterance_active = False
@@ -5045,7 +5138,8 @@ class StreamSession:
             # 1.5.0: another device of the room heard this command best
             # (wake_claims): the turn is transcribed from its stream, once,
             # and this capture's early copies are of the wrong audio.
-            handover = await wake_claims.arbiter(self.ws.app).on_owner_end(self)
+            handover = await wake_claims.arbiter(self.ws.app).on_owner_end(
+                self, answered=ctrl.get("exit_reason") != "no_speech_after_wake")
             if handover is not None:
                 reuse, speculations = None, []
             self._spec = None
@@ -5098,8 +5192,20 @@ class StreamSession:
                     wake_score=self._wake_score, wake_word=self._wake_fired,
                     handover=handover,
                     stt_window=stt_window,
+                    audio_room_id=self._utt_room_id,
+                    # Should the picked stream turn out unusable (muted,
+                    # cut off), what this capture's own end said.
+                    owner_fallback=None if handover is None else {
+                        "silent": ctrl.get("exit_reason") == "no_speech_after_wake",
+                        "stt_window": (
+                            None if self.dropped_overflow else loud_room.stt_window(
+                                ctrl, frames=self._utt_frames, trigger=trigger)),
+                    },
                 )
             )
+            if handover is not None:
+                # Cancelled before it could wait: the stream is still let go.
+                self._response_task.add_done_callback(lambda _t, h=handover: h.close())
             return
         if t == "barge_in":
             self._barged_task = self._response_task
@@ -5283,6 +5389,16 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
+            if self._dup_capture:
+                # Another device's turn: dropped, with no apology over it.
+                self._dup_capture = False
+                self.utterance_active = False
+                self.audio_buf.clear()
+                await self._safe_send_text({
+                    "type": "response_end", "interrupted": True,
+                    "expect_followup": False, "ignored": True, "duplicate": True,
+                })
+                return
             if (getattr(self, "_ready_sent", False)
                     and time.monotonic() - getattr(self, "_too_loud_noted", -60.0) >= 60.0):
                 # Its light is red until the apology starts. Once a minute:
@@ -5317,12 +5433,7 @@ class StreamSession:
                 return
             if self._response_task and not self._response_task.done():
                 self._response_task.cancel()
-            self.utterance_active = False
-            self.audio_buf.clear()
-            self.dropped_overflow = False
-            self._discard_speculation()
-            self._clock = None
-            self._fastlane = fast_lane.close(self._fastlane)
+            self._throw_capture_away()
             self._response_task = asyncio.create_task(
                 self._respond_noisy_capture(), name="noisy-apology"
             )
@@ -5403,6 +5514,7 @@ class StreamSession:
         # One turn per wake word (1.5.0): a device that declared it claims.
         if self.abilities.allows(wake_claims.ABILITY):
             features.append(wake_claims.ABILITY)
+            features.append(wake_claims.CANCEL_FEATURE)
         return features
 
     def _health_frame_allowed(self, kind: str) -> bool:
@@ -6572,9 +6684,20 @@ class StreamSession:
         turn (domovoi/wake_claims.py); the turn waits for its end and
         transcribes it instead of this capture."""
         handover = kw.pop("handover", None)
+        fallback = kw.pop("owner_fallback", None) or {}
         if handover is not None:
-            pcm_bytes = await handover.pcm()
-            kw["mic_satellite_id"] = handover.satellite_id
+            heard = await handover.pcm()
+            if not handover.usable:
+                # The owner's own capture instead; one that heard nothing
+                # is a false wake, not silence to make words from.
+                if fallback.get("silent"):
+                    await self._end_false_wake(kw.get("trigger"), audio_bytes=len(pcm_bytes))
+                    return
+                kw["stt_window"] = fallback.get("stt_window")
+            else:
+                pcm_bytes = heard
+                kw["mic_satellite_id"] = handover.satellite_id
+                kw["audio_room_id"] = handover.room_id
         async with voice_activity.turn("satellite"):
             await self._process_utterance_turn(pcm_bytes, **kw)
 
@@ -6598,9 +6721,11 @@ class StreamSession:
         wake_word: str | None = None,
         mic_satellite_id: str | None = None,
         stt_window: tuple[int, int] | None = None,
+        audio_room_id: str | None = None,
     ) -> None:
         interrupted = False
         response = None
+        hang_up_only = self._hang_up_only
         # The reply has started going out (`_fail_turn` then doesn't talk
         # over it with the failure line).
         reply_begun = False
@@ -6698,6 +6823,12 @@ class StreamSession:
                     heard_speech=(capture_meta or {}).get("end_reason") == "vad_silence_after_speech",
                 )
                 if transcript is None:
+                    return
+                if hang_up_only and not dropin_handler.is_hang_up(transcript):
+                    await self._safe_send_text({
+                        "type": "response_end", "interrupted": True,
+                        "expect_followup": False, "ignored": True,
+                    })
                     return
                 if self._wants_second_hearing(
                     heard, transcript, early_commit=early_commit is not None,
@@ -7119,6 +7250,7 @@ class StreamSession:
         capture_write = self._keep_capture(
             pcm_bytes, trigger=trigger, meta=capture_meta, transcript=transcript,
             response=response, timings=timings, interrupted=interrupted,
+            audio_room_id=audio_room_id,
         )
 
         # `expect_followup` lets handlers ask the Pi to capture the
@@ -7707,6 +7839,7 @@ class StreamSession:
         response: Any,
         timings: TurnTimings,
         interrupted: bool,
+        audio_room_id: str | None = None,
     ) -> asyncio.Task[str | None] | None:
         """Start keeping this turn's audio when its room may be recording
         (domovoi/command_captures.py decides, after asking the database).
@@ -7716,6 +7849,11 @@ class StreamSession:
         not a candidate) for the caller to await through ``asyncio.shield``;
         like the timing write, it belongs to no turn task."""
         if response is None or not transcript.strip():
+            return None
+        # A room's audio is only kept under that room's own opt-in. Audio
+        # from a linked room's microphone (another device heard best), or
+        # from before this device was moved, is not this room's to keep.
+        if audio_room_id is not None and audio_room_id != self.room_id:
             return None
         in_call = bool(meta.get("in_call")) if meta else self.dropin_peer is not None
         if not command_captures.eligible(trigger, in_call=in_call):
@@ -9148,8 +9286,7 @@ class StreamSession:
             self._discard_speculation()
             self._clock = None
             self._fastlane = fast_lane.close(self._fastlane)
-            if self.owner_claim is not None:
-                wake_claims.arbiter(self.ws.app).forget(self)
+            wake_claims.arbiter(self.ws.app).capture_over(self)
             if live:
                 self._timer_took_capture = True
                 self._timer_owes_reply = self._timer_owes_line = True
@@ -10061,7 +10198,11 @@ class StreamSession:
         utterance_end (a phone muted mid-command) holds nothing."""
         if now is None:
             now = time.monotonic()
-        if self._releasing_reply or self._capturing(now) or now < self._call_alarm_until:
+        # A capture a call dropped holds nothing back: only this room's own
+        # side of it is thrown away.
+        capturing = self._capturing(now) and not (
+            self._dup_capture and self._dup_until != math.inf)
+        if self._releasing_reply or capturing or now < self._call_alarm_until:
             return True
         task = self._response_task
         return task is not None and not task.done()
@@ -10501,6 +10642,151 @@ class StreamSession:
 
     # ── Two-way drop-in (Feature 4) ──────────────────────────────────────
 
+    def _throw_capture_away(self) -> None:
+        """The live capture ends here and is never answered or kept (early
+        speech recognition may have decoded its start in memory); a turn it
+        owned stops capturing (wake_claims)."""
+        self.utterance_active = False
+        self.audio_buf.clear()
+        self.dropped_overflow = False
+        self._utterance_trigger = None
+        self._utterance_in_call = False
+        self._discard_speculation()
+        self._commit_on = False
+        self._spec_on = False
+        self._pause_detector = None
+        self._clock = None
+        self._fastlane = fast_lane.close(self._fastlane)
+        wake_claims.arbiter(self.ws.app).capture_over(self)
+
+    async def _bring_music_back(self) -> None:
+        await self._resume_music_after_failed_turn(None)
+        if self.room_id not in (getattr(self.ws.app.state, "resumable_music", None) or {}):
+            room_sound.unduck(self.ws.app, self.room_id)
+
+    async def _bring_music_back_later(self) -> None:
+        """Another device is busy: wait for its turn to be over, however it
+        ends (a linked room's, a disconnect, never), then bring back what the
+        given-up wake paused. A reply made in this room decides the music
+        itself."""
+        deadline = time.monotonic() + MUSIC_WAIT_MAX_SEC
+        while time.monotonic() < deadline and (
+            self._room_turn_active() or self._capturing(time.monotonic())
+        ):
+            # A reply made in this room, by any device, decides the music.
+            task = self._response_task
+            if self._room_reply_running() or (task is not None and not task.done()):
+                return
+            await asyncio.sleep(MUSIC_WAIT_POLL_SEC)
+        # This device's own next command is never played over.
+        if self.dropin_peer is None and not self._capturing(time.monotonic()):
+            await self._bring_music_back()
+
+    def _room_others(self) -> list[Any]:
+        state = self.ws.app.state
+        live = getattr(state, "active_satellites", None) or {}
+        speaker = (getattr(state, "active_sessions", None) or {}).get(self.room_id)
+        return [s for s in (speaker, *live.values())
+                if s is not None and s is not self and getattr(s, "room_id", None) == self.room_id]
+
+    def _room_reply_running(self) -> bool:
+        return any(
+            (task := getattr(s, "_response_task", None)) is not None and not task.done()
+            for s in self._room_others())
+
+    def _room_turn_active(self) -> bool:
+        """Another device of this room is capturing or being answered."""
+        now = time.monotonic()
+        if self._room_reply_running():
+            return True
+        for sess in self._room_others():
+            capturing = getattr(sess, "_capturing", None)
+            if capturing is not None and not getattr(sess, "_dup_capture", False) and capturing(now):
+                return True
+        turn = wake_claims.arbiter(self.ws.app).turn_of(self.room_id)
+        return turn is not None and turn.capturing
+
+    async def _on_capture_cancel(self, ctrl: dict[str, Any]) -> None:
+        """`capture_cancel`: the device stopped a capture it owns (muted, or
+        something else took its microphone) and sends no `utterance_end`.
+        `utt` names the capture it had started, `claim` the turn it owns;
+        either may be alone. Only this device's own is touched, and nothing
+        is answered: it has already gone back to listening."""
+        utt = ctrl.get("utt")
+        claim = wake_claims.clean_claim_id(ctrl.get("claim"))
+        self._tail_until = 0.0
+        ended = False
+        if utt is None and claim is None:
+            # A wake given up before its capture, in a room with no claim:
+            # only what it paused comes back.
+            task = self._response_task
+            ended = not self.utterance_active and (task is None or task.done())
+        elif utt is not None and self.utterance_active and utt == self._utt_id:
+            if self._dup_capture:
+                self._dup_capture = False
+                self.utterance_active = False
+                self.audio_buf.clear()
+                return
+            self._throw_capture_away()
+            ended = True
+        elif utt is None:
+            arb = wake_claims.arbiter(self.ws.app)
+            ended = arb.capture_over(self, claim=claim)
+            if not ended and ctrl.get("reason") == "muted":
+                # Muted after it streamed quietly for this claim.
+                arb.mute_stream(self, claim)
+        if not ended:
+            return  # stale, or already over
+        log.info("stream %s: capture cancelled by the device", self.room_id)
+        self._wake_ack_over()
+        if self.dropin_peer is None:
+            if self._room_turn_active():
+                task = asyncio.create_task(self._bring_music_back_later(),
+                                           name=f"music-wait:{self.room_id}")
+                _MUSIC_WAITS.add(task)
+                task.add_done_callback(_MUSIC_WAITS.discard)
+            else:
+                await self._bring_music_back()
+
+    def _drop_for_call(self) -> list[dict[str, Any]]:
+        """A call has just paired this device: what was being said before
+        it is never answered into it, nor relayed. Works for every client,
+        also one that can't cancel. Returns the frames to send it. A command
+        said during the call comes later and is untouched."""
+        stop: list[dict[str, Any]] = []
+        self._call_opening = True
+        arb = wake_claims.arbiter(self.ws.app)
+        trigger = self._utterance_trigger
+        now = time.monotonic()
+        if self.utterance_active and not self._dup_capture and trigger not in ("followup", "wake_clip"):
+            utt = self._utt_id
+            # One that went quiet without its end (muted on an older app) is
+            # over: swallowing "the rest" would swallow the whole call.
+            live = now - self._last_audio_at < self._quiet_capture_over_sec()
+            self._throw_capture_away()
+            if live:
+                # Swallowed until its `utterance_end`, a quiet gap or the
+                # longest a capture runs: the rest of the sentence is not for
+                # the far end either.
+                self.utterance_active = True
+                self._dup_capture = True
+                self._dup_until = now + CALL_DROPPED_CAPTURE_SEC
+            elif utt is not None:
+                # A stall, perhaps: the device is told to stop, so its
+                # `utterance_end` is answered, and what was still on the way
+                # is not the call's.
+                self._dropped_followup_utt = utt
+                self._tail_until = None
+            if self._capture_control and utt is not None:
+                stop.append({"type": "end_capture", "utt": utt})
+        elif not self.utterance_active:
+            # A wake claimed, its capture not yet started (the chime).
+            self._call_dropped_claim = arb.owned_claim(self)
+            arb.capture_over(self)
+        if arb.discard_live_stream(self):
+            self._call_swallow_until = time.monotonic() + CALL_DROPPED_STREAM_SEC
+        return stop
+
     async def _drop_followup_capture(self, utt: Any, *, why: str) -> None:
         """Let go of a follow-up capture during a drop-in: nothing of it is
         kept or answered, and the room's audio goes back to the relay.
@@ -10515,15 +10801,7 @@ class StreamSession:
         already False). An older one keeps capturing until its own
         timeout, and those frames go to the call, which is where the
         room's microphone belongs now."""
-        self.utterance_active = False
-        self.audio_buf.clear()
-        self.dropped_overflow = False
-        self._utterance_trigger = None
-        self._utterance_in_call = False
-        self._discard_speculation()
-        self._commit_on = False
-        self._clock = None
-        self._fastlane = fast_lane.close(self._fastlane)
+        self._throw_capture_away()
         log.info("stream %s: follow-up capture dropped: %s", self.room_id, why)
         # Its utterance_end, if one comes, is answered with an empty reply
         # (`_release_reply_wait_in_call`), so the satellite isn't left
@@ -10648,11 +10926,16 @@ class StreamSession:
                     # ends before that capture does. (getattr: the peer may be a
                     # phone, which duck-types only the drop-in surface.)
                     stale_followups: list[StreamSession] = []
+                    stops: list[tuple[Any, dict[str, Any]]] = []
                     for side in (self, peer):
                         if getattr(side, "utterance_active", False):
                             side._utterance_in_call = True
                             if getattr(side, "_utterance_trigger", None) == "followup":
                                 stale_followups.append(side)
+                        # Here, with nothing awaited since the pairing.
+                        drop = getattr(side, "_drop_for_call", None)
+                        if drop is not None:
+                            stops.extend((side, frame) for frame in drop())
                     # active_dropins is keyed by room_id (both directions, so a
                     # membership check works for either participant). The value
                     # carries enough for the web snapshot to render one row per
@@ -10687,14 +10970,18 @@ class StreamSession:
         # Paired: from here it opens whole (both ends told, the log, the
         # chime, the watchdog) even if the turn that asked is cancelled.
         await _uncancellable(
-            self._open_paired_call(peer, token, call_id, stale_followups),
+            self._open_paired_call(peer, token, call_id, stale_followups, stops),
             name=f"dropin-open-{self.room_id}")
 
     async def _open_paired_call(
         self, peer: Any, token: object, call_id: int, stale_followups: list[Any],
+        stops: list[tuple[Any, dict[str, Any]]],
     ) -> None:
         """``_begin_dropin`` after the pairing."""
         app = self.ws.app
+        # In here, so a cancelled turn can't leave the call half-open.
+        for side, frame in stops:
+            await side._safe_send_text(frame)
 
         def ours() -> bool:
             return self.dropin_peer is peer and self._dropin_token is token
@@ -10779,6 +11066,7 @@ class StreamSession:
             except Exception as e:
                 log.warning("drop-in: dropin_start to %s failed: %s", near.room_id, e)
                 started_ok = False
+            near._call_opening = False
         if not ours():
             await self._dropin_ended_while_opening(peer, opened, call_id)
             return

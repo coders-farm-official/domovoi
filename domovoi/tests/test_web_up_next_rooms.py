@@ -168,7 +168,8 @@ def _rq(*track_ids: int, playing: int = 2) -> dict:
 
 SCENARIOS.update({
     "cast_jump": _cast(
-        "await castingToOffice(); P().jumpTo(3); await step(); return { acts: acts(), state: state() };",
+        # The stub room never moves, so it is not read again after the pick.
+        "await castingToOffice(); W().__fail.push('/api/music/now-playing'); P().jumpTo(3); await step(); return { acts: acts(), state: state() };",
         api={**OFFICE_NP, Q: _rq(1, 2, 3, 4)}),
     "cast_jump_gone": _cast(
         "await castingToOffice(); P().jumpTo(3); await step(); return { acts: acts(), state: state() };",

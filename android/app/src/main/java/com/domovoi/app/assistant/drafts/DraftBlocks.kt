@@ -10,24 +10,140 @@ package com.domovoi.app.assistant.drafts
 data class DraftBlock(val style: String, val lines: MutableList<String> = mutableListOf())
 
 object DraftBlocks {
-    private val HEADING = Regex("^(#{1,6})\\s+(.*?)\\s*#*\\s*$")
-    private val BULLET = Regex("^\\s*(?:[-*+]|\u2022)\\s+(.*)$")
     private val WHOLE_BOLD = Regex("^(?:\\*\\*|__)(.+?)(?:\\*\\*|__)$")
     private val RULE = Regex("^\\s*(?:-{3,}|\\*{3,}|_{3,})\\s*$")
     private val FENCE = Regex("^\\s*```")
-    private val LINK = Regex("\\[([^\\]]*)\\]\\([^)]*\\)")
     private val BOLD = Regex("(\\*\\*|__)(.+?)\\1")
-    private val ITALIC = Regex("(?<![A-Za-z0-9_*])([*_])(?![ \\t])(.+?)(?<![ \\t])\\1(?![A-Za-z0-9_*])")
     private val CODE = Regex("`([^`]*)`")
     private val ESCAPE = Regex("\\\\([\\\\`*_{}\\[\\]()#+\\-.!])")
     private val SPACES = Regex("[ \\t\u00a0]+")
 
+    /*
+     * Links, italics, headings and bullets are read by hand: as patterns they
+     * took quadratic or cubic time on a long line (a draft may be 200,000
+     * characters). Each gives what its pattern gave (DraftLinearTest), as the
+     * server's blocks.py does.
+     */
+
+    /** `[label](target)` replaced by its label: what
+     *  `\[([^\]]*)\]\([^)]*\)` -> `$1` gives, in one pass. */
+    internal fun stripLinks(text: String): String {
+        val out = StringBuilder()
+        var done = 0 // copied up to here
+        var pos = 0 // the next "[" is looked for from here
+        var close = -1 // the "]" and ")" last found (each the first after where it was looked for)
+        var paren = -1
+        while (true) {
+            val start = text.indexOf('[', pos)
+            if (start < 0) break
+            if (close < start) {
+                close = text.indexOf(']', start + 1)
+                if (close < 0) break // none after any later "[" either
+            }
+            if (close + 1 < text.length && text[close + 1] == '(') {
+                if (paren < close + 2) {
+                    paren = text.indexOf(')', close + 2)
+                    if (paren < 0) break
+                }
+                out.append(text, done, start).append(text, start + 1, close)
+                done = paren + 1
+                pos = done
+            } else {
+                pos = close + 1 // every later "[" before this "]" fails on it too
+            }
+        }
+        return out.append(text, done, text.length).toString()
+    }
+
+    /** What can't touch the outside of an italic mark ("a_b" and "2*3" aren't italic). */
+    private fun wordish(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '*'
+
+    /** `*word*` and `_word_` replaced by what is inside: the places a mark can
+     *  close are listed once, and each opening mark takes the next one. */
+    internal fun stripItalics(text: String): String {
+        val n = text.length
+        val marks = charArrayOf('*', '_')
+        val closers = Array(2) { m ->
+            var found = IntArray(8)
+            var size = 0
+            var j = text.indexOf(marks[m], 1)
+            while (j >= 0) {
+                if (text[j - 1] != ' ' && text[j - 1] != '\t' && (j + 1 == n || !wordish(text[j + 1]))) {
+                    if (size == found.size) found = found.copyOf(size * 2)
+                    found[size++] = j
+                }
+                j = text.indexOf(marks[m], j + 1)
+            }
+            found.copyOf(size)
+        }
+        if (closers[0].isEmpty() && closers[1].isEmpty()) return text
+        val at = IntArray(2)
+        val out = StringBuilder()
+        var done = 0
+        var i = 0
+        var newline = -1 // the first line break at or after the opening mark
+        while (i < n - 2) {
+            val mark = text[i]
+            if ((mark != '*' && mark != '_') || (i > 0 && wordish(text[i - 1])) ||
+                text[i + 1] == ' ' || text[i + 1] == '\t'
+            ) {
+                i++
+                continue
+            }
+            val m = if (mark == '*') 0 else 1
+            val found = closers[m]
+            var k = at[m]
+            while (k < found.size && found[k] < i + 2) k++ // something must be inside
+            at[m] = k
+            if (newline <= i) {
+                newline = text.indexOf('\n', i + 1)
+                if (newline < 0) newline = n
+            }
+            if (k == found.size || found[k] > newline) {
+                i++
+                continue
+            }
+            out.append(text, done, i).append(text, i + 1, found[k])
+            done = found[k] + 1
+            i = done
+        }
+        return out.append(text, done, n).toString()
+    }
+
+    /** [line] as a markdown heading, its level and text, or null: what
+     *  `^(#{1,6})\s+(.*?)\s*#*\s*$` gives, in one pass. */
+    internal fun splitHeading(line: String): Pair<Int, String>? {
+        var level = 0
+        while (level < 7 && level < line.length && line[level] == '#') level++
+        if (level !in 1..6 || level >= line.length || !DraftSpace.isSpace(line[level])) return null
+        var from = level
+        while (from < line.length && DraftSpace.isSpace(line[from])) from++
+        var to = line.length
+        while (to > from && DraftSpace.isSpace(line[to - 1])) to--
+        while (to > from && line[to - 1] == '#') to-- // the closing "##" goes
+        while (to > from && DraftSpace.isSpace(line[to - 1])) to--
+        return level to line.substring(from, to)
+    }
+
+    /** The text of a bullet line, or null: what
+     *  `^\s*(?:[-*+]|\u2022)\s+(.*)$` gives, in one pass. */
+    internal fun bulletText(line: String): String? {
+        var i = 0
+        while (i < line.length && DraftSpace.isSpace(line[i])) i++
+        if (i >= line.length || line[i] !in "-*+\u2022") return null
+        i++
+        if (i >= line.length || !DraftSpace.isSpace(line[i])) return null
+        while (i < line.length && DraftSpace.isSpace(line[i])) i++
+        return line.substring(i)
+    }
+
     /** [text] without markdown's inline marks, its spaces collapsed. */
     fun inline(text: String): String {
-        var s = LINK.replace(text, "$1")
+        var s = stripLinks(text)
         s = CODE.replace(s, "$1")
         repeat(2) { s = BOLD.replace(s, "$2") }
-        s = ITALIC.replace(s, "$2")
+        s = stripItalics(s)
         s = ESCAPE.replace(s) { it.groupValues[1] }
         return pyStrip(SPACES.replace(s, " "))
     }
@@ -67,18 +183,20 @@ object DraftBlocks {
                 para = null
                 continue
             }
-            HEADING.matchEntire(pyStrip(line))?.let { m ->
-                val text = inline(m.groupValues[2])
-                if (text.isNotEmpty()) out += DraftBlock(if (m.groupValues[1].length == 1) "title" else "heading", mutableListOf(text))
+            val heading = splitHeading(pyStrip(line))
+            if (heading != null) {
+                val text = inline(heading.second)
+                if (text.isNotEmpty()) out += DraftBlock(if (heading.first == 1) "title" else "heading", mutableListOf(text))
                 para = null
-                return@let true
-            }?.let { continue }
-            BULLET.matchEntire(line)?.let { m ->
-                val text = inline(m.groupValues[1])
+                continue
+            }
+            val bullet = bulletText(line)
+            if (bullet != null) {
+                val text = inline(bullet)
                 if (text.isNotEmpty()) out += DraftBlock("bullet", mutableListOf(text))
                 para = null
-                return@let true
-            }?.let { continue }
+                continue
+            }
             val wb = WHOLE_BOLD.matchEntire(pyStrip(line))
             if (wb != null && !wb.groupValues[1].contains("**") && !wb.groupValues[1].contains("__")) {
                 val text = inline(wb.groupValues[1])

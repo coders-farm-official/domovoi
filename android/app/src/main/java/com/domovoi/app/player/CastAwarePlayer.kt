@@ -234,6 +234,7 @@ class CastAwarePlayer(
         return MediaMetadata.Builder()
             .setTitle(np?.title?.takeIf { it.isNotBlank() } ?: "casting to $r")
             .setArtist(listOfNotNull(np?.artist?.takeIf { it.isNotBlank() }, "in $r").joinToString(" · "))
+            .apply { controller.roomArtworkUrl(np)?.let(SessionMedia.uriOf)?.let { setArtworkUri(it) } }
             .build()
     }
 

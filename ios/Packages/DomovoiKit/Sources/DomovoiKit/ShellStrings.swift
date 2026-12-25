@@ -34,8 +34,9 @@ public enum ShellStrings {
     /// (``ServerChoice/localTitle``). It was `  domovoi / local media` until
     /// 2026-11-19, when the owner opened the app away from home, found no
     /// Home and no word that said why, and got lost. Drawn after the chrome's
-    /// two leading spaces (``localTitleSpacing``).
-    public static let awayTitle = "Away from home"
+    /// two leading spaces (``localTitleSpacing``). Android's `AWAY_TITLE =
+    /// "Away"` (`ShellMode.kt:206`); it was "Away from home" until the calls work.
+    public static let awayTitle = "Away"
     public static let lookingTitle = "Looking for home…"
     public static let onThisPhoneTitle = "On this phone"
 
@@ -60,7 +61,7 @@ public enum ShellStrings {
     /// say the same: the label is clamped at the width left beside the
     /// toolbar pill (301.3 points for `domovoi / music`, 346.7 for
     /// `domovoi / home`, 360.0 for `domovoi / local media`), so the bar's
-    /// "Away from home" (14 characters, against the clipped 15 of
+    /// the old "Away from home" (14 characters, against the clipped 15 of
     /// `domovoi / music`) would not hold either. The banner right below it
     /// says the whole sentence at every size.
     public static let awayCrumb = "Away"
