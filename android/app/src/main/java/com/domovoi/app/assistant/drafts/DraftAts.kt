@@ -83,7 +83,9 @@ object DraftAts {
         return checkText(readerText, markdown)
     }
 
-    private val OBJ = Regex("(\\d+) 0 obj\\s*")
+    /** Only from the start of a run of digits: from every digit of a long one
+     *  took quadratic time. */
+    internal val OBJ = Regex("(?<!\\d)(\\d+) 0 obj\\s*")
     private val REF = Regex("/(\\w+) (\\d+) 0 R")
     private val TOKENS = Regex(
         "/([^\\s/<>\\[\\]()]+)\\s+[-\\d.]+\\s+Tf|<([0-9A-Fa-f\\s]*)>\\s*Tj|([-\\d.]+)\\s+([-\\d.]+)\\s+Tm|(Td|TD|T\\*)(?![A-Za-z])",

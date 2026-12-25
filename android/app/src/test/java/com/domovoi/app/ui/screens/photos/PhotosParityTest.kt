@@ -1,0 +1,337 @@
+package com.domovoi.app.ui.screens.photos
+
+import com.domovoi.app.net.ApiClient
+import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.DomovoiJson
+import com.domovoi.app.net.ServerChangedException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.time.YearMonth
+
+/** The order, "Same person?", the face pictures, the small pictures and the
+ *  server's notice (PhotosParity.kt). */
+class PhotosParityTest {
+
+    private fun json(s: String): JsonElement = DomovoiJson.parseToJsonElement(s)
+
+    private val home = HouseKey("http://home:6369", 1)
+    private val cabin = HouseKey("http://cabin:6369", 2)
+
+    // ─── order ───────────────────────────────────────────────────────────
+
+    @Test fun onlyOldestIsSentAndAnUnknownKeptOrderIsNewest() {
+        assertEquals(PhotosSort.Newest, PhotosSort.of(null))
+        assertEquals(PhotosSort.Newest, PhotosSort.of("sideways"))
+        assertEquals(PhotosSort.Oldest, PhotosSort.of("oldest"))
+        assertEquals("/api/photos/timeline", timelinePath(null, PhotosSort.Newest))
+        assertEquals("/api/photos/timeline?sort=oldest", timelinePath(null, PhotosSort.Oldest))
+        assertEquals("/api/photos/timeline?month=2024-07&sort=oldest", timelinePath(YearMonth.of(2024, 7), PhotosSort.Oldest))
+        assertEquals(listOf("Newest first", "Oldest first"), PhotosSort.entries.map { it.label })
+    }
+
+    // ─── the server's words ──────────────────────────────────────────────
+
+    @Test fun serverTextIsOnePlainCappedLine() {
+        assertEquals("a b c", serverText("  a\n\tb\u0007\u202E\u200B c  "))
+        assertNull(serverText("\n\u202E "))
+        assertNull(serverText(null))
+        val long = serverText("x".repeat(5000))!!
+        assertEquals(SERVER_TEXT_MAX + 1, long.length)
+        assertTrue(long.endsWith("…"))
+        // Never half of a surrogate pair.
+        assertEquals("😀😀…", serverText("😀".repeat(9), max = 2))
+    }
+
+    @Test fun aNoticeIsReadOnlyFromAString() {
+        assertEquals("some were kept", noticeFrom(json("""{"notice":"some\nwere kept","faces":2}""")))
+        assertNull(noticeFrom(JsonNull))
+        assertNull(noticeFrom(json("""{"faces":2}""")))
+        assertNull(noticeFrom(json("""{"notice":5}""")))
+        assertNull(noticeFrom(json("""{"notice":{"a":"b"}}""")))
+        assertNull(noticeFrom(json("""{"notice":""}""")))
+    }
+
+    // ─── the forget's warning ────────────────────────────────────────────
+
+    @Test fun confirmMergedGoesOnlyWithTheWarningTheDialogShowed() {
+        val yes = json("""{"confirm_merged":true}""")
+        val none = JsonObject(emptyMap())
+        val ask = ForgetAsk(home, mine = false, name = "Sam", warning = "includes Alex")
+        assertEquals(yes, forgetRequest(ask, "includes Alex"))
+        assertEquals(none, forgetRequest(ask, "includes Alex and Jo"))
+        assertEquals(none, forgetRequest(ask, null))
+        assertEquals(none, forgetRequest(ask.copy(warning = null), "includes Alex"))
+        assertTrue("includes Alex" in forgetBody("Sam", "includes Alex"))
+        assertFalse("includes Alex" in forgetBody("Sam"))
+        assertEquals(
+            "includes Alex",
+            DomovoiJson.decodeFromString(FacePerson.serializer(), """{"id":1,"merged_warning":"includes Alex"}""").merged_warning,
+        )
+    }
+
+    // ─── small pictures ──────────────────────────────────────────────────
+
+    @Test fun smallPicturesSayTheDashboardsLines() {
+        val s = SmallPictures(done = 1200, total = 2000)
+        assertTrue(smallShown(s) && smallPolls(s))
+        assertEquals("Preparing small pictures: ${count(1200)} of ${count(2000)}", smallLine(s))
+        assertEquals("So Photos opens quickly. It waits while the house is busy.", smallReason(s))
+        assertEquals("Waiting while music is playing.", smallReason(s.copy(waiting = "music")))
+        assertEquals("Waiting while a video is being watched.", smallReason(s.copy(waiting = "video")))
+        assertEquals("Waiting while the house is busy with other work.", smallReason(s.copy(waiting = "busy")))
+        val paused = s.copy(paused = true, waiting = "music")
+        assertEquals("Preparing small pictures is paused.", smallLine(paused))
+        assertEquals("So Photos opens quickly. It waits while the house is busy.", smallReason(paused))
+        assertEquals("Resume pictures", smallButton(paused))
+        assertEquals("Pause pictures", smallButton(s))
+        assertTrue(smallShown(paused))
+        assertFalse(smallPolls(paused))
+        assertFalse(smallShown(SmallPictures(done = 5, total = 5)))
+        assertFalse(smallShown(null))
+        assertNull(DomovoiJson.decodeFromString(MediaUnderstanding.serializer(), """{"small_pictures":null}""").small_pictures)
+    }
+
+    // ─── "Same person?" ──────────────────────────────────────────────────
+
+    private fun side(id: Long, person: Long? = null, name: String? = null) =
+        FaceSide(group_id = id, person_id = person, name = name, cover = FaceRow(face_id = id * 10))
+
+    private val pair = FaceSuggestion(side(1), side(2))
+
+    @Test fun onlyUnnamedPairsAreAskedAndEachOnce() {
+        val named = FaceSuggestion(side(3, person = 9, name = "Sam"), side(4))
+        val alsoNamed = FaceSuggestion(side(5), side(6, name = "Jo"))
+        val list = listOf(pair, FaceSuggestion(side(2), side(1)), pair, named, alsoNamed,
+            FaceSuggestion(side(7), side(7)), FaceSuggestion(side(0), side(8)))
+        assertEquals(listOf(pair), askable(list))
+        assertEquals("""{"into":1,"groups":[2]}""", mergeBody(1, 2).toString())
+        assertEquals("""{"faces":[10,20]}""", notSameBody(pair).toString())
+        assertNull(notSameBody(FaceSuggestion(side(1), side(2).copy(cover = null))))
+        assertEquals("abc", undoId(json("""{"undo":"abc"}""")))
+        assertNull(undoId(json("""{"undo":""}""")))
+        assertNull(undoId(json("""{"undo":7}""")))
+        assertNull(undoId(json("""{"undo":"${"x".repeat(65)}"}""")))
+    }
+
+    private class House(start: HouseKey) {
+        var key = start
+        var clock = 1_000L
+        val sent = mutableListOf<Triple<String, String, String>>()
+        var answer = CompletableDeferred<String>()
+        var changed = 0
+        val same = SamePerson(
+            keyNow = { key },
+            now = { clock },
+            launch = { block -> CoroutineScope(Dispatchers.Unconfined).launch { block() } },
+            send = { path, body, at ->
+                sent.add(Triple(path, body.toString(), at))
+                DomovoiJson.parseToJsonElement(answer.await())
+            },
+        )
+        fun reply(body: String) {
+            val a = answer
+            answer = CompletableDeferred()
+            a.complete(body)
+        }
+    }
+
+    @Test fun nothingIsPutTogetherBeforeTheAnswerAndUndoGoesToThatHouse() {
+        val h = House(home)
+        h.same.yes(pair) { h.changed++ }
+        assertTrue(h.same.busy)
+        assertNull(h.same.said)
+        assertNull(h.same.undo)
+        h.same.yes(pair) { h.changed++ }
+        assertEquals(1, h.sent.size)
+        h.reply("""{"undo":"u1"}""")
+        assertEquals("put together", h.same.said)
+        assertEquals("u1", h.same.undo?.id)
+        assertFalse(h.same.busy)
+        assertEquals(1, h.changed)
+        h.same.undoMerge { h.changed++ }
+        assertNull(h.same.undo)
+        h.reply("""{}""")
+        assertEquals("undone", h.same.said)
+        assertEquals(Triple(MERGE_UNDO_PATH, """{"undo":"u1"}""", home.server), h.sent.last())
+    }
+
+    @Test fun aStaleUndoIsNeitherShownNorSentAtAnotherHouseOrForAnotherPerson() {
+        for (moved in listOf(cabin, home.copy(generation = 2))) {
+            val h = House(home)
+            h.same.yes(pair) {}
+            h.reply("""{"undo":"u1"}""")
+            h.key = moved
+            assertNull(h.same.undo)
+            assertNull(h.same.said)
+            h.same.undoMerge {}
+            assertEquals(1, h.sent.size)
+        }
+    }
+
+    @Test fun anAnswerThatArrivesAtAnotherHouseClaimsNothing() {
+        val h = House(home)
+        h.same.yes(pair) { h.changed++ }
+        h.key = cabin
+        assertFalse(h.same.busy)
+        h.reply("""{"undo":"u1"}""")
+        assertNull(h.same.said)
+        assertNull(h.same.undo)
+        assertEquals(0, h.changed)
+        // The new house is not blocked by the old answer.
+        h.same.yes(pair) {}
+        assertEquals(cabin.server, h.sent.last().third)
+    }
+
+    @Test fun aFailureNeverSaysSuccessAndUndoRunsOut() {
+        val h = House(home)
+        h.same.yes(pair) {}
+        h.answer.completeExceptionally(ApiException(403, "403", body = """{"detail":"only an admin\ncan"}"""))
+        assertEquals("not done: only an admin can", h.same.said)
+        assertNull(h.same.undo)
+        h.answer = CompletableDeferred()
+        h.same.yes(pair) {}
+        h.reply("""{"undo":"u2"}""")
+        h.clock += UNDO_WINDOW_MS
+        assertNull(h.same.undo)
+        h.same.dismiss()
+        assertNull(h.same.said)
+    }
+
+    // ─── face pictures ───────────────────────────────────────────────────
+
+    private class Pictures(start: HouseKey) {
+        var key = start
+        val asked = mutableListOf<Pair<Long, String>>()
+        val answers = mutableListOf<CompletableDeferred<String?>>()
+        val crops = FaceCrops<String>(
+            CoroutineScope(Dispatchers.Unconfined),
+            { key },
+            // Not cancellable: the drop must hold even when the fetch lands.
+            { id, server ->
+                asked.add(id to server)
+                val a = CompletableDeferred<String?>()
+                answers.add(a)
+                withContext(NonCancellable) { a.await() }
+            },
+            max = 3,
+        )
+    }
+
+    @Test fun aFaceIsAskedOnceAndKept() {
+        val p = Pictures(home)
+        p.crops.want(1, 0)
+        p.crops.want(1, 0)
+        assertEquals(1, p.asked.size)
+        p.answers[0].complete("one")
+        assertEquals("one", p.crops.picture(1))
+        p.crops.want(1, 1)
+        assertEquals(1, p.asked.size)
+    }
+
+    @Test fun aFetchInFlightNeverPutsADroppedPictureBack() {
+        val p = Pictures(home)
+        p.crops.want(1, 0)
+        val before = p.crops.epoch
+        p.crops.clear()
+        assertTrue(p.crops.epoch > before)
+        p.answers[0].complete("old")
+        assertNull(p.crops.picture(1))
+        assertFalse(p.crops.knows(1))
+    }
+
+    @Test fun anotherHouseSeesNoneOfTheseAndAnOldAnswerLandsNowhere() {
+        val p = Pictures(home)
+        p.crops.want(1, 0)
+        p.answers[0].complete("home face")
+        p.crops.want(2, 0)
+        p.key = cabin
+        assertNull(p.crops.picture(1))
+        p.answers[1].complete("late")
+        p.crops.want(1, 0)
+        assertNull(p.crops.picture(2))
+        assertEquals(1L to cabin.server, p.asked.last())
+    }
+
+    @Test fun a204WaitsForThePushAndAFailureIsNotRetried() {
+        val p = Pictures(home)
+        p.crops.want(1, 0)
+        p.answers[0].complete(null)
+        p.crops.want(1, 0)
+        assertEquals(1, p.asked.size)
+        p.crops.want(1, 1)
+        assertEquals(2, p.asked.size)
+        p.answers[1].completeExceptionally(IOException("offline"))
+        repeat(5) { p.crops.want(1, 1) }
+        assertEquals(2, p.asked.size)
+    }
+
+    @Test fun aPushThatCameWhileAskingIsNotLost() {
+        val p = Pictures(home)
+        p.crops.want(1, 0)
+        p.crops.want(1, 1)
+        p.answers[0].complete(null)
+        assertEquals(2, p.asked.size)
+        p.answers[1].complete(null)
+        assertEquals(2, p.asked.size)
+    }
+
+    @Test fun theOldestPictureMakesRoom() {
+        val p = Pictures(home)
+        for (id in 1L..4L) {
+            p.crops.want(id, 0)
+            p.answers.last().complete("f$id")
+        }
+        assertNull(p.crops.picture(1))
+        assertEquals("f4", p.crops.picture(4))
+    }
+
+    @Test fun thePushNamesAFace() {
+        val payload = json("""{"items":[{"kind":"face","library_id":"","path":"42"}]}""")
+        assertEquals(listOf(faceIdent(42)), readyIdents(payload))
+        assertEquals("/api/faces/face/42/thumb", facePicturePath(42))
+    }
+
+    @Test fun aPictureIsNullFor204AndGoesOnlyToItsHouse() {
+        val mock = MockWebServer()
+        mock.start()
+        try {
+            val base = mock.url("").toString().trimEnd('/')
+            val api = ApiClient({ base })
+            mock.enqueue(MockResponse().setResponseCode(204))
+            mock.enqueue(MockResponse().setBody(Buffer().write(byteArrayOf(1, 2, 3))))
+            mock.enqueue(MockResponse().setBody("x".repeat(20)))
+            mock.enqueue(MockResponse().setResponseCode(404))
+            runBlocking {
+                assertNull(api.picture(facePicturePath(1), base))
+                assertArrayEquals(byteArrayOf(1, 2, 3), api.picture(facePicturePath(1), base))
+                assertThrows(IOException::class.java) { runBlocking { api.picture(facePicturePath(1), base, maxBytes = 10) } }
+                assertThrows(ApiException::class.java) { runBlocking { api.picture(facePicturePath(1), base) } }
+                assertThrows(ServerChangedException::class.java) {
+                    runBlocking { api.picture(facePicturePath(1), "http://other:6369") }
+                }
+            }
+            assertEquals(4, mock.requestCount)
+        } finally {
+            mock.shutdown()
+        }
+    }
+}

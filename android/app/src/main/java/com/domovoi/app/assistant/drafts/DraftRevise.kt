@@ -16,11 +16,18 @@ object DraftRevise {
         val lines = markdown.replace("\r\n", "\n").split("\n")
         val pieces = mutableListOf(mutableListOf<String>())
         val hasHeads = lines.any { it.startsWith("## ") }
+        // The last piece's length, kept: summing it again at every blank
+        // line was quadratic.
+        var chars = 0
         for (ln in lines) {
             val start = if (hasHeads) ln.startsWith("## ")
-            else ln.isBlank() && pieces.last().isNotEmpty() && pieces.last().sumOf { it.length } > limit / 2
-            if (start && pieces.last().isNotEmpty()) pieces += mutableListOf<String>()
+            else ln.isBlank() && pieces.last().isNotEmpty() && chars > limit / 2
+            if (start && pieces.last().isNotEmpty()) {
+                pieces += mutableListOf<String>()
+                chars = 0
+            }
             pieces.last() += ln
+            chars += ln.length
         }
         val out = mutableListOf<String>()
         for (p in pieces) {

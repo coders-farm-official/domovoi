@@ -4,6 +4,7 @@ import androidx.compose.material.icons.outlined.QuestionAnswer
 import com.domovoi.app.assistant.AssistantSupport
 import com.domovoi.app.assistant.DeviceTier
 import com.domovoi.app.assistant.docs.DocExtract
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.net.LocalCapabilities
 import com.domovoi.app.net.LocalSharedScreen
 import com.domovoi.app.alerts.CHAT_ROUTE
@@ -82,7 +83,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -1349,7 +1349,7 @@ private fun ImportTargetSheet(
     onPick: (FileLibrary) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Domovoi.colors.raised) {
+    CallSheet(onDismissRequest = onDismiss, containerColor = Domovoi.colors.raised) {
         Column(
             Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

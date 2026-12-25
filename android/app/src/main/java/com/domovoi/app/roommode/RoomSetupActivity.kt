@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.domovoi.app.DomovoiApplication
 import com.domovoi.app.audio.MicArbiter
+import com.domovoi.app.calls.CallBarFrame
+import com.domovoi.app.calls.LocalCallBar
 import com.domovoi.app.net.DeviceDownloads
 import com.domovoi.app.ui.theme.Domovoi
 import com.domovoi.app.ui.theme.DomovoiTheme
@@ -111,24 +114,40 @@ class RoomSetupActivity : ComponentActivity() {
         setContent {
             DomovoiTheme(mode = ThemeMode.Dark) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        RoomSetup(
-                            initialPayload = incoming,
-                            kept = kept,
-                            lockOk = lockOk,
-                            onSetLock = { openLockSettings() },
-                            onDone = { begin(it) },
-                            onBackToKept = { resumeKept() },
-                            onForgetKept = {
-                                RoomMode.forget(this@RoomSetupActivity)
-                                kept = null
-                            },
-                            onCancel = { finish() },
-                        )
+                    // Still the household app: a call that is on keeps its Hang up.
+                    CompositionLocalProvider(LocalCallBar provides (application as DomovoiApplication).container.calls) {
+                        CallBarFrame {
+                            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                                RoomSetup(
+                                    initialPayload = incoming,
+                                    kept = kept,
+                                    lockOk = lockOk,
+                                    onSetLock = { openLockSettings() },
+                                    onDone = { begin(it) },
+                                    onBackToKept = { resumeKept() },
+                                    onForgetKept = {
+                                        RoomMode.forget(this@RoomSetupActivity)
+                                        kept = null
+                                    },
+                                    onCancel = { finish() },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    // A screen with Hang up, as MainActivity is.
+    override fun onStart() {
+        super.onStart()
+        (application as DomovoiApplication).container.calls.screenShown()
+    }
+
+    override fun onStop() {
+        (application as DomovoiApplication).container.calls.screenGone()
+        super.onStop()
     }
 
     override fun onResume() {

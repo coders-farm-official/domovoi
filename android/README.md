@@ -1123,7 +1123,7 @@ The navigation is grouped as the dashboard's sidebar is (`Routes.kt`
 `DefaultNav`, one table; `navTree` is the one resolver, ready for a
 person's own sidebar, `NavOverride`, which nothing edits yet): Chat, then
 **Media** (Music, Podcasts, Audiobooks, Videos, and the radio and image
-plugins' Stations and Images) and **Tools** (News, Calendar, Files). A
+plugins' Stations and Image Gen) and **Tools** (News, Calendar, Files). A
 group with one visible screen shows it on its own; a group with none is
 not there. The grid shows the same groups as small headings.
 List→detail screens stack full-screen. Medium gets a navigation rail
@@ -1491,14 +1491,27 @@ Rules it keeps:
   The hello adds `requested_room` (the code's `in=`) until the phone is
   approved; `ready.room` and the `room` frame say the room it is in, and a
   `room` frame after a move keeps the socket (no reconnect). `room.claim`
-  is kept, not acted on: the phone does not declare `wake_claim` yet.
+  is what makes the phone claim each wake (below).
   `error{reason:"satellite_id_mismatch"}` is a refusal the screen explains.
+- **One turn per wake word** (`WakeClaim.kt`, the Pi's
+  `satellite/wake_claim.py`). In a room whose `claim` is true and from a
+  server whose `ready.features` lists `wake_claim`, the phone sends
+  `wake_claim` when the wake word fires and holds the chime and its music
+  stop for at most 150 ms. Owner (or no answer): as ever, with `claim` on
+  the `utterance_start`. A `quiet` answer that comes late takes the turn
+  away: before the capture, one `quiet_end` and nothing else; during it,
+  the audio stops and `utterance_end` closes it. Mute on an owned turn
+  sends `capture_cancel`, so the other devices can wake at once. Quiet: no chime; it streams up to `stream_ms` of
+  the command (on to its own end of speech after `capture_keep`), then
+  `quiet_end`; `stream_ms: 0` sends nothing. This is what keeps its
+  greeting off a call another device in the room holds. Against an older
+  server, or alone in its room, nothing changes and nothing is delayed.
 - **Household words.** The phone says "This phone is in the Kitchen"
   (`RoomStatusText.whereLine`) and never shows a room or device id or the
   word "satellite" (`RoomRulesTest` reads the sources for it).
 - **`supports` says exactly what it handles** (`RoomProtocol.supports`):
   `speech_pause`, `capture_control`, `announce_after_session_end`,
-  `wake_models`, `sounds`, `room_display`, and `full_duplex` and
+  `wake_models`, `sounds`, `room_display`, `wake_claim`, and `full_duplex` and
   `dropin_ready` only where `AcousticEchoCanceler.isAvailable()`. Never
   `chat_mode`.
 
@@ -1537,7 +1550,7 @@ A plugin can't add anything to the app: the app runs no plugin code and
 renders no plugin pages. The app fetches `GET /api/capabilities` from the
 web backend at connect (and again whenever the state WebSocket
 reconnects). Its own screens for Coders Farm's plugins (Stations for the
-radio plugin, Images for the image plugin) are compiled in but *hidden*
+radio plugin, Image Gen for the image plugin) are compiled in but *hidden*
 unless the manifest lists that exact plugin (slug and publisher Coders
 Farm) declaring the capability — e.g. the Stations screen renders only
 while the radio plugin declares `"stations"` (`AppScreenPlugins`,

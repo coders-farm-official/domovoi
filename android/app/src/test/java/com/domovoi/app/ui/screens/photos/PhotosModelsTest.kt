@@ -152,19 +152,6 @@ class PhotosModelsTest {
         }
     }
 
-    @Test fun aFaceIsCutFromItsPhotoWithAMargin() {
-        val whole = faceCrop(emptyList())
-        assertEquals(1.0, whole.scaleX, 1e-9)
-        assertEquals(0.0, whole.offsetX, 1e-9)
-        // A face in the middle, a tenth of the picture: 0.17 of it with the margin.
-        val c = faceCrop(listOf(0.45, 0.45, 0.1, 0.1))
-        assertEquals(1 / 0.17, c.scaleX, 1e-6)
-        assertEquals(0.415 / 0.17, c.offsetX, 1e-6)
-        // At the edge, the crop stays inside the picture.
-        val edge = faceCrop(listOf(0.0, 0.0, 0.1, 0.1))
-        assertEquals(0.0, edge.offsetX, 1e-9)
-    }
-
     @Test fun peopleAndFacesInTheDashboardsWords() {
         assertEquals("12 faces · 3 to check", personLine(FacePerson(1, "Sam", faces = 12, confirmed = 9)))
         assertEquals("4 faces", personLine(FacePerson(1, "Sam", faces = 4, confirmed = 4)))

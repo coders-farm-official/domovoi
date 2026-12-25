@@ -112,7 +112,8 @@ class CallsApi(private val api: ApiClient) {
             "guest" -> CallsText.GUEST
             "device_key_required" -> CallsText.DEVICE_KEY
             "not_claimed" -> CallsText.NOT_CLAIMED
-            else -> "The house refused: $code"
+            "bad_key" -> CallsText.BAD_KEY
+            else -> CallsText.RING_KEY_REFUSED
         }
     }
 }

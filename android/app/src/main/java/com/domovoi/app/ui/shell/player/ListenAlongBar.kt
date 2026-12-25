@@ -25,7 +25,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.listenalong.ListenState
 import com.domovoi.app.listenalong.ListenText
 import com.domovoi.app.ui.components.StatusDot
@@ -152,7 +152,7 @@ internal fun ListenAlongBar(state: ListenState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ListenAddSheet(hostRoom: String, onDismiss: () -> Unit) {
-    ModalBottomSheet(
+    CallSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Domovoi.colors.card,
