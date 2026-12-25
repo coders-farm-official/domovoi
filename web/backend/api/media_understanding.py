@@ -43,12 +43,14 @@ change fires ``pg_notify('media_understanding_changed')``.
 
 from __future__ import annotations
 
+import asyncio
 import unicodedata
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import text
 
+from domovoi import model_place
 from domovoi.admin_auth import require_admin_mutation, require_device_read
 from domovoi.media_understanding import catalog, geocode, switches
 from domovoi.media_understanding import faces as face_data
@@ -118,7 +120,17 @@ async def get_state() -> dict[str, Any]:
         places_state = await geocode.read_state(s)
         libraries = await _libraries(s)
     est = estimate(prog["photos"]["left"], prog["videos"]["left"], prog["benchmark"])
+    states = await asyncio.to_thread(
+        lambda: (model_place.library_state("vision"), model_place.library_state("qa")))
     return {
+        # Said on the card: what the chosen model server is not given.
+        "not_sent": None if all(states) else (
+            "The AI model you chose isn't one in your home, so Domovoi doesn't send it your "
+            "photos or videos: picture descriptions and video summaries are skipped."
+        ) if False in states else (
+            "Domovoi is still checking where the AI model runs. Picture descriptions and video "
+            "summaries wait until it knows."
+        ),
         "settings": {k: sw[k] for k in ("enabled", "faces", "places", "paused", "run_now",
                                         "frame_cap_mode", "frame_cap")},
         "frame_cap_range": [switches.FRAME_CAP_MIN, switches.FRAME_CAP_MAX],

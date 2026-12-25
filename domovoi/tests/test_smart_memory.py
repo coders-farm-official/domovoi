@@ -650,6 +650,10 @@ def test_no_core_path_uses_the_openai_compatible_endpoints():
     for path in _py_files():
         if path.name == "http.py" and path.parent.name == "sdk":
             continue
+        # Another kind of model server (domovoi/llm_endpoint.py): it has no
+        # keep_alive, and Domovoi doesn't manage what it keeps loaded.
+        if path.name == "openai_compat.py":
+            continue
         for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("#", 1)[0]
             if re.search(r"""["'][^"']*/v1/(chat/)?completions["']""", code):

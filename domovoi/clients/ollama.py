@@ -21,17 +21,22 @@ for routing, ``ollama_qa_think`` for the QA-model calls) and
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, AsyncIterator, Protocol
 
 # Module level, not lazy: the web process (which streams the typed chat
 # through chat_stream) refuses a NEW domovoi.* import after boot
 # (web/backend/plugin_host.py), and this module is preloaded there.
-from domovoi import llm_activity, model_slots, smart_memory
+from domovoi import model_place
+from domovoi import llm_activity, llm_endpoint, model_slots, smart_memory
+from domovoi.clients import openai_compat
+from domovoi.clients.openai_compat import OllamaChatError
 from domovoi.config import normalize_think_setting, settings
 from domovoi.log_privacy import said
 
@@ -115,7 +120,9 @@ def known_unreachable(url: Any = None) -> bool:
     import time
 
     try:
-        until = _unreachable_until.get(_origin(_ollama_base(url) if url is None else url))
+        if url is None:
+            url = llm_endpoint.current().url if llm_endpoint.active() else _ollama_base(url)
+        until = _unreachable_until.get(_origin(url))
     except Exception:  # noqa: BLE001 — a malformed URL is not an outage
         return False
     return until is not None and time.monotonic() < until
@@ -226,6 +233,14 @@ async def tags_or_none(base_url: str | None = None, timeout: float = 5.0) -> lis
     vision check) and must not do so just because Ollama is down."""
     import httpx
 
+    if base_url is None and llm_endpoint.active():
+        # Another server's list, in /api/tags' shape (no sizes or details).
+        try:
+            names = await openai_compat.list_models(llm_endpoint.current(), timeout=timeout)
+        except Exception as e:  # noqa: BLE001 — as for Ollama: couldn't be asked
+            log.warning("model server /v1/models failed: %s", type(e).__name__)
+            return None
+        return [{"name": n, "model": n} for n in names]
     url = f"{_ollama_base(base_url)}/api/tags"
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
@@ -259,6 +274,8 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
     which, unlike an empty list, doesn't mean "nothing is loaded"."""
     import httpx
 
+    if base_url is None and llm_endpoint.active():
+        return []  # no such question there
     url = f"{_ollama_base(base_url)}/api/ps"
     if known_unreachable(url):
         # A connect failed moments ago (TURN-25): don't pay for another.
@@ -310,6 +327,8 @@ async def server_version(base_url: str | None = None, timeout: float = 2.0) -> d
 
     minimum = ".".join(map(str, MIN_OLLAMA_VERSION))
     text = None
+    if base_url is None and llm_endpoint.active():
+        return {"version": None, "ok": None, "min": minimum}
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
             resp = await c.get(f"{_ollama_base(base_url)}/api/version")
@@ -414,6 +433,7 @@ async def chat_stream(
     temperature: float | None = None,
     format: dict[str, Any] | str | None = None,
     priority: str | None = None,
+    home_only: bool = False,
 ) -> AsyncIterator[str]:
     """Stream one multi-turn chat completion via ``POST /api/chat``, yielding
     assistant-content deltas as they arrive.
@@ -453,6 +473,29 @@ async def chat_stream(
     ``typed``, ``background``), else the caller's
     (:func:`domovoi.model_slots.current_priority`)."""
     import httpx
+
+    refused = await asyncio.to_thread(model_place.offline_refusal, "qa", model)
+    if refused is not None:
+        raise OllamaChatError(None, refused)
+    if llm_endpoint.active():
+        # Another server: none of keep_alive, num_ctx, think or Ollama's
+        # queue applies to it.
+        options: dict[str, Any] = {}
+        if _positive_int(num_predict) is not None:
+            options["num_predict"] = _positive_int(num_predict)
+        if temperature is not None:
+            options["temperature"] = float(temperature)
+        if not (model or "").strip():
+            raise OllamaChatError(404, "no model is chosen for this")
+        endpoint = llm_endpoint.current()
+        if home_only:
+            endpoint = replace(endpoint, home_only=True)
+        async for delta in openai_compat.stream(
+            endpoint, model, messages, read_timeout=None, options=options,
+            format=format, stats=stats,
+        ):
+            yield delta
+        return
 
     url = f"{_ollama_base(base_url)}/api/chat"
     body: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
@@ -515,19 +558,6 @@ async def chat_stream(
                             stats.update({k: chunk[k] for k in _DONE_STATS if chunk.get(k) is not None})
                         return
                 return
-
-
-class OllamaChatError(RuntimeError):
-    """Ollama refused or broke off a :func:`chat_stream` reply. ``status``
-    is the HTTP status (404 for a model that isn't installed), or None for
-    an error Ollama sent inside an otherwise good stream; ``detail`` is
-    Ollama's own words. Both are for the server log and for telling the
-    cases apart, not for showing to a user."""
-
-    def __init__(self, status: int | None, detail: str) -> None:
-        self.status = status
-        self.detail = detail
-        super().__init__(f"{status} {detail}" if status is not None else detail)
 
 
 def _error_detail(body: bytes) -> str:
@@ -787,7 +817,7 @@ async def model_system_or_none(
     Ollama uses the message in place of the Modelfile's."""
     import httpx
 
-    if not (model or "").strip():
+    if not (model or "").strip() or (base_url is None and llm_endpoint.active()):
         return None
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
@@ -1328,6 +1358,56 @@ def _qa_think_value(value: Any) -> bool | None:
     return None if choice == "default" else choice == "true"
 
 
+#: The house's wake phrases for :func:`_sayable`, read at most once a minute
+#: (an answer is filtered a sentence at a time).
+_WAKE_PHRASES: tuple[float, Any, list[str]] | None = None
+
+
+async def _wake_phrases() -> list[str]:
+    global _WAKE_PHRASES
+    from domovoi.friend_houses import messages
+
+    kept = _WAKE_PHRASES
+    if kept is not None and kept[1] is messages.wake_phrases and time.monotonic() - kept[0] < 60.0:
+        return kept[2]
+    phrases = await messages.wake_phrases()
+    _WAKE_PHRASES = (time.monotonic(), messages.wake_phrases, phrases)
+    return phrases
+
+
+async def _spoken_stream(stream: AsyncIterator[str]) -> AsyncIterator[str]:
+    """A remote model's words are spoken a whole sentence at a time, so a
+    wake phrase can be taken out of each first."""
+    held = ""
+    async for delta in stream:
+        *done, held = re.split(r"(?<=[.!?])(?=\s)", held + delta)
+        for sentence in done:
+            yield await _sayable(sentence)
+    if held:
+        yield await _sayable(held)
+
+
+async def _sayable(text: str) -> str:
+    """``text`` from the Q&A model as it may be spoken: a remote model's
+    words never hold a wake phrase, which another room's speaker could hear
+    and take for a person."""
+    if not text.strip() or not model_place.is_remote("qa"):
+        return text
+    from domovoi.friend_houses import messages
+
+    lead = text[: len(text) - len(text.lstrip())]
+    try:
+        return lead + messages.speakable(text, await _wake_phrases())
+    except Exception as e:  # noqa: BLE001 — never said unfiltered
+        log.warning("couldn't take wake phrases out of an answer: %s", type(e).__name__)
+        return ""
+
+
+#: The longest answer a room is given (a few minutes of speech), whatever
+#: the model server sends.
+VOICE_REPLY_CHARS = 4000
+
+
 class RealOllamaClient:
     """Async Ollama client with tool-calling + streaming.
 
@@ -1697,6 +1777,9 @@ class RealOllamaClient:
         only raises once iterated, so ``stream_qa`` carries its own
         first-chunk retry.
         """
+        refused = await asyncio.to_thread(model_place.offline_refusal, "qa", kwargs.get("model"))
+        if refused is not None:
+            raise OllamaChatError(None, refused)
         keep_alive = self._keep_alive_for(kwargs.get("model"))
         if not self._send_keep_alive or keep_alive is None:
             return await self._client.chat(**kwargs)
@@ -1794,7 +1877,7 @@ class RealOllamaClient:
             messages=self._build_messages(transcript, system_prompt, history),
             stream=False,
         )
-        return self._chunk_content(response).strip()
+        return (await _sayable(self._chunk_content(response))).strip()
 
     async def stream_qa(
         self,
@@ -1804,6 +1887,7 @@ class RealOllamaClient:
     ) -> AsyncIterator[str]:
         messages = self._build_messages(transcript, system_prompt, history)
         yielded = False
+        spoken = 0
         while True:
             stream = await self._chat(
                 model=self._qa_model, messages=messages, stream=True, **self._qa_extras()
@@ -1819,7 +1903,12 @@ class RealOllamaClient:
                     content = self._chunk_content(chunk)
                     if content:
                         yielded = True
+                        content = content[: VOICE_REPLY_CHARS - spoken]
+                        spoken += len(content)
                         yield content
+                        if spoken >= VOICE_REPLY_CHARS:
+                            await _close_stream(stream)
+                            return
                 return
             except Exception as e:
                 # ollama-python only opens the HTTP stream on first iteration,
@@ -1901,8 +1990,8 @@ class RealOllamaClient:
                         answer="", needs_verification=False, unreachable=True,
                     )
                 continue
-            raw = self._chunk_content(response)
-            text, problem = _clean_spoken_answer(raw)
+            raw = await _sayable(self._chunk_content(response))
+            text, problem = _clean_spoken_answer(raw[:VOICE_REPLY_CHARS])
             if problem is None:
                 break
             log.warning(
@@ -1925,10 +2014,11 @@ class RealOllamaClient:
         prompt :meth:`qa_with_uncertainty` uses. The checks that turn a
         stream into speakable sentences (retry on nothing usable, never a
         cut tail) are domovoi.spoken_answer's."""
-        return self.stream_qa(
+        stream = self.stream_qa(
             plain_question(transcript), system_prompt=voice_qa_system_prompt(profile_prefix),
             history=history,
         )
+        return _spoken_stream(stream) if model_place.is_remote("qa") else stream
 
     # ── cold starts: what's loaded, a long-timeout twin, the warm-up ─────
 
@@ -2208,15 +2298,63 @@ class RealOllamaClient:
         return _parse_extracted_memories(content or "")
 
 
+class RealOpenAIClient(RealOllamaClient):
+    """The voice pipeline against an OpenAI-compatible server: every prompt
+    and check of :class:`RealOllamaClient`, with the requests made by
+    :class:`domovoi.clients.openai_compat.Adapter`. Nothing there is loaded,
+    warmed or kept alive by Domovoi, so none of that runs."""
+
+    def __init__(self) -> None:
+        self._client = openai_compat.Adapter(
+            lambda: float(settings.ollama_timeout_sec), transport=lambda: _reach_gate(None),
+        )
+        self.signature = _client_signature()
+        self._qa_model = llm_endpoint.model("qa")
+        self._tool_model = llm_endpoint.model("tool")
+        self._ctx_mismatches = {}
+        self._tool_think = False
+        self._send_think = False
+        self._keep_alive = None
+        self._send_keep_alive = False
+
+    async def route(
+        self, transcript: str, tool_schemas: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """As the base class, and only a tool that was offered: anything
+        else (no tool support, a made-up name) is "no tool"."""
+        call = await super().route(transcript, tool_schemas)
+        if call is None or call["handler"] not in {s.get("name") for s in tool_schemas}:
+            return None
+        return call
+
+    async def warm_up(self, tool_schemas: list[dict[str, Any]]) -> list[str] | None:
+        return []
+
+    async def preload(self, tool_schemas: list[dict[str, Any]]) -> list[str] | None:
+        return []
+
+
+def _client_signature() -> tuple[str, ...]:
+    """What a cached client was built for; a change rebuilds it."""
+    ep = llm_endpoint.current()
+    if ep.kind != llm_endpoint.OPENAI:
+        return (llm_endpoint.OLLAMA,)
+    return (ep.kind, ep.model, ep.tool_model)
+
+
 _client: OllamaClient | None = None
 
 
 def get_ollama_client() -> OllamaClient:
     global _client
     if _client is not None:
-        return _client
+        if getattr(_client, "signature", (llm_endpoint.OLLAMA,)) == _client_signature():
+            return _client
+        _client = None
     if settings.use_stubs:
         _client = OllamaStubClient()
+    elif llm_endpoint.active():
+        _client = RealOpenAIClient()
     else:
         _client = RealOllamaClient(
             url=settings.ollama_url,

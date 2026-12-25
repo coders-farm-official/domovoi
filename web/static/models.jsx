@@ -895,6 +895,188 @@ const ModelSlotsCard = ({ slots, onSet }) => {
   );
 };
 
+/* Which server answers (GET/POST /api/models/endpoint, admins only;
+ * domovoi/llm_endpoint.py): this house's Ollama, or another server that
+ * speaks the OpenAI API, on this computer, the home network or the
+ * internet. The API key is typed and never shown again. Saving an address
+ * that takes the household's words off this computer asks first, with the
+ * server's own words for where they go. */
+const _serverInput = { font: 'inherit', fontSize: 13, padding: '7px 10px', borderRadius: 'var(--r-sm)',
+                       border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--fg)',
+                       width: '100%', boxSizing: 'border-box' };
+
+const ModelServerCard = ({ saved, onSaved, fire }) => {
+  const [kind, setKind] = React.useState(null);
+  const [url, setUrl] = React.useState(null);
+  const [key, setKey] = React.useState('');
+  const [dropKey, setDropKey] = React.useState(false);
+  const [picks, setPicks] = React.useState({});
+  const [found, setFound] = React.useState(null);   // the last test's answer
+  const [busy, setBusy] = React.useState(false);
+  if (!saved || !saved.kind) return null;
+
+  const theKind = kind || saved.kind;
+  const theUrl = url === null ? saved.url : url;
+  const pick = (name) => (picks[name] !== undefined ? picks[name] : saved[name] || '');
+  const names = Array.from(new Set([...((found && found.models) || []),
+    saved.model, saved.tool_model, saved.vision_model].filter(Boolean)));
+  const body = () => {
+    const out = { kind: theKind, url: theUrl.trim() };
+    if (key) out.api_key = key;
+    else if (dropKey) out.api_key = '';
+    return out;
+  };
+  // Every warning the server names, agreed to one at a time; null: said no.
+  const agree = async (warnings) => {
+    const codes = [];
+    for (const w of warnings) {
+      if (!await askConfirm(w.text, { title: w.title,
+                                      confirmLabel: w.code === 'plain-http' ? 'send it unencrypted' : 'yes, send it there' })) return null;
+      codes.push(w.code);
+    }
+    return codes;
+  };
+  const run = async (fn) => {
+    setBusy(true);
+    try { await fn(); } catch (e) {
+      const text = mutationErrorText(e, 'Change the model server', { kept: false });
+      if (text) fire(text, { stay: true, key: 'model-server' });
+    } finally { setBusy(false); }
+  };
+  const test = () => run(async () => {
+    let res = await apiPost('/api/models/endpoint/test', body());
+    if (res.confirm && res.confirm.length) {
+      const codes = await agree(res.confirm);
+      if (!codes) return;
+      res = await apiPost('/api/models/endpoint/test', { ...body(), confirm: codes });
+    }
+    setFound(res);
+  });
+  const save = () => run(async () => {
+    const want = theKind === 'openai'
+      ? { ...body(), model: pick('model'), tool_model: pick('tool_model'), vision_model: pick('vision_model') }
+      : { kind: 'ollama' };
+    let res = await apiPost('/api/models/endpoint', want);
+    if (res.saved === false && res.confirm && res.confirm.length) {
+      const codes = await agree(res.confirm);
+      if (!codes) return;
+      res = await apiPost('/api/models/endpoint', { ...want, confirm: codes });
+    }
+    if (res.saved) {
+      setKind(null); setUrl(null); setKey(''); setDropKey(false); setPicks({});
+      fire(res.kind === 'openai' ? 'saved: Domovoi now uses that server' : 'saved: Domovoi uses Ollama');
+      await onSaved();
+    }
+  });
+
+  const muted = { fontSize: 12, color: 'var(--fg-muted)' };
+  const label = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 };
+  const roleSelect = (name, text, blank) => (
+    <label style={label}>{text}
+      <select value={pick(name)} disabled={busy} style={_serverInput}
+              onChange={(e) => setPicks((p) => ({ ...p, [name]: e.target.value }))}>
+        <option value="">{blank}</option>
+        {names.map((n) => <option key={n} value={n}>{n}</option>)}
+      </select>
+    </label>
+  );
+  const agreeAttachments = async (ask) => {
+    if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, send them there' })) return;
+    try {
+      await apiPatch('/api/config/editable', { changes: {}, confirm_internet_model: true });
+    } catch (e) {
+      const msg = mutationErrorText(e, 'Saving your answer');
+      if (msg) fire(msg, { stay: true, key: 'model-server' });
+    }
+    await onSaved();
+  };
+  const locked = saved.locked && saved.locked.length > 0;
+  const online = saved.internet_models || [];
+  return (
+    <Card title="Where the AI runs"
+          sub="Domovoi normally uses Ollama. It can use another model server instead: one that speaks the OpenAI API (vLLM, llama.cpp, LM Studio, LocalAI or a hosted service).">
+      <div className="models-server" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {online.length > 0 && (
+          <div role="alert" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>
+            {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.map((m) => `${m.model} for ${m.role}`).join(', ')}. `
+              + 'What you say and type for those jobs leaves your house.'}
+            {[...new Map(online.filter((m) => m.ask).map((m) => [m.model, m.ask])).entries()].map(([name, ask]) => (
+              <div key={name} style={{ marginTop: 6 }}>
+                {`Attachments aren’t sent to ${name} until you agree. `}
+                <Button onClick={() => agreeAttachments(ask)}>send attachments there too</Button>
+              </div>
+            ))}
+          </div>
+        )}
+        {locked && (
+          <div style={muted}>The server’s environment sets {saved.locked.join(', ')}, so it can’t be changed here.</div>
+        )}
+        <label style={label}>Kind of server
+          <select value={theKind} disabled={busy || locked} style={_serverInput}
+                  onChange={(e) => { setKind(e.target.value); setFound(null); }}>
+            <option value="ollama">Ollama (the usual)</option>
+            <option value="openai">OpenAI-compatible server</option>
+          </select>
+        </label>
+        {theKind === 'openai' && (
+          <React.Fragment>
+            <label style={label}>Address
+              <input value={theUrl} disabled={busy || locked} style={_serverInput} autoComplete="off"
+                     placeholder="http://192.168.1.20:8000 or https://api.example.com"
+                     onChange={(e) => { setUrl(e.target.value); setFound(null); }}/>
+            </label>
+            <label style={label}>API key (only if the server asks for one)
+              <input type="password" value={key} disabled={busy || locked || dropKey} style={_serverInput}
+                     autoComplete="new-password"
+                     placeholder={saved.key_set ? 'set (leave empty to keep it for the same address)' : 'not set'}
+                     onChange={(e) => setKey(e.target.value)}/>
+            </label>
+            {saved.key_set && !key && (
+              <label style={{ ...muted, display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input type="checkbox" checked={dropKey} disabled={busy || locked}
+                       onChange={(e) => setDropKey(e.target.checked)}/>
+                remove the saved key
+              </label>
+            )}
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <Button icon="refresh-cw" disabled={busy || !theUrl.trim()} onClick={test}>test connection</Button>
+              {found && (
+                <span role="status" style={{ fontSize: 13, color: found.ok ? 'var(--fg)' : 'var(--warn-ink, var(--warn))' }}>
+                  {found.message}
+                </span>
+              )}
+            </div>
+            {roleSelect('model', 'Model for questions and chat', 'choose one (test the connection to list them)')}
+            {roleSelect('tool_model', 'Model that works out commands', 'the same one')}
+            {roleSelect('vision_model', 'Model that reads pictures', 'none: pictures aren’t read')}
+            <div style={muted}>
+              What you say and type goes to this server. Domovoi can’t install, remove or warm up its models.
+              A command said in your own words needs a model that supports tool calls; without one, Domovoi
+              still answers questions and follows its usual phrases. Add-ons and chat voice mode keep using
+              Ollama on this computer. Switching back to Ollama removes the saved key.
+            </div>
+          </React.Fragment>
+        )}
+        {(theKind === 'openai' || saved.restricted) && (
+          <div className="models-server-limits" style={{ fontSize: 13 }}>
+            <strong>What a model on another server can start:</strong> timers and reminders, lists (add and
+            read), the time, sums, the calendar, headlines, and music in the room you’re in.
+            <br/>
+            <strong>What it can’t:</strong> calls, drop-ins, announcements, chat mode, printing, saving or
+            forgetting memories, settings, and anything an add-on does. Say the usual phrases for those
+            (“drop in on the kitchen”).
+          </div>
+        )}
+        <div>
+          <Button variant="primary" icon="check"
+                  disabled={busy || locked || (theKind === 'openai' ? !theUrl.trim() || !pick('model') : saved.kind === 'ollama')}
+                  onClick={save}>save</Button>
+        </div>
+      </div>
+    </Card>
+  );
+};
+
 /* ============================================================== */
 /* Page                                                           */
 /* ============================================================== */
@@ -977,9 +1159,16 @@ const ModelsPanel = () => {
     return { ...hwData, largestFreeGb, ramFreeGb };
   }, [hwData]);
 
+  // Which server answers (admins; a refused read leaves the card out).
+  const { data: serverData, refresh: refreshServer } =
+    useApiObject('/api/models/endpoint', { quiet: true, refetchOnAuth: true });
+  // Another server answers: Ollama's cards (installed, catalog, answers at
+  // once) don't apply, and its models are chosen on that card.
+  const remote = !!(installedData && installedData.kind === 'openai');
+
   const installed = (installedData && installedData.installed) || [];
   // AI off: only speech-to-text is a role this page still manages.
-  const shownRole = (r) => aiOn || r.role === 'stt';
+  const shownRole = (r) => (aiOn && !remote) || r.role === 'stt';
   const ollamaReachable = installedData ? installedData.ollama_reachable : true;
   // The configured Ollama against the oldest Domovoi runs on (GET
   // /api/models/installed `ollama_version`): said only when it is known to
@@ -1121,10 +1310,21 @@ const ModelsPanel = () => {
     guard(async () => {
       const body = { role: r.role, model };
       if (compute) body.compute_type = compute;
-      const res = await apiPost('/api/models/active', body);
+      let res = await apiPost('/api/models/active', body);
+      // A model that runs on the internet: the server says what that means,
+      // and nothing changes until it is agreed to.
+      if (res && res.confirm && res.confirm.length) {
+        for (const w of res.confirm) {
+          if (!await askConfirm(w.text, { title: w.title, confirmLabel: 'yes, send it there' })) {
+            return { ...res, rejected: {}, declined: true };
+          }
+        }
+        res = await apiPost('/api/models/active', { ...body, confirm_internet_model: true });
+      }
       await refreshActive();
       return res;
     }, (res) => {
+      if (res && res.declined) return null;
       const rejected = Object.entries((res && res.rejected) || {});
       const restart = res && res.restart_required && res.restart_required.length;
       if (rejected.length) {
@@ -1227,7 +1427,14 @@ const ModelsPanel = () => {
       <SttStatusBanner stt={hwData && hwData.stt}/>
       <SttEngineCard stt={hwData && hwData.stt} onSet={setSttEngine} hostKind={hostKind}/>
       <HardwarePanel data={hw} loading={hwLoading} onMac={hostKind === 'mac'}/>
-      {aiOn && <ModelSlotsCard slots={slotsData} onSet={setSlots}/>}
+      {aiOn && (
+        <ModelServerCard saved={serverData} fire={fire}
+                         onSaved={async () => {
+                           await refreshServer(); await refreshInstalled();
+                           refreshActive(); refreshAi();
+                         }}/>
+      )}
+      {aiOn && !remote && <ModelSlotsCard slots={slotsData} onSet={setSlots}/>}
 
       {restartAsk && (
         <RestartAfterSave key={restartAsk.n} fire={fire}
@@ -1255,7 +1462,7 @@ const ModelsPanel = () => {
         </Card>
       )}
 
-      {aiOn && (
+      {aiOn && !remote && (
       <Card title={`Installed (${installed.length})`}
             sub="AI models on this server. 'loaded' means it is in memory now, so it answers quickest.">
         {ollamaTooOld && (
@@ -1276,7 +1483,7 @@ const ModelsPanel = () => {
       </Card>
       )}
 
-      {aiOn && (
+      {aiOn && !remote && (
       <Card title="Browse & install"
             sub="Models picked for Domovoi, each marked with whether it fits this server. Or install another by name.">
         <form onSubmit={submitPull}

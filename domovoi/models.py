@@ -107,6 +107,9 @@ class Context(BaseModel):
     # up / down" bumps against the satellite's real level. None when the Pi
     # hasn't reported one yet.
     satellite_volume: int | None = None
+    # Set while a call from a model that isn't on this computer runs
+    # (domovoi/model_place.py): a handler holds back what it may not touch.
+    model_call_remote: bool = False
     # The voice this room's satellite reports speaking in (voices
     # registry), stamped from ``app.state.satellite_voice[room_id]``. None
     # when the Pi hasn't reported a voice → the registry default is used.

@@ -54,6 +54,7 @@ import re
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import model_place
 from domovoi import off_answers
 from domovoi.db.repositories import SessionRepository
 from domovoi.dropin_common import satellite_cancels_echo
@@ -81,6 +82,18 @@ _ENTER_RE = re.compile(
     r"|i(?:'d like| would like| want) to (?:chat|talk|have a conversation)"
     r"|(?:let'?s )?have a conversation"
     r"|(?:enter|start) (?:chat|conversation) mode"
+    r")$"
+)
+
+
+# More ways to ask. Taken only while chat mode is switched on: with it off
+# these stay ordinary talk ("talk to me") for whatever answers it.
+_ENTER_MORE_RE = re.compile(
+    r"^(?:"
+    r"(?:chat|talk) (?:to|with) me"
+    r"|i(?:'d like| would like| want| wanna) to (?:chat|talk)(?: (?:to|with) you)"
+    r"|let'?s have a talk"
+    r"|(?:turn on|go into|switch to|open) (?:chat|conversation) mode"
     r")$"
 )
 
@@ -132,12 +145,22 @@ class ChatModeHandler(Handler):
     def __init__(self) -> None:
         self.fast_paths = [
             FastPath(_ENTER_RE, ChatModeHandler._enter_from_match),
+            FastPath(_ENTER_MORE_RE, ChatModeHandler._enter_more_from_match),
         ]
 
     # ─── Fast-path adapter ────────────────────────────────────────────
     async def _enter_from_match(
         self, m: re.Match[str], ctx: Context, session: AsyncSession
     ) -> Response:
+        return await self._enter(ctx, session)
+
+    async def _enter_more_from_match(
+        self, m: re.Match[str], ctx: Context, session: AsyncSession
+    ) -> Response | None:
+        from domovoi.config import settings
+
+        if not getattr(settings, "chat_mode_enabled", False):
+            return None
         return await self._enter(ctx, session)
 
     # ─── Entry points ─────────────────────────────────────────────────
@@ -193,6 +216,9 @@ class ChatModeHandler(Handler):
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
+        refusal = await model_place.chat_voice_refusal()
+        if refusal is not None:
+            return Response(text=refusal, session_id=ctx.session_id, matched_handler=self.name)
         app = ctx.app
         live_rooms = (
             getattr(getattr(app, "state", None), "active_sessions", None) or {}

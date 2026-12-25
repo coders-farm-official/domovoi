@@ -301,6 +301,12 @@ def test_allowlist_entries_are_still_open() -> None:
 
 SECURITY_TIER_ROUTES = [
     ("core", "POST", "/v1/admin/config"),
+    # Which model server answers: where the household's words and that
+    # server's key go.
+    ("core", "POST", "/v1/admin/llm-endpoint"),
+    ("core", "POST", "/v1/admin/llm-endpoint/test"),
+    ("web", "POST", "/api/models/endpoint"),
+    ("web", "POST", "/api/models/endpoint/test"),
     # "Test the key" (2026-10-17): sends the household's AcoustID key, or
     # one an admin pasted, out of the house — the config write's tier.
     ("core", "POST", "/v1/admin/config/acoustid-test"),

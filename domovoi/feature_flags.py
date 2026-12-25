@@ -108,6 +108,15 @@ FLAGS: tuple[Flag, ...] = (
          routes=("GET /api/satellites/{satellite_id}/problems",)),
     Flag("build_info", "The build's commit and channel.",
          routes=("GET /api/capabilities/build",)),
+    # ── Models ──────────────────────────────────────────────────────
+    Flag("model_server", "Which model server answers: read, test, save; model lists say kind; "
+         "restricted and not_sent.",
+         routes=("GET /api/models/endpoint", "POST /api/models/endpoint",
+                 "POST /api/models/endpoint/test"),
+         code=((_WEB + "models.py", '"kind"'), (_WEB + "media_understanding.py", '"not_sent"'))),
+    Flag("model_consent", "confirm_internet_model on a model switch and a settings save.",
+         code=((_WEB + "models.py", "confirm_internet_model"),
+               ("web/backend/schemas.py", "confirm_internet_model"))),
     # ── Room socket (ready.features) ────────────────────────────────
     Flag("hang_up_while_opening",
          "A wake while a call is still opening is heard, and only \"hang up\" is acted on.",
