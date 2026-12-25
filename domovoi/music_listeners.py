@@ -204,9 +204,12 @@ async def not_the_caller(request: Any, device_id: str) -> bool:
 
     * A request that presents a device key (``X-Domovoi-Device-Key``, or the
       browser's HttpOnly cookie) is that device, and may name no other.
-    * One that presents none may not name a device that holds a key, unless
-      the id is a phone app's (:data:`APP_ID_PREFIXES`): released apps send
-      no key here, so they are still taken at their word.
+    * One that presents none may not name a device that has sent its key
+      since it was given it, unless the id is a phone app's
+      (:data:`APP_ID_PREFIXES`): released apps send no key here, so they are
+      still taken at their word. A key never sent back proves nothing about
+      what its browser can send: a dashboard pointed at a house on another
+      address is given one it can't keep (SameSite=Strict).
 
     An admin may name any device. A database that can't be read refuses
     every id but an app's."""
@@ -228,11 +231,14 @@ async def not_the_caller(request: Any, device_id: str) -> bool:
             else:
                 refused = (await s.execute(
                     text("SELECT 1 FROM devices WHERE device_id = :d "
-                         "AND device_key_hash IS NOT NULL"),
+                         "AND device_key_hash IS NOT NULL "
+                         "AND device_key_used_at > device_key_at"),
                     {"d": device_id},
                 )).first() is not None
     except Exception as e:  # noqa: BLE001 — unknown: an app is as before
-        log.warning("listen along: couldn't check who device=%s is: %s", device_id, e)
+        # The type only: a database error's text can carry what was asked.
+        log.warning("listen along: couldn't check who device=%s is (%s)",
+                    device_id, type(e).__name__)
         refused = not app_id
     return refused and await check_admin_request(request) != "ok"
 
@@ -393,6 +399,13 @@ async def leave(device_id: str) -> Listener | None:
         return None
     log.info("listen along: device=%s left room=%s", device_id, entry.host)
     return entry
+
+
+async def restore(entry: Listener) -> None:
+    """Put back the entry a refused move replaced, unless a later join took
+    its place."""
+    if _listeners.setdefault(entry.device_id, entry) is entry:
+        await _sync([entry.device_id])
 
 
 def touch(entry: Listener) -> None:
@@ -566,6 +579,7 @@ __all__ = [
     "not_the_caller",
     "note_stopped",
     "reset",
+    "restore",
     "room_name",
     "upkeep",
     "valid_device_id",

@@ -391,6 +391,7 @@ async def listen_join(body: _ListenJoinBody, request: Request) -> dict[str, Any]
     # phones may have joined while the name was read.
     if music_listeners.full_for(device_id):
         raise _refuse(409, *_TOO_MANY)
+    before = music_listeners.get(device_id)
     entry = await music_listeners.join(device_id, host, room_id=room_id, label=room.label,
                                        name=name, state=state)
     # The host was read before the awaits above. Since then the room may
@@ -406,6 +407,9 @@ async def listen_join(body: _ListenJoinBody, request: Request) -> dict[str, Any]
             break
     if not entry.live or state == "stop":
         await music_listeners.forget(device_id, entry)
+        # A refused move leaves the phone listening where it was.
+        if before is not None and before.live:
+            await music_listeners.restore(before)
         raise _refuse(409, "nothing_playing", f"Nothing is playing in {where}.")
     if state not in ("play", "pause"):
         state = entry.state

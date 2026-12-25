@@ -308,6 +308,19 @@ SCENARIOS = {
         "W().__releasePost(); await step(); await step();"
         "return { waiting, after: { muted: la().muted, saying: L().reconnecting } };",
     ),
+    "a_sleep_with_the_page_in_front": _scenario(
+        "await start(); W().__holdPost = '/api/music/listen/heartbeat'; await tick(90);"
+        "const waiting = la().muted; W().__releasePost(); await step(); await step();"
+        "return { waiting, after: la().muted };",
+    ),
+    "no_answer_after_a_sleep": _scenario(
+        "await start(); const ok = h.api['POST /api/music/listen/heartbeat'];"
+        "h.api['POST /api/music/listen/heartbeat'] = { __error: { status: 502, message: 'x' } };"
+        "W().__now += 90000; W().__on['visibilitychange'](); await step(); await step();"
+        "const silent = la().muted;"
+        "h.api['POST /api/music/listen/heartbeat'] = ok; await tick(3);"
+        "return { silent, after: la().muted };",
+    ),
     "a_later_gap_joins_again": _scenario(
         "await start();"
         "h.api['POST /api/music/listen/heartbeat'] = { listening: false, reason: 'not_listening' };"
@@ -487,6 +500,14 @@ def test_back_after_a_long_gap_it_sounds_nothing_until_the_house_answers(results
     r = results["back_after_the_house_dropped_it"]
     assert r["waiting"] == {"muted": True, "saying": True}
     assert r["after"] == {"muted": False, "saying": False}
+
+
+def test_a_sleep_with_the_page_in_front_is_silent_until_the_house_answers(results):
+    assert results["a_sleep_with_the_page_in_front"] == {"waiting": True, "after": False}
+
+
+def test_no_answer_after_a_sleep_stays_silent_and_asks_again(results):
+    assert results["no_answer_after_a_sleep"] == {"silent": True, "after": False}
 
 
 def test_a_later_gap_joins_again(results):

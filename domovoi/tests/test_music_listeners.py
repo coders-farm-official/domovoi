@@ -876,7 +876,8 @@ async def _keyed_house(house) -> None:
         for device in (*KEYS, OLD_BROWSER):
             key = KEYS.get(device)
             await s.execute(
-                sql("INSERT INTO devices (device_id, name, device_key_hash) VALUES (:d, :d, :h)"),
+                sql("INSERT INTO devices (device_id, name, device_key_hash, device_key_at, "
+                    "device_key_used_at) VALUES (:d, :d, :h, now() - interval '1 day', now())"),
                 {"d": device, "h": chat_access.device_key_hash(key) if key else None},
             )
     await _playing(house, "garage")
@@ -933,6 +934,56 @@ async def test_a_released_app_and_a_keyless_browser_still_listen(core, house, db
     assert (await _beat(core, device))["listening"] is True
     r = await core.post(LEAVE, json={"device_id": device})
     assert r.status_code == 200, r.text
+
+
+@requires_db
+async def test_a_browser_that_never_sent_its_key_back_still_listens(core, house,
+                                                                   db_session) -> None:
+    """A dashboard pointed at a house on another address is given a key its
+    cookie rules never let it send."""
+    from sqlalchemy import text as sql
+
+    from domovoi.db.session import session_scope
+
+    await _keyed_house(house)
+    async with session_scope() as s:
+        await s.execute(sql("UPDATE devices SET device_key_used_at = device_key_at "
+                            "WHERE device_id = :d"), {"d": LAPTOP})
+    await _join(core, "garage", LAPTOP)
+    assert (await _beat(core, LAPTOP))["listening"] is True
+
+
+@requires_db
+async def test_a_refused_move_keeps_the_room_it_was_on(core, house, db_session,
+                                                       monkeypatch) -> None:
+    await _playing(house, "garage")
+    await _playing(house, "dining_room", "mine.mp3")
+    await _join(core, "garage")
+    real_name = music_listeners.device_name
+
+    async def _name_while_the_room_stops(device_id):
+        await house.clients["dining_room"].stop()
+        return await real_name(device_id)
+
+    monkeypatch.setattr(music_listeners, "device_name", _name_while_the_room_stops)
+    _refused(await core.post(JOIN, json={"room_id": "dining_room", "device_id": PHONE}),
+             409, "nothing_playing")
+    assert music_listeners.get(PHONE).host == "garage"
+
+
+async def test_an_unreadable_database_refuses_browsers_not_apps(monkeypatch) -> None:
+    def _broken():
+        raise OSError("no database")
+
+    async def _nobody(request):
+        return "unauthorized"
+
+    music_listeners.PERSIST = True
+    monkeypatch.setattr(music_listeners, "_session_scope", _broken)
+    monkeypatch.setattr(admin_auth, "check_admin_request", _nobody)
+    request = Request({"type": "http", "method": "POST", "path": JOIN, "headers": []})
+    assert await music_listeners.not_the_caller(request, LAPTOP) is True
+    assert await music_listeners.not_the_caller(request, PHONE) is False
 
 
 @requires_db

@@ -88,7 +88,7 @@ CHAT_TABLES = (
 )
 
 #: The header an app sends its device key in (never logged, and forwarded
-#: to the core only on the phone voice hop).
+#: to the core only on the phone voice and listen-along hops).
 DEVICE_KEY_HEADER = "X-Domovoi-Device-Key"
 #: The browser's copy: HttpOnly, SameSite=Strict, set by POST
 #: /api/devices/register when the key is minted.

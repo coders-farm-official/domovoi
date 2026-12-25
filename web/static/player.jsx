@@ -756,6 +756,7 @@ const _laController = (hooks) => {
   let rejoined = false;
   let rejoinedAt = 0;
   let held = false;        // muted until the house says it is still listening
+  let lastTick = 0;
   let lastJump = 0;
   let lastTime = -1;
   let stuck = 0;
@@ -932,7 +933,8 @@ const _laController = (hooks) => {
               : (a.message || `The music in ${s.name} stopped.`) });
     }).catch((e) => {
       // No answer: keep the music and try again. Refused: it is over.
-      if (mine === gen) release();
+      // (Held silent after a sleep, it stays so and asks again at once.)
+      if (mine === gen && held) lastBeat = 0;
       if (mine === gen && s && e && (e.status === 401 || e.status === 403)) {
         end({ tell: false,
               message: "This browser isn't connected to the house any more, so it stopped listening along." });
@@ -982,8 +984,20 @@ const _laController = (hooks) => {
     }).catch(() => {});
   };
 
+  /* So long unheard that the house has dropped this browser (the computer
+   * slept): say so, and sound nothing until the house has answered. */
+  const hush = () => {
+    if (Date.now() - lastHeard <= LA_GONE_MS) return;
+    held = true;
+    level();
+    patch({ reconnecting: true });
+  };
+
   const tick = () => {
     if (!s || s.phase !== 'on') return;
+    // A long gap between ticks: the computer slept with the page in front.
+    if (Date.now() - lastTick > LA_GONE_MS) hush();
+    lastTick = Date.now();
     if (Date.now() - lastBeat >= beatMs) beat();
     readRoom();
     if (!el || el.paused || retryTimer) return;
@@ -1002,6 +1016,7 @@ const _laController = (hooks) => {
     held = false;
     stopTimers();
     element();
+    level();               // a mute left from a sleep would spoil the tap
     if (!before) {
       // Inside the tap, before anything is awaited.
       el.src = LA_SILENCE;
@@ -1041,6 +1056,7 @@ const _laController = (hooks) => {
       beatMs = 1000 * (hb > 0 ? Math.min(30, Math.max(5, hb)) : LA_HEARTBEAT_SEC);
       lastBeat = Date.now();
       lastHeard = lastBeat;
+      lastTick = lastBeat;
       set({
         phase: 'on', room, name: name || room, host: a.host_room || room, url,
         state: a.state || 'play', listeners: a.listeners || [],
@@ -1075,13 +1091,7 @@ const _laController = (hooks) => {
   /* The page came back to the front: ask the house now, and catch up. */
   const returned = () => {
     if (!s || s.phase !== 'on') return;
-    // Away so long that the house has dropped this browser (the computer
-    // slept): say so, and sound nothing until the house has answered.
-    if (Date.now() - lastHeard > LA_GONE_MS) {
-      held = true;
-      level();
-      patch({ reconnecting: true });
-    }
+    hush();
     beat();
     readRoom();
     if (el && (el.error || el.ended)) { clearRetry(); open(s.url); return; }
