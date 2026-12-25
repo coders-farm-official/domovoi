@@ -449,6 +449,17 @@ def test_pictures_stay_on_the_home_network(monkeypatch) -> None:
         assert not photos.vision_is_local()
 
 
+@pytest.mark.asyncio
+async def test_a_lyric_guess_asks_the_chosen_server(fake, monkeypatch) -> None:
+    from domovoi.handlers.shared import lyric_guess
+
+    monkeypatch.setattr(settings, "use_stubs", False)
+    use(fake.url)
+    fake.stream_parts = ['{"songs": []}']
+    assert await lyric_guess._ask_model("words") == '{"songs": []}'
+    assert fake.requests[-1]["body"]["model"] == "big"
+
+
 # ─── The admin routes ─────────────────────────────────────────────────────
 
 

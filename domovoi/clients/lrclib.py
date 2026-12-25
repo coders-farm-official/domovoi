@@ -37,12 +37,14 @@ log the status and byte counts at DEBUG.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 import logging
 import time
 import weakref
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Mapping, Protocol
+from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol
 
 from domovoi import egress, net_safety
 from domovoi.lyrics import LoopLocalLock, domovoi_version
@@ -66,6 +68,20 @@ def user_agent() -> str:
     return f"Domovoi v{domovoi_version()} ({PROJECT_URL})"
 
 
+_unlogged: contextvars.ContextVar[bool] = contextvars.ContextVar("lrclib_unlogged", default=False)
+
+
+@contextlib.contextmanager
+def unlogged_requests() -> Iterator[None]:
+    """For the requests made inside the block, no httpx line at any log
+    level: a lyric guess comes from what somebody said."""
+    token = _unlogged.set(True)
+    try:
+        yield
+    finally:
+        _unlogged.reset(token)
+
+
 class _LrclibRequestsOnlyAtDebug(logging.Filter):
     """httpx logs every request at INFO with its URL — and an LRCLIB URL
     carries a song's title and artist, which never go to the INFO log
@@ -80,6 +96,8 @@ class _LrclibRequestsOnlyAtDebug(logging.Filter):
             return True
         if "lrclib.net" not in msg:
             return True
+        if _unlogged.get():
+            return False
         return logging.getLogger().getEffectiveLevel() <= logging.DEBUG
 
 
@@ -411,5 +429,6 @@ __all__ = [
     "get_lrclib_client",
     "parse_record",
     "parse_retry_after",
+    "unlogged_requests",
     "user_agent",
 ]
