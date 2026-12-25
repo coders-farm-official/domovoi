@@ -10,10 +10,16 @@ a way that would otherwise get reported as a bug.
   Android app release). Tapping Mute could still send about one thirtieth of
   a second more from the microphone. Now nothing more is picked up and sent
   once you have tapped.
+* **A phone or tablet in room mode can't get stuck "speaking"** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
+  (next Android app release). If an answer or an announcement broke off
+  part-way, the room could stay on speaking and ignore its wake word. It now
+  goes back to listening when nothing more of the reply has come for 25
+  seconds, or 2 minutes with an older server.
 * **Casting from the Android app when the house changes address** (next app
   release): the controls follow to the new address. If the phone isn't paired
   there, it now says "Reconnect to the house to control this room." instead
   of doing nothing.
+
 * **A phone or tablet in room mode no longer waits for ever for the server**
   (next Android app release). If the server takes the connection but has not
   finished it after 120 s, the room screen says "The server didn't finish

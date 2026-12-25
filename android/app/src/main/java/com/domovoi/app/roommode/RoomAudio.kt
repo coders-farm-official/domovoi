@@ -61,6 +61,9 @@ class RoomSpeaker(private val onIdle: () -> Unit) {
     /** True from [begin] until the last frame has played (or [stop]). */
     val active: Boolean get() = playing
 
+    /** Audio is still waiting to be written to the track. */
+    val backlog: Boolean get() = queue.isNotEmpty()
+
     @Synchronized
     fun begin(rate: Int, call: Boolean = false) {
         gen += 1
