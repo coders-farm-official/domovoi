@@ -41,6 +41,12 @@ MAX_LINE_BYTES = 1024 * 1024
 MAX_MODELS_BYTES = 2 * 1024 * 1024
 MAX_MODELS = 1000
 STREAM_TOTAL_SEC = 30 * 60.0
+#: The longest silence a streamed reply may keep (a slow server reading a
+#: long prompt counts).
+STREAM_IDLE_SEC = 600.0
+#: The longest reply kept, whole or streamed.
+MAX_REPLY_CHARS = 200_000
+_HOLD_CHARS = 2000
 _DETAIL_CHARS = 300
 
 
@@ -111,7 +117,8 @@ class _Call:
     async def __aenter__(self) -> "_Call":
         try:
             target = await asyncio.to_thread(
-                llm_endpoint.check, self.endpoint.url, plain_http_ok=self.endpoint.plain_http_ok
+                llm_endpoint.check, self.endpoint.url, plain_http_ok=self.endpoint.plain_http_ok,
+                internet_ok=self.endpoint.internet_ok, home_only=self.endpoint.home_only,
             )
         except llm_endpoint.Refused as e:
             raise Blocked(e) from None
@@ -326,7 +333,7 @@ async def complete(
         calls = _tool_calls(message, choice.get("finish_reason"))
     except (KeyError, IndexError, TypeError, AttributeError):
         raise OllamaChatError(None, "the server's answer isn't a chat reply") from None
-    return {"message": {"content": strip_thinking(content), "tool_calls": calls}}
+    return {"message": {"content": strip_thinking(content)[:MAX_REPLY_CHARS], "tool_calls": calls}}
 
 
 async def stream(
@@ -337,7 +344,7 @@ async def stream(
     """The reply's text as it is written (server-sent events)."""
     body = _body(model, messages, stream=True, options=options, format=format)
     deadline = time.monotonic() + STREAM_TOTAL_SEC
-    async with _Call(endpoint, read_timeout, transport) as call:
+    async with _Call(endpoint, read_timeout or STREAM_IDLE_SEC, transport) as call:
         for attempt in range(4):
             async with call.stream("POST", "/v1/chat/completions", body) as response:
                 if response.status_code != 200:
@@ -359,6 +366,7 @@ async def _deltas(
     held: str | None = ""
     closing: dict[str, Any] = {}
     done = False
+    sent = 0
 
     async for piece in _raw(response, MAX_STREAM_BYTES, deadline):
         buffer += piece
@@ -379,11 +387,14 @@ async def _deltas(
                     raise OllamaChatError(None, _detail(data, key))
                 usage = chunk.get("usage")
                 if isinstance(usage, dict):
-                    closing["prompt_eval_count"] = usage.get("prompt_tokens")
-                    closing["eval_count"] = usage.get("completion_tokens")
+                    for ours, theirs in (("prompt_eval_count", "prompt_tokens"),
+                                         ("eval_count", "completion_tokens")):
+                        n = usage.get(theirs)
+                        if isinstance(n, int) and 0 <= n < 2**31:
+                            closing[ours] = n
                 choice = (chunk.get("choices") or [{}])[0]
-                if choice.get("finish_reason"):
-                    closing["done_reason"] = choice["finish_reason"]
+                if isinstance(choice.get("finish_reason"), str):
+                    closing["done_reason"] = choice["finish_reason"][:40]
                 delta = (choice.get("delta") or {}).get("content")
             except OllamaChatError:
                 raise
@@ -391,10 +402,20 @@ async def _deltas(
                 continue
             if not isinstance(delta, str) or not delta:
                 continue
+            sent += len(delta)
+            if sent > MAX_REPLY_CHARS:
+                raise OllamaChatError(None, "the server's answer was too long")
             if held is None:
                 yield delta
                 continue
             held += delta
+            # Only the end of a long held block can still close it, so the
+            # rest isn't kept (nor rescanned for every piece).
+            if len(held) > _HOLD_CHARS:
+                if held.isspace():
+                    held = ""
+                elif held.lstrip().startswith("<think>") and "</think>" not in held:
+                    held = "<think>" + held[-16:]
             head = held.lstrip()
             if "<think>".startswith(head) or (head.startswith("<think>") and "</think>" not in head):
                 continue

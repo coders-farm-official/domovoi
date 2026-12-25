@@ -12,6 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+import httpx
 from httpx import ASGITransport, AsyncClient
 
 from domovoi import ai_memory, config_env_writer, egress, llm_endpoint, model_slots, net_safety
@@ -220,10 +221,52 @@ def test_plain_http_to_the_internet_needs_this_address_confirmed(monkeypatch) ->
         llm_endpoint.check("http://api.example.com")
     assert e.value.code == "plain-http"
     ok = llm_endpoint.origin("http://api.example.com")
-    assert llm_endpoint.check("http://api.example.com", plain_http_ok=ok).pin is None
+    assert llm_endpoint.check("http://api.example.com", plain_http_ok=ok, internet_ok=ok).pin is None
     with pytest.raises(llm_endpoint.Refused):
-        llm_endpoint.check("http://other.example.com", plain_http_ok=ok)
-    assert llm_endpoint.check("https://api.example.com").where == "internet"
+        llm_endpoint.check("http://other.example.com", plain_http_ok=ok, internet_ok=ok)
+    secure = llm_endpoint.origin("https://api.example.com")
+    assert llm_endpoint.check("https://api.example.com", internet_ok=secure).where == "internet"
+    # A name that moved to the internet since it was saved isn't covered,
+    # and the photo library never goes there.
+    for kwargs, code in (({}, "leaves-house"), ({"internet_ok": secure, "home_only": True}, "home-only")):
+        with pytest.raises(llm_endpoint.Refused) as e:
+            llm_endpoint.check("https://api.example.com", **kwargs)
+        assert e.value.code == code
+
+
+@pytest.mark.parametrize("host", ["::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe"])
+def test_the_metadata_address_in_disguise(host) -> None:
+    with pytest.raises(llm_endpoint.Refused):
+        llm_endpoint.classify(host)
+
+
+def test_a_hand_set_key_with_odd_characters_is_not_used(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "abc\ndef")
+    assert llm_endpoint.current().api_key == ""
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_goes_silent_is_given_up_on(fake, monkeypatch) -> None:
+    fake.mode = "slow"
+    monkeypatch.setattr(openai_compat, "STREAM_IDLE_SEC", 0.3)
+    use(fake.url)
+    with pytest.raises(httpx.ReadTimeout):
+        await ollama.chat_stream([], model="big").__anext__()
+
+
+@pytest.mark.asyncio
+async def test_an_endless_thinking_block_is_not_kept(fake, client) -> None:
+    fake.stream_parts = ["<think>"] + ["x" * 500] * 40 + ["</think>", "done"]
+    assert "".join([d async for d in client.stream_qa("?")]) == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_strangers_model_list_request_reaches_no_server(fake, monkeypatch) -> None:
+    from web.backend.api import chat
+
+    use(fake.url, llm_api_key=KEY)
+    assert (await chat.chat_models())["installed"] == []
+    assert fake.requests == []
 
 
 def test_the_saved_key_never_follows_to_another_server() -> None:

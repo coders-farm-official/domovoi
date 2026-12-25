@@ -426,6 +426,7 @@ class Settings(BaseSettings):
     llm_openai_tool_model: str = ""      # blank: llm_openai_model
     llm_openai_vision_model: str = ""    # blank: pictures aren't read
     llm_plain_http_ok: str = ""          # the address an admin allowed plain http for
+    llm_internet_ok: str = ""            # the address an admin agreed to use over the internet
     ollama_model: str = "llama3.2:3b"         # QA / conversational — fast, cheap
     ollama_tool_model: str = "qwen2.5:14b"    # tool-call routing — needs strong schema adherence
     # Whether the tool-routing model is allowed to "think" (emit reasoning

@@ -375,6 +375,7 @@ async def ollama_frame(jpeg: bytes) -> str:
     try:
         async for d in ollama.chat_stream(msgs, model=model, think=False,
                                           num_ctx=settings.ollama_vision_num_ctx or None,
+                                          **({"home_only": True} if llm_endpoint.active() else {}),
                                           num_predict=FRAME_NUM_PREDICT, temperature=0.2):
             out.append(d)
     except ollama.OllamaChatError as e:

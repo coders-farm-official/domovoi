@@ -11330,7 +11330,7 @@ class LlmEndpointBody(BaseModel):
     confirm: list[str] = Field(default_factory=list)
 
 
-@app.get("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_read)])
+@app.get("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_security_read)])
 async def get_llm_endpoint() -> dict[str, Any]:
     return llm_endpoint.view()
 
@@ -11345,7 +11345,8 @@ async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
         if e.code == "plain-http":
             return {"ok": False, "models": [], "message": str(e), "confirm": [
                 c for c in llm_endpoint.confirmations(
-                    llm_endpoint.normalize_url(body.url), llm_endpoint.INTERNET)
+                    llm_endpoint.normalize_url(body.url or llm_endpoint.current().url),
+                    llm_endpoint.INTERNET)
                 if c["code"] == "plain-http"
             ]}
         return {"ok": False, "models": [], "message": str(e)}

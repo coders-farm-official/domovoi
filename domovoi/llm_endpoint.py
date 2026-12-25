@@ -55,6 +55,7 @@ FIELDS: dict[str, str] = {
     "llm_openai_tool_model": "LLM_OPENAI_TOOL_MODEL",
     "llm_openai_vision_model": "LLM_OPENAI_VISION_MODEL",
     "llm_plain_http_ok": "LLM_PLAIN_HTTP_OK",
+    "llm_internet_ok": "LLM_INTERNET_OK",
 }
 
 MAX_URL_CHARS = 500
@@ -90,6 +91,10 @@ class Endpoint:
     vision_model: str = ""
     #: The one origin an admin confirmed plain http to the internet for.
     plain_http_ok: str = ""
+    #: The one origin an admin agreed to send to over the internet.
+    internet_ok: str = ""
+    #: Set for one call: never over the internet (the photo library).
+    home_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,10 @@ class Target:
 _cache: tuple[tuple[Any, ...], Endpoint] | None = None
 
 
+def _usable_key(key: str) -> str:
+    return key if len(key) <= MAX_KEY_CHARS and _KEY_RE.fullmatch(key or "") else ""
+
+
 def _from(values: Mapping[str, str]) -> Endpoint:
     def get(name: str) -> str:
         return str(values.get(FIELDS[name]) or "").strip()
@@ -111,11 +120,14 @@ def _from(values: Mapping[str, str]) -> Endpoint:
     return Endpoint(
         kind=OPENAI if get("llm_kind").lower() == OPENAI else OLLAMA,
         url=get("llm_openai_url").rstrip("/"),
-        api_key=get("llm_api_key"),
+        # A hand-set key with odd characters is no key: it would end up
+        # in an HTTP library's error text.
+        api_key=_usable_key(get("llm_api_key")),
         model=get("llm_openai_model"),
         tool_model=get("llm_openai_tool_model"),
         vision_model=get("llm_openai_vision_model"),
         plain_http_ok=get("llm_plain_http_ok"),
+        internet_ok=get("llm_internet_ok"),
     )
 
 
@@ -140,7 +152,9 @@ def current() -> Endpoint:
     path = config_env_writer._ENV_FILE
     try:
         st = os.stat(path)
-        stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        # The inode too: a save replaces the file, and two inside one clock
+        # tick can have the same size.
+        stamp: tuple[int, ...] | None = (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         stamp = None
     key = (tuple(sorted(env.items())), str(path), stamp)
@@ -231,6 +245,16 @@ def origin(url: str) -> str:
     return f"{parts.scheme}://{(parts.hostname or '').lower()}:{port}"
 
 
+def _embedded(address: Any) -> Any:
+    """The IPv4 address an IPv6 one carries (mapped or NAT64), else itself."""
+    if address.version == 6:
+        if address.ipv4_mapped is not None:
+            return address.ipv4_mapped
+        if address in ipaddress.ip_network("64:ff9b::/96"):
+            return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return address
+
+
 def classify(host: str) -> tuple[str, list[str]]:
     """(:data:`COMPUTER`, :data:`HOME` or :data:`INTERNET`, addresses) for a
     host, resolving a name. Blocks on DNS. Raises :class:`Refused` for a
@@ -243,7 +267,7 @@ def classify(host: str) -> tuple[str, list[str]]:
     addresses = [ipaddress.ip_address(str(a).split("%")[0]) for a in found]
     if not addresses:
         raise Refused("unresolved", f"Couldn't find a computer called {host}.")
-    if any(str(a) in _NEVER_ADDRESSES for a in addresses):
+    if any(str(_embedded(a)) in _NEVER_ADDRESSES for a in addresses):
         raise Refused("url", "That address is a cloud system service, not a model server.")
     addresses.sort(key=lambda a: a.version)  # IPv4 first
     texts = [str(a) for a in addresses]
@@ -254,9 +278,13 @@ def classify(host: str) -> tuple[str, list[str]]:
     return HOME, texts
 
 
-def check(url: str, *, plain_http_ok: str = "") -> Target:
-    """Whether Domovoi may send to ``url`` now. Blocks on DNS. Raises
-    :class:`Refused`."""
+def check(
+    url: str, *, plain_http_ok: str = "", internet_ok: str = "", home_only: bool = False,
+) -> Target:
+    """Whether Domovoi may send to ``url`` now. ``internet_ok`` and
+    ``plain_http_ok`` are the origins an admin agreed to; a name that has
+    moved to the internet since isn't covered. ``home_only`` refuses the
+    internet whatever was agreed. Blocks on DNS. Raises :class:`Refused`."""
     url = normalize_url(url)
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
@@ -270,11 +298,18 @@ def check(url: str, *, plain_http_ok: str = "") -> Target:
     where, addresses = classify(host)
     if offline and where == INTERNET:
         raise Refused("internet-off", offline_line)
+    if where == INTERNET and home_only:
+        raise Refused("home-only", f"{host} is on the internet; this is only sent within your home.")
     if parts.scheme == "http" and where == INTERNET and plain_http_ok != origin(url):
         raise Refused(
             "plain-http",
             f"{host} is on the internet and the address isn't encrypted (http). "
             "Use https, or confirm it in Settings.",
+        )
+    if where == INTERNET and internet_ok != origin(url):
+        raise Refused(
+            "leaves-house",
+            f"{host} is on the internet, which hasn't been agreed to. Save the server again in Settings.",
         )
     literal = net_safety.parse_ip_literal(host) is not None
     pin = None if literal or where == INTERNET else addresses[0]
@@ -287,17 +322,19 @@ def confirmations(url: str, where: str) -> list[dict[str, str]]:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     out: list[dict[str, str]] = []
+    acts = " A server you don't trust could also make the house act on things nobody asked for."
     if where == HOME:
         out.append({"code": "leaves-computer", "text": (
             f"What you say and type to Domovoi will be sent to another computer on your "
             f"home network ({host}), with chats, documents you ask about and, if you pick a "
-            "picture model, pictures."
+            "picture model, pictures." + acts
         )})
     elif where == INTERNET:
         out.append({"code": "leaves-house", "text": (
             f"What you say and type to Domovoi will leave your house and go to {host}, with "
             "chats, documents you ask about, what Domovoi remembers about who is asking and, "
             "if you pick a picture model, pictures. Whoever runs that server can read and keep it."
+            + acts
         )})
         if parts.scheme == "http":
             out.append({"code": "plain-http", "text": (
@@ -359,8 +396,10 @@ def plan_test(body: Mapping[str, Any]) -> Endpoint:
     confirmed = "plain-http" in (body.get("confirm") or [])
     same = bool(saved.url) and origin(saved.url) == origin(url)
     plain_ok = origin(url) if confirmed else (saved.plain_http_ok if same else "")
-    check(url, plain_http_ok=plain_ok)
-    return Endpoint(kind=OPENAI, url=url, api_key=key, plain_http_ok=plain_ok)
+    # A test sends nothing about the household, so it needs no agreement
+    # to reach the internet.
+    check(url, plain_http_ok=plain_ok, internet_ok=origin(url))
+    return Endpoint(kind=OPENAI, url=url, api_key=key, plain_http_ok=plain_ok, internet_ok=origin(url))
 
 
 def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, str]]]:
@@ -394,11 +433,14 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
     plain_ok = origin(url) if "plain-http" in confirmed else (saved.plain_http_ok if same_server else "")
     # Checked as it will be once confirmed, so a refusal that isn't about
     # http is said first.
-    target = check(url, plain_http_ok=origin(url))
+    target = check(url, plain_http_ok=origin(url), internet_ok=origin(url))
+    internet_before = same_server and saved.internet_ok == origin(url)
     needed = []
     if saved.kind != OPENAI or not same_server:
         needed = confirmations(url, target.where)
-    elif target.where == INTERNET and url.startswith("http://") and plain_ok != origin(url):
+    elif target.where == INTERNET and (
+        not internet_before or (url.startswith("http://") and plain_ok != origin(url))
+    ):
         needed = confirmations(url, target.where)
     needed = [c for c in needed if c["code"] not in confirmed]
     changes.update({
@@ -406,5 +448,6 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
         "llm_openai_url": url,
         "llm_api_key": key,
         "llm_plain_http_ok": plain_ok if url.startswith("http://") else "",
+        "llm_internet_ok": origin(url) if target.where == INTERNET else "",
     })
     return changes, needed

@@ -3813,7 +3813,11 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   server only ever asks for `/v1/models` and `/v1/chat/completions` there.
 * **The answers** are untrusted model output, as Ollama's are: bounded in size
   and time, and a tool call is acted on only when it is whole and names a tool
-  that was offered.
+  that was offered. A server you don't trust could still ask for an offered
+  tool nobody asked for, so only use one you trust with the house.
+* **Agreed once, for one address:** going over the internet is saved with the
+  address an admin agreed to, so a home name that later leads to a public
+  address is refused until it is agreed to.
 
 ## Photos and videos (understanding the library)
 

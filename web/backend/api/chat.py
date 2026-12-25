@@ -4024,15 +4024,29 @@ async def get_upload(token: str, viewer: Viewer = VIEWER):
     return FileResponse(p, media_type=media, headers={"Cache-Control": "private, max-age=86400"})
 
 
+async def _household_caller(request: Request | None) -> bool:
+    if request is None:
+        return False
+    try:
+        await require_device_read(request)
+    except HTTPException:
+        return False
+    return True
+
+
 # ─── Models for the picker ──────────────────────────────────────────────────
 @router.get("/models")
-async def chat_models() -> dict[str, Any]:
+async def chat_models(request: Request = None) -> dict[str, Any]:
     """Installed Ollama models + the configured defaults, for the composer's
     model picker. ``vision_installed`` says whether a picture can be
     answered: false when the vision model isn't installed (or none is
     set), null when Ollama couldn't be asked — the clients explain the
     first before a picture is attached, and leave the second to the send."""
-    tags = await ollama_client.tags_or_none()
+    tags = None
+    # Another model server is asked (with its key, and it names private
+    # models) only for the household.
+    if not llm_endpoint.active() or await _household_caller(request):
+        tags = await ollama_client.tags_or_none()
     vision = llm_endpoint.model("vision")
     vision_installed = None if tags is None else ollama_client.model_installed(vision, tags)
     return {

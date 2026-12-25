@@ -64,6 +64,7 @@ from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
     require_admin_security,
+    require_admin_security_read,
     require_device_read,
 )
 from domovoi.clients import ollama as ollama_client
@@ -143,7 +144,7 @@ class EndpointBody(BaseModel):
     confirm: list[str] = Field(default_factory=list, max_length=8)
 
 
-@router.get("/endpoint", dependencies=[Depends(require_admin_read)])
+@router.get("/endpoint", dependencies=[Depends(require_admin_security_read)])
 async def get_endpoint(request: Request):
     return bridge_response(
         *await get_admin("/v1/admin/llm-endpoint", headers=auth_forward_headers(request))
@@ -294,10 +295,16 @@ async def get_active(request: Request) -> Any:
     # table (design §7.3). Without this the hop is anonymous and the core
     # answers 401 no matter how many times the user logs in.
     headers = auth_forward_headers(request)
-    (status, payload), tags = await asyncio.gather(
-        get_admin("/v1/admin/config", headers=headers),
-        ollama_client.tags_or_none(),
-    )
+    if llm_endpoint.active():
+        # Another server is asked (with its key) only for a caller the core
+        # let through.
+        status, payload = await get_admin("/v1/admin/config", headers=headers)
+        tags = await ollama_client.tags_or_none() if status == 200 else None
+    else:
+        (status, payload), tags = await asyncio.gather(
+            get_admin("/v1/admin/config", headers=headers),
+            ollama_client.tags_or_none(),
+        )
     if status != 200 or not isinstance(payload, dict):
         return bridge_response(status, payload)
     by_name = {f["name"]: f for f in payload.get("fields", [])}
@@ -421,6 +428,9 @@ async def set_active(body: SetActiveBody, request: Request):
         )
         if status != 200:
             return bridge_response(status, payload)
+        if isinstance(payload, dict) and payload.get("saved") is False:
+            return {"applied": [], "restart_required": [], "rejected": {
+                remote_field: "Save the model server again on the dashboard's Models page first."}}
         # The answer a config write gives, which is what the apps read.
         return {"applied": [remote_field], "restart_required": [], "rejected": {}}
 

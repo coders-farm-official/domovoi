@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, AsyncIterator, Protocol
 
@@ -430,6 +430,7 @@ async def chat_stream(
     temperature: float | None = None,
     format: dict[str, Any] | str | None = None,
     priority: str | None = None,
+    home_only: bool = False,
 ) -> AsyncIterator[str]:
     """Stream one multi-turn chat completion via ``POST /api/chat``, yielding
     assistant-content deltas as they arrive.
@@ -480,8 +481,11 @@ async def chat_stream(
             options["temperature"] = float(temperature)
         if not (model or "").strip():
             raise OllamaChatError(404, "no model is chosen for this")
+        endpoint = llm_endpoint.current()
+        if home_only:
+            endpoint = replace(endpoint, home_only=True)
         async for delta in openai_compat.stream(
-            llm_endpoint.current(), model, messages, read_timeout=None, options=options,
+            endpoint, model, messages, read_timeout=None, options=options,
             format=format, stats=stats,
         ):
             yield delta
