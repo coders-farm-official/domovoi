@@ -147,6 +147,13 @@ extension RoomEngine {
         // The hello goes the moment the socket opens, whichever of "opened"
         // and "open returned" comes first.
         let box = RoomLock<(socket: (any RoomSocket)?, opened: Bool)>((nil, false))
+        // Completed once `s.socket` is set (or the session is given up). The
+        // transport may deliver `ready` (or any frame) before `open` has
+        // returned: what the engine answers with goes out through
+        // `s.socket`, so a frame waits for it. The callbacks run on the
+        // transport's own threads, never on this one, so this thread (which
+        // completes it) is never the one waiting; the wait is bounded.
+        let installed = RoomOneShot<Bool>()
         let events = RoomSocketEvents(
             opened: {
                 let s = box.withLock { b -> (any RoomSocket)? in
@@ -157,10 +164,14 @@ extension RoomEngine {
             },
             text: { [weak self] text in
                 guard let self, self.current(gen) else { return }
+                Self.awaitInstalled(installed)
+                guard self.current(gen) else { return }
                 self.onText(text)
             },
             binary: { [weak self] data in
                 guard let self, self.current(gen) else { return }
+                Self.awaitInstalled(installed)
+                guard self.current(gen) else { return }
                 self.onAudio(data)
             },
             failed: { [weak self] why in
@@ -185,6 +196,7 @@ extension RoomEngine {
             s.socket = socket
             return false
         }
+        installed.complete(true)
         if stale {
             socket.close()
             return "stopped"
@@ -276,6 +288,13 @@ extension RoomEngine {
         case let .display(feed):
             onDisplay(feed)
         }
+    }
+
+    /// A frame that came before the session's socket was stored waits for it
+    /// (at most a second: the store follows `open` by microseconds).
+    static func awaitInstalled(_ installed: RoomOneShot<Bool>) {
+        let until = Date().addingTimeInterval(1)
+        _ = installed.wait(while: { Date() < until })
     }
 
     func onReady(features: Set<String>, roomVoice: String?, room: RoomPlace? = nil, replyBeats: Bool = false) {
