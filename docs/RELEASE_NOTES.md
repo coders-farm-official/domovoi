@@ -6,6 +6,12 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **The Android app's Photos caught up with the dashboard** (next app
+  release): "Newest first" or "Oldest first" on the Timeline; "same person?"
+  cards with Undo (pairs nobody is named in; named ones stay on the
+  dashboard); faces are the house's own small pictures, kept in memory only;
+  "Preparing small pictures" with Pause and Resume for an admin; and the
+  server's note after forgetting a face or a person.
 * **Casting from the Android app shows the cover** of the song the room is
   playing, in the player, the notification and the widget (next app
   release). Buttons answer sooner there and on the dashboard: the room is

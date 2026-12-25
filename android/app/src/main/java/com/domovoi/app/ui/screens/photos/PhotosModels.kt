@@ -33,6 +33,9 @@ import java.util.Locale
  *   GET  /api/faces/people/{id}/items         a person's photos and videos
  *   POST /api/faces/groups/{id}/name|hide, /face/{id}/confirm|not-this-person,
  *        /split, /people/{id}/forget
+ *   GET  /api/faces/suggestions; POST /api/faces/merge, /merge/undo, /not-same
+ *   GET  /api/faces/face/{id}/thumb           the server's face picture (PhotosParity.kt)
+ *   POST /api/media-understanding/small-pictures   pause or resume (admin)
  *   GET  /api/files/browse                    Folders: the folders in Pictures
  *   POST /api/files/delete                    deleting (admin: the Files rule)
  *   Thumbnails: /api/images/thumb (photos), /api/videos/poster (videos).
@@ -78,6 +81,8 @@ internal data class MuSettings(
 internal data class MediaUnderstanding(
     val settings: MuSettings = MuSettings(),
     val progress: MuProgress = MuProgress(),
+    /** The newest photos' small pictures made ahead (null: nothing to say). */
+    val small_pictures: SmallPictures? = null,
 )
 
 /** A search hit (GET /api/media/search `items`). */
@@ -136,6 +141,8 @@ internal data class FacePerson(
     val faces: Int = 0,
     val confirmed: Int = 0,
     val group_id: Long? = null,
+    /** What forgetting them would also remove (a merge of the last day). */
+    val merged_warning: String? = null,
 )
 
 @Serializable
@@ -516,31 +523,12 @@ internal fun readyIdents(payload: JsonElement?): List<String> {
     return items.mapNotNull { e ->
         val o = e as? JsonObject ?: return@mapNotNull null
         fun s(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val kind = s("kind").takeIf { it == "thumb" || it == "poster" } ?: return@mapNotNull null
+        val kind = s("kind").takeIf { it == "thumb" || it == "poster" || it == "face" } ?: return@mapNotNull null
         listOf(kind, s("library_id"), s("path"), if (kind == "thumb") s("size").ifBlank { "m" } else "").joinToString("\n")
     }
 }
 
 // ─── faces ───────────────────────────────────────────────────────────────
-
-/**
- * Where one face sits in its photo's thumbnail, with a margin around it
- * (FacesCrop): the picture is drawn [scaleX] × [scaleY] times the tile,
- * moved left and up by [offsetX] and [offsetY] of the tile.
- */
-internal data class FaceCrop(val scaleX: Double, val scaleY: Double, val offsetX: Double, val offsetY: Double)
-
-internal fun faceCrop(box: List<Double>): FaceCrop {
-    val b = if (box.size == 4) box else listOf(0.0, 0.0, 1.0, 1.0)
-    val pad = 0.35
-    val w = minOf(1.0, b[2] * (1 + 2 * pad))
-    val h = minOf(1.0, b[3] * (1 + 2 * pad))
-    val x = maxOf(0.0, minOf(1 - w, b[0] - b[2] * pad))
-    val y = maxOf(0.0, minOf(1 - h, b[1] - b[3] * pad))
-    val sx = 1 / w.coerceAtLeast(0.01)
-    val sy = 1 / h.coerceAtLeast(0.01)
-    return FaceCrop(sx, sy, x * sx, y * sy)
-}
 
 /** A face's line under it: its file, and in a video when they appear (facesSpan). */
 internal fun faceLabel(f: FaceRow): String {
@@ -589,12 +577,16 @@ internal fun offersForget(admin: Boolean, ownerPersonId: Long?, personId: Long, 
 /** The forget confirmation's words (FacesPerson). */
 internal fun forgetTitle(mine: Boolean, name: String): String = if (mine) "Forget my face?" else "Forget $name’s face?"
 
-internal fun forgetBody(name: String): String =
+internal fun forgetBody(name: String, mergedWarning: String? = null): String =
     "This deletes every saved face of $name and the groups they are in, and keeps a face pattern tied to nobody, " +
         "so new photos of them aren’t grouped or suggested again.\n\n" +
         "It’s permanent: $name stays forgotten even if faces are later turned off and on again " +
         "(turning faces off keeps the forget list).\n\n" +
-        "Their photos and videos stay, and so does $name in People (voice, memories).\n\nThis can’t be undone."
+        "Their photos and videos stay, and so does $name in People (voice, memories).\n\n" +
+        (mergedWarning?.let { "$it\n\n" } ?: "") +
+        "Faces filed under $name are forgotten, including any of someone else’s put together with them. " +
+        "Faces that look very like theirs are removed too, which can include a close relative’s.\n\n" +
+        "This can’t be undone."
 
 /** A refusal's own words: the server's `detail`, else the failure text. */
 internal fun refusalDetail(body: String?): String? = runCatching {

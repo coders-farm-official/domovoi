@@ -673,6 +673,14 @@ class AppContainer(context: Context) {
         }
     }
 
+    /** The server's notice after a face was forgotten or a person deleted,
+     *  until dismissed (ui/screens/photos/HouseNoticeCard). */
+    internal val houseNotice = kotlinx.coroutines.flow.MutableStateFlow<com.domovoi.app.ui.screens.photos.HouseNotice?>(null)
+
+    /** The house and asker now: read before a request, checked after. */
+    internal fun houseKey() =
+        com.domovoi.app.ui.screens.photos.HouseKey(prefs.serverUrl.value, prefs.personScope.generation.value)
+
     /** Whether the phone holds on-phone chats (assistant/PhoneChats.kt):
      *  the question a person changing whose this phone is gets asked. */
     suspend fun phoneChatsHeld(): Boolean =
