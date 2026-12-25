@@ -863,12 +863,12 @@ const _laController = (hooks) => {
   };
 
   const apply = (a) => {
-    // The room the house says this is (its queue handed on): the bar and
-    // its buttons name the same one.
-    if (a.room_id && a.room_id !== s.room) patch({ room: a.room_id, name: a.room_id });
     const url = _laHouseStream(a.stream_url);
     const moved = !!url && url !== s.url;
     if (a.stream_url && !url) return;     // not the house's: nothing of it is kept
+    // The room the house says this is (its queue handed on): the bar and
+    // its buttons name the same one.
+    if (a.room_id && a.room_id !== s.room) patch({ room: a.room_id, name: a.room_id });
     patch({
       host: a.host_room || s.host,
       url: url || s.url,
@@ -895,11 +895,12 @@ const _laController = (hooks) => {
         rejoined = true;
         // In line with the joins and leaves: a Leave or another room picked
         // meanwhile reaches the house after it.
-        const sent = chain.then(() => (mine === gen
+        const sent = chain.then(() => (mine === gen && s && s.room === room
           ? _laCall('join', { room_id: room, device_id: device() }).catch(() => null) : null));
         chain = sent.then(() => {}, () => {});
         const again = await sent;
-        if (mine !== gen || !s) return;
+        // (Moved to another room meanwhile: this answer is not about it.)
+        if (mine !== gen || !s || s.room !== room) return;
         if (again && _laHouseStream(again.stream_url)) { lastHeard = Date.now(); apply(again); return; }
       }
       end({ tell: false,
@@ -1097,7 +1098,7 @@ const ListenAlongBar = ({ p }) => {
   const l = p.listening;
   const joining = l.phase === 'joining';
   const what = joining ? `Joining ${l.name}…`
-    : l.reconnecting ? 'Reconnecting…'
+    : l.reconnecting && !l.needsTap ? 'Reconnecting…'
       : `Listening along with ${l.name}`;
   const paused = l.state === 'pause';
   const dur = l.durationSec || 0;
@@ -1385,7 +1386,7 @@ const PlaybackProvider = ({ children }) => {
       document.addEventListener('visibilitychange', back);
       offs.push(() => document.removeEventListener('visibilitychange', back));
     } catch {}
-    // A video or any other sound starting on the page ends listening along
+    // A video or sound element on the page starting ends listening along
     // (media events don't bubble: caught on the way down).
     const other = (ev) => {
       const m = ev && ev.target;
