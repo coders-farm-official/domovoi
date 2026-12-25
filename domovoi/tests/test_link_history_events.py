@@ -8,6 +8,7 @@ import ast
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import time
 import types
@@ -700,6 +701,98 @@ async def test_a_loud_room_is_noted_once_a_minute(kept, monkeypatch):
     for _ in range(5):
         await sess._on_control({"type": "noisy_capture"})
     assert [e["reason"] for e in kept] == ["too_loud"]
+
+
+def test_older_events_do_not_push_a_newer_one_out_of_the_queue(monkeypatch):
+    written: list[str] = []
+
+    async def _store(event):
+        written.append(event["reason"])
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "load_known", _no_names)
+
+    async def scenario():
+        app = _app()
+        link_history.record(app, "den", kind="error", reason="speech_failed",
+                            after_ready=True)
+        old = datetime.now(timezone.utc) - timedelta(days=1)
+        for _ in range(25):
+            link_history.record(app, "den", kind="error", reason="no_reply",
+                                after_ready=True, at=old)
+        await link_history.drain(app, 10)
+
+    asyncio.run(scenario())
+    assert len(written) == link_history.KEEP and written.count("speech_failed") == 1
+
+
+def test_made_up_names_at_ready_never_crowd_out_a_satellite_the_house_has(monkeypatch):
+    written: set[str] = set()
+
+    async def _store(event):
+        written.add(event["satellite_id"])
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "load_known", _no_names)
+    monkeypatch.setattr(link_history, "MAX_QUEUES", 5)
+
+    async def scenario():
+        app = _app()
+        app.state.link_history_known = {"den", "office"}
+
+        def fail(sid):
+            link_history.record(app, sid, kind="error", reason="chat_failed",
+                                after_ready=True)
+
+        fail("office")
+        for n in range(50):
+            fail(f"made-up-{n}")
+        fail("den")
+        assert len(app.state.link_history_queues) <= 5 + 2
+        await link_history.drain(app, 10)
+
+    asyncio.run(scenario())
+    assert {"den", "office", "made-up-49"} <= written
+    assert "made-up-0" not in written
+
+
+@pytest.mark.parametrize("failures, stored", [(1, 1), (2, 0)])
+def test_a_failed_write_is_tried_once_more(monkeypatch, caplog, failures, stored):
+    tries: list[int] = []
+    done: list[int] = []
+
+    async def _store(event):
+        tries.append(1)
+        if len(tries) <= failures:
+            raise OSError("database gone")
+        done.append(1)
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "load_known", _no_names)
+    monkeypatch.setattr(link_history, "RETRY_AFTER_S", 0.0)
+    monkeypatch.setattr(link_history, "_warned_at", float("-inf"))
+
+    async def scenario():
+        app = _app()
+        link_history.record(app, "den", kind="error", reason="chat_failed",
+                            after_ready=True)
+        await link_history.drain(app, 10)
+
+    caplog.set_level(logging.WARNING, logger=link_history.log.name)
+    asyncio.run(scenario())
+    assert (len(tries), len(done)) == (2, stored)
+    assert ("not kept" in caplog.text) is (stored == 0)
+
+
+def test_a_failing_close_record_never_stops_the_teardown(monkeypatch):
+    def _boom(*a, **kw):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(link_history, "note_close", _boom)
+    _session()._note_close(1006)
 
 
 def test_drain_with_nothing_waiting_returns():

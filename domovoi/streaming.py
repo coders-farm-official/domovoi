@@ -9923,15 +9923,20 @@ class StreamSession:
         task.add_done_callback(_ANNOUNCE_MUSIC_RESTARTS.discard)
 
     def _note_close(self, close_code: int | None) -> None:
-        """Keep when and why this socket closed (link_history)."""
-        link_history.note_close(
-            self.ws.app, self.satellite_id, close_code,
-            replaced=room_devices.registry(self.ws.app).satellites.get(
-                self.satellite_id) not in (self, None),
-            connected_since=self._connected_at,
-            version=getattr(self, "_said_version", None),
-            family=link_history.address_family(self.ws),
-            verified=self.token_authenticated)
+        """Keep when and why this socket closed (link_history). Never
+        raises: the teardown after it (the turn's cancel) must run."""
+        try:
+            link_history.note_close(
+                self.ws.app, self.satellite_id, close_code,
+                replaced=room_devices.registry(self.ws.app).satellites.get(
+                    self.satellite_id) not in (self, None),
+                connected_since=self._connected_at,
+                version=getattr(self, "_said_version", None),
+                family=link_history.address_family(self.ws),
+                verified=self.token_authenticated)
+        except Exception as e:  # noqa: BLE001
+            log.warning("ws %s: the close was not recorded: %s",
+                        self.satellite_id, type(e).__name__)
 
     async def _ack_problems(self, ids: list[int]) -> None:
         """The satellite's own problems the house now has: it may delete

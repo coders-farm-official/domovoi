@@ -64,13 +64,21 @@ _AUDIO_REFUSALS = {
 #: Kept per satellite: this many closes and this many errors.
 KEEP = 20
 KEEP_DAYS = 30
-#: A connected satellite's events wait per satellite and kind, the newest
-#: :data:`KEEP` of each (the table keeps no more), and one writer takes them
-#: in turns: a burst loses only what the table would have pruned, and one
-#: satellite's flood takes nothing from another's. Past this many such
-#: queues a new one is refused. Refusals before `ready` (anyone on the
-#: network can cause them) have their own, smaller allowance.
+#: A connected satellite's events wait per satellite and kind, at most
+#: :data:`KEEP` of each, the newest by event time (what the table itself
+#: would keep of them), and one writer takes the queues in turns: one
+#: satellite's flood takes nothing from another's. Refusals before `ready`
+#: (anyone on the network can cause them) have their own, smaller allowance.
+#:
+#: Queues for names not read from the house's satellites are limited to this
+#: many (with strict pairing off anyone can bring a new name to `ready`); the
+#: oldest of them makes room. A satellite the house has is never refused.
 MAX_QUEUES = 200
+#: A failed write is tried once more after this long, then dropped.
+RETRY_AFTER_S = 0.5
+#: A dropped write is warned about this often at most (a database that is
+#: down would otherwise fill the log).
+WARN_EVERY_S = 60.0
 #: Unverified events of a satellite the house has wait in its own few
 #: places, which no other name can take. The shared cap is for the moment
 #: before the house's names have been read.
@@ -314,9 +322,7 @@ def record(app: Any, satellite_id: str, *, kind: str, reason: str,
         }
         loop = asyncio.get_running_loop()
         if after_ready:
-            known = getattr(state, "link_history_known", None)
-            if known is not None:
-                known.add(event["satellite_id"])
+            _refresh_known(state, app, loop)
             _queue_in_order(state, loop, event)
         else:
             _refresh_known(state, app, loop)
@@ -335,14 +341,25 @@ def _ensure_state(state: Any) -> None:
         state.link_history_written = {}
 
 
+_warned_at = float("-inf")
+
+
 async def _write(event: dict[str, Any]) -> bool:
-    try:
-        async with asyncio.timeout(_WRITE_TIMEOUT_S):
-            return await _store(event)
-    except Exception as e:  # noqa: BLE001
-        log.debug("link history: %s of %s not kept: %s",
-                  event["kind"], event["satellite_id"], type(e).__name__)
-        return False
+    global _warned_at
+    for attempt in (1, 2):
+        try:
+            async with asyncio.timeout(_WRITE_TIMEOUT_S):
+                return await _store(event)
+        except Exception as e:  # noqa: BLE001
+            if attempt == 1:
+                await asyncio.sleep(RETRY_AFTER_S)
+                continue
+            now = time.monotonic()
+            if now - _warned_at >= WARN_EVERY_S:
+                _warned_at = now
+                log.warning("satellite history not kept (%s of %s, tried twice): %s",
+                            event["kind"], event["satellite_id"], type(e).__name__)
+    return False
 
 
 def _hold(state: Any, task: asyncio.Task, group: set) -> None:
@@ -356,10 +373,18 @@ def _queue_in_order(state: Any, loop: Any, event: dict[str, Any]) -> None:
     key = (event["satellite_id"], event["kind"])
     waiting = queues.get(key)
     if waiting is None:
-        if len(queues) >= MAX_QUEUES:
-            return
-        waiting = queues[key] = deque(maxlen=KEEP)
-    waiting.append(event)  # full: the oldest waiting goes
+        known = getattr(state, "link_history_known", None) or ()
+        if key[0] not in known:
+            others = [k for k in queues if k[0] not in known]
+            if len(others) >= MAX_QUEUES:
+                del queues[others[0]]
+        waiting = queues[key] = deque()
+    if len(waiting) >= KEEP:
+        oldest = min(range(len(waiting)), key=lambda i: waiting[i]["at"])
+        if waiting[oldest]["at"] > event["at"]:
+            return  # older than all that wait: the table would prune it
+        del waiting[oldest]
+    waiting.append(event)
     writer = getattr(state, "link_history_writer", None)
     if writer is not None and not writer.done() and writer.get_loop() is loop:
         return
