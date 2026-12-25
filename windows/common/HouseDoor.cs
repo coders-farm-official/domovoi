@@ -11,9 +11,15 @@
 // a program in there does not appear in Windows' TCP table (PortScan.cs;
 // the same holds for a connection: only this program's end of it is listed).
 // A Windows program that accepted the connection does appear, whichever
-// account runs it. So, on the connection the request is about to go on:
-// this end must be listed and the other end must not be. Anything else,
-// including a table that can't be read, and nothing is sent.
+// account runs it. So, on the connection the request is about to go on,
+// there are three answers, and only the first sends anything:
+//   * Linux: this end is listed and established, the other end isn't;
+//   * a Windows program: the other end is listed with a process of its
+//     own (refused, and said: DoorReply.Refused);
+//   * can't tell: the connection closed or reset before the table was
+//     read, or the table can't be read. A house restarting does that, so
+//     it is "nothing answered" (after one more try), never "another
+//     program".
 //
 // Not told apart from Domovoi by this: a program inside another Linux
 // system on this PC (another WSL distribution, which any account can set
@@ -30,6 +36,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Domovoi.Windows
@@ -41,35 +48,56 @@ namespace Domovoi.Windows
         // Something answered, and it isn't Domovoi (or that couldn't be
         // told): nothing was sent to it, and there is no status.
         public bool Refused;
+        public int HolderPid;       // Refused: the program that answered
     }
+
+    public enum DoorEnd { Linux, WindowsProgram, CantTell }
 
     public static class HouseDoor
     {
-        // Developer runs of the tray only (--web-url, --core-url: a
-        // throwaway Domovoi that is itself a Windows program).
-        public static volatile bool AllowWindowsPrograms;
+        // Developer runs of the tray (--web-url and friends) may talk to a
+        // throwaway Domovoi that is itself a Windows program. Never on the
+        // installed house's ports, however its address is spelled.
+        public static volatile bool Developer;
+        public const int DashboardPort = 6369, CorePort = 6370;
+
+        public static bool Exempt(int port)
+        {
+            return Developer && port != DashboardPort && port != CorePort;
+        }
+
+        // Where a refusal is written down (the tray's log).
+        public static Action<string> Log;
+        static readonly Dictionary<int, int> said = new Dictionary<int, int>();   // port: PID
+
+        // Windows' table (the tests answer for it).
+        public static Func<List<TcpRow>> Table = PortScan.Connections;
 
         const int HeadMax = 16 * 1024;
 
-        // Whether the connection from clientPort to serverPort ends inside
-        // Linux: this end is listed, established, and no Windows program
-        // holds the other. rows: Windows' TCP table.
-        public static bool EndsInLinux(IEnumerable<TcpRow> rows, int clientPort, int serverPort)
+        // What holds the other end of the connection from clientPort to
+        // serverPort. rows: Windows' TCP table; pid: the Windows program's.
+        public static DoorEnd Look(IEnumerable<TcpRow> rows, int clientPort, int serverPort, out int pid)
         {
-            bool ours = false;
+            pid = 0;
+            bool ours = false, other = false;
             foreach (TcpRow r in rows)
             {
-                if (r.LocalPort == serverPort && r.RemotePort == clientPort) return false;
+                if (r.LocalPort == serverPort && r.RemotePort == clientPort)
+                {
+                    if (r.Pid > 0 && r.State != TcpRow.TimeWait) { pid = r.Pid; return DoorEnd.WindowsProgram; }
+                    other = true;       // listed, but nobody's: can't tell
+                }
                 if (r.LocalPort == clientPort && r.RemotePort == serverPort && r.State == TcpRow.Established) ours = true;
             }
-            return ours;
+            return ours && !other ? DoorEnd.Linux : DoorEnd.CantTell;
         }
 
         // Whether a Windows program listens on the port at all (Domovoi
         // never does). For things that only open a page or word a message.
         public static bool SomeoneElse(int port)
         {
-            if (AllowWindowsPrograms) return false;
+            if (Exempt(port)) return false;
             try
             {
                 foreach (Listener l in PortScan.Listeners())
@@ -79,26 +107,46 @@ namespace Domovoi.Windows
             return false;
         }
 
-        // Null when nothing answered. headers: name and value pairs.
+        // Null when nothing answered (or it couldn't be told who did: then
+        // nothing was sent either). headers: name and value pairs.
         public static DoorReply Send(string method, string url, string json, IList<string> headers, int timeoutMs, int maxBytes)
         {
             NetGuard.Check(url);
             Uri u;
-            if (!Uri.TryCreate(url, UriKind.Absolute, out u) || u.Scheme != Uri.UriSchemeHttp)
-                return AllowWindowsPrograms ? null : new DoorReply { Refused = true };
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return null;
             bool loopback = u.Host == "127.0.0.1" || string.Equals(u.Host, "localhost", StringComparison.OrdinalIgnoreCase);
-            // Only this PC's IPv4 loopback can be judged by the table.
-            if (!loopback && !AllowWindowsPrograms) return new DoorReply { Refused = true };
+            // Only this PC's IPv4 loopback, over plain HTTP, can be judged
+            // by the table.
+            if ((!loopback || u.Scheme != Uri.UriSchemeHttp) && !Exempt(u.Port)) return new DoorReply { Refused = true };
             var clock = Stopwatch.StartNew();
+            bool cantTell;
+            DoorReply reply = Once(method, u, loopback, json, headers, clock, timeoutMs, maxBytes, out cantTell);
+            // A connection that closed under the look: once more.
+            if (cantTell) reply = Once(method, u, loopback, json, headers, clock, timeoutMs, maxBytes, out cantTell);
+            return reply;
+        }
+
+        static DoorReply Once(string method, Uri u, bool loopback, string json, IList<string> headers, Stopwatch clock, int timeoutMs, int maxBytes, out bool cantTell)
+        {
+            cantTell = false;
             try
             {
                 using (var c = new TcpClient(AddressFamily.InterNetwork))
                 {
                     IAsyncResult ar = c.BeginConnect(loopback ? "127.0.0.1" : u.Host, u.Port, null, null);
-                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) return null;
+                    if (!ar.AsyncWaitHandle.WaitOne(Left(clock, timeoutMs))) return null;
                     c.EndConnect(ar);
-                    if (!AllowWindowsPrograms && !Judge(((IPEndPoint)c.Client.LocalEndPoint).Port, u.Port))
-                        return new DoorReply { Refused = true };
+                    if (!Exempt(u.Port))
+                    {
+                        int pid;
+                        DoorEnd peer = Judge(((IPEndPoint)c.Client.LocalEndPoint).Port, u.Port, out pid);
+                        if (peer == DoorEnd.CantTell) { cantTell = true; return null; }
+                        if (peer == DoorEnd.WindowsProgram)
+                        {
+                            Say(u.Port, pid);
+                            return new DoorReply { Refused = true, HolderPid = pid };
+                        }
+                    }
                     c.SendTimeout = Left(clock, timeoutMs);
                     NetworkStream s = c.GetStream();
                     byte[] body = json == null ? null : new UTF8Encoding(false).GetBytes(json);
@@ -125,10 +173,48 @@ namespace Domovoi.Windows
             catch (ObjectDisposedException) { return null; }
         }
 
-        static bool Judge(int clientPort, int serverPort)
+        static DoorEnd Judge(int clientPort, int serverPort, out int pid)
         {
-            try { return EndsInLinux(PortScan.Connections(), clientPort, serverPort); }
-            catch (Win32Exception) { return false; }
+            pid = 0;
+            try { return Look(Table(), clientPort, serverPort, out pid); }
+            catch (Win32Exception) { return DoorEnd.CantTell; }
+        }
+
+        // Once per program and port, not once every five seconds.
+        static void Say(int port, int pid)
+        {
+            lock (said)
+            {
+                int last;
+                if (Log == null || (said.TryGetValue(port, out last) && last == pid)) return;
+                said[port] = pid;
+            }
+            string line = "port " + port.ToString(CultureInfo.InvariantCulture) + " is answered by a Windows program, so nothing was sent to it: PID "
+                + pid.ToString(CultureInfo.InvariantCulture) + ", " + (ImageOf(pid) ?? "(its file can't be read)");
+            Log(line);
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref int size);
+
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        // A process's program file, also for another account's, or null.
+        public static string ImageOf(int pid)
+        {
+            IntPtr p = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+            if (p == IntPtr.Zero) return null;
+            try
+            {
+                var name = new StringBuilder(1024);
+                int size = name.Capacity;
+                return QueryFullProcessImageName(p, 0, name, ref size) ? name.ToString() : null;
+            }
+            finally { CloseHandle(p); }
         }
 
         static int Left(Stopwatch clock, int timeoutMs)

@@ -335,13 +335,13 @@ def test_the_script_uses_the_pins_and_the_ports():
     for key in ("ProvisionUrl", "ProvisionSha256", "UbuntuUrl", "UbuntuSha256", "WslMsiUrl", "WslMsiSha256", "DomovoiCommit"):
         assert "{#" + key + "}" in s, key
     assert '#include "pins.iss"' in s
-    # The dashboard the finish page opens: localhost, the AGENTS.md port,
+    # The dashboard the finish page opens: 127.0.0.1, the AGENTS.md port,
     # with this build's mark so an old cache-first service worker can't
     # answer it from its cache (owner fixes 2026-10-12, item 5), and the
     # page as a hash route (Settings > Configuration with the first-run
     # admin setup, or Settings for a dashboard without tab addresses).
-    assert "DashboardUrl = 'http://localhost:6369'" in s
-    assert "OpenUrl = 'http://localhost:6369/?installed={#Copy(DomovoiCommit, 1, 7)}-{#BuildStamp}#{#DashboardRoute}'" in s
+    assert "DashboardUrl = 'http://127.0.0.1:6369'" in s
+    assert "OpenUrl = 'http://127.0.0.1:6369/?installed={#Copy(DomovoiCommit, 1, 7)}-{#BuildStamp}#{#DashboardRoute}'" in s
     assert '#ifdef DashboardTabRoutes\n  #define DashboardRoute "settings/configuration/setup"\n#else\n  #define DashboardRoute "settings"\n#endif' in s
     assert "ShellExecAsOriginalUser('open', OpenUrl," in s and "ShellExecAsOriginalUser('open', DashboardUrl," not in s
     assert "PrivilegesRequired=admin" in s and "ArchitecturesAllowed=x64os" in s and "MinVersion=10.0.22621" in s

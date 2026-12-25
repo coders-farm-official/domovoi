@@ -174,7 +174,13 @@ namespace Domovoi.Windows.Tray
                     }
                     finally
                     {
-                        if (!good) File.Delete(dest);
+                        // A card pulled out: say why the copy stopped, not this.
+                        if (!good)
+                        {
+                            try { File.Delete(dest); }
+                            catch (IOException) { }
+                            catch (UnauthorizedAccessException) { }
+                        }
                     }
                     if (f.Entry == "domovoi/payload.tar.gz" && hashes[f.Dest] != pkg.PayloadSha256)
                         throw new CardWriteException("The room software in the zip is damaged (its SHA-256 doesn't match). Download the card files again.");

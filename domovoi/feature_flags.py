@@ -73,6 +73,9 @@ FLAGS: tuple[Flag, ...] = (
          code=(("domovoi/main.py", '"after_call"'), ("domovoi/main.py", '"held"'))),
     Flag("ringing_person", "Satellites say when a room is ringing someone's phone.",
          code=(("web/backend/schemas.py", "ringing_person"),)),
+    Flag("admin_adds_self",
+         "An ask to be someone's (claim or new_person) that carries a live admin Bearer is done at once.",
+         code=((_WEB + "claim_requests.py", "async def _admin_link("),)),
     # ── Friend Houses (listed whether or not the household uses it) ─
     Flag("friend_limit_setting", "A settable friend limit and friend_full_words.",
          code=((_WEB + "friend_houses.py", "max_friends"),

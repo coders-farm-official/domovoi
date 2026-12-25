@@ -66,6 +66,7 @@ from sqlalchemy import text
 from domovoi import chat_access
 from domovoi.admin_auth import (
     SlidingWindowLimiter,
+    bearer_token,
     check_admin_request,
     request_source,
     require_admin_mutation,
@@ -144,7 +145,24 @@ def refusal_response(exc: ClaimRefused) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content=exc.body)
 
 
-_ADMIN_ROUTE = "An admin can add it on the dashboard under People, or sign in as admin on this phone."
+#: What a caller who can't prove itself, and isn't signed in as admin, can
+#: do. People has no way to add another browser or a new person, so it isn't
+#: named: signing in as admin on the browser itself and trying again works
+#: (:func:`_admin_link`). An app doesn't send its admin sign-in with an ask,
+#: so it is pointed at an admin confirming the phone instead.
+_ADMIN_ROUTE_BROWSER = "An admin can do it: sign in as admin on this browser, then try again."
+_ADMIN_ROUTE_APP = "Close and reopen the app and try again; if it still can't, an admin has to confirm this phone."
+_ADMIN_ROUTE_ADMIN = (
+    "You're signed in as admin, but this request didn't say it came from this phone or browser: "
+    "reload the page and try again."
+)
+
+
+async def _admin_route(s: Any, ident: str) -> str:
+    platform = (await s.execute(
+        text("SELECT platform FROM devices WHERE device_id = :d"), {"d": ident},
+    )).scalar_one_or_none()
+    return _ADMIN_ROUTE_APP if str(platform or "").strip().lower() in ("android", "ios") else _ADMIN_ROUTE_BROWSER
 
 
 def _needs_admin(detail: str) -> ClaimRefused:
@@ -597,7 +615,8 @@ async def _ask_claim(
         # A keyless device (from before 1.5.0) or one that doesn't present
         # its key can't prove it is the device asking: the admin route.
         raise _needs_admin(
-            f"this phone or browser can't prove which it is yet, so it can't ask {name}'s devices. " + _ADMIN_ROUTE
+            f"this phone or browser can't prove which it is yet, so it can't ask {name}'s devices. "
+            + await _admin_route(s, ident)
         )
     dev = (await s.execute(
         text(
@@ -632,8 +651,7 @@ async def _ask_claim(
         return _asker_view(existing), 200, []
     if not await _has_approver(s, person_id, ident):
         raise _needs_admin(
-            f"none of {name}'s phones or browsers can say yes to this one (they're from before 1.5.0). "
-            + _ADMIN_ROUTE
+            f"none of {name}'s phones or browsers can say yes to this one. " + await _admin_route(s, ident)
         )
     if await _rate_limited(s, ident):
         raise _too_many()
@@ -724,7 +742,9 @@ async def _ask_new_person(
     name = clean_person_name(raw_name)
     me = await devices_api.caller_device_row(s, request)
     if me is None or me.device_id != ident or me.proof != "device_key":
-        raise _needs_admin("this phone or browser can't prove which it is yet, so it can't ask. " + _ADMIN_ROUTE)
+        raise _needs_admin(
+            "this phone or browser can't prove which it is yet, so it can't ask. " + await _admin_route(s, ident)
+        )
     dev = (await s.execute(
         text(
             "SELECT owner_person_id, name, platform, COALESCE(shared_screen, false) "
@@ -759,26 +779,7 @@ async def _ask_new_person(
         # Self-add: the person now, and the device theirs, as a claim of an
         # unclaimed person would be.
         pid = await people.create(name=name)
-        key = await devices_api.apply_claim(s, ident, pid, devices_api.ClaimDecision(None, mint=True))
-        # Its chats from while it was nobody's are the new person's.
-        await devices_api.adopt_ownerless_chats(s, ident, pid)
-        row = (await s.execute(
-            text(
-                "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
-                "match_code, proposed_name, expires_at, status, answered_at) VALUES (:id, 'new_person', :p, "
-                ":d, :n, :ak, :mc, :pn, now(), 'collected', now()) "
-                f"RETURNING {_COLUMNS}"
-            ),
-            {"id": _new_id(), "p": pid, "d": ident, "n": dev[1], "ak": kind_label(dev[2]),
-             "mc": _match_code(), "pn": name},
-        )).first()
-        view = _asker_view(row)
-        view["claim_key"] = key
-        device = await devices_api._read_device(s, ident)
-        if device is not None:
-            out = devices_api._row_to_device(device)
-            out.claim_key = key
-            view["device"] = out.model_dump(mode="json")
+        view = await _link_now(s, ident, pid, "new_person", name, dev[1], dev[2], by_admin=False)
         log.info("new person %s added by device %s itself (self-add is on)", pid, ident)
         return view, 201, [("device_owner_changed", {"device_id": ident, "owner_person_id": pid})]
     # House-wide (R8-MAIN151-3). Counted under the name lock above, which
@@ -791,6 +792,131 @@ async def _ask_new_person(
         raise _closed()
     log.info("claim request %s: device %s asks to add someone new", row[0], ident)
     return _asker_view(row), 201, [_asked(None, row[0])]
+
+
+async def _link_now(
+    s: Any, ident: str, person_id: int, kind: str, proposed: str | None,
+    device_name: str, platform: str | None, *, by_admin: bool,
+) -> dict[str, Any]:
+    """Make the device ``person_id``'s at once (no waiting request): the
+    claim, its chats from while it was nobody's, the history row, and the
+    asker's view with the claim key and the device row."""
+    key = await devices_api.apply_claim(s, ident, person_id, devices_api.ClaimDecision(None, mint=True))
+    await devices_api.adopt_ownerless_chats(s, ident, person_id)
+    row = await record_link(s, ident, person_id, kind, proposed, device_name, platform, by_admin=by_admin)
+    view = _asker_view(row)
+    view["claim_key"] = key
+    device = await devices_api._read_device(s, ident)
+    if device is not None:
+        out = devices_api._row_to_device(device)
+        out.claim_key = key
+        view["device"] = out.model_dump(mode="json")
+    return view
+
+
+async def record_link(
+    s: Any, ident: str, person_id: int, kind: str, proposed: str | None,
+    device_name: str, platform: str | None, *, by_admin: bool,
+) -> Any:
+    """The history row of a link made at once, or None before V090.
+    ``collected_at`` is the claim's own time for an admin's link, which is
+    what marks it as an approved one (kids_room.TRUSTED_CLAIM_SQL)."""
+    if not await has_tables(s):
+        return None
+    return (await s.execute(
+        text(
+            "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
+            "match_code, proposed_name, expires_at, status, answered_at, answered_by_admin, collected_at) "
+            "VALUES (:id, :k, :p, :d, :n, :ak, :mc, :pn, now(), 'collected', now(), :adm, "
+            "CASE WHEN :adm THEN now() END) "
+            f"RETURNING {_COLUMNS}"
+        ),
+        {"id": _new_id(), "k": kind, "p": person_id, "d": ident, "n": device_name, "ak": kind_label(platform),
+         "mc": _match_code(), "pn": proposed, "adm": by_admin},
+    )).first()
+
+
+async def cancel_pending(s: Any, ident: str) -> list[tuple[str, dict[str, Any]]]:
+    """Close the device's waiting asks (an admin just settled whose it is),
+    so no card for them stays up."""
+    if not await has_tables(s):
+        return []
+    rows = (await s.execute(
+        text(
+            "UPDATE claim_requests SET status = 'cancelled' "
+            "WHERE asker_device_id = :d AND status = 'pending' RETURNING id, person_id"
+        ),
+        {"d": ident},
+    )).all()
+    return [_asked(r[1], r[0]) for r in rows]
+
+
+async def _signed_in_admin(request: Request) -> bool:
+    """A live admin Bearer (the security tier: never the cookie alone, never
+    the grace before setup). Asked only when one is presented."""
+    return bearer_token(request) is not None and await check_admin_request(request, activity=True) == "ok"
+
+
+async def _admin_link(
+    s: Any, ident: str, body: ClaimAsk, request: Request,
+) -> tuple[dict[str, Any], int, list[tuple[str, dict[str, Any]]], str | None] | None:
+    """A signed-in admin asking, from the phone or browser itself, for it to
+    be someone's ("add me", or a person): there is nobody else to ask, so it
+    happens at once, as their yes on the card would. The fourth value is a
+    device key to set as the browser's cookie, or None.
+
+    None when the request doesn't come from ``ident`` itself (the caller's
+    own id as everywhere, never one only the path names): the normal ask
+    then answers it. A caller presenting ANOTHER device's key is that other
+    device, so it is refused here."""
+    me = await devices_api.caller_device_row(s, request)
+    proven = me is not None and me.proof == "device_key"
+    if proven and me.device_id != ident:
+        return None
+    if not proven and devices_api.caller_device(request) != ident:
+        return None
+    from domovoi.db.repositories import PeopleRepository
+
+    name = clean_person_name(body.name) if body.kind == "new_person" else None
+    dev = (await s.execute(
+        text(
+            "SELECT owner_person_id, name, platform, COALESCE(shared_screen, false) "
+            "FROM devices WHERE device_id = :d FOR UPDATE"
+        ),
+        {"d": ident},
+    )).first()
+    if dev is None:
+        raise HTTPException(status_code=404, detail=f"device {ident!r} hasn't registered yet")
+    if dev[3]:
+        raise _shared_screen()
+    if dev[0] is not None:
+        cur = await _person_name(s, int(dev[0])) or "someone"
+        if body.kind == "claim" and int(dev[0]) != body.person_id:
+            raise _not_needed(
+                f"this phone or browser is {cur}'s: to change that, open the other person "
+                "under People and press \"this is me\""
+            )
+        raise _not_needed(f"this phone or browser is {cur}'s already")
+    people = PeopleRepository(s)
+    if body.kind == "new_person":
+        await people.lock_names()
+        found = await people.find_by_name(name)
+        if found:
+            raise _person_exists(found)
+        person_id = await people.create(name=name)
+    else:
+        if body.person_id is None:
+            raise HTTPException(status_code=422, detail="person_id is required")
+        person_id = body.person_id
+        if (await s.execute(text("SELECT 1 FROM people WHERE id = :p FOR UPDATE"),
+                            {"p": person_id})).first() is None:
+            raise HTTPException(status_code=404, detail=f"person {person_id} not found")
+    device_key = await devices_api.admin_browser_key(s, ident, request)
+    cancelled = await cancel_pending(s, ident)
+    view = await _link_now(s, ident, person_id, body.kind, name, dev[1], dev[2], by_admin=True)
+    log.info("claim: an admin on device %s made it person %s's", ident, person_id)
+    events = [("device_owner_changed", {"device_id": ident, "owner_person_id": person_id}), *cancelled]
+    return view, 201, events, device_key
 
 
 @asker_router.post(
@@ -809,13 +935,16 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
     ``device_key`` once (inactive until approved; a browser gets it as the
     HttpOnly cookie too)."""
     ident = devices_api._validate_id(device_id)
+    # A signed-in admin adds themself at once (_admin_link), so none of the
+    # limits on asks waiting for an admin apply to it.
+    admin = body.kind != "device_key" and await _signed_in_admin(request)
     # "Someone new", per asking address whatever device id it asks under
     # (R8-MAIN151-3): the place is taken BEFORE any database work, so a
     # burst from one address can't all pass the check before the first is
     # counted, and given back below unless an ask was made.
     source = request_source(request)
     stamp: float | None = None
-    if body.kind == "new_person":
+    if body.kind == "new_person" and not admin:
         stamp = NEW_PERSON_SOURCE_LIMITER.reserve(source)
         if stamp is None:
             raise _too_many_from_here()
@@ -825,12 +954,23 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
         await _expire_now(request)
         async with session_scope() as s:
             await _require_tables(s)
-            if body.kind == "device_key":
-                view, status, events, key = await _ask_device_key(s, ident, request)
-            elif body.kind == "new_person":
-                view, status, events = await _ask_new_person(s, ident, body.name, request)
-            else:
-                view, status, events = await _ask_claim(s, ident, body.person_id, request)
+            linked = await _admin_link(s, ident, body, request) if admin else None
+            try:
+                if linked is not None:
+                    view, status, events, key = linked
+                elif body.kind == "device_key":
+                    view, status, events, key = await _ask_device_key(s, ident, request)
+                elif body.kind == "new_person":
+                    view, status, events = await _ask_new_person(s, ident, body.name, request)
+                else:
+                    view, status, events = await _ask_claim(s, ident, body.person_id, request)
+            except ClaimRefused as e:
+                # Never tell a signed-in admin to sign in as admin.
+                if not (admin and e.body.get("code") == "claim_needs_admin"):
+                    raise
+                raise _needs_admin(
+                    "the house couldn't tell which phone or browser this is. " + _ADMIN_ROUTE_ADMIN
+                ) from None
         # Committed: a new ask (or a self-add) is made.
         made = status == 201
     finally:
@@ -1280,15 +1420,7 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
             # And only while the row is still the request's person's (or
             # still nobody's): an approval for Sam's phone never keys a row
             # that became someone else's meanwhile.
-            placed = (await s.execute(
-                text(
-                    # A key placed now is in use now (its mint).
-                    "UPDATE devices SET device_key_hash = :h, device_key_at = now(), device_key_used_at = now() "
-                    "WHERE device_id = :d AND device_key_hash IS NOT DISTINCT FROM CAST(:prior AS TEXT) "
-                    "AND owner_person_id IS NOT DISTINCT FROM CAST(:p AS INT)"
-                ),
-                {"h": won[0], "d": asker, "prior": won[1], "p": r[2]},
-            )).rowcount
+            placed = await devices_api.place_device_key(s, asker, won[0], won[1], r[2])
             new_status = "collected" if placed else "cancelled"
             closed = not placed
             await s.execute(

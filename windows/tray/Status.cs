@@ -36,6 +36,8 @@ namespace Domovoi.Windows.Tray
         // Something that isn't Domovoi answered on one of its ports
         // (common\HouseDoor.cs): nothing was sent to it or taken from it.
         public bool Intruder;
+        // DomovoiHost says WSL isn't in mirrored mode (NetworkMode.cs).
+        public bool NetworkWrong;
     }
 
     public enum TrayState { Running, Starting, Stopped, Problem }
@@ -63,6 +65,9 @@ namespace Domovoi.Windows.Tray
             // had (2026-11-16: the icon said only "running" while every
             // update since failed): the menu's second line says so.
             string setup = f.Setup != null ? f.Setup.MenuLine() : null;
+            // Its relay would read as another program, so this is asked first.
+            if (f.NetworkWrong && f.Service != ServiceFact.Stopped && f.Service != ServiceFact.Stopping)
+                return V(TrayState.Problem, NetworkMode.Problem, NetworkMode.WhatToDo);
             if (f.Intruder)
                 return V(TrayState.Problem, "Another program is using Domovoi's port", "Restart this PC. If this stays, a program here uses port 6369 or 6370.");
             if (f.Web == WebFact.Ok)
@@ -142,6 +147,20 @@ namespace Domovoi.Windows.Tray
         }
     }
 
+    // "Another program has the port" is said only after two polls running
+    // saw it: one sighting is not worth telling a household.
+    public sealed class SeenTwice
+    {
+        bool last;
+
+        public bool Confirm(bool now)
+        {
+            bool twice = now && last;
+            last = now;
+            return twice;
+        }
+    }
+
     // When to tell the household (a Windows notification): Domovoi went
     // down, or came back. Not on every poll, not while it is starting, not
     // when the tray itself starts.
@@ -193,6 +212,7 @@ namespace Domovoi.Windows.Tray
             if (f.CoreAlive == null) f.CoreAlive = GetJson(coreUrl + "/v1/alive", 4000, ref f.Intruder) != null;
             if (f.Web != WebFact.Ok) f.Wsl = WslOutage.Look(Paths.WslExe);
             f.Setup = ReadSetup(Path.Combine(Paths.HostOut, SetupOutcome.TrayFile));
+            f.NetworkWrong = !HouseDoor.Developer && NetworkMode.WrongNow();
             return f;
         }
 

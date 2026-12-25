@@ -21,9 +21,10 @@ namespace Domovoi.Windows
     public struct TcpRow
     {
         public const int Established = 5;   // MIB_TCP_STATE_ESTAB
-        public int LocalPort, RemotePort, State;
+        public const int TimeWait = 11;     // MIB_TCP_STATE_TIME_WAIT: no program's any more
+        public int LocalPort, RemotePort, State, Pid;
 
-        public TcpRow(int localPort, int remotePort, int state) { LocalPort = localPort; RemotePort = remotePort; State = state; }
+        public TcpRow(int localPort, int remotePort, int state, int pid = 0) { LocalPort = localPort; RemotePort = remotePort; State = state; Pid = pid; }
     }
 
     public static class PortScan
@@ -68,7 +69,7 @@ namespace Domovoi.Windows
         public static List<TcpRow> Connections()
         {
             var list = new List<TcpRow>();
-            Action<int, int, int, int> add = delegate (int local, int remote, int state, int pid) { list.Add(new TcpRow(local, remote, state)); };
+            Action<int, int, int, int> add = delegate (int local, int remote, int state, int pid) { list.Add(new TcpRow(local, remote, state, pid)); };
             ReadTable(AF_INET, TCP_TABLE_OWNER_PID_ALL, add);
             ReadTable(AF_INET6, TCP_TABLE_OWNER_PID_ALL, add);
             return list;
