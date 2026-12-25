@@ -403,8 +403,9 @@ command has already ended. Its `wake_ms` says when it heard the wake: heard
 before that capture ended (give or take 0.25 s), the start is dropped as a
 duplicate (`end_capture`, then `ignored`) and the answer goes on. A wake heard
 after it is a new one and interrupts the answer as ever. A turn that turns out
-to need no answer (talk not meant for the house, a false wake, no words) is
-forgotten, and a late start for that wake is served.
+to need no answer and says nothing (talk not meant for the house, a false wake,
+a blank capture with no apology) is forgotten, and a late start for that wake
+that arrives afterwards is served.
 
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —

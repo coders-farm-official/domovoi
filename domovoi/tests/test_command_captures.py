@@ -1015,7 +1015,7 @@ async def test_a_late_start_is_served_when_the_first_turn_answered_nothing(
     first, late = _two_in_the_kitchen()
     if why == "no_words":
         turn["transcript"] = ""
-        await _say(first, "wake_word", END)
+        await _say(first, "wake_word", {**END, "exit_reason": "max_record_seconds"})
         turn["transcript"] = SPOKEN
     elif why == "background_talk":
         async def ignore(*a, **kw):
@@ -1042,4 +1042,16 @@ async def test_a_late_start_is_still_dropped_when_the_first_turn_answered(turn) 
     assert turn["routed"] == 1
     await _late_say(late)
     assert turn["routed"] == 1
+    assert any(f.get("duplicate") for f in late.ws.sent_text)
+
+
+@pytest.mark.asyncio
+async def test_a_spoken_didnt_catch_is_an_answer(turn) -> None:
+    """One wake, one apology: the late device doesn't say a second."""
+    first, late = _two_in_the_kitchen()
+    turn["transcript"] = ""
+    await _say(first, "wake_word", END)
+    assert any(f.get("type") == "response_start" for f in first.ws.sent_text)
+    await _late_say(late)
+    assert not any(f.get("type") == "response_start" for f in late.ws.sent_text)
     assert any(f.get("duplicate") for f in late.ws.sent_text)

@@ -2549,6 +2549,7 @@ class StreamSession:
         self._utt_room_id: str | None = None
         # The arbiter's turn whose capture just ended with an answer to come.
         self.ended_mark: str | None = None
+        self._said_didnt_catch = False
         # A call took this device mid-command: between the pairing and its
         # `dropin_start`, the claim that was waiting for its capture, and how
         # long a stopped quiet stream's last frames are thrown away.
@@ -5924,6 +5925,7 @@ class StreamSession:
                 # Someone spoke and nothing came of it: never a silent end.
                 # (Not a barge-in: those blanks are the room's own echo.)
                 if await self._speak_system_line(asking.DIDNT_CATCH, matched_handler="didnt_catch"):
+                    self._said_didnt_catch = True  # that was an answer
                     await self._resume_music_after_failed_turn(trigger)
                     return None
         # End the turn with no speech and no DB row. interrupted=True (not
@@ -6639,7 +6641,8 @@ class StreamSession:
             await asyncio.shield(timing_write)
 
     def _turn_discarded(self, arbiter_turn: str | None) -> None:
-        """Said before anything else is sent: this turn answers nothing."""
+        """The turn ends with nothing said back. Told before anything more is
+        sent, so a late start behind it isn't taken for a duplicate."""
         if arbiter_turn is not None:
             wake_claims.arbiter(self.ws.app).unanswered(arbiter_turn)
 
@@ -6785,6 +6788,7 @@ class StreamSession:
                             wake_score=wake_score, wake_word=wake_word,
                         ))
                     return
+                self._said_didnt_catch = False
                 transcript = await self._clean_transcript(
                     heard.text, greeting_played=greeting_played, trigger=trigger,
                     audio_bytes=len(stt_pcm), greeting_clip=greeting_clip,
@@ -6792,7 +6796,8 @@ class StreamSession:
                     heard_speech=(capture_meta or {}).get("end_reason") == "vad_silence_after_speech",
                 )
                 if transcript is None:
-                    self._turn_discarded(arbiter_turn)
+                    if not self._said_didnt_catch:
+                        self._turn_discarded(arbiter_turn)
                     return
                 if hang_up_only and not dropin_handler.is_hang_up(transcript):
                     self._turn_discarded(arbiter_turn)
