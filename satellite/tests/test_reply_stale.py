@@ -177,6 +177,77 @@ def test_a_reply_with_no_audio_frees_the_speaker():
     assert sat._playback_idle.is_set()
 
 
+def _open_call(sat, monkeypatch) -> list:
+    """`dropin_start` on a full-duplex room; returns the ring states set
+    from here on."""
+    monkeypatch.setattr(client.pc_engine, "full_duplex", lambda cfg: True)
+    ring: list = []
+    real = sat._leds.set_state
+
+    def _set(state):
+        ring.append(state)
+        real(state)
+
+    sat._leds.set_state = _set
+    sat._enter_dropin({"peer_room": "kitchen", "full_duplex": True,
+                       "audio_sample_rate": RATE})
+    assert sat.dropin_active.is_set() and ring[-1] == "dropin"
+    return ring
+
+
+def test_a_reply_given_up_before_a_call_never_takes_the_calls_light(monkeypatch):
+    sat = _sat()
+    queued_audio(sat)
+    assert sat._close_stale_reply(_later(client.REPLY_STALE_SEC + 1))
+    ring = _open_call(sat, monkeypatch)
+    receive(sat, [CHUNK, CHUNK])  # the other room
+    assert set(ring) == {"dropin"}, "the mic is live: solid red"
+    assert not sat._reply_open and not sat.playback_active.is_set()
+
+
+def test_a_reply_given_up_during_a_call_stays_given_up(monkeypatch):
+    noted: list = []
+    monkeypatch.setattr(client, "_note_problem", lambda sat, code: noted.append(code))
+    sat = _sat()
+    queued_audio(sat)
+    ring = _open_call(sat, monkeypatch)
+    assert sat._close_stale_reply(_later(client.REPLY_STALE_SEC + 1))
+    for n in range(3):
+        receive(sat, [CHUNK])
+        assert not sat._close_stale_reply(_later((n + 2) * client.REPLY_STALE_SEC))
+    assert set(ring) == {"dropin"}
+    assert not sat.playback_active.is_set()
+    assert noted == ["reply_stalled"]
+
+
+def test_a_call_keeps_its_light_when_the_reply_began_over_a_capture(monkeypatch):
+    sat = receiver_sat()
+    sat._core_reply_beat = True
+    ring = _open_call(sat, monkeypatch)
+    sat._begin_utterance("wake_word")  # "hang up", said in the call
+    sat.response_done.clear()
+    receive(sat, [START])
+    assert sat._close_stale_reply(_later(client.REPLY_STALE_SEC + 1))
+    assert ring[-1] == "dropin"
+    assert not sat.response_done.is_set()
+
+
+def test_a_reply_reopened_and_given_up_again_is_recorded_once(monkeypatch):
+    noted: list = []
+    monkeypatch.setattr(client, "_note_problem", lambda sat, code: noted.append(code))
+    sat = _sat()
+    for n in range(1, 4):
+        queued_audio(sat)
+        assert sat._close_stale_reply(_later(n * (client.REPLY_STALE_SEC + 1)))
+        receive(sat, [CHUNK])  # late audio: a reply again
+        assert sat._reply_open
+    assert noted == ["reply_stalled"]
+    receive(sat, [START, CHUNK])  # the next reply is its own
+    queued_audio(sat)
+    assert sat._close_stale_reply(_later(10 * client.REPLY_STALE_SEC))
+    assert noted == ["reply_stalled", "reply_stalled"]
+
+
 def test_the_ready_frame_says_whether_the_server_beats():
     sat = receiver_sat()
     sat._note_session_accepted = lambda: None

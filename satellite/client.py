@@ -8728,6 +8728,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self.stop_playback.clear()
         self._playback_idle.clear()
         self.dropin_active.set()
+        # A reply given up before the call does not come back over it.
+        self._reply_given_up = False
         # Cancel any deferred post-playback LED transition left by the
         # initiator's own "dropping in…" TTS. Without this, close_stream()
         # fires the stashed "idle" once that audio finishes draining and
@@ -9695,8 +9697,13 @@ class Satellite(pc_engine.SpareDeviceEngine):
             "closing it and listening for the wake word again",
             now - self._reply_frame_at,
         )
-        _note_problem(self, "reply_stalled")
-        self._reply_open, self._reply_given_up = False, True
+        # Once a reply, however often late audio reopens it.
+        if not self._reply_stall_noted:
+            self._reply_stall_noted = True
+            _note_problem(self, "reply_stalled")
+        self._reply_open = False
+        # In a call nothing reopens it (`_handle_binary_frame`), nor after.
+        self._reply_given_up = not self.dropin_active.is_set()
         if self._prebuffer_active:
             self._flush_prebuffer()
         # A capture open, or waiting for its own reply: that wait is not
@@ -9711,6 +9718,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._playback_idle.set()
         if newer_wait:
             self.playback_active.clear()
+            if self.dropin_active.is_set():
+                self._leds.set_state("dropin")  # the call's mic is live
         elif self._response_audio_received.is_set() and not self.dropin_active.is_set():
             # (In a call the stream stays open, so nothing would release a
             # deferred wait: a call takes the branch below.)
@@ -9733,7 +9742,13 @@ class Satellite(pc_engine.SpareDeviceEngine):
         waits for the drain before it releases the mic thread)."""
         self._note_reply_frame("audio")
         if not self.stop_playback.is_set():
-            if self._reply_given_up and not getattr(self, "_turn_capturing", False):
+            # Never in a call: this audio is the other room's, and the ring
+            # must stay the call's solid red (the mic is live).
+            if (
+                self._reply_given_up
+                and not getattr(self, "_turn_capturing", False)
+                and not self.dropin_active.is_set()
+            ):
                 # Given up too soon after all: it is a reply again.
                 self._reply_given_up, self._reply_open = False, True
                 self.playback_active.set()
@@ -9782,6 +9797,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
     _reply_frame_at: float = 0.0
     _reply_audio_at: float = 0.0
     _reply_given_up: bool = False
+    _reply_stall_noted: bool = False
     _core_reply_beat: bool = False
     # This connection's capture counter: each utterance_start carries the
     # next number (`utt`), and so does everything about that capture.
@@ -10025,6 +10041,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._response_audio_received.clear()
             self._response_starts += 1
             self._reply_open, self._reply_given_up = True, False
+            self._reply_stall_noted = False
             self._reply_frame_at = self._reply_audio_at = time.monotonic()
             self._note_reply_frame("response_start")
             self._post_playback_state = None
