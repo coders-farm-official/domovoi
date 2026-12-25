@@ -19,7 +19,7 @@ public enum ImagesStrings {
     // MARK: - the page
 
     /// `ImagesScreen.kt:186`.
-    public static let title = "Images"
+    public static let title = "Image Gen"
     public static let subtitle = "generate locally on your own GPU · browse in Files"
 
     // MARK: - the engine line's five states

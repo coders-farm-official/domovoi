@@ -6057,7 +6057,20 @@ ring-only link open: it can only ring, answer and end calls, never start a
 call or chat, it is renewed with a fresh handshake every 24 hours (never
 during a call), and nothing records when it was up. While it is on, the
 networks the phone uses can see that it is using Tor all the time, though
-not what for. An admin can turn calls from away off (Settings → Drop-in → "Calls
+not what for. With chat from away set up, the Android app also keeps a
+listen open while it is on screen away from home, so its Call button knows
+whether the house can be reached and a room can ring it. A call goes on when
+the person leaves the app or locks the phone only while its notification,
+with Hang up, can show; with notifications or "Calls in progress" switched
+off, the call ends when the app leaves the screen. One exception: a file or
+photo picker, camera or share menu that the app itself opened keeps it, until
+the app is back in front, for at most two minutes and only while the screen
+is on; that window has no Hang up of its own. While a call is on, every screen, full-screen page and
+sheet of the app also has Hang up (a small pop-up closes with a tap outside
+it or Back, or, while it is saving, when that is done). The phone does not open that listen for a
+house that said, when last at home, that it takes no calls, unless the person
+taps Call. An admin can
+turn calls from away off (Settings → Drop-in → "Calls
 from away", `CALLS_AWAY_ENABLED=false`): away phones then can't call or be
 rung, and calls going on end within a second.
 

@@ -65,7 +65,7 @@ enum class Route(val label: String, val icon: ImageVector) {
      *  #faces, now a tab here and no screen of its own) and places
      *  (ui/screens/photos/). Core, so ungated. */
     Photos("Photos", Icons.Filled.PhotoLibrary),
-    Images("Images", Icons.Filled.Image),
+    Images("Image Gen", Icons.Filled.Image),
     News("News", Icons.Filled.Newspaper),
 
     /** Not on the drawer, rail or grid since the nav regroup: navigating

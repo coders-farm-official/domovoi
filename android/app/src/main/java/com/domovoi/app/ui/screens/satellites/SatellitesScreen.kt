@@ -67,6 +67,7 @@ import com.domovoi.app.ui.components.parseInstant
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.domovoi.app.ui.components.toneColor
+import com.domovoi.app.ui.screens.home.announceToast
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -485,23 +486,20 @@ private fun BroadcastComposer(onlineCount: Int) {
         }
         scope.launch {
             sending = true
+            // The server the refs belong to, read before the send.
+            val url = app.prefs.serverUrl.value
+            val house = app.activeServerScope()
             runCatching {
                 app.api.post(
                     "/api/satellites/announce-all",
                     buildJsonObject { put("message", m) },
+                    onlyTo = url,
                 ).decode<AnnounceResult>()
             }.onSuccess { res ->
+                app.heldAnnouncements.add(house, res.held.values)
                 // Inspect announced_to for an honest toast — a 200 can still
                 // mean dead WSes underneath the active-sessions map.
-                val delivered = res.announced_to
-                when {
-                    delivered.isEmpty() ->
-                        toast("broadcast queued but no rooms accepted it (dead connections?)")
-                    delivered.size < onlineCount ->
-                        toast("broadcast partial — ${delivered.size}/$onlineCount reached (${delivered.joinToString(", ")})")
-                    else ->
-                        toast("broadcasted to ${delivered.size} room" + if (delivered.size == 1) "" else "s")
-                }
+                toast(announceToast(res.announced_to, onlineCount, res.after_call))
                 msg = ""
             }.onFailure { toast(failureText("broadcast", it)) }
             sending = false

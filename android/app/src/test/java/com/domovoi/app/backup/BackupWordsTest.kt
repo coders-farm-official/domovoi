@@ -46,6 +46,22 @@ class BackupWordsTest {
         )
     }
 
+    @Test fun nothingUsedYetIsSaidPlainlyNotAsZeroBytes() {
+        val none = status.copy(used_bytes = 0, left_bytes = 50L shl 30)
+        assertEquals(
+            "Nothing backed up yet. Your limit is 50 GB. Your latest edits count toward it.",
+            BackupWords.limitLine(none, makesCopies = false),
+        )
+    }
+
+    @Test fun duringARunTheOldUsedAmountIsNotSaid() {
+        assertEquals(
+            "Your limit is 50 GB. The amount used updates when this backup finishes. " +
+                "JPEG copies of HEIC photos and your latest edits count toward it.",
+            BackupWords.limitLine(status, makesCopies = true, running = true),
+        )
+    }
+
     @Test fun houseSpaceNamesTheVideosDiskOnlyWhenItIsAnother() {
         assertEquals("400 GB free", BackupWords.houseSpace(status))
         assertEquals(

@@ -27,14 +27,17 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -63,12 +66,14 @@ import kotlinx.coroutines.launch
  */
 
 /** [target]: where an add goes. [saveIds]: the phone queue's library songs
- *  for "save as playlist", or null where there is no such button. */
+ *  for "save as playlist", or null where there is no such button.
+ *  [onSearchFocus]: the search box took or lost the focus. */
 @Composable
 internal fun QueueAddBox(
     target: QueueTarget,
     saveIds: List<Long>? = null,
     modifier: Modifier = Modifier,
+    onSearchFocus: (Boolean) -> Unit = {},
 ) {
     val app = LocalApp.current
     val token by app.prefs.deviceToken.collectAsState()
@@ -85,6 +90,10 @@ internal fun QueueAddBox(
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     val term = queueSearchTerm(q)
+
+    // A box that leaves the screen holds no focus.
+    val focusGone by rememberUpdatedState(onSearchFocus)
+    DisposableEffect(Unit) { onDispose { focusGone(false) } }
 
     LaunchedEffect(term, server) {
         if (term == null) { finds = null; busy = false; asked = null; return@LaunchedEffect }
@@ -121,7 +130,9 @@ internal fun QueueAddBox(
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = QUEUE_SEARCH_LABEL },
+            modifier = Modifier.fillMaxWidth()
+                .onFocusChanged { onSearchFocus(it.hasFocus) }
+                .semantics { contentDescription = QUEUE_SEARCH_LABEL },
         )
         val rows = finds
         if (rows != null && term != null && asked == term) {

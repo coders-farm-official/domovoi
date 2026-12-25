@@ -9,6 +9,9 @@ package com.domovoi.app.assistant.drafts
 internal object DraftSpace {
     const val CLASS = "[\\t\\n\u000B\\f\\r\u001C-\u001F \u0085   -     　]"
     val RUNS = Regex("$CLASS+")
+    private val ONE = Regex(CLASS)
+    /** Whether [c] is one of [CLASS] (Python's `str.isspace()`). */
+    fun isSpace(c: Char): Boolean = c == ' ' || (c !in '!'..'~' && ONE.matches(c.toString()))
     /** Runs of non-space or runs of space (DraftDiff's tokens). */
     val TOKENS = Regex("[^${CLASS.substring(1, CLASS.length - 1)}]+|$CLASS+")
     /** Runs of non-space (words). */

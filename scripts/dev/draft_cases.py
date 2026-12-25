@@ -348,6 +348,9 @@ PHRASES = [
     "please print a copy",
     "print my cover letter",
     "print two copies of the lease",
+    # A polite ending comes off before the print phrases, on both sides.
+    "print it please", "Print it, please.", "print the letter, thanks", "can you print a copy please?",
+    "print it, thank you", "print my cover letter please now",
     # Review round 1: not about the draft, after it or not (they must route as usual).
     "turn on the kitchen lights", "add milk to my shopping list", "put on some jazz",
     "use the oven timer for ten minutes", "say hello to grandma", "more coffee please", "fix the wifi",

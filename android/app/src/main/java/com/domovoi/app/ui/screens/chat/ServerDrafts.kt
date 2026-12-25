@@ -104,8 +104,11 @@ internal class ServerDraftDoc(
         DraftView(d.s("title").orEmpty(), d.s("kind") ?: "letter", d.s("format") ?: "docx", versions).also { cache = it }
     }
 
-    override suspend fun firstLines(version: Int): String? =
-        (cache ?: runCatching { load() }.getOrNull())?.versions?.firstOrNull { it.version == version }?.body?.let(::firstLinesOf)
+    override suspend fun firstLines(version: Int): String? {
+        val body = (cache ?: runCatching { load() }.getOrNull())?.versions?.firstOrNull { it.version == version }?.body
+        // The card asks from the main thread; a long draft is read off it.
+        return body?.let { withContext(Dispatchers.Default) { firstLinesOf(it) } }
+    }
 
     override suspend fun edit(text: String, base: Int): Int? = withContext(Dispatchers.IO) {
         try {
