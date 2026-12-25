@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from domovoi.away import listener as al
 from domovoi.away import wire
 from domovoi.away.loopback import AwayLoopback
+from domovoi.tests.waiting import until
 
 UUID = "6f1c2b9e-0d4a-4f7e-9c3b-2a1d5e8f7a{:02d}"
 
@@ -497,11 +498,11 @@ async def test_the_relay_checks_each_event_again(relay) -> None:
     relay.bridge.on_event(_event(noise="zz"))
     relay.bridge.on_event(_event(req="0"))
     relay.bridge.on_event(_event(conn="x"))
-    await asyncio.sleep(0.05)
-    assert relay.started == [] and relay.sent == []
+    # No task was made for any of them, so nothing can still be coming.
+    assert relay.bridge._RELAYS == {} and relay.started == [] and relay.sent == []
     relay.bridge.on_event(_event(request={"op": "chat.list", "extra": 1}))
     relay.bridge.on_event(_event(req=2, request=_send(1, picture={"type": "jpeg", "size": 3, "sha256": "a" * 64})))
-    await asyncio.sleep(0.05)
+    await until(lambda: len(relay.sent) >= 2, "both refusals")
     assert [s["b"]["code"] for s in relay.sent] == ["bad_request", "internal"]  # a picture said, none came
     assert relay.started == []
 
@@ -509,14 +510,15 @@ async def test_the_relay_checks_each_event_again(relay) -> None:
 async def test_the_relay_is_bounded_and_a_closed_connection_cancels_its_own(relay) -> None:
     for req in range(1, 8):
         relay.bridge.on_event(_event(req=req))
-    await asyncio.sleep(0.05)
+    most = relay.bridge.MAX_RELAYS_PER_CONN
+    await until(lambda: len(relay.started) >= most and len(relay.sent) >= 7 - most, "the relays")
     assert len(relay.started) == relay.bridge.MAX_RELAYS_PER_CONN
     assert [s["b"]["code"] for s in relay.sent] == ["unavailable"] * (7 - relay.bridge.MAX_RELAYS_PER_CONN)
     relay.bridge.on_event(_event(conn=2))
-    await asyncio.sleep(0.05)
+    await until(lambda: len(relay.started) > most, "the other connection's relay")
     assert len(relay.started) == relay.bridge.MAX_RELAYS_PER_CONN + 1
     relay.bridge.on_event({"event": "away_closed", "conn": "1"})
-    await asyncio.sleep(0.05)
+    await until(lambda: 1 not in relay.bridge._RELAYS, "the closed connection's relays to go")
     assert 1 not in relay.bridge._RELAYS and 2 in relay.bridge._RELAYS
     assert relay.started[0]["request"] == {"op": "chat.list", "archived": False, "limit": 50, "cursor": None}
 
@@ -569,12 +571,12 @@ async def test_a_listener_restart_cancels_the_replies_in_flight(relay, monkeypat
     monkeypatch.setattr(svc, "_stop_away_relays", stop)
     conn = (1 << 48) + 7
     relay.bridge.on_event(_event(conn=conn, req=3))
-    await asyncio.sleep(0.05)
+    await until(lambda: relay.started, "the relay to start")
     (in_flight,) = relay.bridge._RELAYS[conn]
     run = asyncio.get_running_loop().create_task(svc._run_listener(tc.TorFolder(tmp_path / "fh")))
     try:
         await asyncio.wait_for(stopped.wait(), 20)   # the process exited
-        await asyncio.sleep(0.05)
+        await until(in_flight.done, "the relay to be cancelled")
         assert in_flight.cancelled() and conn not in relay.bridge._RELAYS
     finally:
         svc._LISTENER["stopping"] = True
@@ -594,7 +596,7 @@ async def test_stopping_the_listener_cancels_the_relays(relay, monkeypatch) -> N
     monkeypatch.setitem(svc._LISTENER, "proc", None)
     monkeypatch.setitem(svc._LISTENER, "task", None)
     relay.bridge.on_event(_event(conn=9, req=1))
-    await asyncio.sleep(0.05)
+    await until(lambda: relay.started, "the relay to start")
     await svc._stop_listener()
     await asyncio.sleep(0)
     assert not relay.bridge._RELAYS

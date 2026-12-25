@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import json
+import logging
 import re
 import time
 import types
@@ -122,6 +124,7 @@ def _session(*, ready: bool = True) -> StreamSession:
     if ready:
         sess._ready_sent = True
         sess._connected_at = time.monotonic() - 30
+        sess.token_authenticated = True
         sess._said_version = "abc1234"
     return sess
 
@@ -173,6 +176,10 @@ async def test_bad_messages_from_the_device_are_kept(kept):
 
 def test_record_never_raises_without_a_loop_or_a_state():
     link_history.record(object(), "den", kind="error", reason="other", after_ready=False)
+
+
+async def _no_names(app):
+    pass
 
 
 # ── the table: bounds, age, restart ───────────────────────────────────
@@ -317,6 +324,8 @@ def test_a_flood_of_refusals_is_counted_not_queued(monkeypatch):
 
     monkeypatch.setattr(link_history, "_store", _store)
 
+    monkeypatch.setattr(link_history, "load_known", _no_names)
+
     async def scenario():
         app = _app()
         for n in range(500):
@@ -342,6 +351,8 @@ def test_a_repeated_refusal_waits_before_it_is_written_again(monkeypatch):
 
     monkeypatch.setattr(link_history, "_store", _store)
     monkeypatch.setattr(link_history, "REFUSAL_GAP_S", 0.3)
+
+    monkeypatch.setattr(link_history, "load_known", _no_names)
 
     async def scenario():
         app = _app()
@@ -372,38 +383,136 @@ def test_both_ends_hold_the_same_closed_list():
     assert not set(problem_ring.CODES) & set(link_history.ERROR_WORDS)
 
 
-def test_a_report_takes_only_a_time_and_a_listed_code(kept):
-    app = _app()
+def test_a_report_takes_only_an_id_a_time_and_a_listed_code():
     now = datetime.now(timezone.utc).timestamp()
     events = [
-        {"code": "no_reply", "at": now - 60, "text": "my shopping list"},
-        {"code": "made_up", "at": now},
-        {"code": ["no_reply"]},
+        {"id": 1, "code": "no_reply", "at": now - 60, "text": "my shopping list"},
+        {"id": 2, "code": "made_up", "at": now},
+        {"id": 3, "code": ["no_reply"]},
         "no_reply",
-        {"code": "too_loud", "at": float("nan")},
-        {"code": "too_loud", "at": 10**300},
-        {"code": "too_loud", "at": now - 40 * 86400},
-        {"code": "startup_failed"},
+        {"code": "no_reply", "at": now},          # no id: nothing to answer
+        {"id": "x", "code": "no_reply", "at": now},
+        {"id": 4, "code": "too_loud", "at": float("nan")},
+        {"id": 5, "code": "too_loud", "at": 10**300},
+        {"id": 6, "code": "startup_failed", "at": 0},   # no clock: 1970
     ]
-    assert link_history.record_report(app, "den", events) == 4
-    assert [e["reason"] for e in kept] == ["no_reply", "too_loud", "too_loud",
-                                          "startup_failed"]
-    assert all(e["satellite_id"] == "den" and e["at"].timestamp() <= now + 5 for e in kept)
-    assert "shopping" not in repr(kept)
-    assert link_history.record_report(app, "den", "no_reply") == 0
+    rows, refused = link_history._check_report(_app(), "den", events, None)
+    assert refused == [2, 3]
+    assert [(r["id"], r["reason"]) for r in rows] == [
+        (1, "no_reply"), (4, "too_loud:clock"), (5, "too_loud:clock"),
+        (6, "startup_failed:clock")]
+    assert all(r["at"].timestamp() <= now + 5 for r in rows)
+    assert "shopping" not in repr(rows)
+    assert link_history._check_report(_app(), "den", "no_reply", None) == ([], [])
 
 
-def test_reports_are_limited_per_satellite(kept):
-    app = _app()
-    for _ in range(10):
-        link_history.record_report(app, "den", [{"code": "no_reply"}] * 500)
-    assert len(kept) == link_history.REPORT_MAX
-    assert link_history.record_report(app, "office", [{"code": "no_reply"}]) == 1
+def test_what_is_over_the_limit_is_not_acknowledged(monkeypatch):
+    stored: list[int] = []
+
+    async def _store_many(rows):
+        stored.extend(r["id"] for r in rows)
+        return True
+
+    monkeypatch.setattr(link_history, "_store_many", _store_many)
+
+    async def scenario():
+        app = _app()
+        events = [{"id": n, "code": "no_reply", "at": time.time() - n} for n in range(20)]
+        first = await link_history.take_report(app, "den", events)
+        second = await link_history.take_report(app, "den", events)
+        assert first == list(range(20))
+        assert second == list(range(10)), "30 in the window: the rest stay on the card"
+        assert await link_history.take_report(app, "office", events) == first
+
+    asyncio.run(scenario())
+    assert len(stored) == 50
+
+
+def test_every_satellites_full_card_is_stored_after_an_outage(monkeypatch):
+    stored: list[str] = []
+    answered: dict[str, list[int]] = {}
+
+    async def _store_many(rows):
+        await asyncio.sleep(0.005)
+        stored.extend(r["satellite_id"] for r in rows)
+        return True
+
+    monkeypatch.setattr(link_history, "_store_many", _store_many)
+
+    async def scenario():
+        app = _app()
+        events = [{"id": n, "code": "no_reply", "at": time.time() - n} for n in range(20)]
+        for n in range(10):
+            async def ack(ids, sid=f"sat{n}"):
+                answered[sid] = ids
+            link_history.start_report(app, f"sat{n}", events, family=None, acknowledge=ack)
+            link_history.start_report(app, f"sat{n}", events, family=None, acknowledge=ack)
+        await link_history.drain(app, 10)
+
+    asyncio.run(scenario())
+    assert len(stored) == 200, "one report per satellite at a time, none dropped"
+    assert len(answered) == 10 and all(len(ids) == 20 for ids in answered.values())
+
+
+def test_a_report_that_could_not_be_stored_is_not_acknowledged(monkeypatch):
+    async def _store_many(rows):
+        raise OSError("database gone")
+
+    monkeypatch.setattr(link_history, "_store_many", _store_many)
+    got = asyncio.run(link_history.take_report(
+        _app(), "den", [{"id": 1, "code": "no_reply", "at": time.time()}]))
+    assert got == []
+
+
+def test_made_up_names_take_no_place_from_a_real_satellite(monkeypatch):
+    written: list[str] = []
+
+    async def _store(event):
+        written.append(f"{event['satellite_id']}:{event['reason']}")
+        return True
+
+    async def _load(app):
+        pass
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "load_known", _load)
+
+    async def scenario():
+        app = _app()
+        app.state.link_history_known = {"kitchen", *(f"sat{n}" for n in range(7))}
+
+        def refuse(sid, reason):
+            link_history.record(app, sid, kind="error", reason=reason, after_ready=False)
+
+        for n in range(500):
+            for reason in ("pairing_rejected", "hello_required", "hello_repeated"):
+                refuse(f"made-up-{n % 9}", reason)
+        # Real names, used by someone else, don't take the kitchen's places.
+        for n in range(7):
+            for reason in ("pairing_rejected", "hello_required", "hello_repeated"):
+                refuse(f"sat{n}", reason)
+        refuse("kitchen", "pairing_rejected")
+        await link_history.drain(app, 10)
+        assert link_history.unknown_attempts(app)["count"] == 1500
+
+    asyncio.run(scenario())
+    assert "kitchen:pairing_rejected" in written
+    assert not any(w.startswith("made-up") for w in written)
+
+
+@pytest.mark.asyncio
+async def test_a_session_without_a_key_is_unverified(kept):
+    sess = _session()
+    sess.token_authenticated = False
+    await sess._safe_send_text({"type": "error", "message": "invalid json"})
+    await sess._on_control({"type": "noisy_capture_unknown"})
+    assert [e["after_ready"] for e in kept] == [False, False]
 
 
 @pytest.mark.asyncio
 async def test_only_a_paired_session_reports_and_only_for_itself(kept):
     sess = _session()
+    sess.token_authenticated = False
     frame = {"type": "problem_report", "satellite_id": "kitchen",
              "events": [{"code": "no_reply"}]}
     await sess._on_control(dict(frame))
@@ -411,13 +520,19 @@ async def test_only_a_paired_session_reports_and_only_for_itself(kept):
     assert "problem_report" not in sess._ready_features()
     sess.token_authenticated = True
     assert "problem_report" in sess._ready_features()
-    await sess._on_control(dict(frame))
-    assert [(e["satellite_id"], e["reason"]) for e in kept] == [("office", "no_reply")]
+    taken: list[tuple] = []
+    link_history.start_report, real = (
+        lambda app, sid, events, **kw: taken.append((sid, events))), link_history.start_report
+    try:
+        await sess._on_control(dict(frame))
+    finally:
+        link_history.start_report = real
+    assert taken == [("office", [{"code": "no_reply"}])]
 
 
 @requires_db
 @pytest.mark.asyncio
-async def test_a_refusal_is_the_headline_only_when_there_is_nothing_else(db_session):
+async def test_unverified_entries_are_the_headline_only_when_alone(db_session):
     await _house("den")
     app = _app()
     link_history.record(app, "den", kind="error", reason="pairing_rejected",
@@ -425,12 +540,77 @@ async def test_a_refusal_is_the_headline_only_when_there_is_nothing_else(db_sess
     await link_history.drain(app, 30)
     first = (await _history("den"))["last_problem"]
     assert first["label"].endswith("while connecting (unverified device)")
-    link_history.record_report(app, "den", [
-        {"code": "no_reply", "at": datetime.now(timezone.utc).timestamp() - 3600}])
-    await link_history.drain(app, 30)
+    assert await link_history.take_report(app, "den", [
+        {"id": 7, "code": "no_reply", "at": time.time() - 3600}]) == [7]
     got = await _history("den")
     assert got["last_problem"]["label"] == "the house didn't answer in time"
     assert got["errors"][0]["reason"] == "pairing_rejected"
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_session_without_a_key_cannot_push_out_verified_rows(db_session, monkeypatch):
+    monkeypatch.setattr(link_history, "REFUSAL_GAP_S", 0.0)
+    await _house("den")
+    app = _app()
+    link_history.note_close(app, "den", 1006)
+    link_history.record(app, "den", kind="error", reason="chat_failed", after_ready=True)
+    await link_history.drain(app, 30)
+    for _ in range(40):
+        link_history.record(app, "den", kind="error", reason="invalid_json",
+                            after_ready=False, connected_since=time.monotonic())
+        link_history.note_close(app, "den", 1000, verified=False)
+        await link_history.drain(app, 30)
+    got = await _history("den")
+    assert got["last_problem"]["reason"] == "chat_failed"
+    loose = [e for e in got["errors"] if e["unverified"]]
+    assert len(loose) == 1 and loose[0]["label"].endswith(" (unverified device)")
+    assert any(not c["unverified"] for c in got["closes"])
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_report_sent_again_is_stored_once_and_a_wrong_clock_is_said(db_session):
+    await _house("den")
+    app = _app()
+    events = [{"id": 1, "code": "no_reply", "at": time.time() - 30},
+              {"id": 2, "code": "startup_failed", "at": 0}]
+    for _ in range(3):
+        assert await link_history.take_report(app, "den", events) == [1, 2]
+    errors = (await _history("den"))["errors"]
+    assert sorted(e["reason"] for e in errors) == ["no_reply", "startup_failed"]
+    failed = next(e for e in errors if e["reason"] == "startup_failed")
+    assert "clock was wrong" in failed["label"]
+    assert await link_history.take_report(app, "made-up", events) == []
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_names_the_house_has_are_read(db_session):
+    await _house("den")
+    app = _app()
+    await link_history.load_known(app)
+    assert app.state.link_history_known == {"den"}
+
+
+def test_the_admin_read_does_not_wait_for_the_queue(monkeypatch):
+    from domovoi import main
+
+    async def _drain(*a, **kw):
+        raise AssertionError("the read waited on the write queue")
+
+    async def _history(s, sid):
+        return {"satellite_id": sid}
+
+    @contextlib.asynccontextmanager
+    async def _scope():
+        yield None
+
+    monkeypatch.setattr(link_history, "drain", _drain)
+    monkeypatch.setattr(link_history, "history", _history)
+    monkeypatch.setattr(main, "session_scope", _scope)
+    got = asyncio.run(main.admin_satellite_problems("den"))
+    assert got["satellite_id"] == "den" and "unknown_attempts" in got
 
 
 def test_refusals_are_written_one_at_a_time_and_keep_their_places(monkeypatch):
@@ -448,6 +628,8 @@ def test_refusals_are_written_one_at_a_time_and_keep_their_places(monkeypatch):
         return False
 
     monkeypatch.setattr(link_history, "_store", _store)
+
+    monkeypatch.setattr(link_history, "load_known", _no_names)
 
     async def scenario():
         app = _app()
@@ -500,6 +682,117 @@ def test_a_burst_keeps_the_newest_twenty_of_each(monkeypatch, sent):
     assert [c for s, k, c in written if (s, k) == ("den", "close")] == newest
     assert len([1 for s, k, _ in written if (s, k) == ("den", "error")]) == 20
     assert ("office", "close", 1006) in written
+
+
+def test_a_close_without_a_key_does_not_replace_the_last_disconnect():
+    app = _app()
+    link_history.note_close(app, "den", 1006)
+    link_history.note_close(app, "den", 1000, verified=False)
+    assert link_history.last_close(app, "den")["code"] == 1006
+
+
+@pytest.mark.asyncio
+async def test_a_loud_room_is_noted_once_a_minute(kept, monkeypatch):
+    async def _nothing(self):
+        pass
+
+    monkeypatch.setattr(StreamSession, "_respond_noisy_capture", _nothing)
+    sess = _session()
+    for _ in range(5):
+        await sess._on_control({"type": "noisy_capture"})
+    assert [e["reason"] for e in kept] == ["too_loud"]
+
+
+def test_older_events_do_not_push_a_newer_one_out_of_the_queue(monkeypatch):
+    written: list[str] = []
+
+    async def _store(event):
+        written.append(event["reason"])
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "load_known", _no_names)
+
+    async def scenario():
+        app = _app()
+        link_history.record(app, "den", kind="error", reason="speech_failed",
+                            after_ready=True)
+        old = datetime.now(timezone.utc) - timedelta(days=1)
+        for _ in range(25):
+            link_history.record(app, "den", kind="error", reason="no_reply",
+                                after_ready=True, at=old)
+        await link_history.drain(app, 10)
+
+    asyncio.run(scenario())
+    assert len(written) == link_history.KEEP and written.count("speech_failed") == 1
+
+
+def test_made_up_names_at_ready_never_crowd_out_a_satellite_the_house_has(monkeypatch):
+    written: set[str] = set()
+
+    async def _store(event):
+        written.add(event["satellite_id"])
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "load_known", _no_names)
+    monkeypatch.setattr(link_history, "MAX_QUEUES", 5)
+
+    async def scenario():
+        app = _app()
+        app.state.link_history_known = {"den", "office"}
+
+        def fail(sid):
+            link_history.record(app, sid, kind="error", reason="chat_failed",
+                                after_ready=True)
+
+        fail("office")
+        for n in range(50):
+            fail(f"made-up-{n}")
+        fail("den")
+        assert len(app.state.link_history_queues) <= 5 + 2
+        await link_history.drain(app, 10)
+
+    asyncio.run(scenario())
+    assert {"den", "office", "made-up-49"} <= written
+    assert "made-up-0" not in written
+
+
+@pytest.mark.parametrize("failures, stored", [(1, 1), (2, 0)])
+def test_a_failed_write_is_tried_once_more(monkeypatch, caplog, failures, stored):
+    tries: list[int] = []
+    done: list[int] = []
+
+    async def _store(event):
+        tries.append(1)
+        if len(tries) <= failures:
+            raise OSError("database gone")
+        done.append(1)
+        return True
+
+    monkeypatch.setattr(link_history, "_store", _store)
+    monkeypatch.setattr(link_history, "load_known", _no_names)
+    monkeypatch.setattr(link_history, "RETRY_AFTER_S", 0.0)
+    monkeypatch.setattr(link_history, "_warned_at", float("-inf"))
+
+    async def scenario():
+        app = _app()
+        link_history.record(app, "den", kind="error", reason="chat_failed",
+                            after_ready=True)
+        await link_history.drain(app, 10)
+
+    caplog.set_level(logging.WARNING, logger=link_history.log.name)
+    asyncio.run(scenario())
+    assert (len(tries), len(done)) == (2, stored)
+    assert ("not kept" in caplog.text) is (stored == 0)
+
+
+def test_a_failing_close_record_never_stops_the_teardown(monkeypatch):
+    def _boom(*a, **kw):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(link_history, "note_close", _boom)
+    _session()._note_close(1006)
 
 
 def test_drain_with_nothing_waiting_returns():

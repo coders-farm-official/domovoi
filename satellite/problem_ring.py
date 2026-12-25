@@ -2,9 +2,11 @@
 
 Some of the ring's red states are the satellite's own (the room too loud,
 no reply in time, no server at the wake word, a start that failed). Each is
-kept here as a time and a code from a closed list, nothing else, and sent to
-the next house that lists ``problem_report`` in ``ready.features``. The
-house shows them with the rest of the satellite's history.
+kept here as a time, a code from a closed list and a random id, nothing
+else, and sent to the next house that lists ``problem_report`` in
+``ready.features``. An entry stays until the house says it has it
+(``problem_ack``). The house shows them with the rest of the satellite's
+history.
 
 At most :data:`KEEP` entries in ``~/.domovoi/problems.json``. Nothing here
 raises: a diagnostic must not stop what it describes.
@@ -15,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -46,9 +49,10 @@ def _read(path: Path) -> list[dict]:
         return []
     if not isinstance(entries, list):
         return []
-    return [{"at": e["at"], "code": e["code"]} for e in entries
+    return [{"id": e["id"], "at": e["at"], "code": e["code"]} for e in entries
             if isinstance(e, dict) and e.get("code") in CODES
-            and isinstance(e.get("at"), (int, float))][-KEEP:]
+            and isinstance(e.get("at"), (int, float))
+            and isinstance(e.get("id"), int)][-KEEP:]
 
 
 def _write(path: Path, entries: list[dict]) -> None:
@@ -68,29 +72,28 @@ def add(path: Path, code: str, *, now: float | None = None) -> None:
             if entries and entries[-1]["code"] == code and at - entries[-1]["at"] < SAME_AGAIN_SEC:
                 entries[-1]["at"] = at
             else:
-                entries.append({"at": at, "code": code})
+                entries.append({"id": secrets.randbits(48), "at": at, "code": code})
             _write(path, entries)
     except Exception as e:  # noqa: BLE001
         log.debug("problem not kept: %s", e)
 
 
-def take(path: Path) -> list[dict]:
-    """Everything kept, removed from the card."""
+def pending(path: Path) -> list[dict]:
+    """Everything kept. It stays until :func:`remove`."""
+    with _lock:
+        return _read(path)
+
+
+def remove(path: Path, ids: object) -> None:
+    """Forget the entries the house says it has."""
+    if not isinstance(ids, list):
+        return
+    gone = {i for i in ids if isinstance(i, int)}
     try:
         with _lock:
             entries = _read(path)
-            if entries:
-                path.unlink()
-            return entries
+            left = [e for e in entries if e["id"] not in gone]
+            if len(left) != len(entries):
+                _write(path, left)
     except Exception as e:  # noqa: BLE001
-        log.debug("problems not read: %s", e)
-        return []
-
-
-def put_back(path: Path, entries: list[dict]) -> None:
-    """What could not be sent, ahead of anything recorded meanwhile."""
-    try:
-        with _lock:
-            _write(path, entries + _read(path))
-    except Exception as e:  # noqa: BLE001
-        log.debug("problems not put back: %s", e)
+        log.debug("problems not removed: %s", e)

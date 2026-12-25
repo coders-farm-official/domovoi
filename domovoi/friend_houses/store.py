@@ -598,7 +598,7 @@ async def delete_request(s: AsyncSession, request_id: str, *, states: tuple[str,
 
 
 async def delete_requests_for(s: AsyncSession, house_key: bytes, direction: str | None = None, *,
-                              keep: str | None = None) -> int:
+                              keep: str | None = None, only: tuple[str, ...] | None = None) -> int:
     """Every request to or from one house (or one direction of them), except
     the one with id ``keep``."""
     q = "DELETE FROM friend_houses_requests WHERE house_key = :h"
@@ -609,6 +609,9 @@ async def delete_requests_for(s: AsyncSession, house_key: bytes, direction: str 
     if keep is not None:
         q += " AND id <> :keep"
         params["keep"] = keep
+    if only is not None:  # only requests in these states
+        q += " AND state = ANY(:only)"
+        params["only"] = list(only)
     res = await s.execute(text(q), params)
     return int(res.rowcount or 0)
 

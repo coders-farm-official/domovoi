@@ -37,6 +37,7 @@ from domovoi.tests.conftest import requires_db
 from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F401  (autouse)
 from domovoi.tests.test_friend_houses_shards import (  # noqa: F401  (fixtures and helpers)
     EPOCH, ONIONS, _hello_files, dbhouse, dials)
+from domovoi.tests.waiting import Served
 
 
 @pytest.fixture
@@ -336,8 +337,11 @@ async def _moving_listener(tmp_path, us, friend, *, v2=False, pq_ok=False, movin
         entry["shard"] = moving_to
     (folder / fl.FRIENDS_FILE).write_text(json.dumps({friend.session_key.hex(): entry}))
     state = fl.State(folder, us, pq_ok=pq_ok)
-    servers = {n: await asyncio.start_server(lambda r, w, k=n: fl.handle(r, w, state, k), "127.0.0.1", 0)
-               for n in ONIONS}
+    servers = {}
+    for n in ONIONS:
+        counted = Served(lambda r, w, k=n: fl.handle(r, w, state, k))
+        servers[n] = await asyncio.start_server(counted, "127.0.0.1", 0)
+        servers[n].counted = counted
     return state, servers
 
 
@@ -789,14 +793,15 @@ async def test_blocking_a_friend_mid_move_frees_both_addresses_and_renews_both(m
 
     from domovoi.friend_houses import shares
 
-    fake = SimpleNamespace(move_to_new_address=move, reconcile=nothing, apply_soon=nothing)
+    fake = SimpleNamespace(move_to_new_address=move, reconcile=nothing, apply_soon=nothing,
+                           tor_wanted=lambda: True, shard_onions=lambda: {0: b"x", 1: b"y"})
     monkeypatch.setattr(blocking, "_service", lambda: fake)
     async def no_shares(*a, **k):
         return []
 
     monkeypatch.setattr(shares, "end_for_removal", no_shares)
     await blocking.block("f1")
-    assert moved == [(1, (0,))]                  # BOTH of its addresses get a new onion
+    assert [{n, *also} for n, also in moved] == [{0, 1}]  # BOTH of its addresses get a new onion
     flags = {i: (await _row(i))["announce"] for i in ("f2", "f3")}
     assert flags == {"f2": False, "f3": True}    # the friends on the address it left are told; shard 2's are not
     async with fr._db() as s:
@@ -1304,17 +1309,17 @@ async def test_a_friend_calling_often_is_one_connected_a_minute_per_address(tmp_
         for _ in range(3):
             sess = await _call(servers, 0, us, them)
             await sess.close()
-        await asyncio.sleep(0.1)
+        await servers[0].counted.done(3)
         assert [e for e in events if e[0] == "connected"] == [("connected", "0")]
         sess = await _call(servers, 1, us, them)        # another address: its own minute
         await sess.close()
-        await asyncio.sleep(0.1)
+        await servers[1].counted.done(1)
         assert [e for e in events if e[0] == "connected"] == [("connected", "0"), ("connected", "1")]
         key = next(iter(state._connected_at))            # a minute later: told again
         state._connected_at[key] -= fl.CONNECTED_EVERY_SEC + 1
         sess = await _call(servers, key[1], us, them)
         await sess.close()
-        await asyncio.sleep(0.1)
+        await servers[key[1]].counted.done(4 if key[1] == 0 else 2)
         assert len([e for e in events if e[0] == "connected"]) == 3
     finally:
         await _close(servers)

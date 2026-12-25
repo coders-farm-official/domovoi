@@ -17,6 +17,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   an older server) goes back to listening by itself and notes it under the
   room's **Last problem**. A satellite gets this with **Upgrade satellite**.
 
+* **The server tells the phone apps what it can do,** so an app can hide <!-- manual: none (nothing to see; used by the apps) -->
+  what an older house can't answer instead of guessing from the version
+  number. A signed-in app can also read which commit and update channel the
+  house runs.
 * **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
   satellite, **Controls**: an admin sees **Last problem** (when, and in plain
   words what the server told it went wrong), with earlier problems and
@@ -48,10 +52,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   admin dismisses it. Turning things on still needs the save.
 * **The memory extractor switch** (Settings → Advanced → Workers) applies at <!-- manual: notes -->
   once; it used to need a restart.
+* **A friend who never finished connecting is dropped after two weeks away.** <!-- manual: talk -->
+  If their house hasn't confirmed the friendship and can't be found for more
+  than 14 days while yours is working, it comes off your friends with a note.
+  You can simply ask them again when they're back, with a new friend file.
+
 * **Friendships that were never completed are cleared up.** If you accept a <!-- manual: talk -->
   request the other house has since taken back, or that expired, your house
-  notices it can't deliver the answer (3 days if refused, 14 if their house is
-  silent), takes them off your friends and says why. Declining a second request
+  notices (their house no longer lets yours in on 3 different days, or there
+  is no trace of it on 14, counting only days your house was on and its
+  connection worked), takes them off your friends and says why. A new request from them is never removed by this,
+  or by an old "removed you" message that arrives late. Declining a second request
   from a house you accepted but never heard from removes them too. **Block**
   always works at once, and a removal that fails leaves your shares with that
   house as they were. Two houses can still disagree if the other one runs an

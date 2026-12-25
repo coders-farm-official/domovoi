@@ -5331,7 +5331,8 @@ async def admin_friend_houses_status() -> dict[str, Any]:
     out["shares_unread"] = await fh_shares.unread()
     out["invite_days"] = await friending.invite_days_default()
     out["changes"] = await friending.recent_changes()  # new friends, shared lists (R6 FH-8)
-    out["notice"] = await friending.notice()  # e.g. a friend file closed after failed tries
+    out["notices"] = await friending.notices()  # e.g. a friend file closed after failed tries
+    out["notice"] = out["notices"][0] if out["notices"] else None  # the newest (the apps)
     out["limits"] = {"min_days": friending.MIN_DAYS, "max_days": friending.MAX_DAYS,
                      "max_open_files": friending.MAX_OPEN_INVITES,
                      **await friending.max_friends_view()}
@@ -8298,9 +8299,12 @@ async def admin_satellite_problems(satellite_id: str) -> dict[str, Any]:
     (domovoi/link_history.py). Admin."""
     from domovoi import link_history
 
-    await link_history.drain(app)
+    # What is still queued shows on the next read: a flood of refusals
+    # must not hold this one up.
     async with session_scope() as s:
-        return await link_history.history(s, satellite_id)
+        got = await link_history.history(s, satellite_id)
+    got["unknown_attempts"] = link_history.unknown_attempts(app)
+    return got
 
 
 @app.post("/v1/admin/rooms", dependencies=[Depends(require_admin_mutation)])
