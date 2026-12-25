@@ -916,6 +916,14 @@ const _laController = (hooks) => {
     }).finally(() => { beating = 0; });
   };
 
+  /* How far what is heard here runs behind the stream, in seconds: what
+   * this browser has received and not yet played. null: it can't say. */
+  const behindSec = () => {
+    if (!el || !el.buffered || !el.buffered.length) return null;
+    const behind = el.buffered.end(el.buffered.length - 1) - el.currentTime;
+    return behind >= 0 && behind < 30 ? behind : null;
+  };
+
   /* The bar's song and progress, and the room's play / pause, as the
    * room's card shows them. */
   const readRoom = () => {
@@ -928,7 +936,16 @@ const _laController = (hooks) => {
       if (!np) return;
       // Stopped: the house says so, and why, on the heartbeat.
       if (np.state !== 'play' && np.state !== 'pause') { beat(); return; }
+      // What the lyrics follow: the room's clock as heard HERE. A paused
+      // room has nothing left on the way.
+      const behind = np.state === 'play' ? behindSec() : 0;
       patch({
+        np: {
+          room_id: host, track_id: np.track_id == null ? null : np.track_id, state: np.state,
+          elapsed_sec: (Number(np.elapsed_sec) || 0) - (behind || 0),
+          duration_sec: (np.song && np.song.duration_sec) || null, readAt: _roomClock(),
+        },
+        measured: behind != null,
         state: np.state,
         title: (np.song && np.song.title) || null,
         artist: (np.song && np.song.artist) || null,
@@ -1000,7 +1017,7 @@ const _laController = (hooks) => {
       set({
         phase: 'on', room, name: name || room, host: a.host_room || room, url,
         state: a.state || 'play', listeners: a.listeners || [],
-        title: null, artist: null, elapsedSec: 0, durationSec: 0, trackId: null,
+        title: null, artist: null, elapsedSec: 0, durationSec: 0, trackId: null, np: null, measured: false,
         reconnecting: false, needsTap: false, volumeSettable: settable,
       });
       open(url);
@@ -1095,7 +1112,7 @@ const ListenAlongButton = ({ np, name = null, className = '' }) => {
 /* The docked bar while listening along: what it is, the room's song,
  * previous / pause / next (they act on the room, as on the phones), this
  * browser's volume, and Leave. */
-const ListenAlongBar = ({ p }) => {
+const ListenAlongBar = ({ p, lyrics = false, showLyrics = false, onLyrics = null }) => {
   const l = p.listening;
   const joining = l.phase === 'joining';
   const what = joining ? `Joining ${l.name}…`
@@ -1145,6 +1162,11 @@ const ListenAlongBar = ({ p }) => {
         </div>
       </div>
       <div className="mp-side">
+        {/* At every width: there is no expanded player while listening. */}
+        {lyrics && (
+          <IconButton name="mic-vocal" title="lyrics" aria-label="lyrics" aria-pressed={showLyrics}
+                      onClick={onLyrics} style={showLyrics ? { color: 'var(--brand-ink)' } : undefined}/>
+        )}
         <div className="mp-side-desk mp-desk">
           <div className="mp-vol">
             <IconButton name={p.muted || p.volume === 0 ? 'volume-x' : 'volume-2'} onClick={p.toggleMute}
@@ -2942,7 +2964,7 @@ const MiniPlayer = () => {
   // The library song whose lyrics the bar offers (lyrics.jsx, loaded after
   // this file); none for radio, podcasts, audiobooks and plugin streams. A
   // lyrics.jsx that failed to load must not take the player down with it.
-  const lyrId = hasItem && typeof lyricsTrackIdFor === 'function' ? lyricsTrackIdFor(p) : null;
+  const lyrId = (hasItem || listening) && typeof lyricsTrackIdFor === 'function' ? lyricsTrackIdFor(p) : null;
   // Read the song's lyrics as it starts — one quiet read, shared with every
   // lyrics surface (useLyrics): the float and the sheet open on them at
   // once, and a viewer the server refuses loses the button as the song
@@ -3111,7 +3133,24 @@ const MiniPlayer = () => {
     });
   }, [panelOpen]);
 
-  if (p.listening) return (<>{toastNode}<ListenAlongBar p={p}/></>);
+  if (p.listening) {
+    const l = p.listening;
+    return (
+      <>
+        {showLyrics && lyrId != null && typeof LyricsFloat === 'function' && (
+          // The room's song at the moment it is heard here. A measured delay
+          // has its own nudge; else the room's clock and the room's nudge.
+          <LyricsFloat trackId={lyrId}
+                       follow={{ kind: 'room', roomId: l.host, np: l.np,
+                                 nudgeKey: l.measured ? `listening:${l.host}` : l.host }}
+                       onClose={() => setShowLyrics(false)}/>
+        )}
+        {toastNode}
+        <ListenAlongBar p={p} lyrics={lyrId != null && typeof LyricsFloat === 'function'}
+                        showLyrics={showLyrics} onLyrics={() => setShowLyrics((v) => !v)}/>
+      </>
+    );
+  }
   if (!hasItem) return toastNode || null;
   const it = p.current;
   const dur = p.durationSec || it.durationSec || 0;

@@ -612,7 +612,9 @@ Your music library, on the server, played in any room or in the browser.
   keeps playing. The player's **play on** list offers it too (picking
   **This browser** there moves your own queue, not the room's music). The
   bar says which room. Its previous, pause and next act on the room, so
-  everyone there hears them; the volume is this browser's own; **Leave**
+  everyone there hears them; the volume is this browser's own; the
+  microphone button shows the room's lyrics, timed to what you hear, with a
+  **timing** nudge; **Leave**
   stops it here only. A headset or keyboard pause key also just leaves. It
   needs a paired or signed-in browser, and isn't offered over https.
 - When Domovoi only half hears a request to play something, it asks

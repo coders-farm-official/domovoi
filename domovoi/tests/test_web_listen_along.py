@@ -207,6 +207,25 @@ SCENARIOS = {
         "W().__releasePost(); await step(); await step();"
         "return { room: L() && L().room, src: la().src };",
     ),
+    "lyrics_follow_what_is_heard": _scenario(
+        # 2 s received and not yet heard: the room's 40 s is 38 s here.
+        "await start(); la().span = [10, true]; la().currentTime = 8;"
+        "h.api['GET /api/music/now-playing'] = [{ room_id: 'kitchen', state: 'play', track_id: 7,"
+        "  elapsed_sec: 40, song: { title: 'Song one', duration_sec: 200 } }];"
+        "await tick(); const first = { np: L().np, measured: L().measured };"
+        "h.api['GET /api/music/now-playing'][0].state = 'pause'; await tick();"
+        "const paused = L().np.elapsed_sec;"
+        "la().span = null; h.api['GET /api/music/now-playing'][0].state = 'play'; await tick();"
+        "return { first, paused, unmeasured: [L().np.elapsed_sec, L().measured] };",
+    ),
+    "lyrics_of_the_rooms_song": _scenario(
+        "h.render(); const id = W().lyricsTrackIdFor;"
+        "return [id({ listening: { np: { track_id: 7 } }, target: { kind: 'browser' },"
+        "             current: { kind: 'library', trackId: 1 } }),"
+        "        id({ listening: { np: null }, target: { kind: 'browser' },"
+        "             current: { kind: 'library', trackId: 1 } })];",
+        files=FILES + ["web/static/lyrics.jsx"],
+    ),
     "a_video_ends_it": _scenario(
         "await start(); W().__on['play']({ target: { muted: true } }); await step();"
         "const muted = !!L(); W().__on['play']({ target: la() }); await step(); const own = !!L();"
@@ -311,6 +330,13 @@ SCENARIOS.update({
     "button_listening": _scenario(
         _button(listening="{ phase: 'on', room: 'kitchen', host: 'kitchen' }"),
         component="ListenAlongButton", props=_ROOM_PROPS),
+    "bar_lyrics": _scenario(
+        "h.render(); const b = h.find((el) => el.props && el.props['aria-label'] === 'lyrics');"
+        "return { there: !!b };",
+        component="ListenAlongBar",
+        props={"lyrics": True, "p": {"volume": 1, "muted": False, "listening": {
+            "phase": "on", "name": "Kitchen", "host": "kitchen", "state": "play"}}},
+    ),
     "bar": _scenario(
         "const calls = []; h.render();"
         "return { text: h.text(), buttons: h.findAll({ type: 'button' })"
@@ -419,6 +445,17 @@ def test_an_answer_about_the_room_left_changes_nothing(results):
     assert results["a_late_answer_about_the_room_left"] == {"room": "den", "src": "http://test:8002/"}
 
 
+def test_lyrics_follow_the_rooms_clock_as_heard_here(results):
+    r = results["lyrics_follow_what_is_heard"]
+    assert r["first"]["np"]["elapsed_sec"] == 38 and r["first"]["measured"] is True
+    assert r["first"]["np"]["track_id"] == 7 and r["first"]["np"]["room_id"] == "kitchen"
+    assert r["paused"] == 40 and r["unmeasured"] == [40, False]
+
+
+def test_the_lyrics_are_the_rooms_song_never_this_browsers(results):
+    assert results["lyrics_of_the_rooms_song"] == [7, None]
+
+
 def test_a_video_starting_on_the_page_ends_it(results):
     r = results["a_video_ends_it"]
     assert r == {"muted": True, "own": True, "bar": None, "paused": True}
@@ -502,6 +539,11 @@ def test_the_bar_names_the_room_and_hides_a_slider_that_could_not_work(results):
     assert "Listening along with Kitchen" in " ".join(r["text"])
     assert "stop listening along with Kitchen" in r["buttons"]
     assert r["room"] == 0
+
+
+def test_the_bar_offers_lyrics_when_the_room_has_a_library_song(results):
+    assert results["bar_lyrics"] == {"there": True}
+    assert results["bar"]["buttons"].count("lyrics") == 0
 
 
 def test_the_home_and_music_cards_carry_the_button():

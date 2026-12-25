@@ -12,7 +12,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps
-  playing. **Leave** stops it here only. Previous, pause and next in the bar
+  playing, with the room's lyrics timed to what you hear. **Leave** stops it here only. Previous, pause and next in the bar
   act on the room, as on the phones. It's for paired browsers, not guests,
   and isn't offered on a dashboard opened over https.
 

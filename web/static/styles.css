@@ -1119,6 +1119,7 @@ html.mp-docked { --player-h: 64px; }
    than half the window's height (a phone on its side is wider than 760px
    but only a few hundred pixels tall: the page must stay reachable). */
 .lyr-view { display: flex; flex-direction: column; height: min(var(--lyr-h, 240px), 50vh); min-height: 0; }
+.lyr-float { max-width: calc(100vw - 28px); }
 .lyr-float .lyr-view, .mp-panel .lyr-view { flex: 1 1 auto; height: auto; }
 .lyr-scroll {
   position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
