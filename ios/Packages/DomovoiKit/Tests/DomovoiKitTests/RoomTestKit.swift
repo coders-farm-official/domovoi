@@ -193,7 +193,7 @@ final class FakeRoomTransport: RoomSocketTransport, @unchecked Sendable {
     private let held: RoomLock<(@Sendable (FakeRoomSocket) -> Bool)?> = RoomLock(nil)
 
     /// A link that says "opened" and runs the core's script from its own
-    /// thread, and holds `open` until that is done (up to half a second):
+    /// thread, and returns from `open` as the script starts:
     /// the frames are taken before `open` has returned, as a fast URLSession
     /// can deliver them. Ignores ``bind(_:)``.
     let inline = RoomLock(false)
@@ -217,13 +217,16 @@ final class FakeRoomTransport: RoomSocketTransport, @unchecked Sendable {
         state.withLock { $0.append(s) }
         let script = onOpen.withLock { $0 }
         if inline.withLock({ $0 }) {
-            let done = DispatchSemaphore(value: 0)
+            let started = DispatchSemaphore(value: 0)
             DispatchQueue.global().async {
                 events.opened()
+                // `open` returns as the core's script starts (its frame is
+                // in flight), not when it is done: a handler that waits for
+                // the engine to store the socket must not wait for `open`.
+                started.signal()
                 script?(s)
-                done.signal()
             }
-            _ = done.wait(timeout: .now() + 0.5)
+            _ = started.wait(timeout: .now() + 0.5)
             return s
         }
         let known = held.withLock { $0 }
