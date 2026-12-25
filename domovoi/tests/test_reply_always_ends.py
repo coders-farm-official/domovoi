@@ -179,7 +179,10 @@ async def test_a_reply_that_stalls_for_good_is_ended(monkeypatch, db_session) ->
     tts = _TTS(ok=1, then="hang")
     _turn(monkeypatch, tts)
     ws = _WS()
-    await asyncio.wait_for(_session(ws)._process_utterance(PCM, trigger="wake_word"), 20)
+    sess = _session(ws)
+    # As the receive loop holds it: the turn the beat may cancel.
+    sess._response_task = asyncio.create_task(sess._process_utterance(PCM, trigger="wake_word"))
+    await asyncio.wait_for(asyncio.wait({sess._response_task}), 20)
     _ended_once(ws, interrupted=True)
     assert ws.of("reply_beat")
 
