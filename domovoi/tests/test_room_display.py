@@ -120,7 +120,6 @@ def test_the_ability_is_never_assumed_for_a_pi():
     (None, True, False),                  # a Pi
 ])
 def test_who_gets_the_room_display(supports, paired, wanted):
-    from domovoi.feature_flags import room_features
     from domovoi.streaming import CORE_FEATURES, StreamSession
 
     s = FakeSession(supports=supports, paired=paired)
