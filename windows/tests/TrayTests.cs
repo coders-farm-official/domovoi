@@ -1228,6 +1228,18 @@ static partial class Tests
             True(NetworkMode.Wrong("nat") && NetworkMode.Wrong("virtioproxy") && NetworkMode.Wrong("none"), "wrong ones");
             True(!NetworkMode.Wrong("mirrored") && !NetworkMode.Wrong(null), "right, and unknown");
         });
+        Run("network mode: only a first install is stopped, never an update of a house that ran", delegate
+        {
+            Func<string, object, Dictionary<string, object>> state = (k, v) => new Dictionary<string, object> { { k, v } };
+            True(NetworkMode.StopsSetup("nat", new Dictionary<string, object>()), "a first install");
+            True(NetworkMode.StopsSetup("nat", state("result", "failed")), "a first install tried again");
+            True(!NetworkMode.StopsSetup("nat", state("result", "ok")), "an update: the last job worked");
+            True(!NetworkMode.StopsSetup("nat", state("provisioned_once", true)), "after a failed update");
+            True(!NetworkMode.StopsSetup("nat", state("head_verified", true)), "an older state file");
+            True(!NetworkMode.StopsSetup("nat", null), "a state that can't be read");
+            True(!NetworkMode.StopsSetup("mirrored", new Dictionary<string, object>()), "mirrored");
+            True(!NetworkMode.StopsSetup(null, new Dictionary<string, object>()), "unknown");
+        });
         Run("network mode: the icon and the card helper say it instead of 'another program'", delegate
         {
             string d = TempDir("network");

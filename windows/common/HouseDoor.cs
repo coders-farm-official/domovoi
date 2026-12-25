@@ -68,7 +68,7 @@ namespace Domovoi.Windows
 
         // Where a refusal is written down (the tray's log).
         public static Action<string> Log;
-        static string lastSaid;
+        static readonly Dictionary<int, int> said = new Dictionary<int, int>();   // port: PID
 
         // Windows' table (the tests answer for it).
         public static Func<List<TcpRow>> Table = PortScan.Connections;
@@ -183,10 +183,14 @@ namespace Domovoi.Windows
         // Once per program and port, not once every five seconds.
         static void Say(int port, int pid)
         {
+            lock (said)
+            {
+                int last;
+                if (Log == null || (said.TryGetValue(port, out last) && last == pid)) return;
+                said[port] = pid;
+            }
             string line = "port " + port.ToString(CultureInfo.InvariantCulture) + " is answered by a Windows program, so nothing was sent to it: PID "
                 + pid.ToString(CultureInfo.InvariantCulture) + ", " + (ImageOf(pid) ?? "(its file can't be read)");
-            if (line == lastSaid || Log == null) return;
-            lastSaid = line;
             Log(line);
         }
 

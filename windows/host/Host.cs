@@ -244,6 +244,7 @@ namespace Domovoi.Windows.Host
             d["generation"] = job.Generation;
             d["attempt"] = job.Attempt;
             d["result"] = result;
+            if (result == "ok") d["provisioned_once"] = true;
             string why;
             if (!Store.Update(d, DateTime.UtcNow, out why)) log.Write("can't record the result: " + why);
         }
@@ -545,7 +546,11 @@ namespace Domovoi.Windows.Host
             // reach is refused; an install already there runs on, and the
             // tray says why it can't be reached.
             string mode = ReportNetworkMode();
-            if (NetworkMode.Wrong(mode) && !AlreadyProvisioned(job))
+            Dictionary<string, object> was = Store.ReadStrict();
+            // Noted before a provisioning run can overwrite the last result.
+            if (was != null && NetworkMode.RanBefore(was) && Json.Bool(was, "provisioned_once") != true)
+                UpdateState("provisioned_once", true);
+            if (NetworkMode.StopsSetup(mode, was))
             {
                 Fail(NetworkMode.Refusal(mode), null);
                 return false;

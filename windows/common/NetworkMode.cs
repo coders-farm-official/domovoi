@@ -24,6 +24,22 @@ namespace Domovoi.Windows
         public const string Problem = "Domovoi's Linux side isn't using the network mode it needs";
         public const string WhatToDo = "Update Windows and WSL, then restart this PC.";
 
+        // Whether this PC's Domovoi has been up before, from DomovoiHost's
+        // state: the current job's result alone isn't enough (an update is
+        // a new job, and a failed one overwrites it).
+        public static bool RanBefore(Dictionary<string, object> state)
+        {
+            return Json.Bool(state, "provisioned_once") == true || Json.Str(state, "result") == "ok" || Json.Bool(state, "head_verified") == true;
+        }
+
+        // Setup is stopped only for a first install in a wrong mode: never an
+        // update or a repair of a house that is there, and never on a state
+        // that can't be read (null).
+        public static bool StopsSetup(string mode, Dictionary<string, object> state)
+        {
+            return Wrong(mode) && state != null && !RanBefore(state);
+        }
+
         // What Setup's failure page says for a first install.
         public static string Refusal(string mode)
         {

@@ -6,6 +6,12 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **Windows: the dashboard on the server PC now opens at
+  `http://127.0.0.1:6369`**, not `localhost`. A browser there keeps the two
+  apart, so sign in (or pair the browser) once more. The tray icon also says
+  when WSL isn't in the network mode Domovoi needs, and no longer sends the
+  admin password to anything but Domovoi.
+
 * **"Play the song that goes …" can now find songs your library's lyrics
   don't have.** When nothing matches, the house's own AI model guesses up to
   three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a
