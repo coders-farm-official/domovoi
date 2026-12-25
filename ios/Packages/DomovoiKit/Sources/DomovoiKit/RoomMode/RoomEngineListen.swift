@@ -331,6 +331,12 @@ extension RoomEngine {
                 if canCancel && (n == RoomMic.mutedRead || muted) { reason = WakeClaim.muted }
                 break
             }
+            // Muted since the read: no audio frame follows the mute (the
+            // stream says why it stopped, as for a mute at the read).
+            if muted {
+                if canCancel { reason = WakeClaim.muted }
+                break
+            }
             noteFrame()
             if !sendAudio(l.frame, n) { break }
             let speech = (try? ears.isSpeech(l.slice(n))) ?? false
@@ -579,6 +585,8 @@ extension RoomEngine {
             let speech = try ears.isSpeech(l.slice(n))
             let step = m.onFrame(isSpeech: speech)
             if step.resumeBefore { send(m.resumePayload(frame: step.resumeFrame, clock: clock())) }
+            // Muted since the read: this frame is not sent (a cancel is).
+            if step.sendAudio && muted { return cancelledByMute() }
             if step.sendAudio && !sendAudio(l.frame, n) {
                 shared.withLock { $0.captureUtt = nil }
                 return .dropped
@@ -651,6 +659,8 @@ extension RoomEngine {
         // No call audio, and no call wake, before the core's `ready`.
         guard ready else { return nil }
         if phase != .call { setPhase(.call) }
+        // Muted since the read: no call audio follows the mute.
+        if muted { return nil }
         update { if !$0.micLive { $0.micLive = true } }
         sendAudio(l.frame, n)
         guard let ears = l.ears, let scores = try ears.wakeScores(l.slice(n)) else { return nil }

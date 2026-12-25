@@ -277,8 +277,10 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         waitFor("quiet_end") { socket.first("quiet_end") != nil }
         let end = try XCTUnwrap(socket.first("quiet_end"))
         XCTAssertEqual(.string("stopped"), end["reason"])
-        let frames = try XCTUnwrap(end["frames"]).intValue
-        XCTAssertTrue((10...11).contains(frames), "no more than the frame the mic had in hand: \(frames)")
+        // The frame the mic handed over after the mute is not sent: exactly
+        // the ten before it.
+        XCTAssertEqual(.int(10), end["frames"])
+        XCTAssertEqual(10, socket.binaries)
         waitFor("mic chip off") { !r.engine.status.micLive }
         XCTAssertNil(socket.first("utterance_start"))
     }

@@ -485,8 +485,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     }
 
     public func setMuted(_ on: Bool) {
-        // Muted first: no audio frame can follow the cancel that tells the
-        // house of it.
+        // Muted first: the listening thread asks before every audio frame
+        // it sends (quiet stream, drop-in relay, capture), so no audio frame
+        // follows the cancel that tells the house of it.
         shared.withLock { $0.muted = on }
         store.setMuted(on)
         if on { muteQuietStream() }
