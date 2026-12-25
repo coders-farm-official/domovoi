@@ -2401,6 +2401,10 @@ and why it last dropped off.
 - One wake word is one turn: the first satellite to hear it answers, the
   others stay quiet, and Domovoi transcribes the microphone that heard you
   best.
+- Mute that satellite while you're still talking and another one that
+  heard you takes over. Mute is per device: the others keep listening.
+  Muting a moment after the wake word works; later on, only one spare is
+  kept, so muting that one too ends the turn with no answer.
 - Music, answers, timers, alarms and announcements play from every
   speaker in the room at the same moment. The speakers tune themselves
   with a short chirp when a satellite joins the room (never in quiet
@@ -2722,6 +2726,9 @@ are personal.
 - A room that nearly recognized you may ask once, after answering, "By
   the way, was that you, Sarah?". Say yes and that room learns your
   voice; say no and it won't ask again that day.
+- Domovoi doesn't learn a voice through another room's microphone (rooms
+  that hear each other). It still knows who's talking; to introduce
+  yourself or teach a room, speak near a satellite in that room.
 - [Settings → Household → People](#settings/people) shows everyone, when they were last heard, and their
   memories.
 - *(admin)* **rename**, **forget person**, or delete one wrong voice
