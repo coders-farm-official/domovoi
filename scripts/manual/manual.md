@@ -2414,7 +2414,7 @@ same rooms.
 
 - *offline*: power and Wi-Fi first. If **every** satellite says *can't
   connect*, see [Restarting](#node:restart).
-- A satellite's light stays **solid red**: a call or drop-in is on in that
+- A satellite's light stays **solid red**: usually a call or drop-in is on in that
   room (a grown-up listening in on a kids' room shows it too). That isn't a
   fault; it goes out when the call ends. If there is no call, the satellite
   couldn't start: check its microphone is plugged in and restart it.

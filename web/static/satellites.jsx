@@ -3146,7 +3146,7 @@ const SatDeviceView = ({ sat, room, roomRow, sats, fire, refresh, onBack, onClos
               <>
                 <div className="label">red light</div>
                 <div className="sat-red-light">
-                  A red light that stays solid means a call or drop-in is on in this room, not a fault.
+                  A red light that stays solid usually means a call or drop-in is on in this room, not a fault.
                   If none is, the satellite couldn't start: check its microphone and restart it.
                 </div>
               </>
