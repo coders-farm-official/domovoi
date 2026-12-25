@@ -57,6 +57,7 @@ from typing import Any, Awaitable, Callable, Protocol
 
 from sqlalchemy import text
 
+from domovoi import model_place
 from domovoi import llm_endpoint
 from domovoi import ai_features, doc_sandbox
 from domovoi.config import settings
@@ -113,7 +114,7 @@ class RealVision:
 
         model = llm_endpoint.model("vision").strip()
         # A scanned page is the household's paper: home only.
-        if not model or not await asyncio.to_thread(llm_endpoint.server_is_home):
+        if not model or not await asyncio.to_thread(model_place.library_ok, "vision"):
             raise VisionUnavailable()
         msgs = [{"role": "system", "content": letter.TRANSCRIBE_SYSTEM},
                 {"role": "user", "content": letter.TRANSCRIBE_QUESTION,
@@ -171,7 +172,7 @@ OcrFn = Callable[..., Awaitable[ocr.PageOcr]]
 def vision_allowed() -> bool:
     """The picture model may be asked: AI features on and a vision model set."""
     return (not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
-            and llm_endpoint.server_is_home())
+            and model_place.library_ok("vision"))
 
 
 def can_read() -> bool:

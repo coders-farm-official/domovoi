@@ -943,7 +943,9 @@ Ollama model choices are as you left them.
   drop-ins, announcements, chat mode, printing, documents, saving or
   forgetting memories, settings, or any add-on's tools: say the usual phrases
   for those. The same holds for an Ollama on another computer
-  (`ollama_url`). No model, this computer's included, starts a drop-in or
+  (`ollama_url`) and for Ollama cloud models. It can't add to a list shared
+  with a friend's house, and the room doesn't listen for an answer to a
+  question it leads to. No model, this computer's included, starts a drop-in or
   chat mode: only your words matching the direct phrases, or a tap.
 * **Still on Ollama:** add-ons (plugins) that use a model, and chat voice
   mode.

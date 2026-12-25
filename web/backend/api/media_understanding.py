@@ -50,7 +50,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import text
 
-from domovoi import llm_endpoint
+from domovoi import model_place
 from domovoi.admin_auth import require_admin_mutation, require_device_read
 from domovoi.media_understanding import catalog, geocode, switches
 from domovoi.media_understanding import faces as face_data
@@ -120,11 +120,12 @@ async def get_state() -> dict[str, Any]:
         places_state = await geocode.read_state(s)
         libraries = await _libraries(s)
     est = estimate(prog["photos"]["left"], prog["videos"]["left"], prog["benchmark"])
-    home = await asyncio.to_thread(llm_endpoint.server_is_home)
+    home = await asyncio.to_thread(
+        lambda: model_place.library_ok("vision") and model_place.library_ok("qa"))
     return {
         # Said on the card: what the chosen model server is not given.
         "not_sent": None if home else (
-            "The AI server you chose isn't on your home network, so Domovoi doesn't send it your "
+            "The AI model you chose isn't one in your home, so Domovoi doesn't send it your "
             "photos or videos: picture descriptions and video summaries are skipped."
         ),
         "settings": {k: sw[k] for k in ("enabled", "faces", "places", "paused", "run_now",

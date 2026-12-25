@@ -13,21 +13,15 @@ when a call it returns is about to run:
   add-on (plugin) tool. It is someone else's program: it can return any call
   it likes for any words.
 
-"This computer" (:func:`this_computer`) is decided from the address as
-written, with no lookup: ``localhost`` and loopback addresses, an address
-this computer itself has, its own host name, and the names a container or
-virtual machine uses for the computer it runs on (``host.docker.internal``,
-``host.lima.internal``: the Mac install).
+Which model is "remote" is :func:`domovoi.model_place.is_remote`'s answer
+and nobody else's.
 """
 
 from __future__ import annotations
 
 import copy
-import ipaddress
-import socket
+import re
 from typing import Any
-
-from domovoi import llm_endpoint
 
 #: Tools that open a room's microphone: never a model's to start.
 MIC_TOOLS = frozenset({"dropin", "chat_mode"})
@@ -55,63 +49,6 @@ _REMOTE_BANNED_ARGS: dict[str, frozenset[str]] = {
     "news": frozenset({"subject", "fetch"}),
     "music": frozenset({"lyrics"}),
 }
-
-_HOST_NAMES = frozenset({"", "localhost", "host.docker.internal", "host.lima.internal", "0.0.0.0"})
-
-
-def this_computer(host: str) -> bool:
-    """Whether ``host``, as written in an address, is this computer."""
-    host = str(host or "").strip().lower().strip("[]").rstrip(".")
-    if host in _HOST_NAMES or host.endswith(".localhost"):
-        return True
-    try:
-        address = ipaddress.ip_address(host.split("%")[0])
-    except ValueError:
-        name = socket.gethostname().lower()
-        return bool(name) and host in (name, f"{name}.local")
-    if address.is_loopback or address.is_unspecified:
-        return True
-    # Only an address of this computer's own can be bound.
-    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
-    try:
-        with socket.socket(family, socket.SOCK_DGRAM) as probe:
-            probe.bind((str(address), 0))
-        return True
-    except OSError:
-        return False
-
-
-def _cloud(model: object) -> bool:
-    return str(model or "").strip().lower().endswith(("-cloud", ":cloud"))
-
-
-def _ollama_elsewhere(url: str) -> bool:
-    # "nas:11434" is another computer too: the address needs no http://.
-    host = llm_endpoint.host_of(url)
-    return host is None or not this_computer(host)
-
-
-def remote() -> bool:
-    """Whether the model that picks tools is anything but Ollama on this
-    computer."""
-    if llm_endpoint.active():
-        return True
-    from domovoi.config import settings
-
-    return _cloud(settings.ollama_tool_model) or _ollama_elsewhere(settings.ollama_url)
-
-
-def chat_voice_remote() -> bool:
-    """The same question for chat voice mode (Letta), which has its own
-    Ollama address."""
-    from domovoi.config import settings
-
-    base = settings.letta_ollama_base_url
-    # Blank: compose's own default, the Ollama on this computer.
-    if _cloud(settings.letta_model):
-        return True
-    return _ollama_elsewhere(settings.ollama_url) or (bool(base) and _ollama_elsewhere(base))
-
 
 def may_offer(handler: Any, *, remote_model: bool) -> bool:
     if handler.name in MIC_TOOLS:
@@ -157,6 +94,31 @@ def permitted(handler: Any, args: Any, room_id: str | None, *, remote_model: boo
         return False
     if any(args.get(name) for name in _REMOTE_BANNED_ARGS.get(handler.name, ())):
         return False
-    # Only the room the words were said in.
-    named = args.get("room")
-    return not named or _room_key(named) == _room_key(room_id)
+    # Only the room the words were said in, under whatever name an argument
+    # gives it.
+    return all(
+        _room_key(value) == _room_key(room_id)
+        for name, value in args.items() if "room" in str(name).lower() and value
+    )
+
+
+#: Said for a call a remote model may not make: never answered by a model,
+#: which could answer as if it had been done.
+REFUSED_LINE = "I can't do that one with this AI server. Try saying it the direct way."
+#: Said in place of a question a remote model's call led to.
+NO_QUESTION_LINE = "I need more than that. Say it again with the details."
+
+
+def without_question(handler_name: str, reply: str) -> str:
+    """The reply to a remote model's call, with no question in it: the room
+    won't listen for an answer, and the question's words may be the model's.
+    Headlines keep what came before the question; anything else is replaced."""
+    if handler_name == "news":
+        kept = []
+        for sentence in re.split(r"(?<=[.!?])\s+", reply.strip()):
+            if sentence.rstrip("\"')").endswith("?"):
+                break
+            kept.append(sentence)
+        if kept:
+            return " ".join(kept)
+    return NO_QUESTION_LINE

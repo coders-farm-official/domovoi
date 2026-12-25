@@ -121,6 +121,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from domovoi import model_place
 from domovoi import (ai_features, chat_access, chat_titles, egress, executors, house_facts, image_safety, live_env,
                      lookup_answer, uncertainty)
 from domovoi.admin_auth import (
@@ -1902,9 +1903,9 @@ async def _answer(
     # data (captions, tags and text from the pictures).
     media_rules: str | None = None
     # What is in the library's pictures and videos only goes to a model in
-    # the home (llm_endpoint.server_is_home).
+    # the home (model_place.library_ok), the thread's own model included.
     if (refusal is None and plan is None and dturn is None and help_turn is None and not vision_call
-            and await asyncio.to_thread(llm_endpoint.server_is_home)):
+            and await asyncio.to_thread(model_place.library_ok, "qa", model)):
         try:
             media_rules = await _media.rules(thread_id)
         except Exception as e:  # noqa: BLE001 — the question is still answered

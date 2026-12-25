@@ -25,7 +25,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   another server (or an Ollama on another computer) can only start simple
   things: timers, reminders, lists, the time, sums, the calendar, headlines
   and music. Say the usual phrases for everything else. If you already use an
-  Ollama on a second computer, this applies to you too.
+  Ollama on a second computer, or an Ollama cloud model, this applies to you
+  too: add-ons' voice commands through the AI stop there (their usual phrases
+  still work), a weather add-on is passed over for Domovoi's own weather on
+  loosely worded questions, chat voice mode is limited the same way, and your
+  photos, videos and scans are not sent to a model outside your home.
 * **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
   satellite, **Controls**: an admin sees **Last problem** (when, and in plain
   words what the server told it went wrong), with earlier problems and

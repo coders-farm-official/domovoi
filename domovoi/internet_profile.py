@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter
 
+from domovoi import model_place
 from domovoi import llm_endpoint
 from domovoi import config_env_writer, egress, off_switches
 from domovoi.config import (
@@ -392,11 +393,6 @@ def network_plugins() -> list[dict[str, Any]]:
         return []
 
 
-def _is_cloud_model(name: object) -> bool:
-    text = str(name or "").strip().lower()
-    return text.endswith("-cloud") or text.endswith(":cloud")
-
-
 def never_warnings(s: Any = None) -> list[str]:
     """Things a box answered No still sends out, which the gate can't stop
     because the core treats them as local: a language-model server
@@ -433,7 +429,7 @@ def never_warnings(s: Any = None) -> list[str]:
         )
     for field_name in ("ollama_model", "ollama_tool_model", "ollama_vision_model"):
         model = getattr(s, field_name, "")
-        if _is_cloud_model(model):
+        if model_place.cloud_name(model):
             out.append(
                 f"The model {model} ({field_name.upper()}) runs in Ollama's cloud, so "
                 "what you ask it leaves the house. Pick a model that runs on this box."

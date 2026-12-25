@@ -204,37 +204,6 @@ def server_url() -> str:
 # ─── The address ──────────────────────────────────────────────────────────
 
 
-def host_of(url: object) -> str | None:
-    """The host of a server address as the model libraries read it (no
-    ``http://`` needed); None when there is none to read."""
-    text = str(url or "").strip()
-    if not text:
-        return ""
-    try:
-        return urlsplit(text if "://" in text else "http://" + text).hostname or None
-    except ValueError:
-        return None
-
-
-def server_is_home() -> bool:
-    """Whether the server in use is this computer or one on the home
-    network. The library's photos, videos and scanned papers, and what was
-    read or heard in them, are only ever sent there. Blocks on DNS for
-    another kind of server."""
-    host = host_of(server_url())
-    if host == "":
-        return True  # the client's own default: this computer
-    if host is None or not egress.is_local_host(host):
-        return False
-    if active():
-        # A home-looking name can still answer with a public address.
-        try:
-            return classify(host)[0] != INTERNET
-        except Refused:
-            return False
-    return True
-
-
 def normalize_url(url: object) -> str:
     """The base address to keep: scheme, host, optional port and path, with
     a trailing ``/v1`` dropped (Domovoi adds it). Raises :class:`Refused`."""
@@ -361,7 +330,8 @@ def confirmations(url: str, where: str) -> list[dict[str, str]]:
     )
     what = (
         "\u2022 What leaves this computer: what you say and type (with what Domovoi remembers "
-        "about whoever is asking), and the pictures, videos and documents you ask about."
+        "about whoever is asking), the pictures, videos and documents you ask about, and earlier "
+        "messages in a chat you carry on, answers about your photos included."
     )
     out: list[dict[str, str]] = []
     if where == HOME:
@@ -422,9 +392,9 @@ def view() -> dict[str, Any]:
 
 
 def _restricted() -> bool:
-    from domovoi import model_tools
+    from domovoi import model_place
 
-    return model_tools.remote()
+    return model_place.is_remote("tool") or model_place.is_remote("qa")
 
 
 def key_for(url: str, given: str | None, saved: Endpoint) -> str:

@@ -3818,6 +3818,12 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   and time, and a tool call is acted on only when it is whole and names a tool
   that was offered. A server can still ask for an offered tool nobody asked
   for, so what it is offered is limited (below).
+* **What counts as remote** is one answer (`domovoi/model_place.py`), for
+  the server and the model each job uses: another kind of server, an Ollama on
+  another computer, or a cloud model (by its name, or because Ollama says it
+  runs elsewhere; a model Ollama can't describe counts too). A server on this
+  computer that passes requests on to a cloud service can't be told apart, and
+  counts as this computer for pictures and scans.
 * **What a model may start** (`domovoi/model_tools.py`), checked when tools
   are offered and again before one runs: no model, this computer's Ollama
   included, starts a drop-in or chat mode (nothing that opens a microphone).
@@ -3825,10 +3831,13 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   Ollama elsewhere or a cloud model) gets only timers (not cancel), reminders
   (not cancel), clock, calculator, calendar, lists (add, read), headlines,
   music in the room that asked, library search and counts, repeat and
-  dismiss. No add-on tool. Spoken answers are capped at 4000 characters. Its
-  answers ending in a question don't reopen the room's microphone, and it
-  doesn't word the web search behind "should I check?". Photo and video search
-  results are given to the chat model only when it is in the home.
+  dismiss. No add-on tool, and nothing added to a list shared with a friend's
+  house. Spoken answers are capped at 4000 characters. Nothing it writes or
+  asks reopens the room's microphone: a question a tool would ask is replaced
+  by a plain line, and it doesn't word the web search behind "should I
+  check?". Chat voice mode on such a model acts only in its own room. Photo
+  and video search results are given to the chat model only when it is in the
+  home.
 * **Agreed once, for one address:** going over the internet is saved with the
   address an admin agreed to, so a home name that later leads to a public
   address is refused until it is agreed to. A name is dialled at the address

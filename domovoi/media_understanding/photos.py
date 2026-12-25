@@ -62,6 +62,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
 
+from domovoi import model_place
 from domovoi import llm_endpoint
 from domovoi import ai_features, executors, image_safety
 from domovoi.db.session import session_scope
@@ -364,13 +365,9 @@ CODE_VISION_NOT_LOCAL = "vision-model-not-local"
 
 
 def vision_is_local(model: str | None = None) -> bool:
-    """Whether the vision slot (``model``, default the configured one) runs
-    on this network: not an Ollama cloud model, and the model server is
-    this computer or one in the home (:func:`llm_endpoint.server_is_home`)."""
-    name = str(model if model is not None else llm_endpoint.model("vision")).strip().lower()
-    if name.endswith("-cloud") or name.endswith(":cloud"):
-        return False
-    return llm_endpoint.server_is_home()
+    """Whether the vision slot (``model``, default the configured one) may be
+    given the library's pictures (:func:`model_place.library_ok`)."""
+    return model_place.library_ok("vision", model)
 
 
 async def ollama_vision(jpeg: bytes) -> str:

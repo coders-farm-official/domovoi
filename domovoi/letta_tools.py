@@ -314,9 +314,10 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
         log.warning("chat-mode tool call for non-chat-exposed handler %r", name)
         return f"I can't do {name} from a conversation."
 
-    from domovoi import model_tools
+    from domovoi import model_place, model_tools
 
-    if not model_tools.may_offer(handler, remote_model=model_tools.chat_voice_remote()):
+    remote = model_place.is_remote("chat_voice")
+    if not model_tools.may_offer(handler, remote_model=remote):
         log.warning("chat-mode tool call for %r, which this model may not start", name)
         return f"I can't do {name} from a conversation."
 
@@ -338,6 +339,18 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
             room_id, unknown = await _chat_tool_room(named, s, app)
             if unknown is not None:
                 return f"I don't know a room called {unknown}. Which room should I use?"
+            if remote:
+                # Only the room the chat is in, whichever argument names one;
+                # an unknown one, or no chat room to hold it to, is refused.
+                here = _current_chat_room(app) if app is not None else None
+                others = [v for k, v in args.items() if "room" in k.lower() and v]
+                for value in others:
+                    other, missing = await _chat_tool_room(value, s, app)
+                    if missing is not None or other != here:
+                        return f"I can't {phrase} in another room from a conversation."
+                if here is None or room_id != here:
+                    return f"I can't {phrase} in another room from a conversation."
+                args = {k: v for k, v in args.items() if "room" not in k.lower()}
             ctx = Context(
                 room_id=room_id,
                 online=online,
@@ -348,10 +361,9 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
                 # asks instead of shuffling (handlers/music_misheard.py).
                 said=_chat_turn_words(app),
             )
-            if not model_tools.permitted(
-                handler, args, room_id, remote_model=model_tools.chat_voice_remote(),
-            ):
+            if not model_tools.permitted(handler, args, room_id, remote_model=remote):
                 return f"I can't {phrase} from a conversation."
+            ctx.model_call_remote = remote
             # Honor the requires_network contract the router enforces: a
             # network-dependent handler called while offline runs its
             # offline fallback instead of execute_from_tool.
@@ -369,6 +381,8 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
             return f"Which room should I {phrase} in?"
         return f"I ran into a problem trying to {phrase}."
 
+    if remote and response is not None and response.expect_followup:
+        return model_tools.NO_QUESTION_LINE
     if response is None:  # the tool declined the call
         return f"I can't {phrase} from here."
     from domovoi.sdk.friend_houses import guard_response, holds_permission

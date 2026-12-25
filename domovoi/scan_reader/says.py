@@ -31,6 +31,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
+from domovoi import model_place
 from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.config import settings
@@ -87,7 +88,7 @@ def _reset_for_tests() -> None:
 Writer = Callable[[str, str], Awaitable[str]]
 
 
-NOT_HOME_NOTE = ("The AI server isn't on your home network, so Domovoi doesn't send it your scans. "
+NOT_HOME_NOTE = ("The AI model isn't one in your home, so Domovoi doesn't send it your scans. "
                  "Ask about the document in a chat if you want it to see it.")
 
 
@@ -143,7 +144,7 @@ async def summary(read: dict[str, Any], *, writer: Writer | None = None, refresh
     cached = read.get("summary")
     if isinstance(cached, dict) and cached.get("ai") and not refresh:
         return cached
-    if writer is None and not await asyncio.to_thread(llm_endpoint.server_is_home):
+    if writer is None and not await asyncio.to_thread(model_place.library_ok, "qa"):
         return {"ai": False, "content": None, "said": "Here's how it starts: " + start_of(body),
                 "notes": notes + [{"code": "scan_summary_not_home", "text": NOT_HOME_NOTE}]}
     if not gate:

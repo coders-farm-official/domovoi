@@ -10,6 +10,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import model_place
 from domovoi import model_tools
 from domovoi.mic_words import mic_hint
 from domovoi import ai_features, asking, interim, loud_room, registered_values, typed_chat
@@ -1047,7 +1048,7 @@ def offered_tool_schemas(transcript: str) -> list[dict]:
     (``_GATES_KEEP_BAND_PLACE``).
     """
     # And what a model may start at all (domovoi/model_tools.py).
-    remote = model_tools.remote()
+    remote = model_place.is_remote("tool")
     offered = [h for h in HANDLERS
                if model_tools.may_offer(h, remote_model=remote) and h.offers_tool(transcript)]
     offered.sort(key=_tool_order)  # stable: band order within each group
@@ -1860,6 +1861,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # tool model would only answer them itself (thrown away) or reach for
     # a bait tool, and asking it costs a router call either way.
     tool_call = None
+    tool_remote = False
     # A tool model that reached for a tool took the turn for a request, even
     # if the Q&A model ends up answering it: no memory offer on that answer.
     took_for_request = False
@@ -1878,7 +1880,24 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
             )
     if tool_call is not None:
         took_for_request = True
+        tool_remote = model_place.is_remote("tool")
         handler = HANDLER_BY_NAME.get(tool_call.get("handler", ""))
+        # Checked again here, whatever was offered: a remote model never
+        # starts what it may not, and the room is told, not left to a model
+        # that might say it was done.
+        if handler is not None and tool_remote and not model_tools.permitted(
+            handler, tool_call.get("args"), ctx.room_id, remote_model=True,
+        ):
+            log.info("remote model may not start %r for %r", handler.name, said(intent.transcript))
+            response = Response(
+                text=model_tools.REFUSED_LINE, session_id=session_id, matched_handler=None,
+                matched_path="qa", online=ctx.online, expect_followup=False,
+            )
+            await _persist_turn(
+                session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,
+                matched_handler=None, matched_path="qa", latency_ms=_elapsed_ms(),
+            )
+            return response
         if handler is not None and not any(
             s["name"] == handler.name for s in tool_schemas
         ):
@@ -1896,10 +1915,9 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 else "llm"
             )
             refusal = phone_refusal(handler, ctx) or call_refusal(handler, ctx)
-            # Checked again here, whatever was offered: a model never
-            # starts what it may not (domovoi/model_tools.py).
+            # No model opens a microphone, this computer's included.
             if not model_tools.permitted(
-                handler, tool_call.get("args"), ctx.room_id, remote_model=model_tools.remote(),
+                handler, tool_call.get("args"), ctx.room_id, remote_model=tool_remote,
             ):
                 log.info("tool model may not start %r for %r — ignoring", handler.name, said(intent.transcript))
                 response = None
@@ -1917,6 +1935,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
             elif path == "llm_offline":
                 response = await handler.fallback_offline(intent, ctx, session)
             else:
+                ctx.model_call_remote = tool_remote
                 try:
                     response, weather_plugin_failed = await weather.plugin_attempt(
                         handler,
@@ -1925,6 +1944,22 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                     )
                 except MPDNotProvisioned:
                     response = _no_speakers_yet(session_id, ctx)
+                except (TypeError, ValueError, OverflowError, AttributeError) as e:
+                    # Arguments of the wrong kind ("ten" seconds): no call.
+                    log.warning("tool %s: unusable arguments (%s)", handler.name, type(e).__name__)
+                    response = None
+                finally:
+                    ctx.model_call_remote = False
+            if tool_remote and response is not None and session_id is not None:
+                # A remote model's call never leaves a question waiting, or
+                # the room listening.
+                await session_repo.set_context_key(session_id, PENDING_CONFIRMATION_KEY, None)
+                take_parked_choice(session_id)
+                if response.expect_followup or (response.data or {}).get("loud_confirm"):
+                    response.text = model_tools.without_question(handler.name, response.text)
+                    response.history_text = None
+                    response.expect_followup = False
+                    (response.data or {}).pop("loud_confirm", None)
             if response is not None:
                 response.matched_handler = handler.name
                 response.matched_path = path
@@ -1956,7 +1991,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # answer may be stale; we either auto-search (known speaker has
     # opted in) or speak-then-offer.
     category = categorize_question(transcript)
-    if category == CATEGORY_WEATHER and weather.plugin_handles_weather() and not model_tools.remote():
+    if category == CATEGORY_WEATHER and weather.plugin_handles_weather() and not model_place.is_remote("tool"):
         if not weather_plugin_failed:
             # A weather plugin is installed: core's weather path (the offer
             # and the lookup) steps aside and the plugin's handler answers.
@@ -2044,7 +2079,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     if category is not None and category in VOLATILE_CATEGORIES and not ctx.long_capture:
         if ctx.online:
             qa_client, warmth = await _ready_for(ollama_client, ctx, "qa")
-            if qa_client is None or model_tools.remote():
+            if qa_client is None or model_place.is_remote("qa"):
                 # A model on another server doesn't word the search: the
                 # person's own words are what "yes" sends out.
                 # No model to name the subject: the category's own phrase.
@@ -2335,6 +2370,11 @@ async def _finish_qa(
         ctx.online and not ctx.long_capture and (category is not None or self_doubt)
         and (offers_itself or not _ends_with_question(answer))
     )
+    # A remote model's own words never reopen the mic: only the offer the
+    # person's question itself calls for is made.
+    qa_remote = model_place.is_remote("qa")
+    if qa_remote:
+        should_offer = should_offer and category is not None and not offers_itself
     expect_followup = False
     offer = ""
     memory_offer_made = False
@@ -2364,6 +2404,7 @@ async def _finish_qa(
             offer = ""
     elif (
         ctx.person_id is not None
+        and not qa_remote  # a remembered "fact" it wrote isn't asked about aloud
         and not ctx.long_capture
         and not took_for_request
         and _place_for_memory_offer(intent.transcript, answer)
@@ -2412,8 +2453,8 @@ async def _finish_qa(
         and not ctx.long_capture
         and not asking.typed(ctx)
         # A model on another server doesn't get to reopen the room's mic
-        # by ending its answer with a question (domovoi/model_tools.py).
-        and not model_tools.remote()
+        # by ending its answer with a question (domovoi/model_place.py).
+        and not qa_remote
         and answer_asks_user(answer)
     ):
         expect_followup = True

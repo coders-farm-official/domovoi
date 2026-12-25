@@ -67,6 +67,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
 
+from domovoi import model_place
 from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.chat_video import context, media, plan
@@ -682,7 +683,7 @@ class VideoSummaryAnalyser:
 
     async def requeue(self, s: Any, model: str, ai_on: bool) -> int:
         """Summaries skipped for an internet server, once it is home again."""
-        if not ai_on or not llm_endpoint.server_is_home():
+        if not ai_on or not model_place.library_ok("qa"):
             return 0
         ids = [int(r[0]) for r in (await s.execute(text(
             "SELECT item_id FROM media_item_stages WHERE analyser = :a AND state = 'skipped' "
@@ -717,8 +718,7 @@ class VideoSummaryAnalyser:
         user += "\nThen, on its own last line, write \"Title:\" and a short title for the video of at most eight words."
         write = self.write or ctx.runner.brains.write
         if self.write is None:
-            model_name = (llm_endpoint.model("qa") or "").strip().lower()
-            if model_name.endswith(("-cloud", ":cloud")) or not llm_endpoint.server_is_home():
+            if not model_place.library_ok("qa"):
                 raise Skip(CODE_SUMMARY_NOT_LOCAL)
             if llm_endpoint.active():
                 write = functools.partial(write, home_only=True)

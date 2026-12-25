@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 import domovoi.router as router_mod
-from domovoi import ai_features, config_env_writer, llm_endpoint, model_tools
+from domovoi import ai_features, config_env_writer, llm_endpoint, model_place, model_tools
 from domovoi.clients import mpd, ollama
 from domovoi.config import settings
 from domovoi.handlers import HANDLER_BY_NAME, HANDLERS
@@ -94,31 +94,31 @@ def names(transcript: str = LOOSE) -> set[str]:
 def test_which_addresses_are_this_computer(monkeypatch) -> None:
     for host in ("localhost", "127.0.0.1", "127.8.8.8", "::1", "0.0.0.0", "host.lima.internal",
                  "host.docker.internal", "a.localhost"):
-        assert model_tools.this_computer(host), host
+        assert model_place.this_computer(host), host
     import socket
 
-    assert model_tools.this_computer(socket.gethostname())
+    assert model_place.this_computer(socket.gethostname())
     for host in ("192.0.2.7", "gpu.lan", "nas", "api.example.com"):
-        assert not model_tools.this_computer(host), host
+        assert not model_place.this_computer(host), host
 
 
 def test_which_models_are_remote(monkeypatch) -> None:
-    assert not model_tools.remote()
+    assert not model_place.is_remote("tool")
     for url in ("nas:11434", "192.0.2.7:11434", "gpubox.lan:11434"):  # no http://
         monkeypatch.setattr(settings, "ollama_url", url)
-        assert model_tools.remote(), url
+        assert model_place.is_remote("tool"), url
     for url in ("localhost:11434", "127.0.0.1:11434"):
         monkeypatch.setattr(settings, "ollama_url", url)
-        assert not model_tools.remote() and llm_endpoint.server_is_home(), url
+        assert not model_place.is_remote("tool") and model_place.library_ok("qa"), url
     monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
-    assert model_tools.remote()
+    assert model_place.is_remote("tool")
     monkeypatch.setattr(settings, "ollama_url", "http://host.lima.internal:11434")
-    assert not model_tools.remote()
+    assert not model_place.is_remote("tool")
     monkeypatch.setattr(settings, "ollama_tool_model", "qwen3:cloud")
-    assert model_tools.remote()
+    assert model_place.is_remote("tool")
     monkeypatch.setattr(settings, "ollama_tool_model", "qwen3:4b")
     use("http://127.0.0.1:1234")  # another kind of server, even here
-    assert model_tools.remote()
+    assert model_place.is_remote("tool")
 
 
 # ─── What is offered ──────────────────────────────────────────────────────
@@ -190,7 +190,7 @@ async def test_a_remote_model_cannot_start_it_even_if_it_was_offered(monkeypatch
     monkeypatch.setattr(router_mod, "offered_tool_schemas", lambda t: [h.tool_schema for h in HANDLERS])
     monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Model(handler, args))
     reply = await say(LOOSE)
-    assert ran == [] and reply.text == "plain answer" and reply.matched_handler is None
+    assert ran == [] and reply.text == model_tools.REFUSED_LINE and reply.matched_handler is None
 
 
 @pytest.mark.asyncio
@@ -347,7 +347,7 @@ def test_the_library_is_only_sent_home(monkeypatch, url, home) -> None:
     resolving(monkeypatch, {"gpu.lan": ["192.168.1.4"], "sneaky.lan": ["93.184.216.34"],
                             "api.example.com": ["93.184.216.34"]})
     use(url, llm_openai_vision_model="see")
-    assert llm_endpoint.server_is_home() is home
+    assert model_place.library_ok("qa") is home
     assert scans.vision_allowed() is home
 
 

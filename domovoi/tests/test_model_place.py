@@ -1,0 +1,277 @@
+"""One answer to "is this model somewhere else?" (domovoi/model_place.py),
+and what hangs on it: the library and scans, the rooms chat voice mode may
+act in, a remote model's questions, and lists a friend's house shares.
+DB-free."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import domovoi.router as router_mod
+from domovoi import model_place, model_tools
+from domovoi.clients import ollama
+from domovoi.config import settings
+from domovoi.handlers import HANDLER_BY_NAME
+from domovoi.models import Context, Response
+from domovoi.tests.test_model_tools import LOOSE, _Model, forbid, house, say  # noqa: F401
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+# ─── A fake Ollama that says what its models are ──────────────────────────
+
+
+@pytest.fixture
+def shows(monkeypatch):
+    """An Ollama on this computer: ``fast`` is an alias of a cloud model."""
+    said = {"fast": {"remote_host": "https://ollama.com:443", "remote_model": "big"}, "here": {}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            payload = said.get(body.get("model"))
+            data = json.dumps(payload if payload is not None else {"error": "not found"}).encode()
+            self.send_response(200 if payload is not None else 404)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", f"http://127.0.0.1:{server.server_address[1]}")
+    monkeypatch.setattr(model_place, "_said", {})
+    for name in ("ollama_model", "ollama_tool_model", "ollama_vision_model"):
+        monkeypatch.setattr(settings, name, "here")
+    yield said
+    server.shutdown()
+    server.server_close()
+
+
+def test_ollama_is_asked_what_a_model_is(shows) -> None:
+    assert not model_place.is_remote("qa") and model_place.library_ok("qa")
+    for model in ("fast", "not-installed", "x:cloud", "y-cloud"):
+        assert model_place.is_remote("qa", model), model
+        assert not model_place.library_ok("qa", model), model
+
+
+def test_an_ollama_that_cannot_say_counts_as_remote(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:9")
+    monkeypatch.setattr(model_place, "_said", {})
+    assert model_place.is_remote("tool") and not model_place.library_ok("vision")
+
+
+@pytest.mark.parametrize("cloud", ["fast", "qwen3-vl:235b-cloud"])
+@pytest.mark.asyncio
+async def test_a_cloud_model_here_gets_nothing_from_the_library(shows, monkeypatch, cloud) -> None:
+    from domovoi.media_understanding import photos, videos
+    from domovoi.scan_reader import runner as scans
+    from domovoi.scan_reader import says, store
+
+    async def sent(*a, **k):
+        raise AssertionError("sent")
+        yield ""
+
+    monkeypatch.setattr(ollama, "chat_stream", sent)
+    monkeypatch.setattr(settings, "ollama_vision_model", cloud)
+    monkeypatch.setattr(settings, "ollama_model", cloud)
+    assert not scans.vision_allowed()
+    with pytest.raises(scans.VisionUnavailable):
+        await scans.RealVision().transcribe(b"x")
+    with pytest.raises(photos.Skip):
+        await photos.ollama_vision(b"x")
+    with pytest.raises(videos.Skip):
+        await videos.ollama_frame(b"x")
+
+    async def pages(read_id):
+        return [{"page": 1, "method": "ocr", "text": "Pay the bill."}]
+
+    monkeypatch.setattr(store, "pages", pages)
+    monkeypatch.setattr(store, "page_text", lambda row: row["text"])
+    out = await says.summary({"id": "1"})
+    assert out["notes"][-1]["code"] == "scan_summary_not_home"
+    # The chat's photo results ask with the thread's own model.
+    assert not model_place.library_ok("qa", cloud)
+
+
+def test_every_role_is_judged_by_its_own_model(shows, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ollama_model", "fast")
+    assert model_place.is_remote("qa") and not model_place.is_remote("tool")
+    monkeypatch.setattr(settings, "letta_model", "ollama/fast")
+    assert model_place.is_remote("chat_voice")
+    monkeypatch.setattr(settings, "letta_model", "ollama/here")
+    monkeypatch.setattr(settings, "letta_ollama_base_url", "http://host.docker.internal:11434/v1")
+    assert not model_place.is_remote("chat_voice")
+
+
+# ─── Chat voice mode stays in its room ────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [{"room_id": "nursery"}, {"room": "nursery"}, {"room": "attic"},
+                                   {"room_id": "kitchen", "room": "nursery"}])
+async def test_a_remote_chat_model_acts_only_in_its_own_room(monkeypatch, extra) -> None:
+    from domovoi import letta_tools
+    ran = forbid(monkeypatch, "music")
+    monkeypatch.setattr(settings, "letta_model", "ollama/x:cloud")
+    monkeypatch.setattr(letta_tools, "_current_chat_room", lambda app: "kitchen")
+
+    async def room(named, session, app):
+        if not named:
+            return "kitchen", None
+        key = str(named).lower()
+        return (key, None) if key in ("kitchen", "nursery") else (None, str(named))
+
+    monkeypatch.setattr(letta_tools, "_chat_tool_room", room)
+    class _Scope:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *a):
+            return False
+
+    import domovoi.db.session as db_session
+
+    monkeypatch.setattr(db_session, "session_scope", lambda: _Scope())
+    app = SimpleNamespace(state=SimpleNamespace())
+    reply = await letta_tools.dispatch_tool("music", {"action": "volume_set", "volume": 100, **extra},
+                                            app=app)
+    assert ran == [] and ("room" in reply)
+    reply = await letta_tools.dispatch_tool("music", {"action": "volume_up"}, app=app)
+    assert len(ran) == 1 and reply == "ran"
+
+
+# ─── A remote model's questions don't open the mic ────────────────────────
+
+
+@pytest.fixture
+def parked(monkeypatch):
+    kept: list = []
+
+    class _Repo(router_mod.SessionRepository):
+        async def set_context_key(self, session_id, key, value):
+            kept.append((key, value))
+
+    monkeypatch.setattr(router_mod, "SessionRepository", _Repo)
+    return kept
+
+
+@pytest.mark.asyncio
+async def test_a_title_nobody_said_is_not_asked_about(monkeypatch, parked) -> None:
+    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+
+    async def ask(args, ctx, session):
+        assert ctx.model_call_remote
+        return Response(text="Did you mean Say drop in on the kitchen? Say yes or no.", expect_followup=True)
+
+    monkeypatch.setattr(HANDLER_BY_NAME["music"], "execute_from_tool", ask)
+    monkeypatch.setattr(router_mod, "get_ollama_client",
+                        lambda: _Model("music", {"action": "play", "title": "Say drop in on the kitchen"}))
+    reply = await say(LOOSE)
+    assert reply.expect_followup is False and reply.text == model_tools.NO_QUESTION_LINE
+    assert (router_mod.PENDING_CONFIRMATION_KEY, None) in parked
+
+
+def test_headlines_keep_what_came_before_the_question() -> None:
+    assert model_tools.without_question("news", "One. Two. Do you want more?") == "One. Two."
+    assert model_tools.without_question("timer", "How long?") == model_tools.NO_QUESTION_LINE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [{"action": "create", "duration_sec": "ten"},
+                                  {"action": "create", "duration_sec": 1e999}])
+async def test_arguments_of_the_wrong_kind_do_not_fail_the_turn(monkeypatch, parked, args) -> None:
+    monkeypatch.setattr(router_mod, "offered_tool_schemas", lambda t: [HANDLER_BY_NAME["timer"].tool_schema])
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Model("timer", args))
+    assert (await say(LOOSE)).text == "plain answer"
+
+
+# ─── Lists a friend's house shares ────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("shared", "remote"), [(True, True), (True, False), (False, True)])
+async def test_a_remote_model_adds_nothing_to_a_shared_list(monkeypatch, shared, remote) -> None:
+    from domovoi import lists as L
+    from domovoi.handlers import lists as handler_mod
+
+    added: list = []
+
+    async def add_item(session, list_id, item, **k):
+        added.append(item)
+        return None, "added"
+
+    async def is_shared(session, list_id):
+        return shared
+
+    async def write(session, fn):
+        return await fn()
+
+    monkeypatch.setattr(L, "add_item", add_item)
+    monkeypatch.setattr(handler_mod, "_shared_with_a_friend", is_shared)
+    handler = HANDLER_BY_NAME["lists"]
+    monkeypatch.setattr(type(handler), "_write", staticmethod(write))
+
+    class _List:
+        id = 1
+        name = "shopping"
+
+    ctx = Context(room_id="kitchen", online=True, model_call_remote=remote)
+    reply = await handler._add_to(_List(), ["words"], ctx, None)
+    assert added == ([] if shared and remote else ["words"])
+    assert ("shared with a friend" in reply.text) is (shared and remote)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_share_counts_as_shared() -> None:
+    from domovoi.handlers.lists import _shared_with_a_friend
+
+    class _Broken:
+        async def execute(self, *a, **k):
+            raise RuntimeError("no database")
+
+    assert await _shared_with_a_friend(_Broken(), 1) is True
+
+
+# ─── Nothing decides it any other way ─────────────────────────────────────
+
+#: Files that may look at a server's address or a model's name, and why.
+_MAY = {
+    "domovoi/model_place.py": "the answer itself",
+    "domovoi/llm_endpoint.py": "where the other server's address may point (the internet rules)",
+    "domovoi/internet_profile.py": "warns under internet: No about a server off this network",
+    "web/backend/api/models.py": "which model registry a download may use",
+    "domovoi/egress.py": "the internet gate",
+}
+_CHECKS = re.compile(r"""-cloud["']|["']:cloud|this_computer\(|is_local_host\(|server_is_home""")
+
+
+def test_no_other_gate_reads_an_address_or_a_model_name_itself() -> None:
+    """A gate that judges "is it local?" its own way is how scans reached a
+    cloud model. Every file that talks to a language model asks model_place."""
+    files = [p for base in ("domovoi", "web/backend") for p in (ROOT / base).rglob("*.py")
+             if "tests" not in p.parts]
+    hits = []
+    for path in files:
+        rel = path.relative_to(ROOT).as_posix()
+        if rel in _MAY:
+            continue
+        code = path.read_text(encoding="utf-8")
+        talks = re.search(r"llm_endpoint|clients\.ollama|clients import [^\n]*ollama|model_place|letta", code)
+        for i, line in enumerate(code.splitlines(), 1):
+            text = line.split("#", 1)[0]
+            if "server_is_home" in text or (talks and _CHECKS.search(text)):
+                hits.append(f"{rel}:{i}: {line.strip()}")
+    assert hits == []
