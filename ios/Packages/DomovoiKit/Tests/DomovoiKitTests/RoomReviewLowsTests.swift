@@ -219,6 +219,9 @@ extension RoomReplyDeadlineTests {
         XCTAssertTrue(r.engine.shared.withLock { $0.lateMute.isPending }, "kept: a mute the house may not have heard")
         waitFor("the next socket") { r.transport.sockets.count == 2 }
         let next = try XCTUnwrap(r.transport.last)
+        // The engine takes the socket a moment after it exists: a `ready`
+        // said before that has nowhere to send what it answers with.
+        waitFor("the engine holds the socket") { r.engine.holds(next) }
         next.say(Self.ready(features: Self.withCancel, room: Self.claimRoom))
         waitFor("ready again") { next.first("volume_status") != nil }
         XCTAssertNil(next.first("capture_cancel"), "a mute is never said to a house it was not made under")

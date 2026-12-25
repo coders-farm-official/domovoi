@@ -318,6 +318,25 @@ public enum RoomProtocol {
         case other(type: String?)
     }
 
+    /// Android's `(i("reply_beat_sec") ?: 0) > 0`, where `i` is
+    /// `intOrNull ?: doubleOrNull?.toInt()` on a JSON primitive: a number
+    /// above zero (a fraction below 1 truncates to 0, one too big for an Int
+    /// saturates and counts), or a string that reads as one (kotlinx reads a
+    /// quoted number as a number). Zero, a negative, NaN, a bool, null, an
+    /// array or an object do not count. Only its presence matters
+    /// (``ReplyWatch``), never its value.
+    static func isPositiveNumber(_ v: RoomJSON?) -> Bool {
+        switch v {
+        case .int(let n)?: return n > 0
+        case .double(let d)?: return d >= 1
+        case .string(let t)?:
+            if let n = Int64(t) { return n > 0 }
+            if let d = Double(t.trimmingCharacters(in: .whitespaces)) { return d >= 1 }
+            return false
+        default: return false
+        }
+    }
+
     /// One text frame from the core; ``ServerFrame/other(type:)`` for anything
     /// else. `RoomProtocol.kt:200-231`.
     public static func parse(_ text: String) -> ServerFrame {
@@ -350,7 +369,7 @@ public enum RoomProtocol {
             return .ready(
                 features: features, roomID: s("room_id"), botName: s("bot_name"), roomVoice: voice("room_voice"),
                 satelliteID: voice("satellite_id"), room: place(o["room"]),
-                replyBeats: (i("reply_beat_sec") ?? 0) > 0
+                replyBeats: Self.isPositiveNumber(o["reply_beat_sec"])
             )
         case "room":
             return .room(place(o["room"]))

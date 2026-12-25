@@ -899,6 +899,7 @@ final class RoomEngineDisplayTests: XCTestCase {
             echoCanceller: true
         ))
         engines.append(engine)
+        transport.bind(engine)
         return (engine, transport, http)
     }
 

@@ -521,6 +521,9 @@ extension RoomEngine {
         peerRoom: String?, peerLabel: String?, sampleRate: Int, fullDuplex: Bool, awaitReady: Bool,
         listenIn: Bool = false, listener: String? = nil
     ) {
+        // A reply the deadline closed does not come back over this call, nor
+        // over the stray audio after a refused one.
+        replyWatch.callStarting()
         // Never open the mic-while-playing on a phone without an echo
         // canceller, whatever the core says (the Pi's defence in depth).
         guard Self.acceptsDropin(echoCanceller: parts.echoCanceller, fullDuplex: fullDuplex) else {
@@ -563,6 +566,7 @@ extension RoomEngine {
         }
         update {
             $0.phase = .call
+            $0.callStillConnecting = false
             $0.peerRoom = peer
             $0.musicPlaying = false
         }
@@ -575,6 +579,7 @@ extension RoomEngine {
         update {
             $0.listenIn = false
             $0.listener = nil
+            $0.callStillConnecting = false
         }
         let left: Bool = dropin.exclusive {
             // A call still waiting for its announcement is dropped too.
@@ -626,6 +631,7 @@ extension RoomEngine {
             // The socket closed: nobody can be listening through it.
             $0.listenIn = false
             $0.listener = nil
+            $0.callStillConnecting = false
         }
         // What the server said about this room is not known any more.
         displayChannel.update { _ in nil }

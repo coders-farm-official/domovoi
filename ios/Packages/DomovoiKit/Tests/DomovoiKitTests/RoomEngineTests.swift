@@ -62,6 +62,7 @@ final class RoomEngineTests: XCTestCase {
             readyDeadlineMS: readyDeadlineMS
         ))
         engines.append(engine)
+        transport.bind(engine)
         return Rig(engine: engine, store: store, transport: transport, http: http, source: source, music: music, released: released, directory: dir)
     }
 
@@ -442,7 +443,10 @@ final class RoomEngineTests: XCTestCase {
         XCTAssertTrue(r.engine.status.muted)
         r.engine.setMuted(false)
         waitFor("mic open again") { r.engine.status.micOpen }
+        // The mic and the connection start on their own threads.
+        waitFor("a socket") { r.transport.last != nil }
         let socket = try XCTUnwrap(r.transport.last)
+        waitFor("held") { r.engine.holds(socket) }
         r.engine.stop()
         XCTAssertTrue(socket.isClosed)
         XCTAssertEqual(1, r.released.withLock { $0 })
@@ -527,6 +531,9 @@ final class RoomEngineTests: XCTestCase {
     private func pushWords(_ r: Rig, _ frame: String, loads main: String, _ extras: [String]) throws -> FakeRoomSocket {
         let before = r.transport.sockets.count
         let socket = try XCTUnwrap(r.transport.last)
+        // The `ready`'s own `config_status` goes out just after the link
+        // shows ready: counted from here, or it is taken for the push's.
+        waitFor("the config_status of the ready") { socket.first("config_status") != nil }
         let configs = socket.all("config_status").count
         socket.say(frame)
         waitFor("config_status after the push") { socket.all("config_status").count == configs + 1 }

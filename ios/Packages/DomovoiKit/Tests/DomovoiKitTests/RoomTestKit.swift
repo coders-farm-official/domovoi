@@ -133,7 +133,7 @@ final class FakeRoomHTTP: RoomHTTP, @unchecked Sendable {
 final class FakeRoomSocket: RoomSocket, @unchecked Sendable {
     let url: String
     let events: RoomSocketEvents
-    private let state = RoomLock<(texts: [String], binaries: Int, closed: Bool)>(([], 0, false))
+    private let state = RoomLock<(texts: [String], binaries: Int, closed: Bool, wire: [String])>(([], 0, false, []))
 
     init(url: String, events: RoomSocketEvents) {
         self.url = url
@@ -144,6 +144,10 @@ final class FakeRoomSocket: RoomSocket, @unchecked Sendable {
     var frames: [RoomJSON] { texts.compactMap { RoomJSON.parse($0) } }
     var binaries: Int { state.withLock { $0.binaries } }
     var isClosed: Bool { state.withLock { $0.closed } }
+    /// Everything sent, in the order it went: each text frame's `type`, and
+    /// ``binaryMark`` for an audio frame.
+    var wire: [String] { state.withLock { $0.wire } }
+    static let binaryMark = "<audio>"
 
     func types() -> [String] { frames.compactMap { $0["type"]?.stringValue } }
     func first(_ type: String) -> RoomJSON? { frames.first { $0["type"]?.stringValue == type } }
@@ -153,6 +157,7 @@ final class FakeRoomSocket: RoomSocket, @unchecked Sendable {
         state.withLock { s in
             guard !s.closed else { return false }
             s.texts.append(text)
+            s.wire.append(RoomJSON.parse(text)?["type"]?.stringValue ?? "?")
             return true
         }
     }
@@ -161,6 +166,7 @@ final class FakeRoomSocket: RoomSocket, @unchecked Sendable {
         state.withLock { s in
             guard !s.closed else { return false }
             s.binaries += 1
+            s.wire.append(Self.binaryMark)
             return true
         }
     }
@@ -182,14 +188,31 @@ final class FakeRoomTransport: RoomSocketTransport, @unchecked Sendable {
     /// Runs on every new socket (after "opened"): the core's script.
     let onOpen: RoomLock<(@Sendable (FakeRoomSocket) -> Void)?> = RoomLock(nil)
 
+    /// Set by ``bind(_:)``: a new socket reports "opened" (and runs the
+    /// core's script) only once the engine holds it.
+    private let held: RoomLock<(@Sendable (FakeRoomSocket) -> Bool)?> = RoomLock(nil)
+
     var sockets: [FakeRoomSocket] { state.withLock { $0 } }
     var last: FakeRoomSocket? { sockets.last }
+
+    /// The engine stores the socket it is given only after `open` returns,
+    /// and a real connection says "opened" and "ready" a round trip later.
+    /// This fake said both at once, from another thread: on a loaded machine
+    /// the `ready` was taken before the engine held the socket, so what the
+    /// engine sent on `ready` (`volume_status`, `config_status`, a claim) had
+    /// nowhere to go and was dropped. Bound to the engine, the fake keeps the
+    /// order of a real link.
+    func bind(_ engine: RoomEngine) {
+        held.withLock { $0 = { [weak engine] s in engine?.holds(s) ?? true } }
+    }
 
     func open(_ url: String, events: RoomSocketEvents) -> any RoomSocket {
         let s = FakeRoomSocket(url: url, events: events)
         state.withLock { $0.append(s) }
         let script = onOpen.withLock { $0 }
+        let known = held.withLock { $0 }
         DispatchQueue.global().async {
+            if let known { _ = RoomTestKit.wait(10) { known(s) } }
             events.opened()
             script?(s)
         }
@@ -307,5 +330,12 @@ final class ScriptedPCMSource: RoomPCMSource, @unchecked Sendable {
             $0.open = false
             $0.stops += 1
         }
+    }
+}
+
+extension RoomEngine {
+    /// The engine has taken this socket as its current one.
+    func holds(_ socket: FakeRoomSocket) -> Bool {
+        shared.withLock { ($0.socket as AnyObject?) === socket }
     }
 }
