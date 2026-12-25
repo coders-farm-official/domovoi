@@ -197,7 +197,7 @@ class WakeClaimTest {
         val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
         assertEquals(3, capture.split("WakeClaim.cancelledByCall(").size - 1)
         assertTrue("muteCount.get() != mutesAtWake" in src)
-        assertTrue("startedInCall = true" in src.substringAfter("private fun callCommand("))
+        assertTrue("calledInCall = true" in src.substringAfter("private fun callCommand("))
     }
 
     @Test fun muteReachesAQuietStreamLiveOrOver() {
@@ -207,9 +207,33 @@ class WakeClaimTest {
         assertEquals(RoomProtocol.captureCancel(3, null, "muted"), WakeClaim.muteQuietFrame(3, 60_000L))
         assertNull(WakeClaim.muteQuietFrame(3, 60_001L))
         assertNull(WakeClaim.muteQuietFrame(null, 0L))
+        // A call says the same of a stream as mute does, whatever ended it.
+        assertEquals("call", WakeClaim.quietReason(inCall = true, reason = "limit"))
+        assertEquals("muted", WakeClaim.quietReason(inCall = false, reason = "muted"))
+    }
+
+    @Test fun aLateMuteThatWasNotHeardGoesAgainAfterReady() {
+        val late = WakeClaim.LateMute()
+        val frame = RoomProtocol.captureCancel(3, null, "muted")
+        assertNull(late.onReady(0L))
+        assertEquals(frame, late.mute(3, sinceMs = 5_000L, now = 100_000L))
+        // Offline or not, it goes once more after the next `ready`, once.
+        assertEquals(frame, late.onReady(160_000L))
+        assertNull(late.onReady(160_001L))
+        // The window is measured from the mute.
+        late.mute(3, 0L, 100_000L)
+        assertNull(late.onReady(160_001L))
+        // A quiet stream too old at the mute is nothing to say.
+        assertNull(late.mute(4, sinceMs = 61_000L, now = 200_000L))
+        assertNull(late.onReady(200_001L))
+    }
+
+    @Test fun theEngineUsesTheLateMuteAndTheStopReasons() {
         val src = engineSource()
+        assertTrue("lateMute.mute(" in src.substringAfter("fun setMuted(").substringBefore("\n    }\n"))
+        assertTrue("lateMute.onReady(" in src.substringAfter("private fun onReady(").substringBefore("\n    }\n"))
         assertTrue("WakeClaim.micStopReason(n == RoomMic.MUTED)" in src)
-        assertTrue("WakeClaim.muteQuietFrame(" in src.substringAfter("fun setMuted(").substringBefore("\n    }\n"))
+        assertTrue("WakeClaim.quietReason(inCall, reason)" in src)
     }
 
     @Test fun aRevokedTurnDoesNotListenOn() {

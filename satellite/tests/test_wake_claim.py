@@ -604,3 +604,21 @@ def test_an_earlier_wake_s_mute_count_cancels_no_later_capture(monkeypatch):
         assert sat._utt_mute_count == 2
     finally:
         loop.close()
+
+
+def test_a_call_ends_a_quiet_stream_and_says_why(monkeypatch):
+    upcoming = W + [USER] * 20 + [*W2, USER]
+
+    def call(sat, n):
+        if n == 3:
+            sat.dropin_active.set()
+
+    sat, loop = _quiet_with(monkeypatch, upcoming, call)
+    sat.dropin_active = threading.Event()
+    try:
+        sat._wait_for_wake(_Oww())
+        out = _sent(sat, loop)
+    finally:
+        loop.close()
+    (end,) = _texts(out, "quiet_end")
+    assert (end["reason"], end["frames"]) == ("call", 3)

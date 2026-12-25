@@ -1,5 +1,7 @@
 package com.domovoi.app.ui.components
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -32,7 +34,15 @@ fun ConfirmDialog(
         onDismissRequest = onDismiss,
         containerColor = Domovoi.colors.raised,
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
-        text = { Text(body, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fgMuted) },
+        // Scrolls: a long confirm (a forget's warning) is never cut off.
+        text = {
+            Text(
+                body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Domovoi.colors.fgMuted,
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            )
+        },
         confirmButton = {
             TextButton(onClick = { onConfirm(); onDismiss() }) {
                 Text(confirmLabel, color = if (destructive) Domovoi.colors.err else Domovoi.colors.brand)

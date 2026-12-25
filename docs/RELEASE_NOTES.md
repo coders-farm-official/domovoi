@@ -11,6 +11,12 @@ a way that would otherwise get reported as a bug.
   finished it after 120 s, the room screen says "The server didn't finish
   connecting; trying again" and the phone connects again.
 
+* **The Android app's Photos caught up with the dashboard** (next app
+  release): "Newest first" or "Oldest first" on the Timeline; "same person?"
+  cards with Undo (pairs nobody is named in; named ones stay on the
+  dashboard); faces are the house's own small pictures, kept in memory only;
+  "Preparing small pictures" with Pause and Resume for an admin; and the
+  server's note after forgetting a face or a person.
 * **Casting from the Android app shows the cover** of the song the room is
   playing, in the player, the notification and the widget (next app
   release). Buttons answer sooner there and on the dashboard: the room is
@@ -75,7 +81,7 @@ a way that would otherwise get reported as a bug.
   * A turn is freed however its command ends, so another device can be woken
     again at once, and a device asked to listen quietly is told to stop.
   * Muting, or a call taking the microphone, gives the turn up at once; a
-    command a call cuts into isn't answered into the call.
+    command a call cuts into isn't answered into the call, whatever the device.
   * A room's audio is only ever kept under that room's own recording opt-in,
     never under the opt-in of a room linked to it.
   * **Mute on a spare computer now means mute:** muting in the middle of a
