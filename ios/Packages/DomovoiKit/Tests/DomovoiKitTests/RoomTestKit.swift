@@ -192,6 +192,12 @@ final class FakeRoomTransport: RoomSocketTransport, @unchecked Sendable {
     /// core's script) only once the engine holds it.
     private let held: RoomLock<(@Sendable (FakeRoomSocket) -> Bool)?> = RoomLock(nil)
 
+    /// A link that says "opened" and runs the core's script from its own
+    /// thread, and holds `open` until that is done (up to half a second):
+    /// the frames are taken before `open` has returned, as a fast URLSession
+    /// can deliver them. Ignores ``bind(_:)``.
+    let inline = RoomLock(false)
+
     var sockets: [FakeRoomSocket] { state.withLock { $0 } }
     var last: FakeRoomSocket? { sockets.last }
 
@@ -210,6 +216,16 @@ final class FakeRoomTransport: RoomSocketTransport, @unchecked Sendable {
         let s = FakeRoomSocket(url: url, events: events)
         state.withLock { $0.append(s) }
         let script = onOpen.withLock { $0 }
+        if inline.withLock({ $0 }) {
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                events.opened()
+                script?(s)
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + 0.5)
+            return s
+        }
         let known = held.withLock { $0 }
         DispatchQueue.global().async {
             if let known { _ = RoomTestKit.wait(10) { known(s) } }

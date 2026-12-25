@@ -461,3 +461,19 @@ extension RoomReplyDeadlineTests {
         XCTAssertEqual(5, socket.binaries)
     }
 }
+
+extension RoomReplyDeadlineTests {
+    /// A link that delivers `ready` before `open` has returned (the engine
+    /// stores the socket only after it): what the engine answers `ready`
+    /// with, and a wake's claim, still go out.
+    func testAReadyTakenBeforeOpenReturnsIsStillAnsweredAndAWakeStillClaims() throws {
+        let source = Paced()
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom), source: source)
+        r.transport.inline.withLock { $0 = true }
+        let socket = try up(r)
+        waitFor("volume_status") { socket.first("volume_status") != nil }
+        waitFor("config_status") { socket.first("config_status") != nil }
+        source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("wake_claim") { !socket.all("wake_claim").isEmpty }
+    }
+}
