@@ -71,8 +71,10 @@ public struct FhStatus: Equatable, Sendable, Decodable {
     /// Shares waiting for an answer or arrived unseen (1.6.0), or nil from a
     /// server before photos between friend houses: no Shares tab there.
     public let sharesUnread: FhSharesUnread?
-    /// The page's one notice (a friend file closed, a friend that removed
-    /// this house), or nil.
+    /// The page's newest notice (a friend file closed, a friend that removed
+    /// this house, a friendship given up), or nil. A server with automatic
+    /// removals sends `notices` (newest first) and the same newest as
+    /// `notice`; an older one sends only `notice`. Dismissing clears them all.
     public let notice: FhNotice?
 
     public init(
@@ -94,7 +96,7 @@ public struct FhStatus: Equatable, Sendable, Decodable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case status, detail, unread, changes, notice
+        case status, detail, unread, changes, notice, notices
         case houseName = "house_name"
         case sharesUnread = "shares_unread"
     }
@@ -107,8 +109,15 @@ public struct FhStatus: Equatable, Sendable, Decodable {
         unread = c.fhOptional(Int.self, .unread) ?? 0
         changes = c.fhOptional([FhMaybe<FhChange>].self, .changes).map { $0.compactMap(\.value) }
         sharesUnread = c.fhOptional(FhSharesUnread.self, .sharesUnread)
-        notice = c.fhOptional(FhNotice.self, .notice).flatMap { fhBlank($0.text) ? nil : $0 }
+        let many = (c.fhOptional([FhMaybe<FhNotice>].self, .notices) ?? []).compactMap(\.value).filter { !fhBlank($0.text) }
+        notice = many.first ?? c.fhOptional(FhNotice.self, .notice).flatMap { fhBlank($0.text) ? nil : $0 }
     }
+}
+
+/// The notice the page shows: only while this phone holds admin and is not a
+/// shared screen (the dashboard shows it to the admin who can dismiss it).
+public func fhNoticeShown(_ status: FhStatus?, admin: AdminSession.State, sharedScreen: Bool) -> FhNotice? {
+    fhTabsFor(admin, sharedScreen: sharedScreen).contains(.connections) ? status?.notice : nil
 }
 
 /// One of the week's trust changes (`friending.recent_changes`):

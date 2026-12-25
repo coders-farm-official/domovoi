@@ -127,7 +127,7 @@ struct FhTabsScreen: View {
             // cannot grow. The inbox, friends and lists are short.
             VStack(alignment: .leading, spacing: 12) {
                 FhHeader(status: fh?.status)
-                if let fh, let notice = fh.status?.notice {
+                if let fh, let notice = fhNoticeShown(fh.status, admin: model.admin.state, sharedScreen: model.visibility.sharedScreen) {
                     FhNoticeNote(notice: notice) { Task { await fh.dismissNotice() } }
                 }
                 if let fh {
