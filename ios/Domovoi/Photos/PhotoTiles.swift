@@ -232,15 +232,81 @@ struct PhotoFaceView: View {
                 if face.kind == "video" {
                     PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: true, thumbs: thumbs)
                         .frame(width: size, height: size)
-                } else if PhotosRules.hasServerCrop(face) {
-                    PhotoFaceCropView(faceID: face.faceID, thumbs: thumbs)
-                        .frame(width: size, height: size)
+                } else {
+                    switch thumbs.faceCrops {
+                    case .server:
+                        if PhotosRules.hasServerCrop(face) {
+                            PhotoFaceCropView(faceID: face.faceID, thumbs: thumbs)
+                                .frame(width: size, height: size)
+                        }
+                    case .local:
+                        PhotoFaceLocalCropView(face: face, size: size, thumbs: thumbs)
+                    case .unknown:
+                        // Not yet known how this house gives faces: an empty
+                        // circle, nothing asked for.
+                        EmptyView()
+                    }
                 }
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+        .task { thumbs.settleFaceCrops() }
         .accessibilityLabel(Text("a face"))
+    }
+}
+
+/// One face at a house with no face-crop route (1.5.0 to 1.6.1): cut here
+/// from its photo's thumbnail by its box with a margin round it
+/// (``PhotosRules/faceCrop(_:)``), as before the server cut them. Held like
+/// a server crop: in memory only (the bytes in ``PhotoThumbStore``, marked as
+/// a face's, the decoded picture in ``PhotoFaceImageCache``), dropped
+/// together on a forget, on leaving Photos or a person's or group's page, on
+/// a change of who is asking and on a change of house.
+struct PhotoFaceLocalCropView: View {
+    let face: FaceRow
+    let size: CGFloat
+    let thumbs: PhotoThumbStore
+
+    private var path: String {
+        PhotosRules.thumbPath(libraryID: face.libraryID, path: face.relPath, video: false, size: "l")
+    }
+
+    var body: some View {
+        let crop = PhotosRules.faceCrop(face.box)
+        ZStack {
+            Color(.secondarySystemBackground)
+            switch thumbs.thumb(path) {
+            case .image(let data):
+                if let picture = PhotoFaceImageCache.image(path, data) {
+                    Image(uiImage: picture)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size * crop.scaleX, height: size * crop.scaleY)
+                        .offset(x: -crop.offsetX * size, y: -crop.offsetY * size)
+                        .frame(width: size, height: size, alignment: .topLeading)
+                } else {
+                    placeholder
+                }
+            case .waiting, .failed:
+                placeholder
+            case .loading, nil:
+                EmptyView()
+            }
+        }
+        .frame(width: size, height: size)
+        .clipped()
+        .task(id: thumbs.faceEpoch) {
+            thumbs.onFacesDropped = { PhotoFaceImageCache.clear() }
+            thumbs.wantFace(face)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var placeholder: some View {
+        Image(systemName: "person.crop.circle")
+            .font(.title3)
+            .foregroundStyle(Color.fgMuted.opacity(0.6))
     }
 }
 

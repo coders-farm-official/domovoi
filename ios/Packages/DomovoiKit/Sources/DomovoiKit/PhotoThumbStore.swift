@@ -66,10 +66,30 @@ public final class PhotoThumbStore {
     /// ``serverChanged()``), so the screen's decoded copies go with the bytes.
     public var onFacesDropped: (@MainActor () -> Void)?
 
+    /// Paths that are a face's picture though they are not under
+    /// ``facePrefix``: on a house with no face-crop route (1.5.0 to 1.6.1) a
+    /// face is cut on the phone from its photo's thumbnail. They are dropped
+    /// with the server's crops (``dropFaces()``).
+    private var faceOwned: Set<String> = []
+
+    /// How faces are drawn at this house: asked once per house per visit
+    /// (``settleFaceCrops()``), so every face of an older house is not a
+    /// request that can only fail.
+    public private(set) var faceCrops: FaceCropSupport
+    private var faceProbing = false
+    var isProbingFaces: Bool { faceProbing }
+    private let faceProbe: (@Sendable () async -> FaceCropSupport)?
+
     private let fetch: @Sendable (String) async throws -> Data
 
-    public init(fetch: @Sendable @escaping (String) async throws -> Data) {
+    /// - Parameter faceProbe: asks the house whether it cuts faces itself
+    ///   (``PhotosRules/faceCropSupport(afterStatus:)``). Nil: it does (a
+    ///   store with no house to ask, as in a test of the cache alone).
+    public init(fetch: @Sendable @escaping (String) async throws -> Data,
+                faceProbe: (@Sendable () async -> FaceCropSupport)? = nil) {
         self.fetch = fetch
+        self.faceProbe = faceProbe
+        faceCrops = faceProbe == nil ? .server : .unknown
     }
 
     /// The store the app uses: pictures read through the container's client.
@@ -78,7 +98,53 @@ public final class PhotoThumbStore {
         let client = container.client
         self.init(fetch: { path in
             try await client.raw(method: "GET", path: path, trackPairing: false, timeout: 8)
+        }, faceProbe: {
+            do {
+                _ = try await client.raw(method: "GET", path: PhotosRules.faceCropProbePath, trackPairing: false, timeout: 8)
+                return .server
+            } catch {
+                return PhotosRules.faceCropSupport(afterStatus: (error as? DomovoiError)?.failure?.status)
+            }
         })
+    }
+
+    /// Learn how this house gives faces, once: the answer is held until the
+    /// house changes. An answer that settles nothing (no reply, a refusal of
+    /// who is asking, a server error) leaves it unknown, to be asked again at
+    /// the next call; no face is asked for, and none is drawn, till then.
+    public func settleFaceCrops() {
+        guard faceCrops == .unknown, !faceProbing, let faceProbe else { return }
+        faceProbing = true
+        let asked = epoch
+        Task { @MainActor [weak self] in
+            let answer = await faceProbe()
+            guard let self, self.epoch == asked else { return }
+            self.faceProbing = false
+            self.faceCrops = answer
+        }
+    }
+
+    /// Ask for the picture that draws `face` at this house (nothing while it
+    /// is not known how: ``settleFaceCrops()``). A server crop and a face cut
+    /// from its photo here are both a face's, dropped by ``dropFaces()``.
+    public func wantFace(_ face: FaceRow) {
+        guard let path = PhotosRules.faceDrawPath(face, support: faceCrops) else { return }
+        if face.kind == "video" {
+            want(path, ident: PhotosRules.thumbIdent(libraryID: face.libraryID, path: face.relPath, video: true))
+        } else if faceCrops == .server {
+            want(path, ident: PhotosRules.faceThumbIdent(face.faceID))
+        } else {
+            want(path, ident: PhotosRules.thumbIdent(libraryID: face.libraryID, path: face.relPath, video: false, size: "l"),
+                 face: true)
+        }
+    }
+
+    /// Whether `face` is drawn: its picture is held, as this house gives it.
+    /// What acts on a face (a confirm, a "no", a split) waits for this.
+    public func faceDrawn(_ face: FaceRow?) -> Bool {
+        guard let face, let path = PhotosRules.faceDrawPath(face, support: faceCrops) else { return false }
+        if case .image? = thumbs[path] { return true }
+        return false
     }
 
     /// What is known about `path` now, asking for nothing.
@@ -87,7 +153,8 @@ public final class PhotoThumbStore {
     /// Ask for the picture at `path` (``PhotosRules/thumbPath(libraryID:path:video:size:)``),
     /// named `ident` in the worker's push, unless it is held, on its way or
     /// waiting for the worker.
-    public func want(_ path: String, ident: String) {
+    public func want(_ path: String, ident: String, face: Bool = false) {
+        if face { faceOwned.insert(path) }
         switch thumbs[path] {
         case .loading, .image, .waiting: return
         case .failed:
@@ -126,7 +193,7 @@ public final class PhotoThumbStore {
         remember(path, .loading)
         let fetch = self.fetch
         let asked = epoch
-        let face = path.hasPrefix(Self.facePrefix)
+        let face = isFace(path)
         let askedFaces = faceEpoch
         // Still this house, and (for a face) no drop since it was asked.
         let current: @MainActor () -> Bool = { [weak self] in
@@ -183,19 +250,22 @@ public final class PhotoThumbStore {
     /// copies too.
     public func dropFaces() {
         faceEpoch += 1
-        let faces = thumbs.keys.filter { $0.hasPrefix(Self.facePrefix) }
+        let faces = thumbs.keys.filter { isFace($0) }
         for path in faces {
             bytes -= Self.size(thumbs[path])
             thumbs.removeValue(forKey: path)
             idents.removeValue(forKey: path)
         }
-        order.removeAll { $0.hasPrefix(Self.facePrefix) }
-        inFlight = inFlight.filter { !$0.hasPrefix(Self.facePrefix) }
-        retried = retried.filter { !$0.hasPrefix(Self.facePrefix) }
+        order.removeAll { isFace($0) }
+        inFlight = inFlight.filter { !isFace($0) }
+        retried = retried.filter { !isFace($0) }
+        faceOwned = []
         onFacesDropped?()
     }
 
     static let facePrefix = "/api/faces/face/"
+
+    private func isFace(_ path: String) -> Bool { path.hasPrefix(Self.facePrefix) || faceOwned.contains(path) }
 
     /// The app moved house: every picture held is the old server's.
     public func serverChanged() {
@@ -205,8 +275,12 @@ public final class PhotoThumbStore {
         inFlight = []
         bytes = 0
         retried = []
+        faceOwned = []
         epoch += 1
         faceEpoch += 1
+        // The next house may give faces another way.
+        faceProbing = false
+        faceCrops = faceProbe == nil ? .server : .unknown
         onFacesDropped?()
     }
 

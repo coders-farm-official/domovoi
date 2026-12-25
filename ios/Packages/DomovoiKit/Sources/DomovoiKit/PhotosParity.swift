@@ -112,6 +112,15 @@ public enum PhotosSort: String, CaseIterable, Sendable, Equatable {
     public static let storageKey = "domovoi.sort.photos"
 }
 
+/// Whether a house takes `sort` on the Timeline.
+public enum PhotosSortSupport: Sendable, Equatable {
+    /// Not asked yet, or the answer settled nothing: newest first, no control.
+    case unknown
+    case supported
+    /// An older house: it has one order, newest first.
+    case absent
+}
+
 /// The order this phone remembers. Per phone, as the browser's is per
 /// browser: the web keeps it in `localStorage` and tells the server nothing,
 /// so neither does this. A value that is not one of the two is "newest".
@@ -226,6 +235,51 @@ public extension PhotosRules {
     /// A face in a photo has a crop of its own; one in a video shows the
     /// video's poster (there is no frame to crop from).
     static func hasServerCrop(_ face: FaceRow) -> Bool { face.kind != "video" && face.faceID > 0 }
+}
+
+/// How a house gives a face's picture. 1.5.0 to 1.6.1 have no
+/// `GET /api/faces/face/{id}/thumb` (and no capability or version that names
+/// it: a house built from main reports the same version), so the phone asks
+/// once, with an id no house has (see ``PhotosRules/faceCropProbePath``).
+public enum FaceCropSupport: Sendable, Equatable {
+    /// Not asked yet, or the answer settled nothing: no face is drawn.
+    case unknown
+    /// The house cuts faces: its own crop is drawn.
+    case server
+    /// An older house: the face is cut on the phone from its photo's
+    /// thumbnail, held in memory only and dropped as a server crop is.
+    case local
+}
+
+public extension PhotosRules {
+    /// Face id 0 is no face. A house with the route refuses it as a bad id
+    /// (a 422, before it looks for a face); a house without the route has no
+    /// such page at all (a 404). Asking it costs no face and no picture.
+    static let faceCropProbePath = "/api/faces/face/0/thumb"
+
+    /// What the probe's answer says. Only a 404 means no route; a refusal
+    /// of the id means the route is there. No status (no reply), or any other
+    /// (a 401 may be the gate and not the route, a 5xx the house's trouble),
+    /// settles nothing.
+    static func faceCropSupport(afterStatus status: Int?) -> FaceCropSupport {
+        switch status {
+        case 404?: return .local
+        case 400?, 422?: return .server
+        default: return .unknown
+        }
+    }
+
+    /// The path of the picture that draws `face` at a house of this kind;
+    /// nil while nothing may be drawn (unknown, or a face with no crop).
+    /// A face in a video shows the video's poster at any house.
+    static func faceDrawPath(_ face: FaceRow, support: FaceCropSupport) -> String? {
+        if face.kind == "video" { return thumbPath(libraryID: face.libraryID, path: face.relPath, video: true) }
+        switch support {
+        case .unknown: return nil
+        case .server: return hasServerCrop(face) ? faceThumbPath(face.faceID) : nil
+        case .local: return thumbPath(libraryID: face.libraryID, path: face.relPath, video: false, size: "l")
+        }
+    }
 }
 
 // MARK: - 2. "Same person?"

@@ -236,13 +236,17 @@ final class PhotosParityTests: XCTestCase {
         let house = House()
         house.on("GET /api/media-understanding", #"{"settings":{"enabled":false},"progress":{"photos":{"total":3}}}"#)
         house.on("GET /api/photos/timeline", #"{"items":[{"id":7,"library_id":"core:pictures","path":"a.jpg","kind":"image","taken_at":"2024-07-04T12:00:00Z"}],"has_more":false,"next_cursor":null}"#)
+        // A house that takes an order refuses the probe's made-up one.
+        house.on("GET /api/photos/timeline?limit=1&sort=probe", "{}", status: 422)
         let box = SavedStateBox()
         let photos = PhotosModel(container: container(house), sortPlace: box)
         XCTAssertEqual(.newest, photos.sort)
         photos.start()
         defer { photos.stop() }
         await settle("the timeline") { photos.timeline.state.loaded }
-        XCTAssertTrue(house.lines("GET /api/photos/timeline").allSatisfy { !$0.contains("sort=") }, "newest is the server's default")
+        await settle("the order is known") { photos.sortSupport == .supported }
+        XCTAssertTrue(house.lines("GET /api/photos/timeline").filter { !$0.contains("sort=probe") }.allSatisfy { !$0.contains("sort=") },
+                      "newest is the server's default")
         photos.pick(sort: .oldest)
         await settle("oldest") { house.lines("GET /api/photos/timeline?").contains { $0.contains("sort=oldest") } }
         XCTAssertEqual(.oldest, photos.sort)
@@ -252,12 +256,14 @@ final class PhotosParityTests: XCTestCase {
         let again = House()
         again.on("GET /api/media-understanding", #"{"settings":{"enabled":false},"progress":{"photos":{"total":3}}}"#)
         again.on("GET /api/photos/timeline", #"{"items":[],"has_more":false,"next_cursor":null}"#)
+        again.on("GET /api/photos/timeline?limit=1&sort=probe", "{}", status: 422)
         let next = PhotosModel(container: container(again), sortPlace: box)
         XCTAssertEqual(.oldest, next.sort)
         next.start()
         defer { next.stop() }
         await settle("the first page") { again.lines("GET /api/photos/timeline").contains { $0.contains("sort=oldest") } }
-        XCTAssertFalse(again.lines("GET /api/photos/timeline").contains { !$0.contains("sort=oldest") }, "never newest first")
+        XCTAssertFalse(again.lines("GET /api/photos/timeline").contains { !$0.contains("sort=oldest") && !$0.contains("sort=probe") },
+                       "never newest first")
 
         // A search is best match first: no order is sent, and the control is not offered.
         next.typed("dog")

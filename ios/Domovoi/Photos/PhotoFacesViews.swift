@@ -235,14 +235,15 @@ struct PhotoPersonPage: View {
         Button { page.confirm(f, name: person.name) } label: { Text(verbatim: "yes, \(person.name)").lineLimit(1) }
             .buttonStyle(BrandFillButtonStyle())
             .frame(minHeight: 44)
-            .disabled(page.busy)
+            // Nothing is confirmed about a face that is not drawn.
+            .disabled(page.busy || !photos.thumbs.faceDrawn(f))
     }
 
     private func no(_ f: FaceRow, _ page: PhotoPersonModel) -> some View {
         Button("not this person") { page.notThisPerson(f) }
             .buttonStyle(InkOutlineButtonStyle())
             .frame(minHeight: 44)
-            .disabled(page.busy)
+            .disabled(page.busy || !photos.thumbs.faceDrawn(f))
     }
 
     @ViewBuilder
@@ -335,7 +336,7 @@ struct PhotoGroupPage: View {
                                 .lineLimit(2)
                                 .multilineTextAlignment(.center)
                             HomeLink("not the same person") { page.split(f) }
-                                .disabled(page.busy)
+                                .disabled(page.busy || !photos.thumbs.faceDrawn(f))
                         }
                     }
                 }
@@ -431,7 +432,9 @@ struct PhotoSameCard: View {
     }
 
     private func pairRow(_ pair: FaceSuggestion) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Neither answer is offered over a face that is not drawn.
+        let drawn = photos.thumbs.faceDrawn(pair.into.cover) && photos.thumbs.faceDrawn(pair.other.cover)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 PhotoFaceView(face: pair.into.cover, size: 96, thumbs: photos.thumbs)
                 PhotoFaceView(face: pair.other.cover, size: 96, thumbs: photos.thumbs)
@@ -443,11 +446,11 @@ struct PhotoSameCard: View {
                 Button(SamePersonRules.yes) { same.yes(pair) }
                     .buttonStyle(InkOutlineButtonStyle())
                     .frame(minHeight: 44)
-                    .disabled(same.busy)
+                    .disabled(same.busy || !drawn)
                 Button(SamePersonRules.no) { same.no(pair) }
                     .buttonStyle(InkOutlineButtonStyle())
                     .frame(minHeight: 44)
-                    .disabled(same.busy || SamePersonRules.notSameBody(pair) == nil)
+                    .disabled(same.busy || !drawn || SamePersonRules.notSameBody(pair) == nil)
             }
         }
         .padding(12)
