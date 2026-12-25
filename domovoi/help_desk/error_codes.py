@@ -114,7 +114,8 @@ ERROR_CODES: dict[str, ErrorHelp] = {
     "claim_blocked": _e(
         "The person's device said no",
         "One of their phones or browsers answered no, so this one can't ask again for an hour. An "
-        "admin can add it on the dashboard, or clear the wait under Settings → Phones & browsers.",
+        "admin can clear the wait under Settings → Phones & browsers, or sign in on the dashboard in "
+        "that browser and pick the name there.",
         "people",
     ),
     "claim_request_closed": _e(
