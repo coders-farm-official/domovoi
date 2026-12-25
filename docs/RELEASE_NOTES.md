@@ -6,6 +6,11 @@ a way that would otherwise get reported as a bug.
 
 ## Unreleased
 
+* **A phone or tablet in room mode no longer waits for ever for the server**
+  (next Android app release). If the server takes the connection but has not
+  finished it after 120 s, the room screen says "The server didn't finish
+  connecting; trying again" and the phone connects again.
+
 * **Casting from the Android app shows the cover** of the song the room is
   playing, in the player, the notification and the widget (next app
   release). Buttons answer sooner there and on the dashboard: the room is
