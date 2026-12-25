@@ -85,6 +85,7 @@ from domovoi.db.repositories import (  # noqa: E402
 from domovoi.db.repositories import VoicesRepository  # noqa: E402
 from domovoi import dropin_common, satellite_abilities, satellite_health  # noqa: E402
 from domovoi import satellite_diagnostics  # noqa: E402
+from domovoi import satellite_update_all  # noqa: E402
 from domovoi import satellite_upgrades  # noqa: E402
 from domovoi.guest_queue import (  # noqa: E402
     GUEST_ADD_MAX_TRACKS,
@@ -947,6 +948,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the satellite says hello again, then kept a while. NOT cleared on
     # disconnect: the restart in the middle of an upgrade is one.
     app.state.satellite_upgrades = {}
+    app.state.satellite_update_all = None
     # Live drop-in pairings: room_id → peer room_id (both directions).
     app.state.active_dropins = {}
     app.state.dropin_lock = asyncio.Lock()
@@ -1362,6 +1364,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     loop_watchdog.attach_running_loop()
     from domovoi import link_history
 
+    # Carry out "upgrade the satellites after this update", or resume a run
+    # (domovoi/satellite_update_all.py). It waits for the house to be healthy
+    # by itself, so start-up never waits on it.
+    async def _update_all_at_boot() -> None:
+        try:
+            await _update_all().boot()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — the dashboard's offer still works
+            log.warning("update all: couldn't pick up at start: %s", e)
+
+    update_all_boot = asyncio.create_task(_update_all_at_boot(), name="satellite-update-all-boot")
+
+    async def _stop_update_all() -> None:
+        update_all_boot.cancel()
+        await _update_all().stop()
+        await asyncio.gather(update_all_boot, return_exceptions=True)
+
     try:
         yield
     finally:
@@ -1398,6 +1418,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                  TURN_WRITES_DRAIN_SEC + 1.5),
                 # The closes of the sockets the stop just dropped.
                 ("link history", lambda: link_history.drain(app), 2.5),
+                ("satellite upgrades", _stop_update_all, 1.0),
                 ("LLM warm-up", cancel_warm_up, 1.0),
                 ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),
@@ -4551,7 +4572,11 @@ async def admin_version_pull() -> dict[str, Any]:
     423 while the container guard has an open tamper incident (the freeze,
     docs/CONTAINER_GUARD.md)."""
     await container_freeze.require_unfrozen("update_pull")
-    return await git_version.pull()
+    try:
+        async with _update_all().house_moving():
+            return await git_version.pull()
+    except satellite_update_all.Refused as e:
+        return git_version._not_pulled(str(e))
 
 
 class _ChannelBody(BaseModel):
@@ -4621,7 +4646,12 @@ async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
 
     Not held by the container guard's freeze: it moves the files back to
     the version the update unit installed, never to new code."""
-    return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
+    try:
+        async with _update_all().house_moving():
+            return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
+    except satellite_update_all.Refused as e:
+        return {"ok": False, "changed": False, "sha": None, "version": None,
+                "message": str(e), "error": str(e), "restart_needed": False}
 
 
 @app.post("/v1/admin/held-off/dismiss", dependencies=[Depends(require_admin_security)])
@@ -5108,7 +5138,18 @@ class _AdminSatelliteUpgradeBody(BaseModel):
 async def admin_satellite_upgrade(
     body: _AdminSatelliteUpgradeBody,
 ) -> dict[str, Any]:
-    """Ask a connected satellite to sync its code from the Domovoi server and
+    # Also checked in the shared function; here so the route says it is one
+    # the container guard holds.
+    await container_freeze.require_unfrozen("satellite_upgrade")
+    return await _request_satellite_upgrade(body.room_id)
+
+
+async def _request_satellite_upgrade(room_id: str, expect: str | None = None) -> dict[str, Any]:
+    """The one way a satellite is upgraded: the single-room button above and
+    "upgrade all satellites" (domovoi/satellite_update_all.py) both come
+    through here, so neither has a check the other lacks.
+
+    Ask a connected satellite to sync its code from the Domovoi server and
     self-restart. The Pi tarballs its satellite/ tree, mirrors the
     /v1/satellite-code manifest (verifying each file's sha256), records the
     new synced SHA, then restarts — rolling back from the tarball if it
@@ -5130,36 +5171,40 @@ async def admin_satellite_upgrade(
     sessions: dict[str, Any] = app.state.active_sessions
     if not sessions:
         raise HTTPException(status_code=503, detail="no rooms connected")
-    target = _live_device(body.room_id)
+    target = _live_device(room_id)
     if target is None:
         raise HTTPException(
-            status_code=404, detail=f"room {body.room_id!r} not connected"
+            status_code=404, detail=f"room {room_id!r} not connected"
         )
     _require_declared(target, "code_sync", "a code sync")
 
     expected_sha = await git_version.current_sha()
+    # "Upgrade all" names the version it is for: a pull since then (from
+    # anywhere) means this would send code the house isn't running.
+    if expect is not None and expected_sha != expect:
+        raise HTTPException(status_code=409, detail="the house is being updated")
     # No await between the check and the record: two presses can't both pass.
     upgrades: dict[str, Any] | None = getattr(app.state, "satellite_upgrades", None)
     if upgrades is None:
         upgrades = app.state.satellite_upgrades = {}
     now = time.time()
-    under_way = satellite_upgrades.running(upgrades, body.room_id, now)
+    under_way = satellite_upgrades.running(upgrades, room_id, now)
     if under_way is not None:
         asked = int(now - under_way["started_at"])
         left = max(0, int(under_way["deadline"] - now))
         raise HTTPException(
             status_code=409,
             detail=(
-                f"{body.room_id} is already upgrading (asked {asked} s ago); "
+                f"{room_id} is already upgrading (asked {asked} s ago); "
                 f"it is done when the room device is back on the new code, "
                 f"or in {left} s if it never says"
             ),
         )
     reconnect = settings.satellite_upgrade_reconnect_timeout_sec
     record = satellite_upgrades.start(
-        upgrades, body.room_id,
+        upgrades, room_id,
         expected_sha=expected_sha,
-        from_sha=(getattr(app.state, "satellite_synced_sha", None) or {}).get(body.room_id),
+        from_sha=(getattr(app.state, "satellite_synced_sha", None) or {}).get(room_id),
         now=now,
         window=satellite_upgrades.window_sec(reconnect),
     )
@@ -5171,15 +5216,15 @@ async def admin_satellite_upgrade(
         )
     except Exception as e:
         # Nothing went out: nothing is under way.
-        satellite_upgrades.forget(upgrades, body.room_id, record)
-        log.warning("admin upgrade to room=%s failed: %s", body.room_id, e)
+        satellite_upgrades.forget(upgrades, room_id, record)
+        log.warning("admin upgrade to room=%s failed: %s", room_id, e)
         raise HTTPException(
             status_code=502, detail=f"couldn't reach the room device: {e}"
         ) from e
 
     async with session_scope() as s:
         await IntentLogRepository(s).log(
-            room_id=body.room_id,
+            room_id=room_id,
             transcript="[ui] upgrade satellite",
             matched_handler="satellite",
             matched_path=None,
@@ -5188,12 +5233,67 @@ async def admin_satellite_upgrade(
         )
     return {
         "requested": True,
-        "room_id": body.room_id,
+        "room_id": room_id,
         "expected_sha": expected_sha,
         # The record the snapshot carries from now on (its started_at is
         # what a page that pressed compares later answers with).
-        "upgrade": satellite_upgrades.view(upgrades, time.time()).get(body.room_id),
+        "upgrade": satellite_upgrades.view(upgrades, time.time()).get(room_id),
     }
+
+
+# ─── Upgrade all satellites (domovoi/satellite_update_all.py) ─────────────
+
+
+def _update_all() -> satellite_update_all.UpdateAll:
+    manager = getattr(app.state, "satellite_update_all", None)
+    if manager is None:
+        manager = app.state.satellite_update_all = satellite_update_all.UpdateAll(
+            app, upgrade=_request_satellite_upgrade, live=_live_device)
+    return manager
+
+
+class _AfterUpdateBody(BaseModel):
+    enabled: bool
+
+
+@app.get("/v1/admin/satellites/update-all", dependencies=[Depends(require_device_read)])
+async def admin_satellites_update_all_status() -> dict[str, Any]:
+    """Which satellites are behind the house, whether an "after the update"
+    choice is waiting, and the current or last run."""
+    return await _update_all().status()
+
+
+@app.post(
+    "/v1/admin/satellites/update-all",
+    # The single-room upgrade's tier: it makes Pis run new code.
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_satellites_update_all() -> dict[str, Any]:
+    """Upgrade every connected satellite that is behind the house, one at a
+    time. 409 while a run goes, while the house isn't settled on what it
+    downloaded, or with nothing behind; 423 under the container guard."""
+    await container_freeze.require_unfrozen("satellite_upgrade")
+    try:
+        run = await _update_all().start()
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"ok": True, "run": run}
+
+
+@app.post(
+    "/v1/admin/satellites/update-all/after-update",
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_satellites_after_update(body: _AfterUpdateBody) -> dict[str, Any]:
+    """Remember (or withdraw) "upgrade the satellites once the house has
+    updated", for the update that is downloaded and waiting to restart."""
+    if body.enabled:
+        await container_freeze.require_unfrozen("satellite_upgrade")
+    try:
+        pending = await _update_all().remember(body.enabled)
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"ok": True, "pending": pending}
 
 
 # ─── Custom wake-word admin endpoints (Feature 5) ────────────────────────

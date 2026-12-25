@@ -61,7 +61,7 @@ const Babel = babelMod.transform ? babelMod : (global.Babel || babelMod.default 
 // window.prompt stubs, so those stubs still decide the answer. components.jsx
 // declares them with `const`; rewritten to `var` so the stubs can replace them.
 const DIALOG_STUBS = `
-var askConfirm = (msg) => Promise.resolve(typeof window.confirm === 'function' ? !!window.confirm(msg) : true);
+var askConfirm = (msg, o) => Promise.resolve(typeof window.confirm === 'function' ? !!window.confirm(msg, o) : true);
 var askPrompt = (msg, o) => Promise.resolve(typeof window.prompt === 'function'
   ? window.prompt(msg, o && o.value) : ((o && o.value) || ''));
 `;

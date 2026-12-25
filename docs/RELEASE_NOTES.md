@@ -20,6 +20,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   something to Domovoi during a call and muted or cancelled it, a split second
   of it could still play in the other room. The server now drops that last bit
   itself, without relying on the app or satellite to hold it back.
+* **Upgrade every room satellite when you update the house.** <!-- manual: updates, rooms -->
+  **Update Domovoi** on **Settings → About & updates** now has a ticked box,
+  **Also upgrade the room satellites**. The house updates first, then each
+  room, one at a time; if the house update fails, no satellite is touched. The
+  same card offers **Upgrade all satellites** whenever one is behind, and says
+  how each room went. You'll see the box from the update after this one; right
+  after getting this release, use the button.
 
 * **Setting up a new house now asks your name.** After the admin password, <!-- manual: people -->
   **What's your name?** makes you a profile and makes that browser yours
