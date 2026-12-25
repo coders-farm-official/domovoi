@@ -57,6 +57,7 @@ from typing import Any, Protocol
 
 from sqlalchemy import text
 
+from domovoi import model_place
 from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.chat_video import context, limits, media, plan
@@ -418,6 +419,10 @@ class Runner(VoiceFirst):
             if job.attempts > limits.MAX_ATTEMPTS:
                 raise JobFailed(limits.CODE_INTERRUPTED)
             self._check_ai()
+            for role in ("vision", "qa"):
+                why = await asyncio.to_thread(model_place.attachments_refusal, role)
+                if why is not None:
+                    raise JobFailed("model-not-agreed", why)
             await self._watch(job)
         except _Cancelled:
             await self._end_cancelled(job)

@@ -284,28 +284,6 @@ async def test_its_words_carry_no_wake_phrase(monkeypatch) -> None:
     assert await ollama._sayable("I am Domovoi.") == "I am Domovoi."
 
 
-@pytest.mark.asyncio
-async def test_it_does_not_word_the_double_check_search(monkeypatch) -> None:
-    from domovoi.handlers import double_check as dc
-    from domovoi.handlers import HANDLER_BY_NAME
-    from domovoi.db import repositories
-    from domovoi.models import Context
-
-    class _Repo:
-        def __init__(self, s):
-            pass
-
-        async def get_context(self, session_id):
-            return {"recent_turns": [{"role": "user", "text": "is the pool open"},
-                                     {"role": "assistant", "text": "model words"}]}
-
-    monkeypatch.setattr(repositories, "SessionRepository", _Repo)
-    handler = HANDLER_BY_NAME["double_check"]
-    ctx = Context(room_id="kitchen", online=True, session_id="6f9619ff-8b86-4d01-b42d-00c04fc964ff")
-    assert await handler._own_question(ctx, None) == "is the pool open"
-    assert "self._own_question" in open(dc.__file__, encoding="utf-8").read()
-
-
 # ─── Chat history that came from the library ──────────────────────────────
 
 
@@ -345,3 +323,231 @@ def test_the_history_rule_is_in_both_queries() -> None:
 
     assert inspect.getsource(chat).count("{_from_library_sql()} AS content") == 2
     assert "{_MODEL_CONTENT_SQL} AS content" not in inspect.getsource(chat)
+
+
+# ─── Attachments to a model chosen before it was asked about ──────────────
+
+
+def test_attachments_wait_for_the_agreement(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    assert model_place.attachments_refusal("qa") == model_place.ATTACHMENTS_NOT_AGREED
+    assert model_place.attachments_refusal("qa", "qwen3:8b") is None
+    entry = next(m for m in model_place.internet_models() if m["role"] == "questions")
+    assert "already goes to it" in entry["ask"]["text"]
+    model_place.remember_current()
+    assert model_place.attachments_refusal("qa") is None
+    assert all("ask" not in m for m in model_place.internet_models())
+    # Another server, or another model, is asked about again.
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:10")
+    assert model_place.attachments_refusal("qa") == model_place.ATTACHMENTS_NOT_AGREED
+    with egress.override_policy("never"):
+        assert model_place.attachments_refusal("qa") == model_place.INTERNET_OFF_LINE
+
+
+def test_saving_a_model_with_the_agreement_keeps_it(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    assert model_place.config_consent({"ollama_model": CLOUD}, True) == ({}, [])
+    assert model_place.agreed("qa", CLOUD)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_thread_with_attachments_keeps_them_from_a_model_not_agreed_to(monkeypatch, tmp_path) -> None:
+    from sqlalchemy import text
+
+    from domovoi import config_env_writer
+    from web.backend.api import chat
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    async with SessionLocal() as s:
+        thread = (await s.execute(text(
+            "INSERT INTO chat_threads (title) VALUES ('t') RETURNING id"))).scalar_one()
+        for role, content, images in (
+            ("user", "what is this", '[{"token": "x", "name": "p.jpg"}]'),
+            ("assistant", "A bank letter, account 4821.", None),
+        ):
+            await s.execute(text(
+                "INSERT INTO chat_messages (thread_id, role, content, images) "
+                "VALUES (:t, :r, :c, CAST(:i AS JSONB))"), {"t": thread, "r": role, "c": content, "i": images})
+        await s.commit()
+    assert await chat._thread_has_attachments(thread)
+    held = [m["content"] for m in await chat._history_for_model(thread, model=CLOUD)]
+    assert not any("4821" in m for m in held)
+    model_place.remember_agreed([CLOUD])
+    sent = [m["content"] for m in await chat._history_for_model(thread, model=CLOUD, with_images=False)]
+    assert any("4821" in m for m in sent)
+
+
+# ─── Scans wait while the place is unknown ────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_scan_page_is_never_saved_as_unreadable_while_unknown(monkeypatch) -> None:
+    from domovoi.scan_reader import runner
+
+    where: list[str | None] = [None]
+    monkeypatch.setattr(model_place, "placement", lambda *a, **k: where[0])
+    monkeypatch.setattr(runner, "PENDING_WAIT_SEC", 0.0)
+    r = runner.Runner()
+    with pytest.raises(runner.ModelPending):
+        await r._settle_placement()
+    with pytest.raises(runner.ModelPending):
+        r._before_model_step()
+    where[0] = "home"
+    await r._settle_placement()
+    r._before_model_step()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_pending_scan_is_queued_again_with_a_plain_status(monkeypatch, tmp_path) -> None:
+    from sqlalchemy import text
+
+    from domovoi.scan_reader import runner, store
+
+    async def pending(self, job, work, *, gate, deadline=None):
+        raise runner.ModelPending()
+
+    async def done(self, job, work, *, gate, deadline=None):
+        return None
+
+    monkeypatch.setattr(runner.Runner, "_read", pending)
+    read_id = await store.queue("Scans/page.pdf", sha256=None, scan_id=None, languages="eng")
+    r = runner.Runner()
+    assert await r.run_next() == read_id
+    row = await store.get(read_id)
+    assert (row["state"], row["error_code"], row["attempts"]) == ("queued", runner.CODE_PENDING, 0)
+    assert await r.run_next() is None  # set aside, not spun on
+    r._set_aside.clear()
+    monkeypatch.setattr(runner.Runner, "_read", done)
+    assert await r.run_next() == read_id
+    row = await store.get(read_id)
+    assert (row["state"], row["error_code"]) == ("done", None)
+
+
+# ─── Skipped photos and summaries come back ───────────────────────────────
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_skipped_photos_and_summaries_are_retried_once_the_model_is_home(monkeypatch) -> None:
+    from sqlalchemy import text
+
+    from domovoi.media_understanding import photos, videos
+
+    home = [False]
+    monkeypatch.setattr(photos, "vision_is_local", lambda model: home[0])
+    monkeypatch.setattr(model_place, "library_ok", lambda *a, **k: home[0])
+    async with SessionLocal() as s:
+        for n, kind, analyser, code in (
+            (1, "image", photos.PhotoCaptionAnalyser.name, photos.CODE_VISION_NOT_LOCAL),
+            (2, "video", videos.SUMMARY, videos.CODE_SUMMARY_NOT_LOCAL),
+        ):
+            item = (await s.execute(text(
+                "INSERT INTO media_items (library_id, rel_path, kind, size_bytes, mtime, state) "
+                "VALUES ('l', :p, :k, 1, 1, 'done') RETURNING id"), {"p": f"f{n}", "k": kind})).scalar_one()
+            await s.execute(text(
+                "INSERT INTO media_item_stages (item_id, analyser, state, error_code) "
+                "VALUES (:i, :a, 'skipped', :c)"), {"i": item, "a": analyser, "c": code})
+        photo, summary = photos.PhotoCaptionAnalyser(), videos.VideoSummaryAnalyser()
+        assert await photo.requeue(s, "llava", True) == 0
+        assert await summary.requeue(s, "llava", True) == 0
+        home[0] = True
+        assert await photo.requeue(s, "llava", True) == 1
+        assert await summary.requeue(s, "llava", True) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_requeue_runs_again_when_the_place_becomes_known(monkeypatch) -> None:
+    from domovoi.media_understanding import runner
+
+    known: list[bool | None] = [None]
+    monkeypatch.setattr(model_place, "library_state", lambda role: known[0])
+    runs: list[int] = []
+
+    class _Analyser:
+        async def requeue(self, s, model, ai_on):
+            runs.append(1)
+            return 0
+
+    monkeypatch.setattr(runner, "analysers", lambda: [_Analyser()])
+
+    class _Session:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(runner, "session_scope", _Session)
+    r = runner.Runner.__new__(runner.Runner)
+    r._requeue_key = None
+    r._vision_model = lambda: "llava"
+    await r.requeue_if_changed()
+    await r.requeue_if_changed()
+    known[0] = True
+    await r.requeue_if_changed()
+    assert len(runs) == 2
+
+
+# ─── The photos card ──────────────────────────────────────────────────────
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "says"), [(None, "still checking"), (False, "isn't one in your home")])
+async def test_the_card_says_checking_while_unknown(monkeypatch, state, says) -> None:
+    from web.backend.api import media_understanding as card
+
+    monkeypatch.setattr(model_place, "library_state", lambda role: state)
+    assert says in (await card.get_state())["not_sent"]
+
+
+# ─── "Double check that" ──────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_double_check_searches_the_persons_words_for_a_remote_model(monkeypatch) -> None:
+    from domovoi.db import repositories
+    from domovoi.handlers import HANDLER_BY_NAME
+    from domovoi.models import Context
+
+    class _Repo:
+        def __init__(self, s):
+            pass
+
+        async def get_context(self, session_id):
+            return {"recent_turns": [{"role": "user", "text": "is the pool open"},
+                                     {"role": "assistant", "text": "REMOTE WORDS"}]}
+
+    monkeypatch.setattr(repositories, "SessionRepository", _Repo)
+    monkeypatch.setattr(model_place, "is_remote", lambda role, model=None: True)
+    handler = HANDLER_BY_NAME["double_check"]
+    searched: list[str] = []
+
+    async def search(claim):
+        searched.append(claim)
+        return type("Outcome", (), {"results": [], "status": "ok"})()
+
+    async def no(*a):
+        return False
+
+    async def last(*a):
+        return "REMOTE WORDS"
+
+    async def extract(*a):
+        raise AssertionError("the remote model worded the search")
+
+    monkeypatch.setattr(handler, "_search", search)
+    monkeypatch.setattr(handler, "_ai_off", lambda ctx: None)
+    monkeypatch.setattr(handler, "_last_response_kept_out", no)
+    monkeypatch.setattr(handler, "_read_last_assistant_response", last)
+    monkeypatch.setattr(handler, "_extract_claim", extract)
+    ctx = Context(room_id="kitchen", online=True, session_id="6f9619ff-8b86-4d01-b42d-00c04fc964ff")
+    await handler._verify(ctx, None)
+    assert searched == ["is the pool open"]

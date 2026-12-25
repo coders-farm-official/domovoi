@@ -3831,6 +3831,11 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   about counts. With the internet answer **No** such a model is refused with
   that reason, not used. The Models page names every job whose model is on the
   internet, however it was set.
+* **Attachments to a model chosen earlier:** its words already go there.
+  Pictures, documents and videos attached in chat aren't sent until an admin
+  agrees on the Models page (kept per model and server); the reply says so.
+* **Spoken scans and photo results** are left out of the history a model is
+  given.
 * **Chat history:** once a chat has shown photo or video results, the replies
   from there on are given to a model that isn't at home as a placeholder.
 * **What a model may start** (`domovoi/model_tools.py`), checked when tools

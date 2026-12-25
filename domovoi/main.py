@@ -10822,6 +10822,14 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         model_refused, model_confirm = await asyncio.to_thread(
             model_place.config_consent, dict(persist), body.confirm_internet_model
         )
+        # The Models page's "send attachments there too": the agreement
+        # alone, with nothing to change.
+        if body.confirm_internet_model and not body.changes and not egress.internet_turned_off():
+            try:
+                await asyncio.to_thread(model_place.remember_current)
+            except (OSError, ValueError) as e:
+                log.warning("config save: model agreement not kept: %s", type(e).__name__)
+                rejected["__persist__"] = _env_write_refusal(e)
         for name, why in model_refused.items():
             persist.pop(name, None)
             rejected[name] = why

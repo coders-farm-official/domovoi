@@ -386,6 +386,94 @@ def consent(model: str) -> dict[str, str]:
     }
 
 
+# ─── Attachments to a model on the internet ──────────────────────────────
+# Agreed to once per model and server, and kept in the settings file (both
+# processes read it live). A model chosen before this was asked for has its
+# words going there already; its attachments wait until an admin agrees.
+
+_AGREED = "llm_internet_agreed"
+
+
+def _agreement(model: str) -> str:
+    from domovoi.config import settings
+
+    return f"{model}@{str(settings.ollama_url or '').strip().rstrip('/')}"
+
+
+def _agreements() -> set[str]:
+    from domovoi.config_env_writer import get_value
+
+    try:
+        return set(str(get_value(_AGREED) or "").split())
+    except (OSError, ValueError, UnicodeDecodeError):
+        return set()
+
+
+def remember_agreed(models: list[str], *, url: str | None = None) -> None:
+    """Keep the agreement for ``models`` on the Ollama at ``url`` (default:
+    the one in use). Raises when the settings file can't be written."""
+    from domovoi.config import settings
+    from domovoi.config_env_writer import write_env_values
+
+    server = str(url if url is not None else settings.ollama_url or "").strip().rstrip("/")
+    new = {f"{m}@{server}" for m in models if m} - _agreements()
+    if new:
+        write_env_values({_AGREED: " ".join(sorted(_agreements() | new))})
+
+
+def remember_current() -> None:
+    """The Models page's "send them there too": every model in use now."""
+    remember_agreed([m["model"] for m in internet_models() if m["role"] != "chat voice mode"])
+
+
+def agreed(role: str, model: str | None = None) -> bool:
+    """Whether an admin agreed to send attachments to this internet model."""
+    name = model or llm_endpoint.model(role)
+    if llm_endpoint.active():
+        # Another kind of server is only ever saved through its own
+        # agreements, for the models saved with it.
+        return name in {llm_endpoint.model(r) for r in ("qa", "tool", "vision")}
+    return _agreement(name) in _agreements()
+
+
+ATTACHMENTS_NOT_AGREED = (
+    "I haven't sent that: the AI model runs on the internet, and nobody has agreed to send it attached "
+    "pictures, documents or videos yet. An admin can agree in Settings → Chat & AI → Models, or pick a "
+    "model that runs at home."
+)
+ATTACHMENTS_UNSURE = (
+    "I haven't sent that: Domovoi can't check just now where the AI model runs. Try again in a moment."
+)
+
+
+def attachments_refusal(role: str, model: str | None = None) -> str | None:
+    """Why attached pictures, documents and videos may not go to ``role``'s
+    model now, or None when they may. Blocks."""
+    where = placement(role, model)
+    if where in (COMPUTER, HOME) or (where is not None and agreed(role, model)):
+        return None
+    if egress.internet_turned_off():
+        return UNSURE_LINE if where is None else INTERNET_OFF_LINE
+    return ATTACHMENTS_UNSURE if where is None else ATTACHMENTS_NOT_AGREED
+
+
+def attachments_consent(model: str) -> dict[str, str]:
+    """What is asked about a model whose words already go to it."""
+    return {
+        "code": "model-internet-attachments",
+        "title": "Send attachments there too?",
+        "text": "\n\n".join([
+            f"The model {model} runs on the internet, not in your home (or Domovoi can't tell that it doesn't). "
+            "What you say and type already goes to it, with what Domovoi remembers about whoever is asking "
+            "and earlier messages in a chat.",
+            "\u2022 Agree to also send it the pictures, documents and videos attached in chat. Until then "
+            "they aren't sent; the rest works as before.",
+            "\u2022 Who gets them: the company that runs that model. They can read and keep them, and "
+            "Domovoi can't take them back.",
+        ]),
+    }
+
+
 def internet_models() -> list[dict[str, str]]:
     """The jobs whose model runs on the internet now, for the notices."""
     from domovoi.config import settings
@@ -400,7 +488,10 @@ def internet_models() -> list[dict[str, str]]:
         else:
             name = llm_endpoint.model(role)
         if name and placement(role) == INTERNET:
-            out.append({"role": label, "model": name})
+            entry = {"role": label, "model": name}
+            if role != "chat_voice" and not egress.internet_turned_off() and not agreed(role):
+                entry["ask"] = attachments_consent(name)
+            out.append(entry)
     return out
 
 
@@ -437,6 +528,11 @@ def config_consent(changes: dict, confirmed: bool) -> tuple[dict[str, str], list
         key = field_name if field_name in changes else "ollama_url"
         if egress.internet_turned_off():
             refused[key] = INTERNET_OFF_LINE
+        elif confirmed:
+            try:
+                remember_agreed([name], url=server)
+            except (OSError, ValueError) as e:
+                log.warning("couldn't keep the agreement for a model: %s", type(e).__name__)
         elif not confirmed:
             refused[key] = (f"{name} runs on the internet. Domovoi asks before using it: "
                             "choose it on the dashboard and agree to what it says.")

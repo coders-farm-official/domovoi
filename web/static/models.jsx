@@ -980,6 +980,16 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
       </select>
     </label>
   );
+  const agreeAttachments = async (ask) => {
+    if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, send them there' })) return;
+    try {
+      await apiPatch('/api/config/editable', { changes: {}, confirm_internet_model: true });
+    } catch (e) {
+      const msg = mutationErrorText(e, 'Saving your answer');
+      if (msg) fire(msg, { stay: true, key: 'model-server' });
+    }
+    await onSaved();
+  };
   const locked = saved.locked && saved.locked.length > 0;
   const online = saved.internet_models || [];
   return (
@@ -990,6 +1000,12 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
           <div role="alert" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>
             {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.map((m) => `${m.model} for ${m.role}`).join(', ')}. `
               + 'What you say and type for those jobs leaves your house.'}
+            {[...new Map(online.filter((m) => m.ask).map((m) => [m.model, m.ask])).entries()].map(([name, ask]) => (
+              <div key={name} style={{ marginTop: 6 }}>
+                {`Attachments aren’t sent to ${name} until you agree. `}
+                <Button onClick={() => agreeAttachments(ask)}>send attachments there too</Button>
+              </div>
+            ))}
           </div>
         )}
         {locked && (

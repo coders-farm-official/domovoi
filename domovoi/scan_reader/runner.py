@@ -176,10 +176,31 @@ def vision_allowed() -> bool:
             and model_place.library_ok("vision", wait=False))
 
 
+def vision_pending(*, wait: bool = True) -> bool:
+    """Whether it isn't known yet where the picture model runs, so it can't
+    be said whether pages may go to it. ``wait``: ask now (a thread's job)."""
+    return (not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
+            and model_place.placement("vision", wait=wait) is None)
+
+
 def can_read() -> bool:
     """This server can read a scan at all: tesseract installed, or the
-    picture model available. Voice offers to read only then."""
-    return ocr.find() is not None or vision_allowed()
+    picture model available (or not yet known to be unavailable: the read
+    waits for that). Voice offers to read only then."""
+    return ocr.find() is not None or vision_allowed() or vision_pending(wait=False)
+
+
+class ModelPending(Exception):
+    """A page needs the picture model and where it runs isn't known."""
+
+
+#: How often the runner asks before it sets a read aside, the pause between
+#: asks, and how long the read is left before it is taken up again.
+PENDING_TRIES = 3
+PENDING_WAIT_SEC = 6.0
+PENDING_RETRY_SEC = 60.0
+CODE_PENDING = "waiting-for-model"
+PENDING_TEXT = "Waiting until Domovoi knows where the picture model runs."
 
 
 def documents_root() -> Path:
@@ -355,7 +376,7 @@ class Runner(VoiceFirst):
     """Runs the queued reads one at a time (:meth:`run_forever`)."""
 
     label = "scan read"
-    passthrough = (VisionUnavailable, _Cancelled, _Gone)
+    passthrough = (VisionUnavailable, ModelPending, _Cancelled, _Gone)
     stopped = _Cancelled
 
     def __init__(self, *, vision: Vision | None = None, ocr_fn: OcrFn | None = None,
@@ -385,7 +406,19 @@ class Runner(VoiceFirst):
 
     def _before_model_step(self) -> None:
         if not vision_allowed():
+            if vision_pending(wait=False):
+                raise ModelPending()
             raise VisionUnavailable()
+
+    async def _settle_placement(self) -> None:
+        """Wait, briefly, to learn where the picture model runs; raises
+        :class:`ModelPending` when that stays unknown."""
+        for attempt in range(PENDING_TRIES):
+            if not await asyncio.to_thread(vision_pending):
+                return
+            if attempt + 1 < PENDING_TRIES:
+                await asyncio.sleep(PENDING_WAIT_SEC)
+        raise ModelPending()
 
     # ── the loop ────────────────────────────────────────────────────────
     async def run_forever(self, shutdown: asyncio.Event) -> None:
@@ -423,7 +456,8 @@ class Runner(VoiceFirst):
         async with session_scope() as s:
             row = (await s.execute(text(
                 f"UPDATE scan_reads SET state = 'running', attempts = attempts + 1, "
-                f"started_at = COALESCE(started_at, now()), waiting_for_voice = false, updated_at = now() "
+                f"started_at = COALESCE(started_at, now()), waiting_for_voice = false, error = NULL, "
+                f"error_code = NULL, updated_at = now() "
                 f"WHERE id = (SELECT id FROM scan_reads WHERE state IN ('queued', 'running') "
                 f"AND NOT (CAST(id AS text) = ANY(:aside)) "
                 f"ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING {store.COLS}"),
@@ -468,6 +502,15 @@ class Runner(VoiceFirst):
             # Waiting is not reading: neither an attempt nor its time limit.
             await _update(job.id, state="queued", waiting_for_voice=False,
                           attempts=max(0, job.attempts - 1), started_at=None)
+        except ModelPending:
+            # Nothing is saved for the page: the read is taken up again, and
+            # waiting is neither an attempt nor part of its time limit.
+            self._set_aside[job.id] = time.monotonic() + PENDING_RETRY_SEC
+            try:
+                await _update(job.id, state="queued", waiting_for_voice=False, error=PENDING_TEXT,
+                              error_code=CODE_PENDING, attempts=max(0, job.attempts - 1), started_at=None)
+            except _Gone:
+                return
         except _Cancelled:
             await self._end(job, "cancelled")
         except _Gone:
@@ -498,7 +541,12 @@ class Runner(VoiceFirst):
         if found is None:
             raise ReadFailed(CODE_MISSING)
         if ocr.find() is None and not vision_allowed():
-            raise ReadFailed(CODE_NO_READER)
+            if gate:
+                await self._settle_placement()
+            elif vision_pending(wait=False):
+                raise ModelPending()
+            if not vision_allowed():
+                raise ReadFailed(CODE_NO_READER)
         if gate:
             if job.overdue():
                 raise ReadFailed(CODE_TOO_LONG)
@@ -553,6 +601,7 @@ class Runner(VoiceFirst):
         if not gate:
             return False  # the background read asks the picture model, after the turn
         said = ""
+        await self._settle_placement()  # never "couldn't read" while unknown
         if await asyncio.to_thread(vision_allowed):
             try:
                 jpeg = await asyncio.to_thread(pages.vision_jpeg, png)
@@ -595,7 +644,7 @@ async def read_now(read_id: str, *, budget_sec: float = 20.0, runner: Runner | N
             await _update(job.id, state="done", waiting_for_voice=False)
             async with session_scope() as s:
                 await s.execute(text("UPDATE scan_reads SET finished_at = now() WHERE id = :id"), {"id": job.id})
-    except (ReadFailed, _Gone, doc_sandbox.SandboxDown):
+    except (ReadFailed, ModelPending, _Gone, doc_sandbox.SandboxDown):
         return
     finally:
         shutil.rmtree(work, ignore_errors=True)

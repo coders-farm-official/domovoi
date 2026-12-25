@@ -993,14 +993,39 @@ _MODEL_CONTENT_SQL = (
 
 #: A reply from the thread's first photo or video results on may quote what
 #: was in them (captions, text in pictures): a model that may not have the
-#: library (``:away``) is given a stand-in for it.
+#: library (``:away``) is given a stand-in for it. The same from the first
+#: attachment on for a model not yet agreed to (``:held``).
 def _from_library_sql() -> str:
     return (
-    "CASE WHEN CAST(:away AS BOOLEAN) AND role = 'assistant' AND id >= COALESCE("
-    "(SELECT min(m.id) FROM chat_messages m WHERE m.thread_id = :id AND m.stats ? 'media'), "
+    "CASE WHEN role = 'assistant' AND id >= COALESCE("
+    "(SELECT min(m.id) FROM chat_messages m WHERE m.thread_id = :id AND ("
+    "(CAST(:away AS BOOLEAN) AND m.stats ? 'media') OR (CAST(:held AS BOOLEAN) AND " + _ATTACHED_SQL + "))), "
     "9223372036854775807) THEN CAST(:left_out AS TEXT) ELSE " + _MODEL_CONTENT_SQL + " END"
     )
-_LEFT_OUT = "[an earlier answer about the household's photos, left out]"
+
+
+#: A message (``m``) that came with a picture, a document or a video.
+_ATTACHED_SQL = (
+    "(COALESCE(m.images, CAST('[]' AS JSONB)) <> CAST('[]' AS JSONB) "
+    "OR COALESCE(m.documents, CAST('[]' AS JSONB)) <> CAST('[]' AS JSONB) "
+    "OR EXISTS (SELECT 1 FROM chat_video_jobs v WHERE v.message_id = m.id))"
+)
+_LEFT_OUT = "[an earlier answer about photos or attachments, left out]"
+
+
+async def _thread_has_attachments(thread_id: int) -> bool:
+    async with session_scope() as s:
+        return (await s.execute(text(
+            "SELECT 1 FROM chat_messages m WHERE m.thread_id = :id AND " + _ATTACHED_SQL + " LIMIT 1"
+        ), {"id": thread_id})).first() is not None
+
+
+async def _held(model: str | None, agreed: bool = False) -> bool:
+    """Whether attachments may not go to ``model`` (``agreed``: the person
+    agreed for this message's own pick)."""
+    if agreed:
+        return False
+    return await asyncio.to_thread(model_place.attachments_refusal, "qa", model or None) is not None
 
 
 async def _away(model: str | None) -> bool:
@@ -1012,7 +1037,7 @@ async def _away(model: str | None) -> bool:
 async def _history_for_model(
     thread_id: int, with_images: bool = True, budget: int | None = None,
     *, exclude_id: int | None = None, window: dict[str, Any] | None = None,
-    model: str | None = None,
+    model: str | None = None, agreed: bool = False,
 ) -> list[dict[str, Any]]:
     """The last N persisted turns in Ollama chat shape, images inlined as
     base64 (vision context survives across turns within the window), each
@@ -1037,6 +1062,8 @@ async def _history_for_model(
     messages are beyond what Domovoi can keep in mind" divider).
     ``model``: who it is for (:func:`_from_library_sql`)."""
     away = await _away(model)
+    held = await _held(model, agreed)
+    with_images = with_images and not held
     async with session_scope() as s:
         rows = (
             await s.execute(
@@ -1051,7 +1078,7 @@ async def _history_for_model(
                     """
                 ),
                 {"id": thread_id, "lim": _HISTORY_LIMIT, "skip": exclude_id,
-                 "outside": OUTSIDE_TEXT_PLACEHOLDER, "away": away, "left_out": _LEFT_OUT},
+                 "outside": OUTSIDE_TEXT_PLACEHOLDER, "away": away, "held": held, "left_out": _LEFT_OUT},
             )
         ).all()
     fitted = _fit_history(
@@ -1458,6 +1485,7 @@ async def _reply_to_send(
         question=body.content, thread_title=thread.title, request=request,
         documents=documents, user_row_id=user_row_id, revise_draft=body.revise_draft, device_id=device_id,
         heads_up=body.heads_up.prefs() if body.heads_up else None,
+        agreed_pick=body.confirm_internet_model,
     )
 
 
@@ -1719,6 +1747,7 @@ async def _answer(
     revise_draft: int | None = None,
     device_id: str | None = None,
     no_router: bool = False,
+    agreed_pick: bool = False,
 ) -> StreamingResponse:
     """The SSE reply to the thread's last question (:func:`send_message`,
     and :func:`retry_reply` with ``replace_id``: the reply it replaces,
@@ -1790,6 +1819,7 @@ async def _answer(
                     thread_id, person_id, has_images=has_images, override=override, question=question,
                     thread_title=thread_title, request=request, documents=documents, user_row_id=user_row_id,
                     heads_up=heads_up, revise_draft=revise_draft, device_id=device_id, no_router=True,
+                    agreed_pick=agreed_pick,
                 )
 
             if _ai_turned_off():
@@ -1805,7 +1835,16 @@ async def _answer(
         # Everything from here is the chat model's: documents, help,
         # lookups, the model (a house command was the hop's, above).
         refuse_ai_off()
-    if not has_images and replace_id is None and dturn is None:
+    # A model on the internet nobody has agreed to send attachments to: none
+    # are sent, and the reply says so (words still go, as they did).
+    agreed = agreed_pick and bool(override)
+    held_why = None if agreed else await asyncio.to_thread(
+        model_place.attachments_refusal, "vision" if has_images and not override else "qa", model)
+    held_thread = held_why is not None and await _thread_has_attachments(thread_id)
+    if held_why is not None and (has_images or documents or (
+            held_thread and dturn is not None and dturn.immediate is None)):
+        return await _immediate_reply(thread_id, held_why, {"model_role": "attachments_held"})
+    if not has_images and replace_id is None and dturn is None and not held_thread:
         previous = await _docs.previous_question(thread_id, before_id=user_row_id)
         plan = await _docs.plan_reply(thread_id, question, documents or [], previous, heads_up)
         if plan is not None and not override:
@@ -1889,7 +1928,7 @@ async def _answer(
             budget = max(0, ctx - _text_tokens(longest) - _reply_room())
         history = await _history_for_model(
             thread_id, with_images=with_images, budget=budget, exclude_id=replace_id if replace_id is not None else skip_row_id, window=window,
-            model=model,
+            model=model, agreed=agreed_pick and bool(override),
         )
     # A call that carries pictures: no reasoning before the answer (only
     # the answer is streamed, so the reader would wait in silence), and the
@@ -3240,7 +3279,7 @@ async def _write_title(thread_id: int) -> None:
                     """
                 ),
                 {"id": thread_id, "outside": OUTSIDE_TEXT_PLACEHOLDER,
-                 "away": await _away(None), "left_out": _LEFT_OUT},
+                 "away": await _away(None), "held": await _held(None), "left_out": _LEFT_OUT},
             )
         ).all()
     # The first question, and the first good answer after it.
