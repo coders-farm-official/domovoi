@@ -9,6 +9,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Setting up a new house now asks your name.** After the admin password, <!-- manual: people -->
+  **What's your name?** makes you a profile and makes that browser yours
+  (**Not now** skips it). An "add me" request approved earlier can no longer
+  undo what a signed-in admin chose since, and a signed-in admin is no longer
+  told to ask an admin.
+
 * **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
   this browser?**, a signed-in admin who typed their name could be told the
   browser "can't prove which it is" and to sign in as admin, which they had.

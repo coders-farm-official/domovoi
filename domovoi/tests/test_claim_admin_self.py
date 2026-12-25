@@ -152,6 +152,52 @@ async def test_admin_add_me_with_a_taken_name_offers_that_person(_db, clean) -> 
         assert (await _row())[1] == before and await _count("people") == 1
 
 
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["add_me", "pick", "pick_with_key"])
+async def test_an_approved_unread_ask_never_overrides_the_admin(_db, clean, how) -> None:
+    """Security review of #298, Low 1: "Someone new: Sam" approved but not
+    read, then the admin names the browser as somebody else."""
+    ids = await _people("Alex")
+    admin, token = await _house()
+    async with _browser(token) as p:
+        await _reg(p, ME, platform="browser")
+        rid = (await _ask(p, ME, kind="new_person", name="Sam")).json()["id"]
+        r = await p.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"}, headers=bearer(admin))
+        assert r.status_code == 200, r.text
+        if how != "pick_with_key":
+            await _lose_key(p)
+        if how == "add_me":
+            r = await p.post(f"/api/devices/{ME}/claim-requests",
+                             json={"kind": "new_person", "name": "Robin"}, headers=bearer(admin))
+            want = "Robin"
+        else:
+            r = await p.put(f"/api/devices/{ME}/person", json={"person_id": ids["Alex"]}, headers=bearer(admin))
+            want = "Alex"
+        assert r.status_code in (200, 201), r.text
+        status = (await _sql("SELECT status FROM claim_requests WHERE id = :i", i=rid)).scalar_one()
+        assert status == "cancelled"
+        # The dashboard after a reload: nothing to take up, and a read of
+        # the old ask changes nothing.
+        assert (await p.get(f"/api/devices/{ME}/claim-requests")).json() == []
+        await p.get(f"/api/devices/{ME}/claim-requests/{rid}")
+        assert (await _row())[3] == want
+        assert (await p.get("/api/admin/claim-requests", headers=bearer(admin))).status_code == 200
+
+
+def test_a_signed_in_admin_never_reads_ask_an_admin() -> None:
+    from web.backend.api import claim_requests as cr
+
+    for refusal in (cr._needs_admin("x"), cr._too_many(), cr._blocked_refusal("Robin"), cr._shared_screen(),
+                    cr.ClaimRefused(409, {"detail": "another ask is waiting, or ask an admin.",
+                                          "code": "claim_request_pending"})):
+        out = cr._for_admin(refusal)
+        said = out.body["detail"].lower()
+        assert out.status_code == refusal.status_code and out.body["code"] == refusal.body["code"]
+        for never in ("ask an admin", "an admin can", "sign in as admin"):
+            assert never not in said, said
+
+
 # ─── Admin, with a device key ────────────────────────────────────────────
 
 

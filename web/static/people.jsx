@@ -441,7 +441,7 @@ const PersonThisBrowser = ({ person, fire, onChanged }) => {
         {elsewhere === 0
           ? `no ${mine ? 'other ' : ''}phone or browser is ${person.name}’s`
           : `${elsewhere} ${mine ? 'other ' : ''}phone${elsewhere === 1 ? '' : 's'} or browser${elsewhere === 1 ? '' : 's'} ${elsewhere === 1 ? 'is' : 'are'} ${person.name}’s`}
-        {!shared && !mine && elsewhere > 0 && ` · one of ${person.name}’s devices or an admin has to say yes to add this one`}
+        {!shared && !mine && elsewhere > 0 && !peopleSignedInAsAdmin() && ` · one of ${person.name}’s devices or an admin has to say yes to add this one`}
       </div>
       {offer && window.ClaimOffer && <window.ClaimOffer offer={offer} fire={fire} onDone={() => { setOffer(null); onChanged(); }}/>}
       {window.ClaimAskStatus && <window.ClaimAskStatus noun="browser"/>}
