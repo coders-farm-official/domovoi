@@ -39,6 +39,7 @@ from domovoi.friend_houses import pq_labels
 from domovoi.friend_houses import session as fs
 from domovoi.friend_houses.noise import CipherState, Handshake, NoiseError
 from domovoi.tests import mlkem_ref as ref
+from domovoi.tests.waiting import Served
 
 ROOT = Path(__file__).resolve().parents[2]
 VECTORS = json.loads((ROOT / "domovoi" / "tests" / "vectors" / "pq_hybrid.json").read_text(encoding="utf-8"))
@@ -318,7 +319,10 @@ async def _answerer(us, *, friend_for, hybrid: bool = True, served: list | None 
         finally:
             writer.close()
 
-    return await asyncio.start_server(handle, "127.0.0.1", 0)
+    counted = Served(handle)
+    server = await asyncio.start_server(counted, "127.0.0.1", 0)
+    server.counted = counted
+    return server
 
 
 def _port(server) -> int:
@@ -401,7 +405,6 @@ async def test_a_complete_but_bad_message_2_is_not_a_fallback(tmp_path) -> None:
         await reader.readexactly(size)
         writer.write(fs.frame(os.urandom(fs._MSG2_SIZE_PQ)))
         await writer.drain()
-        await asyncio.sleep(0.2)
         writer.close()
 
     server = await asyncio.start_server(liar, "127.0.0.1", 0)
@@ -468,7 +471,7 @@ async def test_a_pinned_friend_on_dfh1_is_refused_unless_an_allowance_lasts(tmp_
             else:
                 with pytest.raises(fs.SessionRefused):
                     await _dial(_port(server), them, hybrid=False, friend=us.friend)
-                await asyncio.sleep(0.05)
+                await server.counted.done()
                 assert isinstance(served[0], fs.PinnedRefused)
 
 
@@ -571,7 +574,8 @@ def _events(capsys) -> list[dict]:
 async def test_dial_matrix_new_caller_to_new_answerer_pins_both_ways(tmp_path, monkeypatch, seams, capsys) -> None:
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     state = _listener_state(tmp_path, us, pq_ok=True, entries=_entry(them))
-    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    served = Served(lambda r, w: fl.handle(r, w, state))
+    server = await asyncio.start_server(served, "127.0.0.1", 0)
     _plan(monkeypatch, hybrid.DialPlan(True, True, True, us.friend), them.h2)
     connect, calls = _connector(_port(server))
     async with server:
@@ -579,7 +583,7 @@ async def test_dial_matrix_new_caller_to_new_answerer_pins_both_ways(tmp_path, m
         assert sess.hybrid and sess.no_legacy and len(calls) == 1
         await sess.ping(timeout=10)
         await sess.close()
-        await asyncio.sleep(0.05)
+        await served.done(len(calls))
     assert ("pinned", "dfh2") in seams
     assert {"event": "pq_pin", "house": them.keys.house_key.hex(), "how": "dfh2"} in _events(capsys)
 
@@ -587,7 +591,8 @@ async def test_dial_matrix_new_caller_to_new_answerer_pins_both_ways(tmp_path, m
 async def test_dial_matrix_new_caller_to_old_answerer_falls_back_through_the_gate(tmp_path, monkeypatch, seams, capsys) -> None:
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     state = _listener_state(tmp_path, us, pq_ok=False, entries=_entry(them))  # an older/classical listener
-    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    served = Served(lambda r, w: fl.handle(r, w, state))
+    server = await asyncio.start_server(served, "127.0.0.1", 0)
     _plan(monkeypatch, hybrid.DialPlan(True, True, True, us.friend), them.h2)
     connect, calls = _connector(_port(server))
     async with server:
@@ -596,7 +601,7 @@ async def test_dial_matrix_new_caller_to_old_answerer_falls_back_through_the_gat
         await sess.send(fs.Kind.CAPS, pw.encode_caps([]))  # a caller's own CAPS later: not sent twice
         await sess.ping(timeout=10)
         await sess.close()
-        await asyncio.sleep(0.05)
+        await served.done(len(calls))
     assert ("fell_back",) in seams and not any(x[0] == "pinned" for x in seams)
     caps = [e for e in _events(capsys) if e["event"] == "caps"]
     assert caps and caps[0]["proto"] == "4"
@@ -621,14 +626,15 @@ async def test_dial_matrix_cut_dfh2_to_a_new_answerer_fails_and_pins(tmp_path, m
     sent classically: the answerer closes before the PONG and pins."""
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     state = _listener_state(tmp_path, us, pq_ok=True, entries=_entry(them))
-    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    served = Served(lambda r, w: fl.handle(r, w, state))
+    server = await asyncio.start_server(served, "127.0.0.1", 0)
     cutter = await _cutter()
     _plan(monkeypatch, hybrid.DialPlan(True, True, True, us.friend), them.h2)
     connect, calls = _connector(_port(cutter), _port(server))
     async with server, cutter:
         with pytest.raises(fs.SessionRefused):
             await fc.dial(connect, keys=them.keys, me=them.h1, friend=us.friend)
-        await asyncio.sleep(0.05)
+        await served.done()
     events = _events(capsys)
     assert {"event": "pq_pin", "house": them.keys.house_key.hex(), "how": "caps"} in events
     assert not [e for e in events if e["event"] == "caps"]  # nothing reported, no PONG
@@ -644,7 +650,8 @@ async def _no_hello2_dial(tmp_path, monkeypatch, *, pq_ok, caps_proto=None, age=
         async def gate_caps(friend):
             return pw.encode_caps([], proto=caps_proto)
         monkeypatch.setattr(fc, "GATE_CAPS", gate_caps)
-    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    served = Served(lambda r, w: fl.handle(r, w, state))
+    server = await asyncio.start_server(served, "127.0.0.1", 0)
     _plan(monkeypatch, hybrid.DialPlan(True, True, True, us.friend), them.h2)
     connect, calls = _connector(_port(server))
     async with server:
@@ -654,7 +661,7 @@ async def _no_hello2_dial(tmp_path, monkeypatch, *, pq_ok, caps_proto=None, age=
             await sess.close()
         except fs.SessionRefused as exc:
             sess = exc
-        await asyncio.sleep(0.05)
+        await served.done(len(calls))
     return sess
 
 
@@ -700,7 +707,8 @@ async def test_dial_pinned_friend_never_falls_back(tmp_path, monkeypatch, seams)
 async def test_dial_pinned_friend_with_an_allowance_falls_back_to_an_older_house(tmp_path, monkeypatch, seams) -> None:
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     state = _listener_state(tmp_path, us, pq_ok=False, entries=_entry(them))
-    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    served = Served(lambda r, w: fl.handle(r, w, state))
+    server = await asyncio.start_server(served, "127.0.0.1", 0)
     _plan(monkeypatch, hybrid.DialPlan(True, True, True, us.friend), them.h2)
     connect, _ = _connector(_port(server))
     async with server:
@@ -712,7 +720,8 @@ async def test_dial_pinned_friend_with_an_allowance_falls_back_to_an_older_house
 async def test_dial_classical_house_and_legacy_friend_send_no_caps(tmp_path, monkeypatch, seams) -> None:
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     state = _listener_state(tmp_path, us, pq_ok=False, entries=_entry(them))
-    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    served = Served(lambda r, w: fl.handle(r, w, state))
+    server = await asyncio.start_server(served, "127.0.0.1", 0)
     async with server:
         for plan in (hybrid.DialPlan(False, False, False, us.friend), None):
             _plan(monkeypatch, plan, None)
@@ -725,11 +734,12 @@ async def test_dial_classical_house_and_legacy_friend_send_no_caps(tmp_path, mon
 async def test_listener_refuses_a_pinned_friend_on_dfh1_and_tells_core(tmp_path, capsys) -> None:
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     state = _listener_state(tmp_path, us, pq_ok=True, entries=_entry(them, pq=True))
-    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    served = Served(lambda r, w: fl.handle(r, w, state))
+    server = await asyncio.start_server(served, "127.0.0.1", 0)
     async with server:
         with pytest.raises(fs.SessionRefused):
             await _dial(_port(server), them, hybrid=False, friend=us.friend)
-        await asyncio.sleep(0.05)
+        await served.done()
         assert {"event": "pq_refused", "house": them.keys.house_key.hex()} in _events(capsys)
         # An admin's allowance (until a time ahead) lets it through.
         future = (datetime.now(timezone.utc) + timedelta(days=1)).timestamp()
@@ -745,13 +755,18 @@ async def test_a_pin_core_missed_is_told_again_a_minute_on_and_hourly_once_pinne
     friend list still showed the friend unpinned."""
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     state = _listener_state(tmp_path, us, pq_ok=True, entries=_entry(them))
-    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    served = Served(lambda r, w: fl.handle(r, w, state))
+    server = await asyncio.start_server(served, "127.0.0.1", 0)
+
+    made = 0
 
     async def call() -> int:
+        nonlocal made
+        made += 1
         sess = await _dial(_port(server), them, hybrid=True, friend=us.friend)
         await sess.ping(timeout=10)
         await sess.close()
-        await asyncio.sleep(0.05)
+        await served.done(made)
         return len([e for e in _events(capsys) if e["event"] == "pq_pin"])
 
     def age(sec: float) -> None:
@@ -1069,7 +1084,8 @@ async def _pair(tmp_path, *, file_version: int, invite_version: int, hybrid_answ
         finally:
             writer.close()
 
-    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    counted = Served(handle)
+    server = await asyncio.start_server(counted, "127.0.0.1", 0)
     async with server:
         r, w = await asyncio.open_connection("127.0.0.1", _port(server))
         try:
@@ -1077,7 +1093,7 @@ async def _pair(tmp_path, *, file_version: int, invite_version: int, hybrid_answ
                                 reach_private=b"\x03" * 32, name="B")
         except fp.PairingRefused as e:
             code = e
-        await asyncio.sleep(0.05)
+        await counted.done()
     return code, results
 
 

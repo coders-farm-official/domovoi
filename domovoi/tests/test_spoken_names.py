@@ -151,10 +151,12 @@ def test_many_multi_reading_words_cost_nothing() -> None:
         " ".join(["4k"] * 40),
     ):
         sn.spoken_forms.cache_clear()
-        t0 = time.perf_counter()
+        # This thread's CPU time, so a busy runner doesn't count: the
+        # combinatorial version never finishes these.
+        t0 = time.thread_time()
         forms = sn.spoken_forms(text)
         key = sn.alias_key(text)
-        assert (time.perf_counter() - t0) < 0.05, text[:20]
+        assert (time.thread_time() - t0) < 0.5, text[:20]
         assert 0 < len(forms) <= 2 * sn.MAX_FORMS
         assert forms[0] == " ".join(sn._token_variants(t)[0] for t in sn._clean(sn.fold(text)).split())
         assert key == sn.compact(sn._drop_leading_the(forms[0]))

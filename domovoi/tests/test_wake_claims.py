@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -113,9 +112,12 @@ def _claim(n: int, floor: float | None = -50.0, **kw: Any) -> dict:
 
 async def test_the_first_claim_owns_the_turn_at_once_and_later_ones_are_quiet() -> None:
     _, arb, d = _house(("k_sat", "kitchen"), ("k_phone", "kitchen"), ("k_tab", "kitchen"))
-    t0 = time.perf_counter()
+    # Answered at once, with no window and no wait: the event loop never got a
+    # turn while the claim was decided (no clock, so a busy runner can't fail it).
+    turned: list[bool] = []
+    asyncio.get_running_loop().call_soon(turned.append, True)
     grant = await arb.on_claim(d["k_sat"], _claim(1))
-    assert time.perf_counter() - t0 < 0.05  # answered at once: no window, no wait
+    assert not turned
     assert grant == {"type": "wake_grant", "claim": 1, "turn": "t1", "role": "owner"}
     assert d["k_sat"].sent == [grant]
     assert (await arb.on_claim(d["k_phone"], _claim(4)))["stream_ms"] == wake_claims.STREAM_MS
