@@ -238,6 +238,11 @@ Client → Server
                            detected an unusably-loud capture and bailed.
                            Server should respond with a stock apology TTS
                            rather than transcribing the audio buffer.
+  text  problem_report     {"type":"problem_report","events":[{"id":n,
+                            "at":epoch_s,"code":...}, ...]} — only when `ready.features`
+                           lists "problem_report": the satellite's own red
+                           lights, codes from a closed list
+                           (domovoi/link_history.py SATELLITE_WORDS)
   text  wifi_status        {"type":"wifi_status","rx_mbits":N,"tx_mbits":N,"ssid":...,
                             "signal_dbm":N,"mode":"managed"|"ap"}
                            — Pi pushes its current link every poll
@@ -555,6 +560,9 @@ Server → Client
                            "we're done", "end the chat").
   text  chat_end           {"type":"chat_end","reason":...} — exit chat mode,
                            restore the wake-word loop. Mirrors dropin_end.
+  text  problem_ack        {"type":"problem_ack","ids":[n,...]} — the
+                           `problem_report` entries the house stored (or
+                           can never store): the satellite deletes only those
   text  error              {"type":"error","message":...,"reason"?:...}
                            — `reason:"pairing_rejected"` when the hello's
                            pairing check refused the socket;
@@ -627,6 +635,7 @@ import socket
 import time
 import wave
 from collections import deque
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -636,7 +645,7 @@ from uuid import UUID
 from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import text
 
-from domovoi import ai_features, asking, command_captures, join_problems, lan_address
+from domovoi import ai_features, asking, command_captures, feature_flags, join_problems, lan_address
 from domovoi import fast_lane
 from domovoi import room_ids
 from domovoi.interim import while_waiting as _interim_while_waiting
@@ -846,6 +855,21 @@ async def drain_writes(
 # How often a turn still being worked out says so to its satellite (the
 # `working` frame; StreamSession._start_working_beat).
 WORKING_EVERY_SEC = 30.0
+
+# The reply guarantee: every `response_start` is followed by exactly one
+# `response_end`, however the reply ends. While a response is open the
+# device is sent `reply_beat` this often, so a device can tell a reply
+# that is still coming (a slow model after "One moment.") from one that
+# will never finish: `ready.reply_beat_sec` says so, and a device closes a
+# reply itself after about three beats of nothing.
+REPLY_BEAT_SEC = 8.0
+
+
+def reply_stall_sec() -> float:
+    """How long an open response may go with no audio before the server
+    ends it itself: the longest a turn may legitimately take once routing
+    has started (a cold model load and two model calls)."""
+    return turn_watchdog.routing_cap()
 # Same for opted-in rooms' command recordings (StreamSession._keep_capture).
 _CAPTURE_WRITES: set[asyncio.Task[str | None]] = set()
 #: Paused music waiting for another device's turn to be over.
@@ -1022,6 +1046,9 @@ CORE_FEATURES: tuple[str, ...] = (
     # 2026-10-09: the satellite's minute-by-minute health sample, and its
     # log lines pushed to the retained per-room log (domovoi/satellite_health.py).
     "health", "log_push",
+    # The satellite's own problems, red lights the house can't see
+    # (satellite/problem_ring.py, domovoi/link_history.py).
+    "problem_report",
 )
 # Listed in `ready` only for a session whose hello proved its room with the
 # pairing token (`token_authenticated`): these two write to the database and
@@ -1029,7 +1056,7 @@ CORE_FEATURES: tuple[str, ...] = (
 # lenient fallback) is never told about them, so a current satellite there
 # neither sends them nor lets go of its `prev_health` record; and the
 # handlers drop them from such a session regardless.
-AUTHENTICATED_FEATURES: frozenset[str] = frozenset({"health", "log_push"})
+AUTHENTICATED_FEATURES: frozenset[str] = frozenset({"health", "log_push", "problem_report"})
 
 # A drop-in leg whose satellite declared `dropin_ready` (hello key, see
 # domovoi/satellite_abilities.py) finishes the reply it is still playing
@@ -1051,6 +1078,13 @@ ROOM_PHONE_BOARDS: frozenset[str] = frozenset({"android_room", "ios_room"})
 # the call's, and the capture is over — for a device that always ends its
 # captures with utterance_end (a gap shorter than this is the link).
 QUIET_CAPTURE_OVER_SEC = 6.0
+# After a device cancels or mutes a capture, frames it had already queued can
+# still arrive; in a call they would fall through to the relay and be heard in
+# the other room. That much of its audio is dropped: 0.3 s (ten 30 ms frames)
+# of 16 kHz mono 16-bit. Counted in audio, not wall time, so a stalled link
+# can't outlast it, and each cancel costs at most this much call audio (plus
+# the rest of the frame that crosses the line).
+CANCELLED_TAIL_BYTES = 9600
 
 # When a room can take an out-of-turn announcement (a timer or reminder
 # going off elsewhere, domovoi/timer_delivery.py): StreamSession.
@@ -1205,6 +1239,15 @@ def _clean_synced_sha(raw: object) -> str | None:
     if isinstance(raw, str) and _SYNCED_SHA_RE.match(raw.strip()):
         return raw.strip()
     return None
+
+
+def _stage_code(stage: str | None) -> str:
+    """Which part of a turn failed, for the link history's codes."""
+    if stage in (STAGE_STT, STAGE_STT_SLOT, STAGE_SECOND_HEARING):
+        return "speech"
+    if stage == STAGE_IDENTIFY:
+        return "voice_id"
+    return "reply" if stage == STAGE_REPLY else "other"
 
 
 # Speculative decodes per utterance, at most. Each is a full Whisper pass
@@ -2311,6 +2354,12 @@ class StreamSession:
         # for a paired device that declared `room_display`, else None.
         self.room_display: room_display.RoomDisplayFeed | None = None
         self._response_task: asyncio.Task[None] | None = None
+        # The response on the socket (the reply guarantee, REPLY_BEAT_SEC).
+        self._reply_open = False
+        self._reply_owner: asyncio.Task[Any] | None = None
+        self._reply_audio_at = 0.0
+        self._reply_beat_task: asyncio.Task[None] | None = None
+        self._giving_up: set[asyncio.Task[Any] | None] = set()
         # The writes this session started in tasks of their own (_hold_write):
         # its close waits for them (_wait_for_own_writes).
         self._held_writes: set[asyncio.Task[Any]] = set()
@@ -2390,6 +2439,9 @@ class StreamSession:
         # Only for a satellite whose hello declared `dropin_ready`.
         self._dropin_awaiting_ready: bool = False
         self._dropin_ready_task: asyncio.Task[None] | None = None
+        # Audio still to be dropped after a cancelled or muted capture
+        # (CANCELLED_TAIL_BYTES).
+        self._cancelled_tail_bytes = 0
         # The `utt` of a follow-up capture a drop-in took the mic from
         # (`_drop_followup_capture`; "?" when it had none): its late
         # utterance_end gets an empty reply instead of a turn.
@@ -2667,6 +2719,9 @@ class StreamSession:
             "bot_name": settings.bot_name,
             "audio_sample_rate_in": PCM_INPUT_SAMPLE_RATE,
             "features": self._ready_features(),
+            # Seconds between `reply_beat` frames while a response is open.
+            # An older client ignores it.
+            "reply_beat_sec": REPLY_BEAT_SEC,
             # The names this server answers to on the LAN, so a satellite
             # can find it again by name when its address moves. A hint the
             # satellite resolves itself and then holds to the server
@@ -2746,10 +2801,7 @@ class StreamSession:
             # A turn cut off from here on lost its room, not a talk-over:
             # its history row says so (TURN-28).
             self._socket_closed = True
-            link_history.note_close(
-                self.ws.app, self.satellite_id, close_code,
-                replaced=room_devices.registry(self.ws.app).satellites.get(
-                    self.satellite_id) not in (self, None))
+            self._note_close(close_code)
             if self.room_display is not None:
                 feed, self.room_display = self.room_display, None
                 await feed.stop()
@@ -2902,6 +2954,11 @@ class StreamSession:
                 self._tail_until = None
                 await self._on_audio(data)
                 return
+        # The last frames of a capture the device cancelled or muted: not
+        # for the other room of a call (nor anyone else).
+        if self._cancelled_tail_bytes > 0 and not self.utterance_active:
+            self._cancelled_tail_bytes -= len(data)
+            return
         # ── Drop-in relay (Feature 4) ───────────────────────────────
         # While paired AND not capturing a command utterance, every raw
         # mic frame is forwarded verbatim to the peer room's socket — no
@@ -4467,7 +4524,7 @@ class StreamSession:
         """One chunk of the answer: to the room's playout while the
         response says `room_audio`, else down this socket."""
         # Before the send: `_neighbour_speaking`.
-        self._sending_audio_at = time.monotonic()
+        self._sending_audio_at = self._reply_audio_at = time.monotonic()
         if self._room_reply:
             pl = self.ws.app.state.room_playout
             start, end = pl.say(self.room_id, chunk, self._room_reply_rate or 16_000)
@@ -4813,6 +4870,7 @@ class StreamSession:
             # disconnect.
             synced_sha = _clean_synced_sha(ctrl.get("synced_sha"))
             self.ws.app.state.satellite_synced_sha[self.satellite_id] = synced_sha
+            self._said_version = synced_sha  # this connection's own (link_history)
             # The wake word this room answers to (its effective slug: a word
             # pushed from the dashboard, else its configured one), for the
             # user manual's "say ..." (GET /api/satellites wake_word). Kept
@@ -4923,14 +4981,21 @@ class StreamSession:
             return
         if t == "quiet_end":
             self._call_swallow_until = 0.0
+            if ctrl.get("reason") in ("muted", "call"):
+                self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
             return
         if t == "capture_cancel":
+            # Every form, whatever it turns out to end: audio behind it is
+            # from before the cancel.
+            self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
             if self.abilities.allows(wake_claims.ABILITY):
                 await self._on_capture_cancel(ctrl)
             return
         if t == "utterance_start":
             self._wake_ack_over()  # its wake sound is over
+            # Frames arrive in order: nothing older can follow this.
+            self._cancelled_tail_bytes = 0
             self._tail_until = 0.0
             self._hang_up_only = False
             self._dup_capture = False
@@ -5235,6 +5300,15 @@ class StreamSession:
             # 30 s of its ring. Only because `ready.features` lists it.
             await self._on_log_push(ctrl)
             return
+        if t == "problem_report":
+            # The satellite's own problems since it last could say (only
+            # because `ready.features` lists it). Never answered.
+            if self._health_frame_allowed(t) and getattr(self, "_ready_sent", False):
+                link_history.start_report(
+                    self.ws.app, self.satellite_id, ctrl.get("events"),
+                    family=link_history.address_family(self.ws),
+                    acknowledge=self._ack_problems)
+            return
         if t == "wifi_status":
             # Periodic self-report from the Pi's WiFiWatcher (~every
             # poll, default 60 s). Cached by room_id so WifiHandler's
@@ -5371,6 +5445,7 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
+            self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
             if self._dup_capture:
                 # Another device's turn: dropped, with no apology over it.
                 self._dup_capture = False
@@ -5381,6 +5456,16 @@ class StreamSession:
                     "expect_followup": False, "ignored": True, "duplicate": True,
                 })
                 return
+            if (getattr(self, "_ready_sent", False)
+                    and time.monotonic() - getattr(self, "_too_loud_noted", -60.0) >= 60.0):
+                # Its light is red until the apology starts. Once a minute:
+                # a loud room must not push the other problems out.
+                self._too_loud_noted = time.monotonic()
+                link_history.record(
+                    self.ws.app, self.satellite_id, kind="error", reason="too_loud",
+                    after_ready=self.token_authenticated,
+                    connected_since=self._connected_at, version=None,
+                    family=link_history.address_family(self.ws))
             if self._timer_took_capture and not self.utterance_active:
                 # The capture a timer dropped, ending as too noisy (the
                 # timer itself, into its mic): no apology over the timer.
@@ -5473,6 +5558,9 @@ class StreamSession:
             features = list(CORE_FEATURES)
         else:
             features = [f for f in CORE_FEATURES if f not in AUTHENTICATED_FEATURES]
+        # What the core does here that an app can't tell by asking
+        # (domovoi/feature_flags.py, where=ROOM).
+        features.extend(feature_flags.room_features())
         # The room display (1.4.0): a paired device that declared it.
         if room_display.wanted(self):
             features.append(room_display.ABILITY)
@@ -5639,7 +5727,8 @@ class StreamSession:
             "I'm having trouble hearing you over the background noise — "
             "give it another try."
         )
-        await self._speak_system_line(text, matched_handler="noisy_capture")
+        async with self._reply_scope():
+            await self._speak_system_line(text, matched_handler="noisy_capture")
         # The wake word stopped the music for the capture that was too noisy.
         await self._resume_music_after_failed_turn("noisy_capture")
 
@@ -5757,6 +5846,7 @@ class StreamSession:
                 "stream %s: %s TTS failed: %s",
                 self.room_id, matched_handler.replace("_", "-"), e,
             )
+            self._error_why = "speech_failed"
             await self._safe_send_text({"type": "error", "message": str(e)})
             return False
 
@@ -6391,7 +6481,8 @@ class StreamSession:
                 ))
         else:
             self._close_history_later(history, turn_history.TIMED_OUT)
-        await self._tell_turn_failed(f"no reply: timed out while {stage}", trigger=trigger)
+        await self._tell_turn_failed(
+            f"no reply: timed out while {stage}", trigger=trigger, stage=stage)
         await self._resume_music_after_failed_turn(trigger)
         timing_write = self._finish_turn_timings(timings, trigger=trigger, response=response)
         if timing_write is not None:
@@ -6542,7 +6633,9 @@ class StreamSession:
             log.warning("stream %s: resuming music after a turn with no reply failed: %s",
                         self.room_id, e)
 
-    async def _tell_turn_failed(self, message: str, *, trigger: str | None) -> None:
+    async def _tell_turn_failed(
+        self, message: str, *, trigger: str | None, stage: str | None = None,
+    ) -> None:
         """End a turn that has no reply so the satellite recovers: the
         apology, spoken (response_start … response_end), within
         turn_watchdog.APOLOGY_TTS_SEC; else ``error`` + ``response_end``
@@ -6558,6 +6651,7 @@ class StreamSession:
                         return
             except TimeoutError:
                 log.warning("stream %s: the apology could not be said in time", self.room_id)
+        self._error_why = f"turn_timeout_{_stage_code(stage)}"
         await self._safe_send_text({"type": "error", "message": message})
         await self._safe_send_text({
             "type": "response_end",
@@ -6606,6 +6700,7 @@ class StreamSession:
         else:
             spoken = False
         if not spoken:
+            self._error_why = f"turn_failed_{_stage_code(stage)}"
             await self._safe_send_text({"type": "error", "message": str(e)})
             # Pair the error with a terminal response_end so the
             # satellite's mic thread unblocks `_await_response_with_barge`
@@ -6669,7 +6764,7 @@ class StreamSession:
                 pcm_bytes = heard
                 kw["mic_satellite_id"] = handover.satellite_id
                 kw["audio_room_id"] = handover.room_id
-        async with voice_activity.turn("satellite"):
+        async with voice_activity.turn("satellite"), self._reply_scope():
             await self._process_utterance_turn(pcm_bytes, **kw)
 
     async def _process_utterance_turn(
@@ -8618,7 +8713,7 @@ class StreamSession:
     async def _send_chat_response_start(
         self, text: str, sr: int, session_id: UUID
     ) -> None:
-        await self.ws.send_text(json.dumps({
+        await self._send_reply_frame({
             "type": "response_start",
             "text": text,
             "matched_handler": "chat_mode",
@@ -8626,7 +8721,7 @@ class StreamSession:
             "session_id": str(session_id) if session_id else None,
             "online": True,
             "audio_sample_rate": sr,
-        }))
+        })
 
     async def _speak_chat_text(
         self, text: str, session_id: UUID, *, expect_followup: bool
@@ -9648,11 +9743,11 @@ class StreamSession:
             self._announce_audio_sec = 0.0
             self._announce_all_sent = False
             task = asyncio.create_task(
-                self._send_announcement(
+                self._in_reply_scope(self._send_announcement(
                     text, sentences, first_pcm, sr, a_engine, a_voice,
                     end_extra=self._pi_action_fields(pi_action, pi_action_arg),
                     question=question,
-                ),
+                )),
                 name=f"announce-{self.room_id}",
             )
             self._announce_task = task
@@ -9661,13 +9756,9 @@ class StreamSession:
             except asyncio.CancelledError:
                 me = asyncio.current_task()
                 cut = self._announce_cut and task.cancelled()
-                # Tell the satellite this response is over (the same frame a
-                # cancelled turn sends) and forget its queued audio.
-                await self._safe_send_text({
-                    "type": "response_end",
-                    "interrupted": True,
-                    "expect_followup": False,
-                })
+                # The sending task has already told the satellite this
+                # response is over (`_reply_scope`), if it had started one:
+                # forget its queued audio.
                 self._playout_until = time.monotonic()
                 if cut and (me is None or not me.cancelling()):
                     log.info("intercom: room=%s announcement cut off by a capture",
@@ -9875,7 +9966,7 @@ class StreamSession:
         self._room_reply = not self._room_has_call() and self._reply_via_room()
         self._room_reply_rate = sr
         try:
-            await self.ws.send_text(json.dumps({
+            await self._send_reply_frame({
                 "type": "response_start",
                 "text": text,
                 "matched_handler": "intercom",
@@ -9884,7 +9975,7 @@ class StreamSession:
                 "online": True,
                 "audio_sample_rate": sr,
                 **({"room_audio": True} if self._room_reply else {}),
-            }))
+            })
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 — any send failure on a dead socket
@@ -9925,7 +10016,7 @@ class StreamSession:
             **(end_extra or {}),
             **room_end,
         }
-        await self.ws.send_text(json.dumps(end_frame))
+        await self._send_reply_frame(end_frame)
         if question:
             # Holds the room's music while the answer may still start.
             self._note_response_end(end_frame)
@@ -10040,7 +10131,164 @@ class StreamSession:
         _ANNOUNCE_MUSIC_RESTARTS.add(task)
         task.add_done_callback(_ANNOUNCE_MUSIC_RESTARTS.discard)
 
+    # ── The reply guarantee ──────────────────────────────────────────
+    # A response_start opens a response on this socket; exactly one
+    # response_end closes it, on every way out (an exception, a cancel, a
+    # voice that fails part-way, a stall). Without it a device's speaker
+    # stays "speaking" and, on a phone or a satellite without barge-in,
+    # its wake word is ignored.
+
+    def _reply_opened(self) -> None:
+        self._reply_closed()
+        self._reply_open = True
+        try:
+            self._reply_owner = asyncio.current_task()
+        except RuntimeError:  # no running loop
+            self._reply_owner = None
+            return
+        self._reply_audio_at = time.monotonic()
+        self._reply_beat_task = asyncio.create_task(
+            self._reply_beat(), name=f"reply-beat:{getattr(self, 'room_id', '?')}")
+
+    def _reply_closed(self) -> None:
+        self._reply_open = False
+        self._reply_owner = None
+        task = getattr(self, "_reply_beat_task", None)
+        self._reply_beat_task = None
+        if task is not None and task is not asyncio.current_task() and task not in getattr(self, "_giving_up", ()):
+            task.cancel()
+
+    async def _send_reply_frame(self, payload: dict[str, Any]) -> None:
+        """A response_start or response_end sent straight down the socket
+        (the out-of-turn paths, which want a send failure raised)."""
+        starting = payload.get("type") == "response_start"
+        if starting:
+            self._reply_opened()
+        else:
+            # Closed before the send: a cancel inside it must not send a
+            # second end.
+            self._reply_closed()
+        try:
+            await self.ws.send_text(json.dumps(payload))
+        except Exception:
+            if starting:
+                self._reply_closed()
+            raise
+
+    async def _end_open_reply(self, why: str) -> None:
+        """The response_end of a reply that did not get its own."""
+        if not getattr(self, "_reply_open", False):
+            return
+        log.warning("stream %s: ending a response that was left open (%s)", self.room_id, why)
+        self._reply_closed()
+        await self._safe_send_text({
+            "type": "response_end", "interrupted": True, "expect_followup": False,
+        })
+
+    @asynccontextmanager
+    async def _reply_scope(self):
+        """Around anything that may send a response_start: if this task
+        leaves it with the response still open, the response is ended."""
+        try:
+            yield
+        finally:
+            if getattr(self, "_reply_open", False) and self._reply_owner is asyncio.current_task():
+                # Shielded: a second cancel must not lose the frame.
+                await asyncio.shield(self._end_open_reply("the reply stopped part-way"))
+
+    async def _in_reply_scope(self, sending: Any) -> Any:
+        async with self._reply_scope():
+            return await sending
+
+    async def _give_up_reply(self, owner: asyncio.Task[Any] | None) -> None:
+        """An open response whose audio stopped for good (a voice that
+        never came back): stop what was making it, which ends it on its way
+        out; if that doesn't, end it here."""
+        log.warning("stream %s: a response had no audio for %.0f s; giving it up",
+                    self.room_id, reply_stall_sec())
+        turn = owner is not None and owner is self._response_task
+        if owner is not None and (turn or owner is getattr(self, "_announce_task", None)):
+            if not turn:
+                # An announcement cut short, not a cancel of its caller.
+                self._announce_cut = True
+            owner.cancel()
+            await asyncio.wait({owner}, timeout=ALARM_CANCEL_WAIT_SEC)
+        if self._reply_owner is owner:
+            await self._end_open_reply("no audio for too long")
+        if turn:
+            await self._resume_music_after_failed_turn(None)
+
+    async def _reply_beat(self) -> None:
+        """While a response is open: tell the device it is still coming,
+        and end it here if its audio has stopped for good."""
+        owner = self._reply_owner
+        while getattr(self, "_reply_open", False) and self._reply_owner is owner:
+            await asyncio.sleep(REPLY_BEAT_SEC)
+            if not self._reply_open or self._reply_owner is not owner:
+                return
+            # A line said from a task of its own (a plugin's interim) is
+            # still the running turn's reply.
+            turn = self._response_task
+            if owner is not None and owner.done() and (turn is None or turn.done()):
+                await self._end_open_reply("its task is over")
+                return
+            if time.monotonic() - self._reply_audio_at >= reply_stall_sec():
+                self._giving_up.add(asyncio.current_task())
+                try:
+                    await self._give_up_reply(owner)
+                finally:
+                    self._giving_up.discard(asyncio.current_task())
+                return
+            try:
+                await self.ws.send_text(json.dumps({"type": "reply_beat"}))
+            except Exception:  # noqa: BLE001 — a dead socket ends the session
+                return
+
+    def _note_close(self, close_code: int | None) -> None:
+        """Keep when and why this socket closed (link_history). Never
+        raises: the teardown after it (the turn's cancel) must run."""
+        try:
+            link_history.note_close(
+                self.ws.app, self.satellite_id, close_code,
+                replaced=room_devices.registry(self.ws.app).satellites.get(
+                    self.satellite_id) not in (self, None),
+                connected_since=self._connected_at,
+                version=getattr(self, "_said_version", None),
+                family=link_history.address_family(self.ws),
+                verified=self.token_authenticated)
+        except Exception as e:  # noqa: BLE001
+            log.warning("ws %s: the close was not recorded: %s",
+                        self.satellite_id, type(e).__name__)
+
+    async def _ack_problems(self, ids: list[int]) -> None:
+        """The satellite's own problems the house now has: it may delete
+        them."""
+        await self._safe_send_text({"type": "problem_ack", "ids": ids})
+
+    def _note_error(self, payload: dict[str, Any]) -> None:
+        """Keep an `error` this device is being sent (link_history), so a
+        red ring can be explained later. Its code only, never its text."""
+        hint, self._error_why = getattr(self, "_error_why", None), None
+        ready = bool(getattr(self, "_ready_sent", False))
+        try:
+            link_history.record(
+                self.ws.app, self.satellite_id, kind="error",
+                reason=link_history.error_code(payload, hint),
+                after_ready=ready and bool(getattr(self, "token_authenticated", False)),
+                connected_since=self._connected_at if ready else None,
+                version=getattr(self, "_said_version", None) if ready else None,
+                family=link_history.address_family(self.ws))
+        except Exception as e:  # noqa: BLE001 — never stops the frame
+            log.debug("link history: error not noted: %s", type(e).__name__)
+
     async def _safe_send_text(self, payload: dict[str, Any]) -> None:
+        if payload.get("type") == "error":
+            if not (getattr(self, "_ready_sent", False)
+                    and getattr(self, "token_authenticated", False)):
+                # Judged against the names the house has now.
+                await link_history.refresh_for(
+                    getattr(self.ws, "app", None), getattr(self, "satellite_id", ""))
+            self._note_error(payload)
         # Remember the reply we're about to speak, so a barge-triggered
         # capture can be tested against it (see `self_echo_filter`). Hooked
         # here rather than at each call site because every response_start on
@@ -10076,6 +10324,10 @@ class StreamSession:
             # The music changed: every room display looks again (a group's
             # other rooms show it too).
             room_display.poke_all(self.ws.app)
+        if payload.get("type") == "response_start":
+            self._reply_opened()
+        elif payload.get("type") == "response_end":
+            self._reply_closed()
         try:
             await self.ws.send_text(json.dumps(payload))
         except Exception:
@@ -10179,7 +10431,7 @@ class StreamSession:
                 {"type": "response_end", "interrupted": False, "expect_followup": False},
             ):
                 try:
-                    await self.ws.send_text(json.dumps(frame))
+                    await self._send_reply_frame(frame)
                 except Exception:
                     return
         finally:
@@ -11391,7 +11643,7 @@ class StreamSession:
         reads the lock as ``announcing``) instead of interleaving its
         frames with the prompt's, and the satellite never takes the
         announcement's ``response_end`` for the prompt's."""
-        async with self._announce_lock:
+        async with self._announce_lock, self._reply_scope():
             await self._prompt_dropin_locked(text)
 
     async def say_call_line(self, text: str | None, *, pcm: bytes | None = None) -> bool:
@@ -11406,7 +11658,7 @@ class StreamSession:
         abilities = getattr(self, "abilities", None)
         if abilities is not None and not abilities.allows("announce_after_session_end"):
             return False
-        async with self._announce_lock:
+        async with self._announce_lock, self._reply_scope():
             if self._response_task is not None and not self._response_task.done():
                 return False
             if getattr(self, "utterance_active", False):
@@ -11422,7 +11674,7 @@ class StreamSession:
                     return False
             if self._response_task is not None and not self._response_task.done():
                 return False
-            await self.ws.send_text(json.dumps({
+            await self._send_reply_frame({
                 "type": "response_start",
                 "text": text or "",
                 "matched_handler": "dropin",
@@ -11430,12 +11682,12 @@ class StreamSession:
                 "session_id": str(self.session_id) if self.session_id else None,
                 "online": True,
                 "audio_sample_rate": sr,
-            }))
+            })
             for chunk in _iter_chunks(audio):
                 await self._send_pcm(chunk)
                 self._note_audio_sent(len(chunk), sr)
             end_frame = {"type": "response_end", "interrupted": False, "expect_followup": False}
-            await self.ws.send_text(json.dumps(end_frame))
+            await self._send_reply_frame(end_frame)
             self._note_response_end(end_frame)
             return True
 
@@ -11458,7 +11710,7 @@ class StreamSession:
             raise RuntimeError(
                 f"room {self.room_id} mid-response, dropin prompt skipped"
             )
-        await self.ws.send_text(json.dumps({
+        await self._send_reply_frame({
             "type": "response_start",
             "text": text,
             "matched_handler": "dropin",
@@ -11466,7 +11718,7 @@ class StreamSession:
             "session_id": str(self.session_id) if self.session_id else None,
             "online": True,
             "audio_sample_rate": sr,
-        }))
+        })
         for chunk in _iter_chunks(first_pcm):
             await self._send_pcm(chunk)
             self._note_audio_sent(len(chunk), sr)
@@ -11482,7 +11734,7 @@ class StreamSession:
             "interrupted": False,
             "expect_followup": True,
         }
-        await self.ws.send_text(json.dumps(end_frame))
+        await self._send_reply_frame(end_frame)
         self._note_response_end(end_frame)
 
     async def _prompt_target_for_dropin(

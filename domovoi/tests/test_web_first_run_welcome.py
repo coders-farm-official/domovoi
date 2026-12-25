@@ -195,6 +195,35 @@ SCENARIOS["dialog_claim"] = scenario(
     "return { dialog, after: snap() };")
 
 
+# ── "What's your name?" ──────────────────────────────────────────────────
+_NAMED = {"status": "approved", "device": {"owner_person_id": 1, "owner_person_name": "Sam",
+                                           "shared_screen": False}}
+
+
+_ASKS = "POST /api/devices/browser-test/claim-requests"
+_MINE = {"domovoi-client-id": "browser-test"}
+_TO_NAME = (f"await claim({json.dumps(CODE)});"
+            "await h.click({ type: 'button', text: 'Keep this one' }); await w.__flush(h, 10);"
+            "const step = snap();"
+            "const asked = () => w.__fetches.filter((f) => `${f.method} ${f.path}` === "
+            f"{json.dumps(_ASKS)}).map((f) => f.body);")
+
+
+def _name_scenario(people: list, script: str) -> dict:
+    return scenario(table(**{"GET /api/people": people, _ASKS: _NAMED}), _TO_NAME + script, ls=_MINE)
+
+
+SCENARIOS["name_step"] = _name_scenario(
+    [], "await h.type((e) => e.type === 'input' && e.props.maxLength === 60, ' Sam ');"
+        "await h.click({ type: 'button', text: 'That’s me' }); await w.__flush(h, 12);"
+        "return { step, after: snap(), asked: asked() };")
+SCENARIOS["name_not_now"] = _name_scenario(
+    [], "await h.click({ type: 'button', text: 'Not now' }); await w.__flush(h, 10);"
+        "return { step, after: snap(), asked: asked() };")
+SCENARIOS["name_house_has_someone"] = _name_scenario(
+    [{"id": 1, "name": "Robin"}], "return { step, asked: asked() };")
+
+
 # ── review round 1 (2026-11-04) ──────────────────────────────────────────
 # A welcome standing on a house claimed since (another tab, or this claim's
 # answer lost): the 409 re-reads the status, the welcome closes and the
@@ -567,3 +596,21 @@ def test_one_token_prompt_at_a_time(driven) -> None:
     assert "Welcome!" not in out["pairing"]["text"]          # the pair prompt alone
     assert out["after"]["dialog"] is None                    # not asked again behind it
     assert out["stored"] is None                             # for this page only
+
+
+def test_a_new_house_asks_the_admins_name_and_makes_the_browser_theirs(driven) -> None:
+    r = driven["name_step"]
+    assert r["step"]["dialog"] == "What's your name?"
+    assert [json.loads(b) for b in r["asked"]] == [{"kind": "new_person", "name": "Sam"}]
+    assert r["after"]["dialog"] == "internet"
+
+
+def test_the_name_step_can_be_put_off(driven) -> None:
+    r = driven["name_not_now"]
+    assert r["step"]["dialog"] == "What's your name?" and r["asked"] == []
+    assert r["after"]["dialog"] == "internet"
+
+
+def test_a_house_with_someone_in_it_is_never_asked(driven) -> None:
+    r = driven["name_house_has_someone"]
+    assert r["step"]["dialog"] == "internet" and r["asked"] == []

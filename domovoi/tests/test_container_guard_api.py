@@ -92,6 +92,8 @@ CORE_FROZEN = [
     ("POST", "/v1/plugins/someplugin/upgrade", {}, "plugin_upgrade"),
     ("POST", "/v1/plugins/someplugin/enable", None, "plugin_enable"),
     ("POST", "/v1/admin/satellite/upgrade", {"room_id": "kitchen"}, "satellite_upgrade"),
+    ("POST", "/v1/admin/satellites/update-all", None, "satellite_upgrade"),
+    ("POST", "/v1/admin/satellites/update-all/after-update", {"enabled": True}, "satellite_upgrade"),
     ("POST", "/v1/admin/version/pull", None, "update_pull"),
     ("POST", "/v1/admin/android-app/fetch", None, "android_app"),
 ]
@@ -174,7 +176,7 @@ async def test_a_restart_that_would_apply_is_frozen_a_plain_one_is_not(guard_db,
     from domovoi import main as core_main
     from domovoi import self_restart
 
-    async def fake_restart():
+    async def fake_restart(**_kw):
         return {"ok": True, "mode": "restart", "units": [], "delay_sec": 1.0, "error": None,
                 "in_progress": False}
 

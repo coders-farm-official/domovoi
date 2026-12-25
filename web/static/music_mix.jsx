@@ -97,7 +97,7 @@ const MusicMixPanel = () => {
     try {
       const res = await apiPatch('/api/config/editable', { changes: { [name]: on } });
       const why = res && res.rejected && res.rejected[name];
-      if (why) fire(`not saved: ${why}`, { tone: 'warn' }); else fire(said, { tone: 'ok' });
+      if (why) fire(saveRefusal(res, name, why), { tone: 'warn' }); else fire(said, { tone: 'ok' });
       refreshCfg(); refresh();
     } catch (e) {
       fire(`not saved: ${(e && e.message) || 'the server said no'}`, { tone: 'warn' });

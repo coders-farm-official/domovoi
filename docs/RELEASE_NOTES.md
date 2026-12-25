@@ -4,6 +4,9 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+<!-- Under Unreleased, every bullet ends its first line with a manual marker:
+docs/CONTRIBUTING.md, "Release notes and the manual". -->
+
 ## Unreleased
 
 * **Mute in Android room mode now stops the very last bit of sound** (next <!-- manual: none (a timing fix; Mute works as before) -->
@@ -15,17 +18,115 @@ a way that would otherwise get reported as a bug.
   part-way, the room could stay on speaking and ignore its wake word. It now
   goes back to listening when nothing more of the reply has come for 25
   seconds, or 2 minutes with an older server.
-* **Casting from the Android app when the house changes address** (next app
+* **Casting from the Android app when the house changes address** (next app <!-- manual: phone-music -->
   release): the controls follow to the new address. If the phone isn't paired
   there, it now says "Reconnect to the house to control this room." instead
   of doing nothing.
 
-* **A phone or tablet in room mode no longer waits for ever for the server**
+* **A phone or tablet in room mode no longer waits for ever for the server** <!-- manual: rooms -->
   (next Android app release). If the server takes the connection but has not
   finished it after 120 s, the room screen says "The server didn't finish
   connecting; trying again" and the phone connects again.
 
-* **The Android app's Photos caught up with the dashboard** (next app
+* **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
+  card on Home and on Music has a **Listen along** button, the same as in the
+  phone apps: this browser plays what the room plays, while the room keeps
+  playing, with the room's lyrics timed to what you hear. **Leave** stops it here only. Previous, pause and next in the bar
+  act on the room, as on the phones. It's for paired browsers, not guests,
+  and isn't offered on a dashboard opened over https.
+* **A room can't get stuck "speaking" any more.** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
+  If an answer or an announcement broke off part-way, a satellite could stay
+  on "speaking" and stop hearing its wake word until it reconnected. The
+  server now always says when a reply is over, however it ended, and a
+  satellite that hears nothing more of a reply for 25 seconds (2 minutes with
+  an older server) goes back to listening by itself and notes it under the
+  room's **Last problem**. A satellite gets this with **Upgrade satellite**.
+
+* **A command you mute during a drop-in stays in your room.** If you said <!-- manual: none (nothing to do differently; mute already means mute) -->
+  something to Domovoi during a call and muted or cancelled it, a split second
+  of it could still play in the other room. The server now drops that last bit
+  itself, without relying on the app or satellite to hold it back.
+* **Upgrade every room satellite when you update the house.** <!-- manual: updates, rooms -->
+  **Update Domovoi** on **Settings → About & updates** now has a ticked box,
+  **Also upgrade the room satellites**. The house updates first, then each
+  room, one at a time; if the house update fails, no satellite is touched. The
+  same card offers **Upgrade all satellites** whenever one is behind, and says
+  how each room went. You'll see the box from the update after this one; right
+  after getting this release, use the button.
+
+* **Setting up a new house now asks your name.** After the admin password, <!-- manual: people -->
+  **What's your name?** makes you a profile and makes that browser yours
+  (**Not now** skips it). An "add me" request approved earlier can no longer
+  undo what a signed-in admin chose since, and a signed-in admin is no longer
+  told to ask an admin.
+
+* **Signed in as admin, "add me" now just works.** On Home's **Who's using <!-- manual: people -->
+  this browser?**, a signed-in admin who typed their name could be told the
+  browser "can't prove which it is" and to sign in as admin, which they had.
+  Now "add me" creates the person and makes that browser theirs at once, and
+  picking a name does the same. A house with nobody yet opens the name box
+  straight away. Someone who isn't signed in gets a **sign in as admin**
+  button beside the explanation.
+
+* **The server tells the phone apps what it can do,** so an app can hide <!-- manual: none (nothing to see; used by the apps) -->
+  what an older house can't answer instead of guessing from the version
+  number. A signed-in app can also read which commit and update channel the
+  house runs.
+* **Windows: the dashboard on the server PC now opens at** <!-- manual: troubleshooting -->
+  `http://127.0.0.1:6369`, not `localhost`. A browser there keeps the two
+  apart, so sign in (or pair the browser) once more. The tray icon also says
+  when WSL isn't in the network mode Domovoi needs, and a restart or an
+  update on a normal install isn't reported as another program.
+* **A satellite's red light can be looked up afterwards.** Open the room, the <!-- manual: rooms -->
+  satellite, **Controls**: an admin sees **Last problem** (when, and in plain
+  words what the server told it went wrong), with earlier problems and
+  disconnects under **details**. The last 20 of each are kept for 30 days,
+  over a restart. Codes and times only: nothing said, no recording. A satellite
+  also notes its own (too loud to make out, no answer in time, server out of
+  reach at the wake word, a failed start) once you **upgrade** it. A light
+  that stays solid red is usually a call or drop-in, not a fault; if nobody
+  is in a call, the satellite couldn't start (check its microphone and
+  restart it). Needs the database update (V131), applied by the usual update.
+
+* **"Play the song that goes …" can now find songs your library's lyrics <!-- manual: lyrics -->
+  don't have.** When nothing matches, the house's own AI model guesses up to
+  three songs, and with "Synced lyrics from LRCLIB" on (Settings, Library) a
+  guess counts only if LRCLIB's words for that song really hold what you
+  said. A song you have then plays; one you don't have is named, or, if the
+  house can stream songs, offered. With LRCLIB off or the internet answer
+  No, a guess that is in your library is only asked about ("Did you mean
+  …?"). The words you said stay in the house: LRCLIB gets a guessed title and
+  artist (a title can be a line of the song). With the AI switch off there
+  are no guesses. It needs three words or more and may take a few seconds.
+
+* **Off switches work when the settings file can't be written** (a full or <!-- manual: dashboard-and-app, health -->
+  read-only disk). Turning something off, or choosing something safer or
+  quieter (internet: No, Friend Houses, calls, AI), now takes effect at once;
+  Settings says it isn't saved and Domovoi keeps trying. It stays off through
+  a restart where Domovoi could note it down (it says when it couldn't), and
+  Restart asks first. If a restart did put one back, Health says which until an
+  admin dismisses it. Turning things on still needs the save.
+* **The memory extractor switch** (Settings → Advanced → Workers) applies at <!-- manual: notes -->
+  once; it used to need a restart.
+* **A friend who never finished connecting is dropped after two weeks away.** <!-- manual: talk -->
+  If their house hasn't confirmed the friendship and can't be found for more
+  than 14 days in a row while yours is working, it comes off your friends with a note.
+  You can simply ask them again when they're back, with a new friend file.
+
+* **Friendships that were never completed are cleared up.** If you accept a <!-- manual: talk -->
+  request the other house has since taken back, or that expired, your house
+  notices (their house no longer lets yours in 3 days in a row, or there is
+  no trace of it for 14 in a row, counting only days your house was on and its
+  connection worked), takes them off your friends and says why. A new request from them is never removed by this,
+  or by an old "removed you" message that arrives late. Declining a second request
+  from a house you accepted but never heard from removes them too. **Block**
+  always works at once, and a removal that fails leaves your shares with that
+  house as they were. Two houses can still disagree if the other one runs an
+  older Domovoi or can't be reached for a week after it is removed. A
+  removal notice is now tried for that whole week (it used to be dropped after
+  about 40 minutes).
+
+* **The Android app's Photos caught up with the dashboard** (next app <!-- manual: faces -->
   release): "Newest first" or "Oldest first" on the Timeline; "same person?"
   cards with Undo (pairs nobody is named in; named ones stay on the
   dashboard); faces are the house's own small pictures, kept in memory only;
@@ -35,17 +136,17 @@ a way that would otherwise get reported as a bug.
   "same person?" don't show until the server is updated. "Forget person" there
   now says what happens to their faces, hearts and albums, as the dashboard
   does.
-* **Casting from the Android app shows the cover** of the song the room is
+* **Casting from the Android app shows the cover** of the song the room is <!-- manual: phone-music -->
   playing, in the player, the notification and the widget (next app
   release). Buttons answer sooner there and on the dashboard: the room is
   read again as soon as it has done what you pressed.
-* **Playing in a room, the player now shows the room's song.** On the
+* **Playing in a room, the player now shows the room's song.** On the <!-- manual: phone-music -->
   dashboard, after Next, Previous, a song ending, or a change made by voice
   or from another device, the title and cover could stay on the old song
   while the time moved with the new one. Title, cover, time and the
   highlighted queue row now move together. In the Android app the
   highlighted row in the Player tab follows too (next app release).
-* **Skipping a song in the full player no longer jumps about** (Android app
+* **Skipping a song in the full player no longer jumps about** (Android app <!-- manual: phone-music -->
   and the dashboard's player). The screen keeps its size and the tab you
   were on, Play doesn't flash while the next song loads, and the new song
   never shows the last song's time. The queue now moves along to the song
@@ -53,19 +154,20 @@ a way that would otherwise get reported as a bug.
   box, and for 20 seconds after you scroll it yourself. The Android change
   comes with the next app release.
 
-* **Accepting a friend request from a house you were already half-friends
+* **Accepting a friend request from a house you were already half-friends <!-- manual: talk -->
   with now reaches the other house.** If they had removed you without your
   house hearing of it and then asked again, accepting showed them as a friend
   here while their house kept waiting. Removing a friend also no longer stops
   working after a few hundred houses have been removed.
 
-* **A settings save that can't be written changes nothing.** Domovoi used to
-  apply the new values at once and lose them at the next restart; now it says
-  they weren't saved. A setting's text is limited to 4096 characters.
-* **Two satellites in one room:** one whose answer to the wake word arrived
+* **A settings save that can't be written is no longer half-kept.** Domovoi <!-- manual: dashboard-and-app -->
+  used to apply the new values at once and lose them at the next restart; now
+  it says they weren't saved and changes nothing, apart from the off switches
+  above. A setting's text is limited to 4096 characters.
+* **Two satellites in one room:** one whose answer to the wake word arrived <!-- manual: rooms -->
   late no longer leaves the server waiting on it. Existing satellites need
   "Upgrade satellite".
-* **Friend Houses is for friends and family: the default limit is now 42
+* **Friend Houses is for friends and family: the default limit is now 42 <!-- manual: talk -->
   friends** (it was 150). An admin can change it in Settings → Household →
   Friend Houses, under This house. Above 64 you're asked to confirm (more than
   one hidden address, so starting up and reaching friends can take longer);
@@ -74,7 +176,7 @@ a way that would otherwise get reported as a bug.
   already has more than 42 keeps every friend and gets its current number as
   its limit; nothing about its addresses changes.
 
-* **Domovoi's memory use is now limited, so it is much less likely to freeze
+* **Domovoi's memory use is now limited, so it is much less likely to freeze <!-- manual: health -->
   the computer** (Linux). The next update puts its services (the server, the
   dashboard, document jobs and the AI the installer set up) under one memory
   limit sized from the computer (it keeps back 2 to 4 GB, or a quarter on a
@@ -91,10 +193,10 @@ a way that would otherwise get reported as a bug.
   slowly may now have the AI stopped instead.
   `DOMOVOI_MANAGE_MEMORY_LIMITS=0` in `/etc/default/domovoi-update` leaves the
   shared limit out; the containers' ceilings stay.
-* **Printing a spreadsheet (.xlsx) works again.** It was refused with
+* **Printing a spreadsheet (.xlsx) works again.** It was refused with <!-- manual: printers -->
   "couldn't be drawn for printing".
 
-* **"Which room heard me", with several devices in a room** (needs "Upgrade
+* **"Which room heard me", with several devices in a room** (needs "Upgrade <!-- manual: rooms -->
   satellite", and the next app release for phones):
   * A turn is freed however its command ends, so another device can be woken
     again at once, and a device asked to listen quietly is told to stop.
@@ -114,7 +216,7 @@ a way that would otherwise get reported as a bug.
   * While a call is still opening ("Dropping in on the kitchen."), only "hang
     up" is acted on. Anything else said then is ignored, with no reply.
 
-* **Calls and drop-in in the Android app** (next app release):
+* **Calls and drop-in in the Android app** (next app release): <!-- manual: talk -->
   * A drop-in or other live call keeps going when you leave the app, with a
     Hang up button; full-screen pages and sheets show Hang up too, and a file,
     photo or camera picker the app opened no longer ends the call.
@@ -122,32 +224,32 @@ a way that would otherwise get reported as a bug.
   * A refused drop-in or ring key is explained in words, and you can hang up
     while a person is still being rung.
 
-* **Away notes in the Android app** (next app release): a new message is kept
+* **Away notes in the Android app** (next app release): a new message is kept <!-- manual: phone-chat -->
   even if the phone closes the app before it was saved, and a deleted one
   stays deleted.
 
-* **Friend requests in the Android app** (next app release): where your house
+* **Friend requests in the Android app** (next app release): where your house <!-- manual: talk -->
   and a friend's disagree, the app says so ("Still trying to reach them",
   "cleanup is still running"), and notices can be dismissed. These appear once
   your house has the matching Friend Houses update, which comes later.
 
-* **Documents are read in a locked-down account** (Linux, Windows and Mac
+* **Documents are read in a locked-down account** (Linux, Windows and Mac <!-- manual: ask-document -->
   houses). Chat documents, Word copies, print previews and scans are now
   handled by a throwaway system user with no network and no view of your
   files or settings. The update sets it up itself. If it can't on your
   system, everything keeps working as before and the update card says so.
-* **The Linux installer shows the setup code** at the end when you run it at
+* **The Linux installer shows the setup code** at the end when you run it at <!-- manual: start -->
   a terminal: the address to open, the code and its QR, on the terminal only
   (never in the output, journal or logs). Unattended runs, and the Windows
   and Mac installers, are unchanged.
-* **AI needs a computer with at least 16 GB of memory.** The Linux installer
+* **AI needs a computer with at least 16 GB of memory.** The Linux installer <!-- manual: ai-off -->
   still asks "Include AI chat and questions?" on a smaller one, says why, and
   installs without AI; `--ai-models` there stops the run. **Turn AI on** in
   Settings is refused with the same reason. A home that already has AI on
   keeps it. Models on another computer are not affected, and
   `--ai-any-memory` overrides. The Windows and Mac installers already refuse
   a computer under 16 GB.
-* **Announcements that wait for a call now report back.** If one is never
+* **Announcements that wait for a call now report back.** If one is never <!-- manual: talk -->
   said (the call ran past 30 minutes, too many were waiting, quiet hours, a
   restart), the sender is told when it was sent from the dashboard, by voice
   or intercom, in chat, or by a routine: the dashboard shows a notice, a room
@@ -157,27 +259,33 @@ a way that would otherwise get reported as a bug.
   a room that is on a call; that comes with the next app releases. Needs the
   V127 migration. The words of the announcement are not stored, so a restart
   drops it (you are told).
-* **A reverse proxy under a public name** that rewrites the `Host` header
+* **A reverse proxy under a public name** that rewrites the `Host` header <!-- manual: none (only for people who run their own reverse proxy) -->
   must now have that name in `TRUSTED_HOSTS`. Without it, requests from its
   pages that carry the household token are answered `401`.
-* **A satellite can restart itself when the server never finishes its
+* **A satellite can restart itself when the server never finishes its <!-- manual: rooms -->
   connection.** After `[health] ready_deadline_sec` (120 s) without `ready`
   it drops the connection and shows the no-server light; after three in a
   row it restarts, at most once an hour.
-* **Two new rows for each satellite in a room's drawer:** how it gets the
+* **Two new rows for each satellite in a room's drawer:** how it gets the <!-- manual: rooms -->
   room's music (and why not in step), and when and why it last disconnected.
-* **Existing satellites need "Upgrade satellite"** to get the new recovery.
-* **Card zips built before this update must be built again.** The Windows
+* **Existing satellites need "Upgrade satellite"** to get the new recovery. <!-- manual: rooms -->
+* **Card zips built before this update must be built again.** The Windows <!-- manual: pi-room -->
   card helper now takes only zips the Domovoi on the PC signed.
-* **Windows installs: a proxy or tunnel on the server PC** no longer gets a
+* **The Windows tray checks who is answering before it sends anything.** <!-- manual: troubleshooting, pi-room -->
+  It used to send the admin password and sign-in to whatever program held
+  Domovoi's port on the PC. Now, if another Windows program has that port,
+  the tray sends nothing, says "Another program is using Domovoi's port",
+  and won't open the page. The card helper also checks a card zip's size
+  and signature before reading the whole file, and has a Stop button.
+* **Windows installs: a proxy or tunnel on the server PC** no longer gets a <!-- manual: none (only for people who run their own proxy or tunnel) -->
   caller's address believed. Everyone who comes through one shares one
   sign-in throttle. For calls and kids' room listen-in, one that labels its
   callers (`X-Forwarded-For`) can't make an outside caller look at home; one
   that adds no header behaves as before this update.
-* **Plugin settings are in each plugin's card** on the Plugins page, for an
+* **Plugin settings are in each plugin's card** on the Plugins page, for an <!-- manual: plugins, radio -->
   admin. Radio (1.5.5) picks your state from a list, and Import FCC FM asks
   for it.
-* **Radio's SDR listener address** refuses every spelling of "all
+* **Radio's SDR listener address** refuses every spelling of "all <!-- manual: none (the setting itself refuses the bad address) -->
   interfaces" (`0.0.0.0`, `::0`, ...).
 
 ## 2026-12-19 — 1.6.1

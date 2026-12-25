@@ -155,6 +155,18 @@ def test_anything_else_is_refused(url) -> None:
         wr.check_url(url)
 
 
+@pytest.mark.parametrize("url", [
+    "alex:s3cret@host.lima.internal:6371",        # no scheme
+    "htp://alex:s3cret@host.lima.internal:6371",  # mistyped scheme
+    "http://alex:s3cret@host.lima.internal:6371",
+])
+def test_a_refusal_never_repeats_a_password(url) -> None:
+    # The reason reaches the log and /v1/admin/hardware (a household read).
+    with pytest.raises(ValueError) as caught:
+        wr.check_url(url)
+    assert "s3cret" not in str(caught.value)
+
+
 # ─── the answer ──────────────────────────────────────────────────────────
 
 

@@ -42,6 +42,7 @@ import pytest
 from fastapi import HTTPException
 
 from domovoi import command_captures as cc
+from domovoi import kids_room
 from domovoi import streaming
 from domovoi.config import Settings, settings
 from domovoi.models import Response
@@ -847,6 +848,10 @@ async def test_a_call_that_starts_and_ends_mid_capture_is_never_kept(turn, monke
     async def _no_music(_sess) -> None:
         return None
 
+    async def _not_a_kids_room(_room_id) -> bool:
+        return False  # read from the database; unreadable counts as a kids' room
+
+    monkeypatch.setattr(kids_room, "is_kids_room", _not_a_kids_room)
     sess = StreamSession(_FakeWS(), "kitchen")  # type: ignore[arg-type]
     caller = StreamSession(_FakeWS(), "garage")  # type: ignore[arg-type]
     caller.ws.app.state.dropin_lock = asyncio.Lock()

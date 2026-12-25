@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 import tracemalloc
 import zipfile
 
@@ -28,6 +27,7 @@ from domovoi.config import settings
 from domovoi.tests.auth_testkit import install_fake_db
 from web.backend.api import documents as docs
 from web.backend.main import app
+from domovoi.tests.waiting import until
 
 
 @pytest.fixture(autouse=True)
@@ -113,37 +113,32 @@ def test_sheets_under_the_limits_still_save(docs_dir) -> None:
 def test_a_save_runs_in_the_sheets_pool_and_the_loop_keeps_running(docs_dir, monkeypatch) -> None:
     seen: list[str] = []
     real = docs._write_sheet_grid
+    writing, loop_turned = threading.Event(), threading.Event()
 
     def slow(target, rows):
         seen.append(threading.current_thread().name)
-        time.sleep(1.0)
+        writing.set()
+        # Only the event loop can let this write finish: one that ran on the
+        # loop would sit here until it gave up.
+        assert loop_turned.wait(20), "the event loop had no turn during the save"
         return real(target, rows)
 
     monkeypatch.setattr(docs, "_write_sheet_grid", slow)
 
     async def go():
-        gaps: list[float] = []
-        done = asyncio.Event()
+        async def answer_the_write():
+            await until(writing.is_set, "the write to start")
+            loop_turned.set()
 
-        async def beat():
-            last = time.perf_counter()
-            while not done.is_set():
-                await asyncio.sleep(0.01)
-                now = time.perf_counter()
-                gaps.append(now - last)
-                last = now
-
-        task = asyncio.create_task(beat())
+        task = asyncio.create_task(answer_the_write())
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
                                headers={"X-Requested-With": "domovoi-tests"}) as c:
             r = await c.put("/api/documents/sheet/slow.csv", json={"rows": [[{"v": "1", "f": None}]]})
-        done.set()
         await task
-        return r, max(gaps)
+        return r
 
-    r, gap = asyncio.run(go())
+    r = asyncio.run(go())
     assert r.status_code == 200, r.text
-    assert gap < 0.5, f"the loop stalled {gap:.2f} s"
     assert seen and seen[0].startswith("domovoi-sheets")
     assert executors.POOL_SIZES["sheets"] == 1
 

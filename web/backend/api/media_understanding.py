@@ -122,7 +122,7 @@ async def get_state() -> dict[str, Any]:
         "settings": {k: sw[k] for k in ("enabled", "faces", "places", "paused", "run_now",
                                         "frame_cap_mode", "frame_cap")},
         "frame_cap_range": [switches.FRAME_CAP_MIN, switches.FRAME_CAP_MAX],
-        "ai_on": ai_features.enabled(),
+        "ai_on": ai_features.stated_enabled(),
         "progress": prog,
         "estimate": {"seconds": round(est.seconds), "nights": est.nights},
         "face_count": faces,

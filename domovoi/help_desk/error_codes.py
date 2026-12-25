@@ -99,8 +99,9 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "Only an admin can add this phone or browser",
         "This one can't ask the person's devices: it can't prove which device it is yet (an app "
         "from before 1.5.0), or none of the person's phones or browsers can say yes. Giving a "
-        "phone or browser a new key in place of one it lost is always an admin's yes. An admin can "
-        "add it on the dashboard (Settings → Household → People), or sign in as admin on this phone.",
+        "phone or browser a new key in place of one it lost is always an admin's yes. On the "
+        "browser itself, an admin can sign in and then pick the name, or press add me, again. A "
+        "phone app that lost its key asks an admin to confirm it.",
         "people",
     ),
     "claim_needs_approval": _e(
@@ -113,7 +114,8 @@ ERROR_CODES: dict[str, ErrorHelp] = {
     "claim_blocked": _e(
         "The person's device said no",
         "One of their phones or browsers answered no, so this one can't ask again for an hour. An "
-        "admin can add it on the dashboard, or clear the wait under Settings → Phones & browsers.",
+        "admin can clear the wait under Settings → Phones & browsers, or sign in on the dashboard in "
+        "that browser and pick the name there.",
         "people",
     ),
     "claim_request_closed": _e(

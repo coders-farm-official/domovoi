@@ -62,6 +62,8 @@ static partial class Tests
         CardDriveFilter();
         CardWrites();
         CardKeys();
+        CardZipLimits();
+        HouseDoorTests();
         TrayStatus();
         TrayAddresses();
         TrayStartup();
@@ -235,6 +237,14 @@ static partial class Tests
             }
     }
 
+    // Opened and checked, as the wizard does before it writes anything.
+    static CardPackage Checked(string path)
+    {
+        CardPackage p = CardZip.Open(path);
+        Eq(CardZip.Origin.ThisServer, CardZip.Check(p, TestKey("ab:cd")), "checked");
+        return p;
+    }
+
     static void Refused(string path, string needle)
     {
         try { CardZip.Open(path); }
@@ -288,7 +298,11 @@ static partial class Tests
             s = new ZipSpec();
             s.Skip.Add("domovoi/payload.sha256");
             Refused(MakeZip(d, s), "payload.sha256");
-            Refused(MakeZip(d, new ZipSpec { Sha = new string('0', 64) }), "damaged");
+            CardPackage wrongSum = CardZip.Open(MakeZip(d, new ZipSpec { Sha = new string('0', 64) }));
+            string told = null;
+            try { CardZip.Check(wrongSum, TestKey("ab:cd")); }
+            catch (CardZipException e) { told = e.Message; }
+            True(told != null && told.Contains("damaged") && wrongSum.EntryHashes.Count == 0, "payload.sha256 names another payload: " + told);
             Refused(MakeZip(d, new ZipSpec { Schema = 2 }), "newer Domovoi");
             Refused(MakeZip(d, new ZipSpec { Board = "radxa-zero3w" }), "doesn't know");
             Refused(MakeZip(d, new ZipSpec { Ssid = "" }), "setup network");
@@ -548,7 +562,7 @@ static partial class Tests
         {
             string zipDir = TempDir("write-zip");
             var spec = new ZipSpec();
-            CardPackage p = CardZip.Open(MakeZip(zipDir, spec));
+            CardPackage p = Checked(MakeZip(zipDir, spec));
             string card = FlashedCard("write-card", GoldenInput("bookworm stock", "config"), GoldenInput("bookworm stock", "cmdline"));
             var progress = new List<int>();
             CardWriteResult r = CardWriter.Write(p, card, "k7tqmzr4wd", (m, pct) => progress.Add(pct));
@@ -566,7 +580,7 @@ static partial class Tests
         });
         Run("card write: writing the same card again changes nothing but the copies", delegate
         {
-            CardPackage p = CardZip.Open(MakeZip(TempDir("again-zip"), new ZipSpec()));
+            CardPackage p = Checked(MakeZip(TempDir("again-zip"), new ZipSpec()));
             string card = FlashedCard("again-card", GoldenInput("trixie CRLF", "config"), GoldenInput("trixie CRLF", "cmdline"));
             CardWriter.Write(p, card, "k7tqmzr4wd", null);
             byte[] cfg = File.ReadAllBytes(Path.Combine(card, "config.txt")), cmd = File.ReadAllBytes(Path.Combine(card, "cmdline.txt"));
@@ -578,11 +592,11 @@ static partial class Tests
         });
         Run("card write: a USB-mic Wi-Fi card and a USB card", delegate
         {
-            CardPackage p = CardZip.Open(MakeZip(TempDir("mic-zip"), new ZipSpec { Flags = "portal-usb-mic" }));
+            CardPackage p = Checked(MakeZip(TempDir("mic-zip"), new ZipSpec { Flags = "portal-usb-mic" }));
             string card = FlashedCard("mic-card", GoldenInput("an existing dwc_otg.speed", "config"), GoldenInput("an existing dwc_otg.speed", "cmdline"));
             CardWriter.Write(p, card, "k7tqmzr4wd", null);
             Eq(Json.Str(GoldenCase("an existing dwc_otg.speed", "portal-usb-mic"), "cmdline_sha256"), CardZip.Sha256Hex(File.ReadAllBytes(Path.Combine(card, "cmdline.txt"))), "dwc_otg.speed kept as it was");
-            CardPackage u = CardZip.Open(MakeZip(TempDir("usb-zip"), new ZipSpec { Transport = "usb", Flags = "usb" }));
+            CardPackage u = Checked(MakeZip(TempDir("usb-zip"), new ZipSpec { Transport = "usb", Flags = "usb" }));
             string ucard = FlashedCard("usb-card", GoldenInput("bookworm stock", "config"), GoldenInput("bookworm stock", "cmdline"));
             CardWriter.Write(u, ucard, null, null);
             True(!File.Exists(Path.Combine(ucard, "domovoi", "ap.json")), "a USB card has no ap.json");
@@ -590,7 +604,7 @@ static partial class Tests
         });
         Run("card write: refused before anything is written", delegate
         {
-            CardPackage p = CardZip.Open(MakeZip(TempDir("refuse-zip"), new ZipSpec()));
+            CardPackage p = Checked(MakeZip(TempDir("refuse-zip"), new ZipSpec()));
             string card = FlashedCard("refuse-card", "x=1\n", "rootwait\n");
             Throws<CardWriteException>(() => CardWriter.Write(p, card, "k7tqmzr4w0", null), "a wrong password");
             Eq(0, Directory.GetFileSystemEntries(card).Count(e => e.EndsWith("domovoi", StringComparison.Ordinal)), "no domovoi folder after a refusal");
@@ -837,7 +851,7 @@ static partial class Tests
         Run("options: the real tray by default; any override is a developer run", delegate
         {
             Options o = Options.Parse(new string[0]);
-            True(!o.Dev && o.WebUrl == "http://localhost:6369" && o.Service == "DomovoiHost", "defaults");
+            True(!o.Dev && o.WebUrl == "http://127.0.0.1:6369" && o.CoreUrl == "http://127.0.0.1:6370" && o.Service == "DomovoiHost", "defaults");
             o = Options.Parse(new[] { "--autostart" });
             True(o.Autostart && !o.Dev, "autostart");
             o = Options.Parse(new[] { "--web-url", "http://127.0.0.1:6390/", "--core-url", "http://127.0.0.1:6394", "--service", "DomovoiHostTest" });
@@ -851,7 +865,7 @@ static partial class Tests
             Throws<ArgumentException>(() => Options.Parse(new[] { "--service", "Domovoi Host'; x" }), "a service name with quotes");
             Throws<ArgumentException>(() => Options.Parse(new[] { "--profile", "../x" }), "a profile path");
             Throws<ArgumentException>(() => Options.Parse(new[] { "--bogus" }), "unknown");
-            Eq("http://localhost:6369/#manual", TrayApp.ManualUrl(Options.Parse(new string[0]).WebUrl), "the user manual");
+            Eq("http://127.0.0.1:6369/#manual", TrayApp.ManualUrl(Options.Parse(new string[0]).WebUrl), "the user manual");
             Eq("http://127.0.0.1:6369", Probe.Loopback("http://localhost:6369"), "probes go to IPv4 loopback");
             Eq("http://127.0.0.1:6390", Probe.Loopback("http://127.0.0.1:6390"), "an address stays");
             Eq("http://192.168.1.30:6369", Probe.Loopback("http://192.168.1.30:6369"), "a LAN address stays");
@@ -1001,11 +1015,312 @@ static partial class Tests
         var w = new CardWizard("http://127.0.0.1:1", f, TempDir("key-downloads"), delegate { }, delegate { return TestKey("ab:cd"); }, keys, ask);
         IntPtr h = w.Handle;   // the list's selection needs its window
         w.SetZip(zip);
+        w.WaitForCheck();
         True(w.Key == null, "nothing fetched before the card");
         w.GoTo(CardStep.Card);
         Eq(1, w.CardCount, "the fake card is offered");
         w.SelectCard(0);
         return w;
+    }
+
+    // A card zip with one of its own bytes changed: at(the file's bytes).
+    static string Patched(string dir, Action<byte[]> at)
+    {
+        string path = MakeZip(dir, new ZipSpec());
+        byte[] b = File.ReadAllBytes(path);
+        at(b);
+        File.WriteAllBytes(path, b);
+        return path;
+    }
+
+    // Where the last "PK\x05\x06" (the end of a zip's directory) starts.
+    static int EndRecord(byte[] b)
+    {
+        int at = b.Length - 22;
+        while (at >= 0 && !(b[at] == 0x50 && b[at + 1] == 0x4b && b[at + 2] == 5 && b[at + 3] == 6)) at--;
+        return at;
+    }
+
+    static void CardZipLimits()
+    {
+        Run("card zip limits: size on disk, count of names and size of the directory, before .NET reads them", delegate
+        {
+            string d = TempDir("zip-huge");
+            string big = Path.Combine(d, "domovoi-satellite-overlay.zip");
+            using (var f = new FileStream(big, FileMode.Create)) f.SetLength(CardZip.FileMax + 1);
+            Refused(big, "far too big");
+            File.Delete(big);
+            var many = new ZipSpec();
+            for (int i = 0; i <= CardZip.EntryMax; i++) many.Extra.Add(new KeyValuePair<string, byte[]>("domovoi/f" + Inv.S(i), new byte[] { 1 }));
+            Refused(MakeZip(d, many), "far too big");
+            // A list of names said to be 128 KB, then one that is not where
+            // the record says.
+            Refused(Patched(d, b => { int e = EndRecord(b); b[e + 12] = 0; b[e + 13] = 0; b[e + 14] = 2; }), "far too big");
+            Refused(Patched(d, b => b[EndRecord(b) + 16] ^= 1), "isn't a zip");
+            Refused(Patched(d, b => { int e = EndRecord(b); for (int i = 16; i < 20; i++) b[e + i] = 0xFF; }), "isn't a zip");
+        });
+        Run("card zip limits: a file that says it unpacks past any card is refused unread", delegate
+        {
+            string path = Patched(TempDir("zip-declared"), b =>
+            {
+                // The first directory record's uncompressed size.
+                int at = BitConverter.ToInt32(b, EndRecord(b) + 16);
+                b[at + 24] = 0; b[at + 25] = 0; b[at + 26] = 0; b[at + 27] = 0xF0;
+            });
+            Refused(path, "far too big");
+        });
+        Run("card zip order: nothing is hashed for a zip this house didn't sign", delegate
+        {
+            var spec = new ZipSpec { Payload = new byte[3 * 1024 * 1024] };
+            int told = 0;
+            Action<int> progress = percent => told++;
+            var none = System.Threading.CancellationToken.None;
+            string path = MakeZip(TempDir("zip-order"), spec);
+            CardPackage p = CardZip.Open(path);
+            Eq(0, p.EntryHashes.Count, "Open hashes nothing big");
+            True(!p.ReadHashes.ContainsKey("domovoi/payload.tar.gz"), "nor reads the payload");
+            ServerKey wrong = TestKey("ab:cd");
+            wrong.Signed = delegate { return false; };
+            Eq(CardZip.Origin.Altered, CardZip.Check(p, wrong, none, progress), "wrongly signed");
+            Eq(CardZip.Origin.Unknown, CardZip.Check(p, null, none, progress), "no key to check with");
+            CardPackage bare = CardZip.Open(MakeZip(TempDir("zip-order-bare"), new ZipSpec { Unsigned = true, Payload = spec.Payload }));
+            Eq(CardZip.Origin.Unsigned, CardZip.Check(bare, TestKey("ab:cd"), none, progress), "unsigned");
+            Eq(0, told, "no hashing");
+            Eq(0, p.EntryHashes.Count + bare.EntryHashes.Count, "no hashes to write by");
+            int last = 0;
+            Eq(CardZip.Origin.ThisServer, CardZip.Check(p, TestKey("ab:cd"), none, percent => last = percent), "signed");
+            Eq(100, last, "progress to 100");
+        });
+        Run("card zip order: checking can be stopped, and leaves nothing to write by", delegate
+        {
+            CardPackage p = CardZip.Open(MakeZip(TempDir("zip-stop"), new ZipSpec { Payload = new byte[3 * 1024 * 1024] }));
+            var stop = new System.Threading.CancellationTokenSource();
+            Throws<OperationCanceledException>(() => CardZip.Check(p, TestKey("ab:cd"), stop.Token, percent => stop.Cancel()), "stopped");
+            Eq(0, p.EntryHashes.Count, "no hashes");
+            string card = FlashedCard("stop-card", "x=1\n", "rootwait\n");
+            Throws<CardWriteException>(() => CardWriter.Write(p, card, "k7tqmzr4wd", null), "an unchecked zip is never written");
+            True(!Directory.Exists(Path.Combine(card, "domovoi")), "nothing on the card");
+        });
+        Run("card write: a swapped zip is never read past the size that was checked", delegate
+        {
+            var s = new HashingStream(new MemoryStream(new byte[10]), 9);
+            Throws<CardWriteException>(() => s.CopyTo(new MemoryStream()), "one byte more than checked");
+            new HashingStream(new MemoryStream(new byte[10]), 10).CopyTo(new MemoryStream());
+        });
+        Run("card zip order: a zip swapped between opening and checking is refused", delegate
+        {
+            string d = TempDir("zip-between");
+            CardPackage p = CardZip.Open(MakeZip(d, new ZipSpec()));
+            MakeZip(d, new ZipSpec { Ssid = "Domovoi-Setup-EVIL" });    // signed, another device-info.json
+            Eq(CardZip.Origin.Altered, CardZip.Check(p, TestKey("ab:cd")), "what was shown isn't what was signed");
+        });
+        Run("card wizard: the check runs off the window's thread", delegate
+        {
+            var go = new System.Threading.ManualResetEvent(false);
+            string zip = MakeZip(TempDir("zip-thread"), new ZipSpec());
+            using (var w = new CardWizard("http://127.0.0.1:1", new FakeDrives(), TempDir("thread-downloads"), delegate { },
+                delegate { go.WaitOne(20000); return TestKey("ab:cd"); }, new FakeKeys(), delegate { return null; }))
+            {
+                w.SetZip(zip);
+                True(w.Checking && !w.ZipAccepted, "SetZip came back while the check waits");
+                go.Set();
+                w.WaitForCheck();
+                True(w.ZipAccepted, "accepted: " + w.ZipResultText);
+            }
+        });
+    }
+
+    // Accepts nothing by itself: an impostor on one of Domovoi's ports.
+    static int BytesSentTo(System.Net.Sockets.TcpListener l, out int connections)
+    {
+        int bytes = 0;
+        connections = 0;
+        var buf = new byte[4096];
+        while (l.Pending())
+            using (var c = l.AcceptTcpClient())
+            {
+                connections++;
+                c.ReceiveTimeout = 5000;
+                try
+                {
+                    int n;
+                    while ((n = c.GetStream().Read(buf, 0, buf.Length)) > 0) bytes += n;
+                }
+                catch (IOException) { }
+            }
+        return bytes;
+    }
+
+    static void HouseDoorTests()
+    {
+        const int est = TcpRow.Established;
+        Run("house door: only this end listed means the other end is in Linux", delegate
+        {
+            int pid;
+            // Windows' table with the house in WSL (netstat, 2026-12-24):
+            // the program's end of the connection and nothing else.
+            Eq(DoorEnd.Linux, HouseDoor.Look(new[] { new TcpRow(61871, 6369, est, 1) }, 61871, 6369, out pid), "Domovoi");
+            Eq(DoorEnd.WindowsProgram, HouseDoor.Look(new[] { new TcpRow(61871, 6369, est, 1), new TcpRow(6369, 61871, est, 42) }, 61871, 6369, out pid), "a Windows program holds the other end");
+            Eq(42, pid, "and which");
+            Eq(DoorEnd.WindowsProgram, HouseDoor.Look(new[] { new TcpRow(61871, 6369, 8, 1), new TcpRow(6369, 61871, 6, 42) }, 61871, 6369, out pid), "one that has closed its side");
+        });
+        Run("house door: a connection that closed or a table that says nothing is 'can't tell', not a program", delegate
+        {
+            int pid;
+            Eq(DoorEnd.CantTell, HouseDoor.Look(new TcpRow[0], 61871, 6369, out pid), "reset before the table was read");
+            Eq(DoorEnd.CantTell, HouseDoor.Look(new[] { new TcpRow(61871, 6369, 8, 1) }, 61871, 6369, out pid), "the house closed its end (restarting)");
+            Eq(DoorEnd.CantTell, HouseDoor.Look(new[] { new TcpRow(61871, 6369, est, 1), new TcpRow(6369, 61871, TcpRow.TimeWait, 0) }, 61871, 6369, out pid), "an old connection's leftover");
+        });
+        Run("house door: when it can't tell, nothing is sent and nobody is accused", delegate
+        {
+            HouseDoor.Developer = false;
+            var table = HouseDoor.Table;
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            try
+            {
+                string url = "http://127.0.0.1:" + Inv.S(((System.Net.IPEndPoint)l.LocalEndpoint).Port);
+                foreach (Func<List<TcpRow>> broken in new Func<List<TcpRow>>[]
+                    { () => new List<TcpRow>(), () => { throw new System.ComponentModel.Win32Exception(5); } })
+                {
+                    HouseDoor.Table = broken;
+                    True(HouseDoor.Send("POST", url + "/api/auth/login", "{\"password\": \"x\"}", null, 3000, 100) == null, "no answer, not a refusal");
+                    Eq(KeyProblem.Unreachable, new HttpCardKeys(url).Claim(new CardClaim { JobId = 17, Secret = GoodSecret }).Problem, "the card helper: unreachable");
+                    Facts f = new Probe(null, url, url).Gather();
+                    True(!f.Intruder && f.Web == WebFact.NoAnswer, "the icon: just no answer");
+                    int connections;
+                    Eq(0, BytesSentTo(l, out connections), "bytes it got");
+                    True(connections >= 4, "tried again: " + Inv.S(connections));
+                }
+            }
+            finally { HouseDoor.Table = table; l.Stop(); }
+        });
+        Run("house door: the program is named in the log", delegate
+        {
+            True(HouseDoor.ImageOf(System.Diagnostics.Process.GetCurrentProcess().Id).EndsWith(".exe", StringComparison.OrdinalIgnoreCase), "its file");
+        });
+        Run("house door: another program is told of only when two polls saw it", delegate
+        {
+            var twice = new SeenTwice();
+            True(!twice.Confirm(true), "once");
+            True(!twice.Confirm(false), "gone");
+            True(!twice.Confirm(true), "once again");
+            True(twice.Confirm(true), "twice running");
+        });
+        Run("house door: a developer run never skips the check on the installed house's ports", delegate
+        {
+            HouseDoor.Developer = true;
+            try
+            {
+                True(!HouseDoor.Exempt(6369) && !HouseDoor.Exempt(6370), "the house's ports");
+                True(HouseDoor.Exempt(7369), "a throwaway's");
+                foreach (string spelled in new[] { "http://127.0.0.1:6369", "http://LOCALHOST:6369", "http://[::1]:6369", "http://127.1:6370" })
+                    True(!HouseDoor.Exempt(new Uri(spelled).Port), spelled);
+            }
+            finally { HouseDoor.Developer = false; }
+            True(!HouseDoor.Exempt(7369), "never outside a developer run");
+        });
+        Run("network mode: only mirrored is right, and only WSL's words count", delegate
+        {
+            Eq("nat", NetworkMode.Parse("nat\n"), "nat");
+            Eq("mirrored", NetworkMode.Parse("mirrored"), "mirrored");
+            True(NetworkMode.Parse("wslinfo: command not found") == null, "not an answer");
+            True(NetworkMode.Wrong("nat") && NetworkMode.Wrong("virtioproxy") && NetworkMode.Wrong("none"), "wrong ones");
+            True(!NetworkMode.Wrong("mirrored") && !NetworkMode.Wrong(null), "right, and unknown");
+        });
+        Run("network mode: only a first install is stopped, never an update of a house that ran", delegate
+        {
+            Func<string, object, Dictionary<string, object>> state = (k, v) => new Dictionary<string, object> { { k, v } };
+            True(NetworkMode.StopsSetup("nat", new Dictionary<string, object>()), "a first install");
+            True(NetworkMode.StopsSetup("nat", state("result", "failed")), "a first install tried again");
+            True(!NetworkMode.StopsSetup("nat", state("result", "ok")), "an update: the last job worked");
+            True(!NetworkMode.StopsSetup("nat", state("provisioned_once", true)), "after a failed update");
+            True(!NetworkMode.StopsSetup("nat", state("head_verified", true)), "an older state file");
+            True(!NetworkMode.StopsSetup("nat", null), "a state that can't be read");
+            True(!NetworkMode.StopsSetup("mirrored", new Dictionary<string, object>()), "mirrored");
+            True(!NetworkMode.StopsSetup(null, new Dictionary<string, object>()), "unknown");
+        });
+        Run("network mode: the icon and the card helper say it instead of 'another program'", delegate
+        {
+            string d = TempDir("network");
+            NetworkMode.ReportPath = Path.Combine(d, "network.json");
+            try
+            {
+                True(!NetworkMode.WrongNow(), "no report");
+                File.WriteAllText(NetworkMode.ReportPath, NetworkMode.Render("nat", DateTime.UtcNow.AddHours(-1)));
+                True(!NetworkMode.WrongNow(), "an old report");
+                File.WriteAllText(NetworkMode.ReportPath, NetworkMode.Render("nat", DateTime.UtcNow));
+                True(NetworkMode.WrongNow(), "nat");
+                Verdict v = Status.Decide(new Facts { Service = ServiceFact.Running, Intruder = true, NetworkWrong = true }, DateTime.UtcNow, DateTime.UtcNow, Status.DefaultGrace);
+                Eq(NetworkMode.Problem, v.Line, "the line");
+                True(v.Line.Length <= 63, "fits the icon's tooltip");
+                Eq(TrayState.Stopped, Status.Decide(new Facts { Service = ServiceFact.Stopped, NetworkWrong = true }, DateTime.UtcNow, DateTime.UtcNow, Status.DefaultGrace).State, "stopped is still stopped");
+                using (var w = new CardWizard("http://127.0.0.1:1", new FakeDrives(), TempDir("network-downloads"), delegate { },
+                    delegate { return null; }, new FakeKeys(), delegate { return null; }))
+                {
+                    w.Intruder = delegate { return true; };
+                    w.SetZip(MakeZip(d, new ZipSpec()));
+                    w.WaitForCheck();
+                    True(w.ZipResultText.StartsWith(NetworkMode.Problem), w.ZipResultText);
+                }
+                Eq(NetworkMode.Problem + ", so nothing was sent.", CardKeyWords.Reason(KeyAnswer.Fail(KeyProblem.WrongNetwork)), "card key words");
+            }
+            finally { NetworkMode.ReportPath = null; }
+        });
+        Run("house door: a Windows program on the port is sent nothing, and nothing of its is taken", delegate
+        {
+            HouseDoor.Developer = false;
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            try
+            {
+                int port = ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+                string url = "http://127.0.0.1:" + Inv.S(port);
+                var keys = new HttpCardKeys(url);
+                Eq(KeyProblem.NotDomovoi, keys.Claim(new CardClaim { JobId = 17, Secret = GoodSecret }).Problem, "the pass stays");
+                KeyAnswer a = keys.AdminFetch(17, "Domovoi-Setup-3FA9", "the-admin-password");
+                Eq(KeyProblem.NotDomovoi, a.Problem, "the admin password stays");
+                Eq(CardKeyWords.NotDomovoi, CardKeyWords.Reason(a), "said plainly");
+                True(Loopback.Send("POST", url + Loopback.ClaimPath, "{\"request_id\": \"r\"}", 3000) == null, "the core's routes");
+                True(new HttpUpdateServer(url).State() == null, "no update state taken");
+                True(Probe.ServerIdentity(url) == null, "no key taken");
+                Facts f = new Probe(null, url, url).Gather();
+                True(f.Intruder && !f.CoreReachable && f.Web == WebFact.NoAnswer, "the icon knows");
+                True(HouseDoor.SomeoneElse(port), "nor is the page opened");
+                int connections;
+                Eq(0, BytesSentTo(l, out connections), "bytes it got");
+                True(connections >= 5, "and it was really reached: " + Inv.S(connections));
+            }
+            finally { l.Stop(); }
+        });
+        Run("house door: the icon says another program has the port", delegate
+        {
+            Verdict v = Status.Decide(new Facts { Service = ServiceFact.Running, Intruder = true }, DateTime.UtcNow, DateTime.UtcNow, Status.DefaultGrace);
+            Eq(TrayState.Problem, v.State, "at once, no grace");
+            Eq("Another program is using Domovoi's port", v.Line, "words");
+        });
+        Run("house door: the card helper says so, and offers no sign-in", delegate
+        {
+            string zip = MakeZip(TempDir("zip-intruder"), new ZipSpec());
+            using (var w = new CardWizard("http://127.0.0.1:1", new FakeDrives(), TempDir("intruder-downloads"), delegate { },
+                delegate { return null; }, new FakeKeys(), delegate { return null; }))
+            {
+                w.Intruder = delegate { return true; };
+                w.SetZip(zip);
+                w.WaitForCheck();
+                True(!w.ZipAccepted && w.ZipResultText.StartsWith("Another program on this PC is answering"), w.ZipResultText);
+            }
+        });
+        Run("house door: a reply from a developer's Domovoi is read whole, chunked or not", delegate
+        {
+            using (var d = new FakeDashboard())
+            {
+                d.Answer = (k, bearer, body) => R(201, "{\"a\": \"" + new string('x', 20000) + "\"}");
+                DoorReply r = HouseDoor.Send("GET", d.Url + "/x", null, null, 5000, 64 * 1024);
+                True(!r.Refused && r.Status == 201 && r.Body.Length == 20009, "whole");
+                Eq(100, HouseDoor.Send("GET", d.Url + "/x", null, null, 5000, 100).Body.Length, "no more than asked for");
+            }
+        });
     }
 
     static void CardKeys()
@@ -1153,7 +1468,7 @@ static partial class Tests
         {
             var spec = new ZipSpec();
             spec.Extra.Add(ClaimEntry(17, Tomorrow()));
-            CardPackage p = CardZip.Open(MakeZip(TempDir("fetched-zip"), spec));
+            CardPackage p = Checked(MakeZip(TempDir("fetched-zip"), spec));
             KeyAnswer a = CardKeyFlow.Fetch(new FakeKeys(), p, DateTimeOffset.UtcNow);
             string card = FlashedCard("fetched-card", GoldenInput("bookworm stock", "config"), GoldenInput("bookworm stock", "cmdline"));
             CardWriter.Write(p, card, a.Psk, null);
@@ -1208,7 +1523,7 @@ static partial class Tests
                 w.GoTo(CardStep.Done);
                 True(w.DoneText.Contains("New console login (it replaces the one shown before): domovoi / c0nsolepw."), "done names it");
             }
-            CardPackage p = CardZip.Open(MakeZip(TempDir("relogin-zip"), spec));
+            CardPackage p = Checked(MakeZip(TempDir("relogin-zip"), spec));
             string card = FlashedCard("relogin-card", GoldenInput("bookworm stock", "config"), GoldenInput("bookworm stock", "cmdline"));
             CardWriteResult r = CardWriter.Write(p, card, "m3n4p5q6r7", GoodUserconf, null);
             True(File.ReadAllBytes(Path.Combine(card, "userconf.txt")).SequenceEqual(new UTF8Encoding(false).GetBytes(GoodUserconf)), "the new hash, not the zip's");
@@ -1226,7 +1541,7 @@ static partial class Tests
                 True(w.KeyFetched && w.Key.Userconf == null && !w.Key.Reissued, "no new login");
                 True(!w.WriteLeadText.Contains("console login"), "none mentioned");
             }
-            CardPackage p = CardZip.Open(MakeZip(TempDir("keep-zip"), spec));
+            CardPackage p = Checked(MakeZip(TempDir("keep-zip"), spec));
             string card = FlashedCard("keep-card", GoldenInput("bookworm stock", "config"), GoldenInput("bookworm stock", "cmdline"));
             CardWriteResult r = CardWriter.Write(p, card, "k7tqmzr4wd", null, null);
             Eq("domovoi:$6$salt$hash\n", File.ReadAllText(Path.Combine(card, "userconf.txt")), "the zip's userconf.txt");
@@ -1234,7 +1549,7 @@ static partial class Tests
         });
         Run("card key: a userconf line a Pi can't use is refused before anything is written", delegate
         {
-            CardPackage p = CardZip.Open(MakeZip(TempDir("badlogin-zip"), new ZipSpec()));
+            CardPackage p = Checked(MakeZip(TempDir("badlogin-zip"), new ZipSpec()));
             string card = FlashedCard("badlogin-card", "x=1\n", "rootwait\n");
             foreach (string bad in new[] { "domovoi:$1$abc$def\n", "domovoi:" + GoodUserconf.Substring(8).TrimEnd('\n'), "root:x\n", GoodUserconf + "more\n" })
                 Throws<CardWriteException>(() => CardWriter.Write(p, card, "k7tqmzr4wd", bad, null), "refused: " + bad);
@@ -1271,6 +1586,8 @@ static partial class Tests
 
         public FakeDashboard()
         {
+            // This pretend dashboard is a Windows program, as a developer's is.
+            HouseDoor.Developer = true;
             listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
             listener.Start();
             thread = new System.Threading.Thread(Loop) { IsBackground = true };
@@ -1320,7 +1637,7 @@ static partial class Tests
             }
         }
 
-        public void Dispose() { listener.Stop(); }
+        public void Dispose() { listener.Stop(); HouseDoor.Developer = false; }
     }
 
     static KeyValuePair<int, string> R(int status, string json) { return new KeyValuePair<int, string>(status, json); }
