@@ -120,6 +120,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Existing satellites need "Upgrade satellite"** to get the new recovery. <!-- manual: rooms -->
 * **Card zips built before this update must be built again.** The Windows <!-- manual: pi-room -->
   card helper now takes only zips the Domovoi on the PC signed.
+* **The Windows tray checks who is answering before it sends anything.** <!-- manual: troubleshooting, pi-room -->
+  It used to send the admin password and sign-in to whatever program held
+  Domovoi's port on the PC. Now, if another Windows program has that port,
+  the tray sends nothing, says "Another program is using Domovoi's port",
+  and won't open the page. The card helper also checks a card zip's size
+  and signature before reading the whole file, and has a Stop button.
 * **Windows installs: a proxy or tunnel on the server PC** no longer gets a <!-- manual: none (only for people who run their own proxy or tunnel) -->
   caller's address believed. Everyone who comes through one shares one
   sign-in throttle. For calls and kids' room listen-in, one that labels its
