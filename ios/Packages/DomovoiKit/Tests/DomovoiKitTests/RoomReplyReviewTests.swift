@@ -33,7 +33,8 @@ extension RoomReplyDeadlineTests {
         // Over the 150 ms prebuffer: scheduled, and never reported played.
         socket.events.binary(Data(repeating: 1, count: 8_000))
         XCTAssertTrue(speaking(r))
-        XCTAssertTrue(r.engine.parts.speaker.backlog, "scheduled and not yet played")
+        // (The speaker schedules on its own queue.)
+        waitFor("scheduled and not yet played") { r.engine.parts.speaker.backlog }
         skew.advance(ms: 30_000)
         XCTAssertFalse(r.engine.parts.speaker.backlog, "past its play-out and the slack: not a backlog")
         waitFor("the deadline fired") { !self.speaking(r) }
