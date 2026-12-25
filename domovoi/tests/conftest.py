@@ -428,6 +428,17 @@ def _reset_friend_houses_state():
 
 
 @pytest.fixture(autouse=True)
+def _no_earlier_decoder_deaths():
+    """The plugin decoders' record of recent deaths is module-wide, and two
+    deaths close together charge nobody: a crash an earlier test caused must
+    not excuse this one's."""
+    iso = sys.modules.get("domovoi.plugins_runtime.isolated")
+    if iso is not None:
+        iso._DEATHS.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_admin_config_dir(tmp_path, monkeypatch):
     """Point the admin-auth config dir (setup-code.txt home) at a tmp
     dir for EVERY test. The core lifespan's first-run hook writes the

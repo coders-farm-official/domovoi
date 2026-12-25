@@ -504,6 +504,36 @@ small, kept as a strict `xfail` whose reason says what is wrong. Hypothesis
 (MPL-2.0) and Atheris (Apache-2.0) are test tools, never installed with
 Domovoi.
 
+### Writing tests that don't flake
+
+CI runs the suite on shared runners, with several workers at once, so
+anything can be many times slower than on your machine. Four rules:
+
+1. **Wait for what happened, never for a while.** `await asyncio.sleep(0.05)`
+   followed by an assertion fails on a busy runner. Wait for the condition.
+   To assert that something did *not* happen, first wait for something that
+   proves the chance has passed: the server finished the connection, the
+   poller looked again.
+2. **Don't time work with the wall clock.** To show a reader stays linear,
+   count CPU time against a smaller run. To show something answers without
+   waiting, check the event loop got no turn, or hold the slow thing shut
+   until the answer is in. Where a latency promise to a person is the point,
+   keep a bound, many times wider than the normal case and well under what
+   the bug would take.
+3. **The same data every run.** Use fixed bytes or `random.Random(seed)`, a
+   new generator for each test: a shared one gives each test different data
+   depending on what ran before it.
+4. **Put module-wide state back.** A record kept at module level (a cache, a
+   list of recent events, a status dict) is emptied or restored by a fixture,
+   in `conftest.py` if other files can set it.
+
+Two helpers do most of this:
+
+* `domovoi/tests/waiting.py`: `await until(cond, "what")`;
+  `Served(handler)` for a loopback server, then `await served.done(n)`; and
+  `Heartbeat()` around long work, to check the event loop kept its turns.
+* `domovoi/tests/linear_time.py`: `assert_linear(fn, make, size)`.
+
 ### Coverage
 
 `pytest --cov` measures line coverage of the shipped code (`domovoi`, `web`,

@@ -27,6 +27,7 @@ from domovoi import executors
 from domovoi.db import session as db_session_mod
 from domovoi.db.session import connect_url
 from domovoi.tests.conftest import requires_db
+from domovoi.tests.waiting import until
 
 
 # ─── connect_url ─────────────────────────────────────────────────────────
@@ -249,10 +250,14 @@ async def test_replies_in_a_loaded_voice_never_wait_behind_a_download(monkeypatc
     def local_path(voice: str):
         return tmp_path / f"{voice}.onnx" if voice in on_disk else None
 
+    fetching: list[str] = []
+    line_is_up = threading.Event()           # the downloads finish when told to
+
     def slow_fetch(voice: str):
         if voice in on_disk:                 # as the real one: no fetch once there
             return tmp_path / f"{voice}.onnx"
-        time.sleep(1.5)                      # a first download on a slow line
+        fetching.append(voice)
+        assert line_is_up.wait(60), "the loaded voice's reply never came"
         downloaded.append(voice)
         on_disk.add(voice)
         return tmp_path / f"{voice}.onnx"
@@ -276,13 +281,16 @@ async def test_replies_in_a_loaded_voice_never_wait_behind_a_download(monkeypatc
     voices = [f"slow-voice-{i}" for i in range(4)]
     waiting = [asyncio.create_task(client.synthesize_detailed("hello", voice=v))
                for v in voices for _ in range(2)]
-    await asyncio.sleep(0.3)
-    t0 = time.monotonic()
-    quick = await client.synthesize_detailed("hello", voice="cached-voice")
-    took = time.monotonic() - t0
+    try:
+        await until(lambda: len(fetching) >= executors.POOL_SIZES["downloads"], "the downloads to start")
+        # Every download is stuck until the finally below, so this answer can
+        # only come if it never waited behind one.
+        quick = await asyncio.wait_for(client.synthesize_detailed("hello", voice="cached-voice"), 20)
+        assert downloaded == []
+    finally:
+        line_is_up.set()
     slow = await asyncio.gather(*waiting)
     assert quick.engine == "piper" and quick.voice == "cached-voice"
-    assert took < 0.5, f"a reply in a loaded voice waited {took:.2f} s behind a download"
     assert [r.engine for r in slow] == ["piper"] * 8
     assert [r.voice for r in slow] == [v for v in voices for _ in range(2)]
     assert sorted(downloaded) == voices      # each fetched once, for both replies
