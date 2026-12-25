@@ -622,9 +622,12 @@ class Arbiter:
         if t.winner is None and len(t.streams) > 1:
             await self.decide(t)
         t.capturing = False
-        if answered:
+        # Another device's audio is transcribed and answered also when the
+        # owner itself heard nothing (taken back if that stream is unusable).
+        picked_elsewhere = t.winner is not None and t.winner != session.satellite_id
+        if answered or picked_elsewhere:
             self._note_ended(t)
-        if t.winner is None or t.winner == session.satellite_id:
+        if not picked_elsewhere:
             return None
         return Handover(t, t.streams[t.winner], self)
 

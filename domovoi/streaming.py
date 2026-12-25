@@ -6800,7 +6800,8 @@ class StreamSession:
                         self._turn_discarded(arbiter_turn)
                     return
                 if hang_up_only and not dropin_handler.is_hang_up(transcript):
-                    self._turn_discarded(arbiter_turn)
+                    # Still counted: a second satellite of the room, not in
+                    # the call, would run the very words held back here.
                     await self._safe_send_text({
                         "type": "response_end", "interrupted": True,
                         "expect_followup": False, "ignored": True,

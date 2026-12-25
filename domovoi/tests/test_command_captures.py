@@ -1055,3 +1055,17 @@ async def test_a_spoken_didnt_catch_is_an_answer(turn) -> None:
     await _late_say(late)
     assert not any(f.get("type") == "response_start" for f in late.ws.sent_text)
     assert any(f.get("duplicate") for f in late.ws.sent_text)
+
+
+@pytest.mark.asyncio
+async def test_a_wake_while_a_call_opens_stays_the_only_one_for_a_late_start(turn) -> None:
+    """Only "hang up" is acted on then: forgetting the turn would let a second
+    satellite of the room run the same words."""
+    first, late = _two_in_the_kitchen()
+    first.dropin_peer = StreamSession(_FakeWS(), "garage")  # type: ignore[arg-type]
+    first._dropin_awaiting_ready = True
+    await _say(first, "wake_word", END)
+    assert turn["routed"] == 0
+    await _late_say(late)
+    assert turn["routed"] == 0
+    assert any(f.get("duplicate") for f in late.ws.sent_text)
