@@ -608,6 +608,14 @@ async def test_a_turn_heard_on_another_room_s_microphone_learns_nothing(turn) ->
                                     "learn": False}
 
 
+def test_a_passed_on_command_from_a_muted_microphone_starts_no_call() -> None:
+    from domovoi.handlers.dropin import _MUTED_TEXT
+
+    ctx = Context(room_id=GARAGE, mic_muted=True)
+    reply = DropInHandler()._start("kitchen", ctx)
+    assert reply.text == _MUTED_TEXT and reply.dropin_action is None
+
+
 async def test_another_room_s_microphone_enrols_nobody(monkeypatch) -> None:
     from uuid import uuid4
 

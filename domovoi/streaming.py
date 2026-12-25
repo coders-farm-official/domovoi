@@ -2617,6 +2617,9 @@ class StreamSession:
         self._call_swallow_until = 0.0
         # The claim this device owns a turn by (its `wake_grant` owner).
         self.owner_claim: int | None = None
+        # The reply task of a turn passed on from this muted device, while it
+        # still waits for the other device's audio.
+        self._passed_task: asyncio.Task | None = None
         # The capture in flight is a duplicate of another device's turn:
         # nothing of it is kept; its utterance_end gets `ignored`.
         self._dup_capture = False
@@ -6745,6 +6748,8 @@ class StreamSession:
                 wake_claims.STALE_CAPTURE_SEC if handover.handed
                 else wake_claims.HANDOVER_WAIT_SEC
             )
+            if handover.handed:
+                self._passed_task = None
             if handover.handed and not handover.usable:
                 # Nothing of the muted owner's to fall back on.
                 log.info("stream %s: the passed-on turn heard no whole command; "
@@ -7103,6 +7108,7 @@ class StreamSession:
                     answerable=not long_capture,
                     in_call=in_call or self.dropin_peer is not None,
                     far_mic=far_mic,
+                    mic_muted=passed_on,
                 )
                 intent = Intent(
                     transcript=transcript,
@@ -10995,6 +11001,8 @@ class StreamSession:
             )
         )
         self._response_task.add_done_callback(lambda _t, h=handover: h.close())
+        # Until its audio has arrived, it is a command still being said.
+        self._passed_task = self._response_task
 
     def _drop_for_call(self) -> list[dict[str, Any]]:
         """A call has just paired this device: what was being said before
@@ -11003,6 +11011,9 @@ class StreamSession:
         said during the call comes later and is untouched."""
         stop: list[dict[str, Any]] = []
         self._call_opening = True
+        passed = self._passed_task
+        if passed is not None and not passed.done():
+            passed.cancel()  # a command another device is still hearing
         arb = wake_claims.arbiter(self.ws.app)
         trigger = self._utterance_trigger
         now = time.monotonic()

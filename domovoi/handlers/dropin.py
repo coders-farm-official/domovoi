@@ -336,6 +336,9 @@ def _invite_expired(data: dict) -> bool:
     return not math.isfinite(deadline) or time.time() > deadline
 
 
+#: A call asked for by a command this device was muted during.
+_MUTED_TEXT = "This microphone is muted, so I haven't started a call. Unmute it and ask again."
+
 class DropInHandler(Handler):
     name = "dropin"
     # band rationale: immediately before intercom (210) so "drop in on X" / "connect me
@@ -466,6 +469,9 @@ class DropInHandler(Handler):
                     session_id=ctx.session_id,
                     matched_handler=self.name,
                 )
+            if ctx.mic_muted:
+                dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_DECLINED)
+                return self._say(_MUTED_TEXT, ctx)
             if ctx.satellite_id and not _asker_cancels_echo(ctx.app.state, ctx):
                 # Another satellite of the asked room said yes, and it is its
                 # microphone the call would open.
@@ -641,6 +647,8 @@ class DropInHandler(Handler):
         from domovoi import calls, calls_store, kids_room
 
         name = (name or "").strip() or "They"
+        if ctx.mic_muted:
+            return self._say(_MUTED_TEXT, ctx)
         if not getattr(settings, "dropin_enabled", True):
             return self._say(off_answers.with_turn_on(
                 "Calls are turned off right now.", off_answers.DROP_IN, admin=ctx.proven_admin), ctx)
@@ -706,6 +714,8 @@ class DropInHandler(Handler):
 
     # ─── Response construction ────────────────────────────────────────
     def _start(self, room_phrase: str | None, ctx: Context, *, said_call: bool = False) -> Response:
+        if ctx.mic_muted:
+            return self._say(_MUTED_TEXT, ctx)
         if ctx.app is None:
             # No streaming context (e.g. a direct /v1/intent call) → there's
             # no live mic to open.

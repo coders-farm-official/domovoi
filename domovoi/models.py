@@ -195,6 +195,9 @@ class Context(BaseModel):
     # (another device heard best, domovoi/wake_claims.py): who spoke is
     # still recognized, but no voice print is made or changed from it.
     far_mic: bool = False
+    # This device's microphone was muted mid-command and another one finished
+    # hearing it: nothing that opens a live microphone here may start.
+    mic_muted: bool = False
     # "phone" for a push-to-talk turn from the app's chat mic
     # (domovoi/phone_voice.py); None for a satellite, /v1/intent and the
     # dashboard. A phone is its own device (owner decisions 2026-10-08):

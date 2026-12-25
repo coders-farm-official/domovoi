@@ -1672,3 +1672,49 @@ async def test_with_no_other_usable_microphone_the_turn_ends_quietly(monkeypatch
     await _ticks()
     assert seen == [] and resumed == ["k_sat"]
     assert not any(t.capturing for t in wake_claims.arbiter(app).turns)
+
+
+async def test_a_call_that_pairs_the_muted_owner_drops_its_passed_on_command(monkeypatch) -> None:
+    app, owner, phone, tab, seen, _ = await _three(monkeypatch)
+    _pick_owner(app)
+    await _hear(phone, 20, NEAR)
+    await _hear(owner, 50)
+    await owner._on_control(TURNS["capture_cancel"])
+    await _ticks()
+    task = owner._response_task
+    peer = _session(app, "k_hall", "hall")
+    owner.dropin_peer, peer.dropin_peer = peer, owner
+    owner._drop_for_call()
+    await asyncio.gather(task, return_exceptions=True)
+    await _ticks()
+    assert task.cancelled() and seen == [] and phone.quiet_stream is None
+
+
+async def test_a_mute_while_the_pick_is_being_sent_keeps_the_new_stream() -> None:
+    _, arb, d = _house(("k_sat", "kitchen"), ("k_phone", "kitchen"), ("k_tab", "kitchen"))
+    rng = np.random.default_rng(11)
+    await arb.on_claim(d["k_sat"], _claim(1, -40.0))
+    await arb.on_claim(d["k_tab"], _claim(3, -40.0))
+    await arb.on_claim(d["k_phone"], _claim(2, -40.0))
+    _, near = _scene(rng, cmd_db=-24, bg_db=-40, gain_db=0)
+    _, far = _scene(rng, cmd_db=-42, bg_db=-40, gain_db=0)
+    for f in far[:20]:
+        await arb.on_quiet_audio(d["k_tab"], f)
+    for f in near[:20]:
+        await arb.on_quiet_audio(d["k_phone"], f)
+    taken: list[Any] = []
+    send = arb.send
+
+    async def muted_during_the_first_send(session: Any, frame: dict) -> None:
+        if not taken:
+            taken.append(None)
+            taken[0] = arb.hand_off(d["k_sat"])
+        await send(session, frame)
+
+    arb.send = muted_during_the_first_send
+    arb.turns[0].owner_stream.floor_dbfs = -90.0
+    for f in far[:wake_claims.SCORE_FRAMES]:
+        await arb.on_owner_audio(d["k_sat"], f)
+    await _ticks()
+    assert taken[0] is not None and taken[0].satellite_id == "k_phone"
+    assert not taken[0].stream.dropped and d["k_phone"].quiet_stream is taken[0].stream

@@ -748,11 +748,14 @@ class Arbiter:
                 moved()
         log.info("wake claims: turn %s heard best by %s (%s)", t.id, best,
                  ", ".join(f"{k} {'-' if v is None else f'{v:.1f} dB'}" for k, v in sorted(scores.items())))
+        # Read before the sends: an owner muted during one of them hands the
+        # turn on (`hand_off`), which must not get its new stream dropped.
+        kept = (best, t.standby)
         for sid, s in t.streams.items():
             if not s.quiet:
                 continue
             over = s.done.is_set()  # ended, or let go meanwhile
-            if sid in (best, t.standby):
+            if sid in kept:
                 if not over:
                     s.kept = True
                     await self.send(s.session,

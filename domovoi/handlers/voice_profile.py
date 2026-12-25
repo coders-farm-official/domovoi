@@ -4117,6 +4117,8 @@ class VoiceProfileHandler(Handler):
         return Response(
             text=(
                 "Got it — I won't save your voice or ask about it again."
+                + (" I heard you on another room's microphone, so say it again in "
+                   "this room to be sure." if ctx.far_mic else "")
             ),
             session_id=ctx.session_id,
             matched_handler=self.name,
