@@ -148,6 +148,7 @@ final class RoomWakeClaimEngineTests: XCTestCase {
             echoCanceller: true, wakeWordsMax: 5, clock: clock, claimWaitMS: claimWaitMS
         ))
         engines.append(engine)
+        transport.bind(engine)
         let r = Rig(engine: engine, transport: transport, source: source, music: music, clips: clips, directory: dir)
         clips.probe.withLock { $0 = { [transport] in transport.last?.first("wake_claim") != nil } }
         return r
@@ -1101,6 +1102,9 @@ final class RoomWakeClaimEngineTests: XCTestCase {
     private func readyAgain(_ r: Rig, sockets: Int, features: [String] = withCancel) throws -> FakeRoomSocket {
         waitFor("the next socket") { r.transport.sockets.count == sockets }
         let next = try XCTUnwrap(r.transport.last)
+        // The engine takes the socket a moment after it exists: a `ready`
+        // said before that has nowhere to send what it answers with.
+        waitFor("the engine holds the socket") { r.engine.holds(next) }
         next.say(Self.ready(features: features, room: Self.claimRoom))
         waitFor("ready again") { next.first("volume_status") != nil }
         return next
