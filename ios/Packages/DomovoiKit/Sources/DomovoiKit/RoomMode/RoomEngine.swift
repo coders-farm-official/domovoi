@@ -550,7 +550,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     /// One frame of PCM16, little-endian, as the core reads it.
     @discardableResult
     func sendAudio(_ frame: [Int16], _ n: Int) -> Bool {
-        guard let socket = shared.withLock({ $0.socket }) else { return false }
+        // Never before the core's `ready`: no audio goes to a socket the core
+        // has not accepted, a call or a turn.
+        guard let socket = shared.withLock({ $0.ready ? $0.socket : nil }) else { return false }
         var bytes = [UInt8](repeating: 0, count: n * 2)
         for i in 0..<n {
             let v = UInt16(bitPattern: frame[i])

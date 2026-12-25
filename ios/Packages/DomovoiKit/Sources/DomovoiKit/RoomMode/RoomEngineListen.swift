@@ -69,6 +69,9 @@ extension RoomEngine {
                 sleep(100, run: run)
                 continue
             }
+            // A call waiting past its cap opens here, a frame later at most,
+            // even if no wake reads it first (``DropinAfterReply/waiting``).
+            _ = dropin.waiting
             let wantCall = inCall
             if mic.openAs != wantCall {
                 do {
@@ -238,9 +241,15 @@ extension RoomEngine {
             l.preWake.removeAll(keepingCapacity: true)
         }
         // A call is opening or open (its `dropin_start` came first): this
-        // wake is no turn. No claim, no greeting, no chime, no capture, and
-        // nothing sent: the call's own wake path is the only one that runs.
+        // wake is no ordinary turn. No claim, no greeting, no chime, no
+        // ordinary capture. While the call is only OPENING (its announcement
+        // still playing, before `dropin_ready`) the house hears a wake but
+        // acts only on "hang up", so the in-call wake path runs: a command
+        // framed as the call's own (``callCommand``). Muted: nothing at all.
         if callOpening {
+            if !inCall && !muted {
+                try callCommand(l, ears, wakeScore: wakeScore ?? 0, wakeWord: wakeWord)
+            }
             ears.resetWake()
             ears.resetVoice()
             return
@@ -334,7 +343,11 @@ extension RoomEngine {
         // ends at once on the call with no audio (`shutdown`). No greeting,
         // no chime, no music stop, no acknowledgement phase.
         if callOpening {
-            if claim == nil || features.contains(WakeClaim.cancelAbility) {
+            if claim == nil && !inCall && !muted {
+                // A call began opening between the wake and here (nothing
+                // was claimed): the same in-call wake path as in ``turn``.
+                try callCommand(l, ears, wakeScore: wakeScore ?? 0, wakeWord: wakeWord)
+            } else if claim == nil || features.contains(WakeClaim.cancelAbility) {
                 tellStopped(claim: claim, utt: nil, reason: muted ? WakeClaim.muted : WakeClaim.call)
             } else {
                 _ = try capture(l, ears, trigger: firstTrigger, ack: [:], wakeMS: Int(parts.clock() - wokeAt),
@@ -610,6 +623,8 @@ extension RoomEngine {
     /// over the threshold is enough here, as on a Pi: the wake gate's
     /// patience and cooldown are the main wake loop's only.
     func callFrame(_ l: RoomListening, _ n: Int) throws -> (score: Float, word: String?)? {
+        // No call audio, and no call wake, before the core's `ready`.
+        guard ready else { return nil }
         if phase != .call { setPhase(.call) }
         update { if !$0.micLive { $0.micLive = true } }
         sendAudio(l.frame, n)

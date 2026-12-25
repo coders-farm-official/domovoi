@@ -110,7 +110,12 @@ extension RoomEngine {
         let outcome = RoomOneShot<String>()
         let closed = RoomOneShot<Bool>()
         let wordsMax = parts.wakeWordsMax
-        dropin.cancel()
+        // A call (or a wait for one) from an earlier session, left by a
+        // `dropin_start` that raced the session's end, ends here.
+        dropin.exclusive {
+            dropin.cancel()
+            if inCall { leaveCall() }
+        }
         let (gen, word, words) = shared.withLock { s -> (Int, String, [String]) in
             s.sessionGen += 1
             s.outcome = outcome

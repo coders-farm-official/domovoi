@@ -131,6 +131,33 @@ final class RoomEngineTests: XCTestCase {
         XCTAssertEqual(.offline, RoomStatusText.ring(r.engine.status, running: true))
     }
 
+    /// A call a straggling `dropin_start` left set across the redial is
+    /// cleared when the new session starts.
+    func testACallLeftSetAcrossTheRedialIsClearedWhenTheNewSessionStarts() throws {
+        let r = rig(readyDeadlineMS: 600) { _ in }
+        XCTAssertTrue(r.engine.start())
+        waitFor("the first socket") { r.transport.sockets.count == 1 }
+        let first = try XCTUnwrap(r.transport.last)
+        waitFor("given up") { first.isClosed && r.engine.status.link != .connecting }
+        // A late frame of the given-up session raced `sessionEnded()`:
+        r.engine.shared.withLock { $0.inCall = true }
+        waitFor("the second socket", 10) { r.transport.sockets.count >= 2 }
+        XCTAssertFalse(r.engine.inCall, "the new session starts with no call")
+    }
+
+    /// No call audio goes to a socket the core has not answered with `ready`.
+    func testNoCallAudioGoesBeforeReady() throws {
+        let r = rig { _ in }
+        XCTAssertTrue(r.engine.start())
+        waitFor("hello") { r.transport.last?.first("hello") != nil }
+        let socket = try XCTUnwrap(r.transport.last)
+        r.engine.shared.withLock { $0.inCall = true }
+        r.source.queue(1_000, frames: 60)
+        waitFor("the microphone was read") { r.source.queued == 0 }
+        XCTAssertEqual(0, socket.binaries)
+        XCTAssertFalse(r.engine.ready)
+    }
+
     /// A `ready` in time is unaffected by the deadline.
     func testAReadyInTimeIsNotGivenUp() throws {
         let r = rig(readyDeadlineMS: 600) { s in s.say(Self.readyFrame) }
