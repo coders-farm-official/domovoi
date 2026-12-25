@@ -422,7 +422,8 @@ async def test_the_utterance_start_s_word_rides_with_the_turn():
     import inspect
 
     src = inspect.getsource(streaming)
-    assert src.count("wake_score=self._wake_score, wake_word=self._wake_fired") == 2
+    # The early commit, the utterance_end, and a muted owner's passed-on turn.
+    assert src.count("wake_score=self._wake_score, wake_word=self._wake_fired") == 3
     assert src.count("wake_score=wake_score, wake_word=wake_word") >= 6
     on_control = inspect.getsource(StreamSession._on_control)
     assert 'wake_default.clean_slug(ctrl.get("wake_word"))' in on_control
