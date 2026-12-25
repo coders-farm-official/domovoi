@@ -1880,7 +1880,8 @@ const PlaybackProvider = ({ children }) => {
     if (sec > 0 && item.seekable) { try { el.currentTime = sec; } catch {} }
     readTimes(item.uid, sec > 0 ? sec : 0, 0);
     setStatus('paused');
-    updateMediaSession(item);
+    // Listening along, the lock screen names the room's music, not this.
+    if (!listenCtl.active()) updateMediaSession(item);
   }, [buildGraph, playbackRate]);
 
   /* ── Leaving a room ────────────────────────────────────────────────────

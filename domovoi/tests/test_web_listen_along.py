@@ -237,8 +237,9 @@ SCENARIOS = {
         "h.api['GET /api/music/now-playing'] = [{ room_id: 'office', state: 'play', track_id: 4,"
         "  elapsed_sec: 30, song: { title: 'Track 4', artist: 'A', duration_sec: 200 } }];"
         "W().__ticks.filter((t) => t.fn).forEach((t) => t.fn()); await step(); await step();"
-        "await join(); await P().stopListening(); await step();"
-        "return { index: P().index, src: el0().src, paused: el0().paused, status: P().status };",
+        "await join(); const lock = h.global('navigator').mediaSession.metadata.title;"
+        "await P().stopListening(); await step();"
+        "return { lock, index: P().index, src: el0().src, paused: el0().paused, status: P().status };",
     ),
     "leave": _scenario(
         "await start(); const a = la(); clear(); await P().stopListening(); await step();"
@@ -445,7 +446,7 @@ def test_joining_lets_go_of_a_cast_and_leaves_that_room_playing(results):
 
 def test_after_a_cast_that_followed_the_room_this_browser_holds_that_song(results):
     assert results["a_followed_cast_is_let_go_of"] == {
-        "index": 3, "src": "/a/4", "paused": True, "status": "paused"}
+        "lock": "Listening along with Kitchen", "index": 3, "src": "/a/4", "paused": True, "status": "paused"}
 
 
 def test_leaving_stops_here_only(results):
