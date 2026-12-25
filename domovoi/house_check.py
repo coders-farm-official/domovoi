@@ -508,6 +508,18 @@ async def check_lost_settings(*, admin: bool) -> Check | None:
                  problem="something you turned down is back")
 
 
+async def check_held_copy(*, admin: bool) -> Check | None:
+    """The database's copy of the unsaved off switches made no sense."""
+    from domovoi import off_switches
+
+    if not admin or not off_switches.copy_unreadable():
+        return None
+    text = ("Domovoi couldn't read its database copy of switched-off settings, so one that was only there "
+            "may be on again. Check your switches.")
+    return Check("held_copy", "settings", WARN, text, say=text,
+                 problem="a copy of your switched-off settings couldn't be read")
+
+
 async def _bounded(key: str, label: str, coro: Awaitable[Check | None]) -> Check | None:
     try:
         return await asyncio.wait_for(coro, CHECK_TIMEOUT_SEC)
@@ -608,6 +620,7 @@ async def gather_checks(app: Any, *, admin: bool = False) -> list[Check]:
         _bounded("memory_limit", "memory", check_memory(admin=admin)),
         _bounded("unsaved_settings", "settings", check_unsaved_settings(admin=admin)),
         _bounded("lost_settings", "settings", check_lost_settings(admin=admin)),
+        _bounded("held_copy", "settings", check_held_copy(admin=admin)),
     )
     return [c for c in results if c is not None]
 
