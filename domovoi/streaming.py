@@ -5283,8 +5283,11 @@ class StreamSession:
                 )
             return
         if t == "noisy_capture":
-            if getattr(self, "_ready_sent", False):
-                # Its light is red until the apology starts.
+            if (getattr(self, "_ready_sent", False)
+                    and time.monotonic() - getattr(self, "_too_loud_noted", -60.0) >= 60.0):
+                # Its light is red until the apology starts. Once a minute:
+                # a loud room must not push the other problems out.
+                self._too_loud_noted = time.monotonic()
                 link_history.record(
                     self.ws.app, self.satellite_id, kind="error", reason="too_loud",
                     after_ready=self.token_authenticated,

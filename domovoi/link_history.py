@@ -473,7 +473,7 @@ async def _put(s: Any, event: dict[str, Any]) -> None:
             again = await s.execute(text(
                 f"UPDATE satellite_link_events SET repeats = repeats + 1 {same} "
                 "AND at >= :since RETURNING id"),
-                {**event, "since": event["at"] - timedelta(minutes=10)})
+                {**event, "since": event["at"] - timedelta(minutes=60)})
         else:
             again = await s.execute(text(
                 f"SELECT 1 FROM satellite_link_events {same} AND at = :at"), event)
@@ -552,7 +552,7 @@ async def stored_last_closes() -> dict[str, dict[str, Any]]:
             rows = (await s.execute(text(
                 "SELECT DISTINCT ON (satellite_id) satellite_id, at, reason, close_code "
                 "FROM satellite_link_events WHERE kind = 'close' AND at >= :cutoff "
-                "ORDER BY satellite_id, at DESC, id DESC"),
+                "ORDER BY satellite_id, after_ready DESC, at DESC, id DESC"),
                 {"cutoff": datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)},
             )).mappings().all()
     except Exception as e:  # noqa: BLE001
@@ -597,11 +597,12 @@ def note_close(app: Any, satellite_id: str, code: int | None, *, replaced: bool 
         store = app.state.satellite_last_close = {}
     reason = "replaced" if replaced else "closed"
     why = _close_label(reason, code)
-    store[satellite_id] = {
-        "at": datetime.now(timezone.utc).isoformat(),
-        "code": code if isinstance(code, int) else None,
-        "label": why,
-    }
+    if verified:  # anyone can close a connection under this name
+        store[satellite_id] = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "code": code if isinstance(code, int) else None,
+            "label": why,
+        }
     log.info("ws %s closed (code %s): %s", satellite_id, code, why)
     record(app, satellite_id, kind="close", reason=reason, after_ready=verified,
            close_code=code, connected_since=connected_since, version=version,

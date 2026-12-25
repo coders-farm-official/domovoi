@@ -683,5 +683,24 @@ def test_a_burst_keeps_the_newest_twenty_of_each(monkeypatch, sent):
     assert ("office", "close", 1006) in written
 
 
+def test_a_close_without_a_key_does_not_replace_the_last_disconnect():
+    app = _app()
+    link_history.note_close(app, "den", 1006)
+    link_history.note_close(app, "den", 1000, verified=False)
+    assert link_history.last_close(app, "den")["code"] == 1006
+
+
+@pytest.mark.asyncio
+async def test_a_loud_room_is_noted_once_a_minute(kept, monkeypatch):
+    async def _nothing(self):
+        pass
+
+    monkeypatch.setattr(StreamSession, "_respond_noisy_capture", _nothing)
+    sess = _session()
+    for _ in range(5):
+        await sess._on_control({"type": "noisy_capture"})
+    assert [e["reason"] for e in kept] == ["too_loud"]
+
+
 def test_drain_with_nothing_waiting_returns():
     asyncio.run(link_history.drain(_app()))
