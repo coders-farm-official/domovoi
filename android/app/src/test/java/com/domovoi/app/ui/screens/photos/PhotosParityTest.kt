@@ -502,4 +502,16 @@ class PhotosParityTest {
         assertNull(p.crops.picture(1))
         assertTrue(p.asked.isEmpty())
     }
+
+    @Test fun aFaceThatLeftTheScreenNoLongerEnablesAnything() {
+        val drawn = DrawnFaces()
+        assertFalse(drawn.any())
+        drawn.shown(1, true)
+        drawn.shown(2, false)
+        assertTrue(drawn[1] && drawn.any())
+        assertFalse(drawn.any { it != 1L })
+        drawn.gone(1)
+        assertFalse(drawn[1])
+        assertFalse(drawn.any())
+    }
 }

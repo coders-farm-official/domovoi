@@ -1,6 +1,6 @@
 package com.domovoi.app.ui.screens.photos
 
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -460,7 +460,7 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
     }
     var typed by rememberSaveable(groupId) { mutableStateOf("") }
     // The faces on screen: naming or hiding the group waits for one.
-    val drawn = remember(groupId) { mutableStateMapOf<Long, Boolean>() }
+    val drawn = remember(groupId) { DrawnFaces() }
     val crops = LocalFaceCrops.current
     var busy by remember { mutableStateOf(false) }
 
@@ -476,7 +476,8 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
 
     val g = group.data
     // A face of the group as it is now, its picture still held.
-    val anyDrawn = g?.faces.orEmpty().any { drawn[it.face_id] == true && (it.kind == "video" || crops?.picture(it.face_id) != null) }
+    val videos = g?.faces.orEmpty().filter { it.kind == "video" }.map { it.face_id }.toSet()
+    val anyDrawn = drawn.any { it in videos || crops?.picture(it) != null }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(120.dp),
         contentPadding = PaddingValues(16.dp),
@@ -523,11 +524,13 @@ internal fun GroupPage(groupId: Long, onPerson: (Long) -> Unit, onGone: () -> Un
                     }
                 }
                 items(g.faces, key = { "f${it.face_id}" }) { f ->
+                    // Scrolled away, it no longer counts.
+                    DisposableEffect(f.face_id) { onDispose { drawn.gone(f.face_id) } }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FaceCropImage(f, 96.dp, onShown = { drawn[f.face_id] = it })
+                        FaceCropImage(f, 96.dp, onShown = { drawn.shown(f.face_id, it) })
                         Text(faceLabel(f), style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgMuted,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        TextButton(enabled = !busy && drawn[f.face_id] == true, onClick = {
+                        TextButton(enabled = !busy && drawn[f.face_id], onClick = {
                             act("taken out of this group") { h, srv ->
                                 app.api.post("/api/faces/split", buildJsonObject {
                                     put("face_ids", buildJsonArray { add(JsonPrimitive(f.face_id)) })
