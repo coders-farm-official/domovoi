@@ -927,8 +927,14 @@ class UpdateAll:
         await self._write()
         # Saved as upgrading (the tray's update reads that): look once more
         # for one that started meanwhile.
-        if await self.holdoff() or self._moving:
+        try:
+            held = bool(await self.holdoff())
+        except Exception as e:  # noqa: BLE001 — can't tell: hold
+            log.warning("update all: can't tell whether an update is going: %s", e)
+            held = True
+        if held or self._moving:
             item.update(state=WAITING, reason=None)
+            await self._write()     # nothing is being upgraded
             return "again"
         try:
             await self._upgrade(sid, expect=sha)

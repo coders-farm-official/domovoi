@@ -823,7 +823,9 @@ def test_a_new_windows_side_with_no_setup_outcome_yet_is_at_work(monkeypatch) ->
     assert windows_side.setup_at_work() is True
     side["setup"] = {"version": "1.6.2"}
     assert windows_side.setup_at_work() is False
-    side["setup"], side["written_at"] = {"version": "1.6.1"}, windows_side._iso(t - 4 * 3600)
+    side["setup"], side["written_at"] = {"version": "1.6.1"}, windows_side._iso(t + 30)
+    assert windows_side.setup_at_work() is True             # Windows' clock ahead
+    side["written_at"] = windows_side._iso(t - 4 * 3600)
     assert windows_side.setup_at_work() is False
 
 

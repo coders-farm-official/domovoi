@@ -764,7 +764,8 @@ def setup_at_work() -> bool:
         written = datetime.fromisoformat(str(side.get("written_at")).replace("Z", "+00:00"))
     except ValueError:
         return False
-    return 0 <= _now() - written.timestamp() < SETUP_AT_WORK_MAX_SEC
+    # Windows wrote the time: WSL's clock can lag it a little (after sleep).
+    return -600 <= _now() - written.timestamp() < SETUP_AT_WORK_MAX_SEC
 
 
 def step_running() -> bool:
@@ -818,7 +819,8 @@ async def _facts() -> dict:
     elif target["tag"] in unsigned:
         why = "unsigned_release"
     request = await asyncio.to_thread(read_request)
-    if request is not None and why is not None and not busy:
+    # "no_release" can be git not answering: no reason to drop the request.
+    if request is not None and why not in (None, "no_release") and not busy:
         # Nothing left to finish (the Windows side caught up, say).
         await asyncio.to_thread(clear_request)
         request = None

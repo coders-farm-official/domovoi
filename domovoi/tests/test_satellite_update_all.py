@@ -1166,3 +1166,27 @@ async def test_a_git_that_raises_after_an_update_keeps_the_choice() -> None:
     await asyncio.wait_for(m.boot(), 5)
     assert house.asked == ["kitchen"]
 
+
+@pytest.mark.parametrize("raises", [False, True])
+async def test_backing_off_an_ask_leaves_nothing_saved_as_upgrading(raises) -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    saved_after_back_off = []
+
+    async def holdoff():
+        item = ((house.stored.get("run") or {}).get("items") or [{}])[0]
+        if item.get("state") == "upgrading" and not saved_after_back_off:
+            saved_after_back_off.append(None)
+            if raises:
+                raise OSError("disk")
+            return "tray"
+        if saved_after_back_off == [None]:
+            saved_after_back_off[0] = item.get("state")
+        return None
+
+    m.holdoff = holdoff
+    await m.start()
+    await _finish(m)
+    assert saved_after_back_off == ["waiting"]
+    assert house.asked == ["kitchen"]
+
