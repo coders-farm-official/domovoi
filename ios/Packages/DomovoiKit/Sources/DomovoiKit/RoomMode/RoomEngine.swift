@@ -289,6 +289,13 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     var features: Set<String> { shared.withLock { $0.features } }
     var ready: Bool { shared.withLock { $0.ready } }
     var inCall: Bool { shared.withLock { $0.inCall } }
+    /// A call is open, or its `dropin_start` has been taken and the call is
+    /// waiting for its announcement to play out (`await_ready`). Read under
+    /// the drop-in's lock, the one ``enterCall(peer:sampleRate:)`` runs
+    /// under, so a call that opens at this moment is never missed. An
+    /// ordinary wake starts no capture from here on; only the in-call wake
+    /// (``callCommand(_:_:wakeScore:wakeWord:)``) does.
+    var callOpening: Bool { dropin.exclusive { dropin.waiting || inCall } }
     var muted: Bool { shared.withLock { $0.muted } }
     var phase: RoomPhase { shared.withLock { $0.phase } }
     var now: Int64 { parts.clock() }

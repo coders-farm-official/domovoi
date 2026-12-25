@@ -237,6 +237,14 @@ extension RoomEngine {
             l.gates?.reset()
             l.preWake.removeAll(keepingCapacity: true)
         }
+        // A call is opening or open (its `dropin_start` came first): this
+        // wake is no turn. No claim, no greeting, no chime, no capture, and
+        // nothing sent: the call's own wake path is the only one that runs.
+        if callOpening {
+            ears.resetWake()
+            ears.resetVoice()
+            return
+        }
         // A room with several satellites: claim the wake and wait for the
         // answer (at most 150 ms), holding the chime and the music stop.
         // Only the owner goes on. Otherwise it goes as it always did, with
@@ -294,7 +302,7 @@ extension RoomEngine {
         var reason = WakeClaim.stopped
         ears.resetVoice()
         update { $0.micLive = true }
-        while isRunning(l.run) && !inCall && !claims.stopped {
+        while isRunning(l.run) && !callOpening && !claims.stopped {
             if let over = stream.due(kept: claims.kept) {
                 reason = over
                 break
@@ -318,6 +326,18 @@ extension RoomEngine {
         _ l: RoomListening, _ ears: any RoomEars, firstTrigger: String, wokeAt: Int64, wakeScore: Float?, wakeWord: String? = nil,
         claim: Int? = nil
     ) throws {
+        // A call opened while the claim waited: the claim, if one went out,
+        // is cancelled (`capture_cancel`, when the core lists it); the music
+        // is not stopped and nothing is played. A claim on a house with no
+        // `capture_cancel` has no other way to close than the capture's own
+        // `utterance_end`, so that case goes on below as it did (the capture
+        // ends at once on the call, with no audio).
+        if callOpening && (claim == nil || features.contains(WakeClaim.cancelAbility)) {
+            tellStopped(claim: claim, utt: nil, reason: WakeClaim.call)
+            ears.resetWake()
+            ears.resetVoice()
+            return
+        }
         shared.withLock { $0.pendingMusic = nil }
         let musicWas = parts.music.playing
         parts.music.stop()
@@ -442,14 +462,19 @@ extension RoomEngine {
             return .cancelled
         }
         ears.resetVoice()
-        // The core takes `capture_cancel`: only then is a call a reason to
-        // stop (below). An older house goes on as it always did: the capture
-        // starts, and the loop ends it at once on a call, with the normal
-        // `utterance_end` that closes the utterance there.
+        // The core takes `capture_cancel`: only then is a call, opening
+        // MID-capture, a reason to cancel (below). An older house goes on as
+        // it always did there: the loop ends the capture at once on a call,
+        // with the normal `utterance_end` that closes the utterance.
         let canCancel = features.contains(WakeClaim.cancelAbility)
-        // Muted, or a call took the microphone, before `utterance_start`:
-        // no capture and no `utterance_end`; the turn is told at once.
-        if muted || (canCancel && inCall && !inCallCommand) {
+        // Muted, or a call is open or opening, before `utterance_start`: no
+        // capture and no `utterance_end`, on any house. What is told is
+        // `capture_cancel` only if a claim went out and the core lists it
+        // (nothing goes to an older house). The one exception: a claim
+        // already sent to a house with no `capture_cancel` is closed only by
+        // an `utterance_start` and its `utterance_end`, so that capture
+        // starts and ends at once, with no audio (``shutdown``).
+        if muted || (callOpening && !inCallCommand && (canCancel || claim == nil)) {
             shared.withLock { $0.captureUtt = nil }
             tellStopped(claim: claim, utt: nil, reason: muted ? WakeClaim.muted : WakeClaim.call)
             return .cancelled

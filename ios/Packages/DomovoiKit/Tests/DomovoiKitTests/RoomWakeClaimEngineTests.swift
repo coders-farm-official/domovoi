@@ -34,6 +34,9 @@ final class RoomWakeClaimEngineTests: XCTestCase {
             state.withLock { $0.queue += Array(repeating: [Int16](repeating: sample, count: RoomAudioFrame.samples), count: count) }
         }
 
+        /// Frames queued and not yet read.
+        var queued: Int { state.withLock { $0.queue.count } }
+
         func start(call: Bool) throws { state.withLock { $0.open = true } }
 
         func read(into frame: inout [Int16]) -> Int {
@@ -622,6 +625,105 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         XCTAssertEqual(1, socket.all("utterance_end").count)
         XCTAssertNil(socket.first("capture_cancel"))
         XCTAssertNil(socket.first("quiet_end"))
+    }
+
+    // MARK: - a call is opening: an ordinary wake starts nothing
+
+    private static let dropinStart =
+        #"{"type":"dropin_start","peer_room":"den","peer_label":"Den","audio_sample_rate":16000,"full_duplex":true,"await_ready":true}"#
+    private static let dropinStartNow =
+        #"{"type":"dropin_start","peer_room":"den","peer_label":"Den","audio_sample_rate":16000,"full_duplex":true}"#
+
+    /// The call is accepted but waits for the reply that announces it
+    /// (`await_ready`): no call yet (`inCall` false), a call opening.
+    private func openingCall(_ socket: FakeRoomSocket, _ r: Rig) {
+        r.engine.shared.withLock { $0.acceptingAudio = true }
+        socket.say(Self.dropinStart)
+    }
+
+    private func wakeAndSpeak(_ r: Rig) {
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 60)
+        r.source.free()
+        waitFor("the microphone was read") { r.source.queued == 0 }
+    }
+
+    private func assertNothingStarted(_ socket: FakeRoomSocket, _ r: Rig, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNil(socket.first("utterance_start"), file: file, line: line)
+        XCTAssertNil(socket.first("utterance_end"), file: file, line: line)
+        XCTAssertNil(socket.first("wake_claim"), file: file, line: line)
+        XCTAssertNil(socket.first("capture_cancel"), file: file, line: line)
+        XCTAssertNil(socket.first("quiet_end"), file: file, line: line)
+        XCTAssertEqual(0, socket.binaries, "no audio", file: file, line: line)
+        XCTAssertEqual(0, r.clips.chimes, "no chime", file: file, line: line)
+    }
+
+    /// An old house (no `wake_claim`, no `capture_cancel`): a wake whose
+    /// capture would start just after `dropin_start` starts nothing, and the
+    /// next one, once the call is gone, is a turn again.
+    func testAWakeJustAfterDropinStartOnAnOldHouseStartsNoCaptureAndSendsNothing() throws {
+        let r = rig(ready: Self.ready(features: ["speech_pause", "end_capture"], room: nil))
+        let socket = try up(r, held: true)
+        openingCall(socket, r)
+        wakeAndSpeak(r)
+        XCTAssertFalse(r.engine.inCall, "the call is only opening")
+        assertNothingStarted(socket, r)
+        // The call never opens (`dropin_end`): a wake is a turn again.
+        socket.say(#"{"type":"dropin_end"}"#)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 60)
+        waitFor("a turn again") { socket.first("utterance_start") != nil }
+    }
+
+    /// A new house (`capture_cancel`) that also claims: the wake is dropped
+    /// before the claim, so there is nothing to cancel either.
+    func testAWakeJustAfterDropinStartOnANewHouseStartsNoCaptureAndSendsNoClaim() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        openingCall(socket, r)
+        wakeAndSpeak(r)
+        assertNothingStarted(socket, r)
+    }
+
+    func testAWakeJustAfterDropinStartOnANewHouseWithNoClaimStartsNothing() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.soloRoom))
+        let socket = try up(r, held: true)
+        openingCall(socket, r)
+        wakeAndSpeak(r)
+        assertNothingStarted(socket, r)
+    }
+
+    /// The call opens during the acknowledgement (before `utterance_start`),
+    /// no claim sent: an old house hears nothing, with no capture.
+    func testACallOpeningDuringTheAckBeforeUtteranceStartOnAnOldHouseSendsNothing() throws {
+        let r = rig(ready: Self.ready(features: ["speech_pause", "end_capture"], room: nil))
+        r.clips.holdFirstChime()
+        let socket = try up(r, held: false)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 60)
+        waitFor("the chime") { r.clips.chimes == 1 }
+        r.engine.shared.withLock { $0.inCall = true }
+        r.clips.gate.signal()
+        waitFor("the turn is over") { r.engine.status.phase != .ack && r.engine.status.phase != .capturing }
+        XCTAssertNil(socket.first("utterance_start"))
+        XCTAssertNil(socket.first("utterance_end"))
+        XCTAssertNil(socket.first("capture_cancel"))
+        // (The call itself relays its audio, so binaries are the call's.)
+    }
+
+    /// The call's own wake path is untouched: a wake in an open call is a
+    /// command, framed as a turn.
+    func testAWakeInAnOpenCallStillRunsTheInCallCommand() throws {
+        let r = rig(ready: Self.ready(features: Self.withCancel, room: Self.soloRoom))
+        let socket = try up(r, held: true)
+        socket.say(Self.dropinStartNow)
+        waitFor("in the call") { r.engine.status.phase == .call || r.engine.inCall }
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 3_000)
+        r.source.free()
+        waitFor("the in-call command") { socket.first("utterance_start") != nil }
+        XCTAssertEqual(.string("wake_word"), socket.first("utterance_start")?["trigger"])
+        XCTAssertNil(socket.first("capture_cancel"))
     }
 
     // MARK: - mute racing an end: still no utterance_end
