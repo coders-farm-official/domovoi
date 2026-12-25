@@ -379,6 +379,19 @@ none of that stream, and likewise none of a stream that ended without a
 `quiet_end`; it transcribes the owner's own capture instead, or ends the
 turn as a false wake when the owner heard no speech.
 
+A late mute that may not have arrived (the link was down) is sent once more
+right after the next `ready`, within 60 s of the mute; the server matches it
+by device and claim.
+
+**When a call opens** the server itself drops what each device of the call
+was saying: a live capture (`end_capture` `{utt}`; its remaining audio is
+neither answered nor relayed, and its `utterance_end` gets `ignored`), a
+wake claimed but not yet capturing, and a live quiet stream (`end_capture`
+`{claim}`). A command that starts in the call is a normal turn. While the call
+is still opening (its reply playing, before `dropin_ready`) a wake is heard
+but only "hang up" is acted on. A dropped capture whose audio had stalled is
+still answered when its `utterance_end` comes (a bare `response_end`).
+
 **A server without `capture_cancel`** is sent nothing for a cancelled
 capture: it drops it at the next `utterance_start`. It ignores the `muted`
 reason, so a muted quiet stream it had already picked is still used.

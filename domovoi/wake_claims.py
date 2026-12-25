@@ -528,6 +528,23 @@ class Arbiter:
             s.levels.clear()
         s.done.set()
 
+    def owned_claim(self, session: Any) -> int | None:
+        """The claim of the turn this session owns and is still capturing."""
+        t = self._owned(session)
+        return None if t is None else t.owner_stream.claim
+
+    def discard_live_stream(self, session: Any) -> bool:
+        """A call took this device: its live quiet stream is not to be
+        used, and it is told to stop."""
+        s: Stream | None = getattr(session, "quiet_stream", None)
+        if s is None:
+            return False
+        s.muted = True
+        s.pcm.clear()
+        s.levels.clear()
+        self.let_go(s)
+        return True
+
     def mute_stream(self, session: Any, claim: int) -> bool:
         """The device was muted after (or while) it streamed quietly for
         ``claim``: the turn uses none of its audio. Only the session's own

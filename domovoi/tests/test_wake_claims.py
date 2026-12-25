@@ -1028,3 +1028,266 @@ async def test_session_a_quiet_device_s_call_or_late_mute_discards_its_stream(mo
     await _settle(owner)
     [(pcm, kw)] = seen
     assert pcm == VOICE and "mic_satellite_id" not in kw
+
+
+# ─── a call pairs a room: nothing said before it goes into it ─────────────
+
+
+def _call(owner: StreamSession, peer: StreamSession) -> list[dict]:
+    """What `_begin_dropin` does to the two legs as it pairs them."""
+    owner.dropin_peer, peer.dropin_peer = peer, owner
+    stops = owner._drop_for_call()
+    owner._call_opening = False          # its `dropin_start` went out
+    return stops
+
+
+@pytest.mark.parametrize("abilities", [
+    CLAIMING,
+    Abilities(declared=True, names=frozenset({"capture_control"})),   # claims nothing
+    Abilities(declared=True, names=frozenset()),                       # takes no end_capture
+])
+async def test_session_a_call_drops_the_command_being_said(turns, abilities) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen", abilities), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    stops = _call(owner, peer)
+    assert stops == ([{"type": "end_capture", "utt": 1}] if "capture_control" in abilities.names else [])
+    await owner._on_audio(VOICE)                    # the rest of the sentence
+    assert peer.ws.bytes == [] and owner.audio_buf == bytearray()
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    assert owner.ws.sent[-1] == TURNS["duplicate_dropped_response_end"]
+    await _settle(owner)
+    assert turns == []
+    # A command said in the call is a turn like any other.
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 2})
+    await owner._on_audio(VOICE)
+    await owner._on_control({"type": "utterance_end", "utt": 2})
+    await _settle(owner)
+    assert [who for who, _, _ in turns] == ["k_sat"]
+
+
+@pytest.mark.parametrize("why", ["claimed_before", "still_opening"])
+async def test_session_a_wake_from_before_the_call_is_no_command_in_it(turns, why) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    if why == "claimed_before":
+        await owner._on_control(TURNS["claim"])          # the chime is playing
+        _call(owner, peer)
+        start = TURNS["owner_utterance_start"]
+    else:
+        _call(owner, peer)
+        owner._dropin_awaiting_ready = True              # finishing its reply
+        start = {"type": "utterance_start", "trigger": "wake_word", "utt": 1}
+    await owner._on_control(start)
+    await owner._on_audio(VOICE)
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    assert peer.ws.bytes == []
+    if why == "claimed_before":
+        assert turns == []
+    else:
+        # No claim to tell it by: heard, but only "hang up" would be acted on.
+        assert owner._hang_up_only
+
+
+async def test_session_a_call_stops_a_leg_s_quiet_stream(turns) -> None:
+    app = _app()
+    owner, phone = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    peer = _session(app, "k_hall", "hall")
+    await owner._on_control({**TURNS["claim"], "floor_dbfs": -40.0})
+    await phone._on_control({**TURNS["claim_late"], "floor_dbfs": -40.0})
+    await owner._on_control(TURNS["owner_utterance_start"])
+    await phone._on_audio(VOICE)
+    stream = phone.quiet_stream
+    _call(phone, peer)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert stream.muted and len(stream.pcm) == 0
+    assert TURNS["end_capture_quiet"] in phone.ws.sent
+    await phone._on_audio(VOICE)                    # in flight: not relayed
+    assert peer.ws.bytes == []
+    await phone._on_control({**TURNS["quiet_end"], "reason": "stopped"})
+    await phone._on_audio(VOICE)                    # the call's from here
+    assert peer.ws.bytes == [VOICE]
+
+
+async def test_session_paused_music_waits_for_the_room_s_other_capture(turns, monkeypatch) -> None:
+    resumed: list[str] = []
+
+    async def resume(self: StreamSession, trigger: str | None) -> None:
+        resumed.append(self.satellite_id)
+
+    monkeypatch.setattr(StreamSession, "_resume_music_after_failed_turn", resume)
+    app = _app()
+    a, b = _session(app, "k_sat", "kitchen"), _session(app, "k_phone", "kitchen")
+    app.state.active_satellites = {s.satellite_id: s for s in (a, b)}
+    await b._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await b._on_audio(VOICE)
+    await a._on_control({"type": "capture_cancel", "reason": "muted"})
+    assert resumed == []
+    await b._on_control({"type": "capture_cancel", "utt": 1, "reason": "muted"})
+    assert resumed == ["k_phone"]
+
+
+async def test_session_a_call_after_a_capture_gone_quiet_keeps_its_audio(turns) -> None:
+    """An older app muted mid-command sends no end: the call that pairs the
+    room later must not be swallowed as "the rest of the sentence"."""
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    owner._last_audio_at -= 60
+    _call(owner, peer)
+    assert not owner.utterance_active and not owner._dup_capture
+    await owner._on_audio(VOICE)          # at most a short tail is lost
+    assert peer.ws.bytes == []
+    owner._tail_until -= streaming.CALL_STALL_TAIL_SEC + 1
+    await owner._on_audio(VOICE)
+    assert peer.ws.bytes == [VOICE]
+
+
+async def test_session_a_dropped_capture_is_not_swallowed_for_ever(turns) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    _call(owner, peer)
+    await owner._on_audio(VOICE)
+    assert peer.ws.bytes == []
+    owner._dup_until -= streaming.CALL_DROPPED_CAPTURE_SEC + 1
+    await owner._on_audio(VOICE)          # released; the rest of it still goes
+    assert peer.ws.bytes == []
+    owner._tail_until -= streaming.CALL_STALL_TAIL_SEC + 1
+    await owner._on_audio(VOICE)
+    assert peer.ws.bytes == [VOICE]
+
+
+@pytest.mark.parametrize("abilities", [
+    CLAIMING,
+    Abilities(declared=True, names=frozenset({"capture_control"})),
+])
+async def test_session_a_stall_at_pairing_still_gets_its_end_answered(turns, abilities) -> None:
+    """The phone is told to stop and sends `utterance_end`: without a reply it
+    drops its mic for a minute, and the call hears nothing from the room."""
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen", abilities), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    owner._last_audio_at -= 60                      # a stall
+    assert _call(owner, peer) == [{"type": "end_capture", "utt": 1}]
+    await owner._on_audio(VOICE)                    # the rest of the sentence
+    assert peer.ws.bytes == []
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    assert owner.ws.sent[-1] == {"type": "response_end", "interrupted": False,
+                                 "expect_followup": False}
+    await owner._on_audio(VOICE)                    # the call's from here
+    await _settle(owner)
+    assert peer.ws.bytes == [VOICE] and turns == []
+
+
+async def test_session_only_the_dropped_leg_s_own_side_is_silent(turns) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await owner._on_audio(VOICE)
+    _call(owner, peer)
+    await owner._on_audio(VOICE)
+    assert owner.holds_call_audio() is False
+    await peer._on_audio(VOICE)
+    assert owner.ws.bytes == [VOICE] and peer.ws.bytes == []
+
+
+@pytest.mark.parametrize("said,acted", [
+    ("Hang up.", True), ("okay, end the call", True),
+    ("turn off the lights", False), ("hang up the washing", False),
+])
+async def test_a_wake_while_the_call_opens_can_only_hang_it_up(said, acted) -> None:
+    from domovoi.handlers import dropin
+
+    assert dropin.is_hang_up(said) is acted
+
+
+@pytest.mark.parametrize("why", ["pairing", "awaiting_ready"])
+async def test_session_a_wake_while_the_call_opens_is_heard(turns, why) -> None:
+    app = _app()
+    owner, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
+    _call(owner, peer)
+    owner._call_opening = why == "pairing"
+    owner._dropin_awaiting_ready = why == "awaiting_ready"
+    await owner._on_control({"type": "utterance_start", "trigger": "barge_in", "utt": 1})
+    assert owner.utterance_active and not owner._dup_capture and owner._hang_up_only
+    await owner._on_audio(VOICE)
+    assert peer.ws.bytes == []
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    assert [who for who, _, _ in turns] == ["k_sat"]
+    # The next one, in the open call, is a normal command again.
+    owner._call_opening = owner._dropin_awaiting_ready = False
+    await owner._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 2})
+    assert not owner._hang_up_only
+
+
+@pytest.mark.parametrize("ends", ["linked_room", "disconnect", "never"])
+async def test_session_paused_music_comes_back_however_the_other_turn_ends(monkeypatch, ends) -> None:
+    resumed: list[str] = []
+
+    async def bring(self: StreamSession) -> None:
+        resumed.append(self.satellite_id)
+
+    monkeypatch.setattr(StreamSession, "_bring_music_back", bring)
+    monkeypatch.setattr(streaming, "MUSIC_WAIT_POLL_SEC", 0.01)
+    monkeypatch.setattr(streaming, "MUSIC_WAIT_MAX_SEC", 0.2 if ends == "never" else 30.0)
+    app = _app()
+    other_room = "hall" if ends == "linked_room" else "kitchen"
+    wake_claims.arbiter(app).set_links([("kitchen", "hall")])
+    a, b = _session(app, "k_sat", "kitchen"), _session(app, "k_other", other_room)
+    app.state.active_satellites = {s.satellite_id: s for s in (a, b)}
+    await b._on_control(TURNS["claim"])
+    await b._on_control(TURNS["owner_utterance_start"])
+    await b._on_audio(VOICE)
+    await a._on_control({"type": "capture_cancel", "reason": "muted"})
+    await asyncio.sleep(0.05)
+    assert resumed == []
+    if ends == "linked_room":
+        await b._on_control({"type": "capture_cancel", "utt": 1, "reason": "muted"})
+    elif ends == "disconnect":
+        wake_claims.arbiter(app).forget(b)
+        app.state.active_satellites.pop("k_other")
+    for _ in range(100):
+        if "k_sat" in resumed:
+            break
+        await asyncio.sleep(0.01)
+    assert "k_sat" in resumed
+
+
+def test_hang_up_is_heard_with_the_fillers_the_router_drops() -> None:
+    from domovoi.handlers import dropin
+
+    for said in ("Can you hang up?", "Hey, hang up.", "Yeah, hang up", "Could you end the call?"):
+        assert dropin.is_hang_up(said), said
+    assert not dropin.is_hang_up("could you turn off the lights")
+
+
+async def test_session_waiting_music_does_not_return_over_this_device_s_next_command(monkeypatch) -> None:
+    resumed: list[str] = []
+
+    async def bring(self: StreamSession) -> None:
+        resumed.append(self.satellite_id)
+
+    monkeypatch.setattr(StreamSession, "_bring_music_back", bring)
+    monkeypatch.setattr(streaming, "MUSIC_WAIT_POLL_SEC", 0.01)
+    app = _app()
+    a, b = _session(app, "k_sat", "kitchen"), _session(app, "k_other", "kitchen")
+    app.state.active_satellites = {s.satellite_id: s for s in (a, b)}
+    await b._on_control(TURNS["claim"])
+    await b._on_control(TURNS["owner_utterance_start"])
+    await b._on_audio(VOICE)
+    await a._on_control({"type": "capture_cancel", "reason": "muted"})
+    await a._on_control({"type": "utterance_start", "trigger": "push_to_talk", "utt": 2})
+    await a._on_audio(VOICE)
+    await b._on_control({"type": "capture_cancel", "utt": 1, "reason": "muted"})
+    for _ in range(10):
+        await a._on_audio(VOICE)
+        await asyncio.sleep(0.01)
+    assert "k_sat" not in resumed

@@ -860,8 +860,9 @@ async def test_a_call_that_starts_and_ends_mid_capture_is_never_kept(turn, monke
     assert sess.dropin_peer is caller
     sess.dropin_peer = caller.dropin_peer = None   # and hung up again
     await sess._on_control({"type": "utterance_end", **END})
-    await sess._response_task
-    assert turn["routed"] == 1
+    # The call took the command: neither answered nor kept.
+    assert sess._response_task is None
+    assert turn["routed"] == 0
     assert cc.list_captures() == []
 
 
@@ -965,3 +966,14 @@ async def test_the_turn_log_never_carries_the_words(turn, caplog) -> None:
     lines = [r.getMessage() for r in caplog.records if "command capture kept" in r.getMessage()]
     assert len(lines) == 1 and "room=kitchen" in lines[0]
     assert "pasta" not in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_while_a_call_opens_is_not_acted_on_unless_it_hangs_up(turn) -> None:
+    sess = StreamSession(_FakeWS(), "kitchen")  # type: ignore[arg-type]
+    peer = StreamSession(_FakeWS(), "garage")  # type: ignore[arg-type]
+    sess.dropin_peer = peer
+    sess._dropin_awaiting_ready = True
+    await _say(sess, "wake_word", END)
+    assert turn["routed"] == 0
+    assert any(f.get("type") == "response_end" and f.get("ignored") for f in sess.ws.sent_text)
