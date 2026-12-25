@@ -226,6 +226,8 @@ public enum ListenAlongStrings {
     }
     public static let addToQueue = "add to queue"
     public static let paused = "paused"
+    /// The bar's button to the room's lyrics (Android's `ListenText.LYRICS`).
+    public static let lyrics = "Lyrics"
     /// A join refused with no sentence of the house's.
     public static func couldNotJoin(_ room: String) -> String { "Couldn't listen along in \(room)." }
     /// The heartbeat said stop with no message.

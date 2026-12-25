@@ -291,8 +291,8 @@ struct MusicView: View {
                 music = MusicModel(container: model.container)
             }
             if covers == nil { covers = MusicCoverStore(in: model.container) }
-            if lyricsStore == nil { lyricsStore = MusicLyricsStore(container: model.container) }
-            if nudges == nil { nudges = MusicLyricsNudgeStore() }
+            if lyricsStore == nil { lyricsStore = model.lyricsStore }
+            if nudges == nil { nudges = model.lyricsNudges }
             if player == nil, let deviceID = model.deviceID {
                 player = MusicLocalQueueModel(deviceID: deviceID)
             }
