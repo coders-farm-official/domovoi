@@ -3824,6 +3824,15 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   runs elsewhere; a model Ollama can't describe counts too). A server on this
   computer that passes requests on to a cloud service can't be told apart, and
   counts as this computer for pictures and scans.
+* **A model on the internet is agreed to first,** whichever way it is chosen
+  (the Models page, a settings save, a model picked for one chat message): the
+  server answers with what leaves this computer, who gets it and what it can
+  do, and nothing changes until that is agreed to. A model Domovoi can't tell
+  about counts. With the internet answer **No** such a model is refused with
+  that reason, not used. The Models page names every job whose model is on the
+  internet, however it was set.
+* **Chat history:** once a chat has shown photo or video results, the replies
+  from there on are given to a model that isn't at home as a placeholder.
 * **What a model may start** (`domovoi/model_tools.py`), checked when tools
   are offered and again before one runs: no model, this computer's Ollama
   included, starts a drop-in or chat mode (nothing that opens a microphone).
@@ -3832,8 +3841,10 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   (not cancel), clock, calculator, calendar, lists (add, read), headlines,
   music in the room that asked, library search and counts, repeat and
   dismiss. No add-on tool, and nothing added to a list shared with a friend's
-  house. Spoken answers are capped at 4000 characters. Nothing it writes or
-  asks reopens the room's microphone: a question a tool would ask is replaced
+  house. Spoken answers are capped at 4000 characters and have wake phrases
+  taken out. "Double check that" searches your own question, not its wording.
+  Nothing it writes or asks reopens the room's microphone (the house's own "To
+  have me check that online, wake me and say yes" is said without listening): a question a tool would ask is replaced
   by a plain line, and it doesn't word the web search behind "should I
   check?". Chat voice mode on such a model acts only in its own room. Photo
   and video search results are given to the chat model only when it is in the

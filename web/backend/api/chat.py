@@ -832,6 +832,9 @@ class SendBody(BaseModel):
     # chat_videos.py). The message queues the core's job; the reply says so.
     videos: list[dict[str, str]] = Field(default_factory=list, max_length=1)
     model: Optional[str] = Field(None, max_length=200)
+    # The person agreed that ``model`` runs on the internet (the 409
+    # ``model_needs_consent`` says what they are agreeing to).
+    confirm_internet_model: bool = False
     # The sending install (the device tier's usual id), for the details view.
     device_id: Optional[str] = Field(None, max_length=64)
     # This device's heads-up switch and silenced kinds (documents plan D3,
@@ -984,9 +987,27 @@ _MODEL_CONTENT_SQL = (
 )
 
 
+#: A reply from the thread's first photo or video results on may quote what
+#: was in them (captions, text in pictures): a model that may not have the
+#: library (``:away``) is given a stand-in for it.
+_FROM_LIBRARY_SQL = (
+    "CASE WHEN CAST(:away AS BOOLEAN) AND role = 'assistant' AND id >= COALESCE("
+    "(SELECT min(m.id) FROM chat_messages m WHERE m.thread_id = :id AND m.stats ? 'media'), "
+    "9223372036854775807) THEN CAST(:left_out AS TEXT) ELSE " + _MODEL_CONTENT_SQL + " END"
+)
+_LEFT_OUT = "[an earlier answer about the household's photos, left out]"
+
+
+async def _away(model: str | None) -> bool:
+    """Whether ``model`` (default: the thread's usual one) may not be given
+    what came from the library."""
+    return not await asyncio.to_thread(model_place.library_ok, "qa", model or None)
+
+
 async def _history_for_model(
     thread_id: int, with_images: bool = True, budget: int | None = None,
     *, exclude_id: int | None = None, window: dict[str, Any] | None = None,
+    model: str | None = None,
 ) -> list[dict[str, Any]]:
     """The last N persisted turns in Ollama chat shape, images inlined as
     base64 (vision context survives across turns within the window), each
@@ -1008,13 +1029,15 @@ async def _history_for_model(
     the app's words, not the conversation's.
     ``window``, when given, is told ``from_id``: the oldest message sent,
     where the model's view of the thread begins (the app's "earlier
-    messages are beyond what Domovoi can keep in mind" divider)."""
+    messages are beyond what Domovoi can keep in mind" divider).
+    ``model``: who it is for (:data:`_FROM_LIBRARY_SQL`)."""
+    away = await _away(model)
     async with session_scope() as s:
         rows = (
             await s.execute(
                 text(
                     f"""
-                    SELECT id, role, {_MODEL_CONTENT_SQL} AS content, images FROM chat_messages
+                    SELECT id, role, {_FROM_LIBRARY_SQL} AS content, images FROM chat_messages
                      WHERE thread_id = :id AND error IS NULL
                        AND id <> COALESCE(CAST(:skip AS BIGINT), -1)
                        AND COALESCE(stats->>'model_role', '') <> 'heads_up'
@@ -1023,7 +1046,7 @@ async def _history_for_model(
                     """
                 ),
                 {"id": thread_id, "lim": _HISTORY_LIMIT, "skip": exclude_id,
-                 "outside": OUTSIDE_TEXT_PLACEHOLDER},
+                 "outside": OUTSIDE_TEXT_PLACEHOLDER, "away": away, "left_out": _LEFT_OUT},
             )
         ).all()
     fitted = _fit_history(
@@ -1319,6 +1342,11 @@ async def send_message(
         # Whether this message names the thread (an AI-off refusal takes
         # the name back with the row).
         titles_it = getattr(thread, "title", None) is None
+        # A model picked for this message that runs on the internet: agreed to
+        # before anything is kept, and never with internet access No.
+        refused = await _picked_model_refusal(body.model, body.confirm_internet_model)
+        if refused is not None:
+            return refused
         user_row_id = (
             await s.execute(
                 text(
@@ -1461,6 +1489,25 @@ _retrying: set[int] = set()
 
 def _retry_refused(code: str, detail: str) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": detail, "code": code})
+
+
+async def _picked_model_refusal(model: str | None, agreed: bool) -> JSONResponse | None:
+    """The 409 for a chat message's own model, or None when it may be used."""
+    name = (model or "").strip()
+    if not name or name in (llm_endpoint.model("qa"), llm_endpoint.model("vision")):
+        return None  # the house's own choice, agreed to when it was saved
+    where = await asyncio.to_thread(model_place.placement, "qa", name)
+    if where in (model_place.COMPUTER, model_place.HOME):
+        return None
+    if egress.internet_turned_off():
+        return JSONResponse(status_code=409, content={
+            "detail": model_place.INTERNET_OFF_LINE, "code": "model_internet_off"})
+    if agreed:
+        return None
+    ask = model_place.consent(name)
+    return JSONResponse(status_code=409, content={
+        "detail": f"{name} runs on the internet. Agree to that to use it.",
+        "code": "model_needs_consent", "confirm": [ask]})
 
 
 @router.post(
@@ -1686,6 +1733,11 @@ async def _answer(
         llm_endpoint.model("vision") if has_images else llm_endpoint.model("qa")
     )
     model_role = "override" if override else ("vision" if has_images else "chat")
+    # Internet access No and a model that isn't known to run at home: said
+    # plainly, not used.
+    refused_model = await asyncio.to_thread(model_place.offline_refusal, "qa", model)
+    if refused_model is not None:
+        return await _immediate_reply(thread_id, refused_model, {"model_role": "model_internet_off"})
 
     # A thread with documents: find, then answer (chat_documents.plan_reply).
     # A retry never has one: a document reply is not the chat model's to
@@ -1837,6 +1889,7 @@ async def _answer(
             budget = max(0, ctx - _text_tokens(longest) - _reply_room())
         history = await _history_for_model(
             thread_id, with_images=with_images, budget=budget, exclude_id=replace_id if replace_id is not None else skip_row_id, window=window,
+            model=model,
         )
     # A call that carries pictures: no reasoning before the answer (only
     # the answer is streamed, so the reader would wait in silence), and the
@@ -3181,12 +3234,13 @@ async def _write_title(thread_id: int) -> None:
             await s.execute(
                 text(
                     f"""
-                    SELECT role, {_MODEL_CONTENT_SQL} AS content FROM chat_messages
+                    SELECT role, {_FROM_LIBRARY_SQL} AS content FROM chat_messages
                      WHERE thread_id = :id AND error IS NULL
                      ORDER BY id LIMIT 12
                     """
                 ),
-                {"id": thread_id, "outside": OUTSIDE_TEXT_PLACEHOLDER},
+                {"id": thread_id, "outside": OUTSIDE_TEXT_PLACEHOLDER,
+                 "away": await _away(None), "left_out": _LEFT_OUT},
             )
         ).all()
     # The first question, and the first good answer after it.

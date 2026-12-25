@@ -16,6 +16,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 # Bootstrap NVIDIA DLLs BEFORE any import that transitively loads ctranslate2 /
 # faster-whisper. Safe no-op on non-Windows / when USE_STUBS=true.
+from domovoi import model_place  # noqa: E402
 from domovoi import bootstrap  # noqa: E402
 
 bootstrap.register_nvidia_dlls()
@@ -10563,6 +10564,9 @@ class _AdminConfigUpdateBody(BaseModel):
     # pinned by hand: "follow the answer again" comments their .env line
     # out (never deletes it) and re-derives them (Settings → Privacy → Internet).
     follow_internet: list[str] = Field(default_factory=list, max_length=16)
+    # The admin agreed to a model that runs on the internet (the response
+    # to a save without it says what they are agreeing to).
+    confirm_internet_model: bool = False
 
 
 def _env_write_refusal(e: BaseException) -> str:
@@ -10712,6 +10716,17 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             persist[name] = coerced
             if spec.tier == "restart":
                 restart_required.append(name)
+
+        # A model (or Ollama address) that would newly send words to the
+        # internet is agreed to first, and never under internet No.
+        model_refused, model_confirm = await asyncio.to_thread(
+            model_place.config_consent, dict(persist), body.confirm_internet_model
+        )
+        for name, why in model_refused.items():
+            persist.pop(name, None)
+            rejected[name] = why
+            if name in restart_required:
+                restart_required.remove(name)
 
         # Cross-field: a Whisper device + compute type that can't load.
         normalized.update(_guard_whisper_pair(persist, restart_required, rejected))
@@ -10863,6 +10878,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         "applied": applied,
         "restart_required": restart_required,
         "rejected": rejected,
+        **({"confirm": model_confirm} if model_confirm else {}),
         # Accepted-but-adjusted fields and why (the Whisper compute type
         # following a device change; the internet answer's Hugging Face
         # note); {} when nothing was.
@@ -11358,7 +11374,9 @@ class LlmEndpointBody(BaseModel):
 
 @app.get("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_security_read)])
 async def get_llm_endpoint() -> dict[str, Any]:
-    return llm_endpoint.view()
+    # ``internet_models``: the jobs whose model is on the internet now, so
+    # the Models page says so however it got there.
+    return {**llm_endpoint.view(), "internet_models": await asyncio.to_thread(model_place.internet_models)}
 
 
 @app.post("/v1/admin/llm-endpoint/test", dependencies=[Depends(require_admin_security)])

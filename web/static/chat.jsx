@@ -73,6 +73,19 @@ const chatSendStream = async (threadId, body, onDelta, onStatus, onJob, opts = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+  // A model picked here that runs on the internet: the server says what
+  // that means and keeps nothing until it is agreed to.
+  if (r.status === 409 && !body.confirm_internet_model) {
+    let answer = null;
+    try { answer = await r.clone().json(); } catch { /* not JSON */ }
+    if (answer && answer.code === 'model_needs_consent' && answer.confirm && answer.confirm.length) {
+      const w = answer.confirm[0];
+      if (!await askConfirm(w.text, { title: w.title, confirmLabel: 'yes, send it there' })) {
+        throw new Error('Not sent. Pick a model that runs at home, or agree to send it.');
+      }
+      return chatSendStream(threadId, { ...body, confirm_internet_model: true }, onDelta, onStatus, onJob, opts);
+    }
+  }
   // The household turned AI off (Settings → Chat & AI → Models) and only
   // the chat model could answer this: the server answers 409 with
   // X-Domovoi-Refusal: ai-off and its own sentence, before any reply and

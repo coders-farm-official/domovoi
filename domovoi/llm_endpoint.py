@@ -458,6 +458,12 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
     # Checked as it will be once confirmed, so a refusal that isn't about
     # http is said first.
     target = check(url, plain_http_ok=origin(url), internet_ok=origin(url))
+    from domovoi import model_place
+
+    cloud = sorted({m for m in changes.values() if model_place.cloud_name(m)})
+    if cloud and egress.internet_turned_off():
+        raise Refused("internet-off", model_place.INTERNET_OFF_LINE)
+    new_cloud = [m for m in cloud if m not in (saved.model, saved.tool_model, saved.vision_model)]
     internet_before = same_server and saved.internet_ok == origin(url)
     needed = []
     if saved.kind != OPENAI or not same_server:
@@ -466,6 +472,7 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
         not internet_before or (url.startswith("http://") and plain_ok != origin(url))
     ):
         needed = confirmations(url, target.where)
+    needed += [model_place.consent(m) for m in new_cloud[:1]]
     needed = [c for c in needed if c["code"] not in confirmed]
     changes.update({
         "llm_kind": OPENAI,

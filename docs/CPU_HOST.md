@@ -961,6 +961,12 @@ Ollama model choices are as you left them.
 
 ---
 
+A model that runs on the internet, an Ollama cloud model included, is
+agreed to before it is used, and is not used at all with the internet answer
+**No**.
+
+---
+
 ## When to reconsider
 
 Go find a GPU if, after tuning:

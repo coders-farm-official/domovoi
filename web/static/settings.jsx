@@ -2645,7 +2645,18 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
     if (dirtyCount === 0 || badEdits.length > 0) return;
     setSaving(true); setResult(null);
     try {
-      const res = await apiPatch('/api/config/editable', { changes: edits });
+      let res = await apiPatch('/api/config/editable', { changes: edits });
+      // A model or Ollama address on the internet: agreed to first.
+      if (res && res.confirm && res.confirm.length) {
+        let agreed = true;
+        for (const w of res.confirm) {
+          if (!await askConfirm(w.text, { title: w.title, confirmLabel: 'yes, send it there' })) agreed = false;
+          if (!agreed) break;
+        }
+        if (agreed) {
+          res = await apiPatch('/api/config/editable', { changes: edits, confirm_internet_model: true });
+        }
+      }
       setResult(res);
       setSaveN((n) => n + 1);
       const rejected = (res && res.rejected) || {};

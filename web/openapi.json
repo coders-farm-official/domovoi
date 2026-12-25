@@ -36743,6 +36743,11 @@
       },
       "ConfigUpdateRequest": {
         "properties": {
+          "confirm_internet_model": {
+            "type": "boolean",
+            "title": "Confirm Internet Model",
+            "default": false
+          },
           "changes": {
             "additionalProperties": true,
             "type": "object",
@@ -46285,6 +46290,11 @@
             ],
             "title": "Model"
           },
+          "confirm_internet_model": {
+            "type": "boolean",
+            "title": "Confirm Internet Model",
+            "default": false
+          },
           "device_id": {
             "anyOf": [
               {
@@ -46436,6 +46446,11 @@
       },
       "SetActiveBody": {
         "properties": {
+          "confirm_internet_model": {
+            "type": "boolean",
+            "title": "Confirm Internet Model",
+            "default": false
+          },
           "role": {
             "type": "string",
             "title": "Role"

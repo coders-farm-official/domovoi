@@ -373,7 +373,7 @@ async def ollama_frame(jpeg: bytes) -> str:
         raise Skip(CODE_VISION_MISSING)
     from domovoi.media_understanding.photos import CODE_VISION_NOT_LOCAL, vision_is_local
 
-    if not vision_is_local(model):
+    if not await asyncio.to_thread(vision_is_local, model):
         raise Skip(CODE_VISION_NOT_LOCAL)
     msgs = [{"role": "user", "content": FRAME_PROMPT, "images": [base64.b64encode(jpeg).decode("ascii")]}]
     out: list[str] = []
@@ -665,6 +665,23 @@ class VideoFramesAnalyser:
             await ctx.save(p)
 
 
+async def requeue_skipped(s: Any, analyser: str, code: str) -> int:
+    """Put back the items ``analyser`` skipped with ``code``."""
+    ids = [int(r[0]) for r in (await s.execute(text(
+        "SELECT item_id FROM media_item_stages WHERE analyser = :a AND state = 'skipped' "
+        "AND error_code = :c"), {"a": analyser, "c": code})).all()]
+    if not ids:
+        return 0
+    await s.execute(text(
+        "UPDATE media_item_stages SET state = 'pending', progress = '{}'::jsonb, attempts = 0, spent_s = 0, "
+        "error_code = NULL, updated_at = now() WHERE analyser = :a AND item_id = ANY(:ids)"),
+        {"a": analyser, "ids": ids})
+    await s.execute(text(
+        "UPDATE media_items SET state = 'pending', attempts = 0, error_code = NULL, new_arrival = false, "
+        "updated_at = now() WHERE id = ANY(:ids) AND state = 'done'"), {"ids": ids})
+    return len(ids)
+
+
 class VideoSummaryAnalyser:
     """A summary of the whole video and a suggested title."""
 
@@ -683,21 +700,9 @@ class VideoSummaryAnalyser:
 
     async def requeue(self, s: Any, model: str, ai_on: bool) -> int:
         """Summaries skipped for an internet server, once it is home again."""
-        if not ai_on or not model_place.library_ok("qa"):
+        if not ai_on or not await asyncio.to_thread(model_place.library_ok, "qa"):
             return 0
-        ids = [int(r[0]) for r in (await s.execute(text(
-            "SELECT item_id FROM media_item_stages WHERE analyser = :a AND state = 'skipped' "
-            "AND error_code = :c"), {"a": self.name, "c": CODE_SUMMARY_NOT_LOCAL})).all()]
-        if not ids:
-            return 0
-        await s.execute(text(
-            "UPDATE media_item_stages SET state = 'pending', progress = '{}'::jsonb, attempts = 0, spent_s = 0, "
-            "error_code = NULL, updated_at = now() WHERE analyser = :a AND item_id = ANY(:ids)"),
-            {"a": self.name, "ids": ids})
-        await s.execute(text(
-            "UPDATE media_items SET state = 'pending', attempts = 0, error_code = NULL, new_arrival = false, "
-            "updated_at = now() WHERE id = ANY(:ids) AND state = 'done'"), {"ids": ids})
-        return len(ids)
+        return await requeue_skipped(s, self.name, CODE_SUMMARY_NOT_LOCAL)
 
     async def run(self, item: Item, ctx: StepContext) -> None:
         scan = await _scan(item)
@@ -718,7 +723,7 @@ class VideoSummaryAnalyser:
         user += "\nThen, on its own last line, write \"Title:\" and a short title for the video of at most eight words."
         write = self.write or ctx.runner.brains.write
         if self.write is None:
-            if not model_place.library_ok("qa"):
+            if not await asyncio.to_thread(model_place.library_ok, "qa"):
                 raise Skip(CODE_SUMMARY_NOT_LOCAL)
             if llm_endpoint.active():
                 write = functools.partial(write, home_only=True)

@@ -38,6 +38,7 @@ import re
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import model_place
 from domovoi import egress
 from domovoi import ai_features, asking, weather
 from domovoi.uncertainty import CATEGORY_WEATHER, categorize_question
@@ -858,7 +859,10 @@ class DoubleCheckHandler(Handler):
                 matched_handler=self.name,
             )
 
-        claim = await self._extract_claim(last)
+        # A remote model doesn't word the web search: the person's own
+        # question is what is checked.
+        claim = (await self._own_question(ctx, session) if model_place.is_remote("qa")
+                 else await self._extract_claim(last))
         if not claim:
             return Response(
                 text=(
@@ -938,6 +942,18 @@ class DoubleCheckHandler(Handler):
         if not isinstance(last, str) or not last.strip():
             return None
         return last.strip()
+
+    async def _own_question(self, ctx: Context, session: AsyncSession) -> str | None:
+        """The person's question before this one, in their words."""
+        if ctx.session_id is None:
+            return None
+        from domovoi.db.repositories import SessionRepository
+
+        turns = (await SessionRepository(session).get_context(ctx.session_id) or {}).get("recent_turns")
+        for turn in reversed(list(turns or [])):
+            if turn.get("role") == "user" and str(turn.get("text") or "").strip():
+                return str(turn["text"]).strip()
+        return None
 
     async def _extract_claim(self, last_response: str) -> str | None:
         """Use Ollama (qa model) to pull one verifiable claim out of

@@ -981,10 +981,17 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
     </label>
   );
   const locked = saved.locked && saved.locked.length > 0;
+  const online = saved.internet_models || [];
   return (
     <Card title="Where the AI runs"
           sub="Domovoi normally uses Ollama. It can use another model server instead: one that speaks the OpenAI API (vLLM, llama.cpp, LM Studio, LocalAI or a hosted service).">
       <div className="models-server" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {online.length > 0 && (
+          <div role="alert" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>
+            {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.map((m) => `${m.model} for ${m.role}`).join(', ')}. `
+              + 'What you say and type for those jobs leaves your house.'}
+          </div>
+        )}
         {locked && (
           <div style={muted}>The server’s environment sets {saved.locked.join(', ')}, so it can’t be changed here.</div>
         )}
@@ -1287,10 +1294,21 @@ const ModelsPanel = () => {
     guard(async () => {
       const body = { role: r.role, model };
       if (compute) body.compute_type = compute;
-      const res = await apiPost('/api/models/active', body);
+      let res = await apiPost('/api/models/active', body);
+      // A model that runs on the internet: the server says what that means,
+      // and nothing changes until it is agreed to.
+      if (res && res.confirm && res.confirm.length) {
+        for (const w of res.confirm) {
+          if (!await askConfirm(w.text, { title: w.title, confirmLabel: 'yes, send it there' })) {
+            return { ...res, rejected: {}, declined: true };
+          }
+        }
+        res = await apiPost('/api/models/active', { ...body, confirm_internet_model: true });
+      }
       await refreshActive();
       return res;
     }, (res) => {
+      if (res && res.declined) return null;
       const rejected = Object.entries((res && res.rejected) || {});
       const restart = res && res.restart_required && res.restart_required.length;
       if (rejected.length) {

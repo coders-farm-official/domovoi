@@ -429,11 +429,22 @@ def never_warnings(s: Any = None) -> list[str]:
         )
     for field_name in ("ollama_model", "ollama_tool_model", "ollama_vision_model"):
         model = getattr(s, field_name, "")
-        if model_place.cloud_name(model):
+        if model and model_place.placement(
+            {"ollama_model": "qa", "ollama_tool_model": "tool", "ollama_vision_model": "vision"}[field_name],
+            model, url=url, wait=False,
+        ) == model_place.INTERNET and (not host or egress.is_local_host(host)):
             out.append(
                 f"The model {model} ({field_name.upper()}) runs in Ollama's cloud, so "
                 "what you ask it leaves the house. Pick a model that runs on this box."
             )
+    letta = str(getattr(s, "letta_model", "") or "").removeprefix("ollama/")
+    if getattr(s, "chat_mode_enabled", False) and letta and model_place.placement(
+        "chat_voice", letta, wait=False,
+    ) == model_place.INTERNET:
+        out.append(
+            f"The model {letta} (LETTA_MODEL, chat voice mode) runs in Ollama's cloud, so "
+            "what you say in it leaves the house. Pick a model that runs on this box."
+        )
     return out
 
 

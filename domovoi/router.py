@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import functools
 import logging
 import re
@@ -92,6 +94,8 @@ _LLM_UNREACHABLE_TEXT = (
 _NO_ANSWER_TEXT = "Sorry, I don't have an answer for that."
 
 _ONLINE_CHECK_OFFER = "Should I check that online?"
+#: The same after a remote model's answer, when the room doesn't listen.
+_ONLINE_CHECK_OFFER_NO_MIC = "To have me check that online, wake me and say yes."
 
 #: Said when the turn itself raised: a handler's or a plugin's bug, a
 #: database that went away mid-turn (capability N5: a failure is said out
@@ -847,6 +851,26 @@ async def _persist_turn(
         from domovoi import music_listens
 
         await music_listens.note_voice_start(ctx.room_id, ctx.person_id)
+
+
+#: Tool arguments a house later says aloud.
+_SPOKEN_LATER_ARGS = ("message", "label", "item")
+
+
+async def _without_wake_phrases(args: Any) -> Any:
+    if not isinstance(args, dict):
+        return args
+    named = [k for k in _SPOKEN_LATER_ARGS if isinstance(args.get(k), str) and args[k].strip()]
+    if not named:
+        return args
+    from domovoi.friend_houses import messages
+
+    try:
+        phrases = await messages.wake_phrases()
+        return {**args, **{k: messages.speakable(args[k], phrases) for k in named}}
+    except Exception as e:  # noqa: BLE001 — never kept unfiltered
+        log.warning("couldn't take wake phrases out of a call: %s", type(e).__name__)
+        return {**args, **{k: "" for k in named}}
 
 
 def tool_action_offered(handler: Any, args: Any) -> bool:
@@ -1855,6 +1879,20 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
         )
         return response
 
+    # Internet No and a model that isn't known to run at home: say why,
+    # rather than use it.
+    refused_model = await asyncio.to_thread(model_place.offline_refusal, "qa")
+    if refused_model is not None:
+        response = Response(
+            text=refused_model, session_id=session_id, matched_handler=None, matched_path="qa",
+            online=ctx.online, expect_followup=False,
+        )
+        await _persist_turn(
+            session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,
+            matched_handler=None, matched_path="qa", latency_ms=_elapsed_ms(),
+        )
+        return response
+
     # 2. LLM tool-call fallback (the stub client returns None) — except for
     # a plain question about the world or a request for a joke or a story,
     # which no tool is for: those go straight to the Q&A model below. The
@@ -1936,6 +1974,10 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 response = await handler.fallback_offline(intent, ctx, session)
             else:
                 ctx.model_call_remote = tool_remote
+                if tool_remote:
+                    # Words it wrote that are spoken later carry no wake
+                    # phrase (another room's speaker could act on it).
+                    tool_call = {**tool_call, "args": await _without_wake_phrases(tool_call.get("args"))}
                 try:
                     response, weather_plugin_failed = await weather.plugin_attempt(
                         handler,
@@ -2380,7 +2422,7 @@ async def _finish_qa(
     memory_offer_made = False
     if should_offer:
         if not offers_itself:
-            offer = _ONLINE_CHECK_OFFER
+            offer = _ONLINE_CHECK_OFFER_NO_MIC if qa_remote else _ONLINE_CHECK_OFFER
         try:
             await request_confirmation(
                 session,
@@ -2396,7 +2438,9 @@ async def _finish_qa(
                     "category": category or "general_recent",
                 },
             )
-            expect_followup = True
+            # After a remote model's words the room doesn't listen: "yes"
+            # takes the wake word.
+            expect_followup = not qa_remote
         except Exception as e:
             log.warning("couldn't park self_doubt_offer pending_confirmation: %s", e)
             # If we couldn't park the confirmation, drop the offer text

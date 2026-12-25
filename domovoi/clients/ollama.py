@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, AsyncIterator, Protocol
@@ -31,6 +32,7 @@ from typing import Any, AsyncIterator, Protocol
 # Module level, not lazy: the web process (which streams the typed chat
 # through chat_stream) refuses a NEW domovoi.* import after boot
 # (web/backend/plugin_host.py), and this module is preloaded there.
+from domovoi import model_place
 from domovoi import llm_activity, llm_endpoint, model_slots, smart_memory
 from domovoi.clients import openai_compat
 from domovoi.clients.openai_compat import OllamaChatError
@@ -471,6 +473,9 @@ async def chat_stream(
     (:func:`domovoi.model_slots.current_priority`)."""
     import httpx
 
+    refused = model_place.offline_refusal("qa", model)
+    if refused is not None:
+        raise OllamaChatError(None, refused)
     if llm_endpoint.active():
         # Another server: none of keep_alive, num_ctx, think or Ollama's
         # queue applies to it.
@@ -1352,6 +1357,39 @@ def _qa_think_value(value: Any) -> bool | None:
     return None if choice == "default" else choice == "true"
 
 
+#: The house's wake phrases for :func:`_sayable`, read at most once a minute
+#: (an answer is filtered a sentence at a time).
+_WAKE_PHRASES: tuple[float, Any, list[str]] | None = None
+
+
+async def _wake_phrases() -> list[str]:
+    global _WAKE_PHRASES
+    from domovoi.friend_houses import messages
+
+    kept = _WAKE_PHRASES
+    if kept is not None and kept[1] is messages.wake_phrases and time.monotonic() - kept[0] < 60.0:
+        return kept[2]
+    phrases = await messages.wake_phrases()
+    _WAKE_PHRASES = (time.monotonic(), messages.wake_phrases, phrases)
+    return phrases
+
+
+async def _sayable(text: str) -> str:
+    """``text`` from the Q&A model as it may be spoken: a remote model's
+    words never hold a wake phrase, which another room's speaker could hear
+    and take for a person."""
+    if not text.strip() or not model_place.is_remote("qa"):
+        return text
+    from domovoi.friend_houses import messages
+
+    lead = text[: len(text) - len(text.lstrip())]
+    try:
+        return lead + messages.speakable(text, await _wake_phrases())
+    except Exception as e:  # noqa: BLE001 — never said unfiltered
+        log.warning("couldn't take wake phrases out of an answer: %s", type(e).__name__)
+        return ""
+
+
 #: The longest answer a room is given (a few minutes of speech), whatever
 #: the model server sends.
 VOICE_REPLY_CHARS = 4000
@@ -1726,6 +1764,9 @@ class RealOllamaClient:
         only raises once iterated, so ``stream_qa`` carries its own
         first-chunk retry.
         """
+        refused = model_place.offline_refusal("qa", kwargs.get("model"))
+        if refused is not None:
+            raise OllamaChatError(None, refused)
         keep_alive = self._keep_alive_for(kwargs.get("model"))
         if not self._send_keep_alive or keep_alive is None:
             return await self._client.chat(**kwargs)
@@ -1823,9 +1864,30 @@ class RealOllamaClient:
             messages=self._build_messages(transcript, system_prompt, history),
             stream=False,
         )
-        return self._chunk_content(response).strip()
+        return (await _sayable(self._chunk_content(response))).strip()
 
     async def stream_qa(
+        self,
+        transcript: str,
+        system_prompt: str | None = None,
+        history: list[dict[str, str]] | None = None,
+    ) -> AsyncIterator[str]:
+        stream = self._stream_qa_as_written(transcript, system_prompt, history)
+        if not model_place.is_remote("qa"):
+            async for delta in stream:
+                yield delta
+            return
+        # A remote model's words are spoken a whole sentence at a time, so a
+        # wake phrase can be taken out of it first.
+        held = ""
+        async for delta in stream:
+            *done, held = re.split(r"(?<=[.!?])(?=\s)", held + delta)
+            for sentence in done:
+                yield await _sayable(sentence)
+        if held:
+            yield await _sayable(held)
+
+    async def _stream_qa_as_written(
         self,
         transcript: str,
         system_prompt: str | None = None,
@@ -1936,7 +1998,7 @@ class RealOllamaClient:
                         answer="", needs_verification=False, unreachable=True,
                     )
                 continue
-            raw = self._chunk_content(response)
+            raw = await _sayable(self._chunk_content(response))
             text, problem = _clean_spoken_answer(raw[:VOICE_REPLY_CHARS])
             if problem is None:
                 break

@@ -51,6 +51,8 @@ Core-internal.
 
 from __future__ import annotations
 
+import asyncio
+
 import base64
 import io
 import json
@@ -378,7 +380,7 @@ async def ollama_vision(jpeg: bytes) -> str:
     model = vision_model()
     if not model:
         raise Skip(CODE_VISION_MISSING)
-    if not vision_is_local(model):
+    if not await asyncio.to_thread(vision_is_local, model):
         raise Skip(CODE_VISION_NOT_LOCAL)
     msgs = [{"role": "user", "content": PHOTO_PROMPT, "images": [base64.b64encode(jpeg).decode("ascii")]}]
     out: list[str] = []
@@ -497,7 +499,7 @@ class PhotoCaptionAnalyser:
         if not ai_on or not model:
             return 0
         # Skipped because the server was elsewhere: tried again once it is home.
-        home = CODE_VISION_NOT_LOCAL if vision_is_local(model) else "ai-off"
+        home = CODE_VISION_NOT_LOCAL if await asyncio.to_thread(vision_is_local, model) else "ai-off"
         ids = [int(r[0]) for r in (await s.execute(text(
             "SELECT st.item_id FROM media_item_stages st JOIN media_items m ON m.id = st.item_id "
             "WHERE st.analyser = :a AND m.kind = 'image' AND ("

@@ -23,6 +23,7 @@ Ollama can't say, the model counts as remote.
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import socket
 import threading
@@ -40,8 +41,17 @@ _NONLOCAL_BIND = "/proc/sys/net/ipv4/ip_nonlocal_bind"
 _KNOWN_SEC = 60.0
 #: And how long "it couldn't say" does.
 _UNKNOWN_SEC = 5.0
-_PROBE_TIMEOUT_SEC = 1.5
-_said: dict[tuple[str, str], tuple[float, bool]] = {}
+#: One whole question to Ollama, and the longest answer read.
+_PROBE_TIMEOUT_SEC = 2.0
+_PROBE_MAX_BYTES = 2 * 1024 * 1024
+#: The oldest answer about another computer's model still acted on while it
+#: is asked again.
+_STALE_SEC = 300.0
+
+COMPUTER = "computer"
+HOME = "home"
+INTERNET = "internet"
+_said: dict[tuple[str, str], tuple[float, bool | None]] = {}
 _asking: set[tuple[str, str]] = set()
 #: What a container or VM calls the computer it runs on.
 _CONTAINER_NAMES = frozenset({"host.docker.internal", "host.lima.internal"})
@@ -99,12 +109,19 @@ def ask_ollama(url: str, model: str) -> bool | None:
     import httpx
 
     base = url if "://" in url else "http://" + url
+    deadline = time.monotonic() + _PROBE_TIMEOUT_SEC
     try:
         with httpx.Client(timeout=_PROBE_TIMEOUT_SEC, trust_env=False, follow_redirects=False) as client:
-            response = client.post(base.rstrip("/") + "/api/show", json={"model": model})
-        if response.status_code != 200:
-            return None
-        payload = response.json()
+            with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
+                               headers={"Accept-Encoding": "identity"}) as response:
+                if response.status_code != 200:
+                    return None
+                body = b""
+                for piece in response.iter_raw():
+                    body += piece
+                    if len(body) > _PROBE_MAX_BYTES or time.monotonic() > deadline:
+                        return None
+        payload = json.loads(body)
     except Exception as e:  # noqa: BLE001 — unknown
         log.debug("couldn't ask what %s is: %s", model, type(e).__name__)
         return None
@@ -113,9 +130,10 @@ def ask_ollama(url: str, model: str) -> bool | None:
     return bool(payload.get("remote_host") or payload.get("remote_model"))
 
 
-def _cloud_model(url: str, model: str) -> bool:
-    """Whether ``model`` on the Ollama at ``url`` runs elsewhere. Unknown
-    counts as elsewhere."""
+def _model_state(url: str, model: str, *, wait: bool) -> bool | None:
+    """Whether ``model`` on the Ollama at ``url`` runs elsewhere (a cloud
+    model): True, False, or None when that isn't known (yet). ``wait``: ask
+    now rather than answer None while another computer is asked."""
     if cloud_name(model):
         return True
     from domovoi.config import settings
@@ -124,25 +142,35 @@ def _cloud_model(url: str, model: str) -> bool:
         return False
     key = (url, model)
     hit = _said.get(key)
-    if hit is not None and hit[0] > time.monotonic():
+    now = time.monotonic()
+    if hit is not None and hit[0] > now:
         return hit[1]
     host = host_of(url)
-    if host is not None and this_computer(host):
+    if wait or (host is not None and this_computer(host)):
         return _refresh(url, model)  # this computer answers in milliseconds
-    # Another computer's Ollama is never waited for: what it last said
-    # stands (nothing yet: elsewhere) while it is asked again.
+    # Another computer's Ollama isn't waited for on a voice turn: what it
+    # said lately stands while it is asked again.
     if key not in _asking:
         _asking.add(key)
-        threading.Thread(target=_refresh, args=(url, model), daemon=True).start()
-    return True if hit is None else hit[1]
+        try:
+            threading.Thread(target=_refresh, args=(url, model), daemon=True).start()
+        except RuntimeError:
+            _asking.discard(key)
+    if hit is None or now - hit[0] > _STALE_SEC:
+        return None
+    return hit[1]
 
 
-def _refresh(url: str, model: str) -> bool:
+def _cloud_model(url: str, model: str) -> bool:
+    """:func:`_model_state` with unknown counted as elsewhere."""
+    return _model_state(url, model, wait=False) is not False
+
+
+def _refresh(url: str, model: str) -> bool | None:
     try:
         answer = ask_ollama(url or "http://localhost:11434", model)
-        cloud = True if answer is None else answer
-        _said[(url, model)] = (time.monotonic() + (_UNKNOWN_SEC if answer is None else _KNOWN_SEC), cloud)
-        return cloud
+        _said[(url, model)] = (time.monotonic() + (_UNKNOWN_SEC if answer is None else _KNOWN_SEC), answer)
+        return answer
     finally:
         _asking.discard((url, model))
 
@@ -196,31 +224,149 @@ def agent_is_remote(model: object, endpoint: object) -> bool:
     return _cloud_model(url, name)
 
 
-def library_ok(role: str, model: str | None = None) -> bool:
-    """Whether the library, scans and what is in them may go to ``role``'s
-    model. Blocks on DNS for another kind of server."""
-    if role != "chat_voice" and llm_endpoint.active():
+def placement(role: str, model: str | None = None, *, url: str | None = None,
+              wait: bool = True) -> str | None:
+    """Where what is sent to ``role``'s model ends up: :data:`COMPUTER`,
+    :data:`HOME`, :data:`INTERNET`, or None when it can't be told (which
+    every gate treats as the internet). ``url`` asks about an Ollama address
+    that isn't saved yet. Blocks on DNS, and with ``wait`` on Ollama."""
+    if role != "chat_voice" and url is None and llm_endpoint.active():
         if cloud_name(model or llm_endpoint.model(role)):
-            return False
+            return INTERNET
         host = host_of(llm_endpoint.current().url)
-        if not host or not egress.is_local_host(host):
-            return False
+        if not host:
+            return None
+        if not egress.is_local_host(host):
+            return INTERNET
         # A home-looking name can still answer with a public address.
         try:
-            return llm_endpoint.classify(host)[0] != llm_endpoint.INTERNET
+            where = llm_endpoint.classify(host)[0]
         except llm_endpoint.Refused:
-            return False
-    url, name = _ollama_role(role, model)
-    host = host_of(url)
-    if host is None or (host and not (this_computer(host) or egress.is_local_host(host))):
-        return False
-    if host and not this_computer(host):
-        # A home-looking name can still answer with a public address.
+            return INTERNET
+        return where
+    server, name = _ollama_role(role, model)
+    if url is not None:
+        server = url
+    host = host_of(server)
+    if host is None:
+        return None
+    here = not host or this_computer(host)
+    if not here:
+        if not egress.is_local_host(host):
+            return INTERNET
         try:
             if llm_endpoint.classify(host)[0] == llm_endpoint.INTERNET:
-                return False
+                return INTERNET
         except llm_endpoint.Refused as e:
             # A name nothing answers to (a container's) has nowhere to send to.
             if e.code != "unresolved":
-                return False
-    return not _cloud_model(url, name)
+                return INTERNET
+    cloud = _model_state(server, name, wait=wait)
+    if cloud is None:
+        return None
+    if cloud:
+        return INTERNET
+    return COMPUTER if here else HOME
+
+
+def library_state(role: str, model: str | None = None) -> bool | None:
+    """:func:`library_ok`, or None while it isn't known."""
+    where = placement(role, model)
+    return None if where is None else where != INTERNET
+
+
+def library_ok(role: str, model: str | None = None, *, wait: bool = True) -> bool:
+    """Whether the library, scans and what is in them may go to ``role``'s
+    model. Blocks on DNS, and with ``wait`` on Ollama."""
+    return placement(role, model, wait=wait) in (COMPUTER, HOME)
+
+
+INTERNET_OFF_LINE = (
+    "The AI model that is picked runs on the internet, or Domovoi can't tell that it doesn't, and "
+    "internet access is turned off. Pick a model that runs at home."
+)
+
+
+def offline_refusal(role: str, model: str | None = None, *, url: str | None = None) -> str | None:
+    """With internet access No, the plain reason an internet-placed model
+    isn't used; else None."""
+    if not egress.internet_turned_off():
+        return None
+    from domovoi.config import settings
+
+    if settings.use_stubs and not cloud_name(model or llm_endpoint.model(role)):
+        return None
+    where = placement(role, model, url=url, wait=False)
+    return None if where in (COMPUTER, HOME) else INTERNET_OFF_LINE
+
+
+def consent(model: str) -> dict[str, str]:
+    """What is agreed to before a model that runs on the internet is used."""
+    return {
+        "code": "model-internet",
+        "title": "Send your words out over the internet?",
+        "text": "\n\n".join([
+            f"The model {model} runs on the internet, not in your home (or Domovoi can't tell that it doesn't).",
+            "\u2022 What leaves this computer: what you say and type, with what Domovoi remembers about "
+            "whoever is asking, earlier messages in a chat you carry on, and the pictures, videos and "
+            "documents you ask about.",
+            "\u2022 Who gets it: the company that runs that model. They can read it and keep it, and "
+            "Domovoi can't take it back.",
+            "\u2022 What it can do: it decides when the house sets timers and reminders, changes your "
+            "lists and plays music. It can't start calls, announcements, or anything that listens.",
+        ]),
+    }
+
+
+def internet_models() -> list[dict[str, str]]:
+    """The jobs whose model runs on the internet now, for the notices."""
+    from domovoi.config import settings
+
+    roles = [("tool", "working out commands"), ("qa", "questions"), ("vision", "pictures")]
+    if getattr(settings, "chat_mode_enabled", False):
+        roles.append(("chat_voice", "chat voice mode"))
+    out = []
+    for role, label in roles:
+        if role == "chat_voice":
+            name = str(settings.letta_model or "").removeprefix("ollama/")
+        else:
+            name = llm_endpoint.model(role)
+        if name and placement(role) == INTERNET:
+            out.append({"role": label, "model": name})
+    return out
+
+
+def config_consent(changes: dict, confirmed: bool) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """For a settings save: (fields refused with why, the agreements still
+    needed) for any model or Ollama address that would newly send words to
+    the internet. Blocks."""
+    from domovoi.config import settings
+
+    fields = {"ollama_model": "qa", "ollama_tool_model": "tool", "ollama_vision_model": "vision"}
+    new_url = changes.get("ollama_url")
+    url = str(new_url) if new_url is not None else None
+    refused: dict[str, str] = {}
+    needed: list[dict[str, str]] = []
+    if llm_endpoint.active():
+        return refused, needed  # these don't apply while another server answers
+    for field_name, role in fields.items():
+        if field_name not in changes and url is None:
+            continue
+        name = str(changes.get(field_name, getattr(settings, field_name)) or "").strip()
+        if not name:
+            continue
+        server = url if url is not None else str(settings.ollama_url or "")
+        if name == getattr(settings, field_name) and server == settings.ollama_url:
+            continue
+        where = placement(role, name, url=server)
+        if where in (COMPUTER, HOME):
+            continue
+        key = field_name if field_name in changes else "ollama_url"
+        if egress.internet_turned_off():
+            refused[key] = INTERNET_OFF_LINE
+        elif not confirmed:
+            refused[key] = (f"{name} runs on the internet. Domovoi asks before using it: "
+                            "choose it on the dashboard and agree to what it says.")
+            if not any(c["model"] == name for c in needed):
+                needed.append({**consent(name), "model": name})
+    return refused, needed

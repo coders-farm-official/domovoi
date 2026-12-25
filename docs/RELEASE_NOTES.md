@@ -21,7 +21,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   on this computer, elsewhere in the house or on the internet: Settings →
   Chat & AI → Models → **Where the AI runs**. Type the address and key, test
   it, pick the models, save. What you say and type then goes to that server,
-  and the page says so first. Nothing changes unless you do this. A model on
+  and the page says so first. Nothing changes unless you do this. An Ollama
+  cloud model counts as the internet too: Domovoi asks before using one, and
+  refuses it if your internet answer is No. A model on
   another server (or an Ollama on another computer) can only start simple
   things: timers, reminders, lists, the time, sums, the calendar, headlines
   and music. Say the usual phrases for everything else. If you already use an

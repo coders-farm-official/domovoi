@@ -120,13 +120,16 @@ async def get_state() -> dict[str, Any]:
         places_state = await geocode.read_state(s)
         libraries = await _libraries(s)
     est = estimate(prog["photos"]["left"], prog["videos"]["left"], prog["benchmark"])
-    home = await asyncio.to_thread(
-        lambda: model_place.library_ok("vision") and model_place.library_ok("qa"))
+    states = await asyncio.to_thread(
+        lambda: (model_place.library_state("vision"), model_place.library_state("qa")))
     return {
         # Said on the card: what the chosen model server is not given.
-        "not_sent": None if home else (
+        "not_sent": None if all(states) else (
             "The AI model you chose isn't one in your home, so Domovoi doesn't send it your "
             "photos or videos: picture descriptions and video summaries are skipped."
+        ) if False in states else (
+            "Domovoi is still checking where the AI model runs. Picture descriptions and video "
+            "summaries wait until it knows."
         ),
         "settings": {k: sw[k] for k in ("enabled", "faces", "places", "paused", "run_now",
                                         "frame_cap_mode", "frame_cap")},

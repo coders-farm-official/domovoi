@@ -314,16 +314,32 @@ async def test_a_remote_model_writes_nothing_for_every_room_and_guesses_no_song(
 _MAY = {
     "domovoi/model_place.py": "the answer itself",
     "domovoi/llm_endpoint.py": "where the other server's address may point (the internet rules)",
-    "domovoi/internet_profile.py": "warns under internet: No about a server off this network",
+    "domovoi/internet_profile.py": "warns under internet: No about an address off this network",
     "web/backend/api/models.py": "which model registry a download may use",
     "domovoi/egress.py": "the internet gate",
+    "domovoi/net_safety.py": "outbound fetch rules",
+    "domovoi/model_slots.py": "whether a local Ollama may be restarted (no words are sent)",
+    "domovoi/ai_features.py": "which requests AI-off refuses (no words are sent)",
+    "domovoi/clients/whisper_remote.py": "the speech server, not a language model",
+    "domovoi/relay_queue.py": "the relay, not a language model",
+    "domovoi/plugins_runtime/git_source.py": "plugin downloads",
+    "domovoi/plugins_runtime/update_check.py": "plugin downloads",
+    "domovoi/ai_memory.py": "how much memory AI needs here (no words are sent)",
 }
-_CHECKS = re.compile(r"""-cloud["']|["']:cloud|this_computer\(|is_local_host\(|server_is_home""")
+#: Ways of judging "is it a cloud model?" or "is that server here?" by hand:
+#: refused anywhere.
+_ANYWHERE = (r"""-cloud["']|["']:cloud|["']cloud["'] in |endswith\(\(?["']cloud|this_computer\("""
+             r"""|is_local_host\(|server_is_home|llm_endpoint\.classify\(""")
+#: And in a file that talks to a language model (elsewhere these are about
+#: who is calling, not where words go).
+_NEAR_A_MODEL = (r"""\.is_loopback|startswith\(["']https?://(?:127|localhost)|hostname in [(\[{]""")
+_CHECKS = re.compile(_ANYWHERE + "|" + _NEAR_A_MODEL)
+_TALKS = re.compile(r"settings\.(?:ollama_|letta_|llm_)|llm_endpoint|clients\.ollama|get_ollama_client")
 
 
 def test_no_other_gate_reads_an_address_or_a_model_name_itself() -> None:
     """A gate that judges "is it local?" its own way is how scans reached a
-    cloud model. Every file that talks to a language model asks model_place."""
+    cloud model. Everything asks model_place."""
     files = [p for base in ("domovoi", "web/backend") for p in (ROOT / base).rglob("*.py")
              if "tests" not in p.parts]
     hits = []
@@ -332,9 +348,16 @@ def test_no_other_gate_reads_an_address_or_a_model_name_itself() -> None:
         if rel in _MAY:
             continue
         code = path.read_text(encoding="utf-8")
-        talks = re.search(r"llm_endpoint|clients\.ollama|clients import [^\n]*ollama|model_place|letta", code)
+        checks = _CHECKS if _TALKS.search(code) else re.compile(_ANYWHERE)
         for i, line in enumerate(code.splitlines(), 1):
-            text = line.split("#", 1)[0]
-            if "server_is_home" in text or (talks and _CHECKS.search(text)):
+            if checks.search(line.split("#", 1)[0]):
                 hits.append(f"{rel}:{i}: {line.strip()}")
     assert hits == []
+
+
+@pytest.mark.parametrize("line", [
+    'if name.endswith(("-cloud", ":cloud")):', 'if "cloud" in model:', 'if url.startswith("http://127."):',
+    "if parts.hostname in (\"localhost\",):", "if address.is_loopback:", "llm_endpoint.classify(host)",
+])
+def test_the_guard_sees_these_spellings(line) -> None:
+    assert _CHECKS.search(line)

@@ -385,6 +385,8 @@ def _same_ollama_model(a: str | None, b: str | None) -> bool:
 
 
 class SetActiveBody(BaseModel):
+    # Agreed that the model runs on the internet.
+    confirm_internet_model: bool = False
     role: str
     model: str = Field(..., min_length=1, max_length=200)
     # STT only: the Whisper compute type the chosen catalog row runs at
@@ -448,9 +450,12 @@ async def set_active(body: SetActiveBody, request: Request):
     changes: dict[str, str] = {field: body.model}
     if body.compute_type is not None:
         changes["whisper_compute_type"] = body.compute_type
+    sent: dict[str, Any] = {"changes": changes}
+    if body.confirm_internet_model:
+        sent["confirm_internet_model"] = True
     status, payload = await post_admin(
         "/v1/admin/config",
-        {"changes": changes},
+        sent,
         headers=auth_forward_headers(request),
     )
     return bridge_response(status, payload)

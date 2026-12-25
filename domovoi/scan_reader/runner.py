@@ -171,8 +171,9 @@ OcrFn = Callable[..., Awaitable[ocr.PageOcr]]
 
 def vision_allowed() -> bool:
     """The picture model may be asked: AI features on and a vision model set."""
+    # Without waiting: a voice turn asks this.
     return (not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
-            and model_place.library_ok("vision"))
+            and model_place.library_ok("vision", wait=False))
 
 
 def can_read() -> bool:
@@ -552,7 +553,7 @@ class Runner(VoiceFirst):
         if not gate:
             return False  # the background read asks the picture model, after the turn
         said = ""
-        if vision_allowed():
+        if await asyncio.to_thread(vision_allowed):
             try:
                 jpeg = await asyncio.to_thread(pages.vision_jpeg, png)
                 said = await self.model_step(job, lambda: self.vision.transcribe(jpeg))
