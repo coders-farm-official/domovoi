@@ -136,7 +136,10 @@ public enum CallNotices {
         case "no_answer": return "nobody answered"
         case "caller_cancelled": return "the caller hung up before an answer"
         case "calls_off": return "calls were switched off"
-        case "closed": return DropInStrings.connectionLost
+        // `DropInStrings.connectionLost` ("connection lost") was retired on
+        // main for Android's cut-off sentence; the room's own lower-case
+        // `closed` keeps its words here.
+        case "closed": return "connection lost"
         case "failed": return "the call dropped"
         default: return "the call stopped unexpectedly"
         }
