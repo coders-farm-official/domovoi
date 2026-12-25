@@ -49,6 +49,15 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   playing, with the room's lyrics timed to what you hear. **Leave** stops it here only. Previous, pause and next in the bar
   act on the room, as on the phones. It's for paired browsers, not guests,
   and isn't offered on a dashboard opened over https.
+* **Listening along holds up better.** <!-- manual: none (fixes; nothing new to do) -->
+  Another device can no longer put your browser on a room's listener list, or
+  take it off, on a dashboard opened at the house's own address (a phone app
+  is still taken at its word, as before). Joining
+  just as a room stops or hands its music on now says so, in place of silence.
+  A dashboard tab in the background stays on, closing it leaves at once, and
+  after the computer sleeps nothing sounds until the house says it is still
+  playing. Choosing **Listen along** right after **This browser** no longer
+  drops it, and adding a song to an empty queue no longer ends it.
 * **A room can't get stuck "speaking" any more.** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
   If an answer or an announcement broke off part-way, a satellite could stay
   on "speaking" and stop hearing its wake word until it reconnected. The
