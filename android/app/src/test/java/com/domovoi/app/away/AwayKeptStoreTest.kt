@@ -255,6 +255,47 @@ class AwayKeptStoreTest {
         assertTrue(store().forHouse("http://a:6369").isEmpty())
     }
 
+    @Test fun aDeleteStillQueuedWhenTheAppIsKilledIsNotUndone() {
+        val s = store()
+        s.keep(msg("a1"), byteArrayOf(1, 2, 3))
+        s.keep(msg("a2"))
+        s.markDeleted("a1")
+        // Killed before remove() ran.
+        assertEquals(listOf("a2"), store().forHouse("http://a:6369").map { it.clientId })
+        assertEquals(listOf("a2"), store().forHouse("http://a:6369").map { it.clientId })
+        assertFalse(dir.listFiles().orEmpty().any { it.name.startsWith("gone-") || it.name == "pic-a1" })
+    }
+
+    @Test fun aDeleteTappedBeforeTheSaveRanStillHoldsAcrossAKill() {
+        val s = store()
+        s.keep(msg("a2"))
+        s.markDeleted("a1")
+        s.keep(msg("a1")) // the queued save, then killed before the queued remove
+        assertEquals(listOf("a2"), store().forHouse("http://a:6369").map { it.clientId })
+    }
+
+    @Test fun aDoneDeleteLeavesNoMarker() {
+        val s = store()
+        s.keep(msg("a1"))
+        s.markDeleted("a1")
+        assertTrue(s.remove("a1"))
+        s.markDeleted("never-kept")
+        assertTrue(s.remove("never-kept"))
+        assertFalse(dir.listFiles().orEmpty().any { it.name.startsWith("gone-") })
+    }
+
+    @Test fun aWipeWithNothingToDropDoesNotLaterDeleteANewerMarker() {
+        val s = store()
+        s.keep(msg("b1", house = "http://b:6369"))
+        s.forget("http://a:6369")
+        // The next wipe of that house has made its marker and not yet run.
+        val name = "wipe-" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest("http://a:6369".toByteArray()).joinToString("") { "%02x".format(it) }
+        val marker = File(dir, name).apply { createNewFile() }
+        s.keep(msg("b2", house = "http://b:6369"))
+        assertTrue(marker.exists())
+    }
+
     @Test fun aMessageWhoseWrittenMarkCouldNotBeSavedStillSaysItMayHaveBeenSent() {
         val s = store()
         s.keep(msg("a1"))
@@ -264,6 +305,63 @@ class AwayKeptStoreTest {
         sealer.broken = false
         // The app is killed before anything is written again.
         assertEquals(clock, store().forHouse("http://a:6369").single().writtenAt)
+    }
+
+    /** The tap's part of a save, and nothing of the queued part: the app is
+     *  killed in between. */
+    private fun tapAndDie(m: KeptMessage, hadPicture: Boolean = false): AwayKeptStore {
+        val s = store()
+        s.prepareWriteAhead()
+        assertTrue(s.writeAhead(m, hadPicture, s.wipes(m.house)))
+        return s
+    }
+
+    @Test fun aNewMessageKilledBeforeItsQueuedSaveIsStillThere() {
+        tapAndDie(msg("a1", "the alarm code is nine"), hadPicture = true)
+        assertFalse(everyByte().contains("alarm"))
+        val m = store().forChat("http://a:6369", 7L).single()
+        assertEquals("the alarm code is nine", m.text)
+        assertNull(m.writtenAt)
+        assertTrue(m.pictureDropped)
+        // Now in the index, once, and the file written ahead is gone.
+        assertEquals(1, store().forHouse("http://a:6369").size)
+        assertFalse(dir.listFiles().orEmpty().any { it.name.startsWith("ahead-") })
+    }
+
+    @Test fun theQueuedSaveTakesOverAndKeepsThePicture() {
+        val s = tapAndDie(msg("a1"), hadPicture = true)
+        assertTrue(s.keep(msg("a1"), byteArrayOf(1, 2)))
+        assertFalse(dir.listFiles().orEmpty().any { it.name.startsWith("ahead-") })
+        val m = store().forHouse("http://a:6369").single()
+        assertTrue(m.picture)
+        assertFalse(m.pictureDropped)
+        assertNull(m.writtenAt)
+    }
+
+    @Test fun writtenAheadGoesWithADeleteAndAWipeAndAChangedIdentity() {
+        tapAndDie(msg("a1")).markDeleted("a1")
+        assertTrue(store().forHouse("http://a:6369").isEmpty())
+        tapAndDie(msg("a2")).forget("http://a:6369")
+        assertTrue(store().forHouse("http://a:6369").isEmpty())
+        tapAndDie(msg("a3"))
+        pins["http://a:6369"] = "someone else"
+        assertTrue(store().forHouse("http://a:6369").isEmpty())
+    }
+
+    @Test fun nothingIsWrittenAheadWithoutAKeyOrAfterAWipe() {
+        val s = store()
+        assertFalse(s.writeAhead(msg("a1"), false, 0))
+        s.prepareWriteAhead()
+        s.forget("http://a:6369")
+        assertFalse(s.writeAhead(msg("a1"), false, 0))
+    }
+
+    @Test fun aKeystoreThatDoesNotAnswerLeavesItForLater() {
+        tapAndDie(msg("a1"))
+        sealer.broken = true
+        assertTrue(store().forHouse("http://a:6369").isEmpty())
+        sealer.broken = false
+        assertNull(store().forHouse("http://a:6369").single().writtenAt)
     }
 
     @Test fun totalWordsAreBounded() {

@@ -176,7 +176,12 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
     val request by app.pendingChat.collectAsState()
     Column(Modifier.fillMaxSize()) {
         // Calls from away: a Call button per room, only where away calling can work.
-        if (away && server != null && !shared) AwayCallRooms()
+        if (away && server != null && !shared) {
+            // "This phone" picked by hand has no header Call button: Chat
+            // still hears a room's ring.
+            com.domovoi.app.calls.AwayCallWatch()
+            AwayCallRooms()
+        }
         Box(Modifier.weight(1f)) {
             ChatHome(
                 request = request,

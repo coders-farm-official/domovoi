@@ -52,6 +52,9 @@ log = logging.getLogger("satellite.pc")
 CONFIG_DIR = Path.home() / ".domovoi"
 #: Present while the person has muted this device; read at every start.
 MUTED_SIDECAR = CONFIG_DIR / "muted"
+#: A mute this soon after a quiet stream still reaches its turn (the longest
+#: a turn can go on capturing).
+QUIET_CLAIM_MUTABLE_SEC = 60.0
 #: The web dashboard's port on the core's host ("Open dashboard").
 DASHBOARD_PORT = 6369
 BOARD = "linux_pc"
@@ -319,12 +322,22 @@ class SpareDeviceEngine:
             already = bool(getattr(self, "_muted", False))
             self._muted = muted
             if muted and not already:
-                # A capture in progress ends with what it has; a call or a
-                # chat goes on without this side's audio.
-                end = getattr(self, "_end_capture", None)
-                if end is not None:
-                    end.set()
+                # A capture in progress is cancelled, never answered (the
+                # mic thread sees the count change, also after a quick
+                # unmute); a call or a chat goes on without this side's
+                # audio. What was heard and not yet sent is dropped.
+                self._mute_count = getattr(self, "_mute_count", 0) + 1
                 self._stop_mic()
+                if getattr(self, "raw_q", None) is not None:
+                    self._drain_mic()
+                self._wake_prefix = []
+                self._barge_prefix = []
+                # A wake heard in a call and not yet acted on, and audio
+                # streamed quietly for a turn that may still be running.
+                detected = getattr(self, "_call_wake_detected", None)
+                if detected is not None:
+                    detected.clear()
+                self._mute_quiet_claim()
             elif not muted and already:
                 if (self._voice_input_started and not self._voice_gate_closed
                         and self._input_stream is None):
@@ -336,6 +349,31 @@ class SpareDeviceEngine:
         if muted != already:
             log.info("microphone %s from this device", "muted" if muted else "unmuted")
         self._control_notify()
+
+    def _mute_quiet_claim(self) -> None:
+        last, self._last_quiet = getattr(self, "_last_quiet", None), None
+        now = time.monotonic()
+        if last is None or now - last[1] > QUIET_CLAIM_MUTABLE_SEC:
+            return
+        # Kept until the next `ready` too: offline, or on a socket that is
+        # already dead, the first send goes nowhere.
+        self._pending_mute = (last[0], now)
+        self._say_pending_mute()
+
+    def _say_pending_mute(self) -> None:
+        pending = getattr(self, "_pending_mute", None)
+        if pending is None or "capture_cancel" not in getattr(self, "_core_features", frozenset()):
+            return
+        self._emit_text({"type": "capture_cancel", "claim": pending[0], "reason": "muted"})
+
+    def _resend_pending_mute(self) -> None:
+        """Right after a `ready`: a late mute from the last
+        QUIET_CLAIM_MUTABLE_SEC goes once more (the server ignores a
+        repeat)."""
+        pending = getattr(self, "_pending_mute", None)
+        if pending is not None and time.monotonic() - pending[1] <= QUIET_CLAIM_MUTABLE_SEC:
+            self._say_pending_mute()
+        self._pending_mute = None
 
     # ── the control channel (satellite/control.py EngineApi) ──────────
 

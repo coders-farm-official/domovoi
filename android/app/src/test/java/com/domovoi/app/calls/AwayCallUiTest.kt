@@ -123,7 +123,10 @@ class AwayCallUiTest {
 
     @Test fun aLinkFailureIsSaidPlainly() {
         assertEquals("The call couldn't connect in time.", AwayCallText.linkFailed("timeout"))
-        assertEquals(AwayCallText.REASONS["no_direct_path"], AwayCallText.linkFailed("no_direct_path"))
+        // The phone's own link heard nothing: never "no address".
+        assertEquals(AwayCallText.NO_WAY_THROUGH, AwayCallText.linkFailed("no_direct_path"))
+        assertEquals(AwayCallText.NO_WAY_THROUGH, AwayCallText.ended("no_direct_path"))
+        assertEquals("The call didn't connect in time. Try again, or try from another network.", AwayCallText.ended("timeout"))
         assertEquals("The call couldn't connect.", AwayCallText.linkFailed("anything"))
     }
 }

@@ -1212,23 +1212,56 @@ const _castRefused = () => {
   e.castRefused = true;
   return e;
 };
-/* Where a room playing this queue has got to: from `index` on, the first
- * library item whose title is the room's now-playing title (`np` is the
- * room's /api/music/now-playing row), at the room's elapsed time when the
- * room is on that very item. Without a usable reading: `index`, from its top
+/* The queue row holding the song the room is on: `index` itself, else the
+ * first after it, else the last before it; -1 when no library row is it. By
+ * library id (`trackId`), by title only for a reading that names none. */
+const _roomRow = (queue, index, trackId, title) => {
+  const q = queue || [];
+  const from = Math.max(0, Math.min(index, q.length - 1));
+  const is = (it) => !!it && it.kind === 'library'
+    && (trackId != null ? it.trackId === trackId : !!title && it.title === title);
+  for (let i = from; i < q.length; i++) if (is(q[i])) return i;
+  for (let i = from - 1; i >= 0; i--) if (is(q[i])) return i;
+  return -1;
+};
+/* What the player shows while casting: the song the room's reading `np`
+ * names, so title, cover, times and the queue row are one song's. `at` is
+ * its row in this browser's copy of the queue, -1 when it has none (added
+ * in the room, by voice or another device): then the item is made from the
+ * reading. Null when there is no reading or the room names no song. */
+const _roomHeard = (queue, index, np) => {
+  const cur = (queue || [])[index] || null;
+  if (!cur || !np || (np.track_id == null && !np.title && !np.file)) return null;
+  // A station sent to the room is still that station: its stream's own
+  // words when it has some.
+  if (cur.kind !== 'library' && np.track_id == null && !np.other_stream) {
+    return { at: index, item: np.title ? { ...cur, title: np.title, artist: np.artist || cur.artist } : cur };
+  }
+  const at = _roomRow(queue, index, np.track_id, np.title);
+  if (at >= 0) return { at, item: queue[at] };
+  const id = np.track_id;
+  return { at: -1, item: {
+    uid: `room-${np.song_id ?? id ?? np.file}`, kind: id != null ? 'library' : 'room', trackId: id,
+    title: np.title || String(np.file || '').split(/[\\/]/).pop() || 'unknown',
+    artist: np.artist || '', album: np.album || '', src: id != null ? playerUrls.audio(id) : null,
+    coverUrl: id != null ? playerUrls.cover(id) : null,
+    durationSec: np.duration_sec, seekable: id != null || np.duration_sec != null,
+    // A library song added in the room can still be saved for offline.
+    cacheable: id != null, meta: {},
+  } };
+};
+/* Where a room playing this queue has got to: the row holding its
+ * now-playing song (`np` is the room's /api/music/now-playing row), at the
+ * room's elapsed time. Without a usable reading: `index`, from its top
  * (`known: false`). The Android app's CastPlanner.followRoom / handBack. */
 const _castFollowRoom = (queue, index, np) => {
   const q = queue || [];
   const from = Math.max(0, Math.min(index, q.length - 1));
   const title = np && np.song && np.song.title;
-  if (title) {
-    for (let i = from; i < q.length; i++) {
-      const it = q[i];
-      if (it && it.kind === 'library' && it.title === title) {
-        const sec = Number(np.elapsed_sec);
-        return { at: i, sec: Number.isFinite(sec) && sec > 0 ? sec : 0, known: true };
-      }
-    }
+  const at = np ? _roomRow(q, from, np.track_id ?? null, title) : -1;
+  if (at >= 0) {
+    const sec = Number(np.elapsed_sec);
+    return { at, sec: Number.isFinite(sec) && sec > 0 ? sec : 0, known: true };
   }
   return { at: from, sec: 0, known: false };
 };
@@ -1242,6 +1275,11 @@ const _roomControl = async (verb, roomId) => {
   if (r && r.ok === false) throw new Error(`${verb} didn't happen in ${roomId}`);
   return r;
 };
+// performance.now(), Date.now() only where there is none (the node
+// harnesses): lyrics.jsx reads the same clock back.
+const _roomClock = () => (typeof performance !== 'undefined' && performance && performance.now
+  ? performance.now() : Date.now());
+
 const PlaybackContext = React.createContext({
   available: false,
   queue: [], index: -1, current: null, status: 'stopped',
@@ -1298,8 +1336,12 @@ const PlaybackProvider = ({ children }) => {
   const [queue, setQueue] = React.useState([]);
   const [index, setIndex] = React.useState(-1);
   const [status, setStatus] = React.useState('stopped'); // playing|paused|loading|stopped
-  const [positionSec, setPositionSec] = React.useState(0);
-  const [durationSec, setDurationSec] = React.useState(0);
+  // Where the song is and how long it is, with the queue item (`uid`) the
+  // numbers were read for. Shown only for that item: the title changes the
+  // moment the index does, the new file's length arrives later.
+  const [times, setTimes] = React.useState({ uid: null, pos: 0, dur: 0 });
+  const readTimes = (uid, pos, dur) => setTimes((t) => (
+    t.uid === uid && t.pos === pos && t.dur === dur ? t : { uid, pos, dur }));
   const [buffered, setBuffered] = React.useState(0);
   const [volume, setVolumeState] = React.useState(() => {
     try { return _playerStartVolume(localStorage.getItem('domovoi-player-volume')); }
@@ -1441,6 +1483,38 @@ const PlaybackProvider = ({ children }) => {
   // the room's song id, state, elapsed and length, and when it was read
   // (performance.now(), so a view can carry the position forward).
   const [remoteNp, setRemoteNp] = React.useState(null);
+  // Room readings are numbered as they are asked for: one asked before the
+  // newest applied (or before a row was picked) is dropped.
+  const roomReadRef = React.useRef({ asked: 0, applied: 0 });
+  const rereadRoomRef = React.useRef(() => {});
+  // A button for the room: readings asked before the press, or before the
+  // room had done it, are not shown; then it is read once at once.
+  const dropRoomReads = () => { roomReadRef.current.applied = roomReadRef.current.asked; };
+  const rereadRoom = React.useCallback((roomId) => {
+    if (targetRef.current.kind !== 'room' || targetRef.current.roomId !== roomId) return;
+    dropRoomReads();
+    rereadRoomRef.current();
+  }, []);
+  const roomDid = (verb, roomId) => {
+    dropRoomReads();
+    apiPost(`/api/music/${verb}/${encodeURIComponent(roomId)}`).then(() => rereadRoom(roomId)).catch(() => {});
+  };
+  const stationRef = React.useRef(null);        // { uid, file }: a cast station's stream
+  // While casting, everything shown is the song in the room's reading.
+  const roomNp = target.kind === 'room' && remoteNp && remoteNp.room_id === target.roomId ? remoteNp : null;
+  const heard = target.kind === 'room' ? _roomHeard(queue, index, roomNp) : null;
+  const shown = heard ? heard.item : current;
+  const playingIndex = heard ? heard.at : index;
+  const timesAreCurrent = !!current && times.uid === current.uid;
+  const positionSec = target.kind === 'room' ? (roomNp ? roomNp.elapsed_sec : 0)
+    : (timesAreCurrent ? times.pos : 0);
+  const durationSec = target.kind === 'room' ? (roomNp && roomNp.duration_sec) || 0
+    : (timesAreCurrent ? times.dur : 0);
+  // The stored row follows the room, so the hand-back, "play next" and the
+  // queue work from the song it is on.
+  React.useEffect(() => {
+    if (heard && heard.at >= 0 && heard.at !== index) setIndex(heard.at);
+  }, [heard ? heard.at : null, index]); // eslint-disable-line
   const heldRef = React.useRef(null);           // { uid, sec }: where this browser stopped to cast
   const lastPosSaveRef = React.useRef(0);      // throttle spoken-audio position saves
   const sleepEndOfChapterRef = React.useRef(false);
@@ -1553,6 +1627,7 @@ const PlaybackProvider = ({ children }) => {
     if (!g || !item) return;
     if (g.ctx.state === 'suspended') { try { await g.ctx.resume(); } catch {} }
     const el = activeEl();
+    el.queueUid = item.uid;
     // Prefer an offline-cached blob when present (Cache Storage / SW serves it).
     el.src = item.src;
     el.playbackRate = playbackRate;
@@ -1600,6 +1675,7 @@ const PlaybackProvider = ({ children }) => {
     if (crossfade && crossfadeSec > 0) {
       const other = g.active ^ 1;
       const el = g.els[other];
+      el.queueUid = nextItem.uid;
       if (el.src !== nextItem.src) { el.src = nextItem.src; }
       el.playbackRate = playbackRate;
       el.currentTime = 0;
@@ -1622,6 +1698,7 @@ const PlaybackProvider = ({ children }) => {
       const other = g.active ^ 1;
       const el = g.els[other];
       if (el.src === nextItem.src && el.readyState >= 2) {
+        el.queueUid = nextItem.uid;
         g.gains[other].gain.value = 1;
         g.gains[g.active].gain.value = 0;
         el.currentTime = 0;
@@ -1749,8 +1826,9 @@ const PlaybackProvider = ({ children }) => {
       if (g && target.kind === 'browser') {
         const el = g.els[g.active];
         if (el) {
-          setPositionSec(el.currentTime || 0);
-          if (el.duration && Number.isFinite(el.duration)) setDurationSec(el.duration);
+          // No length yet (or a stream): none, never the last song's.
+          readTimes(el.queueUid, el.currentTime || 0,
+            el.duration && Number.isFinite(el.duration) ? el.duration : 0);
           // Spoken-audio: throttled resume-position save + end-of-chapter stop.
           const it = queueRef.current[indexRef.current];
           if (status === 'playing' && it && it.meta && it.meta.itemType) {
@@ -1796,10 +1874,11 @@ const PlaybackProvider = ({ children }) => {
     if (!g || !item) return;
     const el = activeEl();
     try { el.pause(); } catch {}
+    el.queueUid = item.uid;
     el.src = item.src;
     el.playbackRate = playbackRate;
     if (sec > 0 && item.seekable) { try { el.currentTime = sec; } catch {} }
-    setPositionSec(sec > 0 ? sec : 0);
+    readTimes(item.uid, sec > 0 ? sec : 0, 0);
     setStatus('paused');
     updateMediaSession(item);
   }, [buildGraph, playbackRate]);
@@ -2171,6 +2250,17 @@ const PlaybackProvider = ({ children }) => {
         return;
       }
       setIndex(i);
+      const it = queueRef.current[i];
+      roomReadRef.current.applied = roomReadRef.current.asked;
+      stationRef.current = null;
+      if (it) {
+        setRemoteNp((old) => ({
+          ...(old || {}), room_id: t.roomId, state: 'play', track_id: it.kind === 'library' ? it.trackId : null,
+          song_id: null, title: it.title, artist: it.artist, album: it.album, file: null, other_stream: false,
+          elapsed_sec: 0, duration_sec: it.durationSec || null, readAt: _roomClock(),
+        }));
+      }
+      rereadRoomRef.current();
     });
     castChainRef.current = run.catch(() => {});
     run.catch((e) => console.warn('re-cast to room failed', e));
@@ -2178,23 +2268,23 @@ const PlaybackProvider = ({ children }) => {
 
   function play() {
     if (listenCtl.active()) return;
-    if (target.kind === 'room') { apiPost(`/api/music/resume/${encodeURIComponent(target.roomId)}`).catch(() => {}); return; }
+    if (target.kind === 'room') { roomDid('resume', target.roomId); return; }
     const el = activeEl();
     if (el) { el.play().then(() => setStatus('playing')).catch(() => {}); }
     else if (current) loadAndPlay(current);
   }
   function pause() {
-    if (target.kind === 'room') { apiPost(`/api/music/pause/${encodeURIComponent(target.roomId)}`).catch(() => {}); return; }
+    if (target.kind === 'room') { roomDid('pause', target.roomId); return; }
     const el = activeEl();
     if (el) { el.pause(); setStatus('paused'); saveSpokenPosition(true); }
   }
   function stop() {
-    if (target.kind === 'room') { apiPost(`/api/music/stop/${encodeURIComponent(target.roomId)}`).catch(() => {}); setStatus('stopped'); return; }
+    if (target.kind === 'room') { roomDid('stop', target.roomId); setStatus('stopped'); return; }
     const g = graphRef.current;
     if (g) g.els.forEach((el) => { try { el.pause(); } catch {} });
     ListenLog.close();
     setStatus('stopped');
-    setPositionSec(0);
+    setTimes((t) => (t.pos === 0 ? t : { ...t, pos: 0 }));
   }
   /* The bar's "Stop and close": the spoken-audio resume position is saved
    * first (before anything is paused or cleared), a cast room is really
@@ -2212,14 +2302,14 @@ const PlaybackProvider = ({ children }) => {
       try { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; } catch {}
     }
   };
-  const toggle = () => { (status === 'playing') ? pause() : play(); };
+  const toggle = () => { (status === 'playing' || status === 'loading') ? pause() : play(); };
 
   const next = React.useCallback(() => {
     if (listenCtl.active()) return;
     // While casting: the room's next song. The core follows the queue the
     // room was cast (since 2026-10-01; before, skip swapped it for one
     // random library track).
-    if (target.kind === 'room') { apiPost(`/api/music/skip/${encodeURIComponent(target.roomId)}`).catch(() => {}); return; }
+    if (target.kind === 'room') { roomDid('skip', target.roomId); return; }
     ListenLog.skip();
     const ni = index + 1;
     if (ni < queue.length) advanceTo(ni, { crossfade: false });
@@ -2234,7 +2324,7 @@ const PlaybackProvider = ({ children }) => {
     // previoustrack all land here. It used to post skip — previous moved the
     // room FORWARD — and then did nothing while there was no previous
     // route. Same as the Android app (PlayerController.prev).
-    if (target.kind === 'room') { apiPost(`/api/music/previous/${encodeURIComponent(target.roomId)}`).catch(() => {}); return; }
+    if (target.kind === 'room') { roomDid('previous', target.roomId); return; }
     // Restart current if >3s in, else go to previous.
     const el = activeEl();
     if (el && el.currentTime > 3) { el.currentTime = 0; return; }
@@ -2248,7 +2338,8 @@ const PlaybackProvider = ({ children }) => {
     const el = activeEl();
     if (el && Number.isFinite(el.duration)) {
       el.currentTime = Math.max(0, Math.min(sec, el.duration));
-      setPositionSec(el.currentTime);
+      const at = el.currentTime;
+      setTimes((t) => ({ ...t, pos: at }));
     }
   }, [current, target]);
   const seekBy = React.useCallback((delta) => { seek(positionSec + delta); }, [seek, positionSec]);
@@ -2319,6 +2410,10 @@ const PlaybackProvider = ({ children }) => {
       });
     } catch {}
   };
+  // While casting, the OS media controls name the room's song too.
+  React.useEffect(() => {
+    if (target.kind === 'room' && shown) updateMediaSession(shown);
+  }, [target.kind, shown ? shown.uid : null, shown ? shown.title : null]); // eslint-disable-line
   React.useEffect(() => {
     if (!('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
@@ -2610,6 +2705,10 @@ const PlaybackProvider = ({ children }) => {
       moveTarget({ kind: 'browser' });
       // The cast's Up next session stays with its room.
       dropUpNext();
+      // The queue's row followed the room's song: this browser's player
+      // holds that row too, waiting, not the song it was cast from.
+      const row = queueRef.current[indexRef.current];
+      if (row && row.src) cueAt(row, 0);
     }
     // Set for this browser's own song, which is not what plays now.
     if (sleepEndOfTrackRef.current || sleepEndOfChapterRef.current) cancelSleep();
@@ -2636,31 +2735,53 @@ const PlaybackProvider = ({ children }) => {
     // another room) is dropped: it would mark this browser paused while it
     // plays, or hand the next cast the old room's place.
     let live = true;
+    stationRef.current = null;
     const poll = async () => {
+      const asked = ++roomReadRef.current.asked;
       try {
         const all = await apiGet('/api/music/now-playing');
         const np = (all || []).find((r) => r.room_id === target.roomId);
-        if (np && live) {
+        if (np && live && asked > roomReadRef.current.applied) {
+          roomReadRef.current.applied = asked;
+          const before = remoteNpRef.current;
           remoteNpRef.current = np;
+          const song = np.song || {};
+          const q = queueRef.current;
+          const i = indexRef.current;
+          // The same song queued twice in a row: a new entry in the room is
+          // the second one.
+          if (before && before.song_id != null && np.song_id != null && before.song_id !== np.song_id
+              && np.track_id != null && q[i] && q[i + 1]
+              && q[i].trackId === np.track_id && q[i + 1].trackId === np.track_id) setIndex(i + 1);
+          const cur = q[i];
+          let otherStream = false;
+          if (cur && cur.kind !== 'library' && np.track_id == null && song.file) {
+            const first = stationRef.current;
+            if (!first || first.uid !== cur.uid) stationRef.current = { uid: cur.uid, file: song.file };
+            else otherStream = first.file !== song.file;
+          }
           setStatus(np.state === 'play' ? 'playing' : np.state === 'pause' ? 'paused' : 'stopped');
-          setPositionSec(np.elapsed_sec || 0);
-          setDurationSec(np.song?.duration_sec || 0);
           setRemoteNp({
             room_id: np.room_id, track_id: np.track_id ?? null, state: np.state,
+            song_id: np.song_id ?? null, title: song.title || null, artist: song.artist || null,
+            album: song.album || null, file: song.file || null, other_stream: otherStream,
             elapsed_sec: Number(np.elapsed_sec) || 0,
-            duration_sec: (np.song && np.song.duration_sec) || null,
-            // performance.now() — Date.now() only where there is none (the
-            // node harnesses): lyrics.jsx reads the same clock back.
-            readAt: typeof performance !== 'undefined' && performance && performance.now
-              ? performance.now() : Date.now(),
+            duration_sec: song.duration_sec || null,
+            readAt: _roomClock(),
           });
         }
       } catch {}
     };
+    rereadRoomRef.current = poll;
     poll();
     remotePollRef.current = setInterval(poll, 2000);
+    // A change made by voice or from another device: read now, not in 2 s.
+    const off = typeof stateBus !== 'undefined' && stateBus.subscribe
+      ? stateBus.subscribe((ev) => { if (ev && ev.type === 'music.now_playing.changed') poll(); }) : null;
     return () => {
       live = false;
+      rereadRoomRef.current = () => {};
+      if (off) off();
       if (remotePollRef.current) { clearInterval(remotePollRef.current); remotePollRef.current = null; }
     };
   }, [target]);
@@ -2687,7 +2808,7 @@ const PlaybackProvider = ({ children }) => {
 
   const value = {
     available: true,
-    queue, index, current, status,
+    queue, index, current: shown, playingIndex, status,
     positionSec, durationSec, buffered,
     volume, muted, eqBands, eqEnabled, playbackRate,
     target, remoteNp, sleepRemainingSec, recent, goneNotice,
@@ -2698,7 +2819,7 @@ const PlaybackProvider = ({ children }) => {
     setVolume, toggleMute,
     setEqBand, resetEq, setEqEnabled, setPlaybackRate,
     setSleep, cancelSleep,
-    castTo, getAnalyser,
+    castTo, rereadRoom, getAnalyser,
     offline: OfflineCache,
     // Listen along.
     listening, listenNotice, canListenTo, listenTo, stopListening,
@@ -2995,7 +3116,8 @@ const MiniPlayer = () => {
   const dur = p.durationSec || it.durationSec || 0;
   const pct = dur > 0 ? Math.min(100, (p.positionSec / dur) * 100) : 0;
   const remote = p.target.kind === 'room';
-  const playing = p.status === 'playing';
+  // A song still loading will play: the button stays Pause between songs.
+  const playing = p.status === 'playing' || p.status === 'loading';
 
   return (
     <>
@@ -3170,8 +3292,9 @@ const _mpTabSet = (v) => {
   try { sessionStorage.setItem(_MP_TAB_KEY, v); } catch { /* kept in memory */ }
 };
 
-/* Which panel shows. `here`: the tab picked for THIS song (it stays, even
- * Lyrics on a song with none found: the person asked to look). Else the
+/* Which panel shows. `here`: the tab the open sheet has settled on or was
+ * given by a tap (it stays through every song, even Lyrics on a song with
+ * none found: skipping a song moves nothing untouched). Else the
  * session's pick while it still applies — Hide and Queue always do, the
  * Equalizer while this browser plays (not casting), Lyrics while the song
  * has some (or they are still loading) — else the default: Lyrics when
@@ -3331,7 +3454,8 @@ const PlayerSheet = ({ p, closing = false, originRef, onClose, onClosed,
   const pct = dur > 0 ? Math.min(100, (p.positionSec / dur) * 100) : 0;
   const remote = p.target.kind === 'room';
   const playsOn = remote ? p.target.roomId : 'this browser';
-  const playing = p.status === 'playing';
+  // A song still loading will play: the button stays Pause between songs.
+  const playing = p.status === 'playing' || p.status === 'loading';
   const spoken = !!(it.meta && it.meta.itemType);
   const seekAt = (e) => {
     if (!it.seekable) return;
@@ -3351,18 +3475,23 @@ const PlayerSheet = ({ p, closing = false, originRef, onClose, onClosed,
   const lyricsFound = !!(lyrDoc && ((lyrDoc.status === 'synced' && Array.isArray(lyrDoc.lines) && lyrDoc.lines.length)
     || (lyrDoc.text && (lyrDoc.status === 'plain' || lyrDoc.status === 'synced'))));
   const eqTab = !remote && typeof EqPanel === 'function';
-  const songKey = remote && p.remoteNp ? `room:${p.remoteNp.track_id ?? ''}:${it.uid}` : it.uid;
-  const [here, setHere] = React.useState(() => (queueAsk ? { song: songKey, tab: 'queue' } : null));  // { song, tab }
+  // The tab this opening of the sheet holds: only a tap (or a "queue"
+  // link) moves it, never a change of song. The Android app does the same.
+  const [here, setHere] = React.useState(() => (queueAsk ? 'queue' : null));
   // A "queue" link (openQueueFor) while the sheet is open: to the Queue tab.
-  React.useEffect(() => { if (queueAsk) setHere({ song: songKey, tab: 'queue' }); }, [queueAsk]); // eslint-disable-line
+  React.useEffect(() => { if (queueAsk) setHere('queue'); }, [queueAsk]);
   const [picked, setPicked] = React.useState(_mpTabGet);
+  const lyricsLoading = !!(lyr && lyr.state === 'loading');
   const tab = playerSheetTab({
-    here: here && here.song === songKey ? here.tab : null, picked,
-    lyricsTab: lyrId != null, lyricsFound, lyricsLoading: !!(lyr && lyr.state === 'loading'), eqTab,
+    here, picked, lyricsTab: lyrId != null, lyricsFound, lyricsLoading, eqTab,
   });
+  // Settled once it is an answer: not while the first song's lyrics are
+  // still loading, nor before a cast room has been read.
+  const settled = !(lyricsLoading && tab === 'lyrics') && !(remote && !p.remoteNp);
+  React.useEffect(() => { if (here == null && settled) setHere(tab); }, [here, settled, tab]);
   const tabs = [lyrId != null && 'lyrics', eqTab && 'eq', 'queue', 'hide'].filter(Boolean);
   const pickTab = (t) => {
-    setHere({ song: songKey, tab: t });
+    setHere(t);
     setPicked(t);
     _mpTabSet(t);
   };
@@ -3525,8 +3654,13 @@ const CoverTile = ({ item, size = 44, radius = 'var(--r-sm)' }) => {
  * it. Memoised on the queue and its actions, which are stable between
  * frames, so the position ticker re-rendering the player doesn't
  * re-render every row. */
-const PlayerQueueRows = React.memo(function PlayerQueueRows({ queue, index, jumpTo, removeAt, moveItem, grip = true }) {
+const PlayerQueueRows = React.memo(function PlayerQueueRows({ queue, index, jumpTo, removeAt, moveItem, grip = true,
+                                                             playingAt = index }) {
   const dragFrom = React.useRef(null);
+  const playingRef = React.useRef(null);
+  const playing = queue[playingAt];
+  (typeof useQueueFollow === 'function' ? useQueueFollow : () => {})(
+    playingRef, playing ? playing.uid : null, playingAt, dragFrom);
   // Up next's picks still to come have their own section (PlayerUpNext).
   const shown = queue.filter((it, i) => !_upNextWaiting(it, i, index));
   const firstNext = queue.findIndex((it, i) => i > index && index >= 0 && !_upNextWaiting(it, i, index));
@@ -3543,18 +3677,19 @@ const PlayerQueueRows = React.memo(function PlayerQueueRows({ queue, index, jump
     <>
       {queue.map((it, i) => (_upNextWaiting(it, i, index) ? null : (
         <React.Fragment key={it.uid}>
-          {i === index && <QueueSectionHead>now playing</QueueSectionHead>}
+          {i === playingAt && <QueueSectionHead>now playing</QueueSectionHead>}
           {i === firstNext && <QueueSectionHead>next</QueueSectionHead>}
-          <div className={`mp-q-row${i === index ? ' cur' : ''}`}
+          <div className={`mp-q-row${i === playingAt ? ' cur' : ''}`} ref={i === playingAt ? playingRef : null}
                draggable onDragStart={() => { dragFrom.current = i; }}
+               onDragEnd={() => { dragFrom.current = null; }}
                onDragOver={(e) => e.preventDefault()}
                onDrop={() => { const f = dragFrom.current; dragFrom.current = null; if (f != null && f !== i) moveItem(f, i); }}>
             {grip && <QueueGrip index={i} count={count} onMove={moveItem} label={it.title || 'this song'}/>}
             <div className="mp-q-num mono">
-              {i === index ? <Icon name="volume-2" size={12}/> : i + 1}
+              {i === playingAt ? <Icon name="volume-2" size={12}/> : i + 1}
             </div>
             <div className="mp-q-main" role="button" tabIndex={0}
-                 title={i === index ? undefined : 'play now'}
+                 title={i === playingAt ? undefined : 'play now'}
                  onClick={() => play(i)}
                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { if (e.preventDefault) e.preventDefault(); play(i); } }}>
               <div className="mp-q-title">{it.title}</div>
@@ -4176,7 +4311,7 @@ const PlayerQueueView = ({ p, view = 'browser', onView, fire = null, sheet = fal
     <>
       {head}
       <div className={sheet ? 'mp-q-list' : 'mp-q-list q-panel-body'}>
-        <PlayerQueueRows queue={p.queue} index={p.index} grip={!sheet}
+        <PlayerQueueRows queue={p.queue} index={p.index} playingAt={p.playingIndex ?? p.index} grip={!sheet}
                          jumpTo={p.jumpTo} removeAt={p.removeAt} moveItem={p.moveItem}/>
         {!sheet && <PlayerUpNext p={p}/>}
       </div>

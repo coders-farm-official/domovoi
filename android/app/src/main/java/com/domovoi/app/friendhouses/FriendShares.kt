@@ -169,17 +169,45 @@ fun fhSharesUnread(status: FhStatus): FhSharesUnread? {
  *  after failed tries, or "The Smiths removed you as a friend." */
 data class FhNotice(val kind: String, val text: String, val at: String?)
 
-/** [status]'s notice, or null: none, or no words to show. */
-fun fhNotice(status: FhStatus): FhNotice? {
-    val o = status.notice as? JsonObject ?: return null
+/** The longest notice shown. */
+const val FH_NOTICE_MAX = 500
+
+/** The most notices read (the server keeps 10). */
+private const val FH_NOTICES_READ = 20
+
+/** Server words as one plain line: control characters become spaces,
+ *  trimmed, at most [max] characters (never half of a surrogate pair). */
+fun fhServerLine(text: String, max: Int): String {
+    val line = text.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+    if (line.length <= max) return line
+    val cut = if (line[max - 1].isHighSurrogate()) max - 1 else max
+    return line.substring(0, cut).trim()
+}
+
+private fun readNotice(value: JsonElement?): FhNotice? {
+    val o = value as? JsonObject ?: return null
     fun str(k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
-    val text = str("text")?.takeIf { it.isNotBlank() } ?: return null
+    val text = fhServerLine(str("text").orEmpty(), FH_NOTICE_MAX).ifEmpty { return null }
     return FhNotice(kind = str("kind").orEmpty(), text = text, at = str("at"))
 }
+
+/** [status]'s notices that have words, newest first: the `notices` list, or
+ *  the single `notice` of a server that sends no usable list. */
+fun fhNotices(status: FhStatus): List<FhNotice> =
+    (status.notices as? JsonArray)?.take(FH_NOTICES_READ)?.mapNotNull(::readNotice)?.takeIf { it.isNotEmpty() }
+        ?: listOfNotNull(readNotice(status.notice))
+
+/** The newest notice, or null: none, or no words to show. */
+fun fhNotice(status: FhStatus): FhNotice? = fhNotices(status).firstOrNull()
 
 /** The notice that says a friend house removed this one: the friend is
  *  gone from the list, so the screen reads it again. */
 const val FH_NOTICE_UNFRIENDED = "unfriended"
+
+/** [fhUnfriendedKey] of the newest "unfriended" notice, wherever it is in
+ *  the list (a newer notice of another kind may be above it). */
+fun fhUnfriendedKey(status: FhStatus): String? =
+    fhUnfriendedKey(fhNotices(status).firstOrNull { it.kind == FH_NOTICE_UNFRIENDED })
 
 /** A key that changes with each "unfriended" notice (null for any other):
  *  the screens read the friends again when it does. */

@@ -147,6 +147,9 @@ class AppContainer(context: Context) {
      *  storage, filesDir/audiobooks. */
     val books = BookStore.forApp(context)
 
+    /** Announcements held for a room's call (alerts/HeldAnnouncements.kt). */
+    val heldAnnouncements by lazy { com.domovoi.app.alerts.HeldAnnouncements.forApp(appContext) }
+
     /** The server the app talks to now, as books and their places know it. */
     fun activeServerScope(): ServerScope = ServerScope.of(prefs.serverUrl.value, prefs.pinForServer(prefs.serverUrl.value))
 
@@ -218,6 +221,19 @@ class AppContainer(context: Context) {
         context.applicationContext, api, prefs, identity,
         com.domovoi.app.dropin.DropinCallClient(context.applicationContext, api, prefs),
         awaySession = { away },
+        readHouseCalls = { server ->
+            // Read-only: what the house signed for this phone's own keys.
+            val check = com.domovoi.app.away.AwayEnroll.checkStatus(
+                awayHttp(), prefs.awayEnrolmentFor(server), awayTrust(server), pinned = prefs.awayPinFor(server),
+            )
+            if (check.keys == com.domovoi.app.away.AwayKeyCheck.OURS &&
+                com.domovoi.app.data.ServerCredentials.normalize(prefs.serverUrl.value) == server
+            ) {
+                com.domovoi.app.calls.HouseCallsRead(check.houseCalls)
+            } else {
+                null
+            }
+        },
     )
 
     /** The home-server chat a help notification's tap asked for (thread
@@ -656,6 +672,14 @@ class AppContainer(context: Context) {
             com.domovoi.app.net.PersonFiles.clear(context.cacheDir)
         }
     }
+
+    /** The server's notice after a face was forgotten or a person deleted,
+     *  until dismissed (ui/screens/photos/HouseNoticeCard). */
+    internal val houseNotice = kotlinx.coroutines.flow.MutableStateFlow<com.domovoi.app.ui.screens.photos.HouseNotice?>(null)
+
+    /** The house and asker now: read before a request, checked after. */
+    internal fun houseKey() =
+        com.domovoi.app.ui.screens.photos.HouseKey(prefs.serverUrl.value, prefs.personScope.generation.value)
 
     /** Whether the phone holds on-phone chats (assistant/PhoneChats.kt):
      *  the question a person changing whose this phone is gets asked. */

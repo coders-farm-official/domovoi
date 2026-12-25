@@ -53,7 +53,9 @@ import com.domovoi.app.ui.theme.Domovoi
  * by default the smallest copy sharp at [size] (CoverSize.forDp): a 40 dp
  * row gets the 160 px copy, not the original picture. Other art is drawn as
  * it is. [placeholder] defaults to the quiet sunken tile; the player passes
- * its warm gradient.
+ * its warm gradient. [holdLast] is for the box of whatever plays now: the
+ * last picture stays until the next one has loaded, instead of the
+ * placeholder coming between two songs.
  */
 @Composable
 fun CoverImage(
@@ -65,6 +67,7 @@ fun CoverImage(
     iconTint: Color? = null,
     iconSize: Dp = size * 0.42f,
     coverSize: CoverSize = CoverSize.forDp(size.value),
+    holdLast: Boolean = false,
 ) {
     val shape = RoundedCornerShape(corner)
     // A newer version `library.cover.changed` named than the row carried
@@ -78,11 +81,14 @@ fun CoverImage(
     val last = remember { arrayOfNulls<String>(1) }
     val epoch by CoverArt.epoch.collectAsState()
     val ask = drawn != null && !CoverArt.isMissing(drawn)
+    // A box with no picture to ask for forgets the last one, so a later
+    // load doesn't bring back a cover from two songs ago.
+    if (!ask) last[0] = null
     val context = LocalContext.current
     val request = remember(drawn, epoch) {
         drawn?.let {
             val key = CoverArt.memoryKey(it, epoch)
-            val before = last[0]?.takeIf { k -> k != key && CoverArt.sameCover(k, it) }
+            val before = heldCover(last[0], key, it, holdLast)
             ImageRequest.Builder(context)
                 .data(it)
                 .memoryCacheKey(key)
@@ -122,3 +128,11 @@ fun CoverImage(
         }
     }
 }
+
+/**
+ * The memory key of the picture to keep on screen while [drawn] (memory key
+ * [key]) loads: [last], the one this box showed, when it is an older version
+ * of the same cover or the box holds its picture from song to song.
+ */
+internal fun heldCover(last: String?, key: String, drawn: String, holdLast: Boolean): String? =
+    last?.takeIf { it != key && (holdLast || CoverArt.sameCover(it, drawn)) }

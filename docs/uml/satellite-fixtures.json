@@ -1483,6 +1483,24 @@
       "frames": 52,
       "reason": "stopped"
     },
+    "capture_cancel": {
+      "type": "capture_cancel",
+      "claim": 7,
+      "utt": 1,
+      "reason": "muted"
+    },
+    "capture_cancel_call": {
+      "type": "capture_cancel",
+      "claim": 7,
+      "utt": 1,
+      "reason": "call"
+    },
+    "quiet_end_revoked": {
+      "type": "quiet_end",
+      "claim": 3,
+      "frames": 0,
+      "reason": "stopped"
+    },
     "barge_in_claim": {
       "type": "wake_claim",
       "claim": 4,

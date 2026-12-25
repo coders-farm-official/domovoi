@@ -1,6 +1,6 @@
 /// Every sentence the phone's drop-in call draws, ported word for word from
 /// `android/.../ui/screens/satellites/PhoneDropinCall.kt` and the refusal
-/// table in `android/.../dropin/DropinCallClient.kt:247-254`.
+/// table in `android/.../dropin/DropinCallClient.kt:284-294`.
 ///
 /// Three sentences are **iOS only** and each says why where it is declared.
 /// They are in `design-notes/ios/batch-2026-11-03/rooms/DECISIONS.md`.
@@ -71,22 +71,60 @@ public enum DropInStrings {
     public static let micRefused =
         "Domovoi needs the microphone to drop in. Turn it on in Settings › Domovoi."
 
-    /// **iOS only.** The address the room's socket lives at is a device-tier
-    /// read of its own (`satellites.py:1520`), so it can fail before any
-    /// audio is attempted. Android reports `it.message` for this, which on a
-    /// refused read is a status code.
+    /// **iOS only**, and now only for the other screens that read the same
+    /// address (`KidsListenModel`). The drop-in call itself no longer uses
+    /// it: before its socket opens it says ``noConnect`` or ``noAddress``,
+    /// as Android does (`DropinCallClient.kt:84-86`).
     public static let cannotReachTheServer = "couldn't reach the server"
 
-    /// `DropinCallClient.kt:131`.
-    public static let connectionLost = "connection lost"
+    /// A drop-in failing BEFORE its socket opened: the address read refused or
+    /// failed, or the socket refused. Android's `DROPIN_NO_CONNECT`
+    /// (`DropinCallClient.kt:261`), used at `:86` (`getOrElse` of
+    /// `resolveWsUrl`, any failure but no-address) and at `:193` (the
+    /// socket failing before it was live).
+    public static let noConnect =
+        "Couldn't connect the call. Check that this phone is on your home network."
 
-    /// `DropinCallClient.kt:77`, the arbiter's fallback when it has no words
+    /// No usable server address for the call: the saved address has no host,
+    /// the port is outside 1...65535, or the room name cannot be a path.
+    /// Android's `DROPIN_NO_ADDRESS` (`DropinCallClient.kt:298`), thrown at
+    /// `:229` and shown at `:86`.
+    public static let noAddress =
+        "couldn't work out the house's address for the call"
+
+    /// The socket failing during the call: Android's `DROPIN_CUT_OFF`
+    /// (`DropinCallClient.kt:262`, used at `:193`).
+    public static let cutOff =
+        "The call was cut off because this phone lost its connection to the house."
+
+    /// `DropinCallClient.kt:73`, the arbiter's fallback when it has no words
     /// of its own.
     public static let micInUse = "the microphone is in use"
 
-    /// `DropinCallClient.kt:247-254`, word for word. An unknown code keeps
-    /// Android's `"refused: $code"` so a new server reason reaches the person
-    /// rather than being flattened to "failed".
+    /// What a refusal this phone has no words for says: never the code.
+    /// `DropinCallClient.kt:277` (`DROPIN_REFUSED`).
+    public static let couldNotConnect = "the house couldn't start the call"
+
+    /// The longest `detail` shown: `MAX_REFUSAL_SENTENCE`
+    /// (`DropinCallClient.kt:274`).
+    public static let maxRefusalSentence = 200
+
+    /// The house's own sentence for a refused call (an `error` frame's
+    /// `detail`), or nil when it sent none this phone can show: blank, longer
+    /// than 200 characters, or a program's error rather than words for a
+    /// person (``looksTechnical(_:)``, Android's `isTechnicalDetail`,
+    /// `ApiClient.kt:150`). Trimmed. `houseRefusalSentence`,
+    /// `DropinCallClient.kt:271-272`.
+    public static func houseRefusalSentence(_ detail: String?) -> String? {
+        guard let said = detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !said.isEmpty, said.count <= maxRefusalSentence, !looksTechnical(said)
+        else { return nil }
+        return said
+    }
+
+    /// `dropinRefusalWords`, `DropinCallClient.kt:284-294`, word for word. An unknown code gets ``couldNotConnect``:
+    /// a raw code is never shown (the house's own sentence, when it sends one,
+    /// comes through ``refusal(_:detail:room:)``).
     public static func refusal(_ code: String) -> String {
         switch code {
         case "target_offline": return "that room isn't connected"
@@ -94,13 +132,13 @@ public enum DropInStrings {
         case "target_busy": return "that room is already in a call"
         case "initiator_busy": return "this phone is already in a call"
         case "disabled": return "drop-in is turned off in settings"
+        case "log_unavailable", "unavailable": return "the call couldn't start. try again in a moment"
         // `unauthorized` is the core's own code when the upgrade carried no
-        // household token (`phone_dropin.py:44-51`). Android has no entry for
-        // it and shows `refused: unauthorized`; this phone says what it means,
-        // because the one thing a person can do about it is re-pair.
-        case "unauthorized": return "this phone isn't paired with the house any more"
+        // household token (`phone_dropin.py:44-51`); Android's words
+        // (`DropinCallClient.kt:292`), so both phones say the same.
+        case "unauthorized": return "the house didn't accept this phone. pair it with the house again"
         case "setup_required": return "the house has no administrator yet — finish setup on the dashboard"
-        default: return "refused: \(code)"
+        default: return couldNotConnect
         }
     }
 
@@ -112,6 +150,14 @@ public enum DropInStrings {
         guard code == "kids_room" else { return refusal(code) }
         let name = KidsListenStrings.cleanName(room) ?? "This room"
         return kidsRoom(name)
+    }
+
+    /// The house's own sentence when its `error` frame carries a `detail`
+    /// that ``houseRefusalSentence(_:)`` lets through (`domovoi/phone_dropin.py`
+    /// `_log_unavailable_frame`; a house older than that sends none), else
+    /// ``refusal(_:room:)``.
+    public static func refusal(_ code: String, detail: String?, room: String?) -> String {
+        houseRefusalSentence(detail) ?? refusal(code, room: room)
     }
 
     /// `kids_room`'s words.

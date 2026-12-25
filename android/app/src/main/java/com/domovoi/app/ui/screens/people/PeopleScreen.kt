@@ -58,6 +58,7 @@ import com.domovoi.app.ui.components.LoadingState
 import com.domovoi.app.ui.components.PageHeader
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.StatusDot
+import com.domovoi.app.ui.screens.photos.HouseNoticeCard
 import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.components.isLive
 import com.domovoi.app.ui.components.relTime
@@ -108,6 +109,7 @@ fun PeopleScreen(embedded: Boolean = false) {
     val sub = "${people.size} enrolled · $liveCount heard in the last 5 min"
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
+        HouseNoticeCard(Modifier.padding(bottom = 8.dp))
         if (compact) {
             when {
                 denylistOpen -> {

@@ -151,6 +151,12 @@ fun AppShell() {
     var answeredOnce by remember(serverUrl) { mutableStateOf(false) }
     var looking by remember(serverUrl) { mutableStateOf(false) }
     val shellLifecycle = LocalLifecycleOwner.current.lifecycle
+    // Home in reach (each return to the app): the calls state and the rooms
+    // are read again, never kept for the life of the process.
+    LaunchedEffect(serverUrl, connected, shellLifecycle) {
+        if (serverUrl.isBlank() || !connected) return@LaunchedEffect
+        shellLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { app.calls.homeSeen() }
+    }
     LaunchedEffect(serverUrl, connected, shellLifecycle) {
         if (serverUrl.isBlank() || connected) {
             reach.connected()
@@ -317,6 +323,7 @@ fun AppShell() {
         LocalOpenConnection provides { showConnection = true },
     ) {
         if (showConnection) ConnectionDialog(onDismiss = { showConnection = false })
+        HeldAnnouncementNotice()
         Box(Modifier.fillMaxSize().background(Domovoi.colors.canvas)) {
             val mode = shellMode(
                 serverUrl, unreachable, pairingRequired, preferLocal, identityChanged, trouble != null,
@@ -921,6 +928,16 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
                             .semantics { heading() },
                     )
                     Box(Modifier.weight(1f))
+                    // Away from home, calling the house is the first thing
+                    // to reach for: always there, and it says why when it
+                    // can't (calls/AwayCallHeader.kt).
+                    val awayCalls = choice is ServerChoice.Unreachable && !shared &&
+                        !com.domovoi.app.net.HouseholdLock.roomModeActive
+                    if (awayCalls) {
+                        com.domovoi.app.calls.AwayCallWatch()
+                        com.domovoi.app.calls.AwayCallButton()
+                        Box(Modifier.width(8.dp))
+                    }
                     Row(
                         Modifier
                             .background(Domovoi.colors.sunken, RoundedCornerShape(999.dp))
@@ -940,10 +957,10 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
                             color = Domovoi.colors.fgMuted,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 140.dp),
+                            modifier = Modifier.widthIn(max = if (awayCalls) 90.dp else 140.dp),
                         )
                     }
-                    if (serverName != null) {
+                    if (serverName != null && !awayCalls) {
                         val available = choice.enabled
                         Box(Modifier.width(10.dp))
                         StatusDot(if (available) Tone.Ok else Tone.Idle)

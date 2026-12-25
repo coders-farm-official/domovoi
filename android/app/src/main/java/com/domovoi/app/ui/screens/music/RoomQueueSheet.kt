@@ -10,7 +10,6 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -18,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
+import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.net.decode
 import com.domovoi.app.ui.theme.Domovoi
 
@@ -33,7 +33,7 @@ import com.domovoi.app.ui.theme.Domovoi
 @Composable
 internal fun RoomQueueSheet(room: String, onDismiss: () -> Unit) {
     val rq = rememberRoomQueue(listOf(room), room, rememberOfflineRooms())
-    ModalBottomSheet(
+    CallSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Domovoi.colors.card,

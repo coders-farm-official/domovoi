@@ -203,7 +203,7 @@ internal fun ServerChoice.localTitle(): String = when (this) {
     else -> ON_THIS_PHONE_TITLE
 }
 
-internal const val AWAY_TITLE = "Away from home"
+internal const val AWAY_TITLE = "Away"
 internal const val LOOKING_TITLE = "Looking for home…"
 internal const val ON_THIS_PHONE_TITLE = "On this phone"
 
