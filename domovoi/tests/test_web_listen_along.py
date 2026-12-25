@@ -197,6 +197,16 @@ SCENARIOS = {
         "  host_room: 'den', stream_url: 'http://test:8002', state: 'play' };"
         "await tick(15); return { room: L().room, name: L().name };",
     ),
+    "a_late_answer_about_the_room_left": _scenario(
+        "await start(); W().__holdPost = '/api/music/listen/heartbeat'; await tick(15);"
+        "h.api['POST /api/music/listen/join'] = { room_id: 'den', host_room: 'den',"
+        "  stream_url: 'http://test:8002', state: 'play', heartbeat_sec: 15 };"
+        "await join('den');"
+        "h.api['POST /api/music/listen/heartbeat'] = { listening: false, reason: 'stopped',"
+        "  message: 'The music in Kitchen stopped.' };"
+        "W().__releasePost(); await step(); await step();"
+        "return { room: L() && L().room, src: la().src };",
+    ),
     "a_video_ends_it": _scenario(
         "await start(); W().__on['play']({ target: { muted: true } }); await step();"
         "const muted = !!L(); W().__on['play']({ target: la() }); await step(); const own = !!L();"
@@ -392,6 +402,10 @@ def test_hours_later_a_forgotten_browser_does_not_start_by_itself(results):
 
 def test_the_bar_names_the_room_its_buttons_act_on(results):
     assert results["the_house_names_another_room"] == {"room": "den", "name": "den"}
+
+
+def test_an_answer_about_the_room_left_changes_nothing(results):
+    assert results["a_late_answer_about_the_room_left"] == {"room": "den", "src": "http://test:8002/"}
 
 
 def test_a_video_starting_on_the_page_ends_it(results):

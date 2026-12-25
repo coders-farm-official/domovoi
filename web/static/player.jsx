@@ -887,7 +887,8 @@ const _laController = (hooks) => {
     const mine = gen;
     const room = s.room;
     return _laCall('heartbeat', { device_id: device() }).then(async (a) => {
-      if (mine !== gen || !s || !a) return;
+      // (An answer that arrives after a move is about the room left.)
+      if (mine !== gen || !s || !a || s.room !== room) return;
       if (a.listening) { rejoined = false; lastHeard = Date.now(); apply(a); return; }
       if (a.reason === 'not_listening' && !rejoined && Date.now() - lastHeard < LA_REJOIN_WITHIN_MS) {
         // The house forgot this browser (asleep too long, a restart): join
