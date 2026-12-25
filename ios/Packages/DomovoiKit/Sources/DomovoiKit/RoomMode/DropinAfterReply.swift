@@ -38,6 +38,15 @@ public final class DropinAfterReply: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var seq = 0
     private var pending: Int?
+    /// When call `pending` stops counting as waiting: ``capMS`` after
+    /// ``start(awaitReady:enter:)``, whether or not the waiter has run yet.
+    private var pendingDeadline: Int64 = 0
+    /// What the hot reads (``waiting``) see, under a lock of its own: a read
+    /// never waits behind ``open(_:enter:)``, which holds the main lock while
+    /// the engine sends `dropin_ready`. It is cleared only AFTER `enter` has
+    /// run, so a reader that sees it clear, then reads the engine's `inCall`,
+    /// sees the call.
+    private let mirror = RoomLock<(waiting: Bool, deadline: Int64)>((false, 0))
 
     /// - Parameters:
     ///   - stillPlaying: a reply is still coming out of the speaker (or still
@@ -67,8 +76,13 @@ public final class DropinAfterReply: @unchecked Sendable {
         return try body()
     }
 
-    /// A call is waiting for its announcement to finish.
-    public var waiting: Bool { exclusive { pending != nil } }
+    /// A call is waiting for its announcement to finish, and not for longer
+    /// than ``capMS`` since its `dropin_start`: a waiter that is itself late
+    /// (a busy worker) cannot keep the room from taking a wake.
+    public var waiting: Bool {
+        let m = mirror.withLock { $0 }
+        return m.waiting && now() < m.deadline
+    }
 
     /// A `dropin_start` the engine accepted. `enter` opens the call (under
     /// this object's lock); with `awaitReady` it runs once the reply has
@@ -80,12 +94,15 @@ public final class DropinAfterReply: @unchecked Sendable {
             exclusive {
                 pending = nil // a newer start drops one still waiting
                 enter()
+                mirror.withLock { $0 = (false, 0) }
             }
             return 0
         }
         let n: Int = exclusive {
             seq += 1
             pending = seq
+            pendingDeadline = now() + Self.capMS
+            mirror.withLock { $0 = (true, pendingDeadline) }
             return seq
         }
         if !stillPlaying() {
@@ -100,13 +117,18 @@ public final class DropinAfterReply: @unchecked Sendable {
 
     /// A `dropin_end` or a disconnect: the waiting call (if any) is gone.
     public func cancel() {
-        exclusive { pending = nil }
+        exclusive {
+            pending = nil
+            mirror.withLock { $0 = (false, 0) }
+        }
     }
 
     /// Waits for the reply to play out (or the cap) while call `n` is the one
     /// waiting. Blocking.
     public func waitForReply(_ n: Int) -> Outcome {
-        let deadline = now() + Self.capMS
+        // The cap runs from the `dropin_start`, not from when this thread got
+        // to run.
+        let deadline = exclusive { pending == n ? pendingDeadline : now() + Self.capMS }
         while stillPlaying() {
             if !isPending(n) { return .cancelled }
             if now() >= deadline { return .capped }
@@ -122,6 +144,7 @@ public final class DropinAfterReply: @unchecked Sendable {
             guard pending == n else { return false }
             pending = nil
             enter()
+            mirror.withLock { $0 = (false, 0) }
             sendReady()
             return true
         }

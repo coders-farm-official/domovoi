@@ -85,14 +85,20 @@ final class RoomEngineTests: XCTestCase {
         waitFor("the first socket") { r.transport.sockets.count == 1 }
         let first = try XCTUnwrap(r.transport.last)
         waitFor("hello") { first.first("hello") != nil }
+        // A drop-in that was waiting for its announcement when the socket is
+        // given up does not outlive the session.
+        r.engine.shared.withLock { $0.acceptingAudio = true }
+        first.say(#"{"type":"dropin_start","peer_room":"den","audio_sample_rate":16000,"full_duplex":true,"await_ready":true}"#)
+        XCTAssertTrue(r.engine.callOpening)
         // Waiting: connecting, never ready, never "idle" or "listening".
         XCTAssertEqual(.connecting, r.engine.status.link)
         XCTAssertEqual(.offline, RoomStatusText.ring(r.engine.status, running: true))
         XCTAssertEqual("Connecting to the server…", RoomStatusText.detail(r.engine.status, running: true, wakeWord: "hey jarvis"))
         // Given up: closed, and the screen says it is not connected.
         waitFor("closed") { first.isClosed }
-        waitFor("the line") { r.engine.status.link == .offline(reason: "the server did not finish connecting") }
-        XCTAssertEqual("The server did not finish connecting",
+        waitFor("the line") { r.engine.status.link == .offline(reason: "the server did not finish connecting. Trying again") }
+        XCTAssertFalse(r.engine.callOpening, "nothing of the given-up session survives")
+        XCTAssertEqual("The server did not finish connecting. Trying again",
                        RoomStatusText.detail(r.engine.status, running: true, wakeWord: "hey jarvis"))
         XCTAssertEqual(.offline, RoomStatusText.ring(r.engine.status, running: true))
         XCTAssertFalse(r.engine.ready)
@@ -103,6 +109,26 @@ final class RoomEngineTests: XCTestCase {
         XCTAssertFalse(r.engine.ready)
         XCTAssertNotEqual(.ready, r.engine.status.link)
         XCTAssertNil(first.first("volume_status"), "nothing is said on a given-up socket")
+    }
+
+    /// Without `ready` the room is not live: a wake is no turn, nothing is
+    /// claimed, no audio goes, and the mic chip stays off.
+    func testAWakeBeforeReadyStartsNothingAndTheMicIsNeverLive() throws {
+        let r = rig { _ in }  // the core takes the socket and says nothing
+        XCTAssertTrue(r.engine.start())
+        waitFor("hello") { r.transport.last?.first("hello") != nil }
+        r.engine.useModels(RoomModelFiles(melspectrogram: r.directory, embedding: r.directory, vad: r.directory, wake: r.directory, wakeKey: "hey_jarvis"))
+        waitFor("wake ready") { r.engine.status.wakeReady }
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.queue(1_000, frames: 60)
+        waitFor("the microphone was read") { r.source.queued == 0 }
+        waitFor("listening again") { r.engine.status.phase == .listening }
+        let socket = try XCTUnwrap(r.transport.last)
+        XCTAssertNil(socket.first("utterance_start"))
+        XCTAssertNil(socket.first("wake_claim"))
+        XCTAssertEqual(0, socket.binaries)
+        XCTAssertFalse(r.engine.status.micLive)
+        XCTAssertEqual(.offline, RoomStatusText.ring(r.engine.status, running: true))
     }
 
     /// A `ready` in time is unaffected by the deadline.

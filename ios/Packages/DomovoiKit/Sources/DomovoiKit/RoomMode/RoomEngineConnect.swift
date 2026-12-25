@@ -73,7 +73,7 @@ extension RoomEngine {
                 store.renewApprovalCode()
                 sleep(1_000, run: run)
             case "no_ready":
-                update { $0.link = .offline(reason: "the server did not finish connecting") }
+                update { $0.link = .offline(reason: "the server did not finish connecting. Trying again") }
                 sleep(backoff, run: run)
                 backoff = min(30_000, backoff * 2)
             default:
@@ -110,11 +110,19 @@ extension RoomEngine {
         let outcome = RoomOneShot<String>()
         let closed = RoomOneShot<Bool>()
         let wordsMax = parts.wakeWordsMax
+        dropin.cancel()
         let (gen, word, words) = shared.withLock { s -> (Int, String, [String]) in
             s.sessionGen += 1
             s.outcome = outcome
             s.closed = closed
             s.rehello = false
+            // Nothing of an earlier session survives a redial: not ready, no
+            // abilities, no claiming. (A call is tied to its socket and is
+            // ended by ``sessionEnded()``; a drop-in still waiting is
+            // dropped here too.)
+            s.ready = false
+            s.features = []
+            s.roomClaim = false
             s.dialedHost = Self.host(of: enrol.coreURL)
             // What the room listens for (1.4.0): the words loaded or about
             // to load, else the main word.
@@ -192,8 +200,10 @@ extension RoomEngine {
         outcome.complete("no_ready")
         let final = outcome.wait(while: { false }) ?? "no_ready"
         if final == "no_ready" {
-            sessionEnded()
+            // Retired first: from here every frame from this socket, and its
+            // own close, is dropped (``current(_:)``).
             shared.withLock { $0.sessionGen += 1 }
+            sessionEnded()
             socket.close()
             closed.complete(true)
         }

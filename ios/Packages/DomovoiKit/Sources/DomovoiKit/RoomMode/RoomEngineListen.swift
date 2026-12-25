@@ -330,10 +330,17 @@ extension RoomEngine {
         // is cancelled (`capture_cancel`, when the core lists it); the music
         // is not stopped and nothing is played. A claim on a house with no
         // `capture_cancel` has no other way to close than the capture's own
-        // `utterance_end`, so that case goes on below as it did (the capture
-        // ends at once on the call, with no audio).
-        if callOpening && (claim == nil || features.contains(WakeClaim.cancelAbility)) {
-            tellStopped(claim: claim, utt: nil, reason: WakeClaim.call)
+        // `utterance_end`: that case goes straight to ``capture(...)``, which
+        // ends at once on the call with no audio (`shutdown`). No greeting,
+        // no chime, no music stop, no acknowledgement phase.
+        if callOpening {
+            if claim == nil || features.contains(WakeClaim.cancelAbility) {
+                tellStopped(claim: claim, utt: nil, reason: muted ? WakeClaim.muted : WakeClaim.call)
+            } else {
+                _ = try capture(l, ears, trigger: firstTrigger, ack: [:], wakeMS: Int(parts.clock() - wokeAt),
+                                preSpeech: nil, wakeScore: wakeScore, wakeWord: wakeWord, claim: claim)
+                setPhase(inCall ? .call : .listening)
+            }
             ears.resetWake()
             ears.resetVoice()
             return
@@ -512,8 +519,8 @@ extension RoomEngine {
                 m.endNow(.server)
                 break
             }
-            if inCall && !inCallCommand {
-                // A call opened mid-command: the audio from here is the
+            if callOpening && !inCallCommand {
+                // A call opened (or is opening, `await_ready`) mid-command: the audio from here is the
                 // call's, never a turn's, and none of it is sent.
                 if canCancel {
                     // No `utterance_end`: nothing is answered.

@@ -137,6 +137,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     let waiter = NSCondition()
 
     let worker = DispatchQueue(label: "room-worker", qos: .utility)
+    /// The drop-in's wait for its announcement runs here, never behind the
+    /// worker's downloads (``DropinAfterReply``'s 8 s cap must be the cap).
+    let dropinQueue = DispatchQueue(label: "room-dropin-wait", qos: .userInitiated)
     let clipQueue = DispatchQueue(label: "room-clips", qos: .userInitiated)
     let healthQueue = DispatchQueue(label: "room-health", qos: .utility)
 
@@ -199,13 +202,13 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         )
         let music = parts.music
         parts.gain.follow { music.setGain($0) }
-        let worker = self.worker
+        let dropinQueue = self.dropinQueue
         dropin = DropinAfterReply(
             // A reply arriving or playing; a call's own track is not one.
             stillPlaying: { [weak self] in self?.replyPlaying() ?? false },
             sendReady: { [weak self] in _ = self?.send(RoomProtocol.dropinReady) },
             now: parts.clock,
-            launch: { work in worker.async { work() } },
+            launch: { work in dropinQueue.async { work() } },
             pause: { ms in Thread.sleep(forTimeInterval: Double(ms) / 1000) }
         )
     }
@@ -290,12 +293,14 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     var ready: Bool { shared.withLock { $0.ready } }
     var inCall: Bool { shared.withLock { $0.inCall } }
     /// A call is open, or its `dropin_start` has been taken and the call is
-    /// waiting for its announcement to play out (`await_ready`). Read under
-    /// the drop-in's lock, the one ``enterCall(peer:sampleRate:)`` runs
-    /// under, so a call that opens at this moment is never missed. An
+    /// waiting for its announcement to play out (`await_ready`, at most
+    /// ``DropinAfterReply/capMS``). Lock-free of the drop-in's own lock (which
+    /// is held across a socket send): ``DropinAfterReply/waiting`` is read
+    /// FIRST and clears only after ``enterCall(peer:sampleRate:)`` has set
+    /// `inCall`, so a call that opens at this moment is never missed. An
     /// ordinary wake starts no capture from here on; only the in-call wake
     /// (``callCommand(_:_:wakeScore:wakeWord:)``) does.
-    var callOpening: Bool { dropin.exclusive { dropin.waiting || inCall } }
+    var callOpening: Bool { dropin.waiting || inCall }
     var muted: Bool { shared.withLock { $0.muted } }
     var phase: RoomPhase { shared.withLock { $0.phase } }
     var now: Int64 { parts.clock() }
