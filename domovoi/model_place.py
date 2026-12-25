@@ -467,7 +467,7 @@ def attachments_consent(model: str) -> dict[str, str]:
             "What you say and type already goes to it, with what Domovoi remembers about whoever is asking "
             "and earlier messages in a chat.",
             "\u2022 Agree to also send it the pictures, documents and videos attached in chat. Until then "
-            "they aren't sent; the rest works as before.",
+            "they aren't sent, and a chat that has one waits; other chats work as before.",
             "\u2022 Who gets them: the company that runs that model. They can read and keep them, and "
             "Domovoi can't take them back.",
         ]),

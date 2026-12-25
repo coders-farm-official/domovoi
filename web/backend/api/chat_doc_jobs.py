@@ -62,6 +62,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 
+from domovoi import model_place
 from domovoi import llm_endpoint
 from domovoi import chat_access, doc_extract, off_switches
 from domovoi.admin_auth import require_device, require_device_read
@@ -1004,6 +1005,9 @@ async def start_private_job(file: UploadFile = File(...), question: str = Form("
     soon as it has been read, its text lives in this process's memory
     only, and the job is forgotten when the phone deletes it
     (``DELETE /doc-jobs/{id}``), after 24 hours, or at a restart."""
+    why = await asyncio.to_thread(model_place.attachments_refusal, "qa")
+    if why is not None:
+        return _docs._refused(409, "attachments_held", why)
     sweep()
     job_id = uuid.uuid4().hex
     # Checked and held in one step: the event loop runs nothing else
@@ -1103,6 +1107,9 @@ async def resume_job(job_id: str, viewer: Viewer = VIEWER) -> Any:
         return job.view()
     if job.state not in ("stopped", "failed", INTERRUPTED):
         return _docs._refused(409, "not_stopped", "That job isn't stopped.")
+    why = await asyncio.to_thread(model_place.attachments_refusal, "qa")
+    if why is not None:
+        return _docs._refused(409, "attachments_held", why)
     if running_count() >= MAX_RUNNING:
         return _docs._refused(429, "busy", BUSY_TEXT)
     job.state, job.stop_requested, job.result, job.error = "running", False, None, None

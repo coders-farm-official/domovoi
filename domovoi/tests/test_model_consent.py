@@ -550,3 +550,40 @@ async def test_double_check_searches_the_persons_words_for_a_remote_model(monkey
     ctx = Context(room_id="kitchen", online=True, session_id="6f9619ff-8b86-4d01-b42d-00c04fc964ff")
     await handler._verify(ctx, None)
     assert searched == ["is the pool open"]
+
+
+# ─── Every way an attachment could reach a model not agreed to ────────────
+
+
+def test_a_persons_agreement_covers_only_their_own_pick(monkeypatch) -> None:
+    from web.backend.api import chat
+
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    assert not chat._picked_for_this_message(CLOUD, True)  # the house's own
+    assert not chat._picked_for_this_message(None, True)
+    assert not chat._picked_for_this_message("other:120b-cloud", False)
+    assert chat._picked_for_this_message("other:120b-cloud", True)
+
+
+@pytest.mark.asyncio
+async def test_the_other_attachment_routes_refuse_too(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer
+    from web.backend.api import chat_doc_jobs, chat_letters
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    monkeypatch.setattr(settings, "ollama_vision_model", CLOUD)
+    for answer in (
+        await chat_doc_jobs.start_private_job(file=None, question=""),
+        await chat_letters.read_letter(None),
+    ):
+        assert answer.status_code == 409 and b"attachments_held" in answer.body
+
+
+def test_the_videos_text_is_behind_the_same_gate() -> None:
+    import inspect
+
+    from web.backend.api import chat
+
+    source = inspect.getsource(chat._answer)
+    assert source.index("attachments_refusal") < source.index("_videos.chat_rules")

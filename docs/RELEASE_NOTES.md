@@ -24,8 +24,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   and the page says so first. Nothing changes unless you do this. An Ollama
   cloud model counts as the internet too: Domovoi asks before using one, and
   refuses it if your internet answer is No. If you already use one, your words
-  still go to it, but attached pictures, documents and videos wait until an
-  admin agrees on the Models page. A model on
+  still go to it, but attached pictures, documents and videos, and chats that
+  have them, wait until an admin agrees on the Models page. A model on
   another server (or an Ollama on another computer) can only start simple
   things: timers, reminders, lists, the time, sums, the calendar, headlines
   and music. Say the usual phrases for everything else. If you already use an

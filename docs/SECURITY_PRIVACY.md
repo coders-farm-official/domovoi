@@ -3832,8 +3832,11 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   that reason, not used. The Models page names every job whose model is on the
   internet, however it was set.
 * **Attachments to a model chosen earlier:** its words already go there.
-  Pictures, documents and videos attached in chat aren't sent until an admin
-  agrees on the Models page (kept per model and server); the reply says so.
+  Pictures, documents and videos aren't sent (chat attachments and any later
+  turn of a chat that has one, a phone's "use home server", letter photos)
+  until an admin agrees on the Models page, kept per model and server; the
+  reply says so. A person's agreement on a message covers only a model they
+  picked for it, never the house's own.
 * **Spoken scans and photo results** are left out of the history a model is
   given.
 * **Chat history:** once a chat has shown photo or video results, the replies

@@ -999,24 +999,34 @@ def _from_library_sql() -> str:
     return (
     "CASE WHEN role = 'assistant' AND id >= COALESCE("
     "(SELECT min(m.id) FROM chat_messages m WHERE m.thread_id = :id AND ("
-    "(CAST(:away AS BOOLEAN) AND m.stats ? 'media') OR (CAST(:held AS BOOLEAN) AND " + _ATTACHED_SQL + "))), "
+    "(CAST(:away AS BOOLEAN) AND m.stats ? 'media') OR (CAST(:held AS BOOLEAN) AND " + _attached_sql() + "))), "
     "9223372036854775807) THEN CAST(:left_out AS TEXT) ELSE " + _MODEL_CONTENT_SQL + " END"
     )
 
 
-#: A message (``m``) that came with a picture, a document or a video.
-_ATTACHED_SQL = (
-    "(COALESCE(m.images, CAST('[]' AS JSONB)) <> CAST('[]' AS JSONB) "
-    "OR COALESCE(m.documents, CAST('[]' AS JSONB)) <> CAST('[]' AS JSONB) "
-    "OR EXISTS (SELECT 1 FROM chat_video_jobs v WHERE v.message_id = m.id))"
-)
+def _attached_sql() -> str:
+    """Whether a message (``m``) came with a picture, a document or a video."""
+    return (
+        "(COALESCE(m.images, CAST('[]' AS JSONB)) <> CAST('[]' AS JSONB) "
+        "OR COALESCE(m.documents, CAST('[]' AS JSONB)) <> CAST('[]' AS JSONB) "
+        "OR EXISTS (SELECT 1 FROM chat_video_jobs v WHERE v.message_id = m.id))"
+    )
 _LEFT_OUT = "[an earlier answer about photos or attachments, left out]"
+
+
+def _picked_for_this_message(override: str | None, agreed_pick: bool) -> bool:
+    """Whether the person's own agreement, sent with this message, covers its
+    attachments: only for a model they picked, never the house's own (an
+    admin agrees to those, on the Models page)."""
+    if not agreed_pick or not override:
+        return False
+    return override not in {llm_endpoint.model(r) for r in ("qa", "tool", "vision")}
 
 
 async def _thread_has_attachments(thread_id: int) -> bool:
     async with session_scope() as s:
         return (await s.execute(text(
-            "SELECT 1 FROM chat_messages m WHERE m.thread_id = :id AND " + _ATTACHED_SQL + " LIMIT 1"
+            "SELECT 1 FROM chat_messages m WHERE m.thread_id = :id AND " + _attached_sql() + " LIMIT 1"
         ), {"id": thread_id})).first() is not None
 
 
@@ -1835,16 +1845,19 @@ async def _answer(
         # Everything from here is the chat model's: documents, help,
         # lookups, the model (a house command was the hop's, above).
         refuse_ai_off()
-    # A model on the internet nobody has agreed to send attachments to: none
-    # are sent, and the reply says so (words still go, as they did).
-    agreed = agreed_pick and bool(override)
+    # A model on the internet nobody has agreed to send attachments to: a
+    # message with one, and any turn of a chat that has one (its words,
+    # documents and videos are all about it), is answered by saying so. A
+    # fixed card that asks no model ("print this") still works.
+    agreed = _picked_for_this_message(override, agreed_pick)
     held_why = None if agreed else await asyncio.to_thread(
         model_place.attachments_refusal, "vision" if has_images and not override else "qa", model)
-    held_thread = held_why is not None and await _thread_has_attachments(thread_id)
-    if held_why is not None and (has_images or documents or (
-            held_thread and dturn is not None and dturn.immediate is None)):
+    if (held_why is not None and not (dturn is not None and dturn.immediate is not None)
+            and (has_images or documents or await _thread_has_attachments(thread_id))):
+        if replace_id is not None:  # "try again": the reply it had stays
+            return _retry_refused("attachments_held", held_why)
         return await _immediate_reply(thread_id, held_why, {"model_role": "attachments_held"})
-    if not has_images and replace_id is None and dturn is None and not held_thread:
+    if not has_images and replace_id is None and dturn is None:
         previous = await _docs.previous_question(thread_id, before_id=user_row_id)
         plan = await _docs.plan_reply(thread_id, question, documents or [], previous, heads_up)
         if plan is not None and not override:
@@ -1928,7 +1941,7 @@ async def _answer(
             budget = max(0, ctx - _text_tokens(longest) - _reply_room())
         history = await _history_for_model(
             thread_id, with_images=with_images, budget=budget, exclude_id=replace_id if replace_id is not None else skip_row_id, window=window,
-            model=model, agreed=agreed_pick and bool(override),
+            model=model, agreed=agreed,
         )
     # A call that carries pictures: no reasoning before the answer (only
     # the answer is streamed, so the reader would wait in silence), and the
