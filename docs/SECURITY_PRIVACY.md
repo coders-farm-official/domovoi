@@ -113,13 +113,14 @@ core (`6370`). Other ports never reach it:
 * **These stream ports listen on every address of the server, IPv6 included**,
   unlike `6369` and `6370`. On the Windows install the firewall rules, and on
   the Mac install its packet-filter redirect, let only the home network in.
-  A Linux install adds no firewall of its own, so your router (or your
-  server's firewall) is what keeps them in, for IPv6 too.
+  A Linux install adds no firewall of its own, so your router is what keeps
+  them in, for IPv6 too: an ordinary firewall on the server (`ufw`, for one)
+  doesn't stop ports Docker publishes.
 * **A plugin that runs its own server** (Jellyfin, RomM, Kiwix) publishes that
   server's port. Whatever sign-in that server has is all there is.
 
-Pictures, covers and everything a satellite downloads come through `6370` or
-`6369`, so the rule does cover those.
+Pictures, covers and everything a satellite downloads from your house come
+through `6370` or `6369`, so the rule does cover those.
 
 None of this adds encryption: use HTTPS in your proxy.
 
