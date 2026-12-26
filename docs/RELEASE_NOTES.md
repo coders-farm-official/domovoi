@@ -61,8 +61,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   and isn't offered on a dashboard opened over https.
 * **Listening along holds up better.** <!-- manual: none (fixes; nothing new to do) -->
   Another device can no longer put your browser on a room's listener list, or
-  take it off, on a dashboard opened at the house's own address (a phone app
-  is still taken at its word, as before). Joining
+  take it off, on a dashboard opened at the house's own address, once the
+  house has given that browser its key (a phone app, and a browser on its
+  very first visit, are still taken at their word, as before). Joining
   just as a room stops or hands its music on now says so, in place of silence.
   A dashboard tab in the background stays on, closing it leaves at once, and
   after the computer sleeps nothing sounds until the house says it is still
