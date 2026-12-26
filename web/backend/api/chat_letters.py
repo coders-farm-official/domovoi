@@ -44,6 +44,8 @@ from fastapi import APIRouter, Depends, Request
 from starlette.requests import ClientDisconnect
 from fastapi.responses import JSONResponse
 
+from domovoi import model_place
+from domovoi import llm_endpoint
 from domovoi import ai_features, executors, image_safety, off_switches
 from domovoi.admin_auth import require_device, require_device_read
 from domovoi.clients import ollama as ollama_client
@@ -109,11 +111,11 @@ def shrunk_jpeg(data: bytes) -> bytes:
 
 # ─── The model steps ─────────────────────────────────────────────────────
 def _vision_model() -> str:
-    return (core_settings.ollama_vision_model or "").strip()
+    return (llm_endpoint.model("vision") or "").strip()
 
 
 def _chat_model() -> str:
-    return (core_settings.ollama_model or "").strip()
+    return (llm_endpoint.model("qa") or "").strip()
 
 
 async def _ask(messages: list[dict[str, Any]], model: str, *, num_predict: int, vision: bool,
@@ -394,6 +396,10 @@ async def read_letter(request: Request) -> Any:
     in the house (429 ``busy``); a voice turn in a room goes first. Nothing
     is kept: the photo is never written, and nothing about it is logged
     beyond its timing. The explanation is written on the phone."""
+    for role in ("vision", "qa"):
+        why = await asyncio.to_thread(model_place.consent_refusal, role)
+        if why is not None:
+            return _refused(409, "model_waiting", why)
     global _reading
     who = _caller(request)
     if _reading_by.get(who):

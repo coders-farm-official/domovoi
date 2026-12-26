@@ -329,7 +329,7 @@ claim, **zero added delay**.
 | device → core | `wake_claim` | `claim` (int, the device's own counter, increasing per connection), `word` (the slug that fired), `score` (0..1, the wake's peak score), `floor_dbfs` (number or null), `barge_in` (bool, optional) | Sent the moment the wake word fires; the device HOLDS its chime and its music stop until the answer. `floor_dbfs`: the room's level just before the wake phrase — the median 30 ms frame level (dBFS) of the ~2 s before it, the last ~0.9 s (the phrase itself) left out (`pre_wake_floor` in the noise spike's `satellite/adaptive_gate.py`); null when the device has too little of it. `barge_in`: the wake fired while the room's answer was playing (informational; the core decides from its own state). |
 | core → device | `wake_grant` | `claim`, `turn` (string), `role`: `"owner"` or `"quiet"`, `stream_ms` (quiet only) | The answer, sent AT ONCE: the first claim of a group owns the turn — no window, no wait. **Owner**: chime (or greet) and capture exactly as today; its `utterance_start` carries `claim`. **Quiet**: no chime, no greeting, no music stop, the LED fades; stream the command as heard, at most `stream_ms` (2000) of it. `stream_ms: 0`: stand down and stream nothing. |
 | device → core | *binary* (quiet) | 30 ms frames, 16 kHz mono int16 LE | A quiet device streams its mic from the grant on, with no `utterance_start`: the core knows the socket is in its quiet stream. |
-| core → device | `capture_keep` | `claim`, `turn` | This quiet stream was picked: keep capturing past `stream_ms` until the device's own end of speech (its normal capture-end rules, the 30 s cap included), still with no chime. |
+| core → device | `capture_keep` | `claim`, `turn` | This quiet stream was picked, or kept as the standby or passed the turn ("A muted owner's turn passes on"): keep capturing past `stream_ms` until the device's own end of speech (its normal capture-end rules, the 30 s cap included), still with no chime. |
 | core → device | `end_capture` | `claim` | This quiet stream was NOT picked (or its turn ended): stop streaming now and throw the audio away. (The `utt` form of `end_capture`, early commit, is unchanged.) |
 | device → core | `quiet_end` | `claim`, `frames` (frames streamed), `reason`: `"limit"` (`stream_ms` reached) \| `"stopped"` (`end_capture`) \| `"vad_silence_after_speech"` \| `"max_record_seconds"` (after `capture_keep`) \| `"muted"` / `"call"` (muted, or a call opened on the device: the server uses none of the stream) | The quiet stream is over. The device listens for its wake word again after a 1 s cooldown. |
 | core → owner | `response_start` | adds `room_audio: true` | The answer plays from every speaker of the room on the synced playout ([ROOM_AUDIO_PROTOCOL.md](../ROOM_AUDIO_PROTOCOL.md)); no PCM follows on this socket. Only when the owner itself plays room audio in a room with another live device. Announcements (timers, alarms, intercom) use the same two fields. |
@@ -379,9 +379,28 @@ the core holds the capture open until the next `utterance_start`.
 the core ends it early (`end_capture` `{utt}`), when it is thrown away
 (`noisy_capture`, an alarm, a call), when the device cancels it, starts a
 follow-up or push-to-talk capture, or disconnects. From then on the core
-sends no `capture_keep` for that turn. A quiet stream nothing will read is
+sends no `capture_keep` for that turn (except to pass it on, below). A quiet stream nothing will read is
 told `end_capture` `{claim}`; the device stops and may still send
 `quiet_end`.
+
+**A muted owner's turn passes on.** When the owner cancels with
+`reason: "muted"` mid-capture (`utt`, or `claim` alone before its capture
+began), the core passes the turn to another device hearing the same wake that
+is not muted, in a call or disconnected: the picked quiet stream; else the
+*standby* (when the owner is picked, the next best quiet stream also gets
+`capture_keep`, its audio held in memory and dropped unread when the owner's
+capture ends); else, before the pick, the best live quiet stream (told
+`capture_keep`). The turn waits for that stream's `quiet_end` and uses it only
+when the reason is `"vad_silence_after_speech"` or `"max_record_seconds"`;
+otherwise, or with no such device, it ends with no answer. Nothing of the
+muted device is used. The answer is still the owner's (its session, its
+room), so the owner may receive a `response_start` after its cancel, with
+`expect_followup` false. A passed-on command starts no drop-in, call, chat
+or letter, asks for no follow-up and ends a chat already on (the muted
+microphone would be the one in it), and a call that pairs the owner
+while the turn still waits drops it. Mute is per device; there is no room-wide
+mute.
+Reason `"call"` never passes a turn on. No device change is needed.
 
 **Audio behind a cancel.** During a drop-in, audio outside a capture is
 relayed to the other room, and a device may have had a frame or two of a
@@ -406,6 +425,14 @@ claimed; either may be alone. With neither (a wake given up before its
 capture, nothing claimed) the server only brings back what the wake paused.
 Nothing of it is answered, kept or used (early speech recognition may have
 decoded its start in memory).
+
+**Mute ends listening.** A device that is muted while in chat mode, awaiting
+a reply or a follow-up, or recording wake-word clips sends `chat_end`
+`{"reason": "muted"}` (in chat) and `capture_cancel` `{"reason": "muted"}`.
+On any `capture_cancel` or `quiet_end` with `reason: "muted"` the server ends
+that session's chat mode (`chat_end`), wake-word recording and follow-up
+window, and drops captures with `trigger` `followup` or `chat` until a wake
+word (or push to talk).
 
 **Mute and quiet streams.** A call that opens on a quiet device ends its
 stream with `reason: "call"`, used like `"muted"`. A device muted while or

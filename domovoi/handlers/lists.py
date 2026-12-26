@@ -56,6 +56,7 @@ import re
 import time
 from typing import Any, Awaitable, Callable
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi import asking
@@ -289,6 +290,20 @@ _FRIEND_ITEM = "something a friend house added"
 def _said(item: str) -> str:
     """An item inside a sentence: as the person said it (lowercase)."""
     return item[:1].lower() + item[1:] if item[1:2].islower() or len(item) == 1 else item
+
+
+async def _shared_with_a_friend(session: AsyncSession, list_id: int) -> bool:
+    """Whether the list syncs to a friend's house (Friend Houses). True when
+    that can't be read."""
+    try:
+        row = await session.execute(
+            text("SELECT 1 FROM friend_houses_spaces WHERE local_list_id = :id AND state <> 'left' LIMIT 1"),
+            {"id": list_id},
+        )
+        return row.first() is not None
+    except Exception as e:  # noqa: BLE001 — can't tell: don't send it on
+        log.warning("lists: couldn't tell whether a list is shared: %s", type(e).__name__)
+        return True
 
 
 class ListsHandler(Handler):
@@ -605,6 +620,10 @@ class ListsHandler(Handler):
         back: list[str] = []
         already: list[str] = []
         where = f"your {L.spoken_name(target.name)} list"
+        if ctx.model_call_remote and await _shared_with_a_friend(session, target.id):
+            # What a remote model wrote never travels to another house.
+            return self._reply(ctx, f"{_cap(where)} is shared with a friend's house, so say "
+                                    "what to add yourself, like \"add milk to the shopping list\".")
 
         async def add_all() -> list[str]:
             outcomes = []

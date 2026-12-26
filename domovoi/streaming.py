@@ -645,6 +645,8 @@ from uuid import UUID
 from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import text
 
+from domovoi.clients.ollama import SpokenGuard
+from domovoi import model_place
 from domovoi import ai_features, asking, command_captures, feature_flags, join_problems, lan_address
 from domovoi import fast_lane
 from domovoi import room_ids
@@ -2126,6 +2128,8 @@ async def run_voice_profile_hooks(
         person_id is None
         and ident is not None
         and ident.embedding is not None
+        # Another room's microphone: not kept to enrol anyone from.
+        and not ctx.far_mic
         # Respect the opt-out: a denylisted ("never save my voice")
         # speaker must not be buffered into a third-party enrollment
         # cluster, or someone else's introduction could re-enroll
@@ -2617,6 +2621,12 @@ class StreamSession:
         self._call_swallow_until = 0.0
         # The claim this device owns a turn by (its `wake_grant` owner).
         self.owner_claim: int | None = None
+        # The reply task of a turn passed on from this muted device, while it
+        # still waits for the other device's audio.
+        self._passed_task: asyncio.Task | None = None
+        # The device said it was muted, and no wake word has been heard since:
+        # nothing that listens without one may go on or start.
+        self._mute_heard = False
         # The capture in flight is a duplicate of another device's turn:
         # nothing of it is kept; its utterance_end gets `ignored`.
         self._dup_capture = False
@@ -4964,6 +4974,7 @@ class StreamSession:
             await self._safe_send_text({"type": "pong"})
             return
         if t == "wake_claim":
+            self._mute_heard = False
             # One turn per wake word (1.5.0): answered at once. A device
             # that never declared the ability is ignored quietly (an
             # `error` would end its turn).
@@ -4981,6 +4992,8 @@ class StreamSession:
             return
         if t == "quiet_end":
             self._call_swallow_until = 0.0
+            if ctrl.get("reason") == "muted":
+                await self._on_device_muted()
             if ctrl.get("reason") in ("muted", "call"):
                 self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
@@ -4989,6 +5002,8 @@ class StreamSession:
             # Every form, whatever it turns out to end: audio behind it is
             # from before the cancel.
             self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
+            if ctrl.get("reason") == "muted":
+                await self._on_device_muted()
             if self.abilities.allows(wake_claims.ABILITY):
                 await self._on_capture_cancel(ctrl)
             return
@@ -5004,6 +5019,13 @@ class StreamSession:
             self._timer_took_capture = False
             self._timer_owes_reply = self._timer_owes_line = False
             self._timer_mic_muted_until = 0.0
+            if ctrl.get("trigger") in ("wake_word", "barge_in", "push_to_talk"):
+                self._mute_heard = False
+            elif self._mute_heard and ctrl.get("trigger") in ("followup", "chat"):
+                # A satellite not yet upgraded may go on listening after its
+                # Mute: none of it is used until a wake word.
+                await self._drop_followup_capture(ctrl.get("utt"), why="the microphone was muted")
+                return
             if self.dropin_peer is not None and ctrl.get("trigger") == "followup":
                 # A follow-up listen during a call (a question's flag left
                 # armed on the satellite from before the call): the call
@@ -6749,9 +6771,25 @@ class StreamSession:
         turn (domovoi/wake_claims.py); the turn waits for its end and
         transcribes it instead of this capture."""
         handover = kw.pop("handover", None)
+        if handover is not None and handover.handed:
+            kw["passed_on"] = True
         fallback = kw.pop("owner_fallback", None) or {}
         if handover is not None:
-            heard = await handover.pcm()
+            # A turn passed on from a muted owner may still be in mid-command.
+            heard = await handover.pcm(
+                wake_claims.STALE_CAPTURE_SEC if handover.handed
+                else wake_claims.HANDOVER_WAIT_SEC
+            )
+            if handover.handed:
+                self._passed_task = None
+            if handover.handed and not handover.usable:
+                # Nothing of the muted owner's to fall back on.
+                log.info("stream %s: the passed-on turn heard no whole command; "
+                         "ending quietly", self.room_id)
+                self._turn_discarded(kw.get("arbiter_turn"))
+                if self.dropin_peer is None:
+                    await self._music_after_given_up_turn()
+                return
             if not handover.usable:
                 # The owner's own capture instead; one that heard nothing
                 # is a false wake, not silence to make words from.
@@ -6764,6 +6802,13 @@ class StreamSession:
                 pcm_bytes = heard
                 kw["mic_satellite_id"] = handover.satellite_id
                 kw["audio_room_id"] = handover.room_id
+                if handover.handed:
+                    # How this audio ended, not the muted capture (a lone
+                    # "Stop" over silence is dropped).
+                    kw["capture_meta"] = {
+                        **(kw.get("capture_meta") or {}),
+                        "end_reason": handover.stream.reason,
+                    }
         async with voice_activity.turn("satellite"), self._reply_scope():
             await self._process_utterance_turn(pcm_bytes, **kw)
 
@@ -6789,6 +6834,7 @@ class StreamSession:
         stt_window: tuple[int, int] | None = None,
         audio_room_id: str | None = None,
         arbiter_turn: str | None = None,
+        passed_on: bool = False,
     ) -> None:
         interrupted = False
         response = None
@@ -6986,19 +7032,26 @@ class StreamSession:
                 in_call = self.dropin_peer is not None or bool(
                     (capture_meta or {}).get("in_call")
                 )
-                no_learning: dict[str, Any] = {"learn": False} if in_call else {}
+                # Heard on a microphone in another room than this turn's
+                # (another device heard best, or took over from a muted
+                # one): far-field audio, scored but never learned from.
+                far_mic = audio_room_id is not None and audio_room_id != self.room_id
+                no_learning: dict[str, Any] = (
+                    {"learn": False} if in_call or far_mic else {}
+                )
+                mic_id = mic_satellite_id or self.satellite_id
                 try:
                     async with id_budget:
                         await self._copy_embedding(heard)
                         if heard.embedded:
                             ident = await identify(
                                 pcm_bytes, embedding=heard.embedding, room_id=self.room_id,
-                                satellite_id=self.satellite_id, **no_learning,
+                                satellite_id=mic_id, **no_learning,
                             )
                         else:
                             ident = await identify(
                                 pcm_bytes, room_id=self.room_id,
-                                satellite_id=self.satellite_id, **no_learning,
+                                satellite_id=mic_id, **no_learning,
                             )
                 except TimeoutError as e:
                     if not id_budget.expired():
@@ -7095,6 +7148,8 @@ class StreamSession:
                     loud_command=loud_command,
                     answerable=not long_capture,
                     in_call=in_call or self.dropin_peer is not None,
+                    far_mic=far_mic,
+                    mic_muted=passed_on,
                 )
                 intent = Intent(
                     transcript=transcript,
@@ -7132,7 +7187,12 @@ class StreamSession:
                             # AI features turned off mid-chat: the chat ends
                             # (its goodbye), as if asked to — nothing may ask
                             # the model now (domovoi/ai_features.py).
-                            exiting=_is_chat_exit(transcript) or ai_features.turned_off(),
+                            # Nor may a command finished by another device
+                            # keep this muted one chatting.
+                            exiting=(
+                                passed_on or _is_chat_exit(transcript)
+                                or ai_features.turned_off()
+                            ),
                         )
                         # The chat row carries the pre-route stages (see
                         # _persist_chat_turn); nothing to merge afterwards.
@@ -7289,6 +7349,13 @@ class StreamSession:
         ):
             log.info("stream %s: long capture: not listening for a follow-up", self.room_id)
             response.expect_followup = False
+        # Passed on from a muted microphone: there is none here to listen on.
+        # Nor once the device has said it was muted.
+        if (
+            (passed_on or self._mute_heard) and response is not None
+            and getattr(response, "expect_followup", False)
+        ):
+            response.expect_followup = False
         # No follow-up listen in a call, or after a turn that opens one (or
         # an announcement): the satellite's follow-up capture and the call
         # would share one microphone and one speaker. The capture held the
@@ -7375,8 +7442,11 @@ class StreamSession:
         # Only after a chat-ENTER turn (ChatModeHandler) is the marker possibly
         # set — gate the context read on that so an ordinary command turn never
         # pays it (command-mode latency invariant).
+        # Never on a passed-on turn: this device is muted, and a chat opened
+        # on it would stream at the unmute with no wake word.
         if (
             not interrupted
+            and not passed_on
             and self.session_id is not None
             and response is not None
             and response.matched_handler == "chat_mode"
@@ -7772,8 +7842,11 @@ class StreamSession:
                 timings.stage("route_ms", stage_t0)
                 tts_t0 = time.perf_counter()
 
+        heard = SpokenGuard()
+
         async def speak(sentence: str) -> None:
             nonlocal rate
+            sentence = await heard.say(sentence) or "."  # no wake phrase aloud
             pcm, s_sr = _wav_to_pcm(
                 await tts.synthesize(sentence, engine=engine, voice=voice)
             )
@@ -8435,6 +8508,10 @@ class StreamSession:
         except Exception as e:
             log.warning("chat: reading chat_start_pending failed: %s", e)
             return
+        if self._mute_heard:
+            log.info("chat: room=%s was muted; not opening chat mode", self.room_id)
+            await self._clear_chat_mode()
+            return
         if not self.abilities.allows_chat():
             # ChatModeHandler refuses such a room up front; this is the
             # backstop. No chat_start for a device that never said it
@@ -8628,7 +8705,10 @@ class StreamSession:
             self.ws.app.state.satellite_voice.get(self.room_id)
         )
 
+        heard = SpokenGuard()
+
         async def _synth(sentence: str) -> tuple[bytes, int]:
+            sentence = await heard.say(sentence) or "."  # no wake phrase aloud
             return _wav_to_pcm(
                 await tts.synthesize(sentence, engine=synth_engine, voice=synth_voice)
             )
@@ -8637,10 +8717,19 @@ class StreamSession:
         pending = ""           # delta buffer not yet a full sentence
         started = False        # have we emitted response_start yet?
         interrupted = False     # barge-in mid-stream → response_end interrupted
+        async def _replies() -> Any:
+            # Asked on every turn: the agent keeps the model it was made
+            # with. Inside the stream, so a barge-in while it is asked ends
+            # the turn like any other.
+            refusal = await model_place.chat_voice_refusal()
+            if refusal is not None:
+                yield refusal
+                return
+            async for piece in client.chat_stream(agent_id=agent_id, user_text=user_text):
+                yield piece
+
         try:
-            async for delta in client.chat_stream(
-                agent_id=agent_id, user_text=user_text
-            ):
+            async for delta in _replies():
                 if not delta:
                     continue
                 full_parts.append(delta)
@@ -10892,6 +10981,22 @@ class StreamSession:
         turn = wake_claims.arbiter(self.ws.app).turn_of(self.room_id)
         return turn is not None and turn.capturing
 
+    async def _on_device_muted(self) -> None:
+        """The device says it was muted: chat mode, a follow-up window and a
+        wake-word recording end here too, so a satellite not yet upgraded
+        is told to stop, and nothing it streams without a new wake word is
+        used. A parked question stays (answering it takes a wake word)."""
+        self._mute_heard = True
+        self._followup_hold_until = 0.0
+        if self.wake_recording is not None:
+            try:
+                await self.stop_wake_recording()
+            except Exception as e:  # noqa: BLE001 — the socket may be gone
+                log.warning("wake recording: stopping at a mute failed: %s", e)
+        if self.conversational_mode:
+            await self._clear_chat_mode()
+            await self.send_chat_end(reason="muted")
+
     async def _on_capture_cancel(self, ctrl: dict[str, Any]) -> None:
         """`capture_cancel`: the device stopped a capture it owns (muted, or
         something else took its microphone) and sends no `utterance_end`.
@@ -10902,6 +11007,25 @@ class StreamSession:
         claim = wake_claims.clean_claim_id(ctrl.get("claim"))
         self._tail_until = 0.0
         ended = False
+        # Muted mid-command: the turn passes to another device that heard
+        # the same wake. Before the capture is thrown away, which lets the
+        # other streams go.
+        live = utt is not None and self.utterance_active and utt == self._utt_id
+        if (
+            ctrl.get("reason") == "muted" and self.dropin_peer is None
+            and not self._dup_capture
+            and (live and self._utterance_trigger in ("wake_word", "barge_in")
+                 or utt is None and claim is not None)
+        ):
+            trigger = self._utterance_trigger or "wake_word"
+            handover = wake_claims.arbiter(self.ws.app).hand_off(
+                self, claim=None if live else claim)
+            if handover is not None:
+                if live:
+                    self._throw_capture_away()
+                self._wake_ack_over()
+                self._pass_turn(handover, trigger)
+                return
         if utt is None and claim is None:
             # A wake given up before its capture, in a room with no claim:
             # only what it paused comes back.
@@ -10926,13 +11050,41 @@ class StreamSession:
         log.info("stream %s: capture cancelled by the device", self.room_id)
         self._wake_ack_over()
         if self.dropin_peer is None:
-            if self._room_turn_active():
-                task = asyncio.create_task(self._bring_music_back_later(),
-                                           name=f"music-wait:{self.room_id}")
-                _MUSIC_WAITS.add(task)
-                task.add_done_callback(_MUSIC_WAITS.discard)
-            else:
-                await self._bring_music_back()
+            await self._music_after_given_up_turn()
+
+    async def _music_after_given_up_turn(self) -> None:
+        """A turn nobody will answer: what its wake paused comes back, once
+        no other device is busy."""
+        if self._room_turn_active():
+            task = asyncio.create_task(self._bring_music_back_later(),
+                                       name=f"music-wait:{self.room_id}")
+            _MUSIC_WAITS.add(task)
+            task.add_done_callback(_MUSIC_WAITS.discard)
+        else:
+            await self._bring_music_back()
+
+    def _pass_turn(self, handover: "wake_claims.Handover", trigger: str) -> None:
+        """This device was muted mid-command and another one is hearing it
+        (wake_claims.hand_off): the turn is answered from that stream alone,
+        by this session, so it stays this device's turn in this room."""
+        if self._response_task and not self._response_task.done():
+            self._response_task.cancel()
+        self._response_task = asyncio.create_task(
+            self._process_utterance(
+                b"", handover=handover, trigger=trigger,
+                received_at=time.perf_counter(),
+                # The other mic may have heard this device's greeting.
+                greeting_played=True,
+                capture_meta=command_captures.capture_meta({}, in_call=False),
+                wake_score=self._wake_score, wake_word=self._wake_fired,
+                # Counted as answered when it passed on; taken back like any
+                # turn that turns out to need none.
+                arbiter_turn=handover.turn.id,
+            )
+        )
+        self._response_task.add_done_callback(lambda _t, h=handover: h.close())
+        # Until its audio has arrived, it is a command still being said.
+        self._passed_task = self._response_task
 
     def _drop_for_call(self) -> list[dict[str, Any]]:
         """A call has just paired this device: what was being said before
@@ -10941,6 +11093,9 @@ class StreamSession:
         said during the call comes later and is untouched."""
         stop: list[dict[str, Any]] = []
         self._call_opening = True
+        passed = self._passed_task
+        if passed is not None and not passed.done():
+            passed.cancel()  # a command another device is still hearing
         arb = wake_claims.arbiter(self.ws.app)
         trigger = self._utterance_trigger
         now = time.monotonic()

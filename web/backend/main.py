@@ -19,13 +19,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from domovoi import admin_auth, host_kind, server_identity, web_hop
+from domovoi import admin_auth, chat_access, host_kind, house_id, server_identity, web_hop
 from domovoi.build_info import build_info
 from domovoi.config import settings
 from domovoi.transport_guard import (
@@ -466,6 +466,10 @@ app.add_middleware(admin_auth.AdminActivityMiddleware)
 # whose X-Device-Token just validated (domovoi/admin_auth.py).
 app.add_middleware(MediaCookieMiddleware)
 
+# Two houses, one browser: the device cookies are named per house, so this
+# learns this house's id before a route reads them (domovoi/house_id.py).
+app.add_middleware(house_id.HouseCookieMiddleware)
+
 # WEB-6. A write under /api/ without X-Requested-With is refused in front
 # of the router, so no endpoint runs and nothing reads the body.
 # Registered FIRST and therefore INNERMOST, so CORS still answers its own
@@ -840,6 +844,49 @@ async def health(challenge: str | None = None) -> HealthResponse:
         identity=identity,
         core_alive=core_alive,
     )
+
+
+async def _knows_browser_id(s: Any, request: Request) -> bool:
+    """A household-token holder naming a browser this house has a row for."""
+    from sqlalchemy import text
+
+    ident = devices_api.valid_device_id(request.headers.get("x-domovoi-device-id"))
+    if ident is None or not request.headers.get(admin_auth.DEVICE_TOKEN_HEADER):
+        return False
+    if await admin_auth.check_device_request(request) not in ("ok", "admin"):
+        return False
+    row = await s.execute(text("SELECT 1 FROM devices WHERE device_id = :d"), {"d": ident})
+    return row.first() is not None
+
+
+@app.get("/api/house")
+async def which_house(request: Request, response: Response) -> dict[str, Any]:
+    """``{house_id, known_browser}``. The id is random and says only "the
+    same house as before" (domovoi/house_id.py). Open, and asked by the
+    dashboard with no cookie and no header before it sends anything that
+    names the person. ``known_browser`` is true only when the request
+    carries a device key this house holds a hash of, or a household token it
+    takes together with the id of a browser it has a row for (the dashboard
+    asks those ways only to tell "our token changed" from "another house");
+    a caller learns nothing it did not already hold or could not list."""
+    from web.backend.db import session_scope
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        async with session_scope() as s:
+            house = await house_id.get_or_create(s)
+            known = await chat_access.device_for_key(
+                s, chat_access.presented_device_key(request)) is not None
+            if not known:
+                known = await _knows_browser_id(s, request)
+    except Exception:  # noqa: BLE001 — the dashboard asks again
+        # The id alone, to a caller that showed nothing: "not known" for one
+        # that did would be taken as this house's answer about it.
+        showed = request.cookies or request.headers.get(admin_auth.DEVICE_TOKEN_HEADER)
+        house, known = (None if showed else house_id.last_known()), False
+        if house is None:
+            raise HTTPException(status_code=503, detail="the database did not answer") from None
+    return {"house_id": house, "known_browser": known}
 
 
 def core_identity_block(raw: object) -> dict[str, str] | None:

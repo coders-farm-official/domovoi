@@ -9,6 +9,112 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Mute now ends a chat or a question too.** Muting a satellite during <!-- manual: rooms -->
+  "let's chat", or while it waits for your answer, ends that; after you
+  unmute it waits for its wake word. It also stops a wake-word recording.
+  Satellites get this with **Upgrade satellite**. The server now also ends it
+  for a satellite not yet upgraded when that one was muted while listening,
+  but it can't tell if it was muted while a reply was still playing.
+* **Two Domovois in one browser no longer mix each other up.** If you open <!-- manual: troubleshooting -->
+  your own house and a relative's in the same browser (both often answer as
+  `domovoi.local`), a paired browser's dashboard now keeps each house's
+  pairing, name, private chats and listening apart. Browsers that aren't
+  paired, the server switcher's saved list and Games don't yet. Updating
+  normally needs nothing from you. But a browser that was already mixed up
+  may need pairing once more, and if the household token was changed and the
+  browser has lost its device key (cleared cookies, say), you pair and then
+  claim your person again (which may need an approval), and listens not yet
+  sent and a guest Wi-Fi screen setting don't come back. A guest Wi-Fi screen
+  set up through the server switcher may need turning on again. If 1.6.1 is
+  ever put back, a browser loses its pairing, who the person is on it, any
+  listens not yet sent and its guest Wi-Fi screen setting: pair again, pick
+  your name again and turn the screen on again.
+  This is a help against mix-ups, not protection from a house or network you
+  don't trust. After updating, reload any dashboard tab that was left open.
+* **Muting one satellite no longer loses what you said.** If you mute the <!-- manual: rooms -->
+  device that's taking your command while you're still talking, another one
+  that heard the wake word takes over, and nothing from the muted one is
+  used. For this, a second device in the room (or a linked room) may keep
+  listening to the end of your command; its copy is dropped unless it's
+  needed. A drop-in, call, chat or letter is never started for a command you muted
+  out of.
+  No "Upgrade satellite" or app update needed.
+* **Voice ID no longer learns from another room's microphone.** When the <!-- manual: people, rooms -->
+  best microphone for a command is in a linked room, Domovoi still tells who
+  is speaking, but saves nothing to anyone's voice.
+* **A drop-in or chat mode now needs the words.** The AI can no longer start <!-- manual: talk -->
+  anything that opens a room's microphone, even this computer's own. Say it
+  directly: "drop in on the kitchen", "call the kitchen", "listen in on the
+  nursery", "talk to the living room", "patch me through to the office";
+  "let's chat" for chat mode. If you ask another way, the house tells you what
+  to say. A few loose phrasings the AI used to understand no longer start a
+  drop-in.
+* **You can use your own AI server.** Besides Ollama, Domovoi can now use a <!-- manual: thinks -->
+  server that speaks the OpenAI API (vLLM, llama.cpp, LM Studio, LocalAI or a
+  hosted service): **Settings → Chat & AI → Models → Where the AI runs**.
+  Type the address and key, press **test connection**, pick the models and
+  save. What you say and type then goes to that server. Nothing changes unless
+  you do this.
+* **A model on the internet now waits for an admin's yes.** This includes one <!-- manual: thinks -->
+  you were already using, such as an Ollama cloud model: after updating, the
+  AI says an admin needs to agree (with your internet answer No, it says to
+  pick a model at home). Agree on **Home**, **Health** or the Models page, or
+  pick a model that runs at home. Until then nothing is sent
+  to it, add-ons' requests to the house's model server included; timers, music
+  and other direct commands keep working. A held chat reply has **try again**.
+  Only an admin can agree. **stop using this** on the Models page takes it
+  back.
+* **What counts as "on the internet".** A cloud model, or a server whose <!-- manual: thinks -->
+  address is out on the internet. A server counts as at home when its address
+  does (a private IP address, a one-word name, or a name ending in `.local` or
+  `.lan`, for example) and it doesn't say the model runs elsewhere. Any other name
+  with a dot in it counts as the internet, even if it is a computer in your
+  house (`box.home`, `gpu.fritz.box` or a Tailscale name, say): after
+  updating, the AI waits until an admin agrees. With your
+  internet answer **No**, a model on the internet isn't used at all. Domovoi
+  believes what the server says, so know the limit: a gateway or relay at home
+  that passes requests on to the internet counts as at home, photos included,
+  even under **No**. If you run one, don't point Domovoi at it unless you
+  accept that.
+* **When Domovoi can't tell, the AI waits and says so.** If the server isn't <!-- manual: thinks, troubleshooting -->
+  answering, the dashboard shows a card with **try again**. When Domovoi can tell that
+  it refuses the key, the card says to check the key. If it might be an Ollama
+  but won't say where the model runs, an admin is asked to agree, as for a
+  model on the internet.
+* **A model that isn't Ollama on this computer can do less.** That means an <!-- manual: thinks, talk -->
+  OpenAI-type server, Ollama on another computer, or a cloud model. It can
+  start only simple things: setting and checking timers and reminders (not
+  cancelling them), adding to and reading lists, the time, sums, the calendar,
+  headlines, music in the room you're in, searching your library, repeating
+  what it just said and taking "never mind". Add-ons'
+  voice commands through the AI don't run (their usual phrases still work),
+  and a weather add-on is passed over for Domovoi's own weather on loosely
+  worded questions. Chat voice mode is limited the same way. Say the usual
+  phrases for anything else. Domovoi never sends your library's photos and
+  videos or your scans to a model on the internet on its own; what you attach
+  or ask about in a chat does go to the model you agreed to. If you already use Ollama on a second computer, or a cloud model,
+  this applies to you.
+* **If your setup is unusual.** A model server's redirect is no longer <!-- manual: thinks, troubleshooting -->
+  followed: enter its final address. A model server at home is reached
+  directly, even if the computer has a proxy set. Chat voice mode never uses a
+  model on the internet, and needs a local Ollama memory model (the default).
+  If its server (Letta) is on another computer and reaches Ollama by
+  `localhost` or the default address, chat voice mode is now off: set
+  `LETTA_OLLAMA_BASE_URL` to an address Letta can reach Ollama at over your
+  network, then remove the old chat agents in Letta (what chat mode remembered
+  is lost). If Ollama asks for a name and password, typed chat works but voice
+  can't sign in. An add-on that uses its own network code isn't covered by
+  these checks.
+* **Answers are checked so they don't say the wake word aloud.** A wake word <!-- manual: talk -->
+  in something a model wrote is left out. This helps against slips; it is not
+  a guarantee.
+* **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
+  **Stop** lets the satellite being upgraded finish and starts no more. A
+  satellite that failed last time is tried last, so it can't hold up the
+  others. A run cut off by a power cut or restart is not carried on hours
+  later. On a Windows or Mac computer, the satellites wait for that part of
+  the update too, and a run waits while a channel switch or an offline kit is
+  going on.
 * **Android room mode: muting and unmuting during a reply no longer lets it <!-- manual: none (mute already means mute; nothing new to do) -->
   listen again without the wake word** (next Android app release).
 
@@ -66,6 +172,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   playing, with the room's lyrics timed to what you hear. **Leave** stops it here only. Previous, pause and next in the bar
   act on the room, as on the phones. It's for paired browsers, not guests,
   and isn't offered on a dashboard opened over https.
+* **Listening along holds up better.** <!-- manual: none (fixes; nothing new to do) -->
+  Another device can no longer put your browser on a room's listener list, or
+  take it off, on a dashboard opened at the house's own address, once the
+  house has given that browser its key (a phone app, and a browser on its
+  very first visit, are still taken at their word, as before). Joining
+  just as a room stops or hands its music on now says so, in place of silence.
+  A dashboard tab in the background stays on, closing it leaves at once, and
+  after the computer sleeps nothing sounds until the house says it is still
+  playing. Choosing **Listen along** right after **This browser** no longer
+  drops it, and adding a song to an empty queue no longer ends it.
 * **A room can't get stuck "speaking" any more.** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
   If an answer or an announcement broke off part-way, a satellite could stay
   on "speaking" and stop hearing its wake word until it reconnected. The
@@ -130,6 +246,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   …?"). The words you said stay in the house: LRCLIB gets a guessed title and
   artist (a title can be a line of the song). With the AI switch off there
   are no guesses. It needs three words or more and may take a few seconds.
+  (With a model server elsewhere, or a cloud model, there are no guesses.)
 
 * **Off switches work when the settings file can't be written** (a full or <!-- manual: dashboard-and-app, health -->
   read-only disk). Turning something off, or choosing something safer or

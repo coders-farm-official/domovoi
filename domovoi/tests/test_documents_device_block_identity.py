@@ -38,6 +38,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import web.backend.api.files as files_api
+from domovoi import house_id
 from domovoi.config import settings
 from domovoi.tests.auth_testkit import HEADER, install_fake_db
 from web.backend.api.devices import DEVICE_ID_COOKIE
@@ -277,6 +278,7 @@ def test_registering_a_device_hands_the_browser_its_own_id_back():
 
     from web.backend.api.devices import _remember_device
 
+    house_id.forget_cached()   # the bare name: no house known
     r = Response()
     _remember_device(r, "browser-jrzp6f361b")
     header = r.headers["set-cookie"]

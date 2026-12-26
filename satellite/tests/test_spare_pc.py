@@ -811,3 +811,103 @@ def test_a_mute_older_than_the_window_is_not_sent_after_ready():
     sat._pending_mute = (7, pc_engine.time.monotonic() - 61)
     sat._resend_pending_mute()
     assert said == [] and sat._pending_mute is None
+
+
+# ─── mute ends whatever listens without a wake word ───────────────────────
+
+
+def _mutable_pc():
+    sat = pc_sat()
+    sat._input_stream = Stream()
+    sat._voice_input_started = True
+    said: list = []
+    sat._emit_text = lambda m: said.append(m) or True
+    sat._core_features = frozenset({"capture_cancel"})
+    sat._leds = types.SimpleNamespace(set_state=lambda state: None)
+    sat._rest_ring = lambda: None
+    return sat, said
+
+
+CANCEL = {"type": "capture_cancel", "reason": "muted"}
+
+
+def test_mute_ends_a_chat_and_unmute_does_not_bring_it_back():
+    sat, said = _mutable_pc()
+    sat.chat_active.set()
+    sat._set_muted(True)
+    assert said == [{"type": "chat_end", "reason": "muted"}, CANCEL]
+    sat._input_stream = Stream()
+    sat._set_muted(False)
+    assert not sat.chat_active.is_set() and len(said) == 2
+
+
+@pytest.mark.parametrize("state", ["reply", "followup", "wake_recording"])
+def test_mute_ends_every_other_open_listening_state(state):
+    sat, said = _mutable_pc()
+    if state == "reply":
+        sat._reply_wait_since = 1.0
+    elif state == "followup":
+        sat.expect_followup.set()
+    else:
+        sat.wake_recording.set()
+    sat._set_muted(True)
+    assert said == [CANCEL]
+    assert not sat.expect_followup.is_set() and not sat.wake_recording.is_set()
+
+
+def test_mute_while_idle_says_nothing():
+    sat, said = _mutable_pc()
+    sat._set_muted(True)
+    assert said == []
+
+
+@pytest.mark.parametrize("unmute", [False, True])
+def test_a_chat_asked_for_before_a_mute_never_opens(monkeypatch, unmute):
+    sat, said = _mutable_pc()
+    monkeypatch.setattr(pc_engine, "full_duplex", lambda cfg: True)
+    sat._set_muted(True)
+    if unmute:
+        sat._input_stream = Stream()
+        sat._set_muted(False)
+    sat._enter_chat({"type": "chat_start"})
+    assert not sat.chat_active.is_set()
+    assert said == [{"type": "chat_end", "reason": "muted"}]
+
+
+def test_a_wake_recording_asked_for_while_muted_never_starts():
+    sat, said = _mutable_pc()
+    sat._set_muted(True)
+    sat._enter_wake_recording({"slug": "hey_house"})
+    sat._input_stream = Stream()
+    sat._set_muted(False)
+    assert not sat.wake_recording.is_set() and said == [CANCEL]
+
+
+@pytest.mark.parametrize("mode", ["chat", "wake_recording"])
+def test_a_mute_while_a_mode_is_being_set_up_leaves_it_off(monkeypatch, mode):
+    """Mute arrives on its own thread between the check and the flag."""
+    sat, said = _mutable_pc()
+    monkeypatch.setattr(pc_engine, "full_duplex", lambda cfg: True)
+    sat._stop_music = lambda: sat._set_muted(True)
+    sat._stop_ack = lambda: None
+    if mode == "chat":
+        sat._enter_chat({"type": "chat_start"})
+        assert not sat.chat_active.is_set()
+        assert said[-1] == {"type": "chat_end", "reason": "muted"}
+    else:
+        sat._enter_wake_recording({"slug": "hey_house"})
+        assert not sat.wake_recording.is_set() and said == [CANCEL]
+
+
+def test_a_mute_undone_while_a_recording_is_set_up_still_leaves_it_off():
+    sat, said = _mutable_pc()
+
+    def mute_and_unmute() -> None:
+        sat._set_muted(True)
+        sat._input_stream = Stream()
+        sat._set_muted(False)
+
+    sat._stop_music = mute_and_unmute
+    sat._stop_ack = lambda: None
+    sat._enter_wake_recording({"slug": "hey_house"})
+    assert not sat.wake_recording.is_set() and said == [CANCEL]
