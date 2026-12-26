@@ -26,14 +26,21 @@ import com.domovoi.app.R
  *   screen, and Answer is always a person's press.
  * - "Missed calls": a ring nobody answered.
  */
-class CallNotifier(private val context: Context) {
+/** What the controller says to the person about a ring. */
+interface RingNotices {
+    fun ring(ring: Ring)
+    fun cancelRing(callId: String)
+    fun missed(callId: String, label: String? = null)
+}
+
+class CallNotifier(private val context: Context) : RingNotices {
     private val nm = context.getSystemService(NotificationManager::class.java)
 
     init {
         createChannels(context)
     }
 
-    fun ring(ring: Ring) {
+    override fun ring(ring: Ring) {
         val n = NotificationCompat.Builder(context, CHANNEL_INCOMING)
             .setSmallIcon(R.drawable.ic_stat_domovoi)
             .setContentTitle(ring.title)
@@ -52,11 +59,11 @@ class CallNotifier(private val context: Context) {
         runCatching { nm?.notify(TAG_RING, ring.callId.hashCode(), n) }
     }
 
-    fun cancelRing(callId: String) {
+    override fun cancelRing(callId: String) {
         runCatching { nm?.cancel(TAG_RING, callId.hashCode()) }
     }
 
-    fun missed(callId: String, label: String? = null) {
+    override fun missed(callId: String, label: String?) {
         val n = NotificationCompat.Builder(context, CHANNEL_MISSED)
             .setSmallIcon(R.drawable.ic_stat_domovoi)
             .setContentTitle(CallsText.MISSED)

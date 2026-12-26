@@ -221,7 +221,7 @@ class CallsLogicTest {
             .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
         val drop = source.substringAfter("private fun dropAwayRing(").substringBefore("private fun handToHomeLine(")
         assertTrue(drop.indexOf("handToHomeLine(ring, ") in 0 until drop.indexOf("notifier.cancelRing(callId)"))
-        assertTrue("if (!left) sayMissed(callId, ring.from.label, line?.goneReason(callId))" in drop)
+        assertTrue("sayMissed(callId, ring.from.label, gone)" in drop)
         // Every missed call goes through the once-only word.
         assertEquals(1, source.split("notifier.missed(").size - 1)
         assertEquals(2, source.split("makeWayFor(ev.ring.callId)").size - 1)
