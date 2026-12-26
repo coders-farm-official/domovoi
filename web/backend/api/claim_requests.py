@@ -980,8 +980,6 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
         await _expire_now(request)
         async with session_scope() as s:
             await _require_tables(s)
-            # The key cookie this may set is named for this house.
-            await house_id.get_or_create(s)
             try:
                 linked = await _admin_link(s, ident, body, request) if admin else None
                 if linked is not None:
@@ -1003,6 +1001,9 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
             NEW_PERSON_SOURCE_LIMITER.release(source, stamp)
     await _send(request, events)
     if key is not None:
+        # The key cookie is named for this house.
+        async with session_scope() as s:
+            await house_id.get_or_create(s)
         devices_api._remember_device_key(response, key)
     response.status_code = status
     return view

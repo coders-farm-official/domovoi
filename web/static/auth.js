@@ -203,7 +203,7 @@ const House = (() => {
       }
       const r = await fetch(`${base()}/api/satellites`, {
         credentials: 'omit', cache: 'no-store',
-        headers: { 'X-Device-Token': token, 'X-Requested-With': 'XMLHttpRequest' },
+        headers: { 'X-Device-Token': token },
       });
       if (r.ok || r.status === 404) return 'accepted';
       if (r.status === 429) return 'later';

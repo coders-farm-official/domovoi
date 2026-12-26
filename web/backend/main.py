@@ -19,13 +19,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from domovoi import admin_auth, host_kind, house_id, server_identity, web_hop
+from domovoi import admin_auth, chat_access, host_kind, house_id, server_identity, web_hop
 from domovoi.build_info import build_info
 from domovoi.config import settings
 from domovoi.transport_guard import (
@@ -44,7 +44,6 @@ from web.backend.api import capabilities as capabilities_api
 from web.backend.api import chat as chat_api
 from web.backend.api import collab as collab_api
 from web.backend.api import help as help_api
-from web.backend.api import house as house_api
 from web.backend.api import house_copy as house_copy_api
 from web.backend.api import freezes as freezes_api
 from web.backend.api import recent_problems as recent_problems_api
@@ -534,7 +533,6 @@ app.add_middleware(SecurityHeadersMiddleware)
 # ─── API routes ───────────────────────────────────────────────────────────
 
 app.include_router(auth_api.router)
-app.include_router(house_api.router)
 # plugin_host.router first: its literal /api/plugins/manifest (open) and
 # /plugins/<slug>/static/* asset routes must win before the /{slug}
 # matchers in plugins_api.
@@ -846,6 +844,29 @@ async def health(challenge: str | None = None) -> HealthResponse:
         identity=identity,
         core_alive=core_alive,
     )
+
+
+@app.get("/api/house")
+async def which_house(request: Request, response: Response) -> dict[str, Any]:
+    """``{house_id, known_browser}``. The id is random and says only "the
+    same house as before" (domovoi/house_id.py). Open, and asked by the
+    dashboard with no cookie and no header before it sends anything that
+    names the person. ``known_browser`` is true only when the request
+    carries a device key this house holds a hash of (the dashboard asks that
+    way only after the house refused its stored household token, to tell
+    "our token changed" from "another house"); a caller learns nothing it
+    did not already hold."""
+    from web.backend.db import session_scope
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        async with session_scope() as s:
+            house = await house_id.get_or_create(s)
+            known = await chat_access.device_for_key(
+                s, chat_access.presented_device_key(request)) is not None
+    except Exception:  # noqa: BLE001 — the dashboard asks again
+        raise HTTPException(status_code=503, detail="the database did not answer") from None
+    return {"house_id": house, "known_browser": known}
 
 
 def core_identity_block(raw: object) -> dict[str, str] | None:
