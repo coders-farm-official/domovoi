@@ -11,10 +11,18 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 * **Two Domovois in one browser no longer mix each other up.** If you open <!-- manual: troubleshooting -->
   your own house and a relative's in the same browser (both often answer as
-  `domovoi.local`), each now keeps its own pairing, name, private chats and
-  listening. Nobody has to pair again because of this update. The exception:
-  a browser that had already got mixed up before it may need pairing once
-  more. If an earlier version is ever put back, browsers have to pair again.
+  `domovoi.local`), a paired browser's dashboard now keeps each house's
+  pairing, name, private chats and listening apart. Browsers that aren't
+  paired, the server switcher's saved list and Games don't yet. Updating
+  normally needs nothing from you. But a browser that was already mixed up
+  may need pairing once more, and if the household token was changed and the
+  browser has lost its device key (cleared cookies, say), you pair and then
+  claim your person again (which may need an approval), and listens not yet
+  sent and a guest Wi-Fi screen setting don't come back. A guest Wi-Fi screen
+  set up through the server switcher may need turning on again. If 1.6.1 is
+  ever put back, a browser loses its pairing, who the person is on it, any
+  listens not yet sent and its guest Wi-Fi screen setting: pair again, pick
+  your name again and turn the screen on again.
   This is a help against mix-ups, not protection from a house or network you
   don't trust.
 * **Muting one satellite no longer loses what you said.** If you mute the <!-- manual: rooms -->

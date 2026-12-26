@@ -2,6 +2,9 @@
 PATCH / DELETE) must wear an auth dependency, or be named in
 :data:`ALLOWLIST` with a reason.
 
+Reads are not walked for openness here; ``GET /api/house`` (which house is
+this, asked before a browser sends anything) is open on purpose.
+
 DB-free by construction — this only inspects the route tables, so it can
 never hide behind ``requires_db``. The walk is parametrized, one test per
 route, so a failure names the exact route that lost (or never had) its

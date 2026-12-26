@@ -85,13 +85,14 @@ const load = async (storage, net, opts = {}) => {
     calls.push({ url, house: net.house, credentials: o.credentials || 'same-origin', headers: h });
     if (net.house === 'down') throw new TypeError('Failed to fetch');
     const house = HOUSES[net.house];
-    const path = url.split('?')[0];
+    const path = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
     const reply = (status, body) => ({
       ok: status >= 200 && status < 300, status, statusText: String(status),
       headers: { get: () => null },
       text: async () => JSON.stringify(body), json: async () => body,
     });
     if (path === '/api/house') {
+      if (net.silent && o.credentials === 'include') throw new TypeError('Failed to fetch');
       if (net.older) return reply(404, { detail: 'Not Found' });
       return reply(200, {
         house_id: house.id,
@@ -99,9 +100,15 @@ const load = async (storage, net, opts = {}) => {
           || (h['X-Device-Token'] === house.token && (net.rows || []).includes(h['X-Domovoi-Device-Id']))),
       });
     }
-    if (path === '/api/auth/status') return reply(200, { setup_complete: true, authenticated: false });
+    if (path === '/api/auth/status') {
+      if (net.statusDown) return reply(500, { detail: 'broken' });
+      return reply(200, { setup_complete: !net.unclaimed, authenticated: false });
+    }
+    if (net.status) return reply(net.status, { detail: 'broken' });
     const tok = h['X-Device-Token'];
-    if (tok !== house.token) return reply(401, { detail: 'X-Device-Token or admin session required' });
+    if (tok !== house.token && !net.unclaimed) {
+      return reply(401, { detail: 'X-Device-Token or admin session required' });
+    }
     return reply(200, {});
   };
   class WebSocket {
@@ -272,6 +279,55 @@ const scenarios = {
     await p.post();
     return { sent: sent(p) };
   },
+  // An unclaimed or --reset-admin house, or a broken one, refuses nothing:
+  // the token still works once the house is itself again.
+  async not_a_refusal() {
+    const run = async (first) => {
+      const storage = makeStorage(OLD);
+      const net = { house: 'A', ...first };
+      const p = await load(storage, net);
+      await p.post();
+      const marked = Object.keys(storage.dump()).filter((k) => k.startsWith('domovoi-device-token-refused'));
+      delete net.unclaimed; delete net.status; delete net.knows; delete net.statusDown;
+      const q = await load(storage, net);
+      await q.post();
+      return { marked, sent: sent(q) };
+    };
+    return { unclaimed: await run({ unclaimed: true }), reset_admin: await run({ unclaimed: true, knows: 'A' }),
+             broken: await run({ status: 500 }) };
+  },
+  // The claimed question fails on a house that would take any token: nothing moves.
+  async claimed_unknown() {
+    const storage = makeStorage(OLD);
+    await load(storage, { house: 'B', unclaimed: true, statusDown: true });
+    return { bare: storage.getItem('domovoi-device-token'), claim: storage.getItem('domovoi-claim-key') };
+  },
+  // Through the server switcher the other house gets neither the guest
+  // screen key nor the unsent listens of the page's house.
+  async switcher() {
+    const storage = makeStorage({
+      'domovoi-server': 'http://other.local:6369', 'domovoi-device-token@http://other.local:6369': 'token-B',
+      'domovoi-client-id': 'browser-a', 'domovoi-guest-wifi-screen': 'screen-A',
+      'domovoi-listen-outbox': '[{"track_id":1}]',
+    });
+    const p = await load(storage, { house: 'B' });
+    return { dump: storage.dump(), screen: storage.getItem(p.key('domovoi-guest-wifi-screen')),
+             outbox: storage.getItem(p.key('domovoi-listen-outbox')), id: storage.getItem(p.key('domovoi-client-id')) };
+  },
+  // The first pairing, and "which browser is this?" gets no answer: the new
+  // token doesn't take the bare name, so nothing old follows it next load.
+  async no_answer_at_pairing() {
+    const storage = makeStorage({ 'domovoi-client-id': 'browser-a', 'domovoi-claim-key': 'claim-A' });
+    const net = { house: 'B' };
+    const p = await load(storage, net);
+    net.silent = true;
+    await p.Auth.checkAndPair('token-B');
+    net.silent = false;
+    const q = await load(storage, net);
+    await q.post();
+    return { bare: storage.getItem('domovoi-device-token'), claim: storage.getItem('domovoi-claim-key'),
+             held: storage.getItem(q.key('domovoi-device-token')), sent: sent(q) };
+  },
   // Accepted: the bare names move; unpaired: nothing does.
   async adoption() {
     const moved = makeStorage(OLD);
@@ -356,7 +412,8 @@ const scenarios = {
 """
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
-         "open_tab,visibility,no_answer,in_app")
+         "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
+         "no_answer_at_pairing")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -460,6 +517,30 @@ def test_the_phone_apps_keep_the_bare_names(results) -> None:
     r = results["in_app"]
     assert "/api/house" not in r["urls"]
     assert "token-A" in r["sent"] and r["token"] == "token-A"
+
+
+@pytest.mark.parametrize("house", ["unclaimed", "reset_admin", "broken"])
+def test_only_a_real_refusal_is_recorded_against_the_token(results, house: str) -> None:
+    r = results["not_a_refusal"][house]
+    assert r["marked"] == []
+    assert "token-A" in r["sent"] and "claim-A" in r["sent"]
+
+
+def test_a_house_that_cannot_say_whether_it_is_claimed_takes_nothing(results) -> None:
+    assert results["claimed_unknown"] == {"bare": "token-A", "claim": "claim-A"}
+
+
+def test_the_switcher_takes_no_screen_key_or_listens_to_another_house(results) -> None:
+    r = results["switcher"]
+    assert r["screen"] is None and r["outbox"] is None and r["id"] == "browser-a"
+    assert r["dump"]["domovoi-guest-wifi-screen"] == "screen-A"
+    assert r["dump"]["domovoi-listen-outbox"] == '[{"track_id":1}]'
+
+
+def test_no_answer_at_pairing_leaves_the_old_values_alone(results) -> None:
+    r = results["no_answer_at_pairing"]
+    assert r["bare"] is None and r["claim"] == "claim-A" and r["held"] == "token-B"
+    assert "claim-A" not in r["sent"]
 
 
 # ── Static guards ───────────────────────────────────────────────────────
