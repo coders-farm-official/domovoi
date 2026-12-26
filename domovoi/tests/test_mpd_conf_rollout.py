@@ -329,14 +329,12 @@ async def test_a_playing_room_is_never_cut_off_for_the_new_port(
     assert docker.verbs() == ["stop", "rm", "run"]
 
 
-async def test_a_player_that_cannot_be_asked_is_not_waited_for_for_ever(
-        monkeypatch, tmp_path) -> None:
+async def test_a_player_that_cannot_be_asked_is_not_cut_off_either(monkeypatch, tmp_path) -> None:
     docker = FakeDocker(monkeypatch, tmp_path, label=_before_this_change(), playing=None)
     await ensure(tmp_path)
-    assert docker.verbs() == []
     mpd_provisioner._conf_pending_since["office"] -= mpd_provisioner.CONF_DEADLINE_SEC + 1
-    assert await mpd_provisioner.retry_conf_pending() == "office"
-    assert docker.verbs() == ["stop", "rm", "run"]
+    assert await mpd_provisioner.retry_conf_pending() is None
+    assert docker.verbs() == []
 
 
 @pytest.mark.parametrize(("label", "queued"), [("old", True), (None, False)])
@@ -345,6 +343,21 @@ async def test_a_player_the_warm_missed_is_queued(monkeypatch, tmp_path, label, 
                         label=label or mpd_provisioner.conf_fingerprint())
     await mpd_provisioner._queue_if_older("office", 6650, 8050, NAME)
     assert ("office" in mpd_provisioner.conf_pending()) is queued
+    assert docker.verbs() == []
+
+
+async def test_a_player_nothing_judged_is_found_later(monkeypatch, tmp_path) -> None:
+    from domovoi.clients import mpd as mpd_module
+
+    docker = FakeDocker(monkeypatch, tmp_path, label="old")
+    monkeypatch.setattr(mpd_provisioner, "_older_scan_at", None)
+    monkeypatch.setattr(mpd_module, "_room_ports", {"office": (6650, 8050)})
+    monkeypatch.setattr(mpd_provisioner, "_room_containers", {"office": NAME})
+    await mpd_provisioner.queue_older_players(now=1000.0)          # starts the clock
+    await mpd_provisioner.queue_older_players(now=1010.0)
+    assert mpd_provisioner.conf_pending() == {}
+    await mpd_provisioner.queue_older_players(now=1001.0 + mpd_provisioner.OLDER_SCAN_SEC)
+    assert mpd_provisioner.conf_pending() == {"office": (6650, 8050, NAME)}
     assert docker.verbs() == []
 
 

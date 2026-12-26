@@ -1072,6 +1072,12 @@ CONF_QUIET_SEC = 60.0
 #: room_id -> monotonic time the room was first left for later.
 _conf_pending_since: dict[str, float] = {}
 
+#: How often the sweeper looks for a player made with older settings that
+#: neither the start's warm nor its retry got to judge (Docker late or not
+#: answering then, a player the container guard started).
+OLDER_SCAN_SEC = 600.0
+_older_scan_at: float | None = None
+
 #: The longest a room that never goes quiet keeps an older mpd.conf (or
 #: older run arguments, R7-SUPPLY2-3): past it the sweeper makes it again
 #: while it plays (its music stops once and its queue and place come back).
@@ -1152,7 +1158,7 @@ async def _conf_verdict(room_id: str, name: str, state: str, control_port: int, 
         _warn_hourly(f"conf:{room_id}", "container %s for room=%s keeps its older mpd.conf: %s",
                      name, room_id, problem)
         return "refused", had
-    if overdue and (_may_interrupt(had) or await _room_playing(control_port) is None):
+    if overdue and _may_interrupt(had):
         return "recreate", had        # past CONF_DEADLINE_SEC: made again while it plays
     if state == "running" and await _room_playing(control_port) is not False:
         return "defer: it stops playing", had
@@ -1177,11 +1183,29 @@ def conf_pending() -> dict[str, tuple[int, int, str]]:
     return dict(_conf_pending)
 
 
+async def queue_older_players(*, now: float | None = None) -> None:
+    """Every :data:`OLDER_SCAN_SEC`, queue each room's player made with older
+    settings. The first call only starts the clock: the warm is at work."""
+    global _older_scan_at
+    from domovoi.clients import mpd as mpd_module
+
+    now = time.monotonic() if now is None else now
+    if _older_scan_at is None or now - _older_scan_at < OLDER_SCAN_SEC:
+        _older_scan_at = now if _older_scan_at is None else _older_scan_at
+        return
+    _older_scan_at = now
+    for room_id, (ctrl, http) in list(mpd_module._room_ports.items()):
+        container = _room_containers.get(room_id)
+        if container and room_id not in _conf_pending and room_busy(room_id) is None:
+            await _queue_if_older(room_id, ctrl, http, container)
+
+
 async def retry_conf_pending() -> str | None:
     """The playback sweeper's turn: make again at most ONE room still on
     an older mpd.conf whose player has been quiet (stopped or paused) for
     :data:`CONF_QUIET_SEC`. Returns the room
     made again, or None. Never raises."""
+    await queue_older_players()
     if not _conf_pending:
         return None
     fp = conf_fingerprint()
@@ -1196,9 +1220,9 @@ async def retry_conf_pending() -> str | None:
                 _conf_pending.pop(room_id, None)
                 continue              # made again by someone else meanwhile
             waited = time.monotonic() - _conf_pending_since.setdefault(room_id, time.monotonic())
-            # A player that can't be asked isn't playing to anyone.
-            overdue = waited >= CONF_DEADLINE_SEC and (
-                _may_interrupt(had) or await _room_playing(ctrl) is None)
+            # A player that can't be asked counts as playing: its stream may
+            # well be serving while its control port is slow.
+            overdue = waited >= CONF_DEADLINE_SEC and _may_interrupt(had)
             if not overdue:
                 if await _room_playing(ctrl) is not False:
                     _conf_quiet_since.pop(room_id, None)
@@ -1223,13 +1247,24 @@ async def retry_conf_pending() -> str | None:
                 log.warning("music player for room=%s has played for %d hours on an older "
                             "mpd.conf; it is made again now (its music stops once)",
                             room_id, int(CONF_DEADLINE_SEC // 3600))
-            with _room_hold(room_id, "being made again with the new mpd.conf"):
-                await _ensure_container(
-                    name=container, image=settings.mpd_image_tag, control_port=ctrl,
-                    http_port=http, music_dir=settings.music_dir,
-                    volume_name=_volume_name(room_id, container), room_id=room_id, check_conf=True,
-                    conf_overdue=overdue,
-                )
+            # The room's lock, as every make takes it: a retirement waits for
+            # this one (and removes the new player) or has run already.
+            async with _room_lock(room_id):
+                if room_id not in _conf_pending:
+                    continue
+                with _room_hold(room_id, "being made again with the new mpd.conf"):
+                    try:
+                        await _ensure_container(
+                            name=container, image=settings.mpd_image_tag, control_port=ctrl,
+                            http_port=http, music_dir=settings.music_dir,
+                            volume_name=_volume_name(room_id, container), room_id=room_id,
+                            check_conf=True, conf_overdue=overdue,
+                        )
+                    except Exception:
+                        # Removed and not made: the warm's retry makes it.
+                        if await _container_state(container) is None:
+                            schedule_warm_retry([(room_id, ctrl, http, container)])
+                        raise
             if room_id not in _conf_pending:
                 _conf_quiet_since.pop(room_id, None)
                 return room_id
@@ -1927,7 +1962,11 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
 async def _queue_if_older(room_id: str, ctrl: int, http: int, container: str) -> None:
     """A player the start's warm never looked at, made with older settings:
     left for the sweeper, which makes it again once its room is quiet."""
-    had = await _conf_label(container)
+    try:
+        had = await _conf_label(container)
+    except Exception as e:  # noqa: BLE001 — never fails the heal it follows
+        log.debug("player settings of room=%s unread: %s", room_id, type(e).__name__)
+        return
     if had is None or had == conf_fingerprint():
         return
     _conf_pending_since.setdefault(room_id, time.monotonic())
