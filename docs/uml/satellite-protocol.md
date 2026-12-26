@@ -424,6 +424,14 @@ capture, nothing claimed) the server only brings back what the wake paused.
 Nothing of it is answered, kept or used (early speech recognition may have
 decoded its start in memory).
 
+**Mute ends listening.** A device that is muted while in chat mode, awaiting
+a reply or a follow-up, or recording wake-word clips sends `chat_end`
+`{"reason": "muted"}` (in chat) and `capture_cancel` `{"reason": "muted"}`.
+On any `capture_cancel` or `quiet_end` with `reason: "muted"` the server ends
+that session's chat mode (`chat_end`), wake-word recording and follow-up
+window, and drops captures with `trigger` `followup` or `chat` until a wake
+word (or push to talk).
+
 **Mute and quiet streams.** A call that opens on a quiet device ends its
 stream with `reason: "call"`, used like `"muted"`. A device muted while or
 after it streamed

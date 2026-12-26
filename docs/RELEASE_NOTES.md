@@ -9,6 +9,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Mute now ends a chat or a question too.** Muting a satellite during <!-- manual: rooms -->
+  "let's chat", or while it waits for your answer, ends that; after you
+  unmute it waits for its wake word. It also stops a wake-word recording.
+  Satellites get this with **Upgrade satellite**. The server now also ends it
+  for a satellite not yet upgraded when that one was muted while listening,
+  but it can't tell if it was muted while a reply was still playing.
 * **Two Domovois in one browser no longer mix each other up.** If you open <!-- manual: troubleshooting -->
   your own house and a relative's in the same browser (both often answer as
   `domovoi.local`), a paired browser's dashboard now keeps each house's

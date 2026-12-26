@@ -2415,6 +2415,9 @@ and why it last dropped off.
   heard you takes over. Mute is per device: the others keep listening.
   Muting a moment after the wake word works; later on, only one spare is
   kept, so muting that one too ends the turn with no answer.
+- Mute also ends a chat, a question waiting for your answer and a
+  wake-word recording; after unmuting, say the wake word. A satellite needs
+  **Upgrade satellite** for this.
 - Music, answers, timers, alarms and announcements play from every
   speaker in the room at the same moment. The speakers tune themselves
   with a short chirp when a satellite joins the room (never in quiet
