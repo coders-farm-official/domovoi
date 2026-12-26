@@ -22,7 +22,7 @@ from typing import Any
 
 import httpx
 
-from domovoi import off_switches, web_hop
+from domovoi import off_switches, outside_gate, web_hop
 
 log = logging.getLogger(__name__)
 
@@ -252,6 +252,7 @@ def auth_forward_headers(request: Any) -> dict[str, str]:
     if request.client is not None:
         headers["X-Forwarded-For"] = web_hop.forwarded_for(request)
         headers.update(web_hop.hop_headers(domovoi_url()))
+        headers.update(outside_gate.hop_credential(request))
     return headers
 
 

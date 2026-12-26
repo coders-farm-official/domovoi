@@ -55,6 +55,7 @@ from domovoi import held_announcements  # noqa: E402
 from domovoi import turn_watchdog  # noqa: E402
 from domovoi import join_problems, server_identity  # noqa: E402
 from domovoi import web_hop  # noqa: E402
+from domovoi import core_outside_policy, outside_gate  # noqa: E402
 from domovoi import room_ids  # noqa: E402
 from domovoi.room_devices import require_id_paths  # noqa: E402
 from domovoi import crypto_backend  # noqa: E402
@@ -1473,6 +1474,19 @@ app = FastAPI(title="Voice Domovoi", lifespan=lifespan)
 # CORE-42. Innermost: an admin write restarts the idle hour only once the
 # route answered 2xx; a refused write (422, 404, 409...) changes nothing.
 app.add_middleware(admin_auth_mod.AdminActivityMiddleware)
+# A caller from outside the home network is paired or signed in before they
+# get anything (domovoi/outside_gate.py); room devices' sockets and downloads
+# by their pairing (domovoi/core_outside_policy.py). Inside the house-cookie
+# middleware and the dashboard's hop, so it sees this house's cookies and the
+# caller's own address.
+app.add_middleware(
+    outside_gate.OutsideGate,
+    is_open=core_outside_policy.is_open,
+    socket_token=admin_auth_mod.device_token_from_websocket,
+    origin_ok=lambda conn: origin_allowed(conn.headers.get("origin")),
+    room_socket=core_outside_policy.room_socket,
+    room_fetch=core_outside_policy.room_fetch,
+)
 # The device cookies are named per house (domovoi/house_id.py).
 app.add_middleware(house_id.HouseCookieMiddleware)
 # CORE-8. The core has no browser UI of its own, which is exactly why it

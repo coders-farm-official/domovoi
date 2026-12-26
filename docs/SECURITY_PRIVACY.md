@@ -42,8 +42,8 @@ tier is what keeps it from going further.
 
 Domovoi is made for the home network. If you put your own reverse proxy,
 tunnel or public address in front of it, a visitor from outside is not a
-guest: the dashboard (port 6369) gives them nothing until they are paired or
-signed in (`domovoi/outside_gate.py`).
+guest: the dashboard (port 6369) and the core (port 6370) give them nothing
+until they are paired or signed in (`domovoi/outside_gate.py`).
 
 **Who counts as outside.** The connection's address, and every address a
 forwarding header names (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`,
@@ -61,6 +61,16 @@ answers `401` with `code: "outside_home"` (sockets are closed before they are
 accepted). Sign in as admin or pair with the household token and the browser
 works as at home. Before first-run setup nothing but that list is served
 outside, and setup itself can't be done from outside.
+
+**On the core (6370)** only `/v1/health` and `/v1/alive` are open outside.
+The drop-in, kids' listen and calls sockets ask for their own sign-in as
+before. **Room devices** carry no household token, so they are judged by
+their pairing: a device already paired may connect its sockets from outside;
+a first pairing, an approval request and a connection without a pairing key
+are refused there. Its downloads (sounds, code, wake words, the time) are
+served only to the address a paired, currently connected device speaks from,
+so a satellite outside the home cannot update itself while it is
+disconnected. The tray's "this PC only" routes are unchanged.
 
 **IPv6.** Both servers listen on IPv4 only, so an ordinary install never sees
 an IPv6 visitor. A global IPv6 address appears only if you set `WEB_HOST`

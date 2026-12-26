@@ -49,6 +49,9 @@ MESSAGE = (
 )
 SOCKET_CLOSE_REFUSED = 1008
 SOCKET_CLOSE_BUSY = 1013
+#: Set in the scope of a room socket let through from outside: its own
+#: pairing check then takes a paired device only (domovoi/streaming.py).
+SCOPE_KEY = "domovoi.outside"
 
 #: The shared range (CGNAT) and a Tailscale tailnet count as home today.
 #: Flip this and those callers need a credential too.
@@ -139,6 +142,37 @@ def is_outside(conn: Any) -> bool:
         return not all(_is_home(a) for a in named)
     # Relayed for somebody it doesn't name.
     return any(conn.headers.get(h) is not None for h in _RELAY_HEADERS)
+
+
+def origin_address(conn: Any) -> str | None:
+    """The one outside address an outside caller speaks from, or None when
+    it can't be told (no address, or more than one, as a forged forwarding
+    header beside a proxy's own makes). Behind a household's proxy every
+    visitor shares the proxy's address, so this reads the one it names."""
+    values = [peer_address(conn) or ""] + named_addresses(conn)
+    seen = set()
+    for value in values:
+        if _is_home(value):
+            continue
+        if address_class(value) == "unknown":
+            return None
+        seen.add(str(ipaddress.ip_address(value.strip("[]"))))
+    return seen.pop() if len(seen) == 1 else None
+
+
+def hop_credential(request: Any) -> dict[str, str]:
+    """For the dashboard's hop to the core on behalf of an outside caller
+    who reads with ``?device_token=`` alone: the token as a header, so the
+    core's gate sees what the dashboard's gate admitted."""
+    query = getattr(request, "query_params", None) or {}
+    value = (query.get(admin_auth.DEVICE_TOKEN_QUERY) or "").strip()
+    if not (value and value.isascii() and value.isprintable()):
+        return {}
+    if getattr(request, "method", "") not in _READS or not is_outside(request):
+        return {}
+    if admin_auth.device_token_from_request(request):
+        return {}
+    return {admin_auth.DEVICE_TOKEN_HEADER: value}
 
 
 # ─── What did the caller show? ───────────────────────────────────────────
@@ -256,9 +290,13 @@ _PAGE = (
 class OutsideGate:
     """The middleware, pure ASGI, for ``http`` and ``websocket``.
 
-    ``is_open(scope)`` names what an outside caller gets with nothing (the
-    sign-in surface). ``socket_token(conn)`` and ``origin_ok(conn)`` are that
-    process's own reading of a socket upgrade."""
+    ``is_open(scope)`` names what passes to the route with no check here: the
+    sign-in surface, and routes whose own check is as strict or stricter.
+    ``socket_token(conn)`` and ``origin_ok(conn)`` are that process's own
+    reading of a socket upgrade. On the core, ``room_socket(scope)`` names
+    the room devices' sockets, let through marked so their pairing check
+    takes a paired device only, and ``room_fetch(conn)`` says whether a
+    download is a paired room's own."""
 
     def __init__(
         self,
@@ -267,8 +305,12 @@ class OutsideGate:
         is_open: Callable[[dict[str, Any]], bool],
         socket_token: Callable[[Any], str | None],
         origin_ok: Callable[[Any], bool],
+        room_socket: Callable[[dict[str, Any]], bool] | None = None,
+        room_fetch: Callable[[Any], bool] | None = None,
     ) -> None:
         self.app = app
+        self.room_socket = room_socket
+        self.room_fetch = room_fetch
         self.is_open = is_open
         self.socket_token = socket_token
         self.origin_ok = origin_ok
@@ -285,6 +327,13 @@ class OutsideGate:
             return      # nothing else is served
         conn = HTTPConnection(scope)
         if not is_outside(conn) or self.is_open(scope):
+            await self.app(scope, receive, send)
+            return
+        if kind == "websocket" and self.room_socket is not None and self.room_socket(scope):
+            scope[SCOPE_KEY] = True
+            await self.app(scope, receive, send)
+            return
+        if kind == "http" and self.room_fetch is not None and self.room_fetch(conn):
             await self.app(scope, receive, send)
             return
         try:

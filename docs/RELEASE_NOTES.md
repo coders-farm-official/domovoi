@@ -12,12 +12,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Visitors from outside your home network now have to sign in or pair.** <!-- manual: guests -->
   This matters only if you put your own reverse proxy, tunnel or public
   address in front of Domovoi. If you didn't, nothing changes. Before, such a
-  visitor got everything a guest on your Wi-Fi gets. Now the dashboard
-  answers: "You're connecting from outside your home network. Sign in or pair
+  visitor got everything a guest on your Wi-Fi gets. Now the dashboard (and
+  the core, port 6370, if you publish that too) answers: "You're connecting from outside your home network. Sign in or pair
   this browser to continue." Phones and browsers that are already paired or
   signed in work as before. For anything else (a wall display behind your
   proxy, say), pair it once with the household token, or sign in as admin.
-  First-run setup can't be done from outside. If your proxy takes IPv6, your
+  First-run setup can't be done from outside. A satellite that connects from
+  outside your home keeps working if it is already paired; a new one has to
+  be paired at home. If your proxy takes IPv6, your
   home devices are recognised only when the Domovoi server has an address on
   the same IPv6 network: a Mac install, or a house with several IPv6
   networks, asks those devices to pair too. Details:

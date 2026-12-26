@@ -646,7 +646,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import text
 
 from domovoi.clients.ollama import SpokenGuard
-from domovoi import model_place
+from domovoi import model_place, outside_gate
 from domovoi import ai_features, asking, command_captures, feature_flags, join_problems, lan_address
 from domovoi import fast_lane
 from domovoi import room_ids
@@ -4282,6 +4282,25 @@ class StreamSession:
                  "message": "pairing rejected"}
             )
             return False
+
+        # From outside the home network (domovoi/outside_gate.py) only a
+        # device already paired: no first pairing, no approval request, no
+        # tokenless hello, and no accepting on a failed check.
+        scope = getattr(self.ws, "scope", None) or {}
+        if scope.get(outside_gate.SCOPE_KEY):
+            try:
+                async with session_scope() as s:
+                    repo = SatellitePairingRepository(s)
+                    row = await repo.get_pairing(self.satellite_id)
+                    if (presented is not None and row is not None
+                            and secrets.compare_digest(row[0], token_sha256(presented))):
+                        await repo.touch_last_seen(self.satellite_id)
+                        self.token_authenticated = True
+                        return True
+            except Exception as e:  # noqa: BLE001 — can't check: refused
+                log.warning("pairing: couldn't check a room from outside: %s", type(e).__name__)
+            outside_gate.note_refusal()
+            return await _reject("not an already paired device, from outside the home network")
 
         # 1.4.0 — a device that proves approvals (``approval_pake``) or asks
         # to withdraw a request (``approval_withdraw``). Outside the try

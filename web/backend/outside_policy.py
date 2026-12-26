@@ -25,6 +25,13 @@ OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/auth/phone-grant/revoke"),
 })
 
+#: Routes with a check of their own that no outside caller passes: they
+#: answer for themselves, in their own words.
+OWN_CHECK_ROUTES: frozenset[tuple[str, str]] = frozenset({
+    # A one-time pass, this PC only, no forwarding header.
+    ("POST", "/api/satellites/media/claim"),
+})
+
 _PLUGIN_STATIC = re.compile(r"/plugins/[A-Za-z0-9_-]+/static/[^\\]+\Z")
 
 
@@ -50,7 +57,7 @@ def is_open(scope: dict[str, Any], static_dir: Path) -> bool:
     method, path = scope.get("method", ""), scope.get("path", "")
     if method == "HEAD":
         method = "GET"
-    if (method, path) in OPEN_ROUTES:
+    if (method, path) in OPEN_ROUTES or (method, path) in OWN_CHECK_ROUTES:
         return True
     if method != "GET":
         return False
