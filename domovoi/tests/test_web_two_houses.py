@@ -25,6 +25,8 @@ STATIC = REPO_ROOT / "web" / "static"
 
 HOUSE_A = "a" * 32
 HOUSE_B = "b" * 32
+# The id the browser had before (see "Nothing left to chance" below).
+OLD_ID = "browser-OLD-A"
 
 HARNESS_JS = r"""
 const fs = require('fs');
@@ -51,12 +53,12 @@ const HOUSES = {
 const OLD = {
   'domovoi-device-token': 'token-A',
   'domovoi-claim-key': 'claim-A',
-  'domovoi-client-id': 'browser-a',
+  'domovoi-client-id': 'browser-OLD-A',
   'domovoi-guest-wifi-screen': 'screen-A',
   'domovoi-listen-outbox': '[{"track_id":1}]',
   'domovoi-device-owner': '{"id":3,"name":"Alex"}',
 };
-const SECRETS_OF_A = ['token-A', 'claim-A', 'browser-a', 'screen-A', Buffer.from('token-A').toString('base64url')];
+const SECRETS_OF_A = ['token-A', 'claim-A', 'browser-OLD-A', 'screen-A', Buffer.from('token-A').toString('base64url')];
 
 const makeStorage = (seed) => {
   const m = new Map(Object.entries(seed || {}));
@@ -138,6 +140,12 @@ const load = async (storage, net, opts = {}) => {
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  // Nothing left to chance. data.js makes a fresh browser id at random, and
+  // checks here look for the old one as a substring of what was sent: with
+  // the old id 'browser-' + 'a', one fresh id in 36 "was" it. Every fresh id
+  // is now that unluckiest one, and the old id has capitals, which
+  // Math.random().toString(36) never makes.
+  vm.runInContext('Math.random = () => 10 / 35;', sandbox);
   vm.runInContext(authSrc, sandbox, { filename: 'auth.js' });
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   const run = (code) => vm.runInContext(code, sandbox);
@@ -205,7 +213,7 @@ const walk = async () => {
   const a2 = await load(storage, net);
   await a2.post();
   const got = sent(a2);
-  for (const s of ['token-A', 'claim-A', 'browser-a']) if (!got.includes(s)) problems.push('A lost ' + s);
+  for (const s of ['token-A', 'claim-A', 'browser-OLD-A']) if (!got.includes(s)) problems.push('A lost ' + s);
   if (got.includes('token-B')) problems.push("A was sent B's token");
   if (storage.getItem(a2.key('domovoi-guest-wifi-screen')) !== 'screen-A') problems.push('A lost its screen key');
   return { problems, offered };
@@ -252,15 +260,15 @@ const scenarios = {
       const paired = p.calls.length;      // (asking about the id is not using it)
       await p.post();
       const after = sent(p, paired);
-      return { early, claim: after.includes('claim-A'), id: after.includes('browser-a') };
+      return { early, claim: after.includes('claim-A'), id: after.includes('browser-OLD-A') };
     };
-    return { known: await run(['browser-a']), unknown: await run([]), keyed: await run([], true) };
+    return { known: await run(['browser-OLD-A']), unknown: await run([]), keyed: await run([], true) };
   },
   // Paired at A, B saw the same browser id before 1.6.2: pairing at B moves
   // no key of A's, and A still finds everything.
   async shared_id() {
     const storage = makeStorage(OLD);
-    const net = { house: 'B', rows: ['browser-a'] };
+    const net = { house: 'B', rows: ['browser-OLD-A'] };
     const b = await load(storage, net);
     await b.post();
     await b.Auth.checkAndPair('token-B');
@@ -270,11 +278,11 @@ const scenarios = {
     net.house = 'A';
     const a = await load(storage, net);
     await a.post();
-    return { claimToB: sent(b).includes('claim-A'), idAtB: toB.includes('browser-a'), aSent: sent(a) };
+    return { claimToB: sent(b).includes('claim-A'), idAtB: toB.includes('browser-OLD-A'), aSent: sent(a) };
   },
   // A claim key never goes out under its old name before a house is shown.
   async unpaired_elsewhere() {
-    const p = await load(makeStorage({ 'domovoi-client-id': 'browser-a', 'domovoi-claim-key': 'claim-A' }),
+    const p = await load(makeStorage({ 'domovoi-client-id': 'browser-OLD-A', 'domovoi-claim-key': 'claim-A' }),
       { house: 'B' });
     await p.post();
     return { sent: sent(p) };
@@ -307,7 +315,7 @@ const scenarios = {
   async switcher() {
     const storage = makeStorage({
       'domovoi-server': 'http://other.local:6369', 'domovoi-device-token@http://other.local:6369': 'token-B',
-      'domovoi-client-id': 'browser-a', 'domovoi-guest-wifi-screen': 'screen-A',
+      'domovoi-client-id': 'browser-OLD-A', 'domovoi-guest-wifi-screen': 'screen-A',
       'domovoi-listen-outbox': '[{"track_id":1}]',
     });
     const p = await load(storage, { house: 'B' });
@@ -317,7 +325,7 @@ const scenarios = {
   // The first pairing, and "which browser is this?" gets no answer: the new
   // token doesn't take the bare name, so nothing old follows it next load.
   async no_answer_at_pairing() {
-    const storage = makeStorage({ 'domovoi-client-id': 'browser-a', 'domovoi-claim-key': 'claim-A' });
+    const storage = makeStorage({ 'domovoi-client-id': 'browser-OLD-A', 'domovoi-claim-key': 'claim-A' });
     const net = { house: 'B' };
     const p = await load(storage, net);
     net.silent = true;
@@ -332,7 +340,7 @@ const scenarios = {
   async adoption() {
     const moved = makeStorage(OLD);
     await load(moved, { house: 'A' });
-    const unpaired = { 'domovoi-client-id': 'browser-a', 'domovoi-claim-key': 'claim-A' };
+    const unpaired = { 'domovoi-client-id': 'browser-OLD-A', 'domovoi-claim-key': 'claim-A' };
     const kept = makeStorage(unpaired);
     await load(kept, { house: 'A' });
     const d = kept.dump();
@@ -391,6 +399,11 @@ const scenarios = {
     await p.runTimers();
     return { posted, quiet, sockets, reloads: p.reloads() };
   },
+  // What a browser with nothing stored calls itself here.
+  async fresh_id() {
+    const p = await load(makeStorage({}), { house: 'B' });
+    return { id: p.run('DeviceIdentity').id() };
+  },
   // Inside the phone apps: bare names, no question.
   async in_app() {
     const storage = makeStorage(OLD);
@@ -413,7 +426,7 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing")
+         "no_answer_at_pairing,fresh_id")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -452,13 +465,13 @@ def test_a_refused_house_leaves_the_old_pairing_for_its_owner(results) -> None:
     assert r["bare"] == "token-A" and r["after"] == "token-A"
     # B saw the old token once (nothing else of A's).
     assert r["toB"] == []
-    assert "token-A" in r["aSent"] and "claim-A" in r["aSent"] and "browser-a" in r["aSent"]
+    assert "token-A" in r["aSent"] and "claim-A" in r["aSent"] and "browser-OLD-A" in r["aSent"]
     assert "domovoi-device-token" not in r["dump"]
 
 
 def test_a_changed_token_at_the_same_house_keeps_who_this_browser_is(results) -> None:
     sent = results["token_changed_same_house"]["sent"]
-    assert "claim-A" in sent and "browser-a" in sent and "token-A" in sent
+    assert "claim-A" in sent and "browser-OLD-A" in sent and "token-A" in sent
 
 
 def test_a_house_set_aside_gets_only_the_browser_id_back(results) -> None:
@@ -471,7 +484,7 @@ def test_a_house_set_aside_gets_only_the_browser_id_back(results) -> None:
 def test_a_shared_browser_id_moves_no_key_to_another_house(results) -> None:
     r = results["shared_id"]
     assert r["claimToB"] is False and r["idAtB"] is True
-    assert "token-A" in r["aSent"] and "claim-A" in r["aSent"] and "browser-a" in r["aSent"]
+    assert "token-A" in r["aSent"] and "claim-A" in r["aSent"] and "browser-OLD-A" in r["aSent"]
 
 
 def test_an_unpaired_browser_never_hands_over_the_claim_key(results) -> None:
@@ -481,9 +494,9 @@ def test_an_unpaired_browser_never_hands_over_the_claim_key(results) -> None:
 def test_old_values_move_only_once_the_house_takes_the_token(results) -> None:
     moved = results["adoption"]["moved"]
     assert moved[f"domovoi-device-token#{HOUSE_A}"] == "token-A"
-    assert moved[f"domovoi-client-id#{HOUSE_A}"] == "browser-a"
+    assert moved[f"domovoi-client-id#{HOUSE_A}"] == "browser-OLD-A"
     assert "domovoi-device-token" not in moved and "domovoi-claim-key" not in moved
-    assert results["adoption"]["unpaired"] == {"domovoi-client-id": "browser-a", "domovoi-claim-key": "claim-A"}
+    assert results["adoption"]["unpaired"] == {"domovoi-client-id": "browser-OLD-A", "domovoi-claim-key": "claim-A"}
 
 
 def test_an_older_house_is_spoken_to_as_before(results) -> None:
@@ -532,7 +545,7 @@ def test_a_house_that_cannot_say_whether_it_is_claimed_takes_nothing(results) ->
 
 def test_the_switcher_takes_no_screen_key_or_listens_to_another_house(results) -> None:
     r = results["switcher"]
-    assert r["screen"] is None and r["outbox"] is None and r["id"] == "browser-a"
+    assert r["screen"] is None and r["outbox"] is None and r["id"] == "browser-OLD-A"
     assert r["dump"]["domovoi-guest-wifi-screen"] == "screen-A"
     assert r["dump"]["domovoi-listen-outbox"] == '[{"track_id":1}]'
 
@@ -541,6 +554,13 @@ def test_no_answer_at_pairing_leaves_the_old_values_alone(results) -> None:
     r = results["no_answer_at_pairing"]
     assert r["bare"] is None and r["claim"] == "claim-A" and r["held"] == "token-B"
     assert "claim-A" not in r["sent"]
+
+
+def test_a_fresh_id_can_never_read_as_the_old_one(results) -> None:
+    # The worst case is in force, and even it does not contain the old id.
+    assert results["fresh_id"]["id"] == "browser-" + "a" * 10
+    assert OLD_ID != OLD_ID.lower() and OLD_ID not in results["fresh_id"]["id"]
+    assert f"'domovoi-client-id': '{OLD_ID}'" in HARNESS_JS
 
 
 # ── Static guards ───────────────────────────────────────────────────────

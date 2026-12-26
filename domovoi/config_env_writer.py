@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import tempfile
 from collections.abc import Iterable
 from datetime import date
@@ -152,6 +153,13 @@ def _env_lines(text: str) -> list[str]:
     return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
 
 
+#: Held across each read-merge-replace of the settings file, and by a caller
+#: whose new value is worked out from the old one. Only the core writes the
+#: file while it runs (the dashboard asks the core; the install and update
+#: scripts run when it doesn't).
+LOCK = threading.RLock()
+
+
 def write_env_values(
     changes: dict[str, object], env_path: Path | None = None
 ) -> None:
@@ -165,39 +173,40 @@ def write_env_values(
         bad = control_character(v)
         if bad is not None:
             raise ValueError(f"{k}: a .env value can't hold a control character ({bad})")
-    path = env_path or _ENV_FILE
-    pending = {k.upper(): _format_value(v) for k, v in changes.items()}
+    with LOCK:  # read, merge and replace as one step
+        path = env_path or _ENV_FILE
+        pending = {k.upper(): _format_value(v) for k, v in changes.items()}
 
-    existing: list[str] = []
-    if path.exists():
-        # newline="" keeps the file's own bytes: no universal-newline
-        # translation of a lone "\r" (R7-ROUTE-10).
-        with open(path, encoding="utf-8", newline="") as fh:
-            existing = _env_lines(fh.read())
+        existing: list[str] = []
+        if path.exists():
+            # newline="" keeps the file's own bytes: no universal-newline
+            # translation of a lone "\r" (R7-ROUTE-10).
+            with open(path, encoding="utf-8", newline="") as fh:
+                existing = _env_lines(fh.read())
 
-    out: list[str] = []
-    seen: set[str] = set()
-    for line in existing:
-        stripped = line.lstrip()
-        if stripped and not stripped.startswith("#") and "=" in line:
-            key = line.split("=", 1)[0].strip()
-            up = key.upper()
-            if up in pending:
-                out.append(f"{key}={pending[up]}")
-                seen.add(up)
-                continue
-        out.append(line)
+        out: list[str] = []
+        seen: set[str] = set()
+        for line in existing:
+            stripped = line.lstrip()
+            if stripped and not stripped.startswith("#") and "=" in line:
+                key = line.split("=", 1)[0].strip()
+                up = key.upper()
+                if up in pending:
+                    out.append(f"{key}={pending[up]}")
+                    seen.add(up)
+                    continue
+            out.append(line)
 
-    appended = [up for up in pending if up not in seen]
-    if appended:
-        if out and out[-1].strip() != "":
-            out.append("")
-        out.append("# Written by the web settings editor.")
-        out.extend(f"{up}={pending[up]}" for up in appended)
+        appended = [up for up in pending if up not in seen]
+        if appended:
+            if out and out[-1].strip() != "":
+                out.append("")
+            out.append("# Written by the web settings editor.")
+            out.extend(f"{up}={pending[up]}" for up in appended)
 
-    content = "\n".join(out) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _replace_file(path, content)
+        content = "\n".join(out) + "\n"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _replace_file(path, content)
     _written(path, changes)
 
 
@@ -283,33 +292,34 @@ def remove_env_keys(names: Iterable[str], env_path: Path | None = None) -> list[
     returns []."""
     wanted = {str(n).upper() for n in names if str(n).strip()}
     path = env_path or _ENV_FILE
-    if not wanted or not path.exists():
-        return []
-    raw = path.read_bytes().decode("utf-8")
-    # Split on "\n" only, each line keeping its own ending (R7-ROUTE-10).
-    lines = [ln + "\n" for ln in raw.split("\n")]
-    lines[-1] = lines[-1][:-1]
-    if lines[-1] == "":
-        lines.pop()
-    stamp = date.today().isoformat()
-    out: list[str] = []
-    removed: list[str] = []
-    for line in lines:
-        body = line.rstrip("\r\n")
-        ending = line[len(body):]
-        stripped = body.lstrip()
-        if stripped and not stripped.startswith("#") and "=" in stripped:
-            key = stripped.split("=", 1)[0].strip()
-            bare = key[len("export "):].strip() if key.lower().startswith("export ") else key
-            if bare.upper() in wanted:
-                out.append(f"# {stripped}  (follows INTERNET_ACCESS since {stamp}){ending}")
-                if bare.upper() not in removed:
-                    removed.append(bare.upper())
-                continue
-        out.append(line)
-    if not removed:
-        return []
-    _replace_file(path, "".join(out))
+    with LOCK:
+        if not wanted or not path.exists():
+            return []
+        raw = path.read_bytes().decode("utf-8")
+        # Split on "\n" only, each line keeping its own ending (R7-ROUTE-10).
+        lines = [ln + "\n" for ln in raw.split("\n")]
+        lines[-1] = lines[-1][:-1]
+        if lines[-1] == "":
+            lines.pop()
+        stamp = date.today().isoformat()
+        out: list[str] = []
+        removed: list[str] = []
+        for line in lines:
+            body = line.rstrip("\r\n")
+            ending = line[len(body):]
+            stripped = body.lstrip()
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                key = stripped.split("=", 1)[0].strip()
+                bare = key[len("export "):].strip() if key.lower().startswith("export ") else key
+                if bare.upper() in wanted:
+                    out.append(f"# {stripped}  (follows INTERNET_ACCESS since {stamp}){ending}")
+                    if bare.upper() not in removed:
+                        removed.append(bare.upper())
+                    continue
+            out.append(line)
+        if not removed:
+            return []
+        _replace_file(path, "".join(out))
     _written(path, removed)
     return removed
 
