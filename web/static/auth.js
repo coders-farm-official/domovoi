@@ -381,12 +381,7 @@ const House = (() => {
     return node;
   };
   // The page's own keyboard shortcuts stay quiet under the card.
-  const keys = (e) => {
-    if (!card) return;
-    const onCard = card.contains && e.target && card.contains(e.target);
-    e.stopPropagation();
-    if (!onCard && e.key !== 'Tab') e.preventDefault();
-  };
+  const keys = (e) => { if (card) e.stopPropagation(); };
   const hideCard = () => {
     if (!card) return;
     window.removeEventListener('keydown', keys, true);
@@ -564,6 +559,7 @@ const House = (() => {
   return {
     key,
     suffixed,
+    server: base,
     check,
     needs,
     safe,
@@ -726,9 +722,9 @@ const Auth = (() => {
     String(value == null ? '' : value).trim().toLowerCase()
       .replace(/[\s_-]+/g, '-').replace(/^-+|-+$/g, '');
 
-  const base = () => {
-    try { return localStorage.getItem('domovoi-server') || ''; } catch { return ''; }
-  };
+  // The same server House asks about: a sign-in or a token never goes to one
+  // this tab has not asked (another tab may have picked a different one).
+  const base = () => House.server();
 
   // One stored token per server: the household token of the box that
   // served the page (same-origin, '') and, separately, of each selected

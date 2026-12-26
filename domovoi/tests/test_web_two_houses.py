@@ -209,7 +209,7 @@ const load = async (storage, net, opts = {}) => {
       const e = { key: k, target: root, stopped: false, prevented: false,
                   stopPropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; } };
       (listeners.keydown || []).forEach((fn) => fn(e));
-      return e.stopped && e.prevented;
+      return e.stopped && !e.prevented;      // the browser keeps its own keys
     },
     key: (name) => run('House').key(name),
     async post(path = '/api/x') {
@@ -494,6 +494,18 @@ const scenarios = {
     await p.beat();
     return { inView, hidden, playing, offline, online, card, quiet, after: p.key_(' '), cleared: !p.card() };
   },
+  // Another tab picks a different server: this one keeps asking and sending
+  // where it loaded.
+  async other_tab_switched() {
+    const storage = makeStorage(OLD);
+    const p = await load(storage, { house: 'A' });
+    storage.setItem('domovoi-server', 'http://other.local:6369');
+    const before = p.calls.length;
+    try { await p.Auth.login('a-password-typed-here'); } catch (e) { /* the fake house says what it says */ }
+    await p.Auth.refreshStatus();
+    await p.post();
+    return { urls: p.calls.slice(before).map((c) => c.url) };
+  },
   // A change is asked about even right after the last answer.
   async write_asks_first() {
     const net = { house: 'A' };
@@ -587,7 +599,7 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing,fresh_id,answerers,write_asks_first,sockets_held,beat_and_events,open_whats_here,cache_tag")
+         "no_answer_at_pairing,fresh_id,answerers,write_asks_first,other_tab_switched,sockets_held,beat_and_events,open_whats_here,cache_tag")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -715,6 +727,12 @@ def test_a_paused_player_cannot_be_resumed_under_the_card() -> None:
     src = (STATIC / "player.jsx").read_text(encoding="utf-8")
     body = src[src.index("  function play() {"):src.index("  function pause() {")]
     assert "House.foreign()) return;" in body
+
+
+def test_a_server_picked_in_another_tab_does_not_move_this_one(results) -> None:
+    urls = results["other_tab_switched"]["urls"]
+    assert "/api/auth/login" in urls
+    assert not [u for u in urls if "other.local" in u]
 
 
 def test_a_change_is_asked_about_first(results) -> None:
