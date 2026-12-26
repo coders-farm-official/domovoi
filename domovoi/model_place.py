@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import socket
+import ssl
 import threading
 import time
 from datetime import datetime, timezone
@@ -149,6 +150,25 @@ def proxied(url: object) -> bool:
     return bool(host) and not this_computer(host) and not egress.is_local_host(host)
 
 
+def ca() -> ssl.SSLContext | bool:
+    """What a model client verifies against: the certificate authority named
+    by ``SSL_CERT_FILE`` / ``SSL_CERT_DIR``, else the usual ones. Clients that
+    ignore the environment's proxies still honour these."""
+    cafile, capath = os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR")
+    if not cafile and not capath:
+        return True
+    try:
+        return ssl.create_default_context(cafile=cafile or None, capath=capath or None)
+    except (OSError, ssl.SSLError) as e:
+        log.warning("SSL_CERT_FILE / SSL_CERT_DIR couldn't be read: %s", type(e).__name__)
+        return True
+
+
+def route(url: object) -> dict[str, object]:
+    """The httpx arguments for a client of the model server at ``url``."""
+    return {"trust_env": proxied(url), "verify": ca()}
+
+
 def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
     False for one on that computer, None when it can't say now."""
@@ -160,7 +180,7 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
     # A computer that is off fails fast; a slow answer is still waited for.
     bounds = httpx.Timeout(limit, connect=min(limit, _CONNECT_SEC))
     try:
-        with httpx.Client(timeout=bounds, trust_env=False, follow_redirects=False) as client:
+        with httpx.Client(timeout=bounds, trust_env=False, follow_redirects=False, verify=ca()) as client:
             with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
                                headers={"Accept-Encoding": "identity"}) as response:
                 status = response.status_code
@@ -506,24 +526,46 @@ def model_name(model: object) -> str:
     return short.removesuffix(":latest")
 
 
-def server_id(url: object) -> str:
-    """A model server's identity: scheme, host, port and any path before
-    the API's own."""
+def address(url: object) -> tuple[str, int] | None:
+    """The (host, port) a URL reaches, however it is written: the scheme's
+    port when none is given, lower case, no trailing dot, and every way of
+    writing this computer's loopback as "localhost". The one normaliser:
+    consent, AI-off and direct routing all compare by it."""
     text = str(url or "").strip()
     if "://" not in text:
         text = "http://" + text
     try:
         parts = urlsplit(text)
-        port = parts.port or (443 if parts.scheme == "https" else 80)
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
     except ValueError:
+        return None
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        host = "localhost" if ip.is_loopback else ip.compressed
+    except ValueError:
+        if host == "ip6-localhost" or host.endswith(".localhost"):
+            host = "localhost"
+    return host, port
+
+
+def server_id(url: object) -> str:
+    """A model server's identity: scheme, :func:`address` and any path
+    before the API's own."""
+    text = str(url or "").strip()
+    if "://" not in text:
+        text = "http://" + text
+    where = address(text)
+    if where is None:
         return text
+    parts = urlsplit(text)
     path = parts.path
-    host = (parts.hostname or "").lower()
-    if host in ("127.0.0.1", "::1"):
-        host = "localhost"  # one server, however this computer is written
     for marker in ("/api/", "/v1/"):
         path = path.split(marker, 1)[0]
-    return f"{parts.scheme.lower()}://{host}:{port}{path.rstrip('/')}"
+    host = f"[{where[0]}]" if ":" in where[0] else where[0]
+    return f"{parts.scheme.lower()}://{host}:{where[1]}{path.rstrip('/')}"
 
 
 def server_url() -> str:
@@ -632,6 +674,8 @@ def refusal_for(model: str, url: str | None = None) -> str | None:
         return None
     if egress.internet_turned_off():
         return UNSURE_LINE if where is None else INTERNET_OFF_LINE
+    if where is None and redirected(url if url is not None else server_url()):
+        return REDIRECT_LINE
     if where is None and not unclear(name, url):
         return UNSURE_WAITING_LINE
     return WAITING_LINE
@@ -644,7 +688,7 @@ def consent_refusal(role: str, model: str | None = None) -> str | None:
     why = refusal_for(name) if name else None
     # "Can't check right now" isn't a refusal to show anyone: the request
     # itself is held by the gate, as a server that isn't answering.
-    return None if why in (UNSURE_WAITING_LINE, UNSURE_LINE) else why
+    return None if why in (UNSURE_WAITING_LINE, UNSURE_LINE, REDIRECT_LINE) else why
 
 
 def waiting_line(role: str) -> str | None:
@@ -659,6 +703,8 @@ def waiting_line(role: str) -> str | None:
     where = placement(role, wait=False)
     if where == INTERNET or (where is None and unclear(name)):
         return WAITING_LINE
+    if where is None and redirected(server_url()):
+        return REDIRECT_LINE  # said instead of "can't reach"
     return None
 
 
@@ -676,6 +722,8 @@ async def require(model: str, url: str | None = None) -> None:
     """Raise :class:`ModelWaiting` unless the household's data may go to
     ``model`` on the server at ``url`` now."""
     why = await asyncio.to_thread(refusal_for, model, url)
+    if why == REDIRECT_LINE:
+        raise ModelUnchecked(why)
     if why in (UNSURE_WAITING_LINE, UNSURE_LINE):
         raise ModelUnchecked("the model server can't be asked right now")
     if why is not None:

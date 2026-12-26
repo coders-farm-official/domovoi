@@ -243,7 +243,7 @@ async def tags_or_none(base_url: str | None = None, timeout: float = 5.0) -> lis
         return [{"name": n, "model": n} for n in names]
     url = f"{_ollama_base(base_url)}/api/tags"
     try:
-        async with httpx.AsyncClient(timeout=timeout, trust_env=model_place.proxied(url)) as c:
+        async with httpx.AsyncClient(timeout=timeout, **model_place.route(url)) as c:
             resp = await c.get(url)
             resp.raise_for_status()
             payload = resp.json()
@@ -288,7 +288,7 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
         # reads as a connect timeout here, which opens the fail-fast window
         # just as the refusal would (_short_check_failed).
         limits = httpx.Timeout(timeout, connect=min(timeout, OLLAMA_CONNECT_TIMEOUT_SEC))
-        async with httpx.AsyncClient(timeout=limits, trust_env=model_place.proxied(url)) as c:
+        async with httpx.AsyncClient(timeout=limits, **model_place.route(url)) as c:
             resp = await c.get(url)
             resp.raise_for_status()
             payload = resp.json()
@@ -330,7 +330,7 @@ async def server_version(base_url: str | None = None, timeout: float = 2.0) -> d
     if base_url is None and llm_endpoint.active():
         return {"version": None, "ok": None, "min": minimum}
     try:
-        async with httpx.AsyncClient(timeout=timeout, trust_env=model_place.proxied(_ollama_base(base_url))) as c:
+        async with httpx.AsyncClient(timeout=timeout, **model_place.route(_ollama_base(base_url))) as c:
             resp = await c.get(f"{_ollama_base(base_url)}/api/version")
             resp.raise_for_status()
             payload = resp.json()
@@ -379,7 +379,7 @@ async def delete_model(name: str, base_url: str | None = None, timeout: float = 
     import httpx
 
     url = f"{_ollama_base(base_url)}/api/delete"
-    async with httpx.AsyncClient(timeout=timeout, trust_env=model_place.proxied(url)) as c:
+    async with httpx.AsyncClient(timeout=timeout, **model_place.route(url)) as c:
         # Ollama's delete takes the model name in the JSON body of a DELETE.
         resp = await c.request("DELETE", url, json={"model": name})
         resp.raise_for_status()
@@ -407,7 +407,7 @@ async def pull_model(
 
     url = f"{_ollama_base(base_url)}/api/pull"
     timeout = httpx.Timeout(connect=connect_timeout, read=None, write=30.0, pool=connect_timeout)
-    async with httpx.AsyncClient(timeout=timeout, trust_env=model_place.proxied(url)) as c:
+    async with httpx.AsyncClient(timeout=timeout, **model_place.route(url)) as c:
         async with c.stream("POST", url, json={"model": name, "stream": True}) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
@@ -526,7 +526,7 @@ async def chat_stream(
     # (domovoi/llm_activity.py: on a Mac, speech is heard on the processor
     # meanwhile).
     async with (model_slots.slot(priority, f"chat {model}"), llm_activity.generating("chat_stream"),
-                httpx.AsyncClient(timeout=timeout, trust_env=model_place.proxied(url)) as c):
+                httpx.AsyncClient(timeout=timeout, **model_place.route(url)) as c):
         while True:
             async with c.stream("POST", url, json=body) as resp:
                 if 300 <= resp.status_code < 400:  # a redirect isn't followed
@@ -824,7 +824,7 @@ async def model_system_or_none(
     if not (model or "").strip() or (base_url is None and llm_endpoint.active()):
         return None
     try:
-        async with httpx.AsyncClient(timeout=timeout, trust_env=model_place.proxied(_ollama_base(base_url))) as c:
+        async with httpx.AsyncClient(timeout=timeout, **model_place.route(_ollama_base(base_url))) as c:
             resp = await c.post(f"{_ollama_base(base_url)}/api/show", json={"model": model})
             resp.raise_for_status()
             payload = resp.json()
@@ -1630,7 +1630,7 @@ class RealOllamaClient:
             else:
                 import httpx
 
-                async with httpx.AsyncClient(timeout=2.0, trust_env=model_place.proxied(_ollama_base(self._url))) as c:
+                async with httpx.AsyncClient(timeout=2.0, **model_place.route(_ollama_base(self._url))) as c:
                     resp = await c.get(f"{_ollama_base(self._url)}/api/version")
             resp.raise_for_status()
             version = resp.json().get("version")

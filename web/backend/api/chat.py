@@ -696,6 +696,8 @@ def _failure(exc: BaseException, model: str, role: str) -> tuple[str, str]:
         return "model_internet_off", exc.detail  # our own plain reason
     if isinstance(exc, ollama_client.OllamaChatError) and exc.detail == model_place.REDIRECT_LINE:
         return ERR_MODEL, exc.detail
+    if isinstance(exc, model_place.ModelUnchecked) and str(exc) == model_place.REDIRECT_LINE:
+        return ERR_MODEL, str(exc)
     if isinstance(exc, model_place.ModelWaiting):
         return "model_waiting", str(exc)
     if isinstance(exc, ollama_client.OllamaChatError):
@@ -1528,6 +1530,32 @@ async def _picked_model_refusal(model: str | None) -> JSONResponse | None:
         "code": "model_not_added"})
 
 
+def _replacing(answered: StreamingResponse, thread_id: int, held_id: int) -> StreamingResponse:
+    """``answered``'s stream, taking the waiting reply ``held_id`` away once
+    the new one has started. A stream that only fails leaves it."""
+
+    async def stream() -> AsyncIterator[str]:
+        failed = gone = False
+        _retrying.add(thread_id)
+        try:
+            async for chunk in answered.body_iterator:
+                said = chunk.decode() if isinstance(chunk, bytes) else str(chunk)
+                failed = failed or said.startswith("event: error")
+                if not gone and not failed and said.startswith(("event: delta", "event: job", "event: done")):
+                    async with session_scope() as s:
+                        await s.execute(text(
+                            "DELETE FROM chat_messages WHERE id = :id AND thread_id = :t AND role = 'assistant'"),
+                            {"id": held_id, "t": thread_id})
+                        await _notify_chat(s, "message")
+                        await s.commit()
+                    gone = True
+                yield chunk
+        finally:
+            _retrying.discard(thread_id)
+
+    return StreamingResponse(stream(), media_type=answered.media_type, headers=dict(answered.headers))
+
+
 @router.post(
     "/threads/{thread_id}/retry",
     dependencies=SEND,
@@ -1593,20 +1621,16 @@ async def retry_reply(thread_id: int, request: Request, viewer: Viewer = VIEWER)
             refuse_ai_off()
         if why is not None:
             return _retry_refused("model_waiting", why)
-        async with session_scope() as s:
-            gone = (await s.execute(
-                text("DELETE FROM chat_messages WHERE id = :id AND thread_id = :t AND role = 'assistant' "
-                     "RETURNING id"),
-                {"id": last[0].id, "t": thread_id},
-            )).first()
-            await s.commit()
-        if gone is None:
-            return _retry_refused("already_retried", "this reply was already tried again")
-        return await _answer(
+        override = st.get("override")
+        answered = await _answer(
             thread_id, thread.person_id, has_images=bool(asked_images), question=last[1].content or "",
             thread_title=thread.title, request=request, documents=list(last[1].documents or []),
-            user_row_id=last[1].id, no_router=True,
+            user_row_id=last[1].id, skip_row_id=last[0].id, no_router=True, override=override,
+            revise_draft=st.get("revise_draft"), device_id=last[1].device_id,
         )
+        if not isinstance(answered, StreamingResponse):
+            return answered  # refused: the waiting reply stays
+        return _replacing(answered, thread_id, last[0].id)
     # The thread is marked as retrying by the stream itself (_answer), so a
     # client that drops before the first byte leaves no mark behind.
     return await _answer(
@@ -1852,7 +1876,9 @@ async def _answer(
     if waiting is not None and not (dturn is not None and dturn.immediate is not None):
         if replace_id is not None:  # "try again": the reply it had stays
             return _retry_refused("model_waiting", waiting)
-        return await _immediate_reply(thread_id, waiting, {"model_role": "model_waiting"})
+        # What the message asked for is kept, for "try again".
+        return await _immediate_reply(thread_id, waiting, {
+            "model_role": "model_waiting", "override": override, "revise_draft": revise_draft})
     if not has_images and replace_id is None and dturn is None:
         previous = await _docs.previous_question(thread_id, before_id=user_row_id)
         plan = await _docs.plan_reply(thread_id, question, documents or [], previous, heads_up)
