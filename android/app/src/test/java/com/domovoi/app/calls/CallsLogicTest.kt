@@ -205,4 +205,25 @@ class CallsLogicTest {
         assertTrue(reset >= 0)
         assertTrue(reset < watch.indexOf("job = scope.launch { listenInApp("))
     }
+
+    @Test fun aCallIsSaidAsMissedOnce() {
+        val once = MissedOnce(keep = 2)
+        assertTrue(once.first("a"))
+        assertFalse("the second word, with or without a name", once.first("a"))
+        assertTrue(once.first("b"))
+        assertTrue(once.first("c"))
+        assertTrue("only the newest are kept", once.first("a"))
+    }
+
+    /** The wiring, read from the source: it needs a house on both lines. */
+    @Test fun aRingTheHomeLineCanAnswerIsHandedOverNotMissed() {
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        val drop = source.substringAfter("private fun dropAwayRing(").substringBefore("private fun handToHomeLine(")
+        assertTrue(drop.indexOf("handToHomeLine(ring)) return") in 0 until drop.indexOf("notifier.cancelRing(callId)"))
+        assertTrue("if (!left) sayMissed(callId, ring.from.label)" in drop)
+        // Every missed call goes through the once-only word.
+        assertEquals(1, source.split("notifier.missed(").size - 1)
+        assertEquals(2, source.split("makeWayFor(ev.ring.callId)").size - 1)
+    }
 }

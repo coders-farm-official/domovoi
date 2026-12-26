@@ -129,6 +129,16 @@ class RingLineMachine(
         }
     }
 
+    /** A ring the house sent this phone another way (away), answerable here
+     *  from now: the house takes an answer from whichever line a rung phone
+     *  has. False while this line isn't listening. */
+    @Synchronized
+    fun adopt(ring: Ring): Boolean {
+        if (phase != Phase.LISTENING) return false
+        rings[ring.callId] = ring
+        return true
+    }
+
     /** The `answer` frame for a ring this phone holds, when a PERSON pressed
      *  Answer; null for any other call id. */
     @Synchronized

@@ -77,6 +77,9 @@ class RingLineClient(
     /** Send a frame the machine made for a person's press. */
     fun send(text: String): Boolean = ws?.send(text) == true
 
+    /** Hold a ring that came from away, to answer it here ([RingLineMachine.adopt]). */
+    fun adopt(ring: Ring): Boolean = machine.adopt(ring)
+
     /** A person pressed Answer: the frame goes only for a ring held. */
     fun answer(callId: String): Boolean = machine.answer(callId)?.let(::send) == true
 
