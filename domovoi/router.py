@@ -1897,8 +1897,10 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # A model nobody agreed to is waiting: say so. Fast paths ran above.
     tool_waiting, qa_waiting = await asyncio.to_thread(
         lambda: (model_place.waiting_line("tool"), model_place.waiting_line("qa")))
-    if refused_model is None and tool_waiting and qa_waiting:
-        refused_model = qa_waiting
+    if refused_model is None and tool_waiting and (qa_waiting or not answers_without_tools(transcript)):
+        # A request the tool model would have taken is held, and said so
+        # rather than answered as if it had been done.
+        refused_model = tool_waiting
     if refused_model is not None:
         response = Response(
             text=refused_model, session_id=session_id, matched_handler=None, matched_path="qa",

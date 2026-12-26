@@ -760,7 +760,10 @@ class DoubleCheckHandler(Handler):
         web answer is the model reading the search results, so there is
         nothing to do without it (domovoi/ai_features.py). None when on."""
         if ai_features.enabled():
-            return None
+            waiting = model_place.waiting_line("qa")
+            if waiting is None:
+                return None
+            return Response(text=waiting, session_id=ctx.session_id, matched_handler=self.name)
         return Response(
             text=ai_features.off_lookup_line(admin=ctx.proven_admin),
             session_id=ctx.session_id,

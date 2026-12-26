@@ -980,6 +980,17 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
       </select>
     </label>
   );
+  const withdrawAgreement = async (a) => {
+    if (!await askConfirm(`Domovoi will send ${a.model} at ${a.server} nothing more until an admin agrees again.`,
+                          { title: 'Stop using this?', confirmLabel: 'stop using it' })) return;
+    try {
+      await apiPatch('/api/config/editable', { changes: { model_agreement_withdraw: a.key } });
+    } catch (e) {
+      const msg = mutationErrorText(e, 'Saving your answer');
+      if (msg) fire(msg, { stay: true, key: 'model-server' });
+    }
+    await onSaved();
+  };
   const agreeModel = async (ask) => {
     if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, use it' })) return;
     try {
@@ -998,12 +1009,28 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
       <div className="models-server" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
         {online.length > 0 && (
           <div role="alert" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>
-            {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.map((m) => `${m.model} for ${m.role}`).join(', ')}. `
-              + 'What you say and type for those jobs leaves your house.'}
+            {online.some((m) => !m.ask) && (
+              <div>
+                {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.filter((m) => !m.ask).map((m) => `${m.model} for ${m.role}`).join(', ')}. `
+                  + 'What you say and type for those jobs leaves your house.'}
+              </div>
+            )}
             {[...new Map(online.filter((m) => m.ask).map((m) => [m.model, m.ask])).entries()].map(([name, ask]) => (
               <div key={name} style={{ marginTop: 6 }}>
                 {`Nothing is sent to ${name} until you agree. `}
                 <Button onClick={() => agreeModel(ask)}>agree and use it</Button>
+              </div>
+            ))}
+          </div>
+        )}
+        {(saved.agreements || []).length > 0 && (
+          <div className="models-agreements" style={{ fontSize: 13 }}>
+            <strong>You’ve agreed that Domovoi may send the house’s words to:</strong>
+            {saved.agreements.map((a) => (
+              <div key={a.key} style={{ marginTop: 4 }}>
+                {`${a.model} at ${a.server}`}
+                {a.when ? `, agreed ${a.when.slice(0, 10)}${a.who ? ` from ${a.who}` : ''}` : ''}{' '}
+                <Button onClick={() => withdrawAgreement(a)}>stop using this</Button>
               </div>
             ))}
           </div>

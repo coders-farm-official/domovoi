@@ -30,7 +30,8 @@ import os
 import socket
 import threading
 import time
-from urllib.parse import urlsplit
+from datetime import datetime, timezone
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
@@ -111,11 +112,18 @@ def cloud_name(model: object) -> bool:
 MISSING = "missing"
 
 
+#: (server, model) pairs whose server answered but couldn't say where the
+#: model runs (a proxy without /api/show): an admin is asked about these.
+_odd: set[tuple[str, str]] = set()
+
+
 def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
     False for one on that computer, None when it can't say."""
 
     base = url if "://" in url else "http://" + url
+    key = (url, model)
+    _odd.discard(key)
     deadline = time.monotonic() + _PROBE_TIMEOUT_SEC
     try:
         with httpx.Client(timeout=_PROBE_TIMEOUT_SEC, trust_env=False, follow_redirects=False) as client:
@@ -125,17 +133,25 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
                 # 404 (no such route) says nothing about the model.
                 missing = response.status_code == 404
                 if response.status_code != 200 and not missing:
+                    _odd.add(key)
                     return None
                 body = b""
                 for piece in response.iter_raw():
                     body += piece
                     if len(body) > _PROBE_MAX_BYTES or time.monotonic() > deadline:
+                        _odd.add(key)
                         return None
         payload = json.loads(body)
         if missing:
             said = payload.get("error") if isinstance(payload, dict) else None
-            return MISSING if "not found" in str(said or "").lower() else None
+            if "not found" in str(said or "").lower():
+                return MISSING
+            _odd.add(key)
+            return None
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        return None  # switched off
     except Exception as e:  # noqa: BLE001 — unknown
+        _odd.add(key)
         log.debug("couldn't ask what %s is: %s", model, type(e).__name__)
         return None
     if not isinstance(payload, dict):
@@ -343,7 +359,12 @@ async def chat_voice_refusal() -> str | None:
 
     from domovoi.clients.letta import get_letta_client
 
+    from domovoi.config import settings
+
     where = await asyncio.to_thread(placement, "chat_voice")
+    embedding = str(settings.letta_embedding_model or "")
+    if not embedding.startswith("ollama/") or cloud_name(embedding):
+        where = INTERNET
     if where in (COMPUTER, HOME):
         made_online = getattr(get_letta_client(), "agents_internet", None)
         if made_online is None or not await made_online():
@@ -406,8 +427,6 @@ UNSURE_WAITING_LINE = (
 #: Requests that carry nothing about the household.
 _NO_DATA_PATHS = ("/api/tags", "/api/ps", "/api/version", "/api/show", "/api/pull", "/api/delete",
                   "/v1/models")
-#: The fields of a generating request that hold words or pictures.
-_CONTENT_KEYS = ("prompt", "messages", "input", "system", "images", "suffix", "template", "context", "tools")
 
 
 def model_name(model: object) -> str:
@@ -448,44 +467,79 @@ def _agreement(model: str, url: str) -> str:
     return f"{model_name(model)}@{server_id(url)}"
 
 
-def _agreements() -> set[str]:
+def _kept() -> dict[str, tuple[str, str]]:
+    """{agreement: (when, who)} as the settings file holds it."""
     from domovoi.config_env_writer import get_value
 
     try:
-        return set(str(get_value(_AGREED) or "").split())
+        entries = str(get_value(_AGREED) or "").split()
     except (OSError, ValueError, UnicodeDecodeError):
-        return set()
+        return {}
+    out = {}
+    for entry in entries:
+        key, _, rest = entry.partition("|")
+        when, _, who = rest.partition("|")
+        out[key] = (when, unquote(who))
+    return out
 
 
-def remember_agreed(models: list[str], *, url: str | None = None) -> None:
-    """Keep the agreement for ``models`` on the server at ``url`` (default:
-    the one in use). Raises when the settings file can't be written."""
+def _keep(kept: dict[str, tuple[str, str]]) -> None:
     from domovoi.config_env_writer import write_env_values
 
+    write_env_values({_AGREED: " ".join(
+        f"{key}|{when}|{quote(who, safe='')}" for key, (when, who) in sorted(kept.items()))})
+
+
+def _agreements() -> set[str]:
+    return set(_kept())
+
+
+def agreement_rows() -> list[dict[str, str]]:
+    """What admins have agreed to, for the Models page."""
+    rows = []
+    for key, (when, who) in sorted(_kept().items()):
+        model, _, server = key.partition("@")
+        rows.append({"key": key, "model": model, "server": server, "when": when, "who": who})
+    return rows
+
+
+def remember_agreed(models: list[str], *, url: str | None = None, who: str = "") -> None:
+    """Keep the agreement for ``models`` on the server at ``url`` (default:
+    the one in use). Raises when the settings file can't be written."""
     server = url if url is not None else server_url()
-    new = {_agreement(m, server) for m in models if m} - _agreements()
+    kept = _kept()
+    when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    new = [_agreement(m, server) for m in models if m]
+    new = [key for key in new if key not in kept]
     if new:
-        write_env_values({_AGREED: " ".join(sorted(_agreements() | new))})
+        _keep({**kept, **{key: (when, who) for key in new}})
 
 
-def remember_current() -> None:
-    """The Models page's "yes": every model in use now."""
-    remember_agreed([m["model"] for m in internet_models() if m["role"] != "chat voice mode"])
+def withdraw(key: str) -> bool:
+    """Take an agreement back: nothing more is sent from the next request."""
+    kept = _kept()
+    if kept.pop(key, None) is None:
+        return False
+    _keep(kept)
+    return True
+
+
+def remember_current(who: str = "") -> None:
+    """The Models page's "yes": every model the card asked about."""
+    remember_agreed([m["model"] for m in internet_models() if "ask" in m], who=who)
 
 
 def agreed(model: str, url: str | None = None) -> bool:
     """Whether an admin agreed to send the house's data to ``model`` on the
-    server at ``url`` (default: the one in use)."""
-    server = url if url is not None else server_url()
-    if _agreement(model, server) in _agreements():
-        return True
-    # Another kind of server saved over the internet went through its own
-    # agreement, for the models saved with it.
-    if not llm_endpoint.active():
-        return False
-    saved = llm_endpoint.current()
-    return (server_id(saved.url) == server_id(server) and saved.internet_ok == llm_endpoint.origin(saved.url)
-            and model_name(model) in {model_name(llm_endpoint.model(r)) for r in ("qa", "tool", "vision")})
+    server at ``url`` (default: the one in use). Either changing asks again."""
+    return _agreement(model, url if url is not None else server_url()) in _agreements()
+
+
+def unclear(model: str, url: str | None = None) -> bool:
+    """Whether the server answered and still couldn't say where ``model``
+    runs."""
+    server = server_id(url if url is not None else server_url())
+    return any(m == model and server_id(u) == server for u, m in list(_odd))
 
 
 def refusal_for(model: str, url: str | None = None) -> str | None:
@@ -502,7 +556,9 @@ def refusal_for(model: str, url: str | None = None) -> str | None:
         return None
     if egress.internet_turned_off():
         return UNSURE_LINE if where is None else INTERNET_OFF_LINE
-    return UNSURE_WAITING_LINE if where is None else WAITING_LINE
+    if where is None and not unclear(name, url):
+        return UNSURE_WAITING_LINE
+    return WAITING_LINE
 
 
 def consent_refusal(role: str, model: str | None = None) -> str | None:
@@ -517,9 +573,14 @@ def waiting_line(role: str) -> str | None:
     internet and nobody has agreed to it, else None. For saying so before
     anything is tried (an unreachable server is its own message). Blocks."""
     name = llm_endpoint.model(role)
-    if not name or placement(role) != INTERNET or egress.internet_turned_off():
+    if not name or egress.internet_turned_off() or agreed(name):
         return None
-    return None if agreed(name) else WAITING_LINE
+    # Without waiting on another computer: a switched-off one doesn't slow
+    # every turn, and the request itself asks (L1).
+    where = placement(role, wait=False)
+    if where == INTERNET or (where is None and unclear(name)):
+        return WAITING_LINE
+    return None
 
 
 class ModelWaiting(httpx.ConnectError):
@@ -543,21 +604,25 @@ def carries_data(path: str) -> bool:
 
 
 async def require_request(request: httpx.Request, url: str | None = None) -> None:
-    """:func:`require` for an httpx request to a model server: every one but
-    the listings and model downloads, and one that holds no words or
-    pictures (loading or unloading a model)."""
+    """:func:`require` for an httpx request to a model server: every one with
+    a body, whatever its fields, but the listings and model downloads."""
     if not carries_data(request.url.path):
         return
+    content = await request.aread()
+    if not content:
+        return
     try:
-        body = json.loads(await request.aread())
+        body = json.loads(content)
     except (ValueError, UnicodeDecodeError):
         body = None
-    if isinstance(body, dict) and not any(body.get(key) for key in _CONTENT_KEYS):
-        return
     # A request that names no model (a plugin's usually) is the house's own
     # model for that kind of call, and is judged as that one.
     model = str(body.get("model") or "") if isinstance(body, dict) else ""
-    await require(model or _house_default(body), url if url is not None else str(request.url))
+    if url is None:
+        # The server, not this request's own address: the gate asks it about
+        # the model at its own paths.
+        url = str(request.url).split("/api/")[0].split("/v1/")[0]
+    await require(model or _house_default(body), url)
 
 
 def _house_default(body: object) -> str:
@@ -615,7 +680,10 @@ def internet_models() -> list[dict[str, str]]:
             name = str(settings.letta_model or "").removeprefix("ollama/")
         else:
             name = llm_endpoint.model(role)
-        if name and placement(role) == INTERNET:
+        if not name:
+            continue
+        where = placement(role)
+        if where == INTERNET or (where is None and role != "chat_voice" and unclear(name)):
             entry = {"role": label, "model": name}
             if role != "chat_voice" and not egress.internet_turned_off() and not agreed(name):
                 entry["ask"] = earlier_consent(name)
@@ -623,7 +691,7 @@ def internet_models() -> list[dict[str, str]]:
     return out
 
 
-def config_consent(changes: dict, confirmed: bool) -> tuple[dict[str, str], list[dict[str, str]]]:
+def config_consent(changes: dict, confirmed: bool, who: str = "") -> tuple[dict[str, str], list[dict[str, str]]]:
     """For a settings save: (fields refused with why, the agreements still
     needed) for any model or Ollama address that would newly send words to
     the internet. Blocks."""
@@ -658,7 +726,7 @@ def config_consent(changes: dict, confirmed: bool) -> tuple[dict[str, str], list
             refused[key] = INTERNET_OFF_LINE
         elif confirmed:
             try:
-                remember_agreed([name], url=server)
+                remember_agreed([name], url=server, who=who)
             except (OSError, ValueError) as e:
                 log.warning("couldn't keep the agreement for a model: %s", type(e).__name__)
         elif not confirmed:

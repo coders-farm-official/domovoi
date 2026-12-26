@@ -58,6 +58,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import model_place
 from domovoi import asking, off_answers
 from domovoi.confirmations import request_confirmation, take_parked_choice, PENDING_CONFIRMATION_KEY
 from domovoi.db.repositories import SessionRepository
@@ -621,6 +622,9 @@ class DocumentsHandler(Handler):
             return self._reply(ctx, off_answers.with_turn_on(
                 "Writing a letter needs AI, which is turned off.", off_answers.AI, admin=ctx.proven_admin,
             ) + " Reading documents aloud still works.")
+        waiting = await asyncio.to_thread(model_place.waiting_line, "qa")
+        if waiting is not None:
+            return self._reply(ctx, waiting)
         author, author_id = await self._speaker(ctx, session)
         state = letters.new_state(ask, author=author, author_id=author_id, room=ctx.satellite_room_id)
         await self._set(session, ctx, LETTER_KEY, state)

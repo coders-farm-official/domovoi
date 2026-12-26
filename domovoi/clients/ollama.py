@@ -529,7 +529,7 @@ async def chat_stream(
                 httpx.AsyncClient(timeout=timeout) as c):
         while True:
             async with c.stream("POST", url, json=body) as resp:
-                if resp.status_code >= 400:
+                if resp.status_code >= 300:  # a redirect isn't followed
                     # Ollama says what went wrong in the body ({"error": "model
                     # \"x\" not found, try pulling it first"}); raise_for_status
                     # would throw that away and keep only the status and the URL.
@@ -1457,6 +1457,8 @@ class RealOllamaClient:
         # fine; a truly hung server raises and the turn degrades gracefully.
         self._client = AsyncClient(
             host=url,
+            # A redirect could carry the words to a server nobody agreed to.
+            follow_redirects=False,
             # The connect has its own short limit, and a failed one fails
             # the next requests at once for a moment (`_reach_gate`,
             # TURN-25): a dead Ollama reaches the outage line fast.
@@ -2104,6 +2106,7 @@ class RealOllamaClient:
             twin = copy.copy(self)
             twin._client = AsyncClient(
                 host=self._url,
+                follow_redirects=False,
                 timeout=_timeout(
                     max(settings.ollama_timeout_sec, settings.ollama_load_timeout_sec),
                 ),

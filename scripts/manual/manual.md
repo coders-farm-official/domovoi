@@ -142,7 +142,8 @@ phrases for everything else.
 an admin agrees, even one the house was using before an update. Until then
 rooms and chat say an admin needs to agree on the dashboard; timers, music
 and other direct commands keep working. Agree on Home, Health or the Models
-page, or pick a model that runs at home.
+page, or pick a model that runs at home. What you have agreed to is listed
+there, with **stop using this** to take it back.
 
 **AI chat and questions are optional.** The installers ask whether to
 include them, and an admin can turn them off or on at any time under **AI

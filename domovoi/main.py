@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+from functools import partial
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator, Literal
@@ -10701,6 +10702,50 @@ class _AdminConfigUpdateBody(BaseModel):
     confirm_internet_model: bool = False
 
 
+async def _admin_session_name(request: Request | None) -> str:
+    """The signed-in session's name, to say which admin agreed. A house has
+    one admin password; the session's label is what tells them apart."""
+    from domovoi import admin_auth
+
+    token = admin_auth.bearer_token(request) if request is not None else None
+    if not token:
+        return ""
+    try:
+        async with session_scope() as s:
+            label = (await s.execute(text("SELECT label FROM admin_sessions WHERE token_hash = :h"),
+                                     {"h": admin_auth.token_sha256(token)})).scalar_one_or_none()
+    except Exception as e:  # noqa: BLE001 — the agreement stands without a name
+        log.warning("model agreement: couldn't read the session's name: %s", type(e).__name__)
+        return ""
+    return str(label or "")[:80]
+
+
+async def _log_model_agreement(what: str, keys: list[str]) -> None:
+    """A line in the house's history, beside the settings changes."""
+    from domovoi.db.repositories import IntentLogRepository
+
+    log.info("%s: %s", what, ", ".join(keys))
+    try:
+        async with session_scope() as s:
+            await IntentLogRepository(s).log(
+                room_id="", transcript=f"[ui] {what}: {', '.join(keys)}", matched_handler="config",
+                matched_path=None, online=True, latency_ms=0,
+            )
+    except Exception as e:  # noqa: BLE001
+        log.warning("model agreement: history line not written: %s", type(e).__name__)
+
+
+async def _record_model_agreements(request: Request | None, remember: Any, *args: Any, **kwargs: Any) -> None:
+    """Run ``remember`` with the admin's name and log what it added. Raises
+    when the settings file can't be written."""
+    before = {r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)}
+    who = await _admin_session_name(request)
+    await asyncio.to_thread(partial(remember, *args, who=who, **kwargs))
+    added = [r["key"] for r in await asyncio.to_thread(model_place.agreement_rows) if r["key"] not in before]
+    if added:
+        await _log_model_agreement("agreed to a model on the internet", added)
+
+
 def _env_write_refusal(e: BaseException) -> str:
     """What a config save answers when the .env write fails (security
     review round 7, R7-ROUTE-11, the #87 fix's siblings): the writer's own
@@ -10720,7 +10765,7 @@ def _env_write_refusal(e: BaseException) -> str:
     # database or change what it runs).
     dependencies=[Depends(require_admin_security)],
 )
-async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
+async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = None) -> dict[str, Any]:
     """Validate, persist, and (where the tier allows) live-apply config
     changes. ``.env`` is written first: only after that do 'hot'/'reapply'
     fields mutate the live settings singleton, and 'restart' fields are
@@ -10747,6 +10792,11 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
     from domovoi.db.repositories import IntentLogRepository
 
+    # "Stop using this" on the Models page: an agreement taken back. Not a
+    # setting, so it is taken out before the settings are read.
+    withdrawn = body.changes.pop("model_agreement_withdraw", None)
+    if isinstance(withdrawn, str) and await asyncio.to_thread(model_place.withdraw, withdrawn):
+        await _log_model_agreement("stopped using a model on the internet", [withdrawn])
     started = time.monotonic()
     applied: list[str] = []
     restart_required: list[str] = []
@@ -10851,14 +10901,20 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
 
         # A model (or Ollama address) that would newly send words to the
         # internet is agreed to first, and never under internet No.
+        kept_before = {r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)}
         model_refused, model_confirm = await asyncio.to_thread(
-            model_place.config_consent, dict(persist), body.confirm_internet_model
+            model_place.config_consent, dict(persist), body.confirm_internet_model,
+            await _admin_session_name(request) if body.confirm_internet_model else "",
         )
+        added = [r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)
+                 if r["key"] not in kept_before]
+        if added:
+            await _log_model_agreement("agreed to a model on the internet", added)
         # The Models page's "send attachments there too": the agreement
         # alone, with nothing to change.
         if body.confirm_internet_model and not body.changes and not egress.internet_turned_off():
             try:
-                await asyncio.to_thread(model_place.remember_current)
+                await _record_model_agreements(request, model_place.remember_current)
             except (OSError, ValueError) as e:
                 log.warning("config save: model agreement not kept: %s", type(e).__name__)
                 rejected["__persist__"] = _env_write_refusal(e)
@@ -11515,8 +11571,10 @@ class LlmEndpointBody(BaseModel):
 @app.get("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_security_read)])
 async def get_llm_endpoint() -> dict[str, Any]:
     # ``internet_models``: the jobs whose model is on the internet now, so
-    # the Models page says so however it got there.
-    return {**llm_endpoint.view(), "internet_models": await asyncio.to_thread(model_place.internet_models)}
+    # the Models page says so however it got there. ``agreements``: what
+    # admins have agreed to, to be read and taken back.
+    return {**llm_endpoint.view(), "internet_models": await asyncio.to_thread(model_place.internet_models),
+            "agreements": await asyncio.to_thread(model_place.agreement_rows)}
 
 
 @app.post("/v1/admin/llm-endpoint/test", dependencies=[Depends(require_admin_security)])
@@ -11538,7 +11596,7 @@ async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
 
 
 @app.post("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_security)])
-async def set_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
+async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> dict[str, Any]:
     """Save the choice. Written to .env first (both processes read it from
     there), so an unsaved choice never takes effect."""
     from domovoi import reapply as reapply_registry
@@ -11553,14 +11611,15 @@ async def set_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail=str(e))
         if needed:
             return {**llm_endpoint.view(), "saved": False, "confirm": needed}
-        # A cloud model named for a server at home was just agreed to.
-        cloud = [str(v) for k, v in changes.items()
-                 if k.startswith("llm_openai_") and k.endswith("model") and model_place.cloud_name(v)]
-        if cloud:
-            try:
-                await asyncio.to_thread(model_place.remember_agreed, cloud, url=changes["llm_openai_url"])
-            except (OSError, ValueError) as e:
-                log.warning("model server save: agreement not kept: %s", type(e).__name__)
+        # What the admin just confirmed, per model, is kept and logged.
+        if body.confirm:
+            where_internet = bool(changes.get("llm_internet_ok"))
+            agreed_models = [str(v) for k, v in changes.items()
+                             if k.startswith("llm_openai_") and k.endswith("model") and v
+                             and (where_internet or model_place.cloud_name(v))]
+            if agreed_models:
+                await _record_model_agreements(
+                    request, model_place.remember_agreed, agreed_models, url=changes["llm_openai_url"])
         try:
             write_env_values(changes)
         except Exception as e:  # noqa: BLE001

@@ -54,7 +54,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   updating, the AI says an admin needs to agree on the dashboard, and Home,
   Health and the Models page offer it (or pick a model in the house). Timers,
   music and other direct commands keep working meanwhile. Only an admin can
-  add a model on the internet. A model on
+  add a model on the internet, and can take an agreement back on the Models
+  page. A model server Domovoi can't vouch for counts as the internet until
+  you agree: one reached by a name with a dot in it, or one (a proxy, say)
+  that can't say where its models run. Domovoi no longer follows a model
+  server's redirect: enter its final address. A model on
   another server (or an Ollama on another computer) can only start simple
   things: timers, reminders, lists, the time, sums, the calendar, headlines
   and music. Say the usual phrases for everything else. If you already use an

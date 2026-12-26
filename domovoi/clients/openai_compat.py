@@ -306,10 +306,8 @@ def _tool_calls(message: dict[str, Any], finish: Any) -> list[dict[str, Any]]:
 
 
 async def _require_consent(endpoint: llm_endpoint.Endpoint, model: str) -> None:
-    """Nothing to a model on the internet nobody agreed to: an address saved
-    with its internet agreement has one, anything else asks the gate."""
-    if endpoint.internet_ok == llm_endpoint.origin(endpoint.url):
-        return
+    """Nothing to a model on the internet nobody agreed to: this server and
+    this model."""
     from domovoi import model_place
 
     await model_place.require(model, endpoint.url)

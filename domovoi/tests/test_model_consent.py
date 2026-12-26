@@ -4,6 +4,7 @@ unknown or a remote model may still not do."""
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -354,6 +355,10 @@ def test_the_history_rule_is_in_both_queries() -> None:
 SECRET = "the gate code is 4821"
 
 
+#: url -> what that fake answers to /api/show, for a test to change.
+server_show: dict[str, list] = {}
+
+
 @pytest.fixture
 def model_server(monkeypatch, tmp_path):
     """A model server on this computer that records what it is sent, asked
@@ -366,21 +371,34 @@ def model_server(monkeypatch, tmp_path):
         def log_message(self, *a):
             pass
 
-        def do_POST(self):
-            got.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
-            if self.path.startswith("/v1/"):
-                body = b'{"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}'
-            else:
-                body = b'{"message": {"role": "assistant", "content": "ok"}, "done": true}\n'
-            self.send_response(200)
+        def _send(self, status, body):
+            self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self):
+            content = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/api/show":  # only this path, as real Ollama
+                return self._send(*show)
+            if self.path not in ("/api/chat", "/api/generate", "/api/rerank", "/v1/chat/completions"):
+                return self._send(404, b"404 page not found")
+            got.append(content.decode())
+            if self.path.startswith("/v1/"):
+                body = b'{"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}'
+            else:
+                body = b'{"message": {"role": "assistant", "content": "ok"}, "done": true}\n'
+            self._send(200, body)
+
+    show = [200, b"{}"]  # a model that runs where Ollama does
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
+    # Really asked about, not taken on trust as under stubs.
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(model_place, "_odd", set())
+    server_show[url] = show
     monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
     for key in llm_endpoint.FIELDS.values():
         monkeypatch.delenv(key, raising=False)
@@ -453,17 +471,20 @@ async def test_nothing_reaches_a_model_before_an_admin_agrees(model_server, name
 
 
 @pytest.mark.asyncio
-async def test_only_a_request_with_words_or_pictures_is_held(model_server) -> None:
+async def test_any_body_is_held_whatever_its_fields(model_server) -> None:
     import httpx
 
     url, _ = model_server
-    post = f"{url}/api/generate"
-    await model_place.require_request(httpx.Request("POST", post, json={"model": CLOUD, "keep_alive": 0}))
-    for body in ({"model": CLOUD, "prompt": SECRET}, {"prompt": SECRET}, {"model": CLOUD, "images": ["x"]}):
+    post = f"{url}/api/rerank"
+    for body in ({"query": SECRET}, {"model": CLOUD, "documents": [SECRET]},
+                 {"model": CLOUD, "keep_alive": 0}):
         with pytest.raises(model_place.ModelWaiting):
             await model_place.require_request(httpx.Request("POST", post, json=body))
     with pytest.raises(model_place.ModelWaiting):
-        await model_place.require_request(httpx.Request("POST", post, content=b"not json " + SECRET.encode()))
+        await model_place.require_request(httpx.Request("POST", post, content=b"not json"))
+    # The listings, and asking about a model, carry nothing.
+    for path in ("/api/tags", "/api/show", "/api/version", "/v1/models"):
+        await model_place.require_request(httpx.Request("POST", url + path, json={"model": CLOUD}))
 
 
 def test_a_job_with_no_model_is_not_waiting(monkeypatch) -> None:
@@ -477,8 +498,6 @@ def test_a_job_with_no_model_is_not_waiting(monkeypatch) -> None:
 ])
 async def test_a_refused_request_fails_at_once(model_server, body) -> None:
     """The gate answers; it never waits for an admin."""
-    import asyncio
-
     import httpx
 
     url, got = model_server
@@ -488,22 +507,22 @@ async def test_a_refused_request_fails_at_once(model_server, body) -> None:
     assert got == []
 
 
-async def _plugin_says(url: str) -> None:
+async def _plugin_says(url: str, **named: str) -> None:
     """A plugin's model call that names no model."""
     import httpx
 
     async with httpx.AsyncClient(event_hooks={"request": [ai_features.async_request_hook]}) as client:
-        await client.post(f"{url}/api/generate", json={"prompt": SECRET})
+        answer = await client.post(f"{url}/api/generate", json={"prompt": SECRET, **named})
+        assert answer.status_code == 200
 
 
 @pytest.mark.asyncio
-async def test_a_plugin_call_with_no_model_goes_through_in_a_house_with_local_models(
-    model_server, monkeypatch,
-) -> None:
+@pytest.mark.parametrize("named", [{}, {"model": "llama3.2:3b"}])
+async def test_a_plugin_call_goes_through_in_a_house_with_local_models(model_server, monkeypatch, named) -> None:
     url, got = model_server
     monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
     monkeypatch.setattr(settings, "ollama_tool_model", "llama3.2:3b")
-    await _plugin_says(url)  # no consent step, no refusal
+    await _plugin_says(url, **named)  # no consent step, no refusal
     assert any(SECRET in body for body in got)
 
 
@@ -846,3 +865,122 @@ async def test_a_reply_that_cannot_be_filtered_claims_nothing(monkeypatch) -> No
     said = await router_mod._reply_without_wake_phrases("I didn't find domovoi drop in.")
     assert said == router_mod.UNSAYABLE_TEXT
     assert "Done" not in said and "domovoi" not in said.lower()
+
+
+# ─── After the review of #331 ─────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_carries_nothing_to_another_server(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    elsewhere: list[bytes] = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            elsewhere.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.end_headers()
+
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+    other.daemon_threads = True
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+
+    class Redirects(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/api/show":
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+                return
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}{self.path}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    first = ThreadingHTTPServer(("127.0.0.1", 0), Redirects)
+    first.daemon_threads = True
+    threading.Thread(target=first.serve_forever, daemon=True).start()
+    start = f"http://127.0.0.1:{first.server_address[1]}"
+    monkeypatch.setattr(settings, "ollama_url", start)
+    try:
+        client = ollama.RealOllamaClient(url=start, qa_model="llama3.2:3b", tool_model="llama3.2:3b")
+        for call in (client.qa(SECRET), _drain(ollama.chat_stream(MESSAGES, model="llama3.2:3b"))):
+            try:
+                await asyncio.wait_for(call, 10)
+            except Exception:  # noqa: BLE001 — what was sent is what is checked
+                pass
+        assert elsewhere == []
+    finally:
+        for server in (first, other):
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_cannot_say_gets_a_card_to_agree_on(model_server, monkeypatch) -> None:
+    url, got = model_server
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "ollama_tool_model", "llama3.2:3b")
+    server_show[url][:] = [404, b"404 page not found"]  # a proxy without /api/show
+    with pytest.raises(model_place.ModelWaiting) as held:
+        await _plugin_says(url)
+    assert str(held.value) == model_place.WAITING_LINE
+    assert model_place.waiting_line("qa") == model_place.WAITING_LINE
+    assert any("ask" in m for m in model_place.internet_models())
+    model_place.remember_current()
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
+def test_an_agreement_is_listed_and_can_be_taken_back(model_server) -> None:
+    url, _ = model_server
+    model_place.remember_agreed([CLOUD], url=url, who="Kitchen laptop")
+    (row,) = model_place.agreement_rows()
+    assert (row["model"], row["who"]) == (CLOUD, "Kitchen laptop") and row["when"] and row["server"]
+    assert model_place.consent_refusal("qa") is None
+    assert model_place.withdraw(row["key"]) and not model_place.withdraw(row["key"])
+    assert model_place.agreement_rows() == []
+    assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
+
+
+def test_another_model_on_an_internet_server_is_asked_about(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer, llm_endpoint
+    from domovoi.tests.test_llm_endpoint import use
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    resolving(monkeypatch, {"api.example.com": ["93.184.216.34"]})
+    url = "https://api.example.com"
+    use(url, llm_internet_ok=llm_endpoint.origin(url))
+    assert model_place.agreed("big", url) and not model_place.agreed("bigger", url)
+    _, needed = llm_endpoint.plan_save({"kind": "openai", "url": url, "model": "bigger"})
+    assert [c["code"] for c in needed] == ["model-internet"] and "bigger" in needed[0]["text"]
+    _, needed = llm_endpoint.plan_save({"kind": "openai", "url": url, "model": "big"})
+    assert needed == []
+
+
+def test_chat_mode_stays_off_when_its_memory_model_is_not_at_home(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "letta_embedding_model", "openai/text-embedding-3-small")
+    assert asyncio.run(model_place.chat_voice_refusal()) == model_place.CHAT_VOICE_ONLINE_LINE
+
+
+@pytest.mark.asyncio
+async def test_a_command_the_tool_model_would_take_is_held_and_said(house, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ollama_tool_model", CLOUD)
+
+    class _NoModel:
+        def __getattr__(self, name):
+            raise AssertionError("asked")
+
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _NoModel())
+    assert (await say(LOOSE)).text == model_place.WAITING_LINE
+

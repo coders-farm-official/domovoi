@@ -476,6 +476,13 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
     ):
         needed = confirmations(url, target.where)
     needed += [model_place.consent(m) for m in new_cloud[:1]]
+    if not needed and not added:
+        # The same server over the internet with another model: asked again.
+        swapped = [m for m in sorted({m for m in changes.values() if m})
+                   if (target.where == INTERNET or model_place.cloud_name(m))
+                   and m not in (saved.model, saved.tool_model, saved.vision_model)
+                   and not model_place.agreed(m, url)]
+        needed += [model_place.consent(m) for m in swapped]
     needed = [c for c in needed if c["code"] not in confirmed]
     changes.update({
         "llm_kind": OPENAI,

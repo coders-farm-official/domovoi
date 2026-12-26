@@ -24,6 +24,8 @@ Fully local (``requires_network="no"``); no external state.
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 import re
 import time
@@ -1409,6 +1411,9 @@ class IntercomHandler(Handler):
         about = data.get("about") if isinstance(data.get("about"), str) else None
         # A model on another computer speaks only to the room that asked:
         # it doesn't write what every room hears.
+        waiting = await asyncio.to_thread(model_place.waiting_line, "qa")
+        if waiting is not None:
+            return Response(text=waiting, session_id=ctx.session_id, matched_handler=self.name)
         if ai_features.turned_off() or model_place.is_remote("qa"):
             return self._cant_make_one(kind, ctx)
         try:

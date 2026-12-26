@@ -3846,7 +3846,11 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   words, memories, history, pictures or documents, spoken or typed, from the
   house, its background jobs or a plugin's request to the house's model
   server. Rooms and chat say an admin needs to agree; direct commands work.
-  Another model or server is asked about again. The check sits where the
+  Another model or server is asked about again, on an OpenAI-style server
+  too. Admins see what was agreed (model, server, when, from which sign-in) on
+  the Models page and can take it back there; both are logged. Model requests
+  follow no redirects. A server that can't say where a model runs counts as
+  not agreed and gets the same question. The check sits where the
   request is made (`model_place.require`). A plugin that uses its own HTTP
   client, or talks to a model service of its own, is outside it.
 * **Only an admin adds a model on the internet.** A chat message can't pick one
