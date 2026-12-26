@@ -4266,6 +4266,12 @@ const PairModal = ({ onClose }) => {
               house's household token to use it here.
             </div>
           )}
+          {Auth.outsideHome && (
+            <div className="hint" data-pair-outside="1">
+              <strong>You're connecting from outside your home network.</strong> Sign
+              in or pair this browser to continue.
+            </div>
+          )}
           <div className="hint">
             This Domovoi asks devices to prove they belong to the household
             before they can change things. It normally wants the household

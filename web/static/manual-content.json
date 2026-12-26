@@ -6009,6 +6009,10 @@
      ]
     },
     {
+     "type": "p",
+     "text": "If you reach your house from outside through your own proxy or tunnel, there are no guests out there: a phone or browser has to be paired or signed in before Domovoi shows it anything."
+    },
+    {
      "type": "label",
      "role": "how",
      "text": "How to",

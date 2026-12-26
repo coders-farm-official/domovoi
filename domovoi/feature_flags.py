@@ -51,6 +51,11 @@ _WEB = "web/backend/api/"
 _FH = "domovoi/friend_houses/"
 
 FLAGS: tuple[Flag, ...] = (
+    # ── Sign-in from outside the home ───────────────────────────────
+    Flag("outside_signin",
+         "A caller from outside the home network must be paired or signed in; "
+         "the refusal carries code outside_home.",
+         code=(("domovoi/outside_gate.py", 'CODE = "outside_home"'),)),
     # ── Photos and people ───────────────────────────────────────────
     Flag("face_thumbs", "The server's own picture of one face.",
          routes=("GET /api/faces/face/{face_id}/thumb",)),

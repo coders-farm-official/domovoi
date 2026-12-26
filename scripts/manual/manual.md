@@ -2831,6 +2831,10 @@ turning it off deletes every face.
 - **Admin**: whoever has the admin password. Changes settings, installs
   plugins, approves rooms, deletes files.
 
+If you reach your house from outside through your own proxy or tunnel, there
+are no guests out there: a phone or browser has to be paired or signed in
+before Domovoi shows it anything.
+
 **How to** *(admin)*
 
 - Sign in: [Settings → System → Advanced](#settings/advanced), the

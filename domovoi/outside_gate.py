@@ -1,0 +1,333 @@
+"""A visitor from outside the home network must be paired or signed in.
+
+Domovoi gives a lot to anyone who can reach it, on the understanding that
+whoever can reach it is at home. A household that puts its own reverse proxy,
+tunnel or public address in front breaks that understanding. This middleware
+restores it: a request that comes from outside gets nothing without a
+credential, whatever the route behind it would have allowed. Requests from
+home are passed straight through, untouched.
+
+**Who is outside** (:func:`is_outside`). The connection's address (after
+uvicorn has taken a trusted loopback proxy's ``X-Forwarded-For``) must be a
+home address, and so must every address the request names in a forwarding
+header. A header can only make a caller outside, never home, so a forged one
+harms its sender alone. A request that says it was relayed and names nobody,
+or an address that can't be read, is outside.
+
+**Home** is :func:`domovoi.net_safety.is_home_peer`, plus a global IPv6
+address on the server's own link (:mod:`domovoi.onlink`).
+
+**What passes from outside**: a valid household token or a live admin
+session; on reads also the dashboard cookie, the media cookie and
+``?device_token=``. Never the pre-setup grace, never a cookie for a write.
+Each route's own check still runs afterwards.
+
+Limit, stated in docs/SECURITY_PRIVACY.md: a forwarder that passes on no
+address and no forwarding header at all looks like home.
+
+Importable by both processes (stdlib, starlette and :mod:`domovoi.admin_auth`).
+"""
+
+from __future__ import annotations
+
+import datetime
+import ipaddress
+import logging
+from typing import Any, Awaitable, Callable
+
+from starlette.requests import HTTPConnection
+from starlette.responses import HTMLResponse, JSONResponse
+
+from domovoi import admin_auth, net_safety, onlink, web_hop
+
+log = logging.getLogger(__name__)
+
+CODE = "outside_home"
+MESSAGE = (
+    "You're connecting from outside your home network. "
+    "Sign in or pair this browser to continue."
+)
+SOCKET_CLOSE_REFUSED = 1008
+SOCKET_CLOSE_BUSY = 1013
+
+#: The shared range (CGNAT) and a Tailscale tailnet count as home today.
+#: Flip this and those callers need a credential too.
+SHARED_IS_OUTSIDE = False
+_SHARED = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+
+#: More named addresses than this and the request is treated as outside.
+MAX_NAMED = 32
+_NAMING_HEADERS = ("x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip")
+_RELAY_HEADERS = (
+    "via", "forwarded", "x-forwarded-for", "x-forwarded-host",
+    "x-forwarded-proto", "x-real-ip",
+)
+_READS = ("GET", "HEAD")
+
+#: When this process last turned an outside caller away, for Health.
+_last_refused: str | None = None
+
+
+# ─── Where is the caller? ────────────────────────────────────────────────
+
+
+def address_class(raw: str | None) -> str:
+    """``"home"``, ``"shared"`` (the CGNAT range or a tailnet),
+    ``"outside"`` or ``"unknown"`` for one address as written."""
+    text = (raw or "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return "unknown"
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_unspecified:
+        return "unknown"
+    if any(ip.version == net.version and ip in net for net in _SHARED):
+        return "shared"
+    if net_safety.is_home_peer(str(ip)):
+        return "home"
+    if ip.version == 6 and onlink.is_on_link(ip):
+        return "home"
+    return "outside"
+
+
+def _is_home(raw: str | None) -> bool:
+    kind = address_class(raw)
+    return kind == "home" or (kind == "shared" and not SHARED_IS_OUTSIDE)
+
+
+def _without_port(value: str) -> str:
+    value = value.strip().strip('"')
+    if value.startswith("["):
+        return value[1:].partition("]")[0]
+    if value.count(":") == 1:
+        return value.partition(":")[0]
+    return value
+
+
+def named_addresses(conn: Any) -> list[str]:
+    """Every address a forwarding header of ``conn`` names."""
+    names: list[str] = []
+    for header in _NAMING_HEADERS:
+        for value in conn.headers.getlist(header):
+            names += [_without_port(p) for p in value.split(",") if p.strip()]
+    for value in conn.headers.getlist("forwarded"):
+        names += web_hop._forwarded_for_names(value)
+    return names
+
+
+def peer_address(conn: Any) -> str | None:
+    client = conn.client
+    return client.host if client is not None else None
+
+
+def is_outside(conn: Any) -> bool:
+    """Whether ``conn`` (a request or a socket) comes from outside the
+    home. What can't be told is outside."""
+    if not _is_home(peer_address(conn)):
+        return True
+    named = named_addresses(conn)
+    if len(named) > MAX_NAMED:
+        return True
+    if named:
+        return not all(_is_home(a) for a in named)
+    # Relayed for somebody it doesn't name.
+    return any(conn.headers.get(h) is not None for h in _RELAY_HEADERS)
+
+
+# ─── What did the caller show? ───────────────────────────────────────────
+
+
+async def _setup_done() -> bool:
+    try:
+        async with admin_auth.session_scope() as s:
+            return await admin_auth.has_admin_auth(s)
+    except Exception as e:  # noqa: BLE001 — fail closed, as "try again"
+        log.warning("outside gate: couldn't read setup state: %s", type(e).__name__)
+        raise admin_auth.AuthCheckUnavailable() from e
+
+
+async def _admin_cookie_ok(conn: Any) -> bool:
+    cookie = admin_auth.cookie_token(conn)
+    if not cookie:
+        return False
+    try:
+        async with admin_auth.session_scope() as s:
+            return await admin_auth.validate_cookie(s, cookie)
+    except Exception as e:  # noqa: BLE001
+        log.warning("outside gate: couldn't check a cookie: %s", type(e).__name__)
+        raise admin_auth.AuthCheckUnavailable() from e
+
+
+async def _query_token(conn: Any) -> str:
+    """``""`` (not presented), ``"ok"``, ``"throttled"`` or ``"no"``."""
+    value = (conn.query_params.get(admin_auth.DEVICE_TOKEN_QUERY) or "").strip()
+    if not value:
+        return ""
+    result = await admin_auth.check_device_credential(
+        conn, value, ledger=admin_auth.query_token_ledger(conn))
+    if result in ("ok", "admin"):
+        return "ok"
+    return "throttled" if result == "throttled" else "no"
+
+
+async def admit_request(conn: Any, method: str) -> str:
+    """``"yes"``, ``"no"`` or ``"throttled"`` for an outside HTTP caller.
+    A wrong household token is charged to the backoff here, once: the
+    request never reaches the route's own check."""
+    if not await _setup_done():
+        return "no"     # nothing before first-run setup is a credential here
+    result = await admin_auth.check_device_request(conn)
+    if result in ("ok", "admin"):
+        return "yes"
+    if method in _READS:
+        if result == "cookie-only" or await _admin_cookie_ok(conn):
+            return "yes"
+        if await admin_auth.media_cookie_passes(conn):
+            return "yes"
+        if result != "throttled":
+            query = await _query_token(conn)
+            if query == "ok":
+                return "yes"
+            if query == "throttled":
+                return "throttled"
+    return "throttled" if result == "throttled" else "no"
+
+
+async def admit_socket(
+    conn: Any, token: str | None, origin_ok: Callable[[Any], bool],
+) -> str:
+    """:func:`admit_request` for a socket upgrade. ``token`` is the
+    household token as that process reads it from a socket."""
+    if not await _setup_done():
+        return "no"
+    result = await admin_auth.check_device_credential(conn, token)
+    if result in ("ok", "admin"):
+        return "yes"
+    # What a browser attaches by itself counts only from its own page.
+    if origin_ok(conn) and (result == "cookie-only" or await _admin_cookie_ok(conn)):
+        return "yes"
+    if result != "throttled":
+        query = await _query_token(conn)
+        if query == "ok":
+            return "yes"
+        if query == "throttled":
+            return "throttled"
+    return "throttled" if result == "throttled" else "no"
+
+
+# ─── The answer ──────────────────────────────────────────────────────────
+
+
+def note_refusal() -> None:
+    global _last_refused
+    if _last_refused is None:
+        log.info("someone outside the home network was asked to sign in")
+    _last_refused = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def last_refused_at() -> str | None:
+    return _last_refused
+
+
+def reset() -> None:
+    """Tests."""
+    global _last_refused
+    _last_refused = None
+
+
+def _wants_page(conn: Any, method: str) -> bool:
+    return method in _READS and "text/html" in (conn.headers.get("accept") or "")
+
+
+_PAGE = (
+    "<!doctype html><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'>"
+    f"<title>Domovoi</title><p>{MESSAGE}</p><p><a href='/'>Continue</a></p>"
+)
+
+
+class OutsideGate:
+    """The middleware, pure ASGI, for ``http`` and ``websocket``.
+
+    ``is_open(scope)`` names what an outside caller gets with nothing (the
+    sign-in surface). ``socket_token(conn)`` and ``origin_ok(conn)`` are that
+    process's own reading of a socket upgrade."""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        is_open: Callable[[dict[str, Any]], bool],
+        socket_token: Callable[[Any], str | None],
+        origin_ok: Callable[[Any], bool],
+    ) -> None:
+        self.app = app
+        self.is_open = is_open
+        self.socket_token = socket_token
+        self.origin_ok = origin_ok
+
+    async def __call__(
+        self, scope: dict[str, Any], receive: Callable[[], Awaitable[dict[str, Any]]],
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        kind = scope.get("type")
+        if kind == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if kind not in ("http", "websocket"):
+            return      # nothing else is served
+        conn = HTTPConnection(scope)
+        if not is_outside(conn) or self.is_open(scope):
+            await self.app(scope, receive, send)
+            return
+        try:
+            if kind == "http":
+                verdict = await admit_request(conn, scope["method"])
+            else:
+                verdict = await admit_socket(conn, self.socket_token(conn), self.origin_ok)
+        except admin_auth.AuthCheckUnavailable as e:
+            if kind == "websocket":
+                await _close(receive, send, SOCKET_CLOSE_BUSY)
+                return
+            await JSONResponse(
+                {"detail": e.detail}, status_code=e.status_code, headers=e.headers,
+            )(scope, receive, send)
+            return
+        if verdict == "yes":
+            await self.app(scope, receive, send)
+            return
+        note_refusal()
+        if kind == "websocket":
+            await _close(receive, send, SOCKET_CLOSE_REFUSED)
+            return
+        await self._refuse(conn, scope, receive, send, verdict)
+
+    async def _refuse(
+        self, conn: Any, scope: Any, receive: Any, send: Any, verdict: str,
+    ) -> None:
+        headers = {"Cache-Control": "no-store"}
+        if verdict == "throttled":
+            error = admin_auth.device_token_throttled_error(conn)
+            headers.update(error.headers or {})
+            response: Any = JSONResponse(
+                {"detail": error.detail, "code": CODE}, status_code=429, headers=headers)
+        elif _wants_page(conn, scope["method"]):
+            response = HTMLResponse(_PAGE, status_code=401, headers=headers)
+        else:
+            response = JSONResponse(
+                {"detail": MESSAGE, "code": CODE}, status_code=401, headers=headers)
+        await response(scope, receive, send)
+
+
+async def _close(receive: Any, send: Any, code: int) -> None:
+    """Refuse an upgrade before it is accepted."""
+    message = await receive()
+    if message.get("type") == "websocket.connect":
+        await send({"type": "websocket.close", "code": code, "reason": CODE})

@@ -21,6 +21,23 @@ the satellite WebSocket frame contract.
 
 ## 1. Conventions
 
+### 1.0 Callers from outside the home network
+
+A caller whose address, or any address a forwarding header names, is not on
+the home network must present the household token or an admin Bearer (or,
+on `GET`/`HEAD` and sockets, the admin cookie, the media cookie or
+`?device_token=`), whatever the route's tier says below; the pre-setup grace
+never applies. Otherwise: `401` with `{"detail": ..., "code": "outside_home"}`
+(`429` with `code: "outside_home"` once a source keeps sending wrong tokens),
+and a socket is closed `1008` before it is accepted. Open to outside callers
+on `:6369`: the dashboard's files, `GET /api/health`, `/api/house`,
+`/api/auth/status`, and `POST /api/auth/login`, `resume`,
+`phone-grant/exchange`, `phone-grant/revoke`. Rules:
+[SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#reaching-your-house-from-outside).
+`GET /api/health/recent-problems` adds `outside_refused_at` (UTC ISO) once an
+outside caller has been turned away since the servers started. Flag:
+`outside_signin`.
+
 ### 1.1 Auth tiers
 
 Domovoi's posture is LAN trust with two credentials layered on top: a
