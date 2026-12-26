@@ -17,7 +17,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   call, and why a call didn't go through (with **Try again** and **Send a
   message** where they help). The header's mark beside **Call** has its own
   shape and words, and shows **Home reachable** only while the house has been
-  heard from in the last two minutes. **Call** is always there when
+  heard from in the last minute or two. **Call** is always there when
   calls are on at your house, and a tap says why it can't call. The picture
   holds still when the phone is set to reduce motion.
 

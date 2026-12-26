@@ -492,7 +492,7 @@ screen says where the call stands (ringing, connecting, in a call, or why it
 didn't go through, with **Try again** or **Send a message** where they help),
 and by the **Call** button away from home a mark shows whether the house can be
 reached (**Home reachable**, **Can't reach**, **Checking**, or **Not heard
-lately** when nothing has come from the house for almost two minutes; a
+lately** when nothing has come from the house for a minute or two; a
 narrow screen shows only the mark, and a tap on it says the words). The
 ringing goes over the house's private away link; the sound goes directly
 between the phone and the house, so it needs **fast transfer** on in

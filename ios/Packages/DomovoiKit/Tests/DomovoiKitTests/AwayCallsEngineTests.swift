@@ -396,6 +396,13 @@ final class SessionBox: @unchecked Sendable {
 
 // MARK: - the engine
 
+/// A switch a Sendable closure can read.
+final class RoomModeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var on: Bool { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
+}
+
 @MainActor
 final class AwayCallsModelTests: XCTestCase {
 
@@ -409,6 +416,9 @@ final class AwayCallsModelTests: XCTestCase {
     private var session = RecordingPlayerAudioSession()
     private var ringer = RecordingAwayRinger()
     private var speaker: [Bool] = []
+    private var elsewhere = false
+    private let roomModeFlag = RoomModeFlag()
+    private var roomModeOn: Bool { get { roomModeFlag.on } set { roomModeFlag.on = newValue } }
     private let housePQ = Data(repeating: 4, count: 32)
     private let phonePQ = Data(repeating: 9, count: 32)
     private var mediaAnswer: [String: Any] {
@@ -432,6 +442,8 @@ final class AwayCallsModelTests: XCTestCase {
         session = RecordingPlayerAudioSession()
         ringer = RecordingAwayRinger()
         speaker = []
+        elsewhere = false
+        roomModeOn = false
         memory.setCalls(1, for: server)
         link.replies = [
             "call.listen": .open(["calls": 1, "audio": true, "ring_timeout_sec": 30]),
@@ -460,12 +472,13 @@ final class AwayCallsModelTests: XCTestCase {
             makeTicker: { ticker },
             memory: other ?? memory,
             server: { server },
-            roomMode: { false },
+            roomMode: { [roomModeFlag] in roomModeFlag.on },
             audio: audio,
             session: session,
             permission: FixedMicPermission(permission),
             arbiter: PlayerMicOwnership(),
             speaker: { [weak self] in self?.speaker.append($0) },
+            busyElsewhere: { [weak self] in self?.elsewhere ?? false },
             sleep: sleep,
             nowMs: { 0 },
             random: { [phonePQ] n in phonePQ.prefix(n) },
@@ -1069,6 +1082,129 @@ final class AwayCallsModelTests: XCTestCase {
         await waitFor { self.link.ops().contains("call.decline") }
         XCTAssertEqual(link.requests.last, .callDecline(callID: other, busy: true))
         XCTAssertEqual(m.call?.phase, .live)
+    }
+
+    // MARK: the Call button always dials or says why (1.6.2)
+
+    private let kitchen = AwayCallRoom(roomID: "kitchen", label: "Kitchen")
+
+    /// What the Call button says for one situation, and whether a tap on a
+    /// room then really started a call.
+    private func tap(carries: Bool = true, calls: Int = 1, rooms: [AwayCallRoom]? = nil,
+                     reach: AwayReach = .reachable, active: Bool = true, away: Bool = true,
+                     listen: Bool = true) async -> (why: String?, dialed: Bool) {
+        memory.setCalls(calls, for: server)
+        if let rooms { memory.setRooms(rooms, for: server) }
+        let m = model(carriesAudio: carries)
+        m.update(away: away, active: active)
+        if listen {
+            m.linkChanged(link)
+            for _ in 0..<200 where m.listenAudio == nil {
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        m.noteReach(reach)
+        let why = m.whyNotCall
+        await m.dial(kitchen)
+        return (why, m.call != nil)
+    }
+
+    func testATapOnCallEitherDialsOrSaysWhyForEveryGuard() async {
+        let ready = [kitchen]
+        // Nothing in the way: no reason, and the tap dials.
+        var r = await tap(rooms: ready)
+        XCTAssertNil(r.why)
+        XCTAssertTrue(r.dialed)
+
+        // Each guard: a reason, and the tap dials nothing.
+        let cases: [(String, String, () async -> (why: String?, dialed: Bool))] = [
+            ("build without audio", CallWhy.phoneCant, { await self.tap(carries: false, rooms: ready) }),
+            ("not away", CallWhy.setUpAtHome, { await self.tap(rooms: ready, away: false, listen: false) }),
+            ("house takes no calls", CallWhy.offAtHome, { await self.tap(calls: 0, rooms: ready, listen: false) }),
+            ("link off", CallWhy.linkOff, { await self.tap(rooms: ready, listen: false) }),
+            ("unreachable", CallWhy.unreachable, { await self.tap(rooms: ready, reach: .unreachable) }),
+            ("still reaching", CallWhy.checking, { await self.tap(rooms: ready, reach: .checking) }),
+            ("reach unknown", CallWhy.checking, { await self.tap(rooms: ready, reach: .unknown) }),
+            ("app not active", CallWhy.checking, { await self.tap(rooms: ready, active: false) }),
+            ("rooms never learned", CallWhy.learnRooms, { await self.tap() }),
+            ("no room can take a call", CallWhy.noRooms, { await self.tap(rooms: []) }),
+        ]
+        for (name, words, run) in cases {
+            setUpFresh()
+            r = await run()
+            XCTAssertEqual(r.why, words, name)
+            // What the model's own dial() refuses must not dial. Reach and the
+            // room list are the Call button's gate (its tap says why instead
+            // of calling dial), not dial's.
+            let buttonOnly: Set<String> = ["unreachable", "still reaching", "reach unknown",
+                                            "rooms never learned", "no room can take a call"]
+            if !buttonOnly.contains(name) { XCTAssertFalse(r.dialed, "\(name): the tap must not dial") }
+        }
+    }
+
+    func testBusyAndRoomModeAreSaidAndNeverDial() async {
+        // A call elsewhere on the phone.
+        elsewhere = true
+        var r = await tap(rooms: [kitchen])
+        XCTAssertEqual(r.why, CallWhy.busy)
+        XCTAssertFalse(r.dialed)
+
+        // This phone is a room.
+        setUpFresh()
+        roomModeOn = true
+        r = await tap(rooms: [kitchen], listen: false)
+        XCTAssertEqual(r.why, CallWhy.roomMode)
+        XCTAssertFalse(r.dialed)
+
+        // A call of its own that is still on.
+        setUpFresh()
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await live(m)
+        m.noteReach(.reachable)
+        XCTAssertEqual(m.whyNotCall, CallWhy.busy)
+        let before = m.call?.id
+        await m.dial(kitchen)
+        XCTAssertEqual(m.call?.id, before, "no second call")
+    }
+
+    func testRoomsNeverLearnedAreNotRoomsTheHouseSentEmpty() {
+        XCTAssertFalse(model().roomsLearned)
+        memory.setRooms([], for: server)
+        XCTAssertTrue(model().roomsLearned)
+        let m = model()
+        XCTAssertEqual(callBlocker(unavailable: nil, reach: .reachable, busy: false,
+                                   rooms: m.roomsLearned ? m.rooms.count : nil), CallWhy.noRooms)
+        let fresh = InMemoryAwayCallMemory()
+        XCTAssertFalse(fresh.roomsLearned(for: server))
+        fresh.setRooms([], for: server)
+        XCTAssertTrue(fresh.roomsLearned(for: server), "an empty list the house sent is learned")
+    }
+
+    func testTheCallButtonShowsWhenCallsAreOnAtTheHouseInABuildWithAudio() {
+        XCTAssertTrue(model().showsCallButton)
+        XCTAssertFalse(model(carriesAudio: false).showsCallButton)
+        memory.setCalls(0, for: server)
+        XCTAssertFalse(model().showsCallButton)
+    }
+
+    private func setUpFresh() {
+        memory = InMemoryAwayCallMemory()
+        link = ScriptedCallSignalling()
+        media = FakeDirectCallMedia()
+        ticker = ManualCallTicker()
+        audio = RecordingDropInAudio()
+        session = RecordingPlayerAudioSession()
+        ringer = RecordingAwayRinger()
+        elsewhere = false
+        roomModeOn = false
+        memory.setCalls(1, for: server)
+        link.replies = [
+            "call.listen": .open(["calls": 1, "audio": true, "ring_timeout_sec": 30]),
+            "call.start": .resp(["call_id": callID, "state": "connecting"]),
+            "call.media": .open(mediaAnswer),
+        ]
     }
 }
 

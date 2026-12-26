@@ -125,6 +125,13 @@ public protocol AwayCallMemory: AnyObject, Sendable {
     func ringWhenAway(for server: String) -> Bool
     func setRingWhenAway(_ on: Bool, for server: String)
     func forget(server: String)
+    /// Whether the rooms were ever read for `server` (an empty list the house
+    /// sent is "learned": no room can take a call).
+    func roomsLearned(for server: String) -> Bool
+}
+
+extension AwayCallMemory {
+    public func roomsLearned(for server: String) -> Bool { !rooms(for: server).isEmpty }
 }
 
 /// `UserDefaults`, under keys naming the normalised server. Room names and a
@@ -146,6 +153,8 @@ public final class DefaultsAwayCallMemory: AwayCallMemory, @unchecked Sendable {
     public func setRooms(_ rooms: [AwayCallRoom], for server: String) {
         defaults.set(try? JSONEncoder().encode(rooms), forKey: key("rooms", server))
     }
+
+    public func roomsLearned(for server: String) -> Bool { defaults.data(forKey: key("rooms", server)) != nil }
 
     public func calls(for server: String) -> Int { defaults.integer(forKey: key("calls", server)) }
 
@@ -187,6 +196,7 @@ public final class InMemoryAwayCallMemory: AwayCallMemory, @unchecked Sendable {
 
     public func rooms(for server: String) -> [AwayCallRoom] { lock.withLock { rooms[server] ?? [] } }
     public func setRooms(_ list: [AwayCallRoom], for server: String) { lock.withLock { rooms[server] = list } }
+    public func roomsLearned(for server: String) -> Bool { lock.withLock { rooms[server] != nil } }
     public func calls(for server: String) -> Int { lock.withLock { calls[server] ?? 0 } }
     public func setCalls(_ n: Int, for server: String) { lock.withLock { calls[server] = n } }
     public func forget(server: String) {
@@ -476,11 +486,27 @@ public final class AwayCallsModel {
     /// carries them. It is then always there; a tap says why it can't call.
     public var showsCallButton: Bool { deps.carriesAudio && statusCalls == 1 }
 
-    /// Why the Call button can't call right now, or nil when a room can be
-    /// picked (``callBlocker(unavailable:reach:busy:roomsKnown:)``).
+    /// This phone is in a call, or something else on it is (``dial``'s own
+    /// guards).
+    public var busyNow: Bool { (call.map { !$0.isOver } ?? false) || deps.busyElsewhere() }
+
+    /// Whether the rooms a phone away can call were ever read from the house
+    /// (an empty list the house sent counts).
+    public var roomsLearned: Bool { deps.memory.roomsLearned(for: deps.server()) }
+
+    /// Why the Call button can't call right now, or nil when a tap on a room
+    /// WILL dial: every guard of ``dial(_:)`` (``canCall``, a call already
+    /// on, a call elsewhere on the phone) is covered, so a tap either dials
+    /// or says why (``callBlocker(unavailable:reach:busy:rooms:)``).
     public var whyNotCall: String? {
-        callBlocker(unavailable: unavailable, reach: reach, busy: call.map { !$0.isOver } ?? false,
-                    roomsKnown: !rooms.isEmpty)
+        callBlocker(unavailable: unavailable, reach: reach, busy: busyNow,
+                    rooms: roomsLearned ? rooms.count : nil)
+    }
+
+    /// What this phone knows about reaching the house from the chat link's
+    /// phase: whether the calls listen answered, and whether one is expected.
+    public func awayReach(_ phase: AwayChatController.Phase) -> AwayReach {
+        AwayReach(phase, listenAnswered: listenAudio != nil, expectsListen: deps.carriesAudio && statusCalls == 1)
     }
 
     /// "Send a message" on a failed call: the call screen goes and the shell

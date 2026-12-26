@@ -73,12 +73,14 @@ public enum AwayReach: Equatable, Sendable {
     case unknown, checking, reachable, unreachable
 
     /// From the chat link's header phase. `listenAnswered`: the house
-    /// answered the calls listen.
-    public init(_ phase: AwayChatController.Phase, listenAnswered: Bool) {
+    /// answered the calls listen. `expectsListen`: calls are on at the house,
+    /// so a listen is coming; without it a ready link has nothing more to wait
+    /// for (and is not "checking" forever).
+    public init(_ phase: AwayChatController.Phase, listenAnswered: Bool, expectsListen: Bool = true) {
         switch phase {
         case .off: self = listenAnswered ? .reachable : .unknown
         case .connecting, .gettingReady: self = .checking
-        case .ready: self = listenAnswered ? .reachable : .checking
+        case .ready: self = listenAnswered ? .reachable : (expectsListen ? .checking : .unknown)
         case .failed(let line):
             self = (line == AwayStrings.unreachable || line == AwayStrings.houseNotAnswering) ? .unreachable : .unknown
         }
@@ -87,21 +89,32 @@ public enum AwayReach: Equatable, Sendable {
 
 /// Why the Call button can't call right now, or nil when a room can be picked
 /// (Android's `callBlocker`).
-public func callBlocker(unavailable: AwayCallUnavailable?, reach: AwayReach, busy: Bool, roomsKnown: Bool) -> String? {
-    if let u = unavailable {
-        switch u {
-        case .notInThisBuild: return CallWhy.phoneCant
-        case .roomMode: return CallWhy.roomMode
-        case .notSetUp: return CallWhy.setUpAtHome
-        case .houseDoesntTakeCalls: return CallWhy.offAtHome
-        case .linkOff: return CallWhy.linkOff
-        case .connecting: return reach == .unreachable ? CallWhy.unreachable : CallWhy.checking
-        case .houseCantCarry: return CallWhy.noAudio
-        }
+///
+/// The order is Android's (`callBlocker`): this phone can't, isn't set up,
+/// busy, the house takes no calls, reach (can't / still reaching), the house
+/// can't carry the audio, rooms never learned, no room can take a call.
+/// iPhone-only facts sit where they belong: a room-mode phone right after
+/// "can't", and a link nothing holds up (`linkOff`) before reach. Android's
+/// house-refusal sentence is `houseDoesntTakeCalls` here (the signed status's
+/// `calls`), said as ``CallWhy/offAtHome``. `rooms`: nil when never learned,
+/// else how many can take a call.
+public func callBlocker(unavailable: AwayCallUnavailable?, reach: AwayReach, busy: Bool, rooms: Int?) -> String? {
+    switch unavailable {
+    case .notInThisBuild: return CallWhy.phoneCant
+    case .roomMode: return CallWhy.roomMode
+    case .notSetUp: return CallWhy.setUpAtHome
+    default: break
     }
     if busy { return CallWhy.busy }
+    if unavailable == .houseDoesntTakeCalls { return CallWhy.offAtHome }
+    if unavailable == .linkOff { return CallWhy.linkOff }
     if reach == .unreachable { return CallWhy.unreachable }
-    if !roomsKnown { return CallWhy.learnRooms }
+    // Still reaching the house whenever it isn't known to be reachable, and
+    // while the listen is unanswered or the app isn't active.
+    if reach != .reachable || unavailable == .connecting { return CallWhy.checking }
+    if unavailable == .houseCantCarry { return CallWhy.noAudio }
+    guard let rooms else { return CallWhy.learnRooms }
+    if rooms == 0 { return CallWhy.noRooms }
     return nil
 }
 
@@ -163,7 +176,10 @@ public enum HeaderReach: Equatable, Sendable {
         case .unreachable: return .unreachable
         case .checking: return .checking
         case .reachable: return .notHeard
-        case .unknown: return nil
+        // Nothing to wait for (calls off at the house, or chat only): a link
+        // that is up and not heard from lately is said neutrally, never a
+        // spinner. (An iPhone difference from Android, which has no such case.)
+        case .unknown: return link == .connected ? .notHeard : nil
         }
     }
 }

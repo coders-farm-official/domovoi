@@ -113,19 +113,30 @@ final class CallStatusTests: XCTestCase {
         XCTAssertEqual(CallWhy.offAtHome, "Calls were off at your house when this phone was last home.")
     }
 
-    func testTheCallButtonSaysWhyInTheFirstReasonThatApplies() {
-        func why(_ u: AwayCallUnavailable?, _ r: AwayReach = .reachable, busy: Bool = false, rooms: Bool = true) -> String? {
-            callBlocker(unavailable: u, reach: r, busy: busy, roomsKnown: rooms)
+    func testTheCallButtonSaysWhyInAndroidsOrder() {
+        func why(_ u: AwayCallUnavailable?, _ r: AwayReach = .reachable, busy: Bool = false, rooms: Int? = 2) -> String? {
+            callBlocker(unavailable: u, reach: r, busy: busy, rooms: rooms)
         }
         XCTAssertEqual(why(.notInThisBuild), CallWhy.phoneCant)
+        XCTAssertEqual(why(.roomMode), CallWhy.roomMode)
         XCTAssertEqual(why(.notSetUp), CallWhy.setUpAtHome)
         XCTAssertEqual(why(.houseDoesntTakeCalls), CallWhy.offAtHome)
+        XCTAssertEqual(why(.linkOff), CallWhy.linkOff)
         XCTAssertEqual(why(.connecting, .checking), CallWhy.checking)
         XCTAssertEqual(why(.connecting, .unreachable), CallWhy.unreachable)
+        XCTAssertEqual(why(.connecting, .reachable), CallWhy.checking, "reachable but the listen isn't answered")
         XCTAssertEqual(why(.houseCantCarry), CallWhy.noAudio)
         XCTAssertEqual(why(nil, busy: true), CallWhy.busy)
         XCTAssertEqual(why(nil, .unreachable), CallWhy.unreachable)
-        XCTAssertEqual(why(nil, rooms: false), CallWhy.learnRooms)
+        // "Still reaching" whenever reach isn't reachable, never skipped.
+        for r in [AwayReach.unknown, .checking] { XCTAssertEqual(why(nil, r), CallWhy.checking) }
+        XCTAssertEqual(why(.houseCantCarry, .checking), CallWhy.checking, "reach before audio, as Android")
+        XCTAssertEqual(why(nil, rooms: nil), CallWhy.learnRooms)
+        XCTAssertEqual(why(nil, rooms: 0), CallWhy.noRooms, "an empty list the house sent")
         XCTAssertNil(why(nil))
+        // Busy beats the house's own words, as Android's does.
+        XCTAssertEqual(why(.houseDoesntTakeCalls, busy: true), CallWhy.busy)
+        // This phone can't, or isn't set up, beats busy.
+        XCTAssertEqual(why(.notSetUp, busy: true), CallWhy.setUpAtHome)
     }
 }

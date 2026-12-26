@@ -191,10 +191,11 @@ struct AwayChatView: View {
     @ViewBuilder private func stagePanel(_ chat: ChatModel?, full: Bool) -> some View {
         let waiting = chat?.transcript.messages.filter(\.waiting) ?? []
         ChatStagePanel(
+            state: controller.stageState,
             status: chatStatus(chat),
             secondsLeft: controller.secondsLeft,
             full: full,
-            onTryNow: chat.map { chat in { await chat.awayTryNow() } },
+            onTryNow: chat.flatMap { chat in chat.canTryNow ? { await chat.awayTryNow() } : nil },
             onDontSend: waiting.count == 1 ? { if let m = waiting.first { chat?.deleteWaiting(m) } } : nil
         )
         .padding(.horizontal, 12)
@@ -207,7 +208,7 @@ struct AwayChatView: View {
         // every 5 s while on screen, so it ages out with nothing else happening.
         TimelineView(.periodic(from: .now, by: 5)) { _ in
             let link = StageLink(controller.phase)
-            let reach = AwayReach(controller.phase, listenAnswered: awayCalls?.listenAudio != nil)
+            let reach = awayCalls?.awayReach(controller.phase) ?? AwayReach(controller.phase, listenAnswered: false, expectsListen: false)
             if let shown = HeaderReach.of(reach: reach, link: link, fresh: controller.proofFresh) {
                 let wide = UIScreen.main.bounds.width >= 420 && type < .accessibility1
                 Button { model.showToast(shown.words) } label: {
@@ -274,9 +275,10 @@ struct AwayChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .onChange(of: controller.phase, initial: true) { _, phase in
-            awayCalls?.noteReach(AwayReach(phase, listenAnswered: awayCalls?.listenAudio != nil))
-        }
+        // Said again whenever either input moves: the link's phase, or the
+        // house's answer to the calls listen.
+        .onChange(of: controller.phase, initial: true) { _, phase in awayCalls?.noteReach(awayCalls?.awayReach(phase) ?? .unknown) }
+        .onChange(of: awayCalls?.listenAudio) { _, _ in awayCalls?.noteReach(awayCalls?.awayReach(controller.phase) ?? .unknown) }
     }
 
     private func note(_ line: String) -> some View {

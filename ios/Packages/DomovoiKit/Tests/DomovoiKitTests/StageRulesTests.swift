@@ -81,6 +81,16 @@ final class StageRulesTests: XCTestCase {
         XCTAssertEqual(AwayReach(.off, listenAnswered: false), .unknown)
     }
 
+    func testAReadyLinkWithCallsOffAtTheHouseIsNotCheckingForever() {
+        // No listen is coming: nothing is being waited for.
+        XCTAssertEqual(AwayReach(.ready, listenAnswered: false, expectsListen: false), .unknown)
+        XCTAssertEqual(AwayReach(.ready, listenAnswered: false, expectsListen: true), .checking)
+        // The header says it neutrally when the proof is old, green when fresh.
+        XCTAssertEqual(HeaderReach.of(reach: .unknown, link: .connected, fresh: false), .notHeard)
+        XCTAssertEqual(HeaderReach.of(reach: .unknown, link: .connected, fresh: true), .reachable)
+        XCTAssertNil(HeaderReach.of(reach: .unknown, link: .idle, fresh: false))
+    }
+
     // MARK: the motion
 
     func testTheWalkingCatNeverReachesTheDoor() {
