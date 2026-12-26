@@ -13,7 +13,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from domovoi import admin_auth, outside_gate
 from domovoi.tests.auth_testkit import install_fake_db, web_app, web_client
-from domovoi.tests.route_walk import iter_route_contexts
+from domovoi.tests.route_walk import every_route
 from web.backend import outside_policy
 from web.backend.main import _STATIC_DIR
 
@@ -147,18 +147,7 @@ def _calls(dependant: Any):
         yield from _calls(dep)
 
 
-def _routes() -> list[tuple[str, str, Any]]:
-    out = []
-    for rc in iter_route_contexts(web_app.routes):
-        path, dependant = getattr(rc, "path", None), getattr(rc, "dependant", None)
-        if not path or dependant is None:
-            continue
-        methods = getattr(rc, "methods", None) or {"WEBSOCKET"}
-        out += [(m, path, dependant) for m in sorted(methods) if m not in ("HEAD", "OPTIONS")]
-    return out
-
-
-ROUTES = _routes()
+ROUTES = every_route(web_app.routes)
 
 
 def _url(path: str) -> str:
@@ -167,6 +156,8 @@ def _url(path: str) -> str:
 
 def test_every_ungated_route_says_what_outside_gets() -> None:
     assert len(ROUTES) > 300
+    assert {p for m, p, _ in ROUTES if m == "WEBSOCKET"} >= {
+        "/ws/state", "/api/collab/{doc_id}", "/api/support-sessions/{session_id}/terminal"}
     missing = sorted(
         (m, p) for m, p, d in ROUTES
         if not GATES & {getattr(c, "__name__", "") for c in _calls(d)} and (m, p) not in POLICY)
