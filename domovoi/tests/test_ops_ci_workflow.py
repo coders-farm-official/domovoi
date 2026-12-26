@@ -575,3 +575,8 @@ def test_ci_passed_fails_and_says_what_to_do_about_a_cancelled_job(result, hint)
     assert p.returncode == 1, p.stdout + p.stderr
     assert f"ios={result}" in p.stdout
     assert ("Re-run failed jobs" in p.stdout) is hint
+
+
+def test_the_filter_job_checks_out_the_merge_commits_parents() -> None:
+    (checkout,) = [s for s in _ci()["jobs"]["changes"]["steps"] if "checkout" in s.get("uses", "")]
+    assert checkout["with"]["fetch-depth"] == 2
