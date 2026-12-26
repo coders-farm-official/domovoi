@@ -1189,6 +1189,35 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertEqual(waiting.whyNotCall, CallWhy.linkOff)
     }
 
+    func testSwitchingHousesForgetsWhatAwayChatSaidAboutTheOldOne() async {
+        for noted in [AwayReach.unreachable, .checking] {
+            setUpFresh()
+            memory.setRooms([kitchen], for: server)
+            let m = model()
+            await listening(m)
+            m.noteReach(noted)
+            XCTAssertNotNil(m.whyNotCall, "\(noted)")
+            m.serverChanged()
+            XCTAssertEqual(m.reach, .unknown)
+            XCTAssertNotEqual(m.effectiveReach, .unreachable)
+            XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+            // The new house's own listen is asked for; once it answers, the
+            // old verdict leaves nothing behind.
+            await waitFor("the new house's listen answered") { m.listenAudio != nil }
+            XCTAssertNil(m.whyNotCall, "\(noted): the old verdict is gone")
+        }
+    }
+
+    func testANewLinkForgetsTheOldPhasesVerdict() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.unreachable)
+        m.linkChanged(ScriptedCallSignalling())
+        XCTAssertEqual(m.reach, .unknown)
+        XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+    }
+
     func testADroppedListenSaysCantReachBeforeAnyDial() async {
         memory.setRooms([kitchen], for: server)
         let m = model()

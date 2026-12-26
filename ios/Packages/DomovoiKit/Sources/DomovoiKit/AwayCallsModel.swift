@@ -565,6 +565,8 @@ public final class AwayCallsModel {
     public func linkChanged(_ link: (any AwayCallSignalling)?) {
         guard self.link !== link else { return }
         self.link = link
+        // A new link is a new connection: the old phase's verdict is stale.
+        reach = .unknown
         stopListening()
         listenReplaced = false
         relisten()
@@ -592,6 +594,9 @@ public final class AwayCallsModel {
 
     public func serverChanged() {
         if let c = call, !c.isOver { hangUp() }
+        // What away chat said about the OLD house (can't reach, still
+        // reaching) isn't true of this one; it says again when its phase moves.
+        reach = .unknown
         listenAudio = nil
         rooms = deps.memory.rooms(for: deps.server())
         ringWhenAway = deps.memory.ringWhenAway(for: deps.server())
