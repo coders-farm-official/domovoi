@@ -49,6 +49,10 @@ struct AwayChatView: View {
     /// is active; nothing here runs in the background.
     @State private var pathWatch = AwayPathWatch()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AwayCallsModel.self) private var awayCalls: AwayCallsModel?
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var callWhy: String?
+    @State private var pickingRoom = false
 
     private var controller: AwayChatController { model.away.controller }
 
@@ -57,7 +61,9 @@ struct AwayChatView: View {
             header
             Divider()
             if controller.lapsed {
-                note(AwayStrings.setUpAgainAtHome)
+                // The keys are gone: the stage says so (a saved note), and
+                // there is no chat to show.
+                ScrollView { stagePanel(chat, full: true) }
             } else if let chat {
                 if chat.conversationOpen {
                     conversation(chat)
@@ -96,6 +102,7 @@ struct AwayChatView: View {
         .onDisappear {
             pathWatch.stop()
             controller.chatClosed()
+            awayCalls?.noteReach(.unknown)
             chat?.stop()
         }
         .onChange(of: scenePhase) { _, phase in
@@ -158,23 +165,82 @@ struct AwayChatView: View {
         pathWatch.start { recheck(.pathReturn) }
     }
 
+    // MARK: - the stage
+
+    /// Away chat's state as the house stage says it (``ChatStatusMap``): the
+    /// link, the saved note (a goodbye, or the house's last word, kept after
+    /// the link ends), a waiting message and whether the newest reply is
+    /// already on screen.
+    private func chatStatus(_ chat: ChatModel?) -> ChatStatus {
+        let messages = chat?.transcript.messages ?? []
+        let waiting = messages.filter(\.waiting).count
+        let last = messages.last
+        return ChatStatusMap.status(ChatStatusInput(
+            link: StageLink(controller.phase),
+            note: model.away.savedNote,
+            waiting: chat?.awayReconnecting == true ? waiting : 0,
+            goodbye: controller.goodbye,
+            answered: ChatStatusMap.isAnswered(lastRole: last?.role, content: last?.content ?? "", pending: last?.pending ?? false),
+            line: nil,
+            failedUnderMessage: last?.notSent != nil
+        ))
+    }
+
+    /// The stage: the whole picture when `full`, else a strip above what is on
+    /// screen. "Try now" is one read-only request, never a message.
+    @ViewBuilder private func stagePanel(_ chat: ChatModel?, full: Bool) -> some View {
+        let waiting = chat?.transcript.messages.filter(\.waiting) ?? []
+        ChatStagePanel(
+            status: chatStatus(chat),
+            secondsLeft: controller.secondsLeft,
+            full: full,
+            onTryNow: chat.map { chat in { await chat.awayTryNow() } },
+            onDontSend: waiting.count == 1 ? { if let m = waiting.first { chat?.deleteWaiting(m) } } : nil
+        )
+        .padding(.horizontal, 12)
+    }
+
     // MARK: - the header
 
-    private var phaseLine: String? {
-        switch controller.phase {
-        case .connecting: return AwayStrings.connecting
-        case .gettingReady: return controller.gettingReadyLine
-        case .failed(let line): return line
-        case .off, .ready: return nil
+    @ViewBuilder private var reachMark: some View {
+        // Green only with proof the house was there lately; looked at again
+        // every 5 s while on screen, so it ages out with nothing else happening.
+        TimelineView(.periodic(from: .now, by: 5)) { _ in
+            let link = StageLink(controller.phase)
+            let reach = AwayReach(controller.phase, listenAnswered: awayCalls?.listenAudio != nil)
+            if let shown = HeaderReach.of(reach: reach, link: link, fresh: controller.proofFresh) {
+                let wide = UIScreen.main.bounds.width >= 420 && type < .accessibility1
+                Button { model.showToast(shown.words) } label: {
+                    StageBadgeChip(badge: shown.badge, tone: shown.tone, word: wide ? shown.words : nil)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(shown.words)
+                .accessibilityHint("Says what this means")
+            }
         }
     }
 
-    @ViewBuilder private var phaseText: some View {
-        if let line = phaseLine {
-            Text(line)
-                .font(.footnote)
-                .foregroundStyle(Color.fgMuted)
-                .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private var callButton: some View {
+        if let calls = awayCalls, calls.showsCallButton {
+            Button {
+                if let why = calls.whyNotCall { callWhy = why } else { pickingRoom = true }
+            } label: {
+                Label(AwayCallStrings.call, systemImage: "phone.fill")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityHint("Calls a room, or says why it can't")
+            .confirmationDialog(AwayCallStrings.callARoom, isPresented: $pickingRoom, titleVisibility: .visible) {
+                ForEach(calls.rooms) { room in
+                    Button(room.label) { Task { await calls.dial(room) } }
+                }
+            }
+            .sheet(isPresented: Binding(get: { callWhy != nil }, set: { if !$0 { callWhy = nil } })) {
+                if let why = callWhy { CallWhySheet(why: why) }
+            }
         }
     }
 
@@ -202,23 +268,15 @@ struct AwayChatView: View {
                     .background(Capsule().fill(Color.fgMuted.opacity(0.16)))
                     .accessibilityLabel(AwayStrings.markerLabel)
                 Spacer(minLength: 0)
-            }
-            if let line = chat?.awayReconnectingLine {
-                // A message is waiting for the house: it may be restarting.
-                Text(line)
-                    .font(.footnote)
-                    .foregroundStyle(Color.fgMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if controller.phase == .gettingReady, controller.readyBy != nil {
-                // The house's countdown (core-0107), a second at a time.
-                TimelineView(.periodic(from: .now, by: 1)) { _ in phaseText }
-            } else {
-                phaseText
+                reachMark
+                callButton
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        .onChange(of: controller.phase, initial: true) { _, phase in
+            awayCalls?.noteReach(AwayReach(phase, listenAnswered: awayCalls?.listenAudio != nil))
+        }
     }
 
     private func note(_ line: String) -> some View {
@@ -232,6 +290,20 @@ struct AwayChatView: View {
     // MARK: - the list
 
     private func list(_ chat: ChatModel) -> some View {
+        // Nothing to list yet: the whole stage; chats on screen: a strip above
+        // them. The empty-state words wait while a stage is saying something.
+        let nothing: Bool = {
+            if case .rows = chat.content { return false }
+            return chat.unsentChats.isEmpty
+        }()
+        let staged = chatStatus(chat).view != nil
+        return VStack(spacing: 0) {
+            stagePanel(chat, full: nothing)
+            chatList(chat, hideEmptyWords: staged)
+        }
+    }
+
+    private func chatList(_ chat: ChatModel, hideEmptyWords: Bool) -> some View {
         List {
             Button {
                 chat.startNewChat()
@@ -263,7 +335,7 @@ struct AwayChatView: View {
             case .waiting:
                 EmptyView()
             case .empty(let line, _):
-                Text(line).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                if !hideEmptyWords { Text(line).font(.subheadline).fixedSize(horizontal: false, vertical: true) }
             case .rows(let rows):
                 ForEach(rows) { row in ChatRowView(row: row, chat: chat) }
             }
@@ -309,6 +381,7 @@ struct AwayChatView: View {
     private func conversation(_ chat: ChatModel) -> some View {
         VStack(spacing: 0) {
             if let notice = chat.aiOffNotice { ChatAiOffNotice(text: notice) }
+            stagePanel(chat, full: chat.transcript.messages.isEmpty)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
