@@ -51,7 +51,9 @@
     // A link with a token in it: used for this page only, and only when
     // this browser holds none of its own. It never replaces a stored token.
     const t = (params.get('device_token') || '').trim();
-    const useLinkToken = () => {
+    const useLinkToken = async () => {
+      // Not sent to whatever else answers here.
+      if (typeof _houseNeeds === 'function' && _houseNeeds(false) && !(await House.check(false))) return undefined;
       let stored = null;
       try { stored = Auth.storedDeviceToken ? Auth.storedDeviceToken() : null; } catch (e) { stored = null; }
       if (!t || stored || typeof Auth === 'undefined' || !Auth.holdDeviceTokenInMemory) return undefined;

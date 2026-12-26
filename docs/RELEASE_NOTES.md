@@ -18,8 +18,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **A dashboard you leave open pauses if something else answers.** <!-- manual: troubleshooting -->
   It now says "This isn't the house this page was opened on", stops sending,
   and keeps what you typed, instead of reloading into whatever is there. It
-  carries on by itself when your house answers again. This mainly helps when a
-  laptop or tablet moves to another network. It is not protection against
+  carries on by itself when your house answers again. If what answers can't be
+  read at all (some hotel sign-in pages), it stops sending without that
+  message. This mainly helps when a laptop or tablet moves to another network. It is not protection against
   someone who has been on your home network: they can listen in, pass your
   messages through, or copy what identifies your house. It does not protect a
   page you reload or open fresh, cannot stop your browser sending cookies and

@@ -850,20 +850,25 @@ the browser's storage for that address, and the browser sends it every
 cookie for that name, and it can claim another house's id.
 
 **A tab left open.** It takes the first id it gets as the house it was
-opened on and asks again before every change, when the last answer is older
-than about ten seconds, and after offline, visibility, socket close or a
-failed request. Any other id, or none, holds every send, closes its sockets
-(plugins' too) and puts a card over the page; it never reloads itself into
-what answers. A 5xx or unreadable answer is "can't reach the house", and
-nothing is sent then either. What this does **not** cover:
+opened on and asks again before every change (not a send from a page that is
+closing, nor what goes down a socket already open), when the last answer is
+older than about ten seconds, and after going offline, coming back into view,
+a failed request, or the state or co-editing socket closing. Any other id, or
+none, holds those sends, closes its sockets (plugins' too) and puts a card
+over the page; it never reloads itself into what answers. A 5xx or unreadable
+answer (a redirect or a sign-in page included) is "can't reach the house": no
+card, and no token, key or change is sent. What this does **not** cover:
+
+* **scripts loaded when first needed** (the editors, drawing, terminal, plugin
+  and game files): they come from whatever answers, and run in the page;
 
 * someone who has been on the home network: they can listen in, pass
   messages through to the real house, or copy the house's id and answer with
   it (the id is in an open route, and half of it in the cookie names);
 * a page that is reloaded or opened fresh, or a tab the phone discarded;
 * cookies, which the browser attaches to any request by itself;
-* pictures, video and audio already on the page or loading (only the next
-  song is held back), the listen-along stream, links and `window.open`
+* pictures and video, and audio already loading (the next song is asked
+  about first), the listen-along stream, links and `window.open`
   (including the server switcher's `device_token` addresses), downloads of
   fonts named in CSS, iframes and workers inside editors;
 * the few seconds between a silent network change and the next question, and

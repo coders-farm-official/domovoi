@@ -3271,7 +3271,8 @@ off](#node:ai-off).
 - **"This isn't the house this page was opened on"**: something else is
   answering at the address, usually because the computer changed Wi-Fi. The
   page has stopped sending and keeps what you typed; it carries on by itself
-  when your house answers again. If you meant to use the other house, press
+  when your house answers again. Some hotel sign-in pages leave the page just
+  unable to reach the house, with no message. If you meant to use the other house, press
   **Open what's here**, then **Yes, open it**, and only on a Wi-Fi you trust.
   It is not protection against someone who has been on your home network, or
   against a plugin you installed, and it does not cover a page you reload.

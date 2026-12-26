@@ -428,7 +428,7 @@ const _isCrossOriginUrl = (url) => {
   } catch { return false; }
 };
 const withDeviceToken = (url) => {
-  if (!_isCrossOriginUrl(url)) return url;
+  if (!_isCrossOriginUrl(url) || (typeof House !== 'undefined' && House.blocked())) return url;
   const token = deviceToken();
   if (!token) return url;
   return `${url}${url.includes('?') ? '&' : '?'}device_token=${encodeURIComponent(token)}`;

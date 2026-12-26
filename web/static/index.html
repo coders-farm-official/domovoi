@@ -685,6 +685,9 @@
     var last = 0;
     var done = false;
 
+    // Only asked of this page's own house (auth.js House).
+    function houseSafe() { return !window.DomovoiHouseSafe || window.DomovoiHouseSafe(); }
+
     function show() {
       if (done || document.getElementById('bundle-stale')) return;
       done = true;
@@ -740,7 +743,7 @@
     }
 
     function check() {
-      if (done) return;
+      if (done || !houseSafe()) return;
       last = Date.now();
       // no-store, so this question is never answered by the cache that is
       // the subject of the question.

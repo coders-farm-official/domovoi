@@ -34,7 +34,6 @@ const vm = require('vm');
 const staticDir = process.argv[2];
 const mutate = process.argv[3] === 'mutant';
 const ungated = process.argv[3] === 'ungated';
-const ungated = process.argv[3] === 'ungated';
 let authSrc = fs.readFileSync(staticDir + '/auth.js', 'utf8');
 const dataSrc = fs.readFileSync(staticDir + '/data.js', 'utf8');
 if (mutate) {

@@ -59,6 +59,7 @@ const RECENT_MAX = 60;
 // What is kept per house (House, auth.js).
 const _playerKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const _playerCacheTag = () => (typeof House !== 'undefined' ? House.cacheTag() : null);
+const _playerLoads = { n: 0 };   // the newest song asked for wins
 // May the browser be given an address to load now? If not, the house is asked.
 const _playerHouseSafe = () => {
   if (typeof House === 'undefined' || House.safe()) return true;
@@ -304,7 +305,7 @@ const OfflineCache = (() => {
     const trackId = item.trackId;
     const url = playerUrls.audio(trackId);
     try {
-      if (!_playerHouseSafe()) return false;
+      if (typeof House !== 'undefined' && !House.safe() && !(await House.check(false))) return false;
       const resp = await fetch(url);
       if (!resp.ok) return false;
       const blob = await resp.clone().blob();
@@ -1747,6 +1748,11 @@ const PlaybackProvider = ({ children }) => {
     listenCtl.end();
     const g = buildGraph();
     if (!g || !item) return;
+    // A song is an address the browser asks with its cookies.
+    const mine = (_playerLoads.n += 1);
+    if (typeof House !== 'undefined' && !House.safe()) {
+      if (!(await House.check(false)) || mine !== _playerLoads.n) return;
+    }
     if (g.ctx.state === 'suspended') { try { await g.ctx.resume(); } catch {} }
     const el = activeEl();
     el.queueUid = item.uid;
@@ -1794,7 +1800,8 @@ const PlaybackProvider = ({ children }) => {
     const g = graphRef.current;
     if (nextIndex < 0 || nextIndex >= queue.length) { stop(); return; }
     const nextItem = queue[nextIndex];
-    if (!g) { setIndex(nextIndex); loadAndPlay(nextItem); return; }
+    // Not asked lately (a tab in the background): the plain load, which asks.
+    if (!g || (typeof House !== 'undefined' && !House.safe())) { setIndex(nextIndex); loadAndPlay(nextItem); return; }
 
     if (crossfade && crossfadeSec > 0) {
       const other = g.active ^ 1;

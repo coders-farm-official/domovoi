@@ -144,6 +144,7 @@ const House = (() => {
   let confirmedAt = 0;     // when this house last said its id
   const stateListeners = [];
   const sockets = new Set();
+  const tags = {};         // cache tags, when storage can't keep them
   let inflight = null;
   let readyPromise = null;
   let retryTimer = null;
@@ -494,6 +495,9 @@ const House = (() => {
       .then(() => !blocked() && (assumed === null || current() === assumed));
   };
 
+  // For the page's plain scripts (index.html's version check).
+  if (asks) window.DomovoiHouseSafe = safe;
+
   // Every socket this page opens (the state socket, co-editing, the support
   // terminal, plugins') goes through here: none opens while held, and all
   // are closed when something else answers.
@@ -559,10 +563,11 @@ const House = (() => {
       const mark = h ? get(markerKey(h)) : null;
       if (!mark || mark === 'adopted') return null;
       const at = `domovoi-cache-tag#${h}`;
-      let tag = get(at);
+      let tag = get(at) || tags[at];
       if (!tag || !/^[0-9a-f]{16}$/.test(tag)) {
         tag = '';
         while (tag.length < 16) tag += Math.floor(Math.random() * 16).toString(16);
+        tags[at] = tag;
         set(at, tag);
       }
       return tag;
@@ -1247,7 +1252,10 @@ const Auth = (() => {
     // The token that goes out now (header, socket, media URLs): null when
     // none is stored, when the server refused it, or while it asked this
     // address to wait.
-    deviceToken: () => usableDeviceToken(),
+    // (Kept while the house is only being asked again: a page that rebuilds
+    // its socket when the token changes must not. No socket opens meanwhile,
+    // House guards that.)
+    deviceToken: () => (House.away() ? null : pairedToken()),
     // This page uses `token` and keeps it in memory only (see memoryToken).
     holdDeviceTokenInMemory: (token) => {
       memoryToken = storableDeviceToken(token);
