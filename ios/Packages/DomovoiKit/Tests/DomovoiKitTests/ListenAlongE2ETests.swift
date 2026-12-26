@@ -39,7 +39,7 @@ final class ListenAlongE2ETests: XCTestCase {
             wait: { _ in try await Task.sleep(for: .seconds(3600)) },
             pollWait: { _ in try await Task.sleep(for: .seconds(3600)) }
         )
-        addTeardownBlock { @MainActor in if made.isActive { await made.leaveNow() } }
+        addTeardownBlock { @MainActor in made.abandon() }
         return (made, audio)
     }
 

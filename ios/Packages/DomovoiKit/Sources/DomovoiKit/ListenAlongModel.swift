@@ -451,16 +451,24 @@ public final class ListenAlongModel {
     /// one left.
     private func startNowPlayingPoll() {
         guard pollTask == nil else { return }
-        let mine = generation
         let pollWait = self.pollWait
         pollTask = Task { @MainActor [weak self] in
+            // Ends only when cancelled (``finish(saying:)``) or the model is
+            // gone. A tick while the phone is moving to another room
+            // (`.joining`) reads nothing and the loop goes on.
+            defer { self?.pollTask = nil }
             while !Task.isCancelled {
                 do { try await pollWait(ListenAlongRules.nowPlayingSec) } catch { return }
-                guard let self, self.generation == mine, self.phase == .listening else { return }
+                guard let self else { return }
+                if self.phase != .listening { continue }
                 await self.readNowPlaying()
             }
         }
     }
+
+    /// Stop everything this model runs without telling the house: the tests'
+    /// teardown, so no task outlives its test and no request is sent.
+    func abandon() { finish(saying: nil) }
 
     // MARK: - the stream
 

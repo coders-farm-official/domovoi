@@ -40,11 +40,20 @@ final class ListenAlongLyricsTests: XCTestCase {
         private let lock = NSLock()
         private var iterating = 0
         private var asked_ = 0
-        private let ticks: AsyncStream<Void>
         private let feed: AsyncStream<Void>.Continuation
+        /// One iterator for the gate's whole life: dropping it between waits
+        /// could end the stream. Only the poll loop waits, one at a time.
+        private let iterator: IteratorBox
+
+        final class IteratorBox: @unchecked Sendable {
+            var it: AsyncStream<Void>.Iterator
+            init(_ it: AsyncStream<Void>.Iterator) { self.it = it }
+        }
 
         init() {
-            (ticks, feed) = AsyncStream<Void>.makeStream(bufferingPolicy: .unbounded)
+            let (ticks, feed) = AsyncStream<Void>.makeStream(bufferingPolicy: .unbounded)
+            self.feed = feed
+            iterator = IteratorBox(ticks.makeAsyncIterator())
         }
 
         /// How many waits have been asked for.
@@ -55,8 +64,7 @@ final class ListenAlongLyricsTests: XCTestCase {
         func wait() async throws {
             bump(1, asked: 1)
             defer { bump(-1, asked: 0) }
-            for await _ in ticks { return }
-            throw CancellationError()
+            guard await iterator.it.next() != nil, !Task.isCancelled else { throw CancellationError() }
         }
 
         private func bump(_ waiting: Int, asked: Int) {
@@ -109,7 +117,7 @@ final class ListenAlongLyricsTests: XCTestCase {
             clock: { clock.current },
             pollWait: { _ in try await gate.wait() }
         )
-        addTeardownBlock { @MainActor in if model.isActive { await model.leaveNow() } }
+        addTeardownBlock { @MainActor in model.abandon() }
         return Rig(gate: gate, model: model, audio: audio, clock: clock, container: container)
     }
 
@@ -534,6 +542,51 @@ final class ListenAlongLyricsTests: XCTestCase {
         await pump("the next poll read the new host") { r.model.heard?.trackID == 9 }
         XCTAssertEqual("den", r.model.hostRoom)
         await pump("the same loop waits again") { r.gate.asked == asked + 1 && r.gate.waiters == 1 }
+    }
+
+    func testSwitchingRoomsWhileListeningKeepsThePollGoing() async {
+        let house = ListenAlongTests.House()
+        house.on("/api/music/listen/join", joined())
+        house.on("/api/music/now-playing", .json("[\(nowPlaying()),\(nowPlaying("den", track: 9))]"))
+        let r = rig(house)
+        _ = await r.model.joinNow("kitchen")
+        await pump("a reading") { r.model.heard?.trackID == 7 }
+        await pump("the poll waits") { r.gate.waiters == 1 }
+
+        // A tick while the phone is moving to another room reads nothing and
+        // does not end the loop.
+        house.answers.withLock { $0["/api/music/listen/join"] = [.json("""
+        {"room_id":"den","host_room":"den","stream_url":"\(stream)","state":"play","listeners":[],"heartbeat_sec":15}
+        """)] }
+        house.hook = { path in
+            if path == "/api/music/listen/join" { Thread.sleep(forTimeInterval: 0.2) }
+        }
+        let moving = Task { @MainActor in await r.model.joinNow("den") }
+        await pump("joining") { r.model.phase == .joining }
+        let asked = r.gate.asked
+        r.gate.tick()
+        await pump("the loop waits again") { r.gate.asked == asked + 1 && r.gate.waiters == 1 }
+        _ = await moving.value
+
+        // Listening to the new room: the next tick reads its now-playing.
+        await pump("listening again") { r.model.phase == .listening }
+        let reads = r.model.reads
+        r.gate.tick()
+        await pump("the poll read the new room") { r.model.reads > reads }
+        XCTAssertEqual("den", r.model.hostRoom)
+        await pump("still the one loop, waiting") { r.gate.waiters == 1 }
+    }
+
+    func testTwoTicksAreTwoReadsOnTheSameLoop() async {
+        let r = await listening()
+        await pump("the poll waits") { r.gate.waiters == 1 }
+        for n in 1...2 {
+            let reads = r.model.reads
+            let asked = r.gate.asked
+            r.gate.tick()
+            await pump("read \(n)") { r.model.reads > reads }
+            await pump("waits again \(n)") { r.gate.asked == asked + 1 && r.gate.waiters == 1 }
+        }
     }
 
     /// A read that began before the stream was replaced, on the same host, is
