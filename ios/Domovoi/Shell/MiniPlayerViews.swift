@@ -85,9 +85,9 @@ struct MiniPlayerDock: View {
         )
     }
 
-    /// Builds the bar's model over the player, once there is one.
     private struct MiniPlayerKey: Hashable { let ready: Bool; let deviceID: String? }
 
+    /// Builds the bar's model over the player, once there is one.
     private func adopt() {
         guard model.playerReady, let deviceID = model.deviceID else { return }
         // A fresh start gave the phone another id: a cast from the sheet is

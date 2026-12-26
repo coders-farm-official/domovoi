@@ -805,4 +805,62 @@ final class VideosModelTests: XCTestCase {
         model.setToast(nil)
         XCTAssertNil(model.toast)
     }
+
+    /// A fresh start gives the phone another id and the screen builds the
+    /// model again: the save in flight is the screen's, so it is handed over
+    /// and stays; only a change of house drops it (``SaveToDeviceModel/serverChanged()``).
+    func testASaveInFlightIsHandedToTheModelBuiltUnderTheNewID() async {
+        let house = House()
+        house.install()
+        let store = InMemoryShellStore(serverURL: server, token: "household-abc")
+        store.trustServer(server, identity: TestIdentity.real.pin)
+        let container = AppContainer(
+            store: store,
+            vault: TokenVault(items: InMemoryKeychain()),
+            lock: HouseholdLock(),
+            clock: { 0 },
+            configuration: StubURLProtocol.session(timeout: 1)
+        )
+        let gate = HeldGate()
+        let kept = SaveToDeviceModel(fetch: { _, into, _ in
+            try? await gate.wait(cancellable: false)
+            try Data("a film".utf8).write(to: into, options: .atomic)
+            return into
+        })
+        let old = VideosModel(in: container, deviceID: "ios-1", saves: kept)
+        old.saves.save(path: "/api/files/download?library_id=core%3Avideos&path=a.mkv", named: "a.mkv")
+        old.stop()
+        let fresh = VideosModel(in: container, deviceID: "ios-2", saves: old.saves)
+        XCTAssertTrue(fresh.saves === kept)
+        XCTAssertEqual(.fetching("a.mkv", nil), fresh.saves.state, "the id move dropped the save")
+        gate.open()
+        await settleUntil({ if case .ready = fresh.saves.state { return true } else { return false } }, "the save")
+        fresh.saves.taken()
+        _ = house
+    }
+
+    func testASaveInFlightIsDroppedWhenTheHouseMoved() async {
+        let house = House()
+        house.install()
+        let store = InMemoryShellStore(serverURL: server, token: "household-abc")
+        store.trustServer(server, identity: TestIdentity.real.pin)
+        let container = AppContainer(
+            store: store,
+            vault: TokenVault(items: InMemoryKeychain()),
+            lock: HouseholdLock(),
+            clock: { 0 },
+            configuration: StubURLProtocol.session(timeout: 1)
+        )
+        let gate = HeldGate()
+        let kept = SaveToDeviceModel(fetch: { _, into, _ in
+            try? await gate.wait(cancellable: false)
+            return into
+        })
+        let fresh = VideosModel(in: container, deviceID: "ios-2", saves: kept)
+        fresh.saves.save(path: "/api/files/download?library_id=core%3Avideos&path=a.mkv", named: "a.mkv")
+        fresh.saves.serverChanged()
+        XCTAssertEqual(.idle, fresh.saves.state)
+        gate.open()
+        _ = house
+    }
 }

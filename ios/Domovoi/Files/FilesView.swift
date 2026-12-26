@@ -80,6 +80,9 @@ struct FilesView: View {
     let model: ShellModel
 
     @State private var files: FilesModel?
+    /// The house the models were built at: a save carried to a rebuilt model is dropped if it moved.
+    @State private var serverBuiltFor: String?
+    @State private var keptSaves: FileSaveModel?
     /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
     /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
     @State private var devicesBuiltFor: String?
@@ -163,17 +166,20 @@ struct FilesView: View {
             if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                 // Another id (a fresh start, or another house's): the old
                 // model stops, so nothing of it is still asking.
+                keptSaves = files?.saves
+                if serverBuiltFor != model.inputs.serverURL { keptSaves?.serverChanged() }
                 files?.stop()
                 files = nil
                 newDoc = nil
                 devicesBuiltFor = model.deviceID
+                serverBuiltFor = model.inputs.serverURL
             }
             if deletes == nil { deletes = AdminDeletesModel(admin: model.container.admin) }
             // Built here and not in `init`, for ``HomeView``'s reason: the
             // model needs the container and a `@State` initialiser runs
             // before the view has one.
             if files == nil {
-                files = FilesModel(in: model.container, deviceID: model.deviceID)
+                files = FilesModel(in: model.container, deviceID: model.deviceID, saves: keptSaves)
             }
             if newDoc == nil {
                 newDoc = DocumentsNewModel(deviceID: model.deviceID, in: model.container)
@@ -207,6 +213,7 @@ struct FilesView: View {
         }
         .onChange(of: model.inputs.serverURL) { _, _ in
             guard visible else { return }
+            serverBuiltFor = model.inputs.serverURL
             files?.serverChanged()
         }
         // **One `.sheet`, over five cases**, which is ``VideoFeedSheetView``'s
