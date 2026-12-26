@@ -342,4 +342,26 @@ final class HouseStageAwayTests: XCTestCase {
         XCTAssertEqual(transport.opens, 2, "the closed link is dialled again, once")
         await session.stop()
     }
+
+    func testAHouseGoneForgetsItsSavedNoteButTheCallbackAloneDoesNot() async {
+        let house = FakeAwayHouse()
+        let keys = AwayKeyStore()
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        final class Told: @unchecked Sendable { var list: [String] = [] }
+        let told = Told()
+        keys.houseGone = { told.list.append($0) }
+        keys.setNote(AwayStrings.awayOff, server: home)
+        // The callback is only told (the app drops the unsent messages with it).
+        keys.houseGone?(home)
+        XCTAssertEqual(keys.note(home), AwayStrings.awayOff)
+        // A wipe of that house's keys takes the note with it.
+        keys.wipe(server: home)
+        XCTAssertNil(keys.note(home))
+        XCTAssertEqual(told.list.count, 2)
+
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        keys.setNote(AwayStrings.notSetUpAnyMore, server: home)
+        keys.wipe()
+        XCTAssertNil(keys.note(home))
+    }
 }

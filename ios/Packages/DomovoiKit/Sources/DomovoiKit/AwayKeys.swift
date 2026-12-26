@@ -325,6 +325,8 @@ public final class AwayKeyStore: @unchecked Sendable {
     public func wipe() -> Bool {
         let house = enrolment?.server
         let removed = wipeKeys()
+        // What the house said about chat being off goes with its keys.
+        if let house { setNote(nil, server: house) }
         if let house { houseGone?(house) }
         return removed
     }
@@ -350,6 +352,7 @@ public final class AwayKeyStore: @unchecked Sendable {
     public func wipe(server: String, keepMessages: Bool = false) -> Bool {
         // The house is gone for away chat even when no keys were left here
         // (a message may outlive them).
+        setNote(nil, server: server)
         if !keepMessages { houseGone?(ServerCredentials.normalize(server)) }
         guard enrolment(for: server) != nil else {
             bumpWipes()

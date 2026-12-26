@@ -481,6 +481,17 @@ public final class AwayCallsModel {
         if self.reach != reach { self.reach = reach }
     }
 
+    /// What the Call button goes by, the same on every screen: only away
+    /// chat's link (which this model can't see) can say "can't reach", and it
+    /// does that through ``noteReach(_:)`` while its screen is up. Everything
+    /// else the model knows itself: the house answered the calls listen on a
+    /// link that is up, so it is reachable whatever screen is showing.
+    var effectiveReach: AwayReach {
+        if reach == .unreachable { return .unreachable }
+        if link != nil, listenAudio != nil { return .reachable }
+        return reach
+    }
+
     /// Whether to show the Call button: calls are on at the house, as this
     /// phone last heard (the signed status's `"calls"`), in a build that
     /// carries them. It is then always there; a tap says why it can't call.
@@ -499,7 +510,7 @@ public final class AwayCallsModel {
     /// on, a call elsewhere on the phone) is covered, so a tap either dials
     /// or says why (``callBlocker(unavailable:reach:busy:rooms:)``).
     public var whyNotCall: String? {
-        callBlocker(unavailable: unavailable, reach: reach, busy: busyNow,
+        callBlocker(unavailable: unavailable, reach: effectiveReach, busy: busyNow,
                     rooms: roomsLearned ? rooms.count : nil)
     }
 

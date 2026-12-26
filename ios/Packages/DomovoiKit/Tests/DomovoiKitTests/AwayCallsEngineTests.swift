@@ -1124,8 +1124,6 @@ final class AwayCallsModelTests: XCTestCase {
             ("house takes no calls", CallWhy.offAtHome, { await self.tap(calls: 0, rooms: ready, listen: false) }),
             ("link off", CallWhy.linkOff, { await self.tap(rooms: ready, listen: false) }),
             ("unreachable", CallWhy.unreachable, { await self.tap(rooms: ready, reach: .unreachable) }),
-            ("still reaching", CallWhy.checking, { await self.tap(rooms: ready, reach: .checking) }),
-            ("reach unknown", CallWhy.checking, { await self.tap(rooms: ready, reach: .unknown) }),
             ("app not active", CallWhy.checking, { await self.tap(rooms: ready, active: false) }),
             ("rooms never learned", CallWhy.learnRooms, { await self.tap() }),
             ("no room can take a call", CallWhy.noRooms, { await self.tap(rooms: []) }),
@@ -1137,10 +1135,39 @@ final class AwayCallsModelTests: XCTestCase {
             // What the model's own dial() refuses must not dial. Reach and the
             // room list are the Call button's gate (its tap says why instead
             // of calling dial), not dial's.
-            let buttonOnly: Set<String> = ["unreachable", "still reaching", "reach unknown",
-                                            "rooms never learned", "no room can take a call"]
+            let buttonOnly: Set<String> = ["unreachable", "rooms never learned", "no room can take a call"]
             if !buttonOnly.contains(name) { XCTAssertFalse(r.dialed, "\(name): the tap must not dial") }
         }
+    }
+
+    /// The room card on the shell screen never goes through away chat's
+    /// screen, so reach was never noted for it: its tap must still dial.
+    func testTheRoomCardDialsWithoutAnyScreenHavingNotedReach() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)           // the link is up, the listen answered
+        XCTAssertEqual(m.reach, .unknown, "no view has said anything")
+        XCTAssertNil(m.whyNotCall)
+        // Away chat's screen came and went: reachable, then reset on leaving.
+        m.noteReach(.reachable)
+        m.noteReach(.unknown)
+        XCTAssertNil(m.whyNotCall, "leaving the chat screen doesn't make a reachable house unreachable")
+        await m.dial(kitchen)
+        XCTAssertNotNil(m.call)
+    }
+
+    func testOnlyAwayChatCanSayTheHouseCantBeReached() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.unreachable)
+        XCTAssertEqual(m.whyNotCall, CallWhy.unreachable)
+        m.noteReach(.unknown)        // that screen went away
+        XCTAssertNil(m.whyNotCall)
+        // Nothing answered yet: still reaching, from the model's own facts.
+        let waiting = model()
+        waiting.update(away: true, active: true)
+        XCTAssertEqual(waiting.whyNotCall, CallWhy.linkOff)
     }
 
     func testBusyAndRoomModeAreSaidAndNeverDial() async {
