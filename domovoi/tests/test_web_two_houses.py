@@ -40,7 +40,7 @@ if (mutate) {
     authSrc = authSrc.replace(from, to);
   };
   cut('const key = (name) => {', 'const key = (name) => name;\n  const unusedKey = (name) => {');
-  cut('const move = (h) => {', 'const move = (h) => {\n    if (h) return;');
+  cut('const move = (h, overwrite) => {', 'const move = (h, overwrite) => {\n    if (h) return;');
 }
 
 const A = 'a'.repeat(32), B = 'b'.repeat(32);
