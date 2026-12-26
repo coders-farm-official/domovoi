@@ -862,10 +862,11 @@ reach the house": no
 card, and the page's own requests send no token, claim key or change (cookies,
 the device key and admin session among them, still go with anything the
 browser loads). A tab playing music keeps asking while in the background.
-The one
-read that still goes while held is the bare health read (no cookie, no
-header), so a page can say what is wrong; its answer proves nothing about
-which house is there.
+Some
+reads still go while held, to say what is wrong or to draw the page: the
+health reads (the dashboard's own goes bare, with no cookie or header; the
+Health page's row and the visualizer's preset reads carry cookies). None of
+them proves which house is there.
 What this does **not** cover:
 
 * a tab whose first answer had no id (an older house, or a proxy that wants

@@ -23,6 +23,7 @@
 // (House, auth.js); without auth.js (a test harness) the bare name.
 const _houseKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const _houseHeld = () => typeof House !== 'undefined' && House.hold();
+const _houseBlocked = () => typeof House !== 'undefined' && House.blocked();
 const _houseNeeds = (writes) => typeof House !== 'undefined' && House.needs(writes);
 const _houseUnsure = () => typeof House !== 'undefined' && !House.safe();
 // Before a send that builds its own request (an XHR upload, a raw fetch).
