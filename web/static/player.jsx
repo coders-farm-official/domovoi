@@ -795,7 +795,10 @@ const _laController = (hooks) => {
     // A background tab's timers can be slowed to one a minute, past what
     // the house waits for; the sound arriving is not slowed.
     el.addEventListener('timeupdate', () => {
-      if (live() && Date.now() - lastBeat >= beatMs) beat();
+      if (!live()) return;
+      // Just woken: the sound can run before the tick does.
+      if (Date.now() - lastTick > LA_GONE_MS) hush();
+      if (Date.now() - lastBeat >= beatMs) beat();
     });
     el.addEventListener('error', () => { if (live()) dropped(); });
     el.addEventListener('ended', () => { if (live()) dropped(); });   // a live stream has no end
@@ -920,8 +923,11 @@ const _laController = (hooks) => {
       if (mine !== gen || !s || !a || s.room !== room) return;
       if (a.listening) { rejoined = false; lastHeard = Date.now(); release(); apply(a); return; }
       // Once, and again only when the last time was long enough ago to be
-      // another gap (not the house refusing to keep this browser).
-      if (a.reason === 'not_listening' && (!rejoined || Date.now() - rejoinedAt >= LA_GONE_MS)
+      // another gap (not the house refusing to keep this browser). Not for
+      // a hidden tab waiting for a tap (headphones pulled): it plays
+      // nothing, and joining again would keep it on the room's list.
+      const left = !!s.needsTap && typeof document !== 'undefined' && !!document.hidden;
+      if (a.reason === 'not_listening' && !left && (!rejoined || Date.now() - rejoinedAt >= LA_GONE_MS)
           && Date.now() - lastHeard < LA_REJOIN_WITHIN_MS) {
         // The house forgot this browser (asleep too long, a restart): join
         // again, quietly, once.

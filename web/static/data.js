@@ -885,8 +885,18 @@ const apiFetch = (path, opts = {}) => {
     },
   });
   return _sendWithAuthRetry(send, { method: init.method, body: init.body, quiet, noPrompt })
-    .catch((e) => { _announcePluginAiOff(path, e); throw e; });
+    .catch((e) => {
+      if (path === '/api/health' && !init.method && _houseBlocked()) return _bareHealth(url, e);
+      _announcePluginAiOff(path, e);
+      throw e;
+    });
 };
+
+/* The health read names nobody. While the house can't be told apart (a web
+ * server restarted with its database down can't say which it is) it still
+ * goes, bare (no cookie, no header), so the page can say what is wrong. */
+const _bareHealth = (url, failed) => fetch(url, { credentials: 'omit', cache: 'no-store' })
+  .then((r) => { if (!r.ok) throw failed; return r.json(); });
 
 /* A plugin's action refused because the household's AI switch is off
  * (owner, 2026-11-25: AI off turns image generation off too). The core
