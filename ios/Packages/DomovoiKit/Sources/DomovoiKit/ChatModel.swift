@@ -1671,6 +1671,30 @@ extension ChatModel {
         }
     }
 
+    /// Whether "Try now" has a link to try (away chat is up as far as this
+    /// model knows). Without one nothing is offered: there is nothing to try.
+    public var canTryNow: Bool { awayBox.link != nil }
+
+    /// The stage's "Try now" (1.6.2): ONE request over the away link, a
+    /// `chat.list` for the newest chat (``ChatAwayLink/probe()``). It reads
+    /// nothing else and never sends or retries a message, and it asks for no
+    /// stream. If the connection is closed or failed it redials, as any
+    /// request does (one connect, shared with the controller's own); a
+    /// hold-off the house asked for is respected. When the house answered the
+    /// header follows it (``awayAnswered``); the list and any cut-off reply are
+    /// picked up by the usual triggers (``awayTrigger(_:headerFailed:)``).
+    public func awayTryNow() async -> AwayTryResult {
+        guard let link = awayBox.link else { return .notTried }
+        do {
+            try await link.probe()
+        } catch {
+            awayAnswered?(error)
+            return .notReached
+        }
+        awayAnswered?(nil)
+        return .reached
+    }
+
     /// Stop this phone's reply in the open chat (`chat.cancel`). The stream
     /// ends with the house's `cancelled` error and the partial reply is kept,
     /// as at home.
@@ -2571,4 +2595,14 @@ extension ChatModel {
             if next != self.unsentChats { self.unsentChats = next }
         }
     }
+}
+
+/// How a press of "Try now" ended.
+public enum AwayTryResult: Equatable, Sendable {
+    /// The house answered.
+    case reached
+    /// A try was made and the house didn't answer.
+    case notReached
+    /// There was nothing to try (no link): no try happened, so nothing says one did.
+    case notTried
 }

@@ -9,22 +9,18 @@ import SwiftUI
 struct AwayCallRoomsCard: View {
 
     let calls: AwayCallsModel
+    /// A tap on Call that can't call says why, on the stage (``CallWhy``).
+    @State private var cantCall: String?
 
     var body: some View {
         let why = calls.unavailable
-        let busy = calls.call.map { !$0.isOver } ?? false
         VStack(alignment: .leading, spacing: 6) {
             Text(AwayCallStrings.callARoom)
                 .font(.subheadline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            if let why {
-                Text(why.words)
-                    .font(.footnote)
-                    .foregroundStyle(Color.fgMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if calls.rooms.isEmpty && why == nil {
-                Text(AwayCallStrings.noRoomsYet)
+            if calls.rooms.isEmpty {
+                // No button to tap, so the reason is said here.
+                Text(why?.words ?? AwayCallStrings.noRoomsYet)
                     .font(.footnote)
                     .foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -34,72 +30,73 @@ struct AwayCallRoomsCard: View {
                     Text(verbatim: room.label)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
+                    // Always there; a tap that can't call says why.
                     Button {
-                        Task { await calls.dial(room) }
+                        if let why = calls.whyNotCall { cantCall = why } else { Task { await calls.dial(room) } }
                     } label: {
                         Label(AwayCallStrings.call, systemImage: "phone.fill")
                     }
                     .buttonStyle(BrandFillButtonStyle())
                     .frame(minHeight: 44)
-                    .disabled(busy || why != nil)
                     .accessibilityLabel(AwayCallStrings.callRoom(room.label))
-                    .accessibilityHint(why?.words ?? "")
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+        .sheet(isPresented: Binding(get: { cantCall != nil }, set: { if !$0 { cantCall = nil } })) {
+            if let why = cantCall { CallWhySheet(why: why) }
+        }
     }
 }
 
-/// The in-call screen for a call from away: the room's name, where the call
-/// is, "Future-proof" only when the house said so, and mute, speaker and
-/// hang up. A ring the system's call screen didn't take rings here, with
-/// Answer and Decline: a person's taps, the only way the app answers.
+/// "Can't call yet" and the one reason, on the house stage.
+struct CallWhySheet: View {
+    let why: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HouseStageView(view: CallStatusMap.cantCall(why), size: .full, actions: [])
+            Button(StageStrings.close) { dismiss() }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+        }
+        .padding(16)
+        .presentationDetents([.medium, .large])
+    }
+}
+
+/// The call screen for a call from away, on the house stage (1.6.2): the
+/// picture, the badge, where the call stands, and its buttons. A ring the
+/// system's call screen didn't take rings here, with Answer and Decline: a
+/// person's taps, the only way the app answers. "Future-proof" shows only when
+/// the house said so. A failed call offers **Try again** only for a call this
+/// phone placed, and **Send a message** where away chat is.
 struct AwayCallScreen: View {
 
     let calls: AwayCallsModel
 
     var body: some View {
-        if let call = calls.call {
-            VStack(spacing: 20) {
-                Spacer(minLength: 24)
-                Image(systemName: "house.fill")
-                    .font(.system(size: 44))
-                    .foregroundStyle(Color.brandInk)
-                    .accessibilityHidden(true)
-                Text(verbatim: call.label)
-                    .font(.largeTitle.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: AwayCallStrings.phaseLine(call))
-                    .font(.body)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if case .ended = call.phase, let tryLine = call.endNotice?.tryLine {
-                    Text(verbatim: tryLine)
-                        .font(.subheadline)
-                        .foregroundStyle(Color.fgMuted)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        if let call = calls.call, var view = CallStatusMap.status(call, muted: calls.muted) {
+            let mayRetry = !call.incoming && call.roomID != nil
+            let _ = (view.noRetry = !mayRetry)
+            VStack(spacing: 12) {
+                Spacer(minLength: 12)
+                HouseStageView(
+                    view: view,
+                    size: .full,
+                    actions: offered(view, call: call, mayRetry: mayRetry),
+                    muted: calls.muted,
+                    speaker: calls.speakerOn
+                ) { act($0, call: call) }
                 if case .live = call.phase {
                     Text(Duration.seconds(calls.elapsedSec).formatted(.time(pattern: .minuteSecond)))
                         .font(.title3.monospacedDigit())
                         .foregroundStyle(Color.fgMuted)
                 }
-                if let label = call.futureProofLabel {
-                    Label(label, systemImage: "lock.shield")
-                        .font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Capsule().strokeBorder(Color.fgMuted.opacity(0.4)))
-                }
-                Spacer(minLength: 24)
-                controls(call)
-                    .padding(.bottom, 24)
+                Spacer(minLength: 12)
             }
             .padding(.horizontal, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -107,47 +104,29 @@ struct AwayCallScreen: View {
         }
     }
 
-    @ViewBuilder private func controls(_ call: AwayCall) -> some View {
-        switch call.phase {
-        case .ringing:
-            HStack(spacing: 16) {
-                Button(CallsStrings.decline, role: .destructive) { calls.decline() }
-                    .buttonStyle(DangerFillButtonStyle())
-                    .frame(minHeight: 44)
-                Button(CallsStrings.answer) { Task { await calls.answer() } }
-                    .buttonStyle(BrandFillButtonStyle())
-                    .frame(minHeight: 44)
+    /// The buttons the stage offers, less any that can't change anything.
+    private func offered(_ view: StageView, call: AwayCall, mayRetry: Bool) -> [StageAction] {
+        view.actions.filter { a in
+            switch a {
+            case .tryAgain: return mayRetry
+            case .sendMessage: return call.endNotice?.action != nil
+            default: return true
             }
-        case .ended:
-            VStack(spacing: 12) {
-                // The honest fallback: a message, where the message path is.
-                if let action = call.endNotice?.action {
-                    Button(action.title) { calls.requestMessage() }
-                        .buttonStyle(BrandFillButtonStyle())
-                        .frame(minHeight: 44)
-                }
-                Button("OK") { calls.dismiss() }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
-            }
-        default:
-            VStack(spacing: 16) {
-                HStack(spacing: 16) {
-                    Toggle(isOn: Binding(get: { calls.muted }, set: { calls.setMuted($0) })) {
-                        Label(CallsStrings.mute, systemImage: calls.muted ? "mic.slash.fill" : "mic.fill")
-                    }
-                    .toggleStyle(.button)
-                    .frame(minHeight: 44)
-                    Toggle(isOn: Binding(get: { calls.speakerOn }, set: { calls.setSpeaker($0) })) {
-                        Label(AwayCallStrings.speaker, systemImage: calls.speakerOn ? "speaker.wave.3.fill" : "speaker.fill")
-                    }
-                    .toggleStyle(.button)
-                    .frame(minHeight: 44)
-                }
-                Button(CallsStrings.hangUp, role: .destructive) { calls.hangUp() }
-                    .buttonStyle(DangerFillButtonStyle())
-                    .frame(minHeight: 44)
-            }
+        }
+    }
+
+    private func act(_ a: StageAction, call: AwayCall) {
+        switch a {
+        case .decline: calls.decline()
+        case .answer: Task { await calls.answer() }
+        case .mute: calls.setMuted(!calls.muted)
+        case .speaker: calls.setSpeaker(!calls.speakerOn)
+        case .hangUp: calls.hangUp()
+        case .tryAgain:
+            if let id = call.roomID { Task { await calls.dial(AwayCallRoom(roomID: id, label: call.label)) } }
+        case .sendMessage: calls.requestMessage()
+        case .close: calls.dismiss()
+        default: break
         }
     }
 }

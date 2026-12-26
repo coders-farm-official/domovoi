@@ -125,6 +125,13 @@ public protocol AwayCallMemory: AnyObject, Sendable {
     func ringWhenAway(for server: String) -> Bool
     func setRingWhenAway(_ on: Bool, for server: String)
     func forget(server: String)
+    /// Whether the rooms were ever read for `server` (an empty list the house
+    /// sent is "learned": no room can take a call).
+    func roomsLearned(for server: String) -> Bool
+}
+
+extension AwayCallMemory {
+    public func roomsLearned(for server: String) -> Bool { !rooms(for: server).isEmpty }
 }
 
 /// `UserDefaults`, under keys naming the normalised server. Room names and a
@@ -146,6 +153,8 @@ public final class DefaultsAwayCallMemory: AwayCallMemory, @unchecked Sendable {
     public func setRooms(_ rooms: [AwayCallRoom], for server: String) {
         defaults.set(try? JSONEncoder().encode(rooms), forKey: key("rooms", server))
     }
+
+    public func roomsLearned(for server: String) -> Bool { defaults.data(forKey: key("rooms", server)) != nil }
 
     public func calls(for server: String) -> Int { defaults.integer(forKey: key("calls", server)) }
 
@@ -187,6 +196,7 @@ public final class InMemoryAwayCallMemory: AwayCallMemory, @unchecked Sendable {
 
     public func rooms(for server: String) -> [AwayCallRoom] { lock.withLock { rooms[server] ?? [] } }
     public func setRooms(_ list: [AwayCallRoom], for server: String) { lock.withLock { rooms[server] = list } }
+    public func roomsLearned(for server: String) -> Bool { lock.withLock { rooms[server] != nil } }
     public func calls(for server: String) -> Int { lock.withLock { calls[server] ?? 0 } }
     public func setCalls(_ n: Int, for server: String) { lock.withLock { calls[server] = n } }
     public func forget(server: String) {
@@ -292,6 +302,9 @@ public struct AwayCall: Equatable, Sendable {
     public internal(set) var linkPQ = false
     /// The system call screen didn't take the ring: the app's own rings.
     public internal(set) var ringsInApp = false
+    /// The room was in the call at some point (``AwayCall/Phase/live``), so an
+    /// end is "Call ended", not "didn't go through".
+    public internal(set) var wasLive = false
     /// Once the call is over: what happened, what to try, and the action
     /// offered (``CallNotices``). Nil while it runs.
     public internal(set) var endNotice: CallNotice?
@@ -370,6 +383,9 @@ public final class AwayCallsModel {
 
     // The listen.
     @ObservationIgnored private var listenTask: Task<Void, Never>?
+    /// The wait before listening again: a task of its own, so a stop or a
+    /// newer listen cancels it, and it holds the model only weakly.
+    @ObservationIgnored private var relistenTask: Task<Void, Never>?
     @ObservationIgnored private var listenToken = 0
     @ObservationIgnored private var listenReplaced = false
     @ObservationIgnored private var ringTimeoutSec = 30
@@ -395,6 +411,9 @@ public final class AwayCallsModel {
     public static let resultGraceMs: Int64 = 5_000
     /// A listen that dropped is opened again after this.
     public static let relistenMs: Int64 = 5_000
+    /// A refusal that rests on the house's state is looked at again after
+    /// this (Android's `SLOW_RETRY_MS`).
+    public static let slowRelistenMs: Int64 = 600_000
 
     public init(deps: AwayCallsDeps, ringer: (any AwayCallsRinger)? = nil) {
         self.deps = deps
@@ -458,6 +477,64 @@ public final class AwayCallsModel {
         AwayCallUnavailable.evaluate(
             carriesAudio: deps.carriesAudio, roomMode: deps.roomMode(), away: away, active: active,
             statusCalls: statusCalls, ringWhenAway: ringWhenAway, hasLink: link != nil, listenAudio: listenAudio)
+    }
+
+    /// What this phone knows about reaching the house, said by the app from
+    /// away chat's link (``AwayReach/init(_:listenAnswered:)``).
+    public private(set) var reach: AwayReach = .unknown
+
+    public func noteReach(_ reach: AwayReach) {
+        if self.reach != reach { self.reach = reach }
+    }
+
+    /// What the Call button goes by, the same on every screen: only away
+    /// chat's link (which this model can't see) can say "can't reach", and it
+    /// does that through ``noteReach(_:)`` while its screen is up. Everything
+    /// else the model knows itself: the house answered the calls listen on a
+    /// link that is up, so it is reachable whatever screen is showing.
+    var effectiveReach: AwayReach {
+        // A listen that dropped (Android's `StreamEnd.Dropped`) or away chat
+        // saying so: can't reach, said before any dial.
+        if reach == .unreachable || listenDropped { return .unreachable }
+        // Away chat is connecting right now (only while its screen is up).
+        if reach == .checking { return .checking }
+        if link != nil, listenAudio != nil { return .reachable }
+        return reach
+    }
+
+    /// The listen's connection ended or failed and no answer has come since
+    /// (it is tried again): the house can't be reached until one does.
+    private var listenDropped = false
+    /// The house's own sentence for refusing the listen, shown as the Call
+    /// button's reason until a listen answers.
+    private var listenRefusal: String?
+
+    /// Whether to show the Call button: calls are on at the house, as this
+    /// phone last heard (the signed status's `"calls"`), in a build that
+    /// carries them. It is then always there; a tap says why it can't call.
+    public var showsCallButton: Bool { deps.carriesAudio && statusCalls == 1 }
+
+    /// This phone is in a call, or something else on it is (``dial``'s own
+    /// guards).
+    public var busyNow: Bool { (call.map { !$0.isOver } ?? false) || deps.busyElsewhere() }
+
+    /// Whether the rooms a phone away can call were ever read from the house
+    /// (an empty list the house sent counts).
+    public var roomsLearned: Bool { deps.memory.roomsLearned(for: deps.server()) }
+
+    /// Why the Call button can't call right now, or nil when a tap on a room
+    /// WILL dial: every guard of ``dial(_:)`` (``canCall``, a call already
+    /// on, a call elsewhere on the phone) is covered, so a tap either dials
+    /// or says why (``callBlocker(unavailable:reach:busy:rooms:)``).
+    public var whyNotCall: String? {
+        callBlocker(unavailable: unavailable, reach: effectiveReach, busy: busyNow, refused: listenRefusal,
+                    rooms: roomsLearned ? rooms.count : nil)
+    }
+
+    /// What this phone knows about reaching the house from the chat link's
+    /// phase: whether the calls listen answered, and whether one is expected.
+    public func awayReach(_ phase: AwayChatController.Phase) -> AwayReach {
+        AwayReach(phase, listenAnswered: listenAudio != nil, expectsListen: deps.carriesAudio && statusCalls == 1)
     }
 
     /// "Send a message" on a failed call: the call screen goes and the shell
@@ -538,9 +615,16 @@ public final class AwayCallsModel {
     private func relisten() {
         guard listens, listenTask == nil, !listenReplaced, let link else { return }
         listenToken += 1
+        relistenTask?.cancel()
+        relistenTask = nil
         let mine = listenToken
         listenTask = Task { @MainActor [weak self] in
             var retry = true
+            // The stream ended or failed in transit with NO answer from the
+            // house (Android's `StreamEnd.Dropped`). An ERR is the house
+            // answering, never this.
+            var dropped = false
+            var wait = Self.relistenMs
             do {
                 let answers = try await link.callRequest(.callListen)
                 for try await answer in answers {
@@ -549,6 +633,8 @@ public final class AwayCallsModel {
                     case .resp(let body):
                         let parsed = AwayCallListenAnswer.parse(body)
                         self.listenAudio = parsed?.audio ?? false
+                        self.listenDropped = false
+                        self.listenRefusal = nil
                         if let t = parsed?.ringTimeoutSec, (5...120).contains(t) { self.ringTimeoutSec = t }
                         // The house's STUN list, before any call: the next
                         // call's candidates carry the phone's own internet
@@ -562,23 +648,46 @@ public final class AwayCallsModel {
                         self.listenSaid(event)
                     }
                 }
+                dropped = true
             } catch let err as AwayErr {
                 // An older house (`bad_request`), or calls switched off: no
                 // away calling until something changes.
                 guard let self, mine == self.listenToken else { return }
                 self.listenAudio = false
-                if err.code != "unavailable" && err.code != "rate" { retry = false }
+                // The house answered with a refusal: reachable, and its own
+                // sentence (its `detail`, else the wire table's words) is the
+                // reason. `bad_request` is an older house: the no-audio words.
+                self.listenRefusal = err.code == "bad_request" ? nil : AwayCallStrings.line(err)
+                // Nothing the house says latches calling off for good: every
+                // ERR is looked at again (Android's slow retry for the rest).
+                wait = Self.relistenWait(for: err)
             } catch {
                 guard self != nil else { return }
+                dropped = true
             }
             guard let self, mine == self.listenToken else { return }
             self.listenTask = nil
+            // The stream ended or failed with no answer from the house about
+            // calls and not because a newer listen replaced it: it dropped.
+            // What it said before is no longer true.
+            if retry && dropped {
+                self.listenDropped = true
+                self.listenAudio = nil
+                // A refusal from before is replaced by "can't reach".
+                self.listenRefusal = nil
+            }
             if let c = self.call, c.phase == .ringing { self.endCall(c, CallsStrings.connectionLost, stop: .failed) }
             guard retry else { return }
+            // Wait in a task of its own that holds the model weakly: this
+            // one ends now (a stop can cancel the wait, and a discarded model
+            // isn't kept alive by it).
             let sleep = self.deps.sleep
-            do { try await sleep(Self.relistenMs) } catch { return }
-            guard mine == self.listenToken else { return }
-            self.relisten()
+            self.relistenTask = Task { @MainActor [weak self] in
+                do { try await sleep(wait) } catch { return }
+                guard let self, mine == self.listenToken else { return }
+                self.relistenTask = nil
+                self.relisten()
+            }
         }
     }
 
@@ -586,7 +695,22 @@ public final class AwayCallsModel {
         listenToken += 1
         listenTask?.cancel()
         listenTask = nil
+        relistenTask?.cancel()
+        relistenTask = nil
         listenAudio = nil
+        listenDropped = false
+        listenRefusal = nil
+    }
+
+    /// How long to wait before listening again after the house refused the
+    /// listen (Android's `AwayCalls.after`): `unavailable` and `rate` after
+    /// its `retry_after`, 5 s to 1 h, or 30 s with none (its backoff's third
+    /// step) rather than every 5 s; any other refusal (an older house, a
+    /// state that rests on the house) after 10 minutes, as Android does.
+    static func relistenWait(for err: AwayErr) -> Int64 {
+        guard err.code == "unavailable" || err.code == "rate" else { return slowRelistenMs }
+        guard let after = err.retryAfter else { return 30_000 }
+        return min(max(Int64(after) * 1000, 5_000), 3_600_000)
     }
 
     private func listenSaid(_ event: AwayCallListenEvent) {
@@ -851,12 +975,18 @@ public final class AwayCallsModel {
         case .open:
             guard c.phase != .live else { return }
             c.phase = .live
+            c.wasLive = true
             call = c
             deadline?.cancel()
             startClock()
             ringer?.callConnected(id: c.id)
         case .ended(let reason):
-            endCall(c, notice: CallNotices.forReason(reason, messagePath: true), stop: .callerEnded)
+            // With no reason before the room was in the call it never
+            // connected: "The call didn't go through" (#334).
+            let notice = reason == "ended" && !c.wasLive
+                ? CallNotices.houseEndedBeforeLive()
+                : CallNotices.forReason(reason, messagePath: true)
+            endCall(c, notice: notice, stop: .callerEnded)
         }
     }
 
@@ -1009,6 +1139,8 @@ public final class AwayCallsModel {
             let words = AwayCallStrings.line(err)
             switch err.code {
             case "room_offline": return CallNotice(words: words, action: .sendMessage)
+            // The house's own refusal, in its words: still "no way home".
+            case "no_direct_path": return CallNotice(words: words, reason: "no_direct_path")
             default: return CallNotice(words: words)
             }
         case is AwayClosed: return CallNotices.linkClosed(messagePath: true)
