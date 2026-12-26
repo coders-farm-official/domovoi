@@ -423,6 +423,8 @@ def model_server(monkeypatch, tmp_path):
     # Really asked about, not taken on trust as under stubs.
     monkeypatch.setattr(settings, "use_stubs", False)
     monkeypatch.setattr(model_place, "_odd", set())
+    monkeypatch.setattr(model_place, "_refused", set())
+    monkeypatch.setattr(model_place, "_unsaid", {})
     server_show[url] = show
     monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
     for key in llm_endpoint.FIELDS.values():
@@ -2126,7 +2128,7 @@ def test_a_gateways_not_found_is_not_no_such_model(model_server, monkeypatch, bo
     assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
 
 
-@pytest.mark.parametrize("answer", [[401, b"{}"], [403, b"no"], [200, b"\x1f\x8b garbled"]])
+@pytest.mark.parametrize("answer", [[200, b"\x1f\x8b garbled"]])
 def test_an_answer_that_cant_be_read_is_never_at_home(model_server, monkeypatch, answer) -> None:
     url, _ = model_server
     _as_openai(monkeypatch, url, "house")
@@ -2192,4 +2194,83 @@ def test_a_longer_path_on_ollamas_port_is_judged_as_asked(monkeypatch, tmp_path)
     monkeypatch.setattr(settings, "ollama_url", "http://nas:11434")
     assert ai_features.model_server_of("http://nas:11434/cloud/api/generate") == "http://nas:11434/cloud"
     assert ai_features.model_server_of("http://nas:11434/api/generate") == "http://nas:11434"
+
+
+# ─── Honesty of the notices ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_is_said_and_nothing_is_offered(model_server, monkeypatch, status) -> None:
+    url, _ = model_server
+    _as_openai(monkeypatch, url, "house")
+    server_show[url][:] = [status, b"{}"]
+    # The listing refuses the key too: the server was never reached.
+    monkeypatch.setattr(model_place, "_serves", lambda *a: False)
+    assert model_place.consent_refusal("qa") is None
+    assert model_place.waiting_line("qa") == model_place.KEY_LINE
+    entries = model_place.internet_models()
+    assert entries and all(m.get("check") == model_place.KEY_LINE and "ask" not in m for m in entries)
+    model_place.remember_current()
+    assert not model_place.agreed("house")
+
+
+def test_a_refused_route_with_a_good_key_can_be_agreed_to(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    _as_openai(monkeypatch, url, "house")
+    server_show[url][:] = [403, b"no such route here"]  # its listing still answers
+    assert any("ask" in m for m in model_place.internet_models())
+
+
+def test_nothing_about_the_server_is_shown_with_ai_off(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    server_show[url][:] = [503, b"loading"]
+    with ai_features.override(False):
+        assert model_place.internet_models() == []
+
+
+def test_a_server_that_never_says_ends_in_a_card(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    _as_openai(monkeypatch, url, "house")
+    server_show[url][:] = [500, b"boom"]
+    monkeypatch.setattr(model_place, "_unsaid", {})
+    monkeypatch.setattr(model_place, "_UNSAID_SEC", 0.0)
+    for _ in range(model_place._UNSAID_TRIES - 1):
+        model_place._said.clear()
+        assert model_place.consent_refusal("qa") is None
+    model_place._said.clear()
+    assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
+
+
+@pytest.mark.parametrize(("fields", "files", "path", "held"), [
+    ({"model": "house", "model_id": "x-cloud"}, {"file": ("model.bin", b"RIFF")}, "/v1/audio/transcriptions", False),
+    ({"model": CLOUD}, {"file": ("a.wav", b"RIFF")}, "/v1/audio/transcriptions", True),
+    ({"model": "house"}, {"file": ("a.wav", b"RIFF")}, f"/v1/audio/transcriptions?model={CLOUD}", True),
+])
+@pytest.mark.asyncio
+async def test_an_uploads_model_field_is_read_exactly(model_server, fields, files, path, held) -> None:
+    import httpx
+
+    url, _ = model_server
+    model_place.remember_agreed(["house"], url=url)
+    request = httpx.Request("POST", url + path, data=fields, files=files)
+    if held:
+        with pytest.raises(httpx.ConnectError):
+            await model_place.judge_request(request)
+    else:
+        await model_place.judge_request(request)
+
+
+@pytest.mark.parametrize("body", [
+    b'--b\nContent-Disposition: form-data; name="model"\n\nx-cloud\n--b--\n',
+    b'--b\r\nContent-Disposition: form-data; name*=utf-8\'\'model\r\n\r\nx-cloud\r\n--b--\r\n',
+])
+@pytest.mark.asyncio
+async def test_a_form_the_parser_cant_read_is_not_sent(model_server, body) -> None:
+    import httpx
+
+    url, _ = model_server
+    request = httpx.Request("POST", url + "/v1/audio/transcriptions", content=body,
+                            headers={"Content-Type": "multipart/form-data; boundary=b"})
+    with pytest.raises(model_place.ModelUnchecked):
+        await model_place.judge_request(request)
 

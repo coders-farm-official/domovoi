@@ -11578,6 +11578,8 @@ class LlmEndpointBody(BaseModel):
 
 @app.get("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_security_read)])
 async def get_llm_endpoint() -> dict[str, Any]:
+    from domovoi import ai_features
+
     # ``internet_models``: the jobs whose model is on the internet now, so
     # the Models page says so however it got there. ``agreements``: what
     # admins have agreed to, to be read and taken back.
@@ -11585,7 +11587,7 @@ async def get_llm_endpoint() -> dict[str, Any]:
             "agreements": await asyncio.to_thread(model_place.agreement_rows),
             # What is wrong with the address in use, in plain words.
             "server_note": model_place.REDIRECT_LINE
-            if model_place.redirected(model_place.server_url()) else None}
+            if not ai_features.turned_off() and model_place.redirected(model_place.server_url()) else None}
 
 
 @app.post("/v1/admin/llm-endpoint/test", dependencies=[Depends(require_admin_security)])

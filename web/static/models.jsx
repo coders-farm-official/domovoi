@@ -913,6 +913,13 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
   const [picks, setPicks] = React.useState({});
   const [found, setFound] = React.useState(null);   // the last test's answer
   const [busy, setBusy] = React.useState(false);
+  // A "can't check" notice clears by itself once the server answers.
+  const unchecked = ((saved && saved.internet_models) || []).some((m) => m.check);
+  React.useEffect(() => {
+    if (!unchecked) return undefined;
+    const timer = setInterval(onSaved, 10000);
+    return () => clearInterval(timer);
+  }, [unchecked]);
   if (!saved || !saved.kind) return null;
 
   const theKind = kind || saved.kind;

@@ -95,6 +95,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   old chat agents in Letta (they are made again; what chat mode remembered is
   lost). An address for the other kind of server is tidied when it is saved. A
   server Domovoi can't check gets a card on the dashboard with **try again**.
+  Domovoi asks the model server where a model runs and believes the answer,
+  and a server at a home address that isn't an Ollama counts as at home. So a
+  gateway or relay at home that passes requests on to the internet counts as
+  at home too, photos included: if you run one, don't use it unless you accept
+  that. A wrong API key is said as that, and nothing is asked to be agreed.
   If your Ollama sits behind a proxy that asks for a name and password, voice
   can't sign in to it. A password written into a server address is kept out
   of the logs. Spoken news keeps its pauses.

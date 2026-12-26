@@ -106,7 +106,7 @@ SENDS = {
         "self._inner.handle_async_request": 1, "super().send": 1,  # under the client's judged last step
     },
     "domovoi/ai_features.py": {"super()._send_single_request": 2},  # the judged last step
-    "domovoi/model_place.py": {"client.stream": 2, "self._inner.handle_async_request": 1},
+    "domovoi/model_place.py": {"client.stream": 3, "self._inner.handle_async_request": 1},
     "domovoi/chat_video/runner.py": {"c.post": 1},
     "domovoi/smart_memory.py": {"c.post": 1},
     "domovoi/handlers/homelab.py": {},
