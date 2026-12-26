@@ -82,9 +82,12 @@ public enum AudioStream {
         else { return bare }
         let whole = bare.absoluteString
         let cut = whole.firstIndex(of: "#") ?? whole.endIndex
-        let head = whole[..<cut], tail = whole[cut...]
-        let joiner = head.contains("?") ? "&" : "?"
-        return URL(string: head + joiner + "device_token=" + VideoPath.esc(token) + tail) ?? bare
+        let head: String = String(whole[..<cut])
+        let tail: String = String(whole[cut...])
+        let joiner: String = head.contains("?") ? "&" : "?"
+        let escaped: String = VideoPath.esc(token)
+        let tokened: String = head + joiner + "device_token=" + escaped + tail
+        return URL(string: tokened) ?? bare
     }
 
     /// Whether `pathOrURI` is a gated route the phone has no token for **only
@@ -95,14 +98,14 @@ public enum AudioStream {
         guard isGated(pathOrURI), client.deviceToken != nil,
               let bare = URL(string: client.absolute(pathOrURI)) else { return false }
         do { _ = try client.tokenForDownload(bare); return false }
-        catch DomovoiError.identityHeld { return true }
+        catch DomovoiError.identityHeld(_) { return true }
         catch { return false }
     }
 
     /// Whether ``url(for:client:)`` would put a token in `pathOrURI` now.
     static func hasToken(_ pathOrURI: String, client: DomovoiClient) -> Bool {
         guard isGated(pathOrURI), let bare = URL(string: client.absolute(pathOrURI)) else { return false }
-        return ((try? client.tokenForDownload(bare)) ?? nil) != nil
+        return (try? client.tokenForDownload(bare)) != nil
     }
 
     /// `text` with every `device_token=` value blanked: for a URL, an error's

@@ -505,4 +505,49 @@ final class AudioStreamTests: XCTestCase {
 
         XCTAssertTrue(h.engine.lastSetItems[0].contains("device_token=\(tokenA)"))
     }
+
+    /// What the engine was told after the last time it was handed sources.
+    private func callsAfterLastSetItems(_ engine: FakePlayerEngine) -> [FakePlayerEngine.Call] {
+        guard let last = engine.calls.lastIndex(where: { if case .setItems = $0 { return true } else { return false } })
+        else { return [] }
+        return Array(engine.calls[(last + 1)...])
+    }
+
+    /// `resume()` on an item that failed on a proxied house: it rebuilds
+    /// without playing and plays afterwards. The proof's rebuild must go on
+    /// playing, or the play button says playing over silence.
+    func testAResumeOnAColdGateStillPlaysAfterTheProofsRebuild() async {
+        let h = coldHouse()
+        h.engine.slowLoads = true
+        h.model.play([PlayerSeed.transmission], startAt: 0)
+        await settleOnWall({ h.health.arrivals > 0 }, "the first proof", limit: 120)
+        h.model.pause()
+        h.engine.status = .failed("401")
+        h.model.resume()
+        XCTAssertTrue(h.model.isPlaying)
+        for _ in 0..<3 { h.health.release() }
+        await h.model.settleProofForTests()
+
+        XCTAssertTrue(h.engine.lastSetItems[0].contains("device_token=\(tokenA)"))
+        XCTAssertTrue(callsAfterLastSetItems(h.engine).contains(.play), "the rebuilt sources are played")
+    }
+
+    /// The same, with a pause while the proof is being taken: still a pause.
+    func testAPauseDuringAResumesProofIsStillAPause() async {
+        let h = coldHouse()
+        h.engine.slowLoads = true
+        h.model.play([PlayerSeed.transmission], startAt: 0)
+        await settleOnWall({ h.health.arrivals > 0 }, "the first proof", limit: 120)
+        h.model.pause()
+        h.engine.status = .failed("401")
+        h.model.resume()
+        h.model.pause()
+        h.engine.status = .idle
+        for _ in 0..<3 { h.health.release() }
+        await h.model.settleProofForTests()
+
+        XCTAssertTrue(h.engine.lastSetItems[0].contains("device_token=\(tokenA)"))
+        XCTAssertFalse(callsAfterLastSetItems(h.engine).contains(.play), "nobody asked it to play")
+        XCTAssertFalse(h.model.isPlaying)
+    }
 }

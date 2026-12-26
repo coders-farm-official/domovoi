@@ -974,7 +974,7 @@ public final class PlayerModel {
         if keepPlaying && wantsPlay { engine.play() }
         updatePosition()
         syncShowsPause()
-        proofThenRebuild(offsetSec: offsetSec, keepPlaying: keepPlaying)
+        proofThenRebuild(offsetSec: offsetSec)
     }
 
     private func syncShowsPause() {
@@ -1043,9 +1043,12 @@ public final class PlayerModel {
     /// The rebuild is at `offsetSec`, the place the caller meant, not at the
     /// engine's clock: an item that failed or has not loaded reports 0, and
     /// a resumed book or podcast must not start over (nor save 0). Whether it
-    /// plays is read again after the wait, so a pause in the meantime stays a
-    /// pause. A rebuild by anyone else cancels this one.
-    private func proofThenRebuild(offsetSec: Double, keepPlaying: Bool) {
+    /// plays is the **live** state after the wait (`rebuildEngine` plays when
+    /// `isPlaying || engine.wantsToPlay`), not what the caller passed: a
+    /// `resumeLocal` rebuilds with `keepPlaying: false` and plays afterwards,
+    /// and a pause in the meantime stays a pause. A rebuild by anyone else
+    /// cancels this one.
+    private func proofThenRebuild(offsetSec: Double) {
         proofRebuild?.cancel()
         proofRebuild = nil
         guard let item = current, client.deviceToken != nil else { return }
@@ -1067,7 +1070,7 @@ public final class PlayerModel {
             case .idle, .failed: break
             case .readyToPlay, .playing: return
             }
-            self.rebuildEngine(offsetSec: offsetSec, keepPlaying: keepPlaying)
+            self.rebuildEngine(offsetSec: offsetSec, keepPlaying: true)
         }
     }
 
