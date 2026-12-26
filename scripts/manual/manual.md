@@ -516,7 +516,9 @@ Nobody can call into a kids' room; a child there can call out, and then only
 the phones confirmed for that room ring. Calls are never recorded; a room's
 recent calls show under **drop in** on its Overview, and each person sees
 their own on their page. Calls start from a room: typed chat can't call.
-A phone that's away from home can call rooms and be rung by them too. The call
+A phone that's away from home can call rooms and be rung by them too. On an
+iPhone, Domovoi has to be open on the screen to be rung while you're away; a
+locked phone isn't rung. The call
 screen says where the call stands (ringing, connecting, in a call, or why it
 didn't go through, with **Try again** or **Send a message** where they help),
 and by the **Call** button away from home a mark shows whether the house can be

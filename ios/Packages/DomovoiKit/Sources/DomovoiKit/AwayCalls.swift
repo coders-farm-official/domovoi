@@ -284,7 +284,7 @@ public enum AwayCallListenEvent: Equatable, Sendable {
         case .ringCancel(let id, let reason): return .ringCancel(callID: id, reason: reason)
         case .other("listen_ended"):
             let o = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
-            return .listenEnded(reason: o?["reason"] as? String ?? "replaced")
+            return .listenEnded(reason: o?["reason"] as? String ?? "")
         default: return nil
         }
     }
