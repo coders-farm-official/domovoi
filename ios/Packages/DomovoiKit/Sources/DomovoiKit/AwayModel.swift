@@ -22,12 +22,15 @@ public func awayIsAway(_ screen: ShellScreen) -> Bool {
 public final class AwayHeard: @unchecked Sendable {
     private let lock = NSLock()
     private var at: Double?
+    private var sealed = false
     private let clock: AwayClock
 
     public init(clock: AwayClock) { self.clock = clock }
 
-    func record() { let now = clock.now(); lock.withLock { at = now } }
+    func record() { let now = clock.now(); lock.withLock { if !sealed { at = now } } }
     func clear() { lock.withLock { at = nil } }
+    /// The session is over: nothing it still has in flight proves anything.
+    func seal() { lock.withLock { sealed = true; at = nil } }
     /// The clock's seconds, or nil.
     public var heardAt: Double? { lock.withLock { at } }
 }
@@ -111,7 +114,10 @@ public final class AwayChatController {
     /// What the house last said that keeps chat from working (turned off, or
     /// this phone not set up there any more), kept after the link ends so the
     /// conversation still says it. Cleared by a connection that worked.
-    public private(set) var houseNote: String?
+    public var houseNote: String? { keys.note(server()) }
+    /// The chat stage's clock and "Try now" state, shared by the list and the
+    /// conversation (1.6.2).
+    public let stageState = ChatStageState()
     /// The current session's proof the house was there (``AwayHeard``).
     public private(set) var heard: AwayHeard?
 
@@ -264,7 +270,7 @@ public final class AwayChatController {
     public func keysChanged() {
         pqTick += 1
         keysEpoch += 1
-        houseNote = nil
+        setNote(nil)
         goodbye = false
         // Keys turned off, wiped or set up again: the at-home screen is over.
         if unsentAtHome { chatOpen = false; unsentAtHome = false; unsentHouse = nil }
@@ -420,8 +426,11 @@ public final class AwayChatController {
     /// A connection worked: no goodbye or note from before is true any more.
     private func cameUp() {
         goodbye = false
-        houseNote = nil
+        setNote(nil)
     }
+
+    /// Keep (or forget) the house's word that chat is off, on disk (1.6.2).
+    func setNote(_ note: String?) { keys.setNote(note, server: server()) }
 
     /// The house said "not ready" within ``readyWindow`` seconds of now
     /// (stored with the flag, so reopening the chat doesn't restart it), or
@@ -465,8 +474,8 @@ public final class AwayChatController {
         heard?.clear()
         switch why {
         case .bye("shutting_down"): goodbye = true
-        case .bye("away_off"): houseNote = AwayStrings.awayOff
-        case .bye("revoked"): houseNote = AwayStrings.notSetUpAnyMore
+        case .bye("away_off"): setNote(AwayStrings.awayOff)
+        case .bye("revoked"): setNote(AwayStrings.notSetUpAnyMore)
         default: break
         }
         switch why {
@@ -528,7 +537,10 @@ public final class AwayChatController {
         client = nil
         link = nil
         hybridLink = false
-        heard?.clear()
+        // A frame still in flight from this session must not prove anything
+        // after the stop.
+        heard?.seal()
+        heard = nil
         phase = .off
         let directories = directories
         let keys = keys
@@ -661,6 +673,19 @@ public final class AwayModel {
 
     private var atHome: Bool { controller.atHome }
 
+    /// What a status read at home teaches the saved note (1.6.2, kept on
+    /// disk: Android's `prefs.awayNotes`): off or not allowed is remembered; a
+    /// house that says it is on forgets an off note, never the "not set up any
+    /// more" one.
+    private func rememberHouse(_ s: AwayStatus, at: String) {
+        switch s.house {
+        case "away_off": keys.setNote(AwayStrings.awayOff, server: at)
+        case "internet_off": keys.setNote(AwayStrings.internetOff, server: at)
+        default:
+            if let n = keys.note(at), n == AwayStrings.awayOff || n == AwayStrings.internetOff { keys.setNote(nil, server: at) }
+        }
+    }
+
     /// The saved note the chat says while the link is down (1.6.2): the
     /// house's last word that chat is turned off or doesn't allow this (read
     /// at home, or heard as its goodbye), or that this phone isn't set up
@@ -668,14 +693,10 @@ public final class AwayModel {
     /// said nothing about why. A connection that worked clears the goodbye's;
     /// the house's word from home isn't used while the link is up.
     public var savedNote: String? {
-        if controller.phase != .ready, let s = status {
-            switch s.house {
-            case "away_off": return AwayStrings.awayOff
-            case "internet_off": return AwayStrings.internetOff
-            default: break
-            }
-        }
-        if let note = controller.houseNote { return note }
+        _ = keysTick
+        // The note is on disk, so it survives a relaunch; a connection that
+        // worked has cleared it.
+        if controller.phase != .ready, let note = controller.houseNote { return note }
         if lapsed { return AwayStrings.notSetUpAnyMore }
         if maybeLapsed { return AwayStrings.mayNotBeSetUp }
         return nil
@@ -720,6 +741,7 @@ public final class AwayModel {
         }
         guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at), atHome, !enrolled else { return }
         status = s
+        rememberHouse(s, at: at)
         // Offered only to a phone the house doesn't already have enrolled:
         // a claim (or a second pairing) at a house where away chat is set
         // up never asks again.
@@ -817,7 +839,9 @@ public final class AwayModel {
             // again" is offered for when it has finished.
             if error == .starting { retryOffered = true }
             if error == .awayOff || error == .internetOff {
-                status = AwayStatus(house: error == .awayOff ? "away_off" : "internet_off", enrolled: false, state: nil)
+                let off = AwayStatus(house: error == .awayOff ? "away_off" : "internet_off", enrolled: false, state: nil)
+                status = off
+                rememberHouse(off, at: server())
             }
             return false
         }
@@ -913,6 +937,7 @@ public final class AwayModel {
             let s = try await api.status(mine: mine, pin: held)
             guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
             status = s
+            rememberHouse(s, at: at)
             if let commitment = s.pqCommitment, let refused = keys.pinSeen(commitment: commitment, server: at) {
                 AwayLog.statusNotChecked(refused.rawValue)
             }

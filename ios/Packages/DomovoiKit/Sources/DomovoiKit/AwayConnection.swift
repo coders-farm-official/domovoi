@@ -418,7 +418,9 @@ public actor AwayConnection {
                 guard var t = transport else { return }
                 let plain = try t.decrypt(frame)
                 transport = t
-                onHeard?()
+                // A frame that was decrypted as the connection closed proves
+                // nothing about the house now.
+                if closed == nil { onHeard?() }
                 try await handle(try AwayWire.houseMessage(plain, hybrid: t.isHybrid))
             } catch let e as AwayWireError {
                 await finish(.protocolError(e.reason))

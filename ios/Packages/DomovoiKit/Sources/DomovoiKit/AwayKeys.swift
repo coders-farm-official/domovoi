@@ -626,6 +626,12 @@ public final class AwayKeyStore: @unchecked Sendable {
         /// never destroys them) and Settings says it may not be set up any
         /// more. Only the person's "Set up again" or "Turn off" wipes them.
         var maybeLapsed: String?
+        /// The house's last word that chat is off here (its goodbye, or its
+        /// status read at home), kept across launches so a conversation
+        /// opened with nothing running still says why (1.6.2; Android's
+        /// `prefs.awayNotes`). `noteServer` is the house it was said by.
+        var note: String?
+        var noteServer: String?
     }
 
     func readFlags() -> Flags {
@@ -634,6 +640,30 @@ public final class AwayKeyStore: @unchecked Sendable {
 
     func setFlags(_ f: Flags) {
         if let data = try? JSONEncoder().encode(f) { flags.write(data) }
+    }
+
+    /// The saved note for `server`, if any (``setNote(_:server:)``).
+    public func note(_ server: String) -> String? {
+        let f = readFlags()
+        return f.noteServer == ServerCredentials.normalize(server) ? f.note : nil
+    }
+
+    /// Keep what the house last said about chat being off, or forget it (nil).
+    /// Cleared by a connection that worked, and when the keys come or go.
+    public func setNote(_ note: String?, server: String) {
+        var f = readFlags()
+        let want = ServerCredentials.normalize(server)
+        if let note {
+            guard f.note != note || f.noteServer != want else { return }
+            f.note = note
+            f.noteServer = want
+        } else {
+            // Only this house's note is this house's to clear.
+            guard f.note != nil, f.noteServer == want || ServerCredentials.isBlank(server) else { return }
+            f.note = nil
+            f.noteServer = nil
+        }
+        setFlags(f)
     }
 
     /// A connect to `server` met silence then a close.
