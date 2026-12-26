@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import collections
+import contextlib
 import itertools
 import json
 import logging
@@ -8902,7 +8903,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # response_start/response_end frames, so we don't pin a relay rate the
         # way drop-in does.
         self.stop_playback.clear()
-        self.chat_active.set()
+        if not self._arm_unless_muted(self.chat_active, lambda: _muted_under_capture(self)):
+            self._emit_text({"type": "chat_end", "reason": "muted"})
+            return
         # Blue "listening" while we wait for the user to speak the first turn.
         # There's no dedicated chat LED state in leds.py (which this agent does
         # not own); "listening" is the honest existing state for "open mic, your
@@ -9207,6 +9210,21 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
     # ── Wake-word training: clip recording + model switch (Feature #5) ──
 
+    def _arm_unless_muted(self, event: threading.Event, muted: Callable[[], bool]) -> bool:
+        """Set an open-mic mode's flag unless muted, under the lock Mute
+        takes: a Mute either is seen here or comes after and clears it."""
+        lock = getattr(self, "_voice_input_lock", None)
+        with lock if lock is not None else contextlib.nullcontext():
+            if muted():
+                return False
+            event.set()
+            return True
+
+    def _say_recording_refused(self) -> None:
+        log.info("start_wake_recording refused: the microphone is muted")
+        if "capture_cancel" in getattr(self, "_core_features", frozenset()):
+            self._emit_text({"type": "capture_cancel", "reason": "muted"})
+
     def _enter_wake_recording(self, payload: dict[str, Any]) -> None:
         """Receiver-side: handle a `start_wake_recording` frame.
 
@@ -9225,9 +9243,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         if getattr(self, "_muted", False):
             # Never armed: the clips would start by themselves at the unmute.
             # The server is told, so it doesn't show a recording going on.
-            log.info("start_wake_recording refused: the microphone is muted")
-            if "capture_cancel" in getattr(self, "_core_features", frozenset()):
-                self._emit_text({"type": "capture_cancel", "reason": "muted"})
+            self._say_recording_refused()
             return
         self._wake_rec_params = {
             "slug": str(slug),
@@ -9244,7 +9260,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # Stop music / any acknowledgement so the clips capture clean speech, then arm.
         self._stop_music()
         self._stop_ack()
-        self.wake_recording.set()
+        if not self._arm_unless_muted(
+            self.wake_recording, lambda: bool(getattr(self, "_muted", False)),
+        ):
+            self._say_recording_refused()
 
     def _wake_recording_loop(self) -> None:
         """Mic-thread loop that records N positive wake-word clips.

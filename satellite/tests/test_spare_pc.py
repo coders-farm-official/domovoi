@@ -881,3 +881,19 @@ def test_a_wake_recording_asked_for_while_muted_never_starts():
     sat._input_stream = Stream()
     sat._set_muted(False)
     assert not sat.wake_recording.is_set() and said == [CANCEL]
+
+
+@pytest.mark.parametrize("mode", ["chat", "wake_recording"])
+def test_a_mute_while_a_mode_is_being_set_up_leaves_it_off(monkeypatch, mode):
+    """Mute arrives on its own thread between the check and the flag."""
+    sat, said = _mutable_pc()
+    monkeypatch.setattr(pc_engine, "full_duplex", lambda cfg: True)
+    sat._stop_music = lambda: sat._set_muted(True)
+    sat._stop_ack = lambda: None
+    if mode == "chat":
+        sat._enter_chat({"type": "chat_start"})
+        assert not sat.chat_active.is_set()
+        assert said[-1] == {"type": "chat_end", "reason": "muted"}
+    else:
+        sat._enter_wake_recording({"slug": "hey_house"})
+        assert not sat.wake_recording.is_set() and said == [CANCEL]
