@@ -138,6 +138,9 @@ const load = async (storage, net, opts = {}) => {
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  // Not left to chance: every fresh browser id is the unluckiest one for a
+  // substring check, 'browser-aaaaaaaaaa' (data.js makes them at random).
+  vm.runInContext('Math.random = () => 10 / 35;', sandbox);
   vm.runInContext(authSrc, sandbox, { filename: 'auth.js' });
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   const run = (code) => vm.runInContext(code, sandbox);
