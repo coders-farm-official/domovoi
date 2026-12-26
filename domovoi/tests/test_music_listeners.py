@@ -1044,8 +1044,9 @@ async def test_a_leave_while_a_refused_move_is_written_down_stays_left(core, hou
         ids = list(ids)
         await real_sync(ids)
         entry = music_listeners.get(PHONE)
-        if entry is not None and entry.host == "garage":
-            # The old entry is back; the tab closes during that write.
+        if entry is None or entry.host == "garage":
+            # The new entry is gone from the table; the tab closes during
+            # that write (the first one after it).
             monkeypatch.setattr(music_listeners, "_sync", real_sync)
             await music_listeners.leave(PHONE)
 
