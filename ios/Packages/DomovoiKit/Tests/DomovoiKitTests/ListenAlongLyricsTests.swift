@@ -618,4 +618,43 @@ final class ListenAlongLyricsTests: XCTestCase {
         await drive()
         XCTAssertTrue(offer.shows(trackID: 12), "retried on the next read, and it answered")
     }
+
+    /// A lyrics endpoint that keeps failing is asked for at the back-off
+    /// times (at once, then 6, 12, 30 s), not on every 3 s now-playing read.
+    func testAFailingLyricsEndpointIsAskedAtTheBackOffTimesNotOnEveryRead() async {
+        StubURLProtocol.reset()
+        let house = ListenAlongTests.House()
+        house.on("/api/music/listen/join", joined())
+        house.on("/api/music/now-playing", .json("[\(nowPlaying(track: 12))]"))
+        house.on("/api/music/library/12/lyrics", .json(#"{"detail":"upstream trouble"}"#, status: 500))
+        house.on("/api/music/library/13/lyrics", .json(doc(13)))
+        let r = rig(house)
+        _ = await r.model.joinNow("kitchen")
+        let store = MusicLyricsStore(container: r.container, clock: { 0 })
+        let now = Shared<Int64>(0)
+        let offer = ListenLyricsOffer(clock: { now.current })
+        func asked(_ track: Int64) -> Int {
+            StubURLProtocol.recorded.filter { $0.url?.path == "/api/music/library/\(track)/lyrics" }.count
+        }
+        XCTAssertEqual(0, ListenLyricsRules.retryDelayMs(failures: 1), "the first retry stays quick")
+
+        // A read every 3 s for a minute.
+        var times: [Int64] = []
+        for step in 0...20 {
+            now.set(Int64(step) * 3_000)
+            let before = asked(12)
+            await offer.refresh(trackID: 12, store: store)
+            if asked(12) > before { times.append(now.current / 1_000) }
+        }
+        XCTAssertEqual([0, 3, 9, 21, 51], times, "at once, then 6, 12, 30 s after each failure")
+        XCTAssertFalse(offer.shows(trackID: 12))
+
+        // Another song starts again at once, and a success ends the asking.
+        await offer.refresh(trackID: 13, store: store)
+        XCTAssertEqual(1, asked(13))
+        XCTAssertTrue(offer.shows(trackID: 13))
+        now.set(500_000)
+        await offer.refresh(trackID: 13, store: store)
+        XCTAssertEqual(1, asked(13), "a definite answer is not asked again")
+    }
 }

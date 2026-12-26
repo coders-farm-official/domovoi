@@ -145,6 +145,18 @@ public enum ListenLyricsRules {
         return result != .hidden
     }
 
+    /// How long to wait before asking again after the `failures`-th failed
+    /// read of one song: at once for the first (the poll's own interval is
+    /// already 3 s), then 6, 12 and 30 s, and 30 s from there on.
+    public static func retryDelayMs(failures: Int) -> Int64 {
+        switch failures {
+        case ..<2: return 0
+        case 2: return 6_000
+        case 3: return 12_000
+        default: return 30_000
+        }
+    }
+
     /// Whether `result` is the house's answer rather than a read that failed.
     public static func isDefinite(_ result: MusicLyricsResult) -> Bool {
         result != .failed
@@ -170,8 +182,13 @@ public final class ListenLyricsOffer {
     /// The song `offered` is about: the button never shows on another song's answer.
     private var askedTrack: Int64?
     private var settledTrack: Int64?
+    private var failures = 0
+    private var notBeforeMs: Int64 = 0
+    private let clock: @Sendable () -> Int64
 
-    public init() {}
+    public init(clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs) {
+        self.clock = clock
+    }
 
     /// Whether the button is drawn for `trackID`: hidden until this song has
     /// a definite answer.
@@ -188,11 +205,22 @@ public final class ListenLyricsOffer {
             askedTrack = trackID
             offered = false
             settledTrack = nil
+            failures = 0
+            notBeforeMs = 0
         }
         guard settledTrack != trackID else { return }
+        // A failing endpoint is asked for at the back-off times, not on every
+        // now-playing read all song long.
+        guard clock() >= notBeforeMs else { return }
         let result = await store.forTrack(trackID)
         guard !Task.isCancelled else { return }
         offered = ListenLyricsRules.offered(was: offered, result: result)
-        if ListenLyricsRules.isDefinite(result) { settledTrack = trackID }
+        if ListenLyricsRules.isDefinite(result) {
+            settledTrack = trackID
+            failures = 0
+        } else {
+            failures += 1
+            notBeforeMs = clock() + ListenLyricsRules.retryDelayMs(failures: failures)
+        }
     }
 }
