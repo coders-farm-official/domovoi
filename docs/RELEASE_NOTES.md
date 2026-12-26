@@ -25,6 +25,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   the same IPv6 network: a Mac install, or a house with several IPv6
   networks, asks those devices to pair too. Details:
   [Security and privacy](SECURITY_PRIVACY.md#reaching-your-house-from-outside).
+* **What was said while the AI server couldn't be reached isn't skipped.** <!-- manual: none (a fix; nothing to do) -->
+  Domovoi reads it for things worth remembering once the server can be reached again.
 * **Mute now ends a chat or a question too.** Muting a satellite during <!-- manual: rooms -->
   "let's chat", or while it waits for your answer, ends that; after you
   unmute it waits for its wake word. It also stops a wake-word recording.
