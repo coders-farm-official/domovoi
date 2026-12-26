@@ -440,9 +440,15 @@ class CallsController(
     private suspend fun watchLoop() {
         var job: Job? = null
         var jobServer = ""
+        var seenServer: String? = null
         kotlinx.coroutines.flow.combine(watchers, _incoming, prefs.serverUrl) { n, ring, server ->
             Triple(n > 0, ring != null, server)
         }.collect { (wanted, ringing, server) ->
+            // Another house: nothing heard of the last one is said of it.
+            val house = norm(server)
+            if (seenServer != null && seenServer != house) _awayCallsReady.value = false
+            _awayHouse.value = awayHouseFor(seenServer, house, _awayHouse.value)
+            seenServer = house
             if (job != null && jobServer != server) {
                 job?.cancel()
                 job = null

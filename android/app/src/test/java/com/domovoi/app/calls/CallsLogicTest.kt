@@ -116,4 +116,14 @@ class CallsLogicTest {
         assertEquals(32, listenRooms(obj("""{"rooms":[$many]}"""))!!.size)
         assertEquals(rooms, ListenAnswer.of(obj("""{"calls":1,"audio":true,"rooms":[{"id":"kitchen","name":"Kitchen"}]}""")).rooms)
     }
+
+    @Test fun anotherHouseInheritsNothingAboutReachingTheLastOne() {
+        val known = AwayHouse(AwayReach.Checking)
+        assertEquals(known, awayHouseFor(null, "http://a", known))
+        assertEquals(known, awayHouseFor("http://a", "http://a", known))
+        assertEquals(AwayHouse(), awayHouseFor("http://a", "http://b", known))
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        assertTrue("awayHouseFor(seenServer, house, _awayHouse.value)" in source)
+    }
 }

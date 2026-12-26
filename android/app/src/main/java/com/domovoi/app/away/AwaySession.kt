@@ -141,6 +141,11 @@ class AwaySession(
     fun endUnreachableStretch() = synchronized(this) { silenceReported = false }
     private var stopJob: Job? = null
 
+    /** Stops so far, the grace period's included: what is timed about one
+     *  run of the away link starts over after one. */
+    @Volatile var runs = 0
+        private set
+
     /** A transport stop on its way (off the main thread): the next
      *  connection waits for it, so an old stop never ends a new Tor. */
     @Volatile private var stopping: Job? = null
@@ -359,6 +364,7 @@ class AwaySession(
     private fun stopNow(unlessInUse: Boolean): Job {
         val conn: AwayConnection?
         synchronized(this) {
+            runs++
             if (!unlessInUse) hardStops++
             stopJob?.cancel()
             stopJob = null

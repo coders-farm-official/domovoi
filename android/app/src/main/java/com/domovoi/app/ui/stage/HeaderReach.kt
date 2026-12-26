@@ -24,10 +24,10 @@ import kotlinx.coroutines.delay
  * no read deadline, so an open connection alone proves nothing.
  */
 
-/** Two ping intervals: one lost or slow PONG over Tor doesn't take the tick
- *  away, and a house or network that has gone loses it within a minute and a
- *  half. */
-const val HOUSE_PROOF_MS = 2 * AwayWire.PING_EVERY_MS
+/** Two ping intervals and 15 s of grace: one lost PONG over Tor doesn't take
+ *  the tick away, and a very late one doesn't flicker it neutral. A house or
+ *  network that has gone loses it within 105 s (the iPhone's number too). */
+const val HOUSE_PROOF_MS = 2 * AwayWire.PING_EVERY_MS + 15_000
 
 fun proofFresh(heardAt: Long?, now: Long): Boolean = heardAt != null && now - heardAt in 0 until HOUSE_PROOF_MS
 
