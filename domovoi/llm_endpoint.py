@@ -389,6 +389,14 @@ def confirmations(url: str, where: str) -> list[dict[str, str]]:
     return out
 
 
+def online_by_name(url: object) -> bool:
+    """Whether the consent gate takes ``url``'s host for the internet on the
+    name alone (a dotted name), whatever address it resolves to
+    (``model_place.placement``)."""
+    host = urlsplit(str(url or "")).hostname
+    return bool(host) and not egress.is_local_host(host)
+
+
 def check_key(key: str) -> str:
     key = str(key or "").strip()
     if len(key) > MAX_KEY_CHARS or (key and not _KEY_RE.fullmatch(key)):
@@ -507,16 +515,23 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
         not internet_before or (url.startswith("http://") and plain_ok != origin(url))
     ):
         needed = confirmations(url, target.where)
-    needed += [model_place.consent(m) for m in new_cloud[:1]]
+    # What the gate will say: a dotted name counts as the internet even when
+    # it resolves at home, so that is what is agreed to here.
+    by_name = online_by_name(url) and not egress.internet_turned_off()
+    online = target.where == INTERNET or by_name
+    ask = new_cloud[:1]
+    if not ask and added and by_name and target.where != INTERNET:
+        ask = [changes["llm_openai_model"]]
+    needed += [model_place.consent(m) for m in ask]
     if not needed and not added:
         # The same server over the internet with another model: asked again.
         swapped = [m for m in sorted({m for m in changes.values() if m})
-                   if (target.where == INTERNET or model_place.cloud_name(m))
+                   if (online or model_place.cloud_name(m))
                    and m not in (saved.model, saved.tool_model, saved.vision_model)
                    and not model_place.agreed(m, url)]
         needed += [model_place.consent(m) for m in swapped]
     agreeing = sorted({m for m in changes.values()
-                       if m and (target.where == INTERNET or model_place.cloud_name(m))})
+                       if m and (online or model_place.cloud_name(m))})
     if needed and agreeing:
         needed = [{**needed[0], "text": needed[0]["text"] + "\n\nThis agrees to: "
                    + ", ".join(agreeing) + f" at {url}."}, *needed[1:]]

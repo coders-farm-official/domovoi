@@ -96,6 +96,9 @@ FLOOR_TIER_BYTES = 22 * 1024 ** 3
 VISION_MODEL_GUESS_BYTES = int(2.5 * 1024 ** 3)
 MEMORY_POLL_S = 5.0
 IDLE_POLL_S = 5.0
+#: How often an idle runner asks again where the models run, once it knows.
+#: Only what is queued again hangs on it: every send asks the gate itself.
+PLACE_RECHECK_SEC = 60.0
 NOTIFY_EVERY_S = 10.0
 PAUSE_CHECK_S = 1.0
 
@@ -784,6 +787,9 @@ class Runner(VoiceFirst):
                                 {"i": item.id})
             await self.notify()
 
+    #: When the places in ``_requeue_key`` were last asked (monotonic).
+    _places_asked = 0.0
+
     async def requeue_if_changed(self) -> int:
         """At start and after the vision model or the AI switch changed,
         each analyser's ``requeue`` (out-of-date results back in the
@@ -792,9 +798,16 @@ class Runner(VoiceFirst):
         # again once it is home.
         # And whether each model may have the library: what was skipped
         # while that wasn't known is tried again once it is.
+        head = (self._vision_model(), ai_features.enabled(), llm_endpoint.server_url())
+        last = self._requeue_key
+        # Asked each round, two questions to Ollama every few seconds for ever.
+        if (last is not None and last[:3] == head and None not in last[3:]
+                and time.monotonic() - self._places_asked < PLACE_RECHECK_SEC):
+            return 0
         states = await asyncio.to_thread(
             lambda: (model_place.library_state("vision"), model_place.library_state("qa")))
-        key = (self._vision_model(), ai_features.enabled(), llm_endpoint.server_url(), *states)
+        self._places_asked = time.monotonic()
+        key = (*head, *states)
         if key == self._requeue_key:
             return 0
         n = 0
