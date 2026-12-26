@@ -616,6 +616,7 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
   const againRef = React.useRef(false);
   const busyRef = React.useRef(false);   // a save is waiting to be tried again
   const unsentRef = React.useRef(false); // the last save got no answer
+  const resentRef = React.useRef(0);     // ... and how often it was sent again
   const blockedRef = React.useRef(blocked);
   blockedRef.current = blocked;
   const sessionRef = React.useRef(`s-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`);
@@ -652,6 +653,7 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
       meta.conflict = false;
       busyRef.current = false;
       unsentRef.current = false;
+      resentRef.current = 0;
       setRefused(null);
       setSaveState('saved');
       return true;
@@ -700,7 +702,10 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
   React.useEffect(() => {
     if (typeof House === 'undefined' || !House.onBack) return undefined;
     return House.onBack(() => {
-      if (unsentRef.current && !metaRef.current.conflict) onSaveRef.current();
+      // Not for ever: a save that keeps getting no answer waits for an edit.
+      if (!unsentRef.current || metaRef.current.conflict || resentRef.current >= 3) return;
+      resentRef.current += 1;
+      onSaveRef.current();
     });
   }, []);
 

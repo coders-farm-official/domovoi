@@ -3276,7 +3276,7 @@ off](#node:ai-off).
   page has stopped sending and keeps what you typed; it carries on by itself
   when your house answers again. Some hotel sign-in pages leave the page just
   unable to reach the house, with no message. If your house was set up again
-  from scratch, or put back to 1.6.1, the message stays: if so, and you're on
+  from scratch, or put back to 1.6.1 or earlier, the message stays: if so, and you're on
   your home network, open what's here. If you meant to use the other house, press
   **Open what's here**, then **Yes, open it**, and only on a Wi-Fi you trust.
   It is not protection against someone who has been on your home network, or

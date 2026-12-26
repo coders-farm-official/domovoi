@@ -888,7 +888,7 @@ What this does **not** cover:
 * plugin pages: their code runs in the page and reads the same storage;
 * the first answer of a page drawn while the house was silent;
 * a wall screen nobody touches: after the house is set up again from scratch
-  or put back to 1.6.1 it keeps the card until someone presses the two buttons;
+  or put back to 1.6.1 or earlier it keeps the card until someone presses the two buttons;
 * this browser's old id (not a sign-in), which is kept under its old name for
   tabs still running the dashboard from before, so an older house at the same
   address is sent it.

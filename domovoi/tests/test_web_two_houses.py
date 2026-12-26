@@ -789,7 +789,7 @@ def test_an_unsent_sheet_is_sent_when_the_house_is_back() -> None:
     # conflict. The document save has none: it is not resent by itself.)
     src = (STATIC / "sheet_editor.jsx").read_text(encoding="utf-8")
     assert "House.onBack(" in src
-    assert "unsentRef.current && !metaRef.current.conflict) onSaveRef.current()" in src
+    assert "!unsentRef.current || metaRef.current.conflict || resentRef.current >= 3) return;" in src
     assert "House.onBack" not in (STATIC / "doc_editor.jsx").read_text(encoding="utf-8")
 
 

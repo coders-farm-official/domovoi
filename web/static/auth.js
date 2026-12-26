@@ -406,7 +406,7 @@ const House = (() => {
       + 'page has stopped sending. If you changed Wi-Fi, it carries on by itself when you\u2019re back. '
       + 'What you typed is still on this page.'));
     box.appendChild(el('p', 'margin:0 0 10px', 'If your house was just set up again from scratch, or put '
-      + 'back to a much older Domovoi, this stays. If that is so and you\u2019re on your home network, '
+      + 'back to an older version of Domovoi, this stays. If that is so and you\u2019re on your home network, '
       + 'open what\u2019s here.'));
     const row = el('div', 'display:flex;flex-wrap:wrap;gap:8px;margin-top:14px');
     const button = (label, onClick) => {

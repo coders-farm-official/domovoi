@@ -22,7 +22,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   and keeps what you typed. It carries on by itself when your house answers
   again, and then sends a sheet it could not save meanwhile (a document is
   saved with your next change). If your house was set up again from scratch,
-  or put back to 1.6.1, the message stays: if so, and you're on your home
+  or put back to 1.6.1 or earlier, the message stays: if so, and you're on your home
   network, choose "Open what's here". If what answers can't be
   read at all (some hotel sign-in pages), it stops sending without that
   message. This mainly helps when a laptop or tablet moves to another network. It is not protection against
