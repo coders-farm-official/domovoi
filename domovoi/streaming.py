@@ -4965,7 +4965,8 @@ class StreamSession:
             # live mic. Cleared on disconnect.
             raw_sat_type = ctrl.get("sat_type")
             if raw_sat_type is not None and raw_sat_type not in ("voice", "video"):
-                log.warning(
+                say = log.warning if self.token_authenticated else log.info
+                say(
                     "hello: room=%s reported unknown sat_type %r — treating as "
                     "'voice'", self.room_id, raw_sat_type,
                 )
