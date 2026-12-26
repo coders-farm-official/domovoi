@@ -2007,7 +2007,10 @@ def _room_device_source(conn: Any) -> str | None:
                 or conn.client.host in admin_auth_mod.TRUSTED_PROXIES)
                 and not conn.headers.get("x-forwarded-for")):
             return None
-        return admin_auth_mod.request_source(conn)
+        source = admin_auth_mod.request_source(conn)
+        # A caller from the internet is no room device of this house to warn
+        # about (domovoi/outside_gate.py).
+        return None if outside_gate.address_class(source) == "outside" else source
     except Exception:  # noqa: BLE001 — a hint must never break the caller
         return None
 
