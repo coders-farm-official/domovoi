@@ -346,6 +346,31 @@ async def test_a_player_the_warm_missed_is_queued(monkeypatch, tmp_path, label, 
     assert docker.verbs() == []
 
 
+@pytest.mark.parametrize("why", ["not one Domovoi made", "stopped", "frozen"])
+async def test_the_sweeper_holds_and_starts_nothing_it_will_not_remake(
+        monkeypatch, tmp_path, why) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label="old", playing=False)
+    monkeypatch.setattr(mpd_provisioner, "_conf_refused", {})
+    mpd_provisioner._conf_pending["office"] = (6650, 8050, NAME)
+    mpd_provisioner._conf_pending_since["office"] = -mpd_provisioner.CONF_DEADLINE_SEC
+    monkeypatch.setattr(mpd_provisioner, "CONF_QUIET_SEC", 0.0)
+    if why == "stopped":
+        docker.obs = player(label="old", status="exited")
+    elif why == "frozen":
+        docker.frozen = "a tamper incident"
+    else:
+        docker.trusted = set()
+    for _ in range(3):
+        assert await mpd_provisioner.retry_conf_pending() is None
+    assert docker.verbs() == []
+    assert mpd_provisioner.room_busy("office") is None
+    refused = why == "not one Domovoi made"
+    assert ("office" in mpd_provisioner.conf_pending()) is not refused
+    if refused:
+        await mpd_provisioner._queue_if_older("office", 6650, 8050, NAME)
+        assert mpd_provisioner.conf_pending() == {}
+
+
 async def test_a_player_nothing_judged_is_found_later(monkeypatch, tmp_path) -> None:
     from domovoi.clients import mpd as mpd_module
 

@@ -134,6 +134,7 @@ def forget_container_names() -> None:
     _doubt_not_made.clear()
     _doubt_remakes.clear()
     _later_notes.clear()
+    _conf_refused.clear()
     _conf_pending.clear()
     _conf_pending_since.clear()
     _conf_quiet_since.clear()
@@ -1077,6 +1078,9 @@ _conf_pending_since: dict[str, float] = {}
 #: answering then, a player the container guard started).
 OLDER_SCAN_SEC = 600.0
 _older_scan_at: float | None = None
+#: room_id -> the label of a player Domovoi won't make again (not one it
+#: made, or not this house's): not queued again while it keeps that label.
+_conf_refused: dict[str, str] = {}
 
 #: The longest a room that never goes quiet keeps an older mpd.conf (or
 #: older run arguments, R7-SUPPLY2-3): past it the sweeper makes it again
@@ -1247,6 +1251,19 @@ async def retry_conf_pending() -> str | None:
                 log.warning("music player for room=%s has played for %d hours on an older "
                             "mpd.conf; it is made again now (its music stops once)",
                             room_id, int(CONF_DEADLINE_SEC // 3600))
+            # Judged first, holding nothing: the room is held (which the
+            # container guard skips) only to remake it, and the sweeper never
+            # starts a player, so a stopped one waits for its own heal and a
+            # refused or frozen one is left as it is.
+            state = await _container_state(container)
+            if state != "running":
+                continue
+            verdict, _ = await _conf_verdict(room_id, container, state, ctrl, overdue=overdue)
+            if verdict == "refused":
+                _leave_refused(room_id, had)
+                continue
+            if verdict != "recreate":
+                continue
             # The room's lock, as every make takes it: a retirement waits for
             # this one (and removes the new player) or has run already.
             async with _room_lock(room_id):
@@ -1261,13 +1278,15 @@ async def retry_conf_pending() -> str | None:
                             check_conf=True, conf_overdue=overdue,
                         )
                     except Exception:
-                        # Removed and not made: the warm's retry makes it.
-                        if await _container_state(container) is None:
-                            schedule_warm_retry([(room_id, ctrl, http, container)])
+                        # It may be removed and not made: the warm's retry
+                        # makes a missing one and leaves a running one alone.
+                        schedule_warm_retry([(room_id, ctrl, http, container)])
                         raise
             if room_id not in _conf_pending:
                 _conf_quiet_since.pop(room_id, None)
-                return room_id
+                if await _conf_label(container) == fp:
+                    return room_id
+                _leave_refused(room_id, had)        # not this house's to remake
         except Exception as e:  # noqa: BLE001 — the next tick tries again
             _warn_hourly(f"conf-retry:{room_id}",
                          "music player for room=%s not made again with the new mpd.conf: %s",
@@ -1959,6 +1978,13 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
     return outcome
 
 
+def _leave_refused(room_id: str, label: str) -> None:
+    _conf_refused[room_id] = label
+    _conf_pending.pop(room_id, None)
+    _conf_pending_since.pop(room_id, None)
+    _conf_quiet_since.pop(room_id, None)
+
+
 async def _queue_if_older(room_id: str, ctrl: int, http: int, container: str) -> None:
     """A player the start's warm never looked at, made with older settings:
     left for the sweeper, which makes it again once its room is quiet."""
@@ -1967,7 +1993,7 @@ async def _queue_if_older(room_id: str, ctrl: int, http: int, container: str) ->
     except Exception as e:  # noqa: BLE001 — never fails the heal it follows
         log.debug("player settings of room=%s unread: %s", room_id, type(e).__name__)
         return
-    if had is None or had == conf_fingerprint():
+    if had is None or had == conf_fingerprint() or _conf_refused.get(room_id) == had:
         return
     _conf_pending_since.setdefault(room_id, time.monotonic())
     _conf_pending[room_id] = (int(ctrl), int(http), container)
