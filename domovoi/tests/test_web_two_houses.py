@@ -428,13 +428,13 @@ const scenarios = {
     await p.runTimers();
     const posted = await p.post();
     const later = p.calls.slice(before);
-    const card = !!p.card(), inert = p.rootInert();
+    const card = !!p.card(), inert = p.rootInert(), held = p.sockets.length;
     // The house comes back: the card goes by itself and the page carries on.
     net.house = 'A';
     await p.runTimers();
     await p.runTimers();
     const again = await p.post();
-    return { first, sockets: p.sockets.length, posted, reloads: p.reloads(), card, inert, again,
+    return { first, sockets: held, posted, reloads: p.reloads(), card, inert, again,
              cleared: !p.card() && !p.rootInert(),
              later: later.map((c) => [c.url, c.credentials, Object.keys(c.headers)]) };
   },
