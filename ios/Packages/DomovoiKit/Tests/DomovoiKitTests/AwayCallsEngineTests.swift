@@ -1371,6 +1371,44 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertEqual(link.ops().filter { $0 == "call.listen" }.count, 1, "no listen followed")
     }
 
+    private func listens(_ n: Int) -> Bool { link.ops().filter { $0 == "call.listen" }.count == n }
+
+    func testAReplacedListenListensAgainWhenThePhoneMovesHomeAndBackAway() async {
+        let slept = Slept()
+        let m = model(sleep: { ms in
+            slept.note(ms)
+            try await Task.sleep(for: .seconds(3600))
+        })
+        await listening(m)
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("replaced, waiting five minutes") { slept.asked.contains(AwayCallsModel.replacedRelistenMs) }
+        XCTAssertNil(m.listenAudio)
+        XCTAssertNotEqual(m.effectiveReach, .unreachable, "replaced is not a dropped link")
+        // Nothing changed: no new listen (no fight with the home line).
+        m.update(away: true, active: true)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(listens(1), "still replaced and nothing changed: no new listen")
+        // Home, then away again: a fresh start.
+        m.update(away: false, active: true)
+        m.update(away: true, active: true)
+        await waitFor("a new listen") { self.listens(2) }
+        await waitFor("answered") { m.listenAudio != nil }
+    }
+
+    func testAReplacedListenListensAgainAfterTheSlowWait() async {
+        let gate = Slept()
+        let m = model(sleep: { ms in
+            gate.note(ms)
+            while !gate.open { try await Task.sleep(for: .milliseconds(2)) }
+        })
+        await listening(m)
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("waiting") { gate.asked.contains(300_000) }
+        XCTAssertTrue(listens(1))
+        gate.open = true
+        await waitFor("the slow retry listens") { self.listens(2) }
+    }
+
     func testADiscardedModelIsFreedWhileItWaitsToListenAgain() async {
         link.replies["call.listen"] = .err("not_allowed", "No.")   // waits 10 minutes
         let slept = Slept()
