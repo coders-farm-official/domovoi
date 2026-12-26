@@ -28,6 +28,9 @@ struct PhotosView: View {
     /// its own that is never started (it saves no position, and its close is
     /// Photos').
     @State private var feedVideos: VideosModel?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
     @State private var posters: VideoPosterStore?
     @State private var visible = false
 
@@ -45,7 +48,12 @@ struct PhotosView: View {
         Group {
             if let photos { content(photos) } else { ProgressView() }
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if devicesBuiltFor != model.deviceID {
+                feedVideos?.stop()
+                feedVideos = nil
+                devicesBuiltFor = model.deviceID
+            }
             if photos == nil { photos = PhotosModel(container: model.container) }
             if feedVideos == nil { feedVideos = VideosModel(in: model.container, deviceID: model.deviceID) }
             if posters == nil { posters = VideoPosterStore(in: model.container) }

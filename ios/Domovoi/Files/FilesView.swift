@@ -80,6 +80,9 @@ struct FilesView: View {
     let model: ShellModel
 
     @State private var files: FilesModel?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
 
     /// Which document editor is open over the list, if any. A
     /// `.fullScreenCover` and **not** a sixth ``FileSheet`` case — see
@@ -156,7 +159,15 @@ struct FilesView: View {
         } message: { entry in
             Text(verbatim: AdminDeleteWords.filesBody(folders: entry.isDir ? 1 : 0, paths: [entry.rel]))
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if devicesBuiltFor != model.deviceID {
+                // Another id (a fresh start, or another house's): the old
+                // model stops, so nothing of it is still asking.
+                files?.stop()
+                files = nil
+                newDoc = nil
+                devicesBuiltFor = model.deviceID
+            }
             if deletes == nil { deletes = AdminDeletesModel(admin: model.container.admin) }
             // Built here and not in `init`, for ``HomeView``'s reason: the
             // model needs the container and a `@State` initialiser runs

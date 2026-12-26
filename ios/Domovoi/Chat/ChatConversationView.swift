@@ -30,6 +30,9 @@ struct ChatConversationView: View {
     /// ``ChatView``'s reason: the model needs the container and a `@State`
     /// initialiser runs before the view has one.
     @State private var more: ChatMoreModel?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
     /// One draft at a time, open in the canvas.
     @State private var draft: ChatMoreDraftModel?
     @State private var sheet: ChatMoreSheet?
@@ -177,7 +180,19 @@ struct ChatConversationView: View {
     /// end of a stream, the lists and the house.
     private func watchers(_ content: some View) -> some View {
         content
-            .task { prepareModels() }
+            .task(id: model.watchedDeviceID) {
+                if devicesBuiltFor != model.deviceID {
+                    // The draft is the conversation's and an identity change
+                    // closes it already (``PersonScope``); the models stop and
+                    // are built again under the new id.
+                    more?.close()
+                    draft?.close()
+                    more = nil
+                    draft = nil
+                    devicesBuiltFor = model.deviceID
+                }
+                prepareModels()
+            }
             .onDisappear { printers?.stop() }
             // A thread opened from this screen (a new chat's first send makes
             // one) or from the list.

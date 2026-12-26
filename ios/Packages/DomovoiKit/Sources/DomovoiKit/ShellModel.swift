@@ -1367,7 +1367,8 @@ public final class ShellModel {
         guard !ServerCredentials.isBlank(server) else { return }
         let had = owners.deviceOwner(for: server)
         _ = container.deviceKeys.startOver(at: server)
-        personIdentityMayHaveMoved()
+        // The id moved with no change of server: ``watchedDeviceID`` follows.
+        ownersChanged()
         // A new device id is a new asker at the house: the full refresh, as
         // for a change of owner, and its registration fetches the new key.
         Task { @MainActor [weak self] in
@@ -1809,6 +1810,16 @@ public final class ShellModel {
     /// already holds it rather than being minted a second time beside the
     /// screen that needs it.
     public var deviceID: String? { deviceSelf?().deviceID }
+
+    /// ``deviceID``, for a view to watch. The id is per house and a fresh start
+    /// changes it with no change of server, and the key store behind it is not
+    /// observable, so this reads ``ownerRevision``, which moves with it
+    /// (``ownersChanged()``). A screen that built a model with the id drops it
+    /// and builds another when this changes.
+    public var watchedDeviceID: String? {
+        _ = ownerRevision
+        return deviceID
+    }
 
     /// The device register's sender, or nil when there is nothing to send.
     ///
@@ -2313,7 +2324,8 @@ public final class ShellModel {
             owner: owners.deviceOwner(for: server),
             shared: owners.sharedScreen(for: server),
             keyHeld: owners.holdsClaimKey(for: server),
-            listener: listeners.personID
+            listener: listeners.personID,
+            deviceID: deviceID
         )
         if seen != ownerSeen {
             ownerSeen = seen
@@ -2448,6 +2460,7 @@ public final class ShellModel {
         let shared: Bool?
         let keyHeld: Bool
         let listener: String?
+        let deviceID: String?
     }
 
     @ObservationIgnored private var ownerSeen: OwnerSeen?

@@ -1298,12 +1298,16 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertTrue(PeopleThisPhoneModel(shell: shell).needsAdminToReconnect)
         XCTAssertEqual("device-key-AAAAAAAAAAAA", keys.deviceKey(for: server), "the key went with the state")
         XCTAssertEqual(deviceID, shell.deviceID)
+        XCTAssertEqual(deviceID, shell.watchedDeviceID)
+        let revisionBefore = shell.ownerRevision
 
         shell.startFreshOnThisPhone()
         XCTAssertFalse(shell.needsAdminToReconnect)
         XCTAssertNil(keys.deviceKey(for: server))
         XCTAssertNotNil(keys.startedOverID(for: server))
         XCTAssertNotEqual(deviceID, shell.deviceID, "started fresh under the same id")
+        XCTAssertEqual(shell.deviceID, shell.watchedDeviceID)
+        XCTAssertGreaterThan(shell.ownerRevision, revisionBefore, "a screen watching the id was not told it moved")
         XCTAssertTrue(chat.rows.isEmpty, "the old id's chats are drawn under the new one")
         let registered = await awayEventually { house.seen.contains("POST /api/devices/register") }
         XCTAssertTrue(registered, "no registration for a new key")

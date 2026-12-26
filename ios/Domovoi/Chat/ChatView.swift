@@ -104,6 +104,9 @@ struct ChatView: View {
     let model: ShellModel
 
     @State private var chat: ChatModel?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
 
     /// The "Not sent" line that was opened: messages written away that never
     /// reached the house, opened here at home over the away link
@@ -147,7 +150,16 @@ struct ChatView: View {
                     .accessibilityLabel(ChatStrings.title)
             }
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if devicesBuiltFor != model.deviceID {
+                // Another asker at the house: the identity change has already
+                // cleared the conversation, drafts and search
+                // (``PersonScope``); this stops what it had running and builds
+                // the model again under the new id.
+                chat?.serverChanged()
+                chat = nil
+                devicesBuiltFor = model.deviceID
+            }
             // Built here and not in `init`, for ``HomeView``'s reason: the
             // model needs the container and a `@State` initialiser runs
             // before the view has one.

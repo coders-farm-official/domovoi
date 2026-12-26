@@ -67,7 +67,11 @@ public final class MusicLocalQueueModel {
 
     public private(set) var toast: String?
 
-    private let deviceID: String
+    private var deviceID: String
+
+    /// The phone's id at the house it is at now: per house, so a screen that
+    /// keeps this model across a fresh start gives it the new one.
+    public func use(deviceID: String) { self.deviceID = deviceID }
 
     public init(engine: (any MusicMorePlayerEngine)? = nil, deviceID: String) {
         self.engine = engine

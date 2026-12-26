@@ -96,7 +96,9 @@ struct PodcastsView: View {
         .refreshable { [podcasts] in
             await podcasts?.pulled()
         }
-        .task {
+        // Re-run when the id changes: ``PodcastsModel/listen(deviceID:personID:)``
+        // below hands the model the id, and a fresh start gives a new one.
+        .task(id: model.watchedDeviceID) {
             // Built here and not in `init`, for ``HomeView``'s reason: the
             // model needs the container and a `@State` initialiser runs
             // before the view has one.

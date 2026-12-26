@@ -31,6 +31,9 @@ struct AwayChatView: View {
     var atHomeOpening: AwayUnsentChat?
 
     @State private var chat: ChatModel?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
     /// The line to open once the link is up (at home only).
     @State private var opening: AwayUnsentChat?
     /// At home: the conversation has been open (so its closing, by a wipe or a
@@ -78,7 +81,12 @@ struct AwayChatView: View {
             }
         }
         .background(Color(uiColor: .systemBackground))
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if devicesBuiltFor != model.deviceID {
+                chat?.serverChanged()
+                chat = nil
+                devicesBuiltFor = model.deviceID
+            }
             if chat == nil {
                 let made = ChatModel(in: model.container, deviceID: model.deviceID,
                                      privateNote: ChatPrivateNoteBook.forApp())

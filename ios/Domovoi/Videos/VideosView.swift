@@ -89,6 +89,9 @@ struct VideosView: View {
     let model: ShellModel
 
     @State private var videos: VideosModel?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
 
     @State private var posters: VideoPosterStore?
 
@@ -119,7 +122,12 @@ struct VideosView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if devicesBuiltFor != model.deviceID {
+                videos?.stop()
+                videos = nil
+                devicesBuiltFor = model.deviceID
+            }
             // Built here and not in `init`, for ``HomeView``'s reason: the
             // model needs the container and a `@State` initialiser runs
             // before the view has one.
