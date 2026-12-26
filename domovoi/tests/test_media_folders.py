@@ -654,7 +654,7 @@ async def test_the_trays_routes_answer_loopback_only(host) -> None:
         assert (await c.get("/v1/windows/media/open")).status_code == 403
         assert (await c.post("/v1/windows/media/open/claim", json={"request_id": rid})).status_code == 403
     near = ASGITransport(app=core_app, client=("127.0.0.1", 5000))
-    async with AsyncClient(transport=near, base_url="http://test") as c:
+    async with AsyncClient(transport=near, base_url="http://127.0.0.1:6370") as c:
         r = await c.get("/v1/windows/media/open", headers={"X-Forwarded-For": "192.168.1.30"})
         assert r.status_code == 403
         r = await c.get("/v1/windows/media/open")
@@ -707,7 +707,7 @@ async def test_the_core_open_route_answers_this_pc_only(host, monkeypatch) -> No
         r = await c.post("/v1/admin/media-folders/open", json={"kind": "music"}, headers=bearer("admin-token"))
         assert r.status_code == 403
     near = ASGITransport(app=core_app, raise_app_exceptions=False, client=("127.0.0.1", 5000))
-    async with AsyncClient(transport=near, base_url="http://test") as c:
+    async with AsyncClient(transport=near, base_url="http://127.0.0.1:6370") as c:
         # Through the dashboard for a phone on the LAN: the web relays it.
         r = await c.post("/v1/admin/media-folders/open", json={"kind": "music"},
                          headers={**bearer("admin-token"), "X-Forwarded-For": "192.168.1.30"})
@@ -723,7 +723,8 @@ def test_relayed_from_this_pc() -> None:
     from domovoi import local_peer
 
     def req(peer, **headers):
-        return SimpleNamespace(client=SimpleNamespace(host=peer), headers={k.lower(): v for k, v in headers.items()})
+        sent = {"host": "localhost:6370", **{k.lower(): v for k, v in headers.items()}}
+        return SimpleNamespace(client=SimpleNamespace(host=peer), headers=sent)
 
     assert local_peer.relayed_from_this_pc(req("127.0.0.1"))
     assert local_peer.relayed_from_this_pc(req("::1", **{"X-Forwarded-For": "127.0.0.1"}))

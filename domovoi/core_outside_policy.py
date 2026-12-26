@@ -69,11 +69,9 @@ def is_open(scope: dict[str, Any]) -> bool:
     method = scope.get("method", "")
     if method == "HEAD":
         method = "GET"
-    if (method, path) in OPEN_ROUTES:
+    if method == "GET" and _RELAY.match(path):
         return True
-    if (method, path) in OWN_CHECK_ROUTES or (method == "GET" and _RELAY.match(path)):
-        return outside_gate.this_pc_rule_can_judge(scope)
-    return False
+    return (method, path) in OPEN_ROUTES or (method, path) in OWN_CHECK_ROUTES
 
 
 def room_socket(scope: dict[str, Any]) -> bool:

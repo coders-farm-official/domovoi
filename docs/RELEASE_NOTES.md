@@ -9,6 +9,15 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Buttons for the Domovoi PC now work only on that PC itself.** <!-- manual: none (a fix; the page says what to do) -->
+  Opening a media folder, and the other "this PC" actions, need Domovoi
+  opened at `http://localhost:6369` (or `127.0.0.1`) on that computer, not
+  through a proxy, a tunnel or another address. The Domovoi icon and the Mac
+  app already do that.
+* **A device that hasn't paired can't put its own words into Recent problems.** <!-- manual: none (a fix; nothing to do) -->
+  Warnings about a connection that was turned away no longer repeat what it
+  sent, and the open health answer no longer says when the last spoken request
+  was heard.
 * **Visitors from outside your home network now have to sign in or pair.** <!-- manual: guests -->
   This matters only if you put your own reverse proxy, tunnel or public
   address in front of Domovoi. If you didn't, nothing changes. Before, such a

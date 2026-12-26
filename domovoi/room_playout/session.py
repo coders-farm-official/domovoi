@@ -102,7 +102,9 @@ class RoomAudioSession:
 
     # ── the socket ─────────────────────────────────────────────────────
     async def _refuse(self, reason: str) -> None:
-        log.warning("room-audio: refused %s (%s)", self.satellite_id, reason)
+        known = link_history.is_known(getattr(self.ws, "app", None), self.satellite_id)
+        log.warning("room-audio: refused %s (%s)",
+                    self.satellite_id if known else "(a device this house doesn't know)", reason)
         # For the room drawer (domovoi/link_history.py), and only for a
         # device the house knows: an unknown id can't grow this.
         if self.playout.registry.room_of(self.satellite_id) is not None:

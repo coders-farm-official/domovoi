@@ -647,6 +647,7 @@ from sqlalchemy import text
 
 from domovoi.clients.ollama import SpokenGuard
 from domovoi import model_place, outside_gate
+from domovoi.untrusted_text import shown
 from domovoi import ai_features, asking, command_captures, feature_flags, join_problems, lan_address
 from domovoi import fast_lane
 from domovoi import room_ids
@@ -1218,6 +1219,20 @@ MUSIC_HOLD_MAX_SEC = 600.0
 EARLY_COMMIT_TRIGGERS = frozenset({"wake_word", "followup"})
 
 _WAKE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+
+
+def _shown_mac(raw: object) -> str | None:
+    """A first hello's ``mac`` as the approval card may show it: a hardware
+    address, else nothing. The device has proved nothing yet."""
+    if isinstance(raw, str) and re.fullmatch(r"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}", raw):
+        return raw
+    return None
+
+
+def _shown_sat_type(raw: object) -> str:
+    """A first hello's ``sat_type`` as the card may show it: one of the two
+    there are."""
+    return raw if raw in ("voice", "video") else "voice"
 
 
 def _clean_wake_slug(raw: object) -> str | None:
@@ -3706,6 +3721,15 @@ class StreamSession:
         )
         self._hold_write(write)
 
+    def _named(self) -> str:
+        """This socket's device, for a warning: its name when the house has a
+        satellite of that name or the socket proved its pairing, never a name
+        only the caller vouches for (domovoi/untrusted_text.py)."""
+        if getattr(self, "token_authenticated", False) or link_history.is_known(
+                getattr(self.ws, "app", None), self.satellite_id):
+            return self.satellite_id
+        return "(a device this house doesn't know)"
+
     async def _await_hello(self) -> bool:
         """Block until the client's FIRST frame arrives and is an accepted
         `hello`.
@@ -3745,7 +3769,7 @@ class StreamSession:
             log.warning(
                 "ws %s sent no hello within %.1fs; closing without "
                 "provisioning or registering the room",
-                self.room_id, timeout,
+                self._named(), timeout,
             )
             await self._close_quietly(1008)
             return False
@@ -3755,10 +3779,8 @@ class StreamSession:
             log.info("ws %s disconnected before hello", self.room_id)
             return False
         if ctrl.get("type") != "hello":
-            log.warning(
-                "ws %s first frame was %r, not hello; closing",
-                self.room_id, ctrl.get("type"),
-            )
+            log.warning("ws %s first frame was not hello; closing", self._named())
+            log.info("ws first frame was %s", shown(ctrl.get("type"), 32))
             await self._safe_send_text({
                 "type": "error",
                 "reason": "hello_required",
@@ -3850,7 +3872,7 @@ class StreamSession:
             log.warning(
                 "pairing: room=%s approval request refused — the code it "
                 "brought is not %d digits (or the %d of an older satellite)",
-                self.satellite_id, APPROVAL_CODE_DIGITS, LEGACY_APPROVAL_CODE_DIGITS,
+                self._named(), APPROVAL_CODE_DIGITS, LEGACY_APPROVAL_CODE_DIGITS,
             )
             await self._safe_send_text({
                 "type": "error",
@@ -3865,7 +3887,7 @@ class StreamSession:
             join_problems.throttled(self._hello_source())
             log.warning(
                 "pairing: room=%s approval request throttled for this source",
-                self.satellite_id,
+                self._named(),
             )
             await self._safe_send_text({
                 "type": "error",
@@ -3882,11 +3904,11 @@ class StreamSession:
             self.satellite_id,
             token_hash=token_hash,
             code=code,
-            mac=ctrl.get("mac"),
+            mac=_shown_mac(ctrl.get("mac")),
             # Bounded like the accepted hello's (it is shown on the
             # approval card and kept on approval).
             board=satellite_abilities.clean_board(ctrl.get("board")),
-            sat_type=ctrl.get("sat_type") or "voice",
+            sat_type=_shown_sat_type(ctrl.get("sat_type")),
             takeover_after_sec=APPROVAL_TAKEOVER_SEC,
             requested_room=(_requested_room(ctrl)
                                 or await _invited_room(s, self.satellite_id)),
@@ -3903,7 +3925,7 @@ class StreamSession:
             log.warning(
                 "pairing: room=%s REFUSED — a different device is already "
                 "waiting for approval under that room name",
-                self.satellite_id,
+                self._named(),
             )
             await self._safe_send_text({
                 "type": "error",
@@ -3938,7 +3960,7 @@ class StreamSession:
         try again later, the way a throttled request is."""
         log.warning(
             "pairing: room=%s approval request refused — too many requests "
-            "are already waiting", self.room_id,
+            "are already waiting", self._named(),
         )
         await self._safe_send_text({
             "type": "error",
@@ -3997,7 +4019,7 @@ class StreamSession:
         if not limiter.allow(source):
             join_problems.throttled(source)
             log.warning(
-                "pairing: room=%s approval %s throttled for this source", self.satellite_id,
+                "pairing: room=%s approval %s throttled for this source", self._named(),
                 "withdrawal" if withdraw else "request",
             )
             await self._safe_send_text({
@@ -4026,7 +4048,7 @@ class StreamSession:
                 or proof_version not in pairing_proof.SUPPORTED):
             log.warning(
                 "pairing: room=%s approval request refused — it asks for an "
-                "approval exchange version this server does not run", self.satellite_id,
+                "approval exchange version this server does not run", self._named(),
             )
             await self._safe_send_text({
                 "type": "error", "reason": "approval_pake_invalid",
@@ -4036,7 +4058,7 @@ class StreamSession:
         if await asyncio.to_thread(pairing_proof.decode, pake) is None:
             log.warning(
                 "pairing: room=%s approval request refused — its approval_pake "
-                "is not a valid exchange message", self.satellite_id,
+                "is not a valid exchange message", self._named(),
             )
             await self._safe_send_text({
                 "type": "error", "reason": "approval_pake_invalid",
@@ -4051,9 +4073,9 @@ class StreamSession:
                     self.satellite_id,
                     token_hash=token_hash,
                     code=None,
-                    mac=ctrl.get("mac"),
+                    mac=_shown_mac(ctrl.get("mac")),
                     board=satellite_abilities.clean_board(ctrl.get("board")),
-                    sat_type=ctrl.get("sat_type") or "voice",
+                    sat_type=_shown_sat_type(ctrl.get("sat_type")),
                     takeover_after_sec=APPROVAL_TAKEOVER_SEC,
                     proof=True,
                     requested_room=(_requested_room(ctrl)
@@ -4067,7 +4089,7 @@ class StreamSession:
                     join_problems.name_taken(self.satellite_id)
                     log.warning(
                         "pairing: room=%s REFUSED — a different device is already "
-                        "waiting for approval under that room name", self.satellite_id,
+                        "waiting for approval under that room name", self._named(),
                     )
                     await self._safe_send_text({
                         "type": "error", "reason": "approval_conflict",
@@ -4099,7 +4121,7 @@ class StreamSession:
                                           support_key=ctrl.get("support_key"))
 
     async def _proof_unavailable(self, e: BaseException) -> bool:
-        log.warning("pairing: room=%s proof request failed: %s", self.satellite_id, e)
+        log.warning("pairing: room=%s proof request failed: %s", self._named(), type(e).__name__)
         await self._safe_send_text({
             "type": "error", "reason": "approval_unavailable",
             "message": "the server could not record the approval request",
@@ -4180,7 +4202,7 @@ class StreamSession:
         except (OSError, ValueError) as e:
             await self._put_code_back(token_hash, code, entered_at)
             log.warning("pairing: room=%s cannot run the approval exchange: %s",
-                        self.satellite_id, e)
+                        self._named(), e)
             await self._safe_send_text({
                 "type": "error", "reason": "approval_unavailable",
                 "message": "the server could not run the approval exchange",
@@ -4210,7 +4232,7 @@ class StreamSession:
                 log.debug("pairing: could not count the failed exchange: %s", e)
             log.warning(
                 "pairing: room=%s the device did not confirm the code typed on "
-                "the dashboard — the request stays parked", self.satellite_id,
+                "the dashboard — the request stays parked", self._named(),
             )
             await self._safe_send_text({
                 "type": "error", "reason": "approval_code_mismatch",
@@ -4227,7 +4249,7 @@ class StreamSession:
                     support_key=_clean_support_key(bound_key),
                 )
         except Exception as e:  # noqa: BLE001 — fail closed
-            log.warning("pairing: room=%s could not record the approval: %s", self.satellite_id, e)
+            log.warning("pairing: room=%s could not record the approval: %s", self._named(), e)
             result = "error"
         if result != "approved":
             await self._safe_send_text({
@@ -4278,7 +4300,8 @@ class StreamSession:
         presented = raw.strip() if isinstance(raw, str) and raw.strip() else None
 
         async def _reject(reason_log: str) -> bool:
-            log.warning("pairing: REFUSED room=%s — %s", self.satellite_id, reason_log)
+            log.warning("pairing: REFUSED room=%s — %s", self._named(), reason_log)
+            log.info("pairing: the refused room was %s", shown(self.satellite_id, 40))
             await self._safe_send_text(
                 {"type": "error", "reason": "pairing_rejected",
                  "message": "pairing rejected"}
@@ -4797,7 +4820,7 @@ class StreamSession:
             # satellite already sent would verify again. Nothing of this
             # session changes: the socket is closed, and a real satellite
             # reconnects with its own fresh hello.
-            log.warning("ws %s sent a second hello on a live connection; closing", self.room_id)
+            log.warning("ws %s sent a second hello on a live connection; closing", self._named())
             await self._safe_send_text({
                 "type": "error", "reason": "hello_repeated",
                 "message": "a connection sends one hello; reconnect to start again",
@@ -4815,8 +4838,7 @@ class StreamSession:
             if named is not None and named != self.satellite_id:
                 # 1.5.0: the hello may name the device; it is the path's id
                 # or nothing. A device never speaks for another one.
-                log.warning("hello: path %s named satellite_id %r; refused",
-                            self.satellite_id, named)
+                log.warning("hello: path %s named another satellite_id; refused", self._named())
                 await self._safe_send_text({
                     "type": "error", "reason": "satellite_id_mismatch",
                     "message": "the hello's satellite_id is not the one in the path",

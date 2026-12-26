@@ -78,7 +78,8 @@ so a satellite outside the home cannot update itself while it is
 disconnected, nor when its forwarding headers name two different outside
 addresses (two proxies in a row, say). Anyone else on
 that satellite's public address can fetch those downloads while it is
-connected. The tray's "this PC only" routes are unchanged.
+connected. The tray's "this PC only" routes answer only a loopback `Host` with no
+forwarding header.
 
 **IPv6.** Both servers listen on IPv4 only, so an ordinary install never sees
 an IPv6 visitor. A global IPv6 address appears only if you set `WEB_HOST`

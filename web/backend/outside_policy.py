@@ -12,8 +12,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from domovoi import outside_gate
-
 #: ``(method, path)`` an outside caller may use with nothing.
 OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/health"),
@@ -68,7 +66,7 @@ def is_open(scope: dict[str, Any], static_dir: Path) -> bool:
     if (method, path) in OPEN_ROUTES:
         return True
     if (method, path) in OWN_CHECK_ROUTES:
-        return outside_gate.this_pc_rule_can_judge(scope)
+        return True
     if method != "GET":
         return False
     if len(path) <= _MAX_STATIC_PATH and _PLUGIN_STATIC.match(path):

@@ -35,6 +35,7 @@ from typing import Any, Iterable
 from urllib.parse import urlsplit
 
 from domovoi.config import settings
+from domovoi.untrusted_text import shown
 
 log = logging.getLogger(__name__)
 
@@ -162,6 +163,10 @@ def origin_allowed(origin: str | None) -> bool:
     if origin is None or not origin.strip():
         return True
     origin = origin.strip()
+    try:
+        urlsplit(origin)
+    except ValueError:      # "http://[": not an address at all
+        return False
     if re.match(lan_origin_regex(), origin, flags=re.IGNORECASE):
         return True
     # Fall back to the host predicate for the names the CORS regex does
@@ -205,7 +210,9 @@ class LanHostMiddleware:
         if host_allowed(host):
             await self.app(scope, receive, send)
             return
-        log.warning("refused request for Host %r (not a LAN name)", host)
+        # The name is the caller's own words: not in a warning.
+        log.warning("refused a request for a Host that is not a LAN name")
+        log.info("the refused Host: %s", shown(host))
         body = b"Host header is not a name this server answers to"
         await send({
             "type": "http.response.start",
