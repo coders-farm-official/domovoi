@@ -195,14 +195,23 @@ async def test_video_frames_skipped_for_the_internet_are_tried_again() -> None:
 
 
 def test_an_old_answer_about_another_computer_is_not_trusted(monkeypatch) -> None:
+    class _NoThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
     monkeypatch.setattr(settings, "use_stubs", False)
-    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: None)
+    monkeypatch.setattr(model_place.threading, "Thread", _NoThread)
     url = "http://192.168.1.50:11434"
-    model_place._said[(url, "m")] = (time.monotonic() - 1, False)
-    assert model_place._model_state(url, "m", wait=False) is False  # just expired
-    model_place._asking.clear()
-    model_place._said[(url, "m")] = (time.monotonic() - 86_400, False)
+    now = time.monotonic()
+    model_place._said[(url, "m")] = (now - 1, False)
+    model_place._said[(url, "m", "known")] = (now - 1, False)
+    # "At home" is never believed without a new answer; "elsewhere" is.
     assert model_place._model_state(url, "m", wait=False) is None
+    model_place._said[(url, "m", "known")] = (now - 1, True)
+    assert model_place._model_state(url, "m", wait=False) is True
 
 
 def test_a_library_question_waits_for_the_first_answer(monkeypatch) -> None:
@@ -1030,17 +1039,80 @@ async def test_trouble_is_not_a_question_for_an_admin(model_server, monkeypatch,
         _says_nothing_about_consent()
 
 
-@pytest.mark.asyncio
-async def test_a_model_already_known_stays_known_through_trouble(model_server, monkeypatch) -> None:
-    url, got = model_server
-    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
-    await _plugin_says(url)
-    server_show[url][:] = [503, b"loading"]
+def _due_to_be_asked_again() -> None:
     for key in [k for k in model_place._said if len(k) == 2]:
-        model_place._said[key] = (0.0, False)  # due to be asked again
-    got.clear()
+        model_place._said[key] = (0.0, model_place._said[key][1])
+
+
+async def _judged_at_home(url, got, monkeypatch, *, due: bool = True) -> None:
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(model_place, "_PROBE_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(model_place, "_LOOP_TIMEOUT_SEC", 1.0)
     await _plugin_says(url)
     assert any(SECRET in body for body in got)
+    got.clear()
+    if due:
+        _due_to_be_asked_again()
+
+
+CLOUD_NOW = [200, b'{"remote_host": "https://ollama.com:443"}']
+
+
+@pytest.mark.asyncio
+async def test_a_name_pointed_at_a_cloud_model_is_held_at_the_very_next_request(model_server, monkeypatch) -> None:
+    url, got = model_server
+    await _judged_at_home(url, got, monkeypatch, due=False)  # the next request, no time passed
+    server_show[url][:] = CLOUD_NOW
+    with pytest.raises(model_place.ModelWaiting):
+        await _plugin_says(url)
+    # And stays held when the question then gets no answer.
+    server_show[url][:] = [200, b"{}", 2.5]
+    _due_to_be_asked_again()
+    with pytest.raises(model_place.ModelWaiting):
+        await _plugin_says(url)
+    assert got == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", [[200, b"{}", 2.5], [503, b"loading"]])
+async def test_a_model_judged_at_home_is_still_served_through_trouble(model_server, monkeypatch, trouble) -> None:
+    url, got = model_server
+    await _judged_at_home(url, got, monkeypatch)
+    server_show[url][:] = trouble
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
+@pytest.mark.asyncio
+async def test_the_remembered_answer_runs_out(model_server, monkeypatch) -> None:
+    url, got = model_server
+    await _judged_at_home(url, got, monkeypatch)
+    for key in [k for k in model_place._said if len(k) == 3]:
+        model_place._said[key] = (time.monotonic() - model_place._STALE_SEC - 1, False)
+    server_show[url][:] = [503, b"loading"]
+    with pytest.raises(model_place.ModelUnchecked):
+        await _plugin_says(url)
+    assert got == []
+
+
+def test_a_computer_that_is_off_fails_fast_and_a_slow_answer_is_waited_for(monkeypatch) -> None:
+    import httpx
+
+    seen: list = []
+
+    class _Client:
+        def __init__(self, *, timeout, **k):
+            seen.append(timeout)
+
+        def __enter__(self):
+            raise httpx.ConnectTimeout("off")
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(model_place.httpx, "Client", _Client)
+    assert model_place.ask_ollama("http://192.168.1.50:11434", "m") is None
+    assert (seen[0].connect, seen[0].read) == (2.5, model_place._PROBE_TIMEOUT_SEC)
 
 
 def test_a_model_name_with_a_space_can_be_agreed_to(model_server) -> None:

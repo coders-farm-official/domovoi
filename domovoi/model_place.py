@@ -51,9 +51,11 @@ _UNKNOWN_SEC = 5.0
 #: model on this computer never asked about before) waits less.
 _PROBE_TIMEOUT_SEC = 15.0
 _LOOP_TIMEOUT_SEC = 2.0
+_CONNECT_SEC = 2.5
 _PROBE_MAX_BYTES = 2 * 1024 * 1024
-#: The oldest answer about another computer's model still acted on while it
-#: is asked again.
+#: How long a definite "it runs there, not elsewhere" may stand in for a
+#: question that gets no answer: long enough to bridge a restart or update of
+#: Ollama, or a busy minute, and no more. It is never used instead of asking.
 _STALE_SEC = 300.0
 
 COMPUTER = "computer"
@@ -136,8 +138,10 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
     key = (url, model)
     limit = _probe_timeout()
     deadline = time.monotonic() + limit
+    # A computer that is off fails fast; a slow answer is still waited for.
+    bounds = httpx.Timeout(limit, connect=min(limit, _CONNECT_SEC))
     try:
-        with httpx.Client(timeout=limit, trust_env=False, follow_redirects=False) as client:
+        with httpx.Client(timeout=bounds, trust_env=False, follow_redirects=False) as client:
             with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
                                headers={"Accept-Encoding": "identity"}) as response:
                 status = response.status_code
@@ -188,27 +192,23 @@ def _model_state(url: str, model: str, *, wait: bool) -> bool | None:
     key = (url, model)
     hit = _said.get(key)
     now = time.monotonic()
-    if hit is not None and hit[0] > now:
+    # A recent answer stands, except "not elsewhere" for a caller about to
+    # send something (``wait``): that one is asked again every time.
+    if hit is not None and hit[0] > now and not (wait and hit[1] is False):
         return hit[1]
     host = host_of(url)
-    here = host is not None and this_computer(host)
-    #: The last definite answer about this server's model.
-    known = _said.get((url, model, "known"))
-    if known is None and (wait or here):
-        return _refresh(url, model)  # this computer answers in milliseconds
-    # A model already classified, or another computer's Ollama, isn't waited
-    # for: what it said stands while it is asked again.
+    if wait or (host is not None and this_computer(host)):
+        return _refresh(url, model)  # always asked; this computer answers in milliseconds
+    # Another computer's Ollama isn't waited for on a voice turn: it is asked
+    # in the background. Until it answers, only "elsewhere" is believed.
     if key not in _asking:
         _asking.add(key)
         try:
             threading.Thread(target=_refresh, args=(url, model), daemon=True).start()
         except RuntimeError:
             _asking.discard(key)
-    if known is not None and (here or (hit is not None and now - hit[0] <= _STALE_SEC)):
-        return known[1]
-    if hit is None or now - hit[0] > _STALE_SEC:
-        return None if known is None else known[1]
-    return hit[1]
+    known = _said.get((url, model, "known"))
+    return True if known is not None and known[1] else None
 
 
 def _cloud_model(url: str, model: str) -> bool:
@@ -221,15 +221,18 @@ def _refresh(url: str, model: str) -> bool | None:
         answer = ask_ollama(url or "http://localhost:11434", model)
         keep = _UNKNOWN_SEC if answer is None or answer == MISSING else _KNOWN_SEC
         if answer == MISSING:
+            _said.pop((url, model, "known"), None)
             answer = False  # asked again soon: it may be pulled
         elif answer is not None:
             _said[(url, model, "known")] = (time.monotonic(), answer)
         elif (url, model) in _odd:
             _said.pop((url, model, "known"), None)
         else:
-            # Slow, starting or off: the last definite answer stands.
+            # Asked and not answered (slow, starting or off): the last
+            # definite answer stands, "not elsewhere" only for a while.
             known = _said.get((url, model, "known"))
-            answer = None if known is None else known[1]
+            usable = known is not None and (known[1] or time.monotonic() - known[0] <= _STALE_SEC)
+            answer = known[1] if usable else None
         _said[(url, model)] = (time.monotonic() + keep, answer)
         return answer
     finally:
