@@ -3,6 +3,7 @@ package com.domovoi.app.calls
 import com.domovoi.app.away.HouseReply
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -388,6 +389,28 @@ class AwayCallsTest {
         assertEquals(listOf("This house can't carry calls from away right now."), said)
         assertEquals(listOf(AwayRingLink.SLOW_RETRY_MS), slept)
         assertTrue(links.all { it.closed })
+    }
+
+    @Test fun aStopCutsAWaitBetweenTriesShort() = runBlocking {
+        val waiting = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val rl = AwayRingLink(
+            open = { FakeLink { listOf(HouseReply.Err("not_allowed", "No.", null)) } },
+            keep = { true }, onEvent = {}, inCall = { false },
+            sleep = { waiting.complete(Unit); kotlinx.coroutines.awaitCancellation() },
+        )
+        val run = async { rl.run() }
+        withTimeout(5_000) { waiting.await() }
+        rl.stop()
+        assertEquals("", withTimeout(5_000) { run.await() })
+    }
+
+    @Test fun aLinkStoppedWhileItDialledAsksTheHouseNothing() = runBlocking {
+        val link = FakeLink { emptyList() }
+        lateinit var rl: AwayRingLink
+        rl = AwayRingLink(open = { rl.stop(); link }, keep = { true }, onEvent = {}, inCall = { false })
+        withTimeout(5_000) { rl.run() }
+        assertTrue(link.asked.isEmpty())
+        assertTrue(link.closed)
     }
 
     @Test fun aStopDuringACallWaitsForTheCallToEnd() = runBlocking {

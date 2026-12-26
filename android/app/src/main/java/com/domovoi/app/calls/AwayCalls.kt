@@ -128,6 +128,9 @@ class AwayRingLink(
     @Volatile private var stopWanted = false
     @Volatile private var current: CallLink? = null
 
+    /** Done once [stop] was asked for: ends a wait between two tries. */
+    private val stopped = kotlinx.coroutines.CompletableDeferred<Unit>()
+
     /** The link listening now (a ring on it is answered on it), or null. */
     val link: CallLink? get() = current
 
@@ -142,7 +145,20 @@ class AwayRingLink(
     /** Stop the link: now, or once the call on it is over. */
     fun stop() {
         stopWanted = true
+        stopped.complete(Unit)
         if (!inCall()) current?.close()
+    }
+
+    /** [sleep], cut short by [stop]: a link stopped while it waits (up to 10
+     *  minutes) ends now, not then. */
+    private suspend fun pause(ms: Long) = coroutineScope {
+        val timer = launch { sleep(ms) }
+        val woken = launch {
+            stopped.await()
+            timer.cancel()
+        }
+        timer.join()
+        woken.cancel()
     }
 
     /** Runs until stopped (or refused for good); returns the line to show. */
@@ -163,8 +179,14 @@ class AwayRingLink(
                     throw e
                 } catch (e: Exception) {
                     onEnd(StreamEnd.Dropped(null))
-                    sleep(backoff(attempt++))
+                    pause(backoff(attempt++))
                     continue
+                }
+                // Stopped while it dialled (it can take a minute): nothing is
+                // asked of a house the person has left.
+                if (stopWanted) {
+                    runCatching { link.close() }
+                    break
                 }
                 current = link
                 var refusedByPhone = false
@@ -181,19 +203,19 @@ class AwayRingLink(
                     // slow retry like every other stop, never left off until
                     // the app is next opened (R8-ANDROID-FIXES-4).
                     say(AwayCallText.REASONS.getValue("helper_down"))
-                    sleep(SLOW_RETRY_MS)
+                    pause(SLOW_RETRY_MS)
                     attempt = 0
                     continue
                 }
                 when (val next = after(end, attempt)) {
                     is Next.Stop -> {
                         say(next.line)
-                        sleep(next.retryAfterMs)
+                        pause(next.retryAfterMs)
                         attempt = 0
                     }
                     is Next.Reconnect -> {
                         attempt = if (next.afterMs == 0L) 0 else attempt + 1
-                        if (next.afterMs > 0) sleep(next.afterMs)
+                        if (next.afterMs > 0) pause(next.afterMs)
                     }
                 }
             }
