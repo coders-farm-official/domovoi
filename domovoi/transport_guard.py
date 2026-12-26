@@ -346,6 +346,14 @@ async def _send_413(send: Any, limit: int, path: str = "") -> None:
     await send({"type": "http.response.body", "body": body})
 
 
+def _note_oversized(scope: dict, limit: int) -> None:
+    """Said before anything knows who asked: the warning carries none of the
+    caller's words, so it stays one line however often it happens."""
+    log.warning("refused a request whose body is over the size limit")
+    log.info("over the %d-byte limit: %s %s", limit,
+             shown(scope.get("method"), 10), shown(scope.get("path"), 160))
+
+
 class BodyLimitMiddleware:
     """Refuse a request body over the route's limit with ``413``.
 
@@ -379,10 +387,7 @@ class BodyLimitMiddleware:
                 break
 
         if declared is not None and declared > limit:
-            log.warning(
-                "refused %s %r: Content-Length %d over the %d-byte limit",
-                scope.get("method"), scope.get("path"), declared, limit,
-            )
+            _note_oversized(scope, limit)
             await _send_413(send, limit, scope.get("path", "") or "")
             return
 
@@ -395,10 +400,7 @@ class BodyLimitMiddleware:
             if message.get("type") == "http.request":
                 read += len(message.get("body") or b"")
                 if read > limit:
-                    log.warning(
-                        "cut off %s %r: body passed the %d-byte limit",
-                        scope.get("method"), scope.get("path"), limit,
-                    )
+                    _note_oversized(scope, limit)
                     responded = True
                     await _send_413(send, limit, scope.get("path", "") or "")
                     return {"type": "http.disconnect"}

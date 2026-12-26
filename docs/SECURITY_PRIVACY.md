@@ -104,6 +104,13 @@ machine sees the proxy: there the household token is what protects them. From
 outside, a paired or signed-in browser's media cookie counts on any read, not
 only for pictures and sound.
 
+**"This PC" behind a proxy on the server.** The tray's and the helper's
+routes answer a request from the server itself, on a loopback `Host`, with no
+forwarding header. A proxy on that computer that adds nothing and passes on a
+loopback `Host` (a bare nginx `proxy_pass http://127.0.0.1:6370;` does) is
+indistinguishable from the computer itself. Add the `X-Forwarded-For` line
+above to it.
+
 **What this does not cover.** The rule is for the dashboard (`6369`) and the
 core (`6370`). Other ports never reach it:
 

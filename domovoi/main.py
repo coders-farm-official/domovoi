@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import secrets
 from functools import partial
 from contextlib import asynccontextmanager
@@ -57,7 +56,7 @@ from domovoi import turn_watchdog  # noqa: E402
 from domovoi import join_problems, server_identity  # noqa: E402
 from domovoi import web_hop  # noqa: E402
 from domovoi import core_outside_policy, outside_gate  # noqa: E402
-from domovoi.untrusted_text import shown  # noqa: E402
+from domovoi.untrusted_text import address, shown  # noqa: E402
 from domovoi import room_ids  # noqa: E402
 from domovoi.room_devices import require_id_paths  # noqa: E402
 from domovoi import crypto_backend  # noqa: E402
@@ -2167,17 +2166,19 @@ async def health(
             # Nothing is logged or shown on Rooms for a caller from outside
             # the home: they would choose what it says.
             if request is None or not _from_outside(request):
+                # One fixed line, however many addresses are asked for: the
+                # asker hasn't shown who they are.
                 log.warning(
-                    "refused to sign the identity proof for %s: it is not an "
-                    "address of this server. Only if someone set a satellite up "
-                    "with that address (a name, a NAT or a port-forward that "
-                    "reaches this server) does it belong in TRUSTED_HOSTS; "
-                    "otherwise something between a satellite and this server may "
-                    "be relaying its questions, and it must not be listed.",
-                    addr if re.fullmatch(r"[A-Za-z0-9._\[\]:-]{1,80}", addr) else "(not an address)",
+                    "refused to sign an identity proof for an address that is not "
+                    "this server's. Only if someone set a satellite up with it (a "
+                    "name, a NAT or a port-forward that reaches this server) does it "
+                    "belong in TRUSTED_HOSTS; otherwise something between a satellite "
+                    "and this server may be relaying its questions, and it must not "
+                    "be listed. Settings, Rooms names it."
                 )
+                log.info("the address asked for: %s", shown(addr))
                 # And where an admin looks: Settings → Rooms says it too.
-                join_problems.addr_refused(addr)
+                join_problems.addr_refused(address(addr))
             block: dict[str, Any] = identity.public_document()
             block["challenge"] = challenge
             block["addr_refused"] = addr

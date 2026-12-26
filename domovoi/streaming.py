@@ -3728,7 +3728,13 @@ class StreamSession:
         if getattr(self, "token_authenticated", False) or link_history.is_known(
                 getattr(self.ws, "app", None), self.satellite_id):
             return self.satellite_id
+        log.info("the device not named above: %s", shown(self.satellite_id, 40))
         return "(a device this house doesn't know)"
+
+    async def _read_names(self) -> None:
+        """Before :meth:`_named` judges a name: the house's satellites, as of
+        now (just after a start they haven't been read yet). Never raises."""
+        await link_history.refresh_for(getattr(self.ws, "app", None), self.satellite_id)
 
     async def _await_hello(self) -> bool:
         """Block until the client's FIRST frame arrives and is an accepted
@@ -3766,6 +3772,7 @@ class StreamSession:
             # cancelled receive can never swallow a frame we then act on.
             ctrl = await asyncio.wait_for(_first_frame(), timeout)
         except asyncio.TimeoutError:
+            await self._read_names()
             log.warning(
                 "ws %s sent no hello within %.1fs; closing without "
                 "provisioning or registering the room",
@@ -3779,6 +3786,7 @@ class StreamSession:
             log.info("ws %s disconnected before hello", self.room_id)
             return False
         if ctrl.get("type") != "hello":
+            await self._read_names()
             log.warning("ws %s first frame was not hello; closing", self._named())
             log.info("ws first frame was %s", shown(ctrl.get("type"), 32))
             await self._safe_send_text({
@@ -4300,8 +4308,8 @@ class StreamSession:
         presented = raw.strip() if isinstance(raw, str) and raw.strip() else None
 
         async def _reject(reason_log: str) -> bool:
+            await self._read_names()
             log.warning("pairing: REFUSED room=%s — %s", self._named(), reason_log)
-            log.info("pairing: the refused room was %s", shown(self.satellite_id, 40))
             await self._safe_send_text(
                 {"type": "error", "reason": "pairing_rejected",
                  "message": "pairing rejected"}
@@ -4893,8 +4901,10 @@ class StreamSession:
             from domovoi.satellite_health import clean_notes
             self.settings_ignored = clean_notes(ctrl.get("settings_ignored"))
             if self.settings_ignored:
-                log.warning("hello: room=%s ignored settings: %s", self.room_id,
-                            "; ".join(self.settings_ignored))
+                # The device's own words: a warning only once it proved its key.
+                say = log.warning if self.token_authenticated else log.info
+                say("hello: room=%s ignored settings: %s", self.room_id,
+                    "; ".join(self.settings_ignored))
             if raw_board is not None and self.board is None:
                 log.warning(
                     "hello: room=%s sent a board that is not a short slug — ignored",

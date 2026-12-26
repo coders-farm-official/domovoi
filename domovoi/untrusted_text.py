@@ -11,9 +11,21 @@ Stdlib only; importable by both processes.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 MAX_SHOWN = 80
+
+
+_ADDRESS = re.compile(
+    r"(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.-]{1,63})(:[0-9]{1,5})?\Z")
+
+
+def address(value: Any) -> str:
+    """``value`` when it is shaped like a server's address (``host``,
+    ``host:port``, a bracketed IPv6), else a fixed word for it."""
+    text = str(value)
+    return text if _ADDRESS.match(text) else "(not an address)"
 
 
 def shown(value: Any, limit: int = MAX_SHOWN) -> str:

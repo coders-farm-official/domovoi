@@ -19,6 +19,10 @@ or tunnel on the PC connects from loopback but passes on the name the visitor
 used. The tray, the Mac app's helper and a browser at ``http://localhost`` or
 ``http://127.0.0.1`` send a loopback ``Host`` and no forwarding header.
 
+What this can't see: a proxy or tunnel on the PC that keeps the upstream's
+own loopback ``Host`` and adds no header at all (a bare nginx ``proxy_pass``
+to ``127.0.0.1``) looks like this PC (docs/SECURITY_PRIVACY.md).
+
 Every Windows account on the PC shares that loopback: the shared-PC trust
 boundary in docs/WINDOWS_HOST.md. A route that relies on this check alone
 must not do more than that boundary allows.

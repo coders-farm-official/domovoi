@@ -70,3 +70,28 @@ async def test_a_refused_host_is_not_in_a_warning(caplog) -> None:
         {"type": "http", "headers": [(b"host", b"call-555-0100.example.com")]}, never, send)
     assert sent[0]["status"] == 400
     assert "555-0100" not in caplog.text
+
+
+def test_an_address_is_only_kept_when_it_is_shaped_like_one() -> None:
+    for good in ("192.168.1.20:6370", "domovoi.local", "[fd00::1]:6370", "house.example.com:443"):
+        assert untrusted_text.address(good) == good
+    for bad in ("call 555 0100 now", "a" * 64, "x\ny", "http://h", ""):
+        assert untrusted_text.address(bad) == "(not an address)"
+
+
+async def test_an_oversized_body_is_one_line_that_names_nothing(caplog) -> None:
+    from domovoi.transport_guard import BodyLimitMiddleware
+
+    async def send(_message):
+        return None
+
+    async def never(*_a):
+        raise AssertionError
+
+    caplog.set_level(logging.WARNING)
+    for path in ("/call-555-0100-now", "/another-chosen-line"):
+        await BodyLimitMiddleware(never)(
+            {"type": "http", "method": "POST", "path": path,
+             "headers": [(b"content-length", b"999999999999")]}, never, send)
+    said = {r.getMessage() for r in caplog.records}
+    assert len(said) == 1 and "555" not in said.pop()
