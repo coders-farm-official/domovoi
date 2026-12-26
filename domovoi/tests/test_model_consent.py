@@ -513,7 +513,8 @@ async def test_any_body_is_held_whatever_its_fields(model_server) -> None:
                  {"model": CLOUD, "keep_alive": 0}):
         with pytest.raises(model_place.ModelWaiting):
             await model_place.judge_request(httpx.Request("POST", post, json=body))
-    with pytest.raises(model_place.ModelWaiting):
+    # A body that can't be read one way only isn't sent at all.
+    with pytest.raises(model_place.ModelUnchecked):
         await model_place.judge_request(httpx.Request("POST", post, content=b"not json"))
     # The listings, and asking about a model, carry nothing.
     for path in ("/api/tags", "/api/show", "/api/version", "/v1/models"):
