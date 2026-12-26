@@ -9,6 +9,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A room's music stream is no longer reachable over IPv6.** <!-- manual: none (a fix; nothing to do) -->
+  Each room's player streamed on every address of the server with no sign-in;
+  it now listens on IPv4 only. Nothing to do: the players are set up again by
+  themselves. A room that is playing during the update keeps its old setting
+  until its music next stops or has been paused for a minute; it is never cut
+  off for this. Anyone on your home Wi-Fi can still hear a room's stream.
+  Listening along needs the server's IPv4 address.
 * **Visitors from outside your home network now have to sign in or pair.** <!-- manual: guests -->
   This matters only if you put your own reverse proxy, tunnel or public
   address in front of Domovoi. If you didn't, nothing changes. Before, such a

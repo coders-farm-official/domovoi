@@ -27,7 +27,7 @@ _ENV_FILE = Path(__file__).resolve().parent / ".env"
 # dials the dual-stack NAME "localhost" tries ::1 first, and on Windows
 # that attempt times out (~2 s) instead of refusing. That is exactly how
 # the dashboard's 1.5 s now-playing read came back "stop" for a room
-# that was playing (F-046). The HTTP *stream* port is published on every
+# that was playing (F-046). The HTTP *stream* port is published on every IPv4
 # interface on purpose — the satellites fetch it over the LAN.
 MPD_CONTROL_BIND = "127.0.0.1"
 
