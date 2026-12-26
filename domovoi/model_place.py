@@ -275,6 +275,8 @@ def _listed(client: httpx.Client, url: str, headers: dict[str, str],
                        timeout=_time_left(deadline)) as answer:
         payload = _bounded_json(answer, deadline) if answer.status_code == 200 else None
     rows = payload.get("data") if isinstance(payload, dict) else payload
+    if rows is None and isinstance(payload, dict) and "data" in payload:
+        rows = []  # Ollama with no model pulled
     if not isinstance(rows, list):
         return None
     wanted = model.removesuffix(":latest").casefold()
@@ -680,10 +682,11 @@ def library_state(role: str, model: str | None = None) -> bool | None:
 
 
 def library_ok(role: str, model: str | None = None, *, wait: bool = True,
-               offering: bool = False) -> bool:
+               offering: bool = False, remembered: bool = False) -> bool:
     """Whether the library, scans and what is in them may go to ``role``'s
     model. Blocks on DNS, and with ``wait`` on Ollama."""
-    return placement(role, model, wait=wait, offering=offering) in (COMPUTER, HOME)
+    where = placement(role, model, wait=wait, offering=offering, remembered=remembered)
+    return where in (COMPUTER, HOME)
 
 
 INTERNET_OFF_LINE = (

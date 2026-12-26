@@ -2440,7 +2440,8 @@ def test_a_password_with_a_space_or_a_quote_is_not_logged() -> None:
 
     for written in ('http://u:pa ss@h:11434/x', 'http://u:pa"ss@h/x', "http://u:pa'ss@h"):
         assert "pa" not in log_privacy.scrub(written).split("@")[0].split("://")[1]
-    for untouched in ("see http://host:11434 and mail a@b.c", '"http://host:80" x@y'):
+    for untouched in ("see http://host:11434 and mail a@b.c", '"http://host:80" x@y',
+                      "GET http://nas:11434, then mail bob@example.com", "http://[::1]:11434 for a@b.com"):
         assert log_privacy.scrub(untouched) == untouched
 
 
@@ -2456,3 +2457,37 @@ def test_a_name_in_another_alphabet_is_one_address_however_it_is_written() -> No
 
     written = "http://b\u00fcro.lan:8080"
     assert model_place.address(written) == model_place.address(str(httpx.URL(written + "/api/chat")))
+
+
+@pytest.mark.parametrize(("status", "body", "expected"), [
+    (200, b'{"data": [{"id": "house:latest"}]}', True), (200, b'{"data": []}', False),
+    (200, b'{"data": null}', False), (200, b"<html>", None), (500, b"boom", None),
+])
+def test_what_a_listing_says_about_a_model(status, body, expected) -> None:
+    import httpx
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, stream=httpx.ByteStream(body)))
+    with httpx.Client(transport=transport) as client:
+        assert model_place._listed(client, "http://x/v1/models", {}, {}, time.monotonic() + 5, "house") is expected
+
+
+def test_offering_to_read_a_scan_does_not_wait_for_a_server_that_has_answered(monkeypatch) -> None:
+    from domovoi.scan_reader import ocr, runner
+
+    class _NoThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:11434")
+    monkeypatch.setattr(settings, "ollama_vision_model", "llava")
+    monkeypatch.setattr(model_place.threading, "Thread", _NoThread)
+    monkeypatch.setattr(ocr, "find", lambda: None)
+    asked: list[str] = []
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: asked.append(model))
+    model_place._said[("http://127.0.0.1:11434", "llava", "known")] = (time.monotonic() - 3600, False)
+    assert runner.can_read() and asked == []
+    assert not runner.vision_allowed()  # a page is only sent on a fresh answer

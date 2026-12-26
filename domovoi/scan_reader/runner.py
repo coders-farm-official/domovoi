@@ -174,25 +174,28 @@ class _Superseded(_Gone):
 OcrFn = Callable[..., Awaitable[ocr.PageOcr]]
 
 
-def vision_allowed() -> bool:
+def vision_allowed(*, remembered: bool = False) -> bool:
     """The picture model may be asked: AI features on and a vision model set."""
     # Without waiting: a voice turn asks this.
     return (not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
-            and model_place.library_ok("vision", wait=False, offering=True))
+            and model_place.library_ok("vision", wait=False, offering=True, remembered=remembered))
 
 
-def vision_pending(*, wait: bool = True) -> bool:
+def vision_pending(*, wait: bool = True, remembered: bool = False) -> bool:
     """Whether it isn't known yet where the picture model runs, so it can't
     be said whether pages may go to it. ``wait``: ask now (a thread's job)."""
     return (not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
-            and model_place.placement("vision", wait=wait, offering=not wait) is None)
+            and model_place.placement("vision", wait=wait, offering=not wait, remembered=remembered) is None)
 
 
 def can_read() -> bool:
     """This server can read a scan at all: tesseract installed, or the
     picture model available (or not yet known to be unavailable: the read
     waits for that). Voice offers to read only then."""
-    return ocr.find() is not None or vision_allowed() or vision_pending(wait=False)
+    # Only an offer: a server that has answered before isn't waited for, on
+    # the loop or in a thread. The read itself asks before a page is sent.
+    return (ocr.find() is not None or vision_allowed(remembered=True)
+            or vision_pending(wait=False, remembered=True))
 
 
 class ModelPending(Exception):

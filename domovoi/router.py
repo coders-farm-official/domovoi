@@ -877,7 +877,7 @@ async def _without_wake_phrases(args: Any) -> Any:
 
 #: The longest text a model on another server may put in one argument: it is
 #: stored and read aloud.
-_REMOTE_ARG_CHARS = 1000
+_REMOTE_ARG_CHARS = 4000
 
 
 def _capped(value: Any) -> Any:

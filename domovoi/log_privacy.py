@@ -135,7 +135,7 @@ _PATH_TOKEN_RE = re.compile(r"(?P<lead>/v1/room-media/)(?P<value>[^/?#\s\"']+)")
 # quote; digits straight after the colon are a port, not a password.
 _USERINFO_RE = re.compile(
     r"(?P<lead>\b[A-Za-z][A-Za-z0-9+.\-]*://)"
-    r"(?:[^/\s\"'?#]*@|[^/\s\"'?#:@]+:(?!\d{1,5}(?:[\s\"'/]|$))[^/?#\r\n]*@)"
+    r"(?:[^/\s\"'?#]*@|[^/\s\"'?#:@\[]+:(?!\d{1,5}(?:[\s\"'/,;:.)\]}>]|$))[^/?#\r\n]*@)"
 )
 
 
