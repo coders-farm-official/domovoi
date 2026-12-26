@@ -1021,12 +1021,39 @@ async def test_a_leave_that_overtakes_a_join_leaves_nothing(core, house, monkeyp
         return await real_name(device_id)
 
     monkeypatch.setattr(music_listeners, "device_name", _name_while_the_tab_closes)
-    _refused(await core.post(JOIN, json={"room_id": "garage", "device_id": PHONE}),
-             409, "not_listening")
+    await _join(core, "garage")
     assert music_listeners._listeners == {} and music_listeners._joining == {}
     # A join sent after a leave is not held back by it.
     monkeypatch.setattr(music_listeners, "device_name", real_name)
     await _join(core, "garage")
+
+
+async def test_a_leave_while_a_refused_move_is_written_down_stays_left(core, house,
+                                                                      monkeypatch) -> None:
+    await _playing(house, "garage")
+    await _playing(house, "dining_room", "mine.mp3")
+    await _join(core, "garage")
+    real_name = music_listeners.device_name
+    real_sync = music_listeners._sync
+
+    async def _name_while_the_room_stops(device_id):
+        await house.clients["dining_room"].stop()
+        return await real_name(device_id)
+
+    async def _sync_then_leave(ids):
+        ids = list(ids)
+        await real_sync(ids)
+        entry = music_listeners.get(PHONE)
+        if entry is not None and entry.host == "garage":
+            # The old entry is back; the tab closes during that write.
+            monkeypatch.setattr(music_listeners, "_sync", real_sync)
+            await music_listeners.leave(PHONE)
+
+    monkeypatch.setattr(music_listeners, "device_name", _name_while_the_room_stops)
+    monkeypatch.setattr(music_listeners, "_sync", _sync_then_leave)
+    _refused(await core.post(JOIN, json={"room_id": "dining_room", "device_id": PHONE}),
+             409, "nothing_playing")
+    assert music_listeners._listeners == {}
 
 
 @requires_db

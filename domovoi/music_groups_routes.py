@@ -367,8 +367,8 @@ async def listen_join(body: _ListenJoinBody, request: Request) -> dict[str, Any]
     (music_listeners.not_the_caller), 404 ``no_such_room``, 409 ``no_player`` (the room never
     connected), 409 ``nothing_playing`` (its player isn't playing or
     paused), 409 ``too_many_listeners`` (MAX_LISTENERS phones listen
-    already), 409 ``not_listening`` (a leave from this phone overtook the
-    join)."""
+    already). A leave from this phone that arrives while the join is being
+    answered wins, as if it had arrived just after."""
     device_id = _device_id(body.device_id)
     with music_listeners.joining(device_id) as pending:
         return await _join_listener(body, request, device_id, pending)
@@ -400,8 +400,6 @@ async def _join_listener(
     # phones may have joined while the name was read.
     if music_listeners.full_for(device_id):
         raise _refuse(409, *_TOO_MANY)
-    if pending.left:
-        raise _refuse(409, "not_listening", "This phone isn't listening along.")
     before = music_listeners.get(device_id)
     was_live = before is not None and before.live
     entry = await music_listeners.join(device_id, host, room_id=room_id, label=room.label,
@@ -418,17 +416,18 @@ async def _join_listener(
         if entry.host == heard:
             break
     if not entry.live or state == "stop":
-        # (Not if it left, or joined again, while the player was read.)
-        ours = music_listeners.get(device_id) is entry
-        await music_listeners.forget(device_id, entry)
         # A refused move leaves the phone listening where it was (or, if
-        # that music stopped meanwhile, its next heartbeat says so).
-        if ours and was_live:
-            await music_listeners.restore(before)
+        # that music stopped meanwhile, its next heartbeat says so). Not if
+        # it left, or joined again, while the player was read.
+        await music_listeners.undo(entry, before if was_live else None)
         raise _refuse(409, "nothing_playing", f"Nothing is playing in {where}.")
     if state not in ("play", "pause"):
         state = entry.state
     music_listeners.settle(entry)
+    if pending.left:
+        # A leave overtook this join (a tab closing). The answer is the
+        # usual one, so no app shows a new message; nothing is kept.
+        await music_listeners.forget(device_id, entry)
     return _listen_answer(request, entry, state)
 
 

@@ -129,7 +129,7 @@ class Listener:
 class PendingJoin:
     """A join the house is still answering."""
 
-    #: A leave arrived after it: the join adds nothing.
+    #: A leave arrived after it: the join keeps no entry.
     left: bool = False
 
 
@@ -459,11 +459,19 @@ async def leave(device_id: str) -> Listener | None:
     return entry
 
 
-async def restore(entry: Listener) -> None:
-    """Put back the entry a refused move replaced, unless a later join took
-    its place."""
-    if _listeners.setdefault(entry.device_id, entry) is entry:
-        await _sync([entry.device_id])
+async def undo(entry: Listener, previous: Listener | None) -> None:
+    """Take back the join that made ``entry``, being refused: ``previous``
+    (the entry it replaced, when the phone was listening) goes back, with
+    whatever stop or hand-off reached it meanwhile. One swap with nothing
+    awaited inside it, so no leave, stop or hand-off falls between. A leave
+    or a later join that already took ``entry``'s place stays."""
+    if _listeners.get(entry.device_id) is not entry:
+        return
+    if previous is None:
+        del _listeners[entry.device_id]
+    else:
+        _listeners[entry.device_id] = previous
+    await _sync([entry.device_id])
 
 
 def settle(entry: Listener) -> None:
@@ -645,9 +653,9 @@ __all__ = [
     "not_the_caller",
     "note_stopped",
     "reset",
-    "restore",
     "room_name",
     "settle",
+    "undo",
     "upkeep",
     "valid_device_id",
 ]
