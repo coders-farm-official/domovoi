@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android: away chat and calls now say clearly where the connection stands** <!-- manual: chat, talk -->
+  (next Android app release). Instead of one small grey line there is a moving
+  picture of the cat, a badge, a headline and what happens next: connecting,
+  the house getting ready, waiting, restarting, can't reach (with **Try now**
+  and **What can I do?**), turned off, and for calls: ringing, connecting, in a
+  call, and why a call didn't go through (with **Try again** and **Send a
+  message** where they help). The header's green or red dot is now a mark with
+  its own shape and words. The picture holds still when the phone is set to
+  remove animations.
+
 * **Android: a long document's summary no longer risks being read twice at <!-- manual: none (a timing fix; nothing to do or see) -->
   once when Chat opens** (next Android app release). Its progress card also
   no longer says "paused" while a part is being read.

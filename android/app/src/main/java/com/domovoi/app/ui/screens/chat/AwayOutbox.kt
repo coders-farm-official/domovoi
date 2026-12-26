@@ -1,6 +1,5 @@
 package com.domovoi.app.ui.screens.chat
 
-import com.domovoi.app.away.AwayText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -71,10 +70,6 @@ internal fun <T> awayRemovePlaceholderAfter(list: MutableList<T>, item: T, isPla
     val i = list.indexOf(item)
     if (i >= 0 && i + 1 < list.size && isPlaceholder(list[i + 1])) list.removeAt(i + 1)
 }
-
-/** The line shown at the top of the chat while [waiting] messages can't reach
- *  the house yet; null when none is waiting. */
-internal fun awayReconnectingLine(waiting: Int): String? = if (waiting > 0) AwayText.RECONNECTING else null
 
 /**
  * A first-in, first-out queue of away sends. [attempt] makes one try of an

@@ -1,13 +1,26 @@
 package com.domovoi.app.calls
 
 import android.Manifest
+import com.domovoi.app.ui.stage.cantCallView
+import com.domovoi.app.ui.stage.StatusChip
+import com.domovoi.app.ui.stage.StageTone
+import com.domovoi.app.ui.stage.StageSize
+import com.domovoi.app.ui.stage.StageBadge
+import com.domovoi.app.ui.stage.HouseStage
+import com.domovoi.app.R
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,7 +28,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -53,8 +65,8 @@ import kotlinx.coroutines.awaitCancellation
 /** While this is on screen, the app's own away listen is wanted
  *  ([CallsController.setAwayWatch]). */
 @Composable
-internal fun AwayCallWatch() {
-    val calls = LocalApp.current.calls
+internal fun AwayCallWatch(calls: CallsController = LocalApp.current.calls) {
+    // [calls] is passed by the call screen, whose window provides no LocalApp.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(calls, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -68,17 +80,19 @@ internal fun AwayCallWatch() {
     }
 }
 
-/** What the header's dot says to a screen reader. */
-internal fun reachWords(reach: AwayReach): String = when (reach) {
-    AwayReach.Reachable -> "your house can be reached"
-    AwayReach.Unreachable -> "your house can't be reached"
-    else -> "checking your house"
+/** The header's badge for what is known of the house: its shape, colour and
+ *  words. Null: nothing is being looked for, so nothing is claimed. */
+internal fun reachBadge(reach: AwayReach): Triple<StageBadge, StageTone, Int>? = when (reach) {
+    AwayReach.Reachable -> Triple(StageBadge.Check, StageTone.Ok, R.string.stage_reach_home)
+    AwayReach.Unreachable -> Triple(StageBadge.Warn, StageTone.Bad, R.string.stage_reach_cant)
+    AwayReach.Checking -> Triple(StageBadge.Spin, StageTone.Wait, R.string.stage_reach_checking)
+    AwayReach.Unknown -> null
 }
 
 /**
- * The header's Call button, away from home: always there, with a dot that is
- * green when the house can be reached and red when it can't. A tap picks a
- * room, or says in one sentence why it can't call.
+ * The header's Call button, away from home: always there, with a badge
+ * beside it (a shape, and words where there is room) for whether the house
+ * can be reached. A tap picks a room, or says why it can't call.
  */
 @Composable
 internal fun AwayCallButton() {
@@ -102,6 +116,15 @@ internal fun AwayCallButton() {
         if (room != null && granted) place(room) else if (room != null) toast(CALL_NEEDS_MIC)
     }
 
+    val wordsFit = LocalConfiguration.current.screenWidthDp >= 420 && LocalDensity.current.fontScale <= 1.3f
+    reachBadge(house.reach)?.let { (badge, tone, words) ->
+        val said = stringResource(words)
+        StatusChip(
+            badge, tone, said.takeIf { wordsFit },
+            Modifier.clearAndSetSemantics { contentDescription = said },
+        )
+        Spacer(Modifier.width(6.dp))
+    }
     Row(
         Modifier
             .heightIn(min = 40.dp)
@@ -116,30 +139,25 @@ internal fun AwayCallButton() {
     ) {
         Icon(Icons.Filled.Call, contentDescription = null, tint = Domovoi.colors.brand, modifier = Modifier.size(14.dp))
         Text("Call", style = MaterialTheme.typography.labelMedium, color = Domovoi.colors.fg)
-        Box(
-            Modifier
-                .size(9.dp)
-                .background(
-                    when (house.reach) {
-                        AwayReach.Reachable -> Domovoi.colors.ok
-                        AwayReach.Unreachable -> Domovoi.colors.err
-                        else -> Domovoi.colors.fgFaint
-                    },
-                    CircleShape,
-                )
-                .semantics { contentDescription = reachWords(house.reach) },
-        )
     }
 
     if (open) {
         // Read again as the link's news arrives.
         val why = remember(house, ready) { calls.whyNotCall() }
+        val title: (@Composable () -> Unit)? = if (why == null) {
+            { Text("Call a room") }
+        } else {
+            null
+        }
         AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text(if (why == null) "Call a room" else "Can't call yet") },
+            title = title,
             text = {
                 if (why != null) {
-                    Text(why)
+                    // Can't call: why, on the house stage (ui/stage/).
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        HouseStage(cantCallView(why), StageSize.Full, actions = emptyList(), paper = AlertDialogDefaults.containerColor)
+                    }
                 } else {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         calls.awayRooms().forEach { room ->

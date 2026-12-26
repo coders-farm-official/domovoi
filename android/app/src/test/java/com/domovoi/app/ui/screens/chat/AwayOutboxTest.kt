@@ -1,6 +1,5 @@
 package com.domovoi.app.ui.screens.chat
 
-import com.domovoi.app.away.AwayLink
 import com.domovoi.app.away.AwayText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -8,7 +7,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -33,7 +31,6 @@ class AwayOutboxTest {
         val storedOrder = mutableListOf<String>()
         val gaveUp = mutableListOf<String>()
         val waitingDuringPause = mutableListOf<Int>()
-        val lineDuringPause = mutableListOf<String?>()
         var onPause: (Int) -> Unit = {}
         private val refusing = refuse
         val outbox: AwayOutbox<Msg> = AwayOutbox(
@@ -55,7 +52,6 @@ class AwayOutboxTest {
             pause = {
                 pauses.add(it)
                 waitingDuringPause.add(outbox.waiting.value)
-                lineDuringPause.add(awayReconnectingLine(outbox.waiting.value))
                 onPause(pauses.size)
                 clock += it
                 yield()
@@ -89,10 +85,8 @@ class AwayOutboxTest {
         settle { h.outbox.waiting.value == 0 }
         assertEquals(listOf("a"), h.gaveUp)
         assertTrue("nothing stored", h.stored.isEmpty())
-        // The line was up for the whole wait, and is gone after it.
-        assertTrue(h.lineDuringPause.isNotEmpty())
-        assertTrue(h.lineDuringPause.all { it == AwayText.RECONNECTING })
-        assertNull(awayReconnectingLine(h.outbox.waiting.value))
+        // Nothing is counted as waiting after it.
+        assertEquals(0, h.outbox.waiting.value)
         // 2, 4, 8, 16, then 30 s steps; the last one is cut to what is left of the 300 s.
         assertEquals(listOf(2_000L, 4_000L, 8_000L, 16_000L), h.pauses.take(4))
         assertTrue(h.pauses.drop(4).dropLast(1).all { it == 30_000L })
@@ -281,22 +275,14 @@ class AwayOutboxTest {
         assertTrue(src.contains("awayNotSentHeadline(e)"))
     }
 
-    @Test fun theRetryDelaysAndTheLine() {
+    @Test fun theRetryDelays() {
         assertEquals(300L, AWAY_RETRY_WINDOW_SECONDS)
         assertEquals(listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L), (0..5).map { awayRetryDelayMs(it, 0.5, 300_000) })
         // Jitter moves it within 20% either way, and never past what is left.
         assertEquals(1_600L, awayRetryDelayMs(0, 0.0, 300_000))
         assertEquals(2_400L, awayRetryDelayMs(0, 1.0, 300_000))
         assertEquals(7_000L, awayRetryDelayMs(5, 1.0, 7_000))
-        assertEquals("Your house is reconnecting. This can take a few minutes after it restarts.", AwayText.RECONNECTING)
-        assertEquals(AwayText.RECONNECTING, awayReconnectingLine(1))
-        assertNull(awayReconnectingLine(0))
         assertEquals("Sending…", AwayText.SENDING)
-        // At the top of the chat it takes the link's own lines' place, and is gone after.
-        assertEquals(AwayText.RECONNECTING, awayTopLine(AwayLink.Failed(AwayText.UNREACHABLE), null, failedUnderMessage = false, reconnecting = true))
-        assertEquals(AwayText.RECONNECTING, awayTopLine(AwayLink.Connecting(), null, failedUnderMessage = false, reconnecting = true))
-        assertEquals(AwayText.UNREACHABLE, awayTopLine(AwayLink.Failed(AwayText.UNREACHABLE), null, failedUnderMessage = false, reconnecting = false))
-        assertFalse(awayTopLine(AwayLink.Connected, null, false, reconnecting = false) != null)
     }
 
     @Test fun theChatSendsEveryTryWithTheMessagesOwnClientId() {

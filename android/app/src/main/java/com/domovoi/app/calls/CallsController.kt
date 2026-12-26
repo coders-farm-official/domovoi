@@ -408,9 +408,16 @@ class CallsController(
             return AwayCallText.REASONS.getValue("busy")
         }
         // The service, for the microphone while the person leaves the app.
+        lastCalled = serverKey() to CallRoom(roomId, room)
         ensureRunning()
         return null
     }
+
+    @Volatile private var lastCalled: Pair<String, CallRoom>? = null
+
+    /** The room this phone last called from away on this house, for the call
+     *  screen's "Try again"; null on another house. */
+    fun lastCalledRoom(): CallRoom? = lastCalled?.takeIf { norm(it.first) == norm(serverKey()) }?.second
 
     /** How many screens want it (the header and Chat can both). */
     private val watchers = MutableStateFlow(0)
