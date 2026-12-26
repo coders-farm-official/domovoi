@@ -188,8 +188,8 @@ async def _call(method: str, path: str = "/thing", peer: str = PUBLIC_V4, **kw):
 
 
 def _refused(r) -> bool:
-    return r.status_code == 401 and r.json() == {
-        "detail": outside_gate.MESSAGE, "code": "outside_home"}
+    detail = outside_gate.TOKEN_MESSAGE if r.request.headers.get(HEADER) else outside_gate.MESSAGE
+    return r.status_code == 401 and r.json() == {"detail": detail, "code": "outside_home"}
 
 
 # credential -> (may read, may write)
@@ -240,6 +240,26 @@ async def test_media_cookie_reads_only(monkeypatch) -> None:
     monkeypatch.setattr(admin_auth, "media_cookie_passes", good)
     assert (await _call("GET", headers={"Cookie": "m=1"})).status_code == 200
     assert _refused(await _call("POST", headers={"Cookie": "m=1"}))
+
+
+async def test_a_refused_token_is_told_in_the_words_the_apps_read(monkeypatch) -> None:
+    install_fake_db(monkeypatch, admin=True, device_token=DEVICE)
+    r = await _call("GET", headers={HEADER: "rotated"})
+    assert r.json() == {"detail": "X-Device-Token or admin session required",
+                        "code": "outside_home"}
+
+
+def test_an_origin_that_is_no_address_is_not_the_dashboard(monkeypatch) -> None:
+    install_fake_db(monkeypatch, admin=True, sessions={ADMIN}, device_token=DEVICE)
+
+    def origin_ok(conn) -> bool:
+        raise ValueError("Invalid IPv6 URL")
+
+    client = TestClient(_gated(origin_ok=origin_ok), client=(PUBLIC_V4, 5000),
+                        cookies={COOKIE: ADMIN})
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/sock"):
+            pass
 
 
 async def test_nothing_before_setup(monkeypatch) -> None:

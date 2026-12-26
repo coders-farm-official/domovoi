@@ -45,6 +45,10 @@ tunnel or public address in front of it, a visitor from outside is not a
 guest: the dashboard (port 6369) gives them nothing until they are paired or
 signed in (`domovoi/outside_gate.py`).
 
+A caller who sent a household token that isn't taken is answered in the
+device tier's own words (`X-Device-Token or admin session required`, with the
+same code), so a phone app asks to be paired again.
+
 **Who counts as outside.** The connection's address, and every address a
 forwarding header names (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`,
 `CF-Connecting-IP`, `True-Client-IP`), must all be home addresses. **Your
