@@ -30,7 +30,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   that heard the wake word takes over, and nothing from the muted one is
   used. For this, a second device in the room (or a linked room) may keep
   listening to the end of your command; its copy is dropped unless it's
-  needed. A drop-in or call is never started for a command you muted out of.
+  needed. A drop-in, call, chat or letter is never started for a command you muted
+  out of.
   No "Upgrade satellite" or app update needed.
 * **Voice ID no longer learns from another room's microphone.** When the <!-- manual: people, rooms -->
   best microphone for a command is in a linked room, Domovoi still tells who

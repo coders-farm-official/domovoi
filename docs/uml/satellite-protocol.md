@@ -395,8 +395,9 @@ when the reason is `"vad_silence_after_speech"` or `"max_record_seconds"`;
 otherwise, or with no such device, it ends with no answer. Nothing of the
 muted device is used. The answer is still the owner's (its session, its
 room), so the owner may receive a `response_start` after its cancel, with
-`expect_followup` false. A passed-on command starts no drop-in or call (the
-muted microphone would be the one in it), and a call that pairs the owner
+`expect_followup` false. A passed-on command starts no drop-in, call, chat
+or letter, asks for no follow-up and ends a chat already on (the muted
+microphone would be the one in it), and a call that pairs the owner
 while the turn still waits drops it. Mute is per device; there is no room-wide
 mute.
 Reason `"call"` never passes a turn on. No device change is needed.
