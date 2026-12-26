@@ -53,7 +53,8 @@ public enum AudioStream {
     /// and `/api/audiobooks/{id}/audio`.
     public static func isGated(_ path: String) -> Bool {
         guard path.hasPrefix("/") else { return false }
-        let bare = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        let noFragment = path.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        let bare = noFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
         let parts = bare.split(separator: "/", omittingEmptySubsequences: false)
         // ["", "api", family, ..., "audio"]
         guard parts.count >= 5, parts[0].isEmpty, parts[1] == "api", parts.last == "audio" else { return false }
@@ -70,7 +71,8 @@ public enum AudioStream {
     /// active server, with `?device_token=` (or `&`) added **only** for one of
     /// the three gated routes **and** only when the phone has a token the
     /// request path would send to that server now; anything else — a phone
-    /// song's own URI, a station's URL — exactly as given.
+    /// song's own URI, a station's URL — exactly as given. The token goes
+    /// before a `#fragment` when there is one, never into it.
     public static func url(for pathOrURI: String, client: DomovoiClient) -> URL? {
         guard pathOrURI.hasPrefix("/") else { return URL(string: pathOrURI) }
         guard let bare = URL(string: client.absolute(pathOrURI)) else { return nil }
@@ -78,8 +80,29 @@ public enum AudioStream {
               let token = try? client.tokenForDownload(bare),
               !token.isEmpty
         else { return bare }
-        let joiner = pathOrURI.contains("?") ? "&" : "?"
-        return URL(string: bare.absoluteString + joiner + "device_token=" + VideoPath.esc(token)) ?? bare
+        let whole = bare.absoluteString
+        let cut = whole.firstIndex(of: "#") ?? whole.endIndex
+        let head = whole[..<cut], tail = whole[cut...]
+        let joiner = head.contains("?") ? "&" : "?"
+        return URL(string: head + joiner + "device_token=" + VideoPath.esc(token) + tail) ?? bare
+    }
+
+    /// Whether `pathOrURI` is a gated route the phone has no token for **only
+    /// because the identity gate has not proved the server** (the phone is
+    /// paired and a proof would let one through). The player takes the proof
+    /// when this is true (``PlayerModel``).
+    static func needsProof(_ pathOrURI: String, client: DomovoiClient) -> Bool {
+        guard isGated(pathOrURI), client.deviceToken != nil,
+              let bare = URL(string: client.absolute(pathOrURI)) else { return false }
+        do { _ = try client.tokenForDownload(bare); return false }
+        catch DomovoiError.identityHeld { return true }
+        catch { return false }
+    }
+
+    /// Whether ``url(for:client:)`` would put a token in `pathOrURI` now.
+    static func hasToken(_ pathOrURI: String, client: DomovoiClient) -> Bool {
+        guard isGated(pathOrURI), let bare = URL(string: client.absolute(pathOrURI)) else { return false }
+        return ((try? client.tokenForDownload(bare)) ?? nil) != nil
     }
 
     /// `text` with every `device_token=` value blanked: for a URL, an error's

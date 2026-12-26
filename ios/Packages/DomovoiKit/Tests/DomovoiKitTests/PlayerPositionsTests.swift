@@ -330,10 +330,10 @@ final class PlayerPositionsTests: XCTestCase {
     func testPausingASongFlushesNothing() async {
         let h = PlayerHarness()
         h.model.play([PlayerSeed.transmission])
-        let before = PlayerHouse.paths.count
+        let before = PlayerHouse.pathsButHealth.count
         h.model.pause()
         for _ in 0..<50 { await Task.yield() }
-        XCTAssertEqual(PlayerHouse.paths.count, before, "a song does not resume, so it has no place to save")
+        XCTAssertEqual(PlayerHouse.pathsButHealth.count, before, "a song does not resume, so it has no place to save")
     }
 
     func testTheTenSecondTickerFlushesWhilePlaying() async {
@@ -358,10 +358,10 @@ final class PlayerPositionsTests: XCTestCase {
         let h = PlayerHarness()
         h.model.play([PlayerSeed.episode])
         h.engine.status = .readyToPlay
-        let before = PlayerHouse.paths.count
+        let before = PlayerHouse.pathsButHealth.count
         for _ in 0..<60 { h.model.tickForTests() }
         for _ in 0..<50 { await Task.yield() }
-        XCTAssertEqual(PlayerHouse.paths.count, before, "nothing is playing, so nothing moved")
+        XCTAssertEqual(PlayerHouse.pathsButHealth.count, before, "nothing is playing, so nothing moved")
     }
 
     func testBackgroundingFlushesThePlace() async {

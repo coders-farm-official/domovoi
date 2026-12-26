@@ -588,6 +588,7 @@ public final class PlayerModel {
         engine.play()
         isPlaying = true
         refreshNowPlaying()
+        proofThenRebuild()
         return left
     }
 
@@ -1020,6 +1021,42 @@ public final class PlayerModel {
         engine.play()
         isPlaying = true
         refreshNowPlaying()
+        proofThenRebuild()
+    }
+
+    /// The task that takes the server's proof after a play that found none.
+    private var proofRebuild: Task<Void, Never>?
+
+    /// A cold identity gate (nothing proved on this network yet, or the
+    /// proof ran out) leaves an audio address with **no token**
+    /// (``AudioStream``), which a house behind its own proxy answers with a
+    /// 401 and the player with silence. The play entries are synchronous, so
+    /// the proof is taken right after them: only when the current item has a
+    /// gated address, the phone is paired and the gate says no (a warm gate
+    /// costs nothing), then the engine is handed the same place again with
+    /// the token in. ``DomovoiClient/prepareIdentity(forAddress:wsUpgrade:)``
+    /// has its own time bound; a proof that fails, or a token that is still
+    /// not allowed (a wait, room mode), leaves the bare addresses as they are.
+    private func proofThenRebuild() {
+        proofRebuild?.cancel()
+        proofRebuild = nil
+        guard let item = current, client.deviceToken != nil else { return }
+        let paths = item.parts.count > 1 ? item.parts.map(\.src) : [item.src]
+        guard paths.contains(where: { AudioStream.needsProof($0, client: client) }) else { return }
+        let stamp = (item.uid, index, partIndex, playHereGen)
+        let address = client.baseURL
+        let house = self.client
+        // Weak across the await: the wait must not keep a model (and what it
+        // holds) alive past the screen that owns it.
+        proofRebuild = Task { [weak self] in
+            await house.prepareIdentity(forAddress: address, wsUpgrade: false)
+            guard let self, !Task.isCancelled,
+                  let now = self.current,
+                  (now.uid, self.index, self.partIndex, self.playHereGen) == stamp,
+                  paths.contains(where: { AudioStream.hasToken($0, client: self.client) })
+            else { return }
+            self.rebuildEngine(offsetSec: self.engine.currentTimeSec, keepPlaying: true)
+        }
     }
 
     private func advanceItem() {
@@ -1458,6 +1495,10 @@ public final class PlayerModel {
             // for the plugin rule — anything but a station): it plays on.
             queue = plan.kept
             index = plan.keptIndex
+            // The engine still holds the removed entries behind it, with the
+            // old house's `device_token` in their addresses (``AudioStream``):
+            // they would play when this one ends. Hand it what is left.
+            rebuildEngine(offsetSec: engine.currentTimeSec, keepPlaying: true)
         }
         refreshNowPlaying()
     }

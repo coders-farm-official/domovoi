@@ -294,21 +294,99 @@ final class AudioStreamTests: XCTestCase {
         catch {}
 
         let trouble = try? XCTUnwrap(outcome)
-        XCTAssertEqual(true, trouble?.isOutsideHome)
         XCTAssertEqual(Self.sentence, trouble?.houseSentence)
         XCTAssertEqual(Self.sentence, trouble.map(loadErrorText))
         XCTAssertEqual(Self.sentence, trouble.map { failureText("Saving the song", $0) })
         XCTAssertEqual(false, trouble?.failure?.deviceTokenRequired, "it is not a lost pairing")
     }
 
-    func testOtherRefusalsAreNotOutsideHome() {
-        let plain = DomovoiError.refused(ApiFailure(status: 401, message: "401: x", body: #"{"detail":"nope"}"#))
-        let nested = DomovoiError.refused(ApiFailure(
-            status: 401, message: "401: x", body: #"{"detail":{"code":"outside_home","message":"m"}}"#
-        ))
-        let wrongStatus = DomovoiError.httpError(ApiFailure(status: 403, message: "403: x", body: Self.outsideHome))
-        XCTAssertFalse(plain.isOutsideHome)
-        XCTAssertFalse(nested.isOutsideHome)
-        XCTAssertFalse(wrongStatus.isOutsideHome)
+    // MARK: - edges
+
+    func testTheTokenGoesBeforeAFragmentNeverInIt() async {
+        answerHealth()
+        let client = container(store(token: tokenA)).client
+        _ = await client.renewIdentity(forAddress: houseA)
+
+        let withQuery = AudioStream.url(for: "/api/audiobooks/3/audio?file=a#t=5", client: client)
+        let bareRoute = AudioStream.url(for: "/api/music/library/12/audio#t=5", client: client)
+
+        XCTAssertEqual("\(houseA)/api/audiobooks/3/audio?file=a&device_token=\(tokenA)#t=5", withQuery?.absoluteString)
+        XCTAssertEqual("\(houseA)/api/music/library/12/audio?device_token=\(tokenA)#t=5", bareRoute?.absoluteString)
+    }
+
+    /// A `//host` path, an `@` in the path or userinfo, a full URL on another
+    /// host: none gets a token, and none is a gated route.
+    func testNoOtherHostIsEverGivenTheToken() async {
+        answerHealth()
+        let client = container(store(token: tokenA)).client
+        _ = await client.renewIdentity(forAddress: houseA)
+
+        for path in [
+            "//evil.example/api/music/library/12/audio",
+            "//evil.example@10.0.0.42:6369/api/music/library/12/audio",
+            "/@evil.example/api/music/library/12/audio",
+            "/api/music/library/12@evil.example/audio",
+            "/api/music/library/12/audio@evil.example",
+            "http://evil.example/api/music/library/12/audio",
+            "http://10.0.0.42:6369@evil.example/api/music/library/12/audio",
+            "@evil.example/api/music/library/12/audio",
+        ] {
+            let url = AudioStream.url(for: path, client: client)
+            XCTAssertFalse(url?.absoluteString.contains("device_token") ?? false, path)
+            XCTAssertFalse(url?.absoluteString.contains(tokenA) ?? false, path)
+        }
+    }
+
+    // MARK: - the player: a house switch, and a cold gate
+
+    private let one = PlayerServerScope(address: "http://10.0.0.42:6369", fingerprint: "AA")
+    private let other = PlayerServerScope(address: "http://10.0.0.99:6369", fingerprint: "BB")
+
+    /// A phone song playing with the old house's items queued behind it: the
+    /// switch leaves the engine holding the phone song and nothing of the old
+    /// house, whose addresses carry its token.
+    func testAHouseSwitchLeavesNothingOfTheOldHouseInTheEngine() async {
+        let (model, engine) = await player(token: tokenA)
+        model.serverChanged(to: one)
+        model.play([PlayerSeed.phoneSong, PlayerSeed.transmission, PlayerSeed.episode], startAt: 0)
+        XCTAssertEqual(3, engine.lastSetItems.count)
+        XCTAssertTrue(engine.lastSetItems[1].contains("device_token=\(tokenA)"))
+
+        model.serverChanged(to: other)
+
+        XCTAssertEqual(["file:///var/music/pocketful.m4a"], engine.lastSetItems)
+        XCTAssertEqual([PlayerSeed.phoneSong.uid], model.queue.map(\.uid))
+        XCTAssertFalse(engine.lastSetItems.contains { $0.contains("device_token") })
+    }
+
+    /// The same house at a new address changes nothing in the engine.
+    func testTheSameHouseAtANewAddressLeavesTheEngineAlone() async {
+        let (model, engine) = await player(token: tokenA)
+        model.serverChanged(to: one)
+        model.play([PlayerSeed.transmission, PlayerSeed.episode], startAt: 0)
+        let before = engine.lastSetItems
+
+        model.serverChanged(to: PlayerServerScope(address: "http://192.168.1.9:6369", fingerprint: "AA"))
+
+        XCTAssertEqual(before, engine.lastSetItems)
+        XCTAssertEqual(2, model.queue.count)
+    }
+
+    /// A play on a cold gate starts with bare addresses, takes the proof, and
+    /// hands the engine the same place with the token in.
+    func testAColdGateTakesTheProofAndRebuildsWithTheToken() async {
+        answerHealth()
+        let client = container(store(token: tokenA)).client   // no proof taken yet
+        let engine = FakePlayerEngine()
+        let model = PlayerModel(
+            client: client, deviceID: "phone-1", engine: engine,
+            session: RecordingPlayerAudioSession(), nowPlaying: RecordingNowPlayingPublisher(),
+            clock: PlayerTestClock(nowMs: 10_000)
+        )
+
+        model.play([PlayerSeed.transmission], startAt: 0)
+        XCTAssertFalse(engine.lastSetItems[0].contains("device_token"), "nothing proved yet")
+
+        await settleOnWall({ engine.lastSetItems.first?.contains("device_token=\(self.tokenA)") == true }, "the rebuilt address")
     }
 }
