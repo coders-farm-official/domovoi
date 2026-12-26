@@ -134,9 +134,11 @@ class CallsController(
                     forHouse.reset {
                         // A ring the old house got in while this ran goes too.
                         silenceAwayRing()
-                        _awayHouse.value = AwayHouse()
-                        _awayCallsReady.value = false
                     }
+                    // What is known of the house (reach, the Call buttons) is
+                    // reset by [watchLoop] alone, before it starts the new
+                    // house's listen. A second reset here could land after
+                    // that listen had spoken and leave "still reaching".
                     _status.value = null
                     ensureRunning()
                 }

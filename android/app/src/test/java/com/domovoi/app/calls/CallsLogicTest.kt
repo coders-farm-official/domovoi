@@ -189,4 +189,20 @@ class CallsLogicTest {
             assertTrue(it, at in 0 until init)
         }
     }
+
+    /** A switch is seen by two collectors. Only the one that starts the new
+     *  house's listen may reset what is known of the house, and before it
+     *  starts it: the other could land after the listen has spoken. */
+    @Test fun onlyTheWatchLoopResetsWhatIsKnownAndBeforeItListens() {
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        val switch = source.substringAfter("prefs.serverUrl.collect { now ->").substringBefore("ensureRunning()")
+        assertTrue("stopAwayLink()" in switch)
+        assertFalse("_awayHouse.value" in switch)
+        assertFalse("_awayCallsReady.value" in switch)
+        val watch = source.substringAfter("private suspend fun watchLoop()").substringBefore("private suspend fun listenInApp(")
+        val reset = watch.indexOf("awayHouseFor(seenServer, house, _awayHouse.value)")
+        assertTrue(reset >= 0)
+        assertTrue(reset < watch.indexOf("job = scope.launch { listenInApp("))
+    }
 }
