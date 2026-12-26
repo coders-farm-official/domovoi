@@ -2624,6 +2624,8 @@ class StreamSession:
         # The reply task of a turn passed on from this muted device, while it
         # still waits for the other device's audio.
         self._passed_task: asyncio.Task | None = None
+        # The running turn has reached routing (or chat): it may have acted.
+        self._turn_acted = False
         # The device said it was muted, and no wake word has been heard since:
         # nothing that listens without one may go on or start.
         self._mute_heard = False
@@ -4982,6 +4984,9 @@ class StreamSession:
             return
         if t == "wake_claim":
             self._mute_heard = False
+            # A device claims only once its earlier stream is over: what
+            # comes now is new (frames arrive in order).
+            self._call_swallow_until = 0.0
             # One turn per wake word (1.5.0): answered at once. A device
             # that never declared the ability is ignored quietly (an
             # `error` would end its turn).
@@ -5019,6 +5024,7 @@ class StreamSession:
             # Frames arrive in order: nothing older can follow this.
             self._cancelled_tail_bytes = 0
             self._tail_until = 0.0
+            self._call_swallow_until = 0.0
             self._hang_up_only = False
             self._dup_capture = False
             self._dropped_followup_utt = None
@@ -7174,6 +7180,8 @@ class StreamSession:
                 # falsey and we fall straight through to the normal route() path,
                 # so the only added cost on a command turn is one cheap
                 # session-context read.
+                # From here a command may be carried out, answered or not.
+                self._turn_acted = True
                 if self.session_id is not None:
                     async with session_scope() as s:
                         chat_ctx = await SessionRepository(s).get_context(
@@ -11090,13 +11098,17 @@ class StreamSession:
             )
         )
         said_before = self._audio_sent_sec
+        self._turn_acted = False
 
         def over(task: asyncio.Task, h: "wake_claims.Handover" = handover) -> None:
             h.close()
-            # Cancelled before anything was said (a call took the device, a
-            # new wake): never answered, so it no longer counts as answered.
-            # The turn catches its own cancel, hence `cancelling()`.
-            if (task.cancelled() or task.cancelling()) and self._audio_sent_sec == said_before:
+            # Cancelled before it did or said anything (a call took the
+            # device, a new wake): never answered, so it no longer counts as
+            # answered. Once routed it still counts, or a late start would
+            # run the command again. The turn catches its own cancel, hence
+            # `cancelling()`.
+            if ((task.cancelled() or task.cancelling()) and not self._turn_acted
+                    and self._audio_sent_sec == said_before):
                 self._turn_discarded(h.turn.id)
 
         self._response_task.add_done_callback(over)

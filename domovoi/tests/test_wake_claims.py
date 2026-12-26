@@ -1836,12 +1836,15 @@ async def test_a_cancelled_passed_on_turn_stops_counting_as_answered() -> None:
     assert passed.closed and _answered(app) == []
 
 
-@pytest.mark.parametrize("said", [False, True])
-async def test_a_passed_on_turn_cancelled_in_the_turn_itself(monkeypatch, said) -> None:
-    """The turn catches its own cancel; only one that said nothing is taken back."""
+@pytest.mark.parametrize("did", ["nothing", "said", "routed"])
+async def test_a_passed_on_turn_cancelled_in_the_turn_itself(monkeypatch, did) -> None:
+    """The turn catches its own cancel; only one that did and said nothing is
+    taken back."""
     async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
-        if said:
+        if did == "said":
             self._note_audio_sent(32_000, 16_000)
+        elif did == "routed":
+            self._turn_acted = True
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -1857,7 +1860,7 @@ async def test_a_passed_on_turn_cancelled_in_the_turn_itself(monkeypatch, said) 
     owner._response_task.cancel()
     await asyncio.gather(owner._response_task, return_exceptions=True)
     await _ticks()
-    assert _answered(app) == (["t9"] if said else [])
+    assert _answered(app) == ([] if did == "nothing" else ["t9"])
 
 
 @pytest.mark.parametrize("how", ["blank", "background_talk"])
@@ -1921,7 +1924,7 @@ async def test_the_frame_that_finds_its_turn_gone_is_not_relayed(turns) -> None:
     app = _app()
     owner, phone = await _shared_turn(app)
     arb = wake_claims.arbiter(app)
-    arb.turns.clear()
+    arb.turns[0].capturing = False                  # over: the next frame prunes it
     peer = _session(app, "k_hall", "hall")
     heard: list[bytes] = []
 
@@ -1933,3 +1936,16 @@ async def test_the_frame_that_finds_its_turn_gone_is_not_relayed(turns) -> None:
     await phone._on_audio(VOICE)
     await phone._on_audio(VOICE)
     assert heard == [] and phone.quiet_stream is None
+
+
+@pytest.mark.parametrize("frame", [
+    {**TURNS["claim_late"], "claim": 9},
+    {"type": "utterance_start", "trigger": "followup", "utt": 5},
+], ids=["wake_claim", "utterance_start"])
+async def test_a_new_wake_or_capture_ends_the_wait_for_an_old_stream(turns, frame) -> None:
+    app = _app()
+    phone = _session(app, "k_phone", "kitchen")
+    phone.swallow_stream_tail()
+    assert phone._call_swallow_until > 0
+    await phone._on_control(frame)
+    assert phone._call_swallow_until == 0.0
