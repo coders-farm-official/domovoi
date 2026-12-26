@@ -183,6 +183,25 @@ class WakeClaimTest {
         assertTrue(RoomProtocol.maySend(f, setOf(WakeClaim.ABILITY, "capture_cancel")))
     }
 
+    @Test fun onlyAPersonsMuteSaysMuted() {
+        // Room mode stopping: nobody muted, so the turn is not to pass on.
+        val gate = MicSendGate(muted = false)
+        val atWake = gate.mutes
+        assertEquals("stopped", WakeClaim.noCaptureReason(gate, atWake))
+        assertEquals(
+            RoomProtocol.captureCancel(7, null, "stopped"),
+            WakeClaim.stoppedFrame(7, false, null, WakeClaim.noCaptureReason(gate, atWake)),
+        )
+        // A Mute since the wake, still on or already undone.
+        gate.set(true)
+        assertEquals("muted", WakeClaim.noCaptureReason(gate, atWake))
+        gate.set(false)
+        assertEquals("muted", WakeClaim.noCaptureReason(gate, atWake))
+        // Muted from the start.
+        val muted = MicSendGate(muted = true)
+        assertEquals("muted", WakeClaim.noCaptureReason(muted, muted.mutes))
+    }
+
     @Test fun aCallOpeningMidCommandCancelsIt() {
         val takes = setOf(WakeClaim.ABILITY, "capture_cancel")
         assertTrue(WakeClaim.cancelledByCall(inCall = true, startedInCall = false, serverEnded = false, features = takes))
@@ -248,7 +267,10 @@ class WakeClaimTest {
     @Test fun everyWayOutWithNoUtteranceEndIsWired() {
         val src = engineSource()
         val after = src.substringAfter("private fun turnAfterWake(").substringBefore("private fun playAndDrop(")
-        assertEquals(2, after.split("tellStopped(claim, null)").size - 1)
+        assertEquals(1, after.split("tellStopped(claim, null)").size - 1)
+        // The way out after the loop is also room mode stopping, so it asks
+        // which it was.
+        assertTrue("tellStopped(claim, null, WakeClaim.noCaptureReason(gate, mutesAtWake))" in after)
         val capture = src.substringAfter("private fun capture(").substringBefore("\n    }\n")
         assertEquals(2, capture.split("tellStopped(claim, null)").size - 1)
         assertTrue("tellStopped(claim, utt)" in capture)

@@ -1338,8 +1338,10 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             trigger = "followup"
             preSpeech = CaptureRules().followupPreSpeech
         }
-        // Muted before the loop began: no capture closed the claim.
-        if (first) tellStopped(claim, null)
+        // Muted, or room mode stopping, before the loop began: no capture
+        // closed the claim. A stop must not say `muted` (the core passes a
+        // muted turn on to another device).
+        if (first) tellStopped(claim, null, WakeClaim.noCaptureReason(gate, mutesAtWake))
         e.wake.reset()
         e.vad.reset()
         setPhase(Phase.LISTENING)

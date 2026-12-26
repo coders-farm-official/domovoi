@@ -3798,6 +3798,8 @@ class AssistantController(
     private fun resumeJobIfAny() {
         val ui = _state.value
         val job = ui.conversation.job ?: return
+        // Being read right now: its card is not to say "paused".
+        if (ui.replying && job.state == PhoneDocJob.STATE_RUNNING) return
         if (screensShowing == 0 || ui.replying || !ui.installed) {
             if (job.state == PhoneDocJob.STATE_PAUSED || job.state == PhoneDocJob.STATE_RUNNING) {
                 scope.launch { jobDocs(ui.conversation, job)?.let { showJob(ui.conversation, job, it.map { d -> d.name }, "paused") } }
@@ -3816,14 +3818,29 @@ class AssistantController(
         }
     }
 
+    /** Tests only: runs between [carryOnJob]'s check and its claim. */
+    internal var beforeJobClaim: () -> Unit = {}
+
     /** "carry on": a stopped (or paused) job reads the parts it hasn't. */
     fun carryOnJob() {
-        val ui = _state.value
-        val job = ui.conversation.job ?: return
-        if (ui.replying || voice?.active == true) return
-        val c = ui.conversation.copy(job = job.copy(state = PhoneDocJob.STATE_RUNNING, serverJob = null))
+        if (_state.value.conversation.job == null || _state.value.replying || voice?.active == true) return
+        beforeJobClaim()
+        // Before the claim: Chat leaving from here on still pauses the job.
         jobPause = false
-        _state.update { it.copy(conversation = c, replying = true, thinking = false) }
+        // Claimed in one step: the screen showing and the start-up read can
+        // both get here, on two threads, and the job runs once.
+        var claimed: StoredConversation? = null
+        _state.update { ui ->
+            val job = ui.conversation.job
+            val c = if (job == null || ui.replying) {
+                null
+            } else {
+                ui.conversation.copy(job = job.copy(state = PhoneDocJob.STATE_RUNNING, serverJob = null))
+            }
+            claimed = c
+            if (c == null) ui else ui.copy(conversation = c, replying = true, thinking = false)
+        }
+        val c = claimed ?: return
         replyJob = scope.launch { runDocJob(c) {} }
     }
 

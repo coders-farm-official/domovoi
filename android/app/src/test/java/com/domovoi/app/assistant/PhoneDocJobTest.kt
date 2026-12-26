@@ -10,10 +10,13 @@ import com.domovoi.app.assistant.docs.PdfTextReader
 import com.domovoi.app.assistant.docs.QaDoc
 import com.domovoi.app.assistant.docs.SpeedRow
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -76,10 +79,13 @@ class PhoneDocJobTest {
         root.deleteRecursively()
     }
 
-    private fun controller(jobEngine: (() -> LlmEngine)? = null): AssistantController {
+    private fun controller(
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+        jobEngine: (() -> LlmEngine)? = null,
+    ): AssistantController {
         llm.files.forEach { f -> store.fileFor(llm, f).apply { parentFile!!.mkdirs(); writeBytes(ByteArray(f.size.toInt())) } }
         store.markInstalled(llm)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
+        val scope = CoroutineScope(SupervisorJob() + dispatcher).also { scopes += it }
         return AssistantController(
             memory = PhoneMemory((7.6 * (1L shl 30)).toLong(), lowRamDevice = false),
             store = store, conversations = conversations, jobs = FakeJobs(), settings = settings,
@@ -183,9 +189,9 @@ class PhoneDocJobTest {
         a.summarize()
         until("part 2 held") { engine.calls() >= 2 }
         val id = a.ui().conversation.id
-        // The process dies mid part 2: only part 1 is on disk.
-        scopes.first().cancel()
-        Thread.sleep(100)
+        // The process dies mid part 2: only part 1 is on disk. Joined, so
+        // nothing of the first controller is still writing that file.
+        runBlocking { scopes.first().coroutineContext[Job]!!.cancelAndJoin() }
         engine.releaseAll()
         engine.calls.clear()
         val b = controller()
@@ -195,6 +201,60 @@ class PhoneDocJobTest {
         until("the summary") { b.replies().isNotEmpty() && !b.ui().replying }
         assertEquals(listOf("map", "map", "reduce"), engine.kinds())
         assertTrue(engine.users.last().contains("[p. 1]"))
+    }
+
+    /** The screen showing and the start-up read can both carry a job on, on
+     *  two threads. Here the second arrives between the first's check and its
+     *  claim; the controller's one thread is held, so what was launched is
+     *  counted before any of it runs. */
+    @Test fun twoCarryOnsAtOnceRunTheJobOnce() {
+        val one = Dispatchers.Default.limitedParallelism(1)
+        engine.holdFrom(1)
+        val c = controller(dispatcher = one)
+        c.ready()
+        runBlocking(one) { c.screenShown() }
+        c.summarize()
+        until("part 2 held") { engine.calls() >= 2 }
+        runBlocking(one) { c.screenHidden() }
+        engine.releaseAll()
+        until("paused") { c.ui().conversation.job?.state == PhoneDocJob.STATE_PAUSED && !c.ui().replying }
+        engine.calls.clear()
+        var second = true
+        c.beforeJobClaim = {
+            if (second) {
+                second = false
+                c.carryOnJob()
+            }
+        }
+        val job = scopes.first().coroutineContext[Job]!!
+        val started = runBlocking(one) {
+            val before = job.children.count()
+            c.carryOnJob()
+            job.children.count() - before
+        }
+        assertEquals("one run of the job", 1, started)
+        until("the summary") { c.replies().isNotEmpty() && !c.ui().replying }
+        assertEquals(listOf("map", "reduce"), engine.kinds())
+    }
+
+    @Test fun showingChatOverARunningJobDoesNotSayPaused() {
+        val one = Dispatchers.Default.limitedParallelism(1)
+        engine.holdFrom(1)
+        val c = controller(dispatcher = one)
+        c.ready()
+        runBlocking(one) { c.screenShown() }
+        c.summarize()
+        until("progress on part 2") { engine.calls() >= 2 && c.ui().docJob?.part == 2 }
+        val job = scopes.first().coroutineContext[Job]!!
+        val launched = runBlocking(one) {
+            val before = job.children.toSet()
+            c.screenShown()
+            job.children.toSet() - before
+        }
+        runBlocking { launched.forEach { it.join() } }
+        assertEquals("reading", c.ui().docJob!!.state)
+        engine.releaseAll()
+        until("done") { c.replies().isNotEmpty() && !c.ui().replying }
     }
 
     @Test fun stopKeepsWhatWasReadAndCarryOnReadsOnlyTheRest() {

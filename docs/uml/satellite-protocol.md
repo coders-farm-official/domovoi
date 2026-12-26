@@ -398,7 +398,9 @@ chat or wake-word recording took the microphone before it began) says so at
 once, when `ready.features` lists `"capture_cancel"`. A command that began
 during a call (the wake word, "hang up") is not cancelled by that call, and
 neither is one the server has already ended. The frame:
-`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"}`.
+`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"|"stopped"}`.
+`muted` is for a person's Mute only; a device that is only stopping (room mode
+ending) says `stopped`, which the server takes as a plain cancel.
 `utt` is sent once `utterance_start` has gone, `claim` when the wake was
 claimed; either may be alone. With neither (a wake given up before its
 capture, nothing claimed) the server only brings back what the wake paused.

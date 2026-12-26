@@ -34,7 +34,7 @@ object WakeClaim {
     /** `quiet_end` reasons. */
     const val LIMIT = "limit"
     const val STOPPED = "stopped"
-    /** `capture_cancel` reason. */
+    /** `capture_cancel` reasons ([STOPPED] is one too). */
     const val MUTED = "muted"
     const val CALL = "call"
     /** The `ready.features` name for `capture_cancel`. */
@@ -92,6 +92,15 @@ object WakeClaim {
 
     /** `quiet_end`'s reason when the mic gave no frame: [mutedRead] or not. */
     fun micStopReason(mutedRead: Boolean): String = if (mutedRead) MUTED else STOPPED
+
+    /**
+     * `capture_cancel`'s reason when a wake ends with no capture: [MUTED]
+     * only for a person's Mute, one already undone included ([since] is
+     * [MicSendGate.mutes] as it was at the wake); else room mode is only
+     * stopping, [STOPPED], which the core takes as a plain cancel.
+     */
+    fun noCaptureReason(gate: MicSendGate, since: Int): String =
+        if (gate.muted || gate.mutes != since) MUTED else STOPPED
 
     /** A mute this soon after a quiet stream still reaches its turn (the
      *  longest a turn can go on capturing). */
