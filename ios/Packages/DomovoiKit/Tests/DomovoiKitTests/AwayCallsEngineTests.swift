@@ -110,6 +110,7 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
         case resp([String: Any])
         case err(String, String)
         case open([String: Any])
+        case errAfter(String, String, Int)
     }
 
     private let lock = NSLock()
@@ -133,6 +134,8 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
             continuation.finish()
         case .err(let code, let detail):
             continuation.finish(throwing: AwayErr(code: code, detail: detail))
+        case .errAfter(let code, let detail, let after):
+            continuation.finish(throwing: AwayErr(code: code, detail: detail, retryAfter: after))
         case .open(let body):
             continuation.yield(.resp(try JSONSerialization.data(withJSONObject: body)))
             lock.withLock { open[request.op] = continuation }
@@ -1223,6 +1226,62 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertEqual(wait("unavailable", 100_000), 3_600_000, "never longer than an hour")
         XCTAssertEqual(wait("rate", nil), 30_000, "no retry_after: not every 5 s")
         XCTAssertEqual(wait("unavailable", nil), 30_000)
+        XCTAssertEqual(wait("not_allowed", nil), 600_000, "any other refusal: ten minutes, as Android")
+    }
+
+    /// What the injected sleep was asked for.
+    private final class Slept: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [Int64] = []
+        private var gated = false
+        var asked: [Int64] { lock.withLock { list } }
+        func note(_ ms: Int64) { lock.withLock { list.append(ms) } }
+        var open: Bool { get { lock.withLock { gated } } set { lock.withLock { gated = newValue } } }
+    }
+
+    func testTheRunningListenSleepsForTheHousesRetryAfterOrTenMinutes() async {
+        for (reply, expect) in [(ScriptedCallSignalling.Reply.errAfter("rate", "", 60), Int64(60_000)),
+                                (.err("rate", ""), 30_000),
+                                (.errAfter("unavailable", "", 1), 5_000),
+                                (.err("not_allowed", "No."), 600_000),
+                                (.err("bad_request", ""), 600_000)] {
+            setUpFresh()
+            link.replies["call.listen"] = reply
+            let slept = Slept()
+            let m = model(sleep: { ms in
+                slept.note(ms)
+                try await Task.sleep(for: .seconds(3600))
+            })
+            m.update(away: true, active: true)
+            m.linkChanged(link)
+            await waitFor("slept \(expect)") { slept.asked.contains(expect) }
+            XCTAssertEqual(slept.asked.first, expect, "\(reply): never the flat 5 s")
+        }
+    }
+
+    func testARefusalDoesntSurviveALaterDrop() async {
+        memory.setRooms([kitchen], for: server)
+        link.replies["call.listen"] = .err("unavailable", "")
+        let slept = Slept()
+        let m = model(sleep: { ms in
+            slept.note(ms)
+            if ms == 30_000 {   // the listen's retry waits for the test
+                while !slept.open { try await Task.sleep(for: .milliseconds(2)) }
+                return
+            }
+            try await Task.sleep(for: .seconds(3600))
+        })
+        m.update(away: true, active: true)
+        m.linkChanged(link)
+        await waitFor("refused") { m.whyNotCall == "Your house is busy. Try again shortly." }
+        // The house comes back, then the connection drops with no answer.
+        link.replies["call.listen"] = .open(["calls": 1, "audio": true, "ring_timeout_sec": 30])
+        slept.open = true
+        await waitFor("answered") { m.listenAudio == true }
+        XCTAssertNil(m.whyNotCall)
+        link.drop("call.listen")
+        await waitFor("dropped") { m.listenAudio == nil }
+        XCTAssertEqual(m.whyNotCall, CallWhy.unreachable, "not the old 'busy'")
     }
 
     func testAListenAnsweredAgainIsReachableAgain() async {

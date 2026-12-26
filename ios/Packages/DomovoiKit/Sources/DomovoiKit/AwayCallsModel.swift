@@ -408,6 +408,9 @@ public final class AwayCallsModel {
     public static let resultGraceMs: Int64 = 5_000
     /// A listen that dropped is opened again after this.
     public static let relistenMs: Int64 = 5_000
+    /// A refusal that rests on the house's state is looked at again after
+    /// this (Android's `SLOW_RETRY_MS`).
+    public static let slowRelistenMs: Int64 = 600_000
 
     public init(deps: AwayCallsDeps, ringer: (any AwayCallsRinger)? = nil) {
         self.deps = deps
@@ -650,7 +653,8 @@ public final class AwayCallsModel {
                 // sentence (its `detail`, else the wire table's words) is the
                 // reason. `bad_request` is an older house: the no-audio words.
                 self.listenRefusal = err.code == "bad_request" ? nil : AwayCallStrings.line(err)
-                if err.code != "unavailable" && err.code != "rate" { retry = false }
+                // Nothing the house says latches calling off for good: every
+                // ERR is looked at again (Android's slow retry for the rest).
                 wait = Self.relistenWait(for: err)
             } catch {
                 guard self != nil else { return }
@@ -664,6 +668,8 @@ public final class AwayCallsModel {
             if retry && dropped {
                 self.listenDropped = true
                 self.listenAudio = nil
+                // A refusal from before is replaced by "can't reach".
+                self.listenRefusal = nil
             }
             if let c = self.call, c.phase == .ringing { self.endCall(c, CallsStrings.connectionLost, stop: .failed) }
             guard retry else { return }
@@ -684,11 +690,12 @@ public final class AwayCallsModel {
     }
 
     /// How long to wait before listening again after the house refused the
-    /// listen (Android's `AwayCalls.after`): its `retry_after`, 5 s to 1 h; with
-    /// none, 30 s (its backoff's third step) rather than every 5 s. Less
-    /// traffic, never more.
+    /// listen (Android's `AwayCalls.after`): `unavailable` and `rate` after
+    /// its `retry_after`, 5 s to 1 h, or 30 s with none (its backoff's third
+    /// step) rather than every 5 s; any other refusal (an older house, a
+    /// state that rests on the house) after 10 minutes, as Android does.
     static func relistenWait(for err: AwayErr) -> Int64 {
-        guard err.code == "unavailable" || err.code == "rate" else { return relistenMs }
+        guard err.code == "unavailable" || err.code == "rate" else { return slowRelistenMs }
         guard let after = err.retryAfter else { return 30_000 }
         return min(max(Int64(after) * 1000, 5_000), 3_600_000)
     }
