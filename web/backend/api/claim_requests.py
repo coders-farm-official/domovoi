@@ -63,7 +63,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import chat_access
+from domovoi import chat_access, house_id
 from domovoi.admin_auth import (
     SlidingWindowLimiter,
     bearer_token,
@@ -1001,6 +1001,9 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
             NEW_PERSON_SOURCE_LIMITER.release(source, stamp)
     await _send(request, events)
     if key is not None:
+        # The key cookie is named for this house.
+        async with session_scope() as s:
+            await house_id.get_or_create(s)
         devices_api._remember_device_key(response, key)
     response.status_code = status
     return view

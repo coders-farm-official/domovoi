@@ -62,6 +62,388 @@
  * Loaded before data.js in index.html.
  */
 
+/* Which house is this browser talking to? (two Domovois, one browser)
+ *
+ * Two houses can be one origin to a browser: `domovoi.local` on two
+ * different networks, or the same router-given address. So what this browser
+ * keeps per house is stored as `name#<house id>`, the id coming from the
+ * open GET /api/house (domovoi/house_id.py), asked with no cookie and no
+ * header BEFORE anything that names this person goes out.
+ *
+ * The pages that are the dashboard set `window.DomovoiAsksHouse`
+ * (index.html, doc.html, sheet.html, display.html). Inside the phone apps
+ * the page keeps the bare names: the app pins the house's identity itself.
+ * An older house (no such route) keeps the bare names too.
+ *
+ * Values from before this (the bare names) move to a house's names only
+ * once that house accepts the stored household token (or, when it refuses
+ * it, knows this browser's device key: the same house, its token changed).
+ * A house that does neither starts fresh ('refused') and the bare set is
+ * left for its owner; once that house accepts a new token it is asked
+ * again whether it knows this browser (rescue). The claim key, resume key
+ * and guest screen key never go out under their bare names before a house
+ * has shown it is theirs. Until the first answer nothing credentialed is sent; the tab asks
+ * again before the state and co-editing sockets reconnect (not the Games
+ * plugin's own socket) and after offline/visibility changes, and reloads if
+ * a different house answers.
+ *
+ * This stops mix-ups between honest houses. It is no defence against a
+ * hostile house served at the same address: its own page script reads all of
+ * this storage, and the browser sends it every cookie for the name.
+ */
+const House = (() => {
+  const asks = (() => {
+    try {
+      return !!window.DomovoiAsksHouse
+        && !(window.DomovoiAppBridge || window.DomovoiApp || window.DomovoiSheetHost);
+    } catch { return false; }
+  })();
+  const SHAPE = /^[0-9a-f]{32}$/;
+  const TOKEN = 'domovoi-device-token';
+  const REFUSED = 'domovoi-device-token-refused';
+  // Kept per server picked in the switcher (`name@server`), then per house.
+  const PER_SERVER = [TOKEN, REFUSED, 'domovoi-device-token-wait', 'domovoi-resume-key',
+    'domovoi-claim-key', 'domovoi-who-snooze', 'domovoi-welcome-dismissed', 'domovoi-connect-dismissed'];
+  // Kept once per browser before 1.6.2; per house now.
+  const GLOBAL = ['domovoi-client-id', 'domovoi-device-name', 'domovoi-device-owner',
+    'domovoi-shared-screen', 'domovoi-listener-person', 'domovoi-player-recent',
+    'domovoi-listen-outbox', 'domovoi-offline-meta', 'domovoi-held-announcements',
+    'domovoi-timer-fire-seen', 'domovoi-timer-fire-dismissed', 'domovoi-guest-wifi-screen',
+    'domovoi-guest-wifi-screen-id'];
+  // Old values whose presence means "something from before is here".
+  const IDENTITY = ['domovoi-client-id', 'domovoi-device-owner', 'domovoi-device-name',
+    'domovoi-shared-screen', 'domovoi-listener-person', 'domovoi-listen-outbox',
+    'domovoi-guest-wifi-screen'];
+  // Never read by their bare name once a house has an id: they move first.
+  const SECRETS = ['domovoi-claim-key', 'domovoi-resume-key', 'domovoi-guest-wifi-screen'];
+  const PROBE_TIMEOUT_MS = 8000;
+  const RELOAD_GAP_MS = 20 * 1000;
+
+  const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const set = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+  const drop = (k) => { try { localStorage.removeItem(k); } catch { /* private window */ } };
+  const base = () => get('domovoi-server') || '';
+  const suffixed = (name) => (base() ? `${name}@${base()}` : name);
+
+  let phase = asks ? 'unasked' : 'older';   // 'unasked' | 'known' | 'older'
+  let id = null;
+  let stale = false;       // ask again before the next send
+  let staleSeq = 0;        // ... and how often that was said
+  let restarting = false;  // the page is reloading with the answer: send nothing
+  let foreign = false;     // another house answered: send nothing, reload
+  let inflight = null;
+  let readyPromise = null;
+  let renderedUnanswered = false;
+  let retryTimer = null;
+  let retryMs = 2000;
+  const settleListeners = [];
+
+  const lastKey = () => suffixed('domovoi-house-last');
+  // 'adopted' | 'own' | 'refused' (set aside; rescue may still move it).
+  const markerKey = (h) => `${suffixed('domovoi-house')}#${h}`;
+  // The id whose names are read and written now. Before the first answer,
+  // the last one heard from this server: reading storage sends nothing.
+  const current = () => {
+    if (phase === 'known') return id;
+    if (phase === 'unasked') { const h = get(lastKey()); return h && SHAPE.test(h) ? h : null; }
+    return null;
+  };
+  const hasOld = () => [TOKEN, 'domovoi-resume-key', 'domovoi-claim-key'].some((n) => get(suffixed(n)) !== null)
+    || IDENTITY.some((n) => get(n) !== null);
+
+  // `name` (with its @server when it has one) as this house's.
+  const key = (name) => {
+    const h = current();
+    if (!h) return name;
+    if (get(markerKey(h))) return `${name}#${h}`;
+    // Not decided yet: the bare names, but never for a secret.
+    if (hasOld()) return SECRETS.some((s) => name === s || name.startsWith(`${s}@`)) ? `${name}#${h}` : name;
+    set(markerKey(h), 'own');
+    return `${name}#${h}`;
+  };
+
+  // ── Moving the old values to a house that has shown it is theirs ────
+  const transfer = (from, to, remove, overwrite) => {
+    const v = get(from);
+    if (v === null || (!overwrite && get(to) !== null)) return true;
+    if (!set(to, v)) {
+      if (!remove) return false;
+      drop(from);
+      if (!set(to, v)) { set(from, v); return false; }
+      return true;
+    }
+    if (remove) drop(from);
+    return true;
+  };
+  const otherServerTokens = () => {
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(`${TOKEN}@`) && k.indexOf('#') === -1) return true;
+      }
+    } catch { /* no listing: nothing to keep a copy for */ }
+    return false;
+  };
+  // `overwrite`: the old values replace what was made at this house meanwhile.
+  const move = (h, overwrite) => {
+    // Through the server switcher, the once-per-browser values are the
+    // page's own house's too: copied, not taken. And before the page's own
+    // house takes them, a copy is kept for a switcher server not asked yet.
+    const viaSwitcher = !!base();
+    if (!viaSwitcher && otherServerTokens()) {
+      GLOBAL.forEach((n) => transfer(n, `${n}#legacy`, false));
+    }
+    const token = suffixed(TOKEN);
+    if (!transfer(token, `${token}#${h}`, true, overwrite)) return;   // no room: stay as before
+    // (A resume key already there is the sign-in just made: it stays.)
+    PER_SERVER.forEach((n) => {
+      const k = suffixed(n);
+      transfer(k, `${k}#${h}`, true, overwrite && n !== 'domovoi-resume-key');
+    });
+    GLOBAL.forEach((n) => {
+      transfer(n, `${n}#${h}`, !viaSwitcher, overwrite);
+      if (viaSwitcher) transfer(`${n}#legacy`, `${n}#${h}`, false);
+    });
+    set(markerKey(h), 'adopted');
+  };
+
+  // Every question has a time limit.
+  const timed = async (url, opts) => {
+    const stop = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = stop ? setTimeout(() => stop.abort(), PROBE_TIMEOUT_MS) : null;
+    try { return await fetch(url, { ...opts, cache: 'no-store', ...(stop ? { signal: stop.signal } : {}) }); }
+    finally { if (timer) clearTimeout(timer); }
+  };
+
+  // Does this house take the old token? One read carrying it alone.
+  const tryToken = async (token) => {
+    try {
+      const st = await timed(`${base()}/api/auth/status`, { credentials: 'omit' });
+      if (st.ok) {
+        // An unclaimed house takes any token: that proves nothing.
+        const s = await st.json();
+        if (s && s.setup_complete === false) return 'refused';
+      }
+      const r = await timed(`${base()}/api/satellites`, {
+        credentials: 'omit', headers: { 'X-Device-Token': token },
+      });
+      if (r.ok || r.status === 404) return 'accepted';
+      if (r.status === 429) {
+        // Told to wait: the token stays home until then.
+        set(suffixed('domovoi-device-token-wait'), String(Date.now() + 60000));
+        return 'later';
+      }
+      // The house is there but can't say: decide another day.
+      if (r.status >= 500 && r.status !== 503) return 'later';
+      const text = await r.text().catch(() => '');
+      if ((r.status === 401 || r.status === 403) && /x-device-token/i.test(text)) return 'refused';
+    } catch { /* no answer */ }
+    return 'none';
+  };
+  // Is this the house that knows this browser? By its device key cookie
+  // (which the page load already sent here) or, with a token the house
+  // takes, by the browser id it kept before.
+  const knowsMe = async (token) => {
+    try {
+      const id0 = token ? get('domovoi-client-id') : null;
+      const r = await timed(`${base()}/api/house`, {
+        credentials: 'include',
+        ...(id0 ? { headers: { 'X-Device-Token': token, 'X-Domovoi-Device-Id': id0 } } : {}),
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      return !!(j && j.known_browser);
+    } catch { return null; }
+  };
+  // Resolves false when the house did not answer enough to decide.
+  const adopt = async (h) => {
+    const mark = get(markerKey(h));
+    if (mark === 'refused') {
+      const held = get(`${suffixed(TOKEN)}#${h}`);
+      if (held) await rescue(h, held);
+      return true;
+    }
+    if (mark) return true;
+    if (!hasOld()) { set(markerKey(h), 'own'); return true; }
+    const token = get(suffixed(TOKEN));
+    if (!token) return true;                       // unpaired: decided at pairing
+    const verdict = get(suffixed(REFUSED)) === token ? 'refused' : await tryToken(token);
+    if (verdict === 'none') return false;
+    if (get(markerKey(h))) return true;            // another tab settled it meanwhile
+    if (verdict === 'accepted') move(h);
+    else if (verdict === 'refused') {
+      const known = await knowsMe(null);
+      if (known === null) return false;
+      if (get(markerKey(h))) return true;
+      if (known) { set(suffixed(REFUSED), token); move(h); }
+      else set(markerKey(h), 'refused');
+    }
+    return true;                                   // 'later': decided another day
+  };
+  // This house accepted `token` (a pairing, a sign-in) and the old values
+  // were not moved to it. Only the old token itself moves them now. The
+  // device key cookie was asked about at the refusal (adopt); by now this
+  // house may have made the key it would be shown. The browser id proves
+  // much less (before 1.6.2 every house at an address saw the same one), so
+  // it only brings back the id and the name: no key of any kind, and the
+  // old set stays where it is.
+  const rescue = async (h, token) => {
+    const mark = get(markerKey(h));
+    if (mark === 'adopted' || mark === 'own' || !hasOld()) return;
+    if (token === get(suffixed(TOKEN))) { move(h, true); return; }
+    const byId = await knowsMe(token);
+    if (byId === null) return;
+    if (byId) {
+      ['domovoi-client-id', 'domovoi-device-name'].forEach((n) => {
+        const v = get(n);
+        if (v !== null) set(`${n}#${h}`, v);
+      });
+    }
+    set(markerKey(h), 'own');
+  };
+
+  // ── Asking ──────────────────────────────────────────────────────────
+  const ask = async () => {
+    const stop = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = stop ? setTimeout(() => stop.abort(), PROBE_TIMEOUT_MS) : null;
+    try {
+      const r = await fetch(`${base()}/api/house`, {
+        credentials: 'omit', cache: 'no-store', ...(stop ? { signal: stop.signal } : {}),
+      });
+      // No such route (an older house), or something in front that wants a
+      // sign-in of its own: as before 1.6.2.
+      if (r.status === 404 || r.status === 405 || r.status === 401 || r.status === 403) return { older: true };
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (j && typeof j.house_id === 'string' && SHAPE.test(j.house_id)) return { id: j.house_id };
+      return j && typeof j === 'object' && j.house_id === undefined ? { older: true } : null;
+    } catch { return null; }
+    finally { if (timer) clearTimeout(timer); }
+  };
+
+  const reload = () => {
+    try {
+      const last = Number(sessionStorage.getItem('domovoi-house-reload') || 0);
+      if (Date.now() - last < RELOAD_GAP_MS) {
+        const t = setTimeout(reload, RELOAD_GAP_MS);
+        if (t && typeof t.unref === 'function') t.unref();
+        return;
+      }
+      sessionStorage.setItem('domovoi-house-reload', String(Date.now()));
+    } catch { /* no sessionStorage: reload anyway */ }
+    try { window.location.reload(); } catch { /* no page */ }
+  };
+
+  const retryLater = () => {
+    if (retryTimer) return;
+    try {
+      retryTimer = setTimeout(() => { retryTimer = null; probe(); }, retryMs);
+      if (retryTimer && typeof retryTimer.unref === 'function') retryTimer.unref();
+    } catch { retryTimer = null; }
+    retryMs = Math.min(retryMs * 2, 15000);
+  };
+
+  const probe = () => {
+    if (inflight) return inflight;
+    inflight = (async () => {
+      const seq = staleSeq;
+      const answer = await ask();
+      if (phase === 'unasked') {
+        let settled = false;
+        if (answer && answer.older) { phase = 'older'; settled = true; }
+        else if (answer) {
+          let decided = false;
+          try { decided = await adopt(answer.id); } catch { /* ask again */ }
+          if (decided) { id = answer.id; phase = 'known'; set(lastKey(), id); settled = true; }
+        }
+        if (!settled) retryLater();
+        // The page rendered without an answer: start it again with one.
+        else if (renderedUnanswered) { restarting = true; reload(); }
+        else settleListeners.forEach((fn) => { try { fn(); } catch { /* one listener */ } });
+      } else if (answer) {
+        const same = phase === 'known' ? answer.id === id : !!answer.older;
+        if (seq === staleSeq) stale = false;       // said again meanwhile: ask again
+        foreign = !same;
+        if (foreign) reload();
+      }
+      inflight = null;
+    })();
+    return inflight;
+  };
+
+  const blocked = () => asks && (phase === 'unasked' || stale || foreign || restarting);
+  // True once something may be sent. A stale tab asks again first (twice
+  // when it was said stale while a question was already out).
+  const ensure = () => (blocked()
+    ? probe().then(() => (stale && !foreign && phase !== 'unasked' ? probe() : null)).then(() => !blocked())
+    : Promise.resolve(true));
+
+  if (asks) {
+    try {
+      const again = () => { if (phase !== 'unasked') { stale = true; staleSeq += 1; } };
+      const back = () => { again(); ensure(); };
+      window.addEventListener('offline', again);
+      window.addEventListener('online', back);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') back();
+      });
+    } catch { /* no events */ }
+  }
+
+  return {
+    key,
+    suffixed,
+    ensure,
+    blocked,
+    // Nothing naming this person may be put on a request.
+    hold: () => asks && (phase === 'unasked' || foreign || restarting),
+    // Resolves after the first answer, or the first silence.
+    ready() {
+      if (!asks) return Promise.resolve();
+      if (!readyPromise) {
+        readyPromise = probe().then(() => { if (phase === 'unasked') renderedUnanswered = true; });
+      }
+      return readyPromise;
+    },
+    markStale() { if (asks && phase !== 'unasked') { stale = true; staleSeq += 1; } },
+    // This house accepted `token`: see rescue.
+    accepted(token) {
+      return asks && phase === 'known' ? rescue(id, token).catch(() => {}) : Promise.resolve();
+    },
+    onSettle(fn) { settleListeners.push(fn); },
+    // The house's id when it started fresh in this browser (its audio is
+    // cached apart), else null.
+    freshId() {
+      const h = current();
+      const mark = h ? get(markerKey(h)) : null;
+      return mark === 'own' || mark === 'refused' ? h : null;
+    },
+    // This browser holds another house's pairing for this address. (A bare
+    // token this house refused is not proof of another house.)
+    otherRemembered() {
+      const h = current();
+      if (!h) return false;
+      const t = suffixed(TOKEN);
+      try {
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(`${t}#`) && k !== `${t}#${h}`) return true;
+        }
+      } catch { /* no listing */ }
+      return false;
+    },
+  };
+})();
+
+// A request that waits for the house to be known, and fails like an
+// unreachable server when it is not answering. No extra tick otherwise.
+const houseGated = (send) => (House.blocked()
+  ? House.ensure().then((ok) => {
+    if (!ok) throw new TypeError('Failed to fetch');
+    return send();
+  })
+  : send());
+
 const Auth = (() => {
   let token = null;              // in-memory bearer (never persisted)
   let modalOpen = false;
@@ -164,7 +546,8 @@ const Auth = (() => {
   // One stored token per server: the household token of the box that
   // served the page (same-origin, '') and, separately, of each selected
   // server — they are different households with different tokens.
-  const perServer = (key) => (base() ? `${key}@${base()}` : key);
+  // ... and per house that answers there (House, above).
+  const perServer = (key) => House.key(House.suffixed(key));
   const deviceTokenKey = () => perServer(DEVICE_TOKEN_KEY);
   const readResumeKey = () => {
     try { return localStorage.getItem(perServer(RESUME_KEY_STORE)) || null; } catch { return null; }
@@ -238,6 +621,7 @@ const Auth = (() => {
   // The token that may go out now: the stored one, unless the server
   // refused it or asked this address to wait.
   const usableDeviceToken = () => {
+    if (House.hold()) return null;
     const stored = readDeviceToken();
     if (!stored || readRefused() === stored || waitLeftMs() > 0) return null;
     return stored;
@@ -308,7 +692,7 @@ const Auth = (() => {
   // on the server. The id data.js's DeviceIdentity keeps; null before it
   // made one (the server then reads the registration cookie, if any).
   const signInDeviceId = () => {
-    try { return localStorage.getItem('domovoi-client-id') || null; } catch { return null; }
+    try { return localStorage.getItem(House.key('domovoi-client-id')) || null; } catch { return null; }
   };
   const post = async (path, body, extraHeaders) => {
     if (!trusted()) {
@@ -319,13 +703,13 @@ const Auth = (() => {
     }
     let r;
     try {
-      r = await fetch(`${base()}${path}`, {
+      r = await houseGated(() => fetch(`${base()}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest',
                    ...(extraHeaders || {}) },
         credentials: 'include', // receive/carry the GET-state cookie
         body: JSON.stringify(body || {}),
-      });
+      }));
     } catch (e) {
       const err = new Error('the Domovoi server did not answer');
       err.status = 0;
@@ -351,13 +735,14 @@ const Auth = (() => {
   const autoPair = async () => {
     if (!token) return false;
     try {
-      const r = await fetch(`${base()}/api/auth/device-token`, {
+      const r = await houseGated(() => fetch(`${base()}/api/auth/device-token`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: 'include',
-      });
+      }));
       if (!r.ok) return false;
       const data = await r.json();
       if (data && data.token) {
+        await House.accepted(storableDeviceToken(data.token));
         writeDeviceToken(storableDeviceToken(data.token));
         credentialVersion += 1;
         // If the "pair this browser" prompt is standing, it has just
@@ -438,10 +823,10 @@ const Auth = (() => {
     idleCheck = (async () => {
       let data = null;
       try {
-        const r = await fetch(`${base()}/api/auth/status`, {
+        const r = await houseGated(() => fetch(`${base()}/api/auth/status`, {
           credentials: 'include', cache: 'no-store',
           headers: { Authorization: `Bearer ${held}` },
-        });
+        }));
         if (r.ok) data = await r.json();
       } catch { /* no answer */ }
       idleCheck = null;
@@ -610,6 +995,8 @@ const Auth = (() => {
     notify();
   };
 
+  House.onSettle(() => { credentialVersion += 1; notify(); });
+
   return {
     get token() { return token; },
     isLoggedIn: () => !!token,
@@ -685,7 +1072,7 @@ const Auth = (() => {
     // status read and the resume it may lead to. Never rejects.
     ready() {
       if (!readyPromise) {
-        readyPromise = Promise.resolve()
+        readyPromise = House.ready()
           .then(() => this.refreshStatus())
           .catch(() => status);
       }
@@ -704,6 +1091,8 @@ const Auth = (() => {
       memoryRefused = null;
     },
     isPaired: () => !!usableDeviceToken(),
+    // This browser remembers another house at this address (the pair prompt).
+    otherHouseRemembered: () => House.otherRemembered(),
     // A localStorage key for the current server, as the household token's
     // own (`key@<server>`; the bare key for the box that served the page):
     // the first-run welcome's and the connect prompt's "Not now" are one
@@ -773,10 +1162,10 @@ const Auth = (() => {
       let r = null;
       let text = '';
       try {
-        r = await fetch(`${base()}${TOKEN_CHECK_PATH}`, {
+        r = await houseGated(() => fetch(`${base()}${TOKEN_CHECK_PATH}`, {
           credentials: 'omit', cache: 'no-store',
           headers: { [DEVICE_TOKEN_HEADER]: clean, 'X-Requested-With': 'XMLHttpRequest' },
-        });
+        }));
         text = await r.text().catch(() => '');
       } catch { return { kind: 'unavailable' }; }
       if (r.ok || r.status === 404) return { kind: 'accepted' };
@@ -790,7 +1179,10 @@ const Auth = (() => {
     // The pair prompt's "pair": check, and store only what the server takes.
     async checkAndPair(candidate) {
       const out = await this.checkDeviceToken(candidate);
-      if (out.kind === 'accepted') this.pair(candidate);
+      if (out.kind === 'accepted') {
+        await House.accepted(storableDeviceToken(candidate));
+        this.pair(candidate);
+      }
       return out;
     },
     // "try the old token again": the refusal may have been a blip. ONE probe
@@ -831,6 +1223,7 @@ const Auth = (() => {
     // request headers. data.js attaches these to each API call.
     headers() {
       const h = {};
+      if (House.hold()) return h;
       if (token) h.Authorization = `Bearer ${token}`;
       const device = usableDeviceToken();
       if (device) h[DEVICE_TOKEN_HEADER] = device;
@@ -957,7 +1350,7 @@ const Auth = (() => {
       if (statusRead) return statusRead;
       statusRead = (async () => {
         try {
-          const r = await fetch(`${base()}/api/auth/status`, { credentials: 'include' });
+          const r = await houseGated(() => fetch(`${base()}/api/auth/status`, { credentials: 'include' }));
           if (r.ok) { status = await r.json(); noteWindow(status); }
         } catch { /* server unreachable — leave stale */ }
         statusRead = null;
@@ -1015,11 +1408,11 @@ const Auth = (() => {
       }
       let answer = null;
       try {
-        answer = await fetch(`${base()}/api/auth/logout`, {
+        answer = await houseGated(() => fetch(`${base()}/api/auth/logout`, {
           method: 'POST',
           headers: { ...this.headers(), 'X-Requested-With': 'XMLHttpRequest' },
           credentials: 'include',
-        });
+        }));
       } catch { answer = null; }
       // Signed out only when the server says so (2xx), or says there was
       // nothing left to end (401: the session had already gone). Anything

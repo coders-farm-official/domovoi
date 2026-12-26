@@ -839,7 +839,16 @@ Phones & browsers** drops its token. This is the pre-TLS interim, and the
 proof is a signed nonce with no address bound to it: a relay that can reach
 the real core from a hostile network (a port-forward, an overlay network)
 would still pass it. TLS with a pinned certificate closes that and stays on
-the hardening backlog. The browser does not pin a key yet.
+the hardening backlog. The browser does not pin a key yet: the dashboard
+does not check which server answers, unlike the apps. Since 1.6.2 it does
+keep what it stores apart per house (a random id from `GET /api/house`, and
+device cookies named after it), so two houses it visits at one address
+(`domovoi.local` on two networks) no longer mix each other up. That stops
+accidents between honest houses only (the
+Games plugin's own socket does not ask again before it reconnects). It is **no defence** against a
+hostile server answering at the same address: a page it serves reads all of
+the browser's storage for that address, and the browser sends it every
+cookie for that name, and it can claim another house's id.
 
 ### Which names the server answers to
 
@@ -3386,7 +3395,8 @@ device row without one registers asking for it (`want_device_key`: a client
 that keeps it; an app from before 1.5.0 never asks, so no key is minted that
 nobody keeps), and returns it once (`device_key`); only
 its SHA-256 is stored (`devices.device_key_hash`, unique). A browser gets
-it as the `domovoi-device-key` cookie, **HttpOnly** (no page script reads
+it as the `domovoi-device-key-<house>` cookie (named for the house since
+1.6.2; the bare `domovoi-device-key` is still read), **HttpOnly** (no page script reads
 it) and **SameSite=Strict** (a page on another site can't make the browser
 present it); the apps keep it in their secure storage (Android Keystore,
 iPhone Keychain) and send `X-Domovoi-Device-Key`. A row that has a key is

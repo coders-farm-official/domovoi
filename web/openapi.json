@@ -34556,6 +34556,27 @@
           }
         }
       }
+    },
+    "/api/house": {
+      "get": {
+        "summary": "Which House",
+        "description": "``{house_id, known_browser}``. The id is random and says only \"the\nsame house as before\" (domovoi/house_id.py). Open, and asked by the\ndashboard with no cookie and no header before it sends anything that\nnames the person. ``known_browser`` is true only when the request\ncarries a device key this house holds a hash of, or a household token it\ntakes together with the id of a browser it has a row for (the dashboard\nasks those ways only to tell \"our token changed\" from \"another house\");\na caller learns nothing it did not already hold or could not list.",
+        "operationId": "which_house_api_house_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Which House Api House Get"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

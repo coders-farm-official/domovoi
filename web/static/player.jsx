@@ -56,6 +56,9 @@ const DEFAULT_CROSSFADE_SEC = 0;
  * Up next learns from. */
 const RECENT_KEY = 'domovoi-player-recent';
 const RECENT_MAX = 60;
+// What is kept per house (House, auth.js).
+const _playerKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
+const _playerFreshHouse = () => (typeof House !== 'undefined' ? House.freshId() : null);
 
 /* ── URL builders (single source of truth for the new endpoints) ──────── */
 /* Media srcs must honor the selected server (ServerStore / API_BASE in
@@ -63,7 +66,12 @@ const RECENT_MAX = 60;
  * page, not the backend the dashboard is pointed at. */
 const absMedia = (p) => (p && p.startsWith('/') ? `${API_BASE}${p}` : p);
 const playerUrls = {
-  audio: (trackId) => absMedia(`/api/music/library/${trackId}/audio`),
+  // `?h=` for a house new to this browser: its songs are cached apart from
+  // another house's (song #5 there is not song #5 here; sw.js).
+  audio: (trackId) => {
+    const house = _playerFreshHouse();
+    return absMedia(`/api/music/library/${trackId}/audio${house ? `?h=${house}` : ''}`);
+  },
   // Versioned (?v=, V059) through the shared builder, so a cover the
   // Cover Art Archive or an Undo changed is fetched anew (components.jsx).
   // Unsized: one item is drawn at several sizes (the bar's 44px tile, the
@@ -219,18 +227,21 @@ const _upNextAddAt = (q, index) => {
  * no-op if the browser lacks Cache Storage.
  * ═══════════════════════════════════════════════════════════════════════ */
 const OfflineCache = (() => {
-  const CACHE_NAME = 'domovoi-audio-v1';
   const META_KEY = 'domovoi-offline-meta';
+  const cacheName = () => {
+    const house = _playerFreshHouse();
+    return house ? `domovoi-audio-v1-${house}` : 'domovoi-audio-v1';
+  };
   const DEFAULT_BUDGET_BYTES = 500 * 1024 * 1024; // 500 MB
 
   const supported = () => typeof caches !== 'undefined';
 
   const loadMeta = () => {
-    try { return JSON.parse(localStorage.getItem(META_KEY) || '{}'); }
+    try { return JSON.parse(localStorage.getItem(_playerKey(META_KEY)) || '{}'); }
     catch { return {}; }
   };
   const saveMeta = (m) => {
-    try { localStorage.setItem(META_KEY, JSON.stringify(m)); } catch {}
+    try { localStorage.setItem(_playerKey(META_KEY), JSON.stringify(m)); } catch {}
   };
 
   // meta shape: { [trackId]: { pinned:bool, bytes:num, at:ms, title, artist } }
@@ -269,7 +280,7 @@ const OfflineCache = (() => {
     const candidates = Object.entries(m)
       .filter(([, e]) => !e.pinned)
       .sort((a, b) => (a[1].at || 0) - (b[1].at || 0));
-    const cache = await caches.open(CACHE_NAME);
+    const cache = await caches.open(cacheName());
     for (const [tid, e] of candidates) {
       if (used + incomingBytes <= _budget()) break;
       await cache.delete(playerUrls.audio(tid));
@@ -290,7 +301,7 @@ const OfflineCache = (() => {
       if (!resp.ok) return false;
       const blob = await resp.clone().blob();
       await _evictIfNeeded(blob.size);
-      const store = await caches.open(CACHE_NAME);
+      const store = await caches.open(cacheName());
       await store.put(url, resp);
       const m = loadMeta();
       m[trackId] = {
@@ -312,7 +323,7 @@ const OfflineCache = (() => {
   const unpin = async (trackId) => {
     if (!supported()) return;
     try {
-      const store = await caches.open(CACHE_NAME);
+      const store = await caches.open(cacheName());
       await store.delete(playerUrls.audio(trackId));
     } catch {}
     const m = loadMeta();
@@ -347,7 +358,7 @@ const SpokenAudio = (() => {
    * device). */
   const explicitPerson = () => {
     try {
-      const v = localStorage.getItem(PERSON_KEY);
+      const v = localStorage.getItem(_playerKey(PERSON_KEY));
       if (v === 'none') return 'none';
       return v ? Number(v) : undefined;
     } catch { return undefined; }
@@ -375,10 +386,10 @@ const SpokenAudio = (() => {
     try {
       const dev = devicePerson();
       if (pid == null) {
-        if (dev == null) localStorage.removeItem(PERSON_KEY);
-        else localStorage.setItem(PERSON_KEY, 'none');
-      } else if (Number(pid) === dev) localStorage.removeItem(PERSON_KEY);
-      else localStorage.setItem(PERSON_KEY, String(pid));
+        if (dev == null) localStorage.removeItem(_playerKey(PERSON_KEY));
+        else localStorage.setItem(_playerKey(PERSON_KEY), 'none');
+      } else if (Number(pid) === dev) localStorage.removeItem(_playerKey(PERSON_KEY));
+      else localStorage.setItem(_playerKey(PERSON_KEY), String(pid));
     } catch {}
   };
 
@@ -411,7 +422,7 @@ const SpokenAudio = (() => {
   };
 
   // Forget the "listening as" pick (a device marked a shared screen).
-  const forgetPick = () => { try { localStorage.removeItem(PERSON_KEY); } catch {} };
+  const forgetPick = () => { try { localStorage.removeItem(_playerKey(PERSON_KEY)); } catch {} };
 
   return { clientId, getPerson, setPerson, explicitPerson, devicePerson, forgetPick,
            fetchPosition, savePosition };
@@ -453,11 +464,11 @@ const ListenLog = (() => {
   let sending = false;
 
   const load = () => {
-    try { const v = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); return Array.isArray(v) ? v : []; }
+    try { const v = JSON.parse(localStorage.getItem(_playerKey(OUTBOX_KEY)) || '[]'); return Array.isArray(v) ? v : []; }
     catch { return []; }
   };
   const save = (rows) => {
-    try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(rows.slice(-OUTBOX_MAX))); } catch {}
+    try { localStorage.setItem(_playerKey(OUTBOX_KEY), JSON.stringify(rows.slice(-OUTBOX_MAX))); } catch {}
   };
   // Remove exactly the rows a flush sent, by their uid: a song that ended
   // while that flush was on its way is not dropped with them.
@@ -1451,7 +1462,7 @@ const PlaybackProvider = ({ children }) => {
   const statusRef = React.useRef(status); statusRef.current = status;
   const [sleepRemainingSec, setSleepRemainingSec] = React.useState(null);
   const [recent, setRecent] = React.useState(() => {
-    try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch { return []; }
+    try { return JSON.parse(localStorage.getItem(_playerKey(RECENT_KEY)) || '[]'); } catch { return []; }
   });
   // "Listening as [person]" — browser has no voice ID, so spoken-audio resume
   // positions key off this (defaults to the dashboard user = null/anon).
@@ -1697,7 +1708,7 @@ const PlaybackProvider = ({ children }) => {
     setRecent((prev) => {
       const next = [{ trackId: item.trackId, title: item.title, artist: item.artist, at: Date.now() },
         ...prev.filter((r) => r.trackId !== item.trackId)].slice(0, RECENT_MAX);
-      try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch {}
+      try { localStorage.setItem(_playerKey(RECENT_KEY), JSON.stringify(next)); } catch {}
       return next;
     });
     // Auto-cache recent items in the background (best-effort, respects budget).

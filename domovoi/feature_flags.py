@@ -106,6 +106,8 @@ FLAGS: tuple[Flag, ...] = (
          routes=("POST /api/satellites/update-all/stop",)),
     Flag("satellite_problems", "A satellite's last problem and the earlier ones (admin).",
          routes=("GET /api/satellites/{satellite_id}/problems",)),
+    Flag("house_id", "Which house this is, asked openly before anything is sent.",
+         routes=("GET /api/house",)),
     Flag("build_info", "The build's commit and channel.",
          routes=("GET /api/capabilities/build",)),
     # ── Models ──────────────────────────────────────────────────────
