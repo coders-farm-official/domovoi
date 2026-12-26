@@ -9,6 +9,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: see the lyrics while listening along** (next iPhone app <!-- manual: phone-music -->
+  release). The "Listening along with…" bar has a **Lyrics** button that shows
+  the words of the room's song, moving line by line with what your phone is
+  playing, and following it to the next song. It shows only for a song in the
+  library, and only when the house gives your phone lyrics.
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps

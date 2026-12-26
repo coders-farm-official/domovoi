@@ -186,6 +186,11 @@ public enum ListenAlongRules {
         return min(pow(2, Double(n - 1)), 8)
     }
 
+    /// How often now-playing is read while listening along (Android's
+    /// `NOW_PLAYING_MS`): the lyrics are timed from these reads, and the
+    /// phone's buffer is only known once the stream has filled.
+    public static let nowPlayingSec: Double = 3
+
     /// The heartbeat's period: the house's `heartbeat_sec`, kept between 5
     /// and 30 s whatever an odd answer says (the house drops a listener after
     /// 60 s without one).
@@ -226,6 +231,8 @@ public enum ListenAlongStrings {
     }
     public static let addToQueue = "add to queue"
     public static let paused = "paused"
+    /// The bar's button to the room's lyrics (Android's `ListenText.LYRICS`).
+    public static let lyrics = "Lyrics"
     /// A join refused with no sentence of the house's.
     public static func couldNotJoin(_ room: String) -> String { "Couldn't listen along in \(room)." }
     /// The heartbeat said stop with no message.

@@ -2234,6 +2234,12 @@ public final class ShellModel {
 
     @ObservationIgnored private var heldListenAlong: ListenAlongModel?
 
+    /// The phone's one lyrics reader and one set of timing nudges, shared by
+    /// Music and the listening-along bar (1.6.2): two nudge stores would each
+    /// write their own copy of the map over the other's.
+    @ObservationIgnored public private(set) lazy var lyricsStore = MusicLyricsStore(container: container)
+    @ObservationIgnored public private(set) lazy var lyricsNudges = MusicLyricsNudgeStore()
+
     /// How listening along is built; a test passes its own.
     @ObservationIgnored public var buildListenAlong: ShellListenAlongBuilder = ShellModel.systemListenAlong
 
