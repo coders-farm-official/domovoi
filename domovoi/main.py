@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+from functools import partial
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator, Literal
@@ -16,6 +17,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 # Bootstrap NVIDIA DLLs BEFORE any import that transitively loads ctranslate2 /
 # faster-whisper. Safe no-op on non-Windows / when USE_STUBS=true.
+from domovoi import model_place  # noqa: E402
 from domovoi import bootstrap  # noqa: E402
 
 bootstrap.register_nvidia_dlls()
@@ -48,6 +50,7 @@ from domovoi import self_restart  # noqa: E402
 from domovoi import local_peer, windows_side  # noqa: E402
 from domovoi import voice_activity  # noqa: E402
 from domovoi import chat_access  # noqa: E402
+from domovoi import house_id  # noqa: E402
 from domovoi import held_announcements  # noqa: E402
 from domovoi import turn_watchdog  # noqa: E402
 from domovoi import join_problems, server_identity  # noqa: E402
@@ -95,7 +98,9 @@ from domovoi.guest_queue import (  # noqa: E402
     require_device_or_active_room_guest,
     require_device_read_or_active_room_guest,
 )
-from domovoi.clients.ollama import get_ollama_client  # noqa: E402
+from domovoi import llm_endpoint  # noqa: E402
+from domovoi.clients import openai_compat  # noqa: E402
+from domovoi.clients.ollama import get_ollama_client, reset_ollama_client  # noqa: E402
 from domovoi.clients.tts import get_tts_client  # noqa: E402
 from domovoi.clients.whisper import load_whisper_client, stt_status  # noqa: E402
 from domovoi.config import settings  # noqa: E402
@@ -1468,6 +1473,8 @@ app = FastAPI(title="Voice Domovoi", lifespan=lifespan)
 # CORE-42. Innermost: an admin write restarts the idle hour only once the
 # route answered 2xx; a refused write (422, 404, 409...) changes nothing.
 app.add_middleware(admin_auth_mod.AdminActivityMiddleware)
+# The device cookies are named per house (domovoi/house_id.py).
+app.add_middleware(house_id.HouseCookieMiddleware)
 # CORE-8. The core has no browser UI of its own, which is exactly why it
 # was reachable: a page anywhere on the internet could point a name it
 # owns at this box (DNS rebinding) and then read /v1/admin/snapshot,
@@ -3446,20 +3453,25 @@ async def admin_offline_kit_update_apply(sid: str) -> dict[str, Any]:
     await container_freeze.require_unfrozen("offline_kit")
     from domovoi import kit_update, off_switches, self_restart
 
-    # Before the checkout moves: the restart after it would be refused.
-    async with app.state.config_apply_lock:
-        if off_switches.held_all() and not off_switches.save_held(settings):
-            raise HTTPException(status_code=409, detail=(
-                f"Not saved yet: {off_switches.labels(off_switches.held_all())}. "
-                "Free up disk space, then update."))
+    # No satellite is being upgraded, or starts to, while the files move.
     try:
-        view = await asyncio.to_thread(kit_update.prepare_apply, sid)
-    except kit_update.Refusal as e:
-        raise _kit_refusal(e) from None
-    restart = await self_restart.restart()
-    if not restart.get("ok"):
-        await asyncio.to_thread(kit_update.restart_failed, sid, str(restart.get("error") or "not started"))
-    return {**view, "restart": restart}
+        async with _update_all().house_moving():
+            # Before the checkout moves: the restart after it would be refused.
+            async with app.state.config_apply_lock:
+                if off_switches.held_all() and not off_switches.save_held(settings):
+                    raise HTTPException(status_code=409, detail=(
+                        f"Not saved yet: {off_switches.labels(off_switches.held_all())}. "
+                        "Free up disk space, then update."))
+            try:
+                view = await asyncio.to_thread(kit_update.prepare_apply, sid)
+            except kit_update.Refusal as e:
+                raise _kit_refusal(e) from None
+            restart = await self_restart.restart()
+            if not restart.get("ok"):
+                await asyncio.to_thread(kit_update.restart_failed, sid, str(restart.get("error") or "not started"))
+            return {**view, "restart": restart}
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail={"reason": "busy", "message": str(e)}) from e
 
 
 @app.delete("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_security)])
@@ -4603,7 +4615,11 @@ async def admin_version_channel(body: _ChannelBody) -> dict[str, Any]:
     423 while the container guard has an open tamper incident, like the
     pull (docs/CONTAINER_GUARD.md)."""
     await container_freeze.require_unfrozen("update_pull")
-    return await git_version.switch_channel(body.channel)
+    try:
+        async with _update_all().house_moving():
+            return await git_version.switch_channel(body.channel)
+    except satellite_update_all.Refused as e:
+        return git_version._channel_answer(False, str(e))
 
 
 @app.post(
@@ -4926,7 +4942,12 @@ async def admin_windows_request(body: _WindowsRequestBody) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail=_MAC_WHY_NOT.get(why, "there is nothing to update on the Mac"))
         why = st.get("why_not") or "no_windows_side"
         raise HTTPException(status_code=409, detail=_WINDOWS_WHY_NOT.get(why, "there is nothing to update on the PC"))
-    req, joined = await asyncio.to_thread(windows_side.make_request, body.on_this_pc, body.after_linux)
+    try:        # Setup restarts the house: never under a satellite mid-upgrade.
+        async with _update_all().house_moving():
+            req, joined = await asyncio.to_thread(
+                windows_side.make_request, body.on_this_pc, body.after_linux)
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     return {"ok": True, "request": req, "joined": joined, "tray": windows_side.tray_seen()}
 
 
@@ -5275,6 +5296,21 @@ async def admin_satellites_update_all() -> dict[str, Any]:
     await container_freeze.require_unfrozen("satellite_upgrade")
     try:
         run = await _update_all().start()
+    except satellite_update_all.Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"ok": True, "run": run}
+
+
+@app.post(
+    "/v1/admin/satellites/update-all/stop",
+    # The start's tier. Not held by the container guard: it only does less.
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_satellites_update_all_stop() -> dict[str, Any]:
+    """Stop the run before its next satellite; the one being upgraded
+    finishes. 409 with no run going."""
+    try:
+        run = await _update_all().request_stop()
     except satellite_update_all.Refused as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     return {"ok": True, "run": run}
@@ -10661,6 +10697,53 @@ class _AdminConfigUpdateBody(BaseModel):
     # pinned by hand: "follow the answer again" comments their .env line
     # out (never deletes it) and re-derives them (Settings → Privacy → Internet).
     follow_internet: list[str] = Field(default_factory=list, max_length=16)
+    # The admin agreed to a model that runs on the internet (the response
+    # to a save without it says what they are agreeing to).
+    confirm_internet_model: bool = False
+
+
+async def _admin_session_name(request: Request | None) -> str:
+    """The signed-in session's name, to say which admin agreed. A house has
+    one admin password; the session's label is what tells them apart."""
+    from domovoi import admin_auth
+
+    token = admin_auth.bearer_token(request) if request is not None else None
+    if not token:
+        return ""
+    try:
+        async with session_scope() as s:
+            label = (await s.execute(text("SELECT label FROM admin_sessions WHERE token_hash = :h"),
+                                     {"h": admin_auth.token_sha256(token)})).scalar_one_or_none()
+    except Exception as e:  # noqa: BLE001 — the agreement stands without a name
+        log.warning("model agreement: couldn't read the session's name: %s", type(e).__name__)
+        return ""
+    return str(label or "")[:80]
+
+
+async def _log_model_agreement(what: str, keys: list[str]) -> None:
+    """A line in the house's history, beside the settings changes."""
+    from domovoi.db.repositories import IntentLogRepository
+
+    log.info("%s: %s", what, ", ".join(keys))
+    try:
+        async with session_scope() as s:
+            await IntentLogRepository(s).log(
+                room_id="", transcript=f"[ui] {what}: {', '.join(keys)}", matched_handler="config",
+                matched_path=None, online=True, latency_ms=0,
+            )
+    except Exception as e:  # noqa: BLE001
+        log.warning("model agreement: history line not written: %s", type(e).__name__)
+
+
+async def _record_model_agreements(request: Request | None, remember: Any, *args: Any, **kwargs: Any) -> None:
+    """Run ``remember`` with the admin's name and log what it added. Raises
+    when the settings file can't be written."""
+    before = {r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)}
+    who = await _admin_session_name(request)
+    await asyncio.to_thread(partial(remember, *args, who=who, **kwargs))
+    added = [r["key"] for r in await asyncio.to_thread(model_place.agreement_rows) if r["key"] not in before]
+    if added:
+        await _log_model_agreement("agreed to a model on the internet", added)
 
 
 def _env_write_refusal(e: BaseException) -> str:
@@ -10682,7 +10765,7 @@ def _env_write_refusal(e: BaseException) -> str:
     # database or change what it runs).
     dependencies=[Depends(require_admin_security)],
 )
-async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
+async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = None) -> dict[str, Any]:
     """Validate, persist, and (where the tier allows) live-apply config
     changes. ``.env`` is written first: only after that do 'hot'/'reapply'
     fields mutate the live settings singleton, and 'restart' fields are
@@ -10709,6 +10792,18 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
     from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
     from domovoi.db.repositories import IntentLogRepository
 
+    # "Stop using this" on the Models page: an agreement taken back. Not a
+    # setting, so it is taken out before the settings are read.
+    withdrawn = body.changes.pop("model_agreement_withdraw", None)
+    given = body.changes.pop("model_agreement_give", None)
+    if isinstance(withdrawn, str):
+        try:
+            gone = await asyncio.to_thread(model_place.withdraw, withdrawn)
+        except (OSError, ValueError) as e:
+            log.warning("model agreement not taken back, .env write failed: %s", type(e).__name__)
+            raise HTTPException(status_code=500, detail=_env_write_refusal(e))
+        if gone:
+            await _log_model_agreement("stopped using a model on the internet", [withdrawn])
     started = time.monotonic()
     applied: list[str] = []
     restart_required: list[str] = []
@@ -10810,6 +10905,32 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             persist[name] = coerced
             if spec.tier == "restart":
                 restart_required.append(name)
+
+        # A model (or Ollama address) that would newly send words to the
+        # internet is agreed to first, and never under internet No.
+        kept_before = {r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)}
+        model_refused, model_confirm = await asyncio.to_thread(
+            model_place.config_consent, dict(persist), body.confirm_internet_model,
+            await _admin_session_name(request) if body.confirm_internet_model else "",
+        )
+        added = [r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)
+                 if r["key"] not in kept_before]
+        if added:
+            await _log_model_agreement("agreed to a model on the internet", added)
+        # The Models page's "send attachments there too": the agreement
+        # alone, with nothing to change.
+        if isinstance(given, list) and not egress.internet_turned_off():
+            try:
+                await _record_model_agreements(
+                    request, model_place.remember_current, [str(m) for m in given])
+            except (OSError, ValueError) as e:
+                log.warning("config save: model agreement not kept: %s", type(e).__name__)
+                rejected["__persist__"] = _env_write_refusal(e)
+        for name, why in model_refused.items():
+            persist.pop(name, None)
+            rejected[name] = why
+            if name in restart_required:
+                restart_required.remove(name)
 
         # Cross-field: a Whisper device + compute type that can't load.
         normalized.update(_guard_whisper_pair(persist, restart_required, rejected))
@@ -10961,6 +11082,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         "applied": applied,
         "restart_required": restart_required,
         "rejected": rejected,
+        **({"confirm": model_confirm} if model_confirm else {}),
         # Accepted-but-adjusted fields and why (the Whisper compute type
         # following a device change; the internet answer's Hugging Face
         # note); {} when nothing was.
@@ -11434,6 +11556,104 @@ async def windows_media_open_result(body: _TrayOpenResultBody, request: Request)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
+# ── Which model server answers (domovoi/llm_endpoint.py) ──────────────────
+# Admin only, the write at the security tier: it decides where the
+# household's words go and holds that server's API key, which no route
+# returns.
+
+
+class LlmEndpointBody(BaseModel):
+    kind: str | None = None
+    url: str | None = None
+    #: None keeps the saved key (for the same server only); "" removes it.
+    api_key: str | None = None
+    model: str | None = None
+    tool_model: str | None = None
+    vision_model: str | None = None
+    #: The warnings the admin agreed to ("leaves-house", "plain-http", ...).
+    confirm: list[str] = Field(default_factory=list)
+
+
+@app.get("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_security_read)])
+async def get_llm_endpoint() -> dict[str, Any]:
+    from domovoi import ai_features
+
+    # ``internet_models``: the jobs whose model is on the internet now, so
+    # the Models page says so however it got there. ``agreements``: what
+    # admins have agreed to, to be read and taken back.
+    return {**llm_endpoint.view(), "internet_models": await asyncio.to_thread(model_place.internet_models),
+            "agreements": await asyncio.to_thread(model_place.agreement_rows),
+            # What is wrong with the address in use, in plain words.
+            "server_note": model_place.REDIRECT_LINE
+            if not ai_features.turned_off() and model_place.redirected(model_place.server_url()) else None}
+
+
+@app.post("/v1/admin/llm-endpoint/test", dependencies=[Depends(require_admin_security)])
+async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
+    """List the models at an address, with the key it would be saved with.
+    Sends nothing about the household."""
+    try:
+        endpoint = await asyncio.to_thread(llm_endpoint.plan_test, body.model_dump())
+    except llm_endpoint.Refused as e:
+        if e.code == "plain-http":
+            return {"ok": False, "models": [], "message": str(e), "confirm": [
+                c for c in llm_endpoint.confirmations(
+                    llm_endpoint.normalize_url(body.url or llm_endpoint.current().url),
+                    llm_endpoint.INTERNET)
+                if c["code"] == "plain-http"
+            ]}
+        return {"ok": False, "models": [], "message": str(e)}
+    return await openai_compat.test_connection(endpoint)
+
+
+@app.post("/v1/admin/llm-endpoint", dependencies=[Depends(require_admin_security)])
+async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> dict[str, Any]:
+    """Save the choice. Written to .env first (both processes read it from
+    there), so an unsaved choice never takes effect."""
+    from domovoi import reapply as reapply_registry
+    from domovoi import config_env_writer
+    from domovoi.config_env_writer import write_env_values
+
+    async with app.state.config_apply_lock:
+        try:
+            changes, needed = await asyncio.to_thread(
+                llm_endpoint.plan_save, body.model_dump(exclude_none=True)
+            )
+        except llm_endpoint.Refused as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if needed:
+            return {**llm_endpoint.view(), "saved": False, "confirm": needed}
+        # The settings and, with them, what the admin just confirmed: written
+        # as one step, the agreement after the settings so it is kept as the
+        # server now in use names its models.
+        agreed_models = []
+        if body.confirm:
+            where_internet = bool(changes.get("llm_internet_ok"))
+            agreed_models = [str(v) for k, v in changes.items()
+                             if k.startswith("llm_openai_") and k.endswith("model") and v
+                             and (where_internet or model_place.cloud_name(v))]
+        who = await _admin_session_name(request) if agreed_models else ""
+        kept_before = {r["key"] for r in model_place.agreement_rows()}
+        try:
+            with config_env_writer.LOCK:
+                write_env_values(changes)
+                if agreed_models:
+                    model_place.remember_agreed(agreed_models, url=changes["llm_openai_url"], who=who)
+        except Exception as e:  # noqa: BLE001
+            log.warning("model server save: .env write failed: %s", type(e).__name__)
+            raise HTTPException(status_code=500, detail=_env_write_refusal(e))
+        added = [r["key"] for r in model_place.agreement_rows() if r["key"] not in kept_before]
+        if added:
+            await _log_model_agreement("agreed to a model on the internet", added)
+        for name, value in changes.items():
+            setattr(settings, name, value)
+        reset_ollama_client()
+        get_ollama_client()
+        reapply_registry.run_for(["ollama_model", "ollama_tool_model"])
+    log.info("model server: now %s", llm_endpoint.view()["kind"])
+    return {**llm_endpoint.view(), "saved": True, "confirm": []}
 
 
 @app.get("/v1/admin/hardware", dependencies=[Depends(require_device_read)])

@@ -247,7 +247,8 @@ async def backup_caller(request: Request) -> Caller:
                                          "phone is back on your home Wi-Fi.")
     key = (request.headers.get(chat_access.DEVICE_KEY_HEADER) or "").strip()
     if not key:
-        if request.cookies.get(chat_access.DEVICE_KEY_COOKIE):
+        if any(n == chat_access.DEVICE_KEY_COOKIE or n.startswith(chat_access.DEVICE_KEY_COOKIE + "-")
+               for n in request.cookies):
             raise BackupRefused(403, "phones_only", "Phone backup is for the Domovoi phone app, not a browser.")
         raise BackupRefused(403, "not_paired", "Only a paired phone can back up. Pair this phone with the "
                                                "house in the Domovoi app first.")

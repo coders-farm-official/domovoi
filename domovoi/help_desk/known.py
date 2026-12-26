@@ -117,6 +117,15 @@ def secret_values(settings: Any = None) -> list[str]:
                 out.append(value)
                 if "://" in value:
                     out += _url_values(value)
+    # The other model server's key, read live (this process's settings may
+    # be older than the last save).
+    try:
+        from domovoi import llm_endpoint
+
+        if llm_endpoint.current().api_key:
+            out.append(llm_endpoint.current().api_key)
+    except Exception as e:  # noqa: BLE001
+        log.debug("help known values: model server settings unreadable: %s", e)
     # Plugins: fields marked secret where the registry lives (the core) …
     try:
         from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG

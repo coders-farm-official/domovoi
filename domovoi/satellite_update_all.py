@@ -16,7 +16,13 @@ only decides *which* and *when*:
   recording, speaker tuning, a support session). They are tried once more
   after the others; still busy, they are skipped with the reason.
 * **Two in a row that don't come back** stop the run, so a bad version
-  can't go round every room.
+  can't go round every room. One that couldn't be asked doesn't count, and
+  one that failed last time is tried last and doesn't count, so the same
+  broken satellites can't keep the others waiting.
+* **Stop** (:meth:`UpdateAll.request_stop`) ends the run before the next
+  satellite; the one being upgraded is left to finish.
+* **Nothing starts while the house is being changed**: a pull, a channel
+  switch, an offline kit, the tray's update, the Windows or Mac part.
 * Music the room was playing is started again once it is back.
 * **A satellite is never sent a version the house isn't running.** The
   dashboard's pull is refused while one is mid-upgrade
@@ -30,12 +36,14 @@ between the pull and the restart, bound to the commit just pulled. The NEW
 core carries it out at boot (:meth:`UpdateAll.boot`), and only once the
 house is running exactly that commit, nothing is restarting, and, where
 the update unit does the restart, the unit has said ``ok`` for it (its
-health check passed). A failed or rolled-back update upgrades nothing. The
+health check passed). On a Windows or Mac install it also waits for that
+part of the update. A failed or rolled-back update upgrades nothing. The
 choice is used once and forgotten after :data:`PENDING_MAX_SEC`.
 
 State lives in ``household_settings`` (key :data:`STATE_KEY`): the run's
 progress survives a web restart (this is the core) and a core restart (the
-run resumes if the house still runs the same version, else it stops).
+run resumes if it was cut short less than :data:`RESUME_MAX_IDLE_SEC` ago
+and the house still runs the same version, else it stops).
 """
 
 from __future__ import annotations
@@ -59,6 +67,15 @@ STATE_KEY = "satellite_update_all"
 
 #: A remembered choice older than this is dropped unused.
 PENDING_MAX_SEC = 24 * 3600
+#: A run cut short is only resumed this soon after its last saved progress,
+#: and never once it is this old. Later it is closed as interrupted.
+RESUME_MAX_IDLE_SEC = 3600
+RUN_MAX_SEC = 6 * 3600
+#: git not answering (a busy disk) is asked again this many times.
+HICCUP_TRIES = 4
+HICCUP_SEC = 5.0
+#: Saved progress older than this is no sign of an upgrade under way.
+MID_UPGRADE_MAX_SEC = 15 * 60
 #: A finished run is shown on the page this long.
 SHOW_FINISHED_SEC = 24 * 3600
 #: How long a new core waits for the update unit to finish its health check.
@@ -88,6 +105,16 @@ WAITING, UPGRADING, DONE, FAILED, SKIPPED = "waiting", "upgrading", "done", "fai
 
 class Refused(Exception):
     """Why a run or a remembered choice can't be taken, in words."""
+
+
+_HELD = {
+    "moving": "the house is being updated right now; try again in a few minutes",
+    "tray": "the computer is updating Domovoi right now; try again in a few minutes",
+    "host_step": ("finish the Windows or Mac part of the update first (or withdraw it on this "
+                  "card), then upgrade the satellites"),
+    "host_update": ("the satellites are waiting for the Windows or Mac part of the update; finish "
+                    "it first"),
+}
 
 
 def _now_iso() -> str:
@@ -126,10 +153,76 @@ async def house_sha(cached: bool = False) -> str | None:
     return checkout
 
 
+async def git_answers() -> bool:
+    """Whether git can say which version the house runs, to tell a version
+    that changed from a git that didn't answer."""
+    from domovoi import git_version
+
+    return "unknown" not in (git_version.boot_sha(), await git_version.current_sha())
+
+
+async def holdoff() -> str | None:
+    """What is changing the house from outside this process: ``"tray"`` (the
+    computer's own update), ``"host_step"`` (the Windows or Mac part, asked
+    for or running), else None."""
+    from domovoi import windows_side
+
+    if await asyncio.to_thread(windows_side.linux_update_running):
+        return "tray"
+    if (await asyncio.to_thread(windows_side.step_running)
+            or await asyncio.to_thread(windows_side.setup_at_work)):
+        return "host_step"
+    request = await asyncio.to_thread(windows_side.read_request)
+    # A claimed one is step_running's: a tray that died holds nothing for ever.
+    if request is None or request.get("claimed"):
+        return None
+    # card_state drops a request with nothing left to do.
+    return "host_step" if (await windows_side.card_state()).get("request") else None
+
+
+async def host_half(since: str) -> str | None:
+    """The Windows or Mac part of the update chosen at ``since``: ``"wait"``
+    while it is still to come, ``"failed"`` when it didn't finish, None when
+    there is none or it is done."""
+    from domovoi import windows_side
+
+    if await asyncio.to_thread(windows_side.read_host_side) is None:
+        return None
+    card = await windows_side.card_state()
+    if not card.get("present"):
+        return None
+    # Setup reports its new version before it has finished bringing the
+    # house up, however it was started (the tray's menu leaves no request).
+    # And with git not answering, "no release" says nothing: ask again.
+    if (card.get("request") or card.get("why_not") == "no_release"
+            or await asyncio.to_thread(windows_side.step_running)
+            or await asyncio.to_thread(windows_side.setup_at_work)):
+        return "wait"
+    # Only what happened after the choice: older outcomes are another update's.
+    setup = card.get("setup") or {}
+    result = card.get("result") or {}
+    if setup.get("result") == "failed" and _after(setup.get("at"), since):
+        return "failed"
+    if (result and result.get("kind") != "linux" and result.get("outcome") not in ("ok", "nothing_new")
+            and _after(result.get("at"), since)):
+        return "failed"
+    return "wait" if card.get("step_needed") else None
+
+
+def _after(at: Any, since: str) -> bool:
+    """Whether ``at`` (to the second) is not before ``since``."""
+    try:
+        return (datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+                >= int(datetime.fromisoformat(since).timestamp()))
+    except (TypeError, ValueError):
+        return False
+
+
 async def after_update_verdict(target: str) -> str:
     """For a core that just booted: ``"go"`` when the house is healthy on
     ``target`` (a full commit), ``"wait"`` while the update is still being
-    applied or checked, ``"failed"`` when it is not going to be."""
+    applied or checked, ``"failed"`` when it is not going to be, ``"unknown"``
+    when git or the update's record can't be read just now."""
     from domovoi import git_version, self_restart
 
     mode = self_restart.restart_mode()
@@ -137,13 +230,22 @@ async def after_update_verdict(target: str) -> str:
     if await asyncio.to_thread(self_restart.underway, last, mode):
         return "wait"
     head = await asyncio.to_thread(git_version._full_sha, "HEAD")
-    if head != target or await house_sha() is None:
+    if head is None:
+        return "unknown"
+    if head != target:
+        return "failed"
+    boot, checkout = git_version.boot_sha(), await git_version.current_sha()
+    if "unknown" in (boot, checkout):
+        return "unknown"
+    if _clean(boot) != _clean(checkout):
         return "failed"
     if mode == "update":
+        if last is None:
+            return "unknown"
         status = (last or {}).get("status")
         if status == "running":
             return "wait"
-        if status != "ok" or (last or {}).get("to_sha") != target:
+        if status != "ok" or last.get("to_sha") != target:
             return "failed"
     return "go"
 
@@ -239,6 +341,19 @@ async def _db_satellites() -> list[dict[str, Any]]:
     return [dict(r) for r in rows if r["board"] not in PHONE_BOARDS]
 
 
+async def mid_upgrade_elsewhere() -> bool:
+    """For a process that isn't the core (the tray's update): whether the
+    saved run says a satellite is being upgraded now. False when it can't
+    tell: an update is never held by a database that doesn't answer."""
+    try:
+        run = _sound(await asyncio.wait_for(_db_load(), 10)).get("run") or {}
+    except Exception as e:  # noqa: BLE001
+        log.warning("update all: can't tell whether a satellite is being upgraded: %s", e)
+        return False
+    return (run.get("state") == "running" and _age(run.get("updated_at")) <= MID_UPGRADE_MAX_SEC
+            and any(i.get("state") == UPGRADING for i in run["items"]))
+
+
 # ─── the manager ──────────────────────────────────────────────────────────
 
 
@@ -256,6 +371,11 @@ class UpdateAll:
         # Injectable for tests.
         self.house_sha = house_sha
         self.verdict = after_update_verdict
+        self.git_answers = git_answers
+        self.holdoff = holdoff
+        self.host_half = host_half
+        self.hiccup_sec = HICCUP_SEC
+        self._host_waiting = False
         self.pulled_target = pulled_target
         self.update_failed_since = _update_failed_since
         self.stable_sec = STABLE_SEC
@@ -285,6 +405,9 @@ class UpdateAll:
         return self._state
 
     async def _write(self) -> None:
+        run = (self._state or {}).get("run")
+        if run and run.get("state") == "running":
+            run["updated_at"] = _now_iso()      # what a resume is judged by
         try:
             await self.save(self._state or {})
         except Exception as e:  # noqa: BLE001 — the run goes on in memory
@@ -296,7 +419,8 @@ class UpdateAll:
     @contextlib.asynccontextmanager
     async def house_moving(self):
         """Held while the house's files are being changed (the pull, the
-        put-back): refused while a satellite is mid-upgrade, and the run
+        put-back, a channel switch, an offline kit): refused while a
+        satellite is mid-upgrade, and the run
         starts no other meanwhile."""
         run = (self._state or {}).get("run") or {}
         if self._busy_running() and any(i.get("state") == UPGRADING for i in run.get("items", [])):
@@ -340,12 +464,13 @@ class UpdateAll:
         sha = await self.house_sha(cached=True)
         state = await self._read()
         run = state.get("run")
-        # Start-up is over and nothing carries it: it isn't running, whatever
-        # was stored (the page must not wait on it for ever).
+        # Start-up is over and nothing carries it: it is closed for good, so
+        # neither the page nor a later restart takes it for running.
         if run and run.get("state") == "running" and self._boot_over and not self._busy_running():
-            run = {**run, "state": "stopped", "stop_reason": "error",
-                   "items": [{**i, "state": SKIPPED} if i["state"] in (WAITING, UPGRADING) else i
-                             for i in run["items"]]}
+            async with self._lock:
+                run = state.get("run")
+                if run and run.get("state") == "running" and not self._busy_running():
+                    await self._abandon(run, "stopped_by_admin" if run.get("stopping") else "interrupted")
         if run and run.get("state") != "running" and run.get("finished_at") and _age(run.get("finished_at")) > SHOW_FINISHED_SEC:
             run = None
         pending = state.get("pending")
@@ -353,7 +478,10 @@ class UpdateAll:
         if pending and await asyncio.to_thread(self.update_failed_since, str(pending.get("at"))):
             await self._drop_pending("house_update_failed")
             pending, run = None, (await self._read()).get("run")
+        waiting = bool(pending) and self._host_waiting
+        hold = "moving" if self._moving else await self.holdoff()
         return {
+            "hold": hold or ("host_update" if waiting else None),
             "house_ready": sha is not None,
             **await self.plan(sha),
             "pending": bool(pending) and _age(pending.get("at")) <= PENDING_MAX_SEC,
@@ -423,61 +551,121 @@ class UpdateAll:
         if pending:
             old = state.get("run")
             if old and old.get("state") == "running":     # cut short by the update
-                await self._finish(old, "house_changed")
+                await self._abandon(old, "house_changed")
             await self._after_update(pending)
             return
         async with self._lock:
             run = state.get("run")
             if not run or run.get("state") != "running" or self._busy_running():
                 return
-            self._task = asyncio.current_task()     # a press now is refused
-        if run:
-            for item in run["items"]:
-                if item["state"] == UPGRADING:
-                    item.update(state=FAILED, reason="interrupted")
-            # The update unit may still be checking the restart: wait for it.
-            give_up = time.monotonic() + self.house_wait_sec
-            sha = await self.house_sha()
-            while sha is None and time.monotonic() < give_up:
-                await asyncio.sleep(self.poll_sec)
-                sha = await self.house_sha()
-            if sha != run.get("sha"):
-                await self._finish(run, "house_changed")
+            if run.get("stopping"):
+                await self._abandon(run, "stopped_by_admin")
                 return
-            await self._wait_connected([i["satellite_id"] for i in run["items"] if i["state"] == WAITING])
-            await self._run(run)
+            # Days later is no time to carry on unasked.
+            if (_age(run.get("updated_at") or run.get("started_at")) > RESUME_MAX_IDLE_SEC
+                    or _age(run.get("started_at")) > RUN_MAX_SEC):
+                await self._abandon(run, "interrupted")
+                return
+            self._task = asyncio.current_task()     # a press now is refused
+        for item in run["items"]:
+            if item["state"] == UPGRADING:
+                item.update(state=FAILED, reason="interrupted")
+        # The update unit may still be checking the restart: wait for it.
+        give_up = time.monotonic() + self.house_wait_sec
+        sha = await self.house_sha()
+        while sha is None and time.monotonic() < give_up and not run.get("stopping"):
+            await asyncio.sleep(self.poll_sec)
+            sha = await self.house_sha()
+        if not run.get("stopping"):
+            why = await self._check_house(run)
+            if why is not None:
+                await self._finish(run, why)
+                return
+            await self._wait_connected([i["satellite_id"] for i in run["items"] if i["state"] == WAITING], run)
+        await self._run(run)
 
     async def _after_update(self, pending: dict[str, Any]) -> None:
         give_up = time.monotonic() + self.house_wait_sec
-        while True:
-            state = await self._read()
-            if state.get("pending") is not pending:
-                return          # withdrawn or replaced
-            if _age(pending.get("at")) > PENDING_MAX_SEC:
-                await self._drop_pending("expired")
-                return
-            verdict = await self.verdict(str(pending.get("target")))
-            if verdict == "go":
+        tries = 0
+        try:
+            while True:
+                state = await self._read()
+                if state.get("pending") is not pending:
+                    return          # withdrawn or replaced
+                if _age(pending.get("at")) > PENDING_MAX_SEC:
+                    await self._drop_pending("host_part_pending" if self._host_waiting else "expired")
+                    return
+                try:
+                    verdict = await self.verdict(str(pending.get("target")))
+                except Exception as e:  # noqa: BLE001 — a git that timed out
+                    log.warning("update all: can't check the house yet: %s", e)
+                    verdict = "unknown"
+                if verdict == "failed":
+                    # Healthy once, while waiting for a Windows or Mac part:
+                    # something has changed the house since.
+                    await self._drop_pending("house_changed" if self._host_waiting else "house_update_failed")
+                    return
+                if verdict != "go":
+                    if time.monotonic() > give_up:
+                        await self._drop_pending(
+                            "house_unknown" if verdict == "unknown" else "house_update_failed")
+                        return
+                    await asyncio.sleep(self.poll_sec)
+                    continue
+                # Healthy: a later restart or hiccup gets its own wait.
+                give_up = time.monotonic() + self.house_wait_sec
+                # The house first, all of it: a Windows or Mac part too.
+                try:
+                    half = await self.host_half(str(pending.get("at")))
+                except Exception as e:  # noqa: BLE001
+                    log.warning("update all: can't check the Windows or Mac part yet: %s", e)
+                    half = "wait"
+                if half == "failed":
+                    await self._drop_pending("host_part_failed")
+                    return
+                self._host_waiting = half is not None
+                if half is not None or self._moving or await self.holdoff():
+                    await asyncio.sleep(self.poll_sec * 5)
+                    continue
+                await self._wait_connected(list(pending.get("connected") or []))
+                async with self._lock:
+                    state = await self._read()
+                    if state.get("pending") is not pending or self._busy_running():
+                        return
+                    sha = await self.house_sha()
+                    if sha is None:
+                        if await self.git_answers():
+                            await self._drop_pending("house_changed")
+                            return
+                        tries += 1
+                        if tries >= HICCUP_TRIES:
+                            await self._drop_pending("house_unknown")
+                            return
+                        run = None
+                    else:
+                        # The choice is used up only once its run exists: a
+                        # git that times out here must not lose it.
+                        try:
+                            run = await self._new_run(sha, "after_update")
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("update all: couldn't list the satellites yet: %s", e)
+                            tries += 1
+                            if tries >= HICCUP_TRIES:
+                                await self._drop_pending("error")
+                                return
+                            run = None
+                        else:
+                            state.pop("pending")          # used once
+                            await self._write()
+                            if run is None:
+                                return
+                            self._task = asyncio.current_task()
+                if run is None:
+                    await asyncio.sleep(self.poll_sec)
+                    continue
                 break
-            if verdict == "failed" or time.monotonic() > give_up:
-                await self._drop_pending("house_update_failed")
-                return
-            await asyncio.sleep(self.poll_sec)
-        await self._wait_connected(list(pending.get("connected") or []))
-        async with self._lock:
-            state = await self._read()
-            if state.get("pending") is not pending or self._busy_running():
-                return
-            sha = await self.house_sha()
-            if sha is None:
-                await self._drop_pending("house_changed")
-                return
-            state.pop("pending")          # used once
-            await self._write()
-            run = await self._new_run(sha, "after_update")
-            if run is None:
-                return
-            self._task = asyncio.current_task()
+        finally:
+            self._host_waiting = False
         await self._run(run)
 
     async def _drop_pending(self, why: str) -> None:
@@ -489,9 +677,9 @@ class UpdateAll:
         await self._write()
         log.warning("update all: rooms not upgraded after the house update (%s)", why)
 
-    async def _wait_connected(self, ids: list[str]) -> None:
+    async def _wait_connected(self, ids: list[str], run: dict[str, Any] | None = None) -> None:
         give_up = time.monotonic() + self.reconnect_wait_sec
-        while time.monotonic() < give_up and any(self._live(i) is None for i in ids):
+        while time.monotonic() < give_up and not (run or {}).get("stopping") and any(self._live(i) is None for i in ids):
             await asyncio.sleep(self.poll_sec)
 
     # ── a run ──────────────────────────────────────────────────────────
@@ -502,13 +690,18 @@ class UpdateAll:
         plan = await self.plan(sha)
         if not plan["behind"] and not (source == "after_update" and plan["offline"]):
             return None
-        items = [{**i, "state": WAITING, "reason": None} for i in plan["behind"]]
+        state = await self._read()
+        known = set(state.get("failed") or ())
+        # Those that failed last time go last, so they can't hold up the rest.
+        items = [{**i, "state": WAITING, "reason": None,
+                  **({"failed_before": True} if i["satellite_id"] in known else {})}
+                 for i in sorted(plan["behind"], key=lambda i: i["satellite_id"] in known)]
         items += [{**i, "state": SKIPPED, "reason": "offline"} for i in plan["offline"]]
         items += [{**i, "state": SKIPPED, "reason": "newer"} for i in plan["newer"]]
         run = {"id": secrets.token_hex(8), "state": "running", "stop_reason": None,
                "items": items, "started_at": _now_iso(), "finished_at": None,
                "source": source, "sha": sha}
-        (await self._read())["run"] = run
+        state["run"] = run
         await self._write()
         return run
 
@@ -517,8 +710,16 @@ class UpdateAll:
         async with self._lock:
             if self._busy_running():
                 raise Refused("the satellites are already being upgraded")
+            held = "moving" if self._moving else await self.holdoff()
+            pending = (await self._read()).get("pending")
+            if held is None and pending and await self.host_half(str(pending.get("at"))) is not None:
+                held = "host_update"
+            if held is not None:
+                raise Refused(_HELD[held])
             sha = await self.house_sha()
             if sha is None:
+                if not await self.git_answers():
+                    raise Refused("couldn't check which version the house is running; try again in a minute")
                 raise Refused("finish updating the house first (restart it), then upgrade the satellites")
             run = await self._new_run(sha, "button")
             if run is None:
@@ -529,7 +730,22 @@ class UpdateAll:
             self._task = asyncio.create_task(self._run(run), name="satellite-update-all")
         return run
 
+    async def request_stop(self) -> dict[str, Any]:
+        """"Stop" pressed: no further satellite is started. The one being
+        upgraded is never interrupted."""
+        async with self._lock:
+            run = (await self._read()).get("run")
+            if not run or run.get("state") != "running":
+                raise Refused("no satellite upgrade is running")
+            run["stopping"] = True
+            if self._boot_over and not self._busy_running():
+                await self._abandon(run, "stopped_by_admin")
+            else:
+                await self._write()
+        return run
+
     async def stop(self) -> None:
+        """At shutdown: the run stays stored as it is, for :meth:`boot`."""
         for task in (self._watcher, self._task):
             if task is not None and not task.done():
                 task.cancel()
@@ -538,13 +754,29 @@ class UpdateAll:
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
 
+    async def _abandon(self, run: dict[str, Any], why: str) -> None:
+        """Close a run nothing is carrying."""
+        for item in run["items"]:
+            if item["state"] == UPGRADING:
+                item.update(state=FAILED, reason="interrupted")
+        await self._finish(run, why)
+
     async def _finish(self, run: dict[str, Any], why: str | None) -> None:
         self._late_rollbacks(run)
+        run.pop("stopping", None)
         for item in run["items"]:
             if item["state"] == WAITING:
                 item.update(state=SKIPPED, reason=item.get("reason") if why is None else why)
         run.update(state="done" if why is None else "stopped", stop_reason=why,
                    finished_at=_now_iso())
+        state = await self._read()
+        failed = set(state.get("failed") or ())
+        for item in run["items"]:
+            if item["state"] == DONE:
+                failed.discard(item["satellite_id"])
+            elif item["state"] == FAILED and item.get("reason") in ("not_back", "rolled_back"):
+                failed.add(item["satellite_id"])
+        state["failed"] = sorted(failed)
         await self._write()
 
     def _late_rollbacks(self, run: dict[str, Any]) -> None:
@@ -564,6 +796,9 @@ class UpdateAll:
             retrying = False
             give_up = 0.0
             while todo or deferred:
+                if run.get("stopping"):
+                    why = "stopped_by_admin"
+                    break
                 if not todo:
                     # The one retry: each busy one as soon as it is free.
                     if not retrying:
@@ -575,21 +810,30 @@ class UpdateAll:
                     todo = free or list(deferred)
                     deferred = [i for i in deferred if i not in todo]
                 self._late_rollbacks(run)
-                if sum(i.get("reason") == "rolled_back" for i in run["items"]) >= MAX_ROLLBACKS:
+                if sum(i.get("reason") == "rolled_back" and not self._known_broken(i, run)
+                       for i in run["items"]) >= MAX_ROLLBACKS:
                     why = "stopped_after_failures"
                     break
                 item = todo.pop(0)
                 # The house first: never a satellite on a version the house
                 # isn't running.
-                while self._moving:
+                held_until = time.monotonic() + self.house_wait_sec
+                while (not run.get("stopping") and time.monotonic() < held_until
+                       and (self._moving or await self.holdoff())):
                     await asyncio.sleep(self.poll_sec)
-                if await self.house_sha() != run["sha"]:
+                if run.get("stopping"):
                     todo.insert(0, item)
-                    why = "house_changed"
+                    continue
+                why = ("house_changed" if self._moving or await self.holdoff()
+                       else await self._check_house(run))
+                if why is not None:
+                    todo.insert(0, item)
                     break
                 blocked = await self._settled(item)
-                if blocked is None and (await self.house_sha() != run["sha"] or self._moving):
-                    # An update began while it settled: look again.
+                # self._moving last: nothing is awaited between it and the ask.
+                if run.get("stopping") or (blocked is None and (
+                        await self.house_sha() != run["sha"] or await self.holdoff() or self._moving)):
+                    # Stopped, or an update began while it settled: look again.
                     todo.insert(0, item)
                     continue
                 if blocked == "offline":
@@ -601,11 +845,19 @@ class UpdateAll:
                         item.update(state=WAITING, reason=f"busy_{blocked}")
                         deferred.append(item)
                 else:
-                    outcome = await self._one(item, run["sha"])
-                    if outcome is not None:     # "frozen", "house_changed"
+                    outcome = await self._one(item, run)
+                    if outcome == "again":
+                        todo.insert(0, item)
+                        continue
+                    if outcome is not None:     # "frozen", "house_changed", ...
                         why = outcome
                         break
-                    failures = failures + 1 if item["state"] == FAILED else 0
+                    if item["state"] == DONE:
+                        failures = 0
+                    # One that couldn't be asked, or failed last time too,
+                    # says nothing about the new version.
+                    elif item["reason"] != "refused" and not self._known_broken(item, run):
+                        failures += 1
                     if failures >= MAX_FAILURES_IN_A_ROW and (todo or deferred):
                         why = "stopped_after_failures"
                         break
@@ -617,6 +869,34 @@ class UpdateAll:
             log.exception("update all: the run failed")
             why = "error"
         await self._finish(run, why)
+
+    async def _check_house(self, run: dict[str, Any]) -> str | None:
+        """None while the house still runs the run's version; else why the
+        run stops. A git that doesn't answer is asked again first, and an
+        uncommitted file coming or going isn't another version."""
+        answered = 0
+        for attempt in range(HICCUP_TRIES):
+            now = await self.house_sha()
+            if now is not None:
+                if _clean(now) != _clean(run["sha"]):
+                    return "house_changed"
+                run["sha"] = now
+                return None
+            if await self.git_answers():
+                answered += 1
+                if answered > 1:        # not just one slow call
+                    return "house_changed"
+            if attempt + 1 < HICCUP_TRIES:
+                await asyncio.sleep(self.hiccup_sec)
+        return "house_unknown"
+
+    def _known_broken(self, item: dict[str, Any], run: dict[str, Any]) -> bool:
+        """Failed last time and says nothing about this version: only once
+        another satellite has shown that the version works."""
+        if not item.get("failed_before"):
+            return False
+        synced = getattr(self.app.state, "satellite_synced_sha", None) or {}
+        return run["sha"] in synced.values() or any(i["state"] == DONE for i in run["items"])
 
     def _blocked(self, item: dict[str, Any]) -> str | None:
         """Why this satellite can't be upgraded right now, else None."""
@@ -633,9 +913,10 @@ class UpdateAll:
             blocked = self._blocked(item)
         return blocked
 
-    async def _one(self, item: dict[str, Any], sha: str) -> str | None:
+    async def _one(self, item: dict[str, Any], run: dict[str, Any]) -> str | None:
         from fastapi import HTTPException
 
+        sha = run["sha"]
         sid = item["satellite_id"]
         synced = getattr(self.app.state, "satellite_synced_sha", None) or {}
         if synced.get(sid) == sha:
@@ -644,6 +925,17 @@ class UpdateAll:
         music = self._music_of(sid)
         item.update(state=UPGRADING, reason=None)
         await self._write()
+        # Saved as upgrading (the tray's update reads that): look once more
+        # for one that started meanwhile.
+        try:
+            held = bool(await self.holdoff())
+        except Exception as e:  # noqa: BLE001 — can't tell: hold
+            log.warning("update all: can't tell whether an update is going: %s", e)
+            held = True
+        if held or self._moving:
+            item.update(state=WAITING, reason=None)
+            await self._write()     # nothing is being upgraded
+            return "again"
         try:
             await self._upgrade(sid, expect=sha)
         except Exception as e:  # noqa: BLE001 — one satellite never ends the run
@@ -656,7 +948,11 @@ class UpdateAll:
             if self._record(sid) != satellite_upgrades.RUNNING:
                 if status == 409 and await self.house_sha() != sha:
                     item.update(state=WAITING, reason=None)
-                    return "house_changed"
+                    why = await self._check_house(run)
+                    if why is None and not item.get("asked_again"):
+                        item["asked_again"] = True
+                        return "again"
+                    return why or "house_changed"
                 log.warning("update all: %s refused: %s", sid, getattr(e, "detail", e))
                 item.update(state=FAILED, reason="refused")
                 return None
@@ -722,6 +1018,8 @@ def _sound(value: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if isinstance(value.get("pending"), dict):
         out["pending"] = value["pending"]
+    if isinstance(value.get("failed"), list):
+        out["failed"] = [s for s in value["failed"] if isinstance(s, str)]
     run = value.get("run")
     if isinstance(run, dict) and isinstance(run.get("items"), list) and all(
             isinstance(i, dict) and "satellite_id" in i and "state" in i for i in run["items"]):

@@ -99,6 +99,7 @@ which and can hand a setting back to the answer
 | Find artists by the names people say (MusicBrainz) | `MUSIC_ALIAS_FETCH_ENABLED` | off | on | on | off | at once |
 | Automatic podcast downloads | `PODCAST_FEED_POLLER_ENABLED` | off | **on** | off | off | after a restart |
 | Song recognition (AcoustID / Shazam) | `LIBRARY_ENRICHER_ENABLED` | on (does nothing without a key) | on **if** there is an AcoustID key or the Shazam add-on, else off | same as Yes | off | after a restart |
+| A model server you chose (**only if you set one** outside your home) | What you say and type, with the conversation and what Domovoi remembers about who is asking; chats and documents you ask about; pictures you ask about. Never the photo library, home videos, scanned pages or audio | Off until you set it | the address you typed | as **Yes** | only at home | at once |
 | Synced lyrics (LRCLIB) | `LYRICS_LRCLIB_ENABLED` | off | on | on | off | at once |
 | Save lyrics as .lrc files | `LYRICS_WRITE_LRC` | on (does something only while LRCLIB is on) | on | on | off | at once |
 | Extra voices at startup | `SEED_VOICE_CATALOG` | on | off | off | off | after a restart |
@@ -502,10 +503,31 @@ What the answer can't reach, because it isn't the server:
   downloads, and the container images Kiwix, Jellyfin and RomM pull when
   they set themselves up. Disable one to keep it in the house. (The radio
   plugin that ships with Domovoi follows the answer.)
+- **A model server you chose** (Settings → Chat & AI → Models → Where the AI
+  runs: an OpenAI-compatible server). Domovoi checks the address each time it
+  calls it. Under **No** only this computer or your home network is used: the
+  address must look local (an IP like 192.168.x.x, a one-word name, or
+  `.local` / `.lan`) and must also resolve only to private addresses, so a
+  DNS name that leads to a public address counts as the internet and is
+  refused. Under **Sometimes** and **Yes** an internet server may be used;
+  saving it says in plain words that what you say and type leaves the house,
+  and plain `http` to the internet needs a second yes. What a model is
+  asked goes to that server. It is not asked to guess a song from words your
+  lyrics don't have. The
+  photo library, home videos and scanned pages are only sent to a server on
+  your home network.
+- **Proxies.** A model server on this computer or your home network is
+  reached directly, never through a proxy named in the environment; only one
+  out on the internet may use it (after an admin's agreement), and an
+  OpenAI-compatible server and voice's requests to Ollama never do. The same
+  holds for add-ons' requests to the house's model server and for chat voice
+  mode. A certificate authority named by `SSL_CERT_FILE` / `SSL_CERT_DIR` is
+  still honoured.
 - **A language model outside the house.** Ollama counts as local, but an
   `OLLAMA_URL` that points at a machine on the internet, or an Ollama
-  "cloud" model (a name ending in `-cloud`), sends every question there.
-  Settings → Privacy → Internet warns about both under **No**.
+  "cloud" model (a name ending in `-cloud`), would send questions there, so
+  nothing is sent until an admin agrees on the Models page. Settings →
+  Privacy → Internet warns about both under **No**, when neither is used.
 
 If nothing in the house should reach out at all, block the server, and the
 satellites once they are set up, at your router as well.

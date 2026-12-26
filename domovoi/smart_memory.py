@@ -76,6 +76,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Iterator
 
+from domovoi import model_place
+from domovoi import llm_endpoint
 from domovoi.config import MEMORY_USE_CHOICES, normalize_memory_use, settings
 
 log = logging.getLogger(__name__)
@@ -767,7 +769,7 @@ async def rearm_loaded(reason: str = "memory use changed") -> list[str]:
     for, at once: an empty ``/api/generate`` (it only sets the timer) with
     the context window Ollama reports for it, so nothing loads again.
     Returns the models re-armed."""
-    if settings.use_stubs:
+    if settings.use_stubs or llm_endpoint.active():
         return []
     from domovoi import ai_features
 
@@ -795,7 +797,8 @@ async def rearm_loaded(reason: str = "memory use changed") -> list[str]:
         if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
             body["options"] = {"num_ctx": ctx}
         try:
-            async with httpx.AsyncClient(timeout=10.0) as c:
+            async with httpx.AsyncClient(
+                    timeout=10.0, **model_place.route(_ollama_base(settings.ollama_url))) as c:
                 r = await c.post(f"{_ollama_base(settings.ollama_url)}/api/generate", json=body)
                 r.raise_for_status()
             out.append(str(name))

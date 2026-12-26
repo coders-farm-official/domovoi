@@ -35,6 +35,7 @@ from domovoi.tests.auth_testkit import (
     db_device_token,
     web_client,
 )
+from domovoi.tests.chat_devices import drop_key_cookie, key_cookie
 from domovoi.tests.conftest import requires_db
 from web.backend.api import claim_requests as cr
 from web.backend.main import app as web_app
@@ -273,7 +274,7 @@ async def _reg(c, device_id: str, *, name: str | None = None, platform: str = "a
 
 
 def _drop_key(c) -> None:
-    c.cookies.delete(chat_access.DEVICE_KEY_COOKIE)
+    drop_key_cookie(c)
 
 
 async def _sql(q: str, **p) -> Any:
@@ -688,7 +689,7 @@ async def test_a_lost_key_is_recovered_under_the_same_id(_db, clean, monkeypatch
     one, two = await _linked_pair(token, sam)
     try:
         # phone-one loses its key (cleared storage) and registers again.
-        old_key_cookie = one.cookies.get(chat_access.DEVICE_KEY_COOKIE)
+        old_key_cookie = key_cookie(one)
         await _sql("INSERT INTO chat_threads (title, owner_device_id, shared, owner_person_id) "
                    "VALUES ('one-chat', 'phone-one', false, :p)", p=sam)
         _drop_key(one)

@@ -177,6 +177,7 @@ SECRET_SETTING_NAMES: frozenset[str] = frozenset(
         "acoustid_api_key",  # third-party API key
         "letta_token",       # chat-agent server token
         "lookup_brave_key",  # third-party API key (Settings → Search)
+        "llm_api_key",       # the other model server's key (Models page)
     }
 )
 
@@ -194,7 +195,9 @@ def is_secret_setting(name: str) -> bool:
 # browser once has no reason to travel back to one. A subset of the
 # secrets above; the database URL stays readable to an admin Bearer, who
 # edits it in place.
-WRITE_ONLY_SETTING_NAMES: frozenset[str] = frozenset({"acoustid_api_key", "lookup_brave_key"})
+WRITE_ONLY_SETTING_NAMES: frozenset[str] = frozenset(
+    {"acoustid_api_key", "lookup_brave_key", "llm_api_key"}
+)
 
 
 def is_write_only_setting(name: str) -> bool:

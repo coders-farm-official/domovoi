@@ -36,7 +36,11 @@ window.__later = [];
 })();
 window.__on = {};
 document.addEventListener = (type, fn) => { window.__on[type] = fn; };
-window.addEventListener = (type, fn) => { window.__on['window.' + type] = fn; };
+window.addEventListener = (type, fn) => {
+  const key = 'window.' + type;
+  const was = window.__on[key];    // the listening history watches pagehide too
+  window.__on[key] = type === 'pagehide' && was ? (ev) => { was(ev); fn(ev); } : fn;
+};
 const __plain = Audio;
 globalThis.Audio = function () {
   const el = __plain();
@@ -292,6 +296,63 @@ SCENARIOS = {
         "await start(); clear(); await P().listenControl('pause'); await step();"
         "return { posts: posts(), state: L().state };",
     ),
+    "a_slowed_background_tab_still_beats": _scenario(
+        # No tick runs; the sound arriving keeps the heartbeat on time.
+        "await start(); clear(); W().__now += 15000; la().fire('timeupdate'); await step();"
+        "la().fire('timeupdate'); await step(); return { posts: posts() };",
+    ),
+    "back_after_the_house_dropped_it": _scenario(
+        "await start(); W().__holdPost = '/api/music/listen/heartbeat'; W().__now += 90000;"
+        "W().__on['visibilitychange'](); await step();"
+        "const waiting = { muted: la().muted, saying: L().reconnecting };"
+        "W().__releasePost(); await step(); await step();"
+        "return { waiting, after: { muted: la().muted, saying: L().reconnecting } };",
+    ),
+    "a_sleep_with_the_page_in_front": _scenario(
+        "await start(); W().__holdPost = '/api/music/listen/heartbeat'; await tick(90);"
+        "const waiting = la().muted; W().__releasePost(); await step(); await step();"
+        "return { waiting, after: la().muted };",
+    ),
+    "no_answer_after_a_sleep": _scenario(
+        "await start(); const ok = h.api['POST /api/music/listen/heartbeat'];"
+        "h.api['POST /api/music/listen/heartbeat'] = { __error: { status: 502, message: 'x' } };"
+        "W().__now += 90000; W().__on['visibilitychange'](); await step(); await step();"
+        "const silent = la().muted;"
+        "h.api['POST /api/music/listen/heartbeat'] = ok; await tick(3);"
+        "return { silent, after: la().muted };",
+    ),
+    "a_refused_move_stays_muted": _scenario(
+        "await start(); P().toggleMute(); await step(); const first = la().muted;"
+        "h.api['POST /api/music/listen/join'] = { __error: { status: 409, message: 'x' } };"
+        "const done = P().listenTo('den', 'Den'); const moving = la().muted;"
+        "await done; await step(); await step();"
+        "return { first, moving, after: la().muted };",
+    ),
+    "a_later_gap_joins_again": _scenario(
+        "await start();"
+        "h.api['POST /api/music/listen/heartbeat'] = { listening: false, reason: 'not_listening' };"
+        "await tick(15); clear(); await tick(70);"
+        "return { on: !!L(), joins: posts().filter((l) => l.includes('/listen/join')).length };",
+    ),
+    "the_tab_closes": _scenario(
+        "await start(); clear(); W().__on['window.pagehide']({ persisted: true }); await step();"
+        "const kept = !!L(); W().__on['window.pagehide']({ persisted: false }); await step();"
+        "return { kept, bar: L(), posts: posts() };",
+    ),
+    "listen_along_during_a_hand_back": _scenario(
+        "await castingToOffice(); const back = P().castTo({ kind: 'browser' });"
+        "const joined = P().listenTo('kitchen', 'Kitchen');"
+        "await back; await joined; await step(); await step();"
+        "return { phase: L() && L().phase, own: el0().paused };",
+        # The room being left is playing, so the hand-back would play here.
+        api=_api(**{"GET /api/music/now-playing": _np(room="office") + _np()}),
+    ),
+    "a_song_added_while_listening_waits": _scenario(
+        # No queue yet, so the player's own elements are made only now.
+        "await start(); clear(); P().enqueue(W().__q()[0]); await step(); await step();"
+        "return { on: !!L(), played: log().filter((l) => l.includes('.play ')),"
+        "         held: log().some((l) => /^el[0-9]+[.]src=/.test(l)), queued: P().queue.length };",
+    ),
     "who_may": _scenario(
         "h.render(); const np = (o) => Object.assign({ room_id: 'kitchen', state: 'play',"
         " stream_url: 'http://test:8001' }, o);"
@@ -435,6 +496,48 @@ def test_after_something_else_paused_it_nothing_sounds_without_a_tap(results):
 
 def test_hours_later_a_forgotten_browser_does_not_start_by_itself(results):
     assert results["no_rejoin_after_a_long_sleep"] == {"bar": None, "joins": 0}
+
+
+def test_a_slowed_background_tab_still_beats_while_sound_arrives(results):
+    posts = results["a_slowed_background_tab_still_beats"]["posts"]
+    assert sum("/listen/heartbeat" in p for p in posts) == 1
+
+
+def test_back_after_a_long_gap_it_sounds_nothing_until_the_house_answers(results):
+    r = results["back_after_the_house_dropped_it"]
+    assert r["waiting"] == {"muted": True, "saying": True}
+    assert r["after"] == {"muted": False, "saying": False}
+
+
+def test_a_sleep_with_the_page_in_front_is_silent_until_the_house_answers(results):
+    assert results["a_sleep_with_the_page_in_front"] == {"waiting": True, "after": False}
+
+
+def test_no_answer_after_a_sleep_stays_silent_and_asks_again(results):
+    assert results["no_answer_after_a_sleep"] == {"silent": True, "after": False}
+
+
+def test_a_muted_browser_stays_muted_through_a_refused_move(results):
+    assert results["a_refused_move_stays_muted"] == {"first": True, "moving": True, "after": True}
+
+
+def test_a_later_gap_joins_again(results):
+    assert results["a_later_gap_joins_again"] == {"on": True, "joins": 1}
+
+
+def test_closing_the_tab_leaves(results):
+    r = results["the_tab_closes"]
+    assert r["kept"] is True and r["bar"] is None
+    assert sum("/listen/leave" in p for p in r["posts"]) == 1
+
+
+def test_a_hand_back_on_its_way_does_not_cancel_a_newer_listen_along(results):
+    assert results["listen_along_during_a_hand_back"] == {"phase": "on", "own": True}
+
+
+def test_a_song_added_to_an_empty_queue_waits_while_listening(results):
+    assert results["a_song_added_while_listening_waits"] == {
+        "on": True, "played": [], "held": True, "queued": 1}
 
 
 def test_the_bar_names_the_room_its_buttons_act_on(results):

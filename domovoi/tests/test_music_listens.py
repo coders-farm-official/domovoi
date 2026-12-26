@@ -40,6 +40,7 @@ from domovoi.tests.auth_testkit import (
     db_device_token,
     web_client,
 )
+from domovoi.tests.chat_devices import drop_key_cookie
 from domovoi.tests.conftest import requires_db
 from domovoi.tests.route_walk import iter_route_contexts
 from web.backend.api import music_listens as listens_api
@@ -190,7 +191,7 @@ async def _register(c, device_id: str, **extra) -> dict:
     r = await c.post("/api/devices/register",
                      json={"device_id": device_id, "platform": "browser", **extra})
     assert r.status_code == 200, r.text
-    c.cookies.delete("domovoi-device-key")
+    drop_key_cookie(c)
     return r.json()
 
 

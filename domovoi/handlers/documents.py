@@ -58,6 +58,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi.clients.ollama import _sayable
+from domovoi import model_place
 from domovoi import asking, off_answers
 from domovoi.confirmations import request_confirmation, take_parked_choice, PENDING_CONFIRMATION_KEY
 from domovoi.db.repositories import SessionRepository
@@ -74,6 +76,8 @@ DOC_MORE = "core.doc_more"
 DOC_PAUSED = "core.doc_paused"
 LETTER_AUTHOR = "core.letter_author"
 LETTER_DICTATION = "core.letter_dictation"
+#: A letter asked for by a command this device was muted during.
+_MUTED_LETTER_TEXT = "This microphone is muted, so I haven't started a letter. Unmute it and ask again."
 
 #: Session-context keys: where a reading is, the letter being taken, and
 #: the last document read or saved ("read it back").
@@ -409,7 +413,7 @@ class DocumentsHandler(Handler):
         await self._set(session, ctx, LAST_KEY, {"rel": sp.rel, "title": sp.title})
         if sp.is_short():
             await self._set(session, ctx, READING_KEY, None)
-            return self._read_reply(ctx, " ".join(sp.sentences))
+            return self._read_reply(ctx, await _sayable(" ".join(sp.sentences)))
         if ctx.session_id is None or not ctx.answerable:
             # Nobody can answer a question here (the dashboard's play box):
             # the start, said as the start.
@@ -437,7 +441,7 @@ class DocumentsHandler(Handler):
         left = sum(len(s.split()) for s in sentences[end:])
         if not left:
             await self._set(session, ctx, READING_KEY, None)
-            return self._read_reply(ctx, text + " That's the end." if pos else text)
+            return self._read_reply(ctx, await _sayable(text) + " That's the end." if pos else await _sayable(text))
         state = {"rel": sp.rel, "title": sp.title, "mtime": sp.mtime, "pos": end, "last": pos,
                  "size": reading.PART_WORDS}
         await self._set(session, ctx, READING_KEY, state)
@@ -445,12 +449,12 @@ class DocumentsHandler(Handler):
             tail = " That's the start. There's about %s more: say continue reading to hear it." % _minutes(left)
             if ctx.session_id is not None and ctx.answerable:
                 await self._park(ctx, session, DOC_PAUSED, tail, ttl=_play_sec(words) + CHOICE_TTL_SEC)
-            return self._read_reply(ctx, text + tail)
+            return self._read_reply(ctx, await _sayable(text) + tail)
         tail = " There's about %s more. Should I go on?" % _minutes(left)
         # The question comes at the end of the part: its window opens once
         # the part has played.
         await self._park(ctx, session, DOC_MORE, tail, ttl=_play_sec(words) + CHOICE_TTL_SEC)
-        return self._read_reply(ctx, asking.ask(ctx, text + tail), ask=True)
+        return self._read_reply(ctx, asking.ask(ctx, await _sayable(text) + tail), ask=True)
 
     async def _resume(self, state: dict, ctx: Context, session: AsyncSession, *, at: int | None = None) -> Response:
         try:
@@ -607,6 +611,9 @@ class DocumentsHandler(Handler):
     async def _start_letter(self, ask: letters.LetterAsk, ctx: Context, session: AsyncSession) -> Response:
         from domovoi import ai_features
 
+        if ctx.mic_muted:
+            # Another device finished hearing it: no dictation on this one.
+            return self._reply(ctx, _MUTED_LETTER_TEXT)
         if ask.kind == "resume":
             return self._reply(ctx, "I can take a letter by voice. A resume needs a few questions answered, so "
                                     "start it in Chat, on the dashboard or in the app.")
@@ -621,6 +628,9 @@ class DocumentsHandler(Handler):
             return self._reply(ctx, off_answers.with_turn_on(
                 "Writing a letter needs AI, which is turned off.", off_answers.AI, admin=ctx.proven_admin,
             ) + " Reading documents aloud still works.")
+        waiting = await asyncio.to_thread(model_place.waiting_line, "qa")
+        if waiting is not None:
+            return self._reply(ctx, waiting)
         author, author_id = await self._speaker(ctx, session)
         state = letters.new_state(ask, author=author, author_id=author_id, room=ctx.satellite_room_id)
         await self._set(session, ctx, LETTER_KEY, state)

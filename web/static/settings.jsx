@@ -1426,13 +1426,22 @@ const SAT_ALL_WHY = {
   not_back: 'didn’t report back. Check it has power (a computer set to ask first needs an OK on that computer), then look at its Logs.',
   refused: 'couldn’t be asked. Try Upgrade on it under Satellites.',
   interrupted: 'was interrupted by a restart. Try again.',
+  stopped_by_admin: 'was not upgraded: you stopped the run first.',
+  house_changed: 'was not upgraded: the house started updating again.',
 };
 const SAT_ALL_STOPPED = {
   house_changed: 'Stopped: the house started updating again, so the rest were left alone.',
   house_update_failed: 'The house update didn’t go through, so no satellite was upgraded.',
   expired: 'The house didn’t restart within a day, so the satellites weren’t upgraded.',
   frozen: 'Stopped: updates are paused (Settings → Health).',
-  stopped_after_failures: 'Stopped after two satellites failed, so the rest were left on their old software.',
+  stopped_after_failures: 'Stopped after two satellites failed, so the rest were left on their old software. '
+    + 'Press Upgrade all satellites again: the ones that failed are tried last.',
+  stopped_by_admin: 'Stopped as asked: no further satellite was upgraded.',
+  interrupted: 'Domovoi was off or restarted part-way, so the rest were left alone. Press Upgrade all satellites to go on.',
+  house_unknown: 'Domovoi couldn’t check which version the house is running, so it upgraded no more satellites. '
+    + 'Press Upgrade all satellites to try again.',
+  host_part_failed: 'The Windows or Mac part of the update didn’t finish, so no satellite was upgraded.',
+  host_part_pending: 'The Windows or Mac part of the update wasn’t finished within a day, so the satellites weren’t upgraded.',
   error: 'Stopped by an error on the server.',
 };
 const satAllLine = (item) => {
@@ -1444,6 +1453,15 @@ const satAllLine = (item) => {
   }
   if (why.startsWith('busy_')) return `was skipped: it was ${satAllBusy(why)}. Press Upgrade all satellites to try again.`;
   return SAT_ALL_WHY[why] || 'was not upgraded.';
+};
+
+// Why "Upgrade all satellites" can't be pressed just now.
+const SAT_ALL_HELD = {
+  moving: 'The house is being updated. The satellites can be upgraded when that is done.',
+  tray: 'The computer is updating Domovoi. The satellites can be upgraded when that is done.',
+  host_step: 'The Windows or Mac part of the update is waiting or under way. The satellites can be upgraded '
+    + 'when it is done; if nothing has started yet, you can withdraw it above.',
+  host_update: 'Waiting for the Windows or Mac part of the update. The satellites are upgraded once it is done.',
 };
 
 // The tick for the "Update Domovoi?" question, or null when there is no
@@ -1498,6 +1516,12 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
   const offline = data.offline || [];
   if (!running && !data.pending && !behind.length && !run) return null;
   const items = (run && run.items) || [];
+  const held = data.hold ? (SAT_ALL_HELD[data.hold] || null) : null;
+  const stopRun = async () => {
+    try { await apiPost('/api/satellites/update-all/stop', {}); }
+    catch (e) { reportMutationFailure(fire, 'stop', e); }
+    refresh();
+  };
   const withdraw = async () => {
     try { await apiPost('/api/satellites/update-all/after-update', { enabled: false }); }
     catch (e) { reportMutationFailure(fire, 'that', e); }
@@ -1527,6 +1551,10 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
         <div className="version-satellites-running" style={{ fontWeight: 600 }}>
           Upgrading the room satellites, one at a time. You can leave this page; it carries on.
           Domovoi can be updated again when this finishes.
+          {run.stopping
+            ? <div className="version-satellites-stopping">Stopping: the one being upgraded now finishes first, then no more.</div>
+            : admin && <>{' '}<Button variant="ghost" onClick={stopRun}
+                title="no further satellite is started; the one being upgraded now finishes">Stop</Button></>}
         </div>
       )}
       {!running && data.pending && (
@@ -1534,6 +1562,9 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
           The house updates first. When it is back and healthy, each room satellite is upgraded in turn.
           {admin && <>{' '}<Button variant="ghost" onClick={withdraw}>Don’t upgrade them</Button></>}
         </div>
+      )}
+      {!running && held && (data.pending || behind.length > 0) && (
+        <div className="version-satellites-held">{held}</div>
       )}
       {!running && behind.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1543,7 +1574,7 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
             {offline.length > 0 && ` Can’t be reached now: ${satAllNames(offline)}.`}
           </span>
           {admin
-            ? <Button variant="primary" icon="download-cloud" disabled={asking} onClick={upgradeAll}>Upgrade all satellites</Button>
+            ? !held && <Button variant="primary" icon="download-cloud" disabled={asking} onClick={upgradeAll}>Upgrade all satellites</Button>
             : <span style={{ color: 'var(--fg-muted)' }}>An admin can upgrade them here.</span>}
         </div>
       )}
@@ -2832,7 +2863,18 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
     if (dirtyCount === 0 || badEdits.length > 0) return;
     setSaving(true); setResult(null);
     try {
-      const res = await apiPatch('/api/config/editable', { changes: edits });
+      let res = await apiPatch('/api/config/editable', { changes: edits });
+      // A model or Ollama address on the internet: agreed to first.
+      if (res && res.confirm && res.confirm.length) {
+        let agreed = true;
+        for (const w of res.confirm) {
+          if (!await askConfirm(w.text, { title: w.title, confirmLabel: 'yes, send it there' })) agreed = false;
+          if (!agreed) break;
+        }
+        if (agreed) {
+          res = await apiPatch('/api/config/editable', { changes: edits, confirm_internet_model: true });
+        }
+      }
       setResult(res);
       setSaveN((n) => n + 1);
       const rejected = (res && res.rejected) || {};

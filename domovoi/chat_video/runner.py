@@ -57,6 +57,8 @@ from typing import Any, Protocol
 
 from sqlalchemy import text
 
+from domovoi import model_place
+from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.chat_video import context, limits, media, plan
 from domovoi.config import settings
@@ -95,7 +97,7 @@ class RealBrains:
     async def describe(self, jpeg: bytes) -> str:
         from domovoi.clients import ollama
 
-        model = settings.ollama_vision_model
+        model = llm_endpoint.model("vision")
         if not (model or "").strip():
             raise ModelMissing("vision_model_missing")
         msgs = [{"role": "user", "content": context.FRAME_PROMPT,
@@ -112,14 +114,15 @@ class RealBrains:
             raise
         return "".join(out).strip()
 
-    async def write(self, system: str, user: str, num_predict: int) -> str:
+    async def write(self, system: str, user: str, num_predict: int, *, home_only: bool = False) -> str:
         from domovoi.clients import ollama
 
-        model = settings.ollama_model
+        model = llm_endpoint.model("qa")
         msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         out: list[str] = []
         try:
-            async for d in ollama.chat_stream(msgs, model=model, num_predict=num_predict):
+            async for d in ollama.chat_stream(msgs, model=model, num_predict=num_predict,
+                                              **({"home_only": True} if home_only else {})):
                 out.append(d)
         except ollama.OllamaChatError as e:
             if e.status == 404 or "not found" in e.detail.lower():
@@ -132,12 +135,14 @@ class RealBrains:
         it doesn't crowd out the voice models on a small server. Best
         effort; the voice and chat models are never touched."""
         model = (settings.ollama_vision_model or "").strip()
+        if llm_endpoint.active():
+            return  # another server: its memory isn't ours to free
         if not model or model in {settings.ollama_model, settings.ollama_tool_model}:
             return
         try:
             import httpx
 
-            async with httpx.AsyncClient(timeout=10.0) as c:
+            async with httpx.AsyncClient(timeout=10.0, **model_place.route(settings.ollama_url)) as c:
                 await c.post(f"{settings.ollama_url.rstrip('/')}/api/generate",
                              json={"model": model, "keep_alive": 0})
         except Exception as e:  # noqa: BLE001
@@ -414,6 +419,10 @@ class Runner(VoiceFirst):
             if job.attempts > limits.MAX_ATTEMPTS:
                 raise JobFailed(limits.CODE_INTERRUPTED)
             self._check_ai()
+            for role in ("vision", "qa"):
+                why = await asyncio.to_thread(model_place.consent_refusal, role)
+                if why is not None:
+                    raise JobFailed("model-not-agreed", why)
             await self._watch(job)
         except _Cancelled:
             await self._end_cancelled(job)
@@ -653,7 +662,7 @@ class Runner(VoiceFirst):
                         await s.execute(text(
                             "INSERT INTO chat_messages (thread_id, role, content, model, error, stats) "
                             "VALUES (:t, 'assistant', :c, :m, :e, CAST(:st AS JSONB))"),
-                            {"t": job.thread_id, "c": content, "m": settings.ollama_model if not code else None,
+                            {"t": job.thread_id, "c": content, "m": llm_endpoint.model("qa") if not code else None,
                              "e": error, "st": json.dumps(st)})
                     await s.execute(text("UPDATE chat_threads SET updated_at = now() WHERE id = :t"),
                                     {"t": job.thread_id})
