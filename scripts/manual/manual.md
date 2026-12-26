@@ -3009,7 +3009,8 @@ others keep listening. You can close the page. If the house update fails or
 rolls back, no satellite is touched. Any time a satellite is behind, this
 card also offers **Upgrade all satellites** (an admin) and then says how each
 room went. **Stop** lets the satellite being upgraded finish and starts no
-more. **Restart Domovoi** can't be pressed until the run is over. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once
+more. On this card, **Restart Domovoi** can't be pressed until the run is
+over. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once
 more. One that is switched off is offered again when it's back. Music in a
 room stops while its satellite restarts, then starts again. Phones and
 tablets used as rooms update through their app. On a Windows PC or Mac, the
