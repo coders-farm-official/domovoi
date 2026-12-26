@@ -41,6 +41,11 @@ final class DomovoiAppTests: XCTestCase {
         }
         XCTAssertNil(ats["NSAllowsArbitraryLoads"], "the app never asks for plain http to anywhere")
 
+        // Calls and drop-in use the microphone: without this key the system
+        // ends the app at the first request for it.
+        let microphone = try XCTUnwrap(info["NSMicrophoneUsageDescription"] as? String)
+        XCTAssertFalse(microphone.isEmpty)
+
         // Apple's speech recognition is not used (the phone sends audio to the
         // Domovoi server, which does the speech-to-text), so its prompt must
         // never appear.
@@ -77,5 +82,26 @@ final class DomovoiAppTests: XCTestCase {
         let build = try XCTUnwrap(info["CFBundleVersion"] as? String)
         XCTAssertEqual(build.count, 8, "YYMMDDNN: \(build)")
         XCTAssertTrue(build.allSatisfy { $0.isASCII && $0.isNumber }, build)
+    }
+
+    /// Calls at launch, with the real CallKit: the ringer's provider is
+    /// configured (CallKit raises on a bad configuration), and the wiring
+    /// builds both models, joins them to the ringer and to the container's
+    /// sinks, the way `RoomModeScene.init` does. The same stack is built
+    /// with fakes on the Mac in `CallsStackLaunchTests`; this is the part
+    /// only the app can run. Not run in CI (CI only builds this target).
+    @MainActor
+    func testCallsWiringBuildsAtLaunchWithTheRealPlatformPieces() {
+        _ = CallKitRinger()
+        let container = AppContainer(
+            store: InMemoryShellStore(serverURL: "http://192.168.1.20:6369", token: "household-abc"),
+            vault: TokenVault(items: InMemoryKeychain()),
+            lock: HouseholdLock(),
+            clock: { 0 }
+        )
+        let wiring = CallsAppWiring(container: container)
+        XCTAssertNil(wiring.model.call)
+        XCTAssertNil(wiring.away.call)
+        container.serverAddressChanged()
     }
 }

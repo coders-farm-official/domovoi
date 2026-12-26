@@ -33,7 +33,7 @@ final class CallsAppWiring {
     let away: AwayCallsModel
     private let ringer: CallKitRinger
     private var background: UIBackgroundTaskIdentifier = .invalid
-    private var sinks: [Int] = []
+    private let stack: CallsStack
     private let container: AppContainer
 
     init(container: AppContainer) {
@@ -41,43 +41,25 @@ final class CallsAppWiring {
         let ringer = CallKitRinger()
         let observer = CXCallObserver()
         self.ringer = ringer
-        let model = CallsModel(
-            deps: CallsDeps(
-                client: container.client,
-                vault: CallsRingKeyVault(),
-                pinnedFingerprint: CallsDeps.pinnedFingerprint(gate: container.identity, pins: container.store),
-                transport: URLSessionDropInTransport(),
-                audio: DropInAudioEngine(),
-                session: AVAudioSessionControl(),
-                permission: AVAudioMicPermission(),
-                // A call on the phone network (or in another app) that isn't
-                // one of Domovoi's: the house is told "busy".
-                busyElsewhere: { [weak ringer] in
-                    observer.calls.contains { !$0.hasEnded && !(ringer?.owns($0.uuid) ?? false) }
-                }
-            ),
-            ringer: ringer
+        let stack = CallsStack(
+            container: container,
+            ringer: ringer,
+            vault: CallsRingKeyVault(),
+            transport: URLSessionDropInTransport(),
+            memory: DefaultsAwayCallMemory(),
+            audio: { DropInAudioEngine() },
+            session: { AVAudioSessionControl() },
+            permission: { AVAudioMicPermission() },
+            speaker: { on in AwayCallSpeaker.route(speaker: on) },
+            // A call on the phone network (or in another app) that isn't
+            // one of Domovoi's: the house is told "busy".
+            busyElsewhere: { [weak ringer] in
+                observer.calls.contains { !$0.hasEnded && !(ringer?.owns($0.uuid) ?? false) }
+            }
         )
-        self.model = model
-        ringer.model = model
-        let away = AwayCallsModel(
-            deps: AwayCallsDeps(
-                memory: DefaultsAwayCallMemory(),
-                server: { container.client.baseURL },
-                audio: DropInAudioEngine(),
-                session: AVAudioSessionControl(),
-                permission: AVAudioMicPermission(),
-                speaker: { on in AwayCallSpeaker.route(speaker: on) },
-                busyElsewhere: { [weak ringer] in
-                    observer.calls.contains { !$0.hasEnded && !(ringer?.owns($0.uuid) ?? false) }
-                }
-            ),
-            ringer: ringer
-        )
-        self.away = away
-        ringer.away = away
-        sinks.append(container.onServerChange { Task { @MainActor in model.serverChanged(); away.serverChanged() } })
-        sinks.append(container.onNetworkChange { Task { @MainActor in model.networkChanged() } })
+        self.stack = stack
+        self.model = stack.model
+        self.away = stack.away
     }
 
     func forget(server: String) {
@@ -120,7 +102,7 @@ final class CallsAppWiring {
 /// system won't show a call (CallKit refused it), the app's own card rings,
 /// and a notification says who is calling when the app isn't on screen.
 @MainActor
-final class CallKitRinger: NSObject, CallsRinger, AwayCallsRinger, CXProviderDelegate {
+final class CallKitRinger: NSObject, CallsStackRinger, CXProviderDelegate {
 
     weak var model: CallsModel?
     /// Calls from away share this provider: one call at a time, either kind.
