@@ -214,6 +214,9 @@ public final class ListenLyricsOffer {
         guard clock() >= notBeforeMs else { return }
         let result = await store.forTrack(trackID)
         guard !Task.isCancelled else { return }
+        // The song changed while this read was out: its answer is not this
+        // song's, and the newer ask owns the state now.
+        guard askedTrack == trackID else { return }
         offered = ListenLyricsRules.offered(was: offered, result: result)
         if ListenLyricsRules.isDefinite(result) {
             settledTrack = trackID
