@@ -990,11 +990,13 @@ public final class PlayerModel {
     /// A server-relative path resolves against the active server; a phone
     /// song's own URL passes through (`PlayerController.kt:266`).
     ///
-    /// **No token in it.** Every audio route this reads is open on the server,
-    /// so `VideoStream.swift`'s query-string token is not repeated — see
-    /// ``AVQueueAudioEngine``.
+    /// **A token only where the gate asks for one.** The three audio routes
+    /// carry `?device_token=` when the phone has a token for the active server
+    /// and none otherwise (``AudioStream``, which says why this repeats
+    /// `VideoStream.swift`'s query-string token after all). Every other path
+    /// is the bare address.
     private func resolve(_ pathOrURI: String) -> URL? {
-        pathOrURI.hasPrefix("/") ? URL(string: client.absolute(pathOrURI)) : URL(string: pathOrURI)
+        AudioStream.url(for: pathOrURI, client: client)
     }
 
     /// Recover from a stopped engine with a queue still loaded

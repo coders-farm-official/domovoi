@@ -222,6 +222,21 @@ public extension DomovoiError {
 
     /// The `code` of a structured refusal (``houseCode(in:)``).
     var houseCode: String? { failure.flatMap { DomovoiKit.houseCode(in: $0.body) } }
+
+    /// The server's `outside_signin` gate refused this: a 401 whose body is
+    /// `{"code":"outside_home","detail":"You're connecting from outside your
+    /// home network. Sign in or pair this browser to continue."}`. The code
+    /// is **top level** here, unlike the nested shape ``houseCode`` reads.
+    /// The sentence to show is ``houseSentence`` as for any refusal, and
+    /// ``loadErrorText(_:)`` / ``failureText(_:_:)`` already show it; this is
+    /// for a caller that wants to know *why* (it is not a lost pairing).
+    var isOutsideHome: Bool {
+        guard case .refused(let f) = self, f.status == 401,
+              let data = f.body.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return object["code"] as? String == "outside_home"
+    }
 }
 
 /// The reason a refusal without a sentence of the house's is given, where a
