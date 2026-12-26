@@ -784,18 +784,18 @@ def test_an_ordinary_failed_health_read_is_not_read_again_bare(results) -> None:
     assert results["health_fails"] == {"got": "failed", "reads": 1}
 
 
-@pytest.mark.parametrize("name,asks", [
-    ("sheet_editor.jsx", "unsentRef.current && !metaRef.current.conflict) onSaveRef.current()"),
-    ("doc_editor.jsx", "seq.current.unsent) saveRef.current()"),
-])
-def test_an_unsent_edit_is_sent_when_the_house_is_back(name: str, asks: str) -> None:
-    src = (STATIC / name).read_text(encoding="utf-8")
-    assert "House.onBack(" in src and asks in src
+def test_an_unsent_sheet_is_sent_when_the_house_is_back() -> None:
+    # (The sheet save carries its base version, so a newer copy is a
+    # conflict. The document save has none: it is not resent by itself.)
+    src = (STATIC / "sheet_editor.jsx").read_text(encoding="utf-8")
+    assert "House.onBack(" in src
+    assert "unsentRef.current && !metaRef.current.conflict) onSaveRef.current()" in src
+    assert "House.onBack" not in (STATIC / "doc_editor.jsx").read_text(encoding="utf-8")
 
 
 def test_failed_reads_are_made_again_when_the_house_is_back() -> None:
     src = (STATIC / "data.js").read_text(encoding="utf-8")
-    assert src.count("useRetryWhenBack(error, refresh);") == 2
+    assert src.count("useRetryWhenBack(error, reread);") == 2
 
 
 def test_a_change_is_asked_about_first(results) -> None:

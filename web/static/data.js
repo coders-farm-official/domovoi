@@ -1352,9 +1352,16 @@ const useRetryAfterCredential = (refusal, retry) => {
  * the house is heard again. A refusal with a status is not: that was an
  * answer. */
 const useRetryWhenBack = (failure, retry) => {
+  // A read that keeps failing by itself is not asked for ever.
+  const triesRef = React.useRef(0);
   React.useEffect(() => {
+    if (!failure) triesRef.current = 0;
     if (!failure || failure.status || typeof House === 'undefined' || !House.onBack) return undefined;
-    return House.onBack(() => retry());
+    return House.onBack(() => {
+      if (triesRef.current >= 3) return;
+      triesRef.current += 1;
+      retry();
+    });
   }, [failure, retry]);
 };
 
@@ -1490,7 +1497,7 @@ const useApiList = (path, { eventTypes = [], pickItems = (x) => x, quiet = false
   // Not for a refetchOnAuth read: it re-reads on EVERY credential change
   // already, so this would read twice.
   useRetryAfterCredential(refetchOnAuth ? null : error, refresh);
-  useRetryWhenBack(error, refresh);
+  useRetryWhenBack(error, reread);
 
   React.useEffect(() => {
     if (!eventTypes || eventTypes.length === 0) return;
@@ -1566,7 +1573,7 @@ const useApiObject = (path, { eventTypes = [], quiet = false, refetchOnAuth = fa
   // Not for a refetchOnAuth read: it re-reads on EVERY credential change
   // already, so this would read twice.
   useRetryAfterCredential(refetchOnAuth ? null : error, refresh);
-  useRetryWhenBack(error, refresh);
+  useRetryWhenBack(error, reread);
 
   React.useEffect(() => {
     if (!eventTypes || eventTypes.length === 0) return;
