@@ -17,7 +17,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   normally needs nothing from you. But a browser that was already mixed up
   may need pairing once more, and if the household token was changed and the
   browser has lost its device key (cleared cookies, say), you pair and then
-  claim your person again (which may need an approval). A guest Wi-Fi screen
+  claim your person again (which may need an approval), and listens not yet
+  sent and a guest Wi-Fi screen setting don't come back. A guest Wi-Fi screen
   set up through the server switcher may need turning on again. If 1.6.1 is
   ever put back, a browser loses its pairing, who the person is on it, any
   listens not yet sent and its guest Wi-Fi screen setting: pair again, pick

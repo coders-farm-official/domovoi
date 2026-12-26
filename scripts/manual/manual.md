@@ -3245,7 +3245,8 @@ off](#node:ai-off).
   household token. A browser that got mixed up before the 1.6.2 update may
   need pairing once more. If the household token was changed and the browser
   lost its device key (cleared cookies, say), pair and then claim your person
-  again (which may need an approval). A guest Wi-Fi screen set up through the
+  again (which may need an approval), and listens not yet sent and a guest
+  Wi-Fi screen setting don't come back. A guest Wi-Fi screen set up through the
   server switcher may need turning on again. If 1.6.1 is put back, pair again,
   pick your name again and turn a guest Wi-Fi screen on again. This is a help
   against mix-ups, not protection from a house you don't trust.
