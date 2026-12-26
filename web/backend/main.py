@@ -846,16 +846,29 @@ async def health(challenge: str | None = None) -> HealthResponse:
     )
 
 
+async def _knows_browser_id(s: Any, request: Request) -> bool:
+    """A household-token holder naming a browser this house has a row for."""
+    from sqlalchemy import text
+
+    ident = devices_api.valid_device_id(request.headers.get("x-domovoi-device-id"))
+    if ident is None or not request.headers.get(admin_auth.DEVICE_TOKEN_HEADER):
+        return False
+    if await admin_auth.check_device_request(request) not in ("ok", "admin"):
+        return False
+    row = await s.execute(text("SELECT 1 FROM devices WHERE device_id = :d"), {"d": ident})
+    return row.first() is not None
+
+
 @app.get("/api/house")
 async def which_house(request: Request, response: Response) -> dict[str, Any]:
     """``{house_id, known_browser}``. The id is random and says only "the
     same house as before" (domovoi/house_id.py). Open, and asked by the
     dashboard with no cookie and no header before it sends anything that
     names the person. ``known_browser`` is true only when the request
-    carries a device key this house holds a hash of (the dashboard asks that
-    way only after the house refused its stored household token, to tell
-    "our token changed" from "another house"); a caller learns nothing it
-    did not already hold."""
+    carries a device key this house holds a hash of, or a household token it
+    takes together with the id of a browser it has a row for (the dashboard
+    asks those ways only to tell "our token changed" from "another house");
+    a caller learns nothing it did not already hold or could not list."""
     from web.backend.db import session_scope
 
     response.headers["Cache-Control"] = "no-store"
@@ -864,8 +877,12 @@ async def which_house(request: Request, response: Response) -> dict[str, Any]:
             house = await house_id.get_or_create(s)
             known = await chat_access.device_for_key(
                 s, chat_access.presented_device_key(request)) is not None
+            if not known:
+                known = await _knows_browser_id(s, request)
     except Exception:  # noqa: BLE001 — the dashboard asks again
-        raise HTTPException(status_code=503, detail="the database did not answer") from None
+        house, known = house_id.last_known(), False
+        if house is None:
+            raise HTTPException(status_code=503, detail="the database did not answer") from None
     return {"house_id": house, "known_browser": known}
 
 

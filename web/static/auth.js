@@ -78,8 +78,11 @@
  * Values from before this (the bare names) move to a house's names only
  * once that house accepts the stored household token (or, when it refuses
  * it, knows this browser's device key: the same house, its token changed).
- * A house that does neither starts fresh, and the bare set is left for its
- * owner. Until the first answer nothing credentialed is sent; the tab asks
+ * A house that does neither starts fresh ('refused') and the bare set is
+ * left for its owner; once that house accepts a new token it is asked
+ * again whether it knows this browser (rescue). The claim key, resume key
+ * and guest screen key never go out under their bare names before a house
+ * has shown it is theirs. Until the first answer nothing credentialed is sent; the tab asks
  * again before a socket reconnect and after offline/visibility changes, and
  * reloads if a different house answers.
  *
@@ -110,6 +113,8 @@ const House = (() => {
   const IDENTITY = ['domovoi-client-id', 'domovoi-device-owner', 'domovoi-device-name',
     'domovoi-shared-screen', 'domovoi-listener-person', 'domovoi-listen-outbox',
     'domovoi-guest-wifi-screen'];
+  // Never read by their bare name once a house has an id: they move first.
+  const SECRETS = ['domovoi-claim-key', 'domovoi-resume-key', 'domovoi-guest-wifi-screen'];
   const PROBE_TIMEOUT_MS = 8000;
   const RELOAD_GAP_MS = 20 * 1000;
 
@@ -122,6 +127,8 @@ const House = (() => {
   let phase = asks ? 'unasked' : 'older';   // 'unasked' | 'known' | 'older'
   let id = null;
   let stale = false;       // ask again before the next send
+  let staleSeq = 0;        // ... and how often that was said
+  let restarting = false;  // the page is reloading with the answer: send nothing
   let foreign = false;     // another house answered: send nothing, reload
   let inflight = null;
   let readyPromise = null;
@@ -131,7 +138,8 @@ const House = (() => {
   const settleListeners = [];
 
   const lastKey = () => suffixed('domovoi-house-last');
-  const markerKey = (h) => `${suffixed('domovoi-house')}#${h}`;   // 'adopted' | 'own'
+  // 'adopted' | 'own' | 'refused' (set aside; rescue may still move it).
+  const markerKey = (h) => `${suffixed('domovoi-house')}#${h}`;
   // The id whose names are read and written now. Before the first answer,
   // the last one heard from this server: reading storage sends nothing.
   const current = () => {
@@ -147,7 +155,8 @@ const House = (() => {
     const h = current();
     if (!h) return name;
     if (get(markerKey(h))) return `${name}#${h}`;
-    if (hasOld()) return name;
+    // Not decided yet: the bare names, but never for a secret.
+    if (hasOld()) return SECRETS.some((s) => name === s || name.startsWith(`${s}@`)) ? `${name}#${h}` : name;
     set(markerKey(h), 'own');
     return `${name}#${h}`;
   };
@@ -192,31 +201,49 @@ const House = (() => {
     set(markerKey(h), 'adopted');
   };
 
+  // Every question has a time limit.
+  const timed = async (url, opts) => {
+    const stop = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = stop ? setTimeout(() => stop.abort(), PROBE_TIMEOUT_MS) : null;
+    try { return await fetch(url, { ...opts, cache: 'no-store', ...(stop ? { signal: stop.signal } : {}) }); }
+    finally { if (timer) clearTimeout(timer); }
+  };
+
   // Does this house take the old token? One read carrying it alone.
   const tryToken = async (token) => {
     try {
-      const st = await fetch(`${base()}/api/auth/status`, { credentials: 'omit', cache: 'no-store' });
+      const st = await timed(`${base()}/api/auth/status`, { credentials: 'omit' });
       if (st.ok) {
         // An unclaimed house takes any token: that proves nothing.
         const s = await st.json();
         if (s && s.setup_complete === false) return 'refused';
       }
-      const r = await fetch(`${base()}/api/satellites`, {
-        credentials: 'omit', cache: 'no-store',
-        headers: { 'X-Device-Token': token },
+      const r = await timed(`${base()}/api/satellites`, {
+        credentials: 'omit', headers: { 'X-Device-Token': token },
       });
       if (r.ok || r.status === 404) return 'accepted';
-      if (r.status === 429) return 'later';
+      if (r.status === 429) {
+        // Told to wait: the token stays home until then.
+        set(suffixed('domovoi-device-token-wait'), String(Date.now() + 60000));
+        return 'later';
+      }
+      // The house is there but can't say: decide another day.
+      if (r.status >= 500 && r.status !== 503) return 'later';
       const text = await r.text().catch(() => '');
       if ((r.status === 401 || r.status === 403) && /x-device-token/i.test(text)) return 'refused';
     } catch { /* no answer */ }
     return 'none';
   };
-  // The token was refused: is this still the house this browser knows? Its
-  // device key cookie (which the page load already sent here) says so.
-  const knowsMe = async () => {
+  // Is this the house that knows this browser? By its device key cookie
+  // (which the page load already sent here) or, with a token the house
+  // takes, by the browser id it kept before.
+  const knowsMe = async (token) => {
     try {
-      const r = await fetch(`${base()}/api/house`, { credentials: 'include', cache: 'no-store' });
+      const id0 = token ? get('domovoi-client-id') : null;
+      const r = await timed(`${base()}/api/house`, {
+        credentials: 'include',
+        ...(id0 ? { headers: { 'X-Device-Token': token, 'X-Domovoi-Device-Id': id0 } } : {}),
+      });
       if (!r.ok) return null;
       const j = await r.json();
       return !!(j && j.known_browser);
@@ -224,22 +251,47 @@ const House = (() => {
   };
   // Resolves false when the house did not answer enough to decide.
   const adopt = async (h) => {
-    if (get(markerKey(h))) return true;
+    const mark = get(markerKey(h));
+    if (mark === 'refused') {
+      const held = get(`${suffixed(TOKEN)}#${h}`);
+      if (held) await rescue(h, held);
+      return true;
+    }
+    if (mark) return true;
     if (!hasOld()) { set(markerKey(h), 'own'); return true; }
     const token = get(suffixed(TOKEN));
-    if (!token) return true;                       // unpaired: as before
+    if (!token) return true;                       // unpaired: decided at pairing
     const verdict = get(suffixed(REFUSED)) === token ? 'refused' : await tryToken(token);
     if (verdict === 'none') return false;
     if (get(markerKey(h))) return true;            // another tab settled it meanwhile
     if (verdict === 'accepted') move(h);
     else if (verdict === 'refused') {
-      const known = await knowsMe();
+      const known = await knowsMe(null);
       if (known === null) return false;
       if (get(markerKey(h))) return true;
       if (known) { set(suffixed(REFUSED), token); move(h); }
-      else set(markerKey(h), 'own');
+      else set(markerKey(h), 'refused');
     }
-    return true;                                   // 'later' (a wait): as before
+    return true;                                   // 'later': decided another day
+  };
+  // This house accepted `token` (a pairing, a sign-in) and the old values
+  // were not moved to it. If it knows this browser they are its own after
+  // all: they replace what was made meanwhile.
+  const rescue = async (h, token) => {
+    const mark = get(markerKey(h));
+    if (mark === 'adopted' || mark === 'own' || !hasOld()) return;
+    const known = await knowsMe(token);
+    if (known === null) return;
+    if (!known) { set(markerKey(h), 'own'); return; }
+    PER_SERVER.concat(GLOBAL).forEach((n) => {
+      if (n === TOKEN || n === REFUSED || n === 'domovoi-device-token-wait') return;
+      const k = PER_SERVER.includes(n) ? suffixed(n) : n;
+      const v = get(k);
+      if (v === null) return;
+      if (set(`${k}#${h}`, v) && !(base() && GLOBAL.includes(n))) drop(k);
+    });
+    [TOKEN, REFUSED, 'domovoi-device-token-wait'].forEach((n) => drop(suffixed(n)));
+    set(markerKey(h), 'adopted');
   };
 
   // ── Asking ──────────────────────────────────────────────────────────
@@ -264,7 +316,11 @@ const House = (() => {
   const reload = () => {
     try {
       const last = Number(sessionStorage.getItem('domovoi-house-reload') || 0);
-      if (Date.now() - last < RELOAD_GAP_MS) return;
+      if (Date.now() - last < RELOAD_GAP_MS) {
+        const t = setTimeout(reload, RELOAD_GAP_MS);
+        if (t && typeof t.unref === 'function') t.unref();
+        return;
+      }
       sessionStorage.setItem('domovoi-house-reload', String(Date.now()));
     } catch { /* no sessionStorage: reload anyway */ }
     try { window.location.reload(); } catch { /* no page */ }
@@ -282,6 +338,7 @@ const House = (() => {
   const probe = () => {
     if (inflight) return inflight;
     inflight = (async () => {
+      const seq = staleSeq;
       const answer = await ask();
       if (phase === 'unasked') {
         let settled = false;
@@ -293,11 +350,11 @@ const House = (() => {
         }
         if (!settled) retryLater();
         // The page rendered without an answer: start it again with one.
-        else if (renderedUnanswered) reload();
+        else if (renderedUnanswered) { restarting = true; reload(); }
         else settleListeners.forEach((fn) => { try { fn(); } catch { /* one listener */ } });
       } else if (answer) {
         const same = phase === 'known' ? answer.id === id : !!answer.older;
-        stale = false;
+        if (seq === staleSeq) stale = false;       // said again meanwhile: ask again
         foreign = !same;
         if (foreign) reload();
       }
@@ -306,13 +363,16 @@ const House = (() => {
     return inflight;
   };
 
-  const blocked = () => asks && (phase === 'unasked' || stale || foreign);
-  // True once something may be sent. A stale tab asks again first.
-  const ensure = () => (blocked() ? probe().then(() => !blocked()) : Promise.resolve(true));
+  const blocked = () => asks && (phase === 'unasked' || stale || foreign || restarting);
+  // True once something may be sent. A stale tab asks again first (twice
+  // when it was said stale while a question was already out).
+  const ensure = () => (blocked()
+    ? probe().then(() => (stale && !foreign && phase !== 'unasked' ? probe() : null)).then(() => !blocked())
+    : Promise.resolve(true));
 
   if (asks) {
     try {
-      const again = () => { if (phase !== 'unasked') stale = true; };
+      const again = () => { if (phase !== 'unasked') { stale = true; staleSeq += 1; } };
       const back = () => { again(); ensure(); };
       window.addEventListener('offline', again);
       window.addEventListener('online', back);
@@ -328,7 +388,7 @@ const House = (() => {
     ensure,
     blocked,
     // Nothing naming this person may be put on a request.
-    hold: () => asks && (phase === 'unasked' || foreign),
+    hold: () => asks && (phase === 'unasked' || foreign || restarting),
     // Resolves after the first answer, or the first silence.
     ready() {
       if (!asks) return Promise.resolve();
@@ -337,20 +397,25 @@ const House = (() => {
       }
       return readyPromise;
     },
-    markStale() { if (asks && phase !== 'unasked') stale = true; },
+    markStale() { if (asks && phase !== 'unasked') { stale = true; staleSeq += 1; } },
+    // This house accepted `token`: see rescue.
+    accepted(token) {
+      return asks && phase === 'known' ? rescue(id, token).catch(() => {}) : Promise.resolve();
+    },
     onSettle(fn) { settleListeners.push(fn); },
     // The house's id when it started fresh in this browser (its audio is
     // cached apart), else null.
     freshId() {
       const h = current();
-      return h && get(markerKey(h)) === 'own' ? h : null;
+      const mark = h ? get(markerKey(h)) : null;
+      return mark === 'own' || mark === 'refused' ? h : null;
     },
-    // This browser still holds another house's pairing for this address.
+    // This browser holds another house's pairing for this address. (A bare
+    // token this house refused is not proof of another house.)
     otherRemembered() {
       const h = current();
-      if (!h || get(markerKey(h)) !== 'own') return false;
+      if (!h) return false;
       const t = suffixed(TOKEN);
-      if (get(t) !== null) return true;
       try {
         for (let i = 0; i < localStorage.length; i += 1) {
           const k = localStorage.key(i);
@@ -669,6 +734,7 @@ const Auth = (() => {
       if (!r.ok) return false;
       const data = await r.json();
       if (data && data.token) {
+        await House.accepted(storableDeviceToken(data.token));
         writeDeviceToken(storableDeviceToken(data.token));
         credentialVersion += 1;
         // If the "pair this browser" prompt is standing, it has just
@@ -1105,7 +1171,10 @@ const Auth = (() => {
     // The pair prompt's "pair": check, and store only what the server takes.
     async checkAndPair(candidate) {
       const out = await this.checkDeviceToken(candidate);
-      if (out.kind === 'accepted') this.pair(candidate);
+      if (out.kind === 'accepted') {
+        await House.accepted(storableDeviceToken(candidate));
+        this.pair(candidate);
+      }
       return out;
     },
     // "try the old token again": the refusal may have been a blip. ONE probe

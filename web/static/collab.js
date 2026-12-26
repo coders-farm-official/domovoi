@@ -328,6 +328,23 @@
       maxBackoffTime: 10000,
       connect: false,
     });
+    // The provider reconnects by itself: ask which house this is first
+    // (auth.js House), so another one at this address gets no token.
+    provider.on('connection-close', function () {
+      var H = g('House');
+      if (!H || !provider.shouldConnect) return;   // closed on purpose
+      H.markStale();
+      if (!H.blocked()) return;
+      provider.disconnect();
+      var again = function () {
+        if (ydoc.isDestroyed) return;
+        H.ensure().then(function (ok) {
+          if (ydoc.isDestroyed) return;
+          if (ok) provider.connect(); else setTimeout(again, 5000);
+        });
+      };
+      again();
+    });
 
     var user = meta.user || { name: 'Someone', color: '#1971c2' };
     provider.awareness.setLocalStateField('user', { name: user.name, color: user.color });

@@ -39,18 +39,28 @@ SUFFIX_LEN = 16
 PER_HOUSE_COOKIES = ("domovoi-device-key", "domovoi-device-id")
 
 _suffix: str | None = None
+_house: str | None = None
+
+
+def last_known() -> str | None:
+    """The id last read by this process: what ``GET /api/house`` answers
+    while the database is away, so the dashboard can still say what is
+    wrong."""
+    return _house
 
 
 def _note(house: str) -> str:
-    global _suffix
+    global _suffix, _house
+    _house = house
     _suffix = house[:SUFFIX_LEN]
     return house
 
 
 def forget_cached() -> None:
     """For tests, and after the database is swapped under a process."""
-    global _suffix
+    global _suffix, _house
     _suffix = None
+    _house = None
 
 
 def cookie_name(base: str) -> str:

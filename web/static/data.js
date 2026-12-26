@@ -802,7 +802,10 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } =
       && !noPrompt && !(deviceRefusal && waiting)) {
     promptedHere = true;
     const again = deviceRefusal ? _pairAgain(refusedDeviceToken) : _signInAgain(refusedToken);
-    if (await again) { r = await send(); text = null; }
+    if (await again) {
+      if (_houseBlocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
+      r = await send(); text = null;
+    }
     else signInDismissed = true;
   }
   _noteAdminWrite(method, _authToken(), r.ok);

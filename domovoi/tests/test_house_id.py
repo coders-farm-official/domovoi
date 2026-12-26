@@ -16,6 +16,7 @@ from domovoi.tests.auth_testkit import (  # noqa: F401
     COOKIE,
     _db,
     claim_admin,
+    db_device_token,
     web_client,
 )
 from domovoi.tests.chat_devices import key_cookie, key_cookie_names
@@ -65,6 +66,21 @@ async def test_the_device_cookies_are_named_for_the_house(_db) -> None:
         again = (await c.post("/api/devices/register",
                               json={"device_id": dev, "want_device_key": True})).json()
         assert again["device_key_ok"] is True
+
+
+@requires_db
+async def test_a_household_token_and_a_known_browser_id_say_it_is_the_same_house(_db) -> None:
+    dev = f"dev-{uuid.uuid4().hex[:10]}"
+    async with web_client() as c:
+        await c.post("/api/devices/register", json={"device_id": dev})
+    await _claim()
+    token = {"X-Device-Token": await db_device_token()}
+    async with web_client(headers={}) as c:
+        yes = await c.get("/api/house", headers={**token, "X-Domovoi-Device-Id": dev})
+        other = await c.get("/api/house", headers={**token, "X-Domovoi-Device-Id": "browser-never-seen"})
+        no_token = await c.get("/api/house", headers={"X-Domovoi-Device-Id": dev})
+    assert yes.json()["known_browser"] is True
+    assert other.json()["known_browser"] is False and no_token.json()["known_browser"] is False
 
 
 @requires_db

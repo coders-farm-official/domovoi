@@ -95,7 +95,8 @@ const load = async (storage, net, opts = {}) => {
       if (net.older) return reply(404, { detail: 'Not Found' });
       return reply(200, {
         house_id: house.id,
-        known_browser: o.credentials === 'include' && net.knows === net.house,
+        known_browser: o.credentials === 'include' && (net.knows === net.house
+          || (h['X-Device-Token'] === house.token && (net.rows || []).includes(h['X-Domovoi-Device-Id']))),
       });
     }
     if (path === '/api/auth/status') return reply(200, { setup_complete: true, authenticated: false });
@@ -229,6 +230,30 @@ const scenarios = {
     await a.post();
     return { sent: sent(a), trouble: null };
   },
+  // The token changed and the device cookie is gone: set aside, then the
+  // new token shows it is the house with this browser's row.
+  async rescued_at_pairing() {
+    const run = async (rows) => {
+      const storage = makeStorage({ ...OLD, 'domovoi-device-token': 'token-old' });
+      const net = { house: 'A', rows };
+      const p = await load(storage, net);
+      await p.post();
+      const early = sent(p).includes('claim-A');
+      await p.Auth.checkAndPair('token-A');
+      const paired = p.calls.length;      // (asking about the id is not using it)
+      await p.post();
+      const after = sent(p, paired);
+      return { early, claim: after.includes('claim-A'), id: after.includes('browser-a') };
+    };
+    return { known: await run(['browser-a']), unknown: await run([]) };
+  },
+  // A claim key never goes out under its old name before a house is shown.
+  async unpaired_elsewhere() {
+    const p = await load(makeStorage({ 'domovoi-client-id': 'browser-a', 'domovoi-claim-key': 'claim-A' }),
+      { house: 'B' });
+    await p.post();
+    return { sent: sent(p) };
+  },
   // Accepted: the bare names move; unpaired: nothing does.
   async adoption() {
     const moved = makeStorage(OLD);
@@ -312,7 +337,8 @@ const scenarios = {
 })();
 """
 
-NAMES = "walk,refused_first,token_changed_same_house,adoption,older,open_tab,visibility,no_answer,in_app"
+NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,unpaired_elsewhere,adoption,older,"
+         "open_tab,visibility,no_answer,in_app")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -358,6 +384,16 @@ def test_a_refused_house_leaves_the_old_pairing_for_its_owner(results) -> None:
 def test_a_changed_token_at_the_same_house_keeps_who_this_browser_is(results) -> None:
     sent = results["token_changed_same_house"]["sent"]
     assert "claim-A" in sent and "browser-a" in sent and "token-A" in sent
+
+
+def test_a_house_set_aside_gets_its_browser_back_when_it_shows_it_knows_it(results) -> None:
+    r = results["rescued_at_pairing"]
+    assert r["known"] == {"early": False, "claim": True, "id": True}
+    assert r["unknown"] == {"early": False, "claim": False, "id": False}
+
+
+def test_an_unpaired_browser_never_hands_over_the_claim_key(results) -> None:
+    assert "claim-A" not in results["unpaired_elsewhere"]["sent"]
 
 
 def test_old_values_move_only_once_the_house_takes_the_token(results) -> None:

@@ -14,8 +14,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   `domovoi.local`), each now keeps its own pairing, name, private chats and
   listening. Nobody has to pair again because of this update. The exception:
   a browser that had already got mixed up before it may need pairing once
-  more. This is a help against mix-ups, not protection from a house or network
-  you don't trust.
+  more. If an earlier version is ever put back, browsers have to pair again.
+  This is a help against mix-ups, not protection from a house or network you
+  don't trust.
 * **Muting one satellite no longer loses what you said.** If you mute the <!-- manual: rooms -->
   device that's taking your command while you're still talking, another one
   that heard the wake word takes over, and nothing from the muted one is
