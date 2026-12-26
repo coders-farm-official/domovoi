@@ -90,6 +90,13 @@ class AwaySession(
     private val _link = MutableStateFlow<AwayLink>(AwayLink.Idle)
     val link: StateFlow<AwayLink> = _link
 
+    private val _houseSaidGoodbye = MutableStateFlow(false)
+
+    /** The house closed with `shutting_down` (it is restarting or being shut
+     *  down) and nothing has connected since. Only what to say: nothing here
+     *  dials or waits differently. */
+    val houseSaidGoodbye: StateFlow<Boolean> = _houseSaidGoodbye
+
     private val lock = Mutex()
     @Volatile private var current: AwayConnection? = null
     private var users = 0
@@ -184,6 +191,7 @@ class AwaySession(
         if (server.isBlank() || enrolment(server) == null) return
         runCatching { onAnswered(server) }
         if (currentServer() == server) {
+            _houseSaidGoodbye.value = false
             _readyAt.value = null
             clearStaleFailure()
             clearConnecting()
@@ -335,6 +343,7 @@ class AwaySession(
             current = null
         }
         _link.value = AwayLink.Idle
+        _houseSaidGoodbye.value = false
         _hybrid.value = false
         _aiOff.value = false
         _aiOffNotice.value = null
@@ -494,6 +503,7 @@ class AwaySession(
                     current = conn
                     conn.house = server
                     silenceReported = false
+                    _houseSaidGoodbye.value = false
                     _link.value = AwayLink.Connected
                     _hybrid.value = conn.hybrid
                 }
@@ -510,7 +520,13 @@ class AwaySession(
         runCatching { onAnswered(server) }
         scope.launch {
             val c = conn.closed.first { it != null } ?: return@launch
-            synchronized(this@AwaySession) { if (current === conn) { current = null; _hybrid.value = false } }
+            synchronized(this@AwaySession) {
+                if (current === conn) {
+                    current = null
+                    _hybrid.value = false
+                    if (c.code == "shutting_down") _houseSaidGoodbye.value = true
+                }
+            }
             when (c.code) {
                 "revoked", "away_off" -> {
                     if (held(server)) onSilence(server, c.code)

@@ -5,6 +5,22 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import com.domovoi.app.ui.stage.rememberSlow
+import com.domovoi.app.ui.stage.callStatus
+import com.domovoi.app.ui.stage.StageView
+import com.domovoi.app.ui.stage.StageSize
+import com.domovoi.app.ui.stage.StageAction
+import com.domovoi.app.ui.stage.Stage
+import com.domovoi.app.ui.stage.HouseStage
+import com.domovoi.app.alerts.EXTRA_ROUTE
+import com.domovoi.app.alerts.CHAT_ROUTE
+import com.domovoi.app.MainActivity
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.BoxWithConstraints
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -131,78 +147,109 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
     val awayState by calls.away.state.collectAsState()
     val awayMuted by calls.away.muted.collectAsState()
     val awaySpeaker by calls.away.speaker.collectAsState()
-    Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        val r = ring
-        // A call from away (C2/C3): its own screen while it is on or just ended.
-        val awayView = AwayCallView.of(awayState, awayMuted, awaySpeaker)
-        when {
-            // An old call from away's last words never hide a live call's Hang up.
-            awayView != null && (awayView.inCall || (r == null && call !is CallState.Connecting && call !is CallState.Live)) -> {
-                Title(awayView.title)
-                awayView.line?.let { Line(it) }
-                awayView.label?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = Domovoi.colors.fg) }
-                if (awayView.inCall && !CallNotifier.canShowLive(LocalContext.current)) Line(LEAVING_ENDS_CALL)
-                if (awayView.inCall) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val r = ring
+            // A call from away (C2/C3): its own screen while it is on or just ended.
+            val awayView = AwayCallView.of(awayState, awayMuted, awaySpeaker)
+            when {
+                // An old call from away's last words never hide a live call's Hang up.
+                awayView != null && (awayView.inCall || (r == null && call !is CallState.Connecting && call !is CallState.Live)) ->
+                    AwayStage(calls, awayState, awayMuted, awaySpeaker, onClose)
+                call is CallState.Connecting -> {
+                    Title("Connecting…")
+                    OutlinedButton(onClick = { calls.hangUp() }) { Text("Hang up") }
+                }
+                call is CallState.Live -> {
+                    Title("In a call with ${(call as CallState.Live).peerRoom}")
+                    if (!CallNotifier.canShowLive(LocalContext.current)) Line(LEAVING_ENDS_CALL)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = { calls.away.setMuted(!awayMuted) }) { Text(awayView.muteLabel) }
-                        OutlinedButton(onClick = { calls.away.setSpeaker(!awaySpeaker) }) { Text(awayView.speakerLabel) }
+                        OutlinedButton(onClick = { calls.audio.setMuted(!muted) }) { Text(if (muted) "Unmute" else "Mute") }
+                        Button(
+                            onClick = { calls.hangUp() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Domovoi.colors.err),
+                        ) { Text("Hang up") }
                     }
-                    Button(
-                        onClick = { calls.hangUp() },
-                        colors = ButtonDefaults.buttonColors(containerColor = Domovoi.colors.err),
-                    ) { Text("Hang up") }
-                } else {
+                }
+                r != null -> HouseStage(StageView(Stage.Ringing, name = r.from.label), StageSize.Full) { a ->
+                    when (a) {
+                        StageAction.Decline -> calls.decline(r.callId)
+                        StageAction.Answer -> onAnswer(r.callId)
+                        else -> Unit
+                    }
+                }
+                else -> {
+                    val end = when (val c = call) {
+                        is CallState.Failed -> c.message
+                        is CallState.Ended -> CallsText.ended(c.reason)
+                        else -> notice ?: status ?: "No call right now."
+                    }
+                    Title(end)
                     OutlinedButton(onClick = {
-                        calls.away.reset()
+                        calls.clearNotice()
+                        if (call is CallState.Ended || call is CallState.Failed) calls.audio.reset()
                         onClose()
                     }) { Text("Close") }
                 }
             }
-            call is CallState.Connecting -> {
-                Title("Connecting…")
-                OutlinedButton(onClick = { calls.hangUp() }) { Text("Hang up") }
-            }
-            call is CallState.Live -> {
-                Title("In a call with ${(call as CallState.Live).peerRoom}")
-                if (!CallNotifier.canShowLive(LocalContext.current)) Line(LEAVING_ENDS_CALL)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { calls.audio.setMuted(!muted) }) { Text(if (muted) "Unmute" else "Mute") }
-                    Button(
-                        onClick = { calls.hangUp() },
-                        colors = ButtonDefaults.buttonColors(containerColor = Domovoi.colors.err),
-                    ) { Text("Hang up") }
-                }
-            }
-            r != null -> {
-                Title(r.title)
-                Line("Domovoi call")
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = { calls.decline(r.callId) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Domovoi.colors.err),
-                    ) { Text("Decline") }
-                    Button(onClick = { onAnswer(r.callId) }) { Text("Answer") }
-                }
-            }
-            else -> {
-                val end = when (val c = call) {
-                    is CallState.Failed -> c.message
-                    is CallState.Ended -> CallsText.ended(c.reason)
-                    else -> notice ?: status ?: "No call right now."
-                }
-                Title(end)
-                OutlinedButton(onClick = {
-                    calls.clearNotice()
-                    if (call is CallState.Ended || call is CallState.Failed) calls.audio.reset()
-                    onClose()
-                }) { Text("Close") }
-            }
         }
     }
+}
+
+/** A call from away, on the house stage (ui/stage/). */
+@Composable
+private fun AwayStage(
+    calls: CallsController,
+    state: AwayCallState,
+    muted: Boolean,
+    speaker: Boolean,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val status = callStatus(state, muted, calls.away.endedInCall) ?: return
+    val view = status.copy(slow = rememberSlow(status.stage))
+    val ready by calls.awayCallsReady.collectAsState()
+    // "Try again" is for a call this phone made: the room it called.
+    val room = calls.lastCalledRoom().takeUnless { calls.away.endedAnswered }
+    val mayRetry = StageAction.TryAgain in view.stage.actions && room != null
+    // The button needs the house listening again; it shows once it is.
+    if (mayRetry) AwayCallWatch()
+    HouseStage(
+        view,
+        StageSize.Full,
+        actions = view.actions.filter { it != StageAction.TryAgain || (mayRetry && ready) },
+        muted = muted,
+        speaker = speaker,
+    ) { a ->
+        fun close() {
+            calls.away.reset()
+            onClose()
+        }
+        when (a) {
+            StageAction.Mute -> calls.away.setMuted(!muted)
+            StageAction.Speaker -> calls.away.setSpeaker(!speaker)
+            StageAction.HangUp -> calls.hangUp()
+            StageAction.Close -> close()
+            StageAction.TryAgain -> room?.let { r ->
+                calls.callRoom(r.id, r.name)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+            }
+            StageAction.SendMessage -> {
+                context.startActivity(
+                    Intent(context, MainActivity::class.java)
+                        .putExtra(EXTRA_ROUTE, CHAT_ROUTE)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                close()
+            }
+            else -> Unit
+        }
+    }
+    val inCall = state !is AwayCallState.Ended
+    if (inCall && !CallNotifier.canShowLive(context)) Line(LEAVING_ENDS_CALL)
 }
 
 @Composable

@@ -7,6 +7,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
+import com.domovoi.app.ui.stage.ChatStatus
+import com.domovoi.app.ui.stage.ChatStatusInput
+import com.domovoi.app.ui.stage.HouseStage
+import com.domovoi.app.ui.stage.StageAction
+import com.domovoi.app.ui.stage.StageSize
+import com.domovoi.app.ui.stage.chatStatus
+import com.domovoi.app.ui.stage.rememberChatStageView
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -34,7 +45,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.text.style.TextAlign
-import com.domovoi.app.away.AwayText
 import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.ui.components.shareText
 import kotlinx.coroutines.delay
@@ -174,6 +184,46 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
     var unsentOpen by remember { mutableStateOf(false) }
     val unsentPlace = if (!away && (unsent.isNotEmpty() || unsentOpen)) rememberAwayUnsentPlace() else null
     val request by app.pendingChat.collectAsState()
+    // Away: how the connection to the house stands, for the list (ui/stage/).
+    var listStatus: ChatStatus? = null
+    var listStage: (@Composable (StageSize) -> Unit)? = null
+    if (away && server != null) {
+        val link by app.away.link.collectAsState()
+        val notes by app.prefs.awayNotes.collectAsState()
+        val readyAt by app.away.readyAt.collectAsState()
+        val status = chatStatus(ChatStatusInput(link, notes[ServerCredentials.normalize(serverUrl)]))
+        listStatus = status
+        val stage = rememberChatStageView(status, readyAt)
+        val scope = rememberCoroutineScope()
+        var trying by remember { mutableStateOf(false) }
+        var dismissed by remember(stage?.stage) { mutableStateOf(false) }
+        if (stage != null) {
+            listStage = { asked ->
+                val size = if (dismissed || WindowInsets.ime.getBottom(LocalDensity.current) > 0) StageSize.Strip else asked
+                HouseStage(
+                    stage,
+                    size,
+                    actions = stage.actions.filter { it != StageAction.Ok || size != StageSize.Strip },
+                    enabled = { it != StageAction.TryNow || !trying },
+                ) { a ->
+                    when (a) {
+                        StageAction.TryNow -> {
+                            trying = true
+                            scope.launch {
+                                try {
+                                    if (app.away.lightCheck()) places.firstOrNull { it.kind == ChatPlaceKind.Server }?.refresh()
+                                } finally {
+                                    trying = false
+                                }
+                            }
+                        }
+                        StageAction.Ok -> dismissed = true
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         // Calls from away: a Call button per room, only where away calling can work.
         if (away && server != null && !shared) {
@@ -194,14 +244,8 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
                 onPin = app.prefs::setChatPinned,
                 onShare = { title, text -> shareText(context, title, text) },
                 serverShareSeen = serverShareSeen || serverKeyed,
-                awayLine = if (away && server != null) {
-                    val link by app.away.link.collectAsState()
-                    val notes by app.prefs.awayNotes.collectAsState()
-                    val readyAt by app.away.readyAt.collectAsState()
-                    AwayText.withCountdown(awayListLine(link, notes[ServerCredentials.normalize(serverUrl)]), awaySecondsLeft(readyAt))
-                } else {
-                    awayLine?.takeIf { away }
-                },
+                awayLine = if (away && server != null) listStatus?.line else awayLine?.takeIf { away },
+                awayStage = listStage,
                 subtitle = chatSubtitle(startable),
                 emptyHint = emptyHint(startable, unsupported),
                 onUsed = { kind ->
@@ -364,6 +408,8 @@ internal fun ChatHome(
     unsentPlace: ChatPlace? = null,
     onUnsentOpen: (Boolean) -> Unit = {},
     unsentHint: String = UNSENT_HINT,
+    /** Away: the house stage, at the size asked (ui/stage/); null: none. */
+    awayStage: (@Composable (StageSize) -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf<OpenChat?>(null) }
     var visits by remember { mutableIntStateOf(0) }
@@ -566,8 +612,18 @@ internal fun ChatHome(
             Spacer(Modifier.height(8.dp))
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            val stage = awayStage.takeUnless { searching || showArchived }
             when {
                 searching && hits == null -> Unit
+                // In the empty list's place: "no chats yet" would be untrue
+                // of a house that hasn't been reached.
+                shown.isEmpty() && stage != null -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val small = maxHeight < 380.dp
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+                        verticalArrangement = Arrangement.Center,
+                    ) { stage(if (small) StageSize.Strip else StageSize.Full) }
+                }
                 shown.isEmpty() -> EmptyState(
                     when {
                         searching && searchFailed -> SEARCH_FAILED
@@ -578,6 +634,7 @@ internal fun ChatHome(
                     if (searching || showArchived) null else emptyHint,
                 )
                 else -> LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                    stage?.let { item(key = "away-stage") { it(StageSize.Compact) } }
                     items(shown, key = { "${it.place.key}:${it.id}" }) { row ->
                         SwipeToArchive(row, onArchive = { act(row, if (row.archived) ACTION_UNARCHIVE else ACTION_ARCHIVE) }) {
                             ChatRowCard(

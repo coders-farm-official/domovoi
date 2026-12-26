@@ -8,6 +8,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalDensity
+import com.domovoi.app.ui.stage.ChatStatusInput
+import com.domovoi.app.ui.stage.ConnectedChip
+import com.domovoi.app.ui.stage.HouseStage
+import com.domovoi.app.ui.stage.StageAction
+import com.domovoi.app.ui.stage.StageSize
+import com.domovoi.app.ui.stage.StageView
+import com.domovoi.app.ui.stage.chatStatus
+import com.domovoi.app.ui.stage.rememberChatStageView
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -317,31 +332,6 @@ internal fun awaySendRefusalLine(code: String, detail: String): String = AwayTex
 /** Whether a send refused with [code] could go through if tried again as it is. */
 internal fun awayRetryable(code: String): Boolean = code !in setOf("too_long", "too_large", "picture_too_large", "unsupported_picture", "forbidden", "ai_off")
 
-/** The top line of an away conversation: the link while it connects or
- *  can't ([link]), else a chat-wide [line] (a history that couldn't be
- *  read). A failure that belongs to a message is said under that message
- *  instead ([failedUnderMessage]: the newest message carries it). With the
- *  newest reply already on screen ([answered]) nothing is waiting to
- *  connect, so "Connecting…" is not said over it. With nothing of the
- *  link's to say (a session reset while the screen was off), the saved
- *  [note] ("turned off", ...) is said, as the chat list does. */
-internal fun awayTopLine(
-    link: AwayLink,
-    line: String?,
-    failedUnderMessage: Boolean,
-    reconnecting: Boolean = false,
-    answered: Boolean = false,
-    note: String? = null,
-): String? =
-    if (reconnecting) {
-        // A message is waiting for the house: the one plain line, not each try's.
-        AwayText.RECONNECTING
-    } else when (link) {
-        is AwayLink.Connecting -> if (answered) null else link.line
-        is AwayLink.Failed -> if (failedUnderMessage) null else link.line
-        else -> if (failedUnderMessage) null else awayListLine(link, note)
-    } ?: line
-
 /** Whether the newest message is a reply with text in it. An empty one is a
  *  reply still waited for. */
 internal fun awayAnswered(newest: LiveMessage?): Boolean =
@@ -403,9 +393,9 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     // an ai_off refusal, or a reply marked as the first with AI off.
     val aiOff by session.aiOff.collectAsState()
     val aiOffNotice by session.aiOffNotice.collectAsState()
-    // The house's countdown while its away link is still coming up.
+    // When the house expects its away link up: brings the slow line forward.
     val readyAt by session.readyAt.collectAsState()
-    val secondsLeft = awaySecondsLeft(readyAt)
+    val goodbye by session.houseSaidGoodbye.collectAsState()
     // The house asked for a pause (ERR rate's retry_after): sending waits.
     var waitUntil by remember { mutableStateOf(0L) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -982,19 +972,31 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        ChatHeader(title, frame.chip, ChatPlaceKind.Server, frame.onBack, actions = {
-            Pill(AWAY_MARKER, Tone.Brand)
-        })
-        com.domovoi.app.away.awayAiOffNotice(aiOff, aiOffNotice)?.let { AiOffNotice(it) }
         val failedLast = entries.lastOrNull()?.let { it.failed != null || it.note != null } == true
         val notes by app.prefs.awayNotes.collectAsState()
-        val top = awayTopLine(
-            link, line, failedLast,
-            note = notes[com.domovoi.app.data.ServerCredentials.normalize(house)],
-            reconnecting = awayReconnectingLine(reconnecting) != null,
-            answered = awayAnswered(entries.lastOrNull()?.m),
+        val status = chatStatus(
+            ChatStatusInput(
+                link = link,
+                note = notes[com.domovoi.app.data.ServerCredentials.normalize(house)],
+                waiting = reconnecting,
+                goodbye = goodbye,
+                answered = awayAnswered(entries.lastOrNull()?.m),
+                line = line,
+                failedUnderMessage = failedLast,
+            ),
         )
-        AwayText.withCountdown(top, secondsLeft)?.let {
+        val stage = rememberChatStageView(status, readyAt)
+        val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        // Nothing said yet and room to show it: the whole stage; else a strip.
+        val fullStage = entries.isEmpty() && !keyboardUp
+        ChatHeader(title, frame.chip, ChatPlaceKind.Server, frame.onBack, actions = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Pill(AWAY_MARKER, Tone.Brand)
+                if (status.connected && stage == null) ConnectedChip()
+            }
+        })
+        com.domovoi.app.away.awayAiOffNotice(aiOff, aiOffNotice)?.let { AiOffNotice(it) }
+        status.line?.let {
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,
@@ -1002,6 +1004,45 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 modifier = Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
+        // "Don't send" on the stage only when there is one waiting message to mean.
+        val onlyWaiting = entries.singleOrNull { it.sending }
+        var trying by remember { mutableStateOf(false) }
+        var dismissed by remember(stage?.stage) { mutableStateOf(false) }
+        @Composable
+        fun stagePanel(view: StageView, size: StageSize) {
+            val shownSize = if (dismissed) StageSize.Strip else size
+            HouseStage(
+                view,
+                shownSize,
+                actions = view.actions.filter { a ->
+                    when (a) {
+                        StageAction.DontSend -> onlyWaiting != null
+                        // Folds the stage away; a strip has nothing to fold.
+                        StageAction.Ok -> shownSize != StageSize.Strip
+                        else -> true
+                    }
+                },
+                enabled = { it != StageAction.TryNow || !trying },
+            ) { a ->
+                when (a) {
+                    StageAction.TryNow -> {
+                        trying = true
+                        scope.launch {
+                            try {
+                                // A read only: never sends anything by itself.
+                                if (session.lightCheck()) hooks.askReply()
+                            } finally {
+                                trying = false
+                            }
+                        }
+                    }
+                    StageAction.DontSend -> onlyWaiting?.let(::dontSend)
+                    StageAction.Ok -> dismissed = true
+                    else -> Unit
+                }
+            }
+        }
+        if (stage != null && !fullStage) stagePanel(stage, StageSize.Strip)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (more) item {
@@ -1061,6 +1102,16 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         if (writable && showsYesNo(e.m.role, e.m.stats, e.m.pending, newest = i == entries.lastIndex)) {
                             YesNoButtons(enabled = !sending && !waiting) { answer -> send(answer, null) }
                         }
+                    }
+                }
+            }
+            if (stage != null && fullStage) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        stagePanel(stage, if (maxHeight < 380.dp) StageSize.Strip else StageSize.Full)
                     }
                 }
             }

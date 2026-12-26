@@ -477,6 +477,21 @@ class AwayCallEngineTest {
         assertFalse("call.hangup" in house.ops())
     }
 
+    @Test fun anEndRemembersWhetherTheRoomWasInTheCall() {
+        val e = connectedCall()
+        e.hangUp()
+        assertFalse("still waiting for the room", e.endedInCall)
+        assertFalse(e.endedAnswered)
+    }
+
+    @Test fun anEndAfterTheRoomOpenedWasInACall() {
+        val e = connectedCall()
+        house.event("""{"type":"open","label":"Kitchen"}""")
+        eventually("in the call") { (e.state.value as? AwayCallState.Live)?.line == null }
+        e.hangUp()
+        assertTrue(e.endedInCall)
+    }
+
     @Test fun anErrDetailIsShownAsWritten() {
         house.startReply = HouseReply.Err("room_offline", "The kitchen's speaker is unplugged.", null)
         val e = engine()

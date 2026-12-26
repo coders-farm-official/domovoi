@@ -130,6 +130,23 @@ class AwaySessionTest {
         }
     }
 
+    @Test fun aGoodbyeIsRememberedUntilTheSessionStops() = runBlocking {
+        FakeHouse { c ->
+            c.next()
+            c.send(AwayWire.HOUSE_BYE, 0, """{"code":"shutting_down"}""")
+            Thread.sleep(300)
+        }.use { house ->
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope)
+            s.acquire()
+            assertEquals(false, s.houseSaidGoodbye.value)
+            val updates = s.client.send(1, "hi").toList()
+            assertEquals(SendUpdate.Dropped("shutting_down"), updates.single())
+            kotlinx.coroutines.withTimeout(3_000) { while (!s.houseSaidGoodbye.value) delay(20) }
+            s.stopNow().join()
+            assertEquals(false, s.houseSaidGoodbye.value)
+        }
+    }
+
     @Test fun noEnrolmentIsNotSetUp() = runBlocking {
         FakeHouse { }.use { house ->
             val s = AwaySession(Loop(house), { null }, "1.5.0", scope)

@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Connection status for away chat and calls (ui/stage/): the badge words,
+     headlines and "what's next" lines. The iPhone app says the same words. -->
+<resources>
+    <string name="stage_badge_connecting">Connecting</string>
+    <string name="stage_badge_setting_up">Setting up</string>
+    <string name="stage_badge_connected">Connected</string>
+    <string name="stage_badge_waiting">Waiting</string>
+    <string name="stage_badge_restarting">Restarting</string>
+    <string name="stage_badge_cant_reach">Can\'t reach</string>
+    <string name="stage_badge_off">Off</string>
+    <string name="stage_badge_needs_home">Needs home</string>
+    <string name="stage_badge_ringing">Ringing</string>
+    <string name="stage_badge_no_call">No call</string>
+    <string name="stage_badge_not_yet">Not yet</string>
+    <string name="stage_badge_ended">Ended</string>
+
+    <string name="stage_connecting_head">Connecting to your house</string>
+    <string name="stage_connecting_next">You can start typing. Your message goes as soon as we\'re through.</string>
+    <string name="stage_connecting_slow">Still trying. Some networks take longer.</string>
+    <string name="stage_getting_ready_head">Your house is getting ready</string>
+    <string name="stage_getting_ready_next">It\'s opening its private door. Usually a minute or two.</string>
+    <string name="stage_getting_ready_slow">This one is taking a while. It can be several minutes the first time. Keep this screen open.</string>
+    <string name="stage_ready_head">Connected to your house</string>
+    <string name="stage_ready_next">Replies may take a little longer than on your Wi-Fi.</string>
+    <string name="stage_waiting_head">Waiting for your house</string>
+    <string name="stage_waiting_next">Your message is on this phone. We keep trying for 5 minutes.</string>
+    <string name="stage_waiting_slow">Still waiting. If your house just restarted, this can take a few minutes.</string>
+    <string name="stage_restarting_head">Your house is restarting or shutting down</string>
+    <string name="stage_restarting_next">If it\'s restarting, it\'s usually back in a few minutes.</string>
+    <string name="stage_restarting_slow">Not back yet. If someone switched it off, it stays off until they turn it on.</string>
+    <string name="stage_cant_reach_head">Can\'t reach your house</string>
+    <string name="stage_cant_reach_next">It may be off, or this phone\'s connection may be weak. We check again when your network changes.</string>
+    <string name="stage_not_answering_head">Your house isn\'t answering</string>
+    <string name="stage_not_answering_next">Chat from away may be off. Check at home.</string>
+    <string name="stage_off_head">Chat from away is turned off</string>
+    <string name="stage_off_next">Turn it on at home, on your house\'s dashboard.</string>
+    <string name="stage_internet_off_head">Your house isn\'t allowing this</string>
+    <string name="stage_internet_off_next">Its internet setting doesn\'t allow chat from away.</string>
+    <string name="stage_setup_again_head">Set this up again at home</string>
+    <string name="stage_setup_again_next">This phone isn\'t set up for chat from away any more.</string>
+    <string name="stage_setup_maybe_next">Away chat may not be set up for this phone any more. Check it at home: set it up again, or turn it off.</string>
+
+    <string name="stage_ringing_head">%1$s is calling</string>
+    <string name="stage_ringing_next">Answer to talk.</string>
+    <string name="stage_asking_head">Ringing %1$s</string>
+    <string name="stage_asking_next">Waiting for someone there, up to about half a minute.</string>
+    <string name="stage_asking_slow">No answer yet.</string>
+    <string name="stage_call_connecting_head">Connecting your call</string>
+    <string name="stage_call_connecting_next">Finding a direct line home. Up to half a minute.</string>
+    <string name="stage_call_connecting_slow">Still looking. Some networks don\'t allow calls.</string>
+    <string name="stage_in_call_head">In a call with %1$s</string>
+    <string name="stage_in_call_muted">You\'re muted.</string>
+    <string name="stage_in_call_future_proof">Future-proof</string>
+    <string name="stage_no_path_head">Couldn\'t call home from this network</string>
+    <string name="stage_no_path_next">Try again, or switch between Wi-Fi and mobile data.</string>
+    <string name="stage_call_blocked_head">This network blocks calls</string>
+    <string name="stage_call_blocked_next">Messages still work.</string>
+    <string name="stage_call_timeout_head">The call took too long to connect</string>
+    <string name="stage_call_timeout_next">Try again in a moment.</string>
+    <string name="stage_cant_call_head">Can\'t call yet</string>
+    <string name="stage_call_ended_head">Call ended</string>
+    <string name="stage_call_failed_head">The call didn\'t go through</string>
+
+    <string name="stage_why_slow">Why is this slow?</string>
+    <string name="stage_why_slow_body">Your phone reaches your house over a private, encrypted route through the internet. That route can take a while to open, especially just after your house restarts.</string>
+    <string name="stage_what_can_i_do">What can I do?</string>
+    <string name="stage_what_can_i_do_body">Check this phone has internet. Try Wi-Fi or mobile data. If you can ask someone at home, check the house computer is on.</string>
+    <string name="stage_try_now">Try now</string>
+    <string name="stage_dont_send">Don\'t send</string>
+    <string name="stage_ok">OK</string>
+    <string name="stage_answer">Answer</string>
+    <string name="stage_decline">Decline</string>
+    <string name="stage_hang_up">Hang up</string>
+    <string name="stage_mute">Mute</string>
+    <string name="stage_unmute">Unmute</string>
+    <string name="stage_speaker">Speaker</string>
+    <string name="stage_speaker_off">Speaker off</string>
+    <string name="stage_try_again">Try again</string>
+    <string name="stage_send_message">Send a message</string>
+    <string name="stage_close">Close</string>
+
+    <string name="stage_reach_home">Home reachable</string>
+    <string name="stage_reach_cant">Can\'t reach</string>
+    <string name="stage_reach_checking">Checking</string>
+</resources>
