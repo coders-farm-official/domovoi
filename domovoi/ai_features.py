@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
+from domovoi.ollama_address import dialled
 from domovoi import config_env_writer, off_answers, off_switches
 
 ENV_KEY = "AI_FEATURES"
@@ -454,7 +455,8 @@ def _model_urls() -> list[str]:
     raw = _environ_value_named(os.environ, "OLLAMA_URL")
     if raw is None:
         raw = _env_file_named(config_env_writer._ENV_FILE, "OLLAMA_URL")
-    urls = [raw, str(settings.ollama_url or ""), f"http://localhost:{OLLAMA_DEFAULT_PORT}"]
+    urls = [raw, str(settings.ollama_url or ""), dialled(settings.ollama_url),
+            f"http://localhost:{OLLAMA_DEFAULT_PORT}"]
     if llm_endpoint.active():
         urls.append(llm_endpoint.current().url)
     return [str(u) for u in urls if u]
@@ -479,7 +481,7 @@ def model_server_of(url: str) -> str | None:
         except ValueError:
             continue
         if where == known and model_place.under(url, server):
-            return server if "://" in server else "http://" + server
+            return dialled(server)
         if not written and where == (known[0], OLLAMA_DEFAULT_PORT):
             break  # judged where it actually goes, below
     if where[1] == OLLAMA_DEFAULT_PORT:

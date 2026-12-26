@@ -4183,7 +4183,8 @@ async def chat_models(request: Request = None) -> dict[str, Any]:
     tags = None
     # Another model server is asked (with its key, and it names private
     # models) only for the household.
-    if not llm_endpoint.active() or await _household_caller(request):
+    theirs = not llm_endpoint.active() or await _household_caller(request)
+    if theirs:
         tags = await ollama_client.tags_or_none()
     vision = llm_endpoint.model("vision")
     vision_installed = None if tags is None else ollama_client.model_installed(vision, tags)
@@ -4191,8 +4192,8 @@ async def chat_models(request: Request = None) -> dict[str, Any]:
         "installed": sorted(
             {m.get("name") or m.get("model") for m in tags or [] if (m.get("name") or m.get("model"))}
         ),
-        "default_model": llm_endpoint.model("qa"),
-        "vision_model": vision,
+        "default_model": llm_endpoint.model("qa") if theirs else "",
+        "vision_model": vision if theirs else "",
         "vision_installed": vision_installed,
         # Videos in chat (chat_videos.py): offered only when they can work,
         # and watching one needs the vision model.

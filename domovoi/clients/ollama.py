@@ -33,6 +33,7 @@ from typing import Any, AsyncIterator, Protocol
 # Module level, not lazy: the web process (which streams the typed chat
 # through chat_stream) refuses a NEW domovoi.* import after boot
 # (web/backend/plugin_host.py), and this module is preloaded there.
+from domovoi.ollama_address import dialled
 from domovoi import model_place
 from domovoi import llm_activity, llm_endpoint, model_slots, smart_memory
 from domovoi.clients import openai_compat
@@ -63,7 +64,8 @@ log = logging.getLogger(__name__)
 
 
 def _ollama_base(base_url: str | None) -> str:
-    return (base_url or settings.ollama_url).rstrip("/")
+    # As the gate reads it (domovoi/ollama_address.py): judged = dialled.
+    return dialled(base_url or settings.ollama_url)
 
 
 # ── A dead Ollama fails fast (TURN-25) ──────────────────────────────────
@@ -476,7 +478,7 @@ async def chat_stream(
 
     refused = await asyncio.to_thread(model_place.offline_refusal, "qa", model)
     if refused is not None:
-        raise OllamaChatError(None, refused)
+        raise OllamaChatError(None, refused, ours=True)
     if llm_endpoint.active():
         # Another server: none of keep_alive, num_ctx, think or Ollama's
         # queue applies to it.
@@ -530,7 +532,7 @@ async def chat_stream(
         while True:
             async with c.stream("POST", url, json=body) as resp:
                 if 300 <= resp.status_code < 400:  # a redirect isn't followed
-                    raise OllamaChatError(resp.status_code, model_place.REDIRECT_LINE)
+                    raise OllamaChatError(resp.status_code, model_place.REDIRECT_LINE, ours=True)
                 if resp.status_code >= 400:
                     # Ollama says what went wrong in the body ({"error": "model
                     # \"x\" not found, try pulling it first"}); raise_for_status
@@ -1392,16 +1394,19 @@ async def _spoken_stream(stream: AsyncIterator[str]) -> AsyncIterator[str]:
 
 
 async def _sayable(text: str) -> str:
-    """``text`` from the Q&A model as it may be spoken: a remote model's
-    words never hold a wake phrase, which another room's speaker could hear
-    and take for a person."""
-    if not text.strip() or not model_place.is_remote("qa"):
+    """``text`` a model wrote, as it may be spoken: it never holds a wake
+    phrase, which another room's speaker could hear and take for a person.
+    Words without one are left exactly as they are."""
+    if not text.strip():
         return text
     from domovoi.friend_houses import messages
 
     lead = text[: len(text) - len(text.lstrip())]
     try:
-        return lead + messages.speakable(text, await _wake_phrases())
+        phrases = await _wake_phrases()
+        if messages._strip_phrases(text, phrases) == text:
+            return text
+        return lead + messages.speakable(text, phrases)
     except Exception as e:  # noqa: BLE001 — never said unfiltered
         log.warning("couldn't take wake phrases out of an answer: %s", type(e).__name__)
         return ""
@@ -1458,7 +1463,7 @@ class RealOllamaClient:
         # max time between bytes, so a long-but-progressing generation is
         # fine; a truly hung server raises and the turn degrades gracefully.
         self._client = AsyncClient(
-            host=url,
+            host=dialled(url),
             # A redirect could carry the words to a server nobody agreed to,
             # and so could a proxy named in the environment.
             follow_redirects=False,
@@ -1473,10 +1478,10 @@ class RealOllamaClient:
             # ...and each one first takes a slot in the core's queue, where
             # a voice turn goes first (domovoi/model_slots.py).
             transport=model_slots.SlotTransport(
-                llm_activity.TrackingTransport(model_place.consent_transport(_reach_gate(None), url))
+                llm_activity.TrackingTransport(model_place.consent_transport(_reach_gate(None)))
             ),
         )
-        self._url = url
+        self._url = dialled(url)
         # See `cold_models`; shared with the cold-start twin (a shallow copy).
         self._ctx_mismatches: dict[str, set[int]] = {}
         self._qa_model = qa_model
@@ -1787,7 +1792,7 @@ class RealOllamaClient:
         """
         refused = await asyncio.to_thread(model_place.offline_refusal, "qa", kwargs.get("model"))
         if refused is not None:
-            raise OllamaChatError(None, refused)
+            raise OllamaChatError(None, refused, ours=True)
         keep_alive = self._keep_alive_for(kwargs.get("model"))
         if not self._send_keep_alive or keep_alive is None:
             return await self._client.chat(**kwargs)
@@ -2117,7 +2122,7 @@ class RealOllamaClient:
                 ),
                 transport=model_slots.SlotTransport(
                     llm_activity.TrackingTransport(
-                        model_place.consent_transport(_reach_gate(None), self._url))
+                        model_place.consent_transport(_reach_gate(None)))
                 ),
             )
             twin._cold_twin = twin

@@ -64,7 +64,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   needs to agree"; the usual phrases still work. Chat voice mode now also
   needs its memory model to be a local Ollama one (the default is). A model
   server at home is now reached directly even if the computer has a proxy set.
-  A chat reply that was waiting for an admin has **try again**. An add-on can
+  A chat reply that was waiting for an admin has **try again**. A cloud model
+  on an Ollama picked as "another server" is asked about too. No answer a
+  model wrote says your wake word aloud. An add-on can
   no longer reach a model server whose address has no port without the same
   consent (and the AI switch) as everything else. A model on
   another server (or an Ollama on another computer) can only start simple

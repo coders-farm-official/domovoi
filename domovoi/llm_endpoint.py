@@ -483,6 +483,11 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
                    and m not in (saved.model, saved.tool_model, saved.vision_model)
                    and not model_place.agreed(m, url)]
         needed += [model_place.consent(m) for m in swapped]
+    agreeing = sorted({m for m in changes.values()
+                       if m and (target.where == INTERNET or model_place.cloud_name(m))})
+    if needed and agreeing:
+        needed = [{**needed[0], "text": needed[0]["text"] + "\n\nThis agrees to: "
+                   + ", ".join(agreeing) + f" at {url}."}, *needed[1:]]
     needed = [c for c in needed if c["code"] not in confirmed]
     changes.update({
         "llm_kind": OPENAI,

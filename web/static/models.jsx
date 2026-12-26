@@ -991,10 +991,10 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
     }
     await onSaved();
   };
-  const agreeModel = async (ask) => {
+  const agreeModel = async (name, ask) => {
     if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, use it' })) return;
     try {
-      await apiPatch('/api/config/editable', { changes: {}, confirm_internet_model: true });
+      await apiPatch('/api/config/editable', { changes: { model_agreement_give: [name] } });
     } catch (e) {
       const msg = mutationErrorText(e, 'Saving your answer');
       if (msg) fire(msg, { stay: true, key: 'model-server' });
@@ -1021,7 +1021,7 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
             {[...new Map(online.filter((m) => m.ask).map((m) => [m.model, m.ask])).entries()].map(([name, ask]) => (
               <div key={name} style={{ marginTop: 6 }}>
                 {`Nothing is sent to ${name} until you agree. `}
-                <Button onClick={() => agreeModel(ask)}>agree and use it</Button>
+                <Button onClick={() => agreeModel(name, ask)}>agree and use it</Button>
               </div>
             ))}
           </div>

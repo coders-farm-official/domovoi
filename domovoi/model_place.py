@@ -37,6 +37,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
+from domovoi.ollama_address import dialled
 from domovoi import config_env_writer, egress, llm_endpoint
 
 log = logging.getLogger(__name__)
@@ -174,16 +175,22 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
     False for one on that computer, None when it can't say now."""
 
-    base = url if "://" in url else "http://" + url
+    base = url if "://" in url else dialled(url)
     key = (url, model)
     limit = _probe_timeout()
     deadline = time.monotonic() + limit
     # A computer that is off fails fast; a slow answer is still waited for.
     bounds = httpx.Timeout(limit, connect=min(limit, _CONNECT_SEC))
+    headers = {"Accept-Encoding": "identity"}
+    # Another kind of server may be an Ollama behind a key: its own, to it only.
+    if llm_endpoint.active():
+        saved = llm_endpoint.current()
+        if saved.api_key and server_id(saved.url) == server_id(base):
+            headers["Authorization"] = f"Bearer {saved.api_key}"
     try:
         with httpx.Client(timeout=bounds, trust_env=False, follow_redirects=False, verify=ca()) as client:
             with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
-                               headers={"Accept-Encoding": "identity"}) as response:
+                               headers=headers) as response:
                 status = response.status_code
                 if 300 <= status < 400:
                     _moved.add(server_id(base))
@@ -302,7 +309,7 @@ def _ollama_role(role: str, model: str | None) -> tuple[str, str]:
     """(server address, model) of an Ollama role."""
     from domovoi.config import settings
 
-    url = str(settings.ollama_url or "")
+    url = dialled(settings.ollama_url)
     if role == "chat_voice":
         base = str(settings.letta_ollama_base_url or "").rstrip("/").removesuffix("/v1")
         host = host_of(base)
@@ -348,7 +355,7 @@ def agent_is_remote(model: object, endpoint: object) -> bool:
 
 
 def placement(role: str, model: str | None = None, *, url: str | None = None,
-              wait: bool = True) -> str | None:
+              wait: bool = True, offering: bool = False) -> str | None:
     """Where what is sent to ``role``'s model ends up: :data:`COMPUTER`,
     :data:`HOME`, :data:`INTERNET`, or None when it can't be told (which
     every gate treats as the internet). ``url`` asks about an Ollama address
@@ -366,6 +373,17 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
             where = llm_endpoint.classify(host)[0]
         except llm_endpoint.Refused:
             return INTERNET
+        if where == INTERNET:
+            return where
+        # An Ollama answering as another kind of server says where its model
+        # runs: an alias of a cloud model is the internet there too.
+        name = model or llm_endpoint.model(role)
+        base = llm_endpoint.current().url
+        cloud = _model_state(base, name, wait=wait, offering=offering)
+        if cloud:
+            return INTERNET
+        if cloud is None and not unclear(name, base):
+            return None  # it didn't answer: not known yet
         return where
     server, name = _ollama_role(role, model)
     if url is not None:
@@ -392,7 +410,7 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
             # A name nothing answers to (a container's) has nowhere to send to.
             if e.code != "unresolved":
                 return INTERNET
-    cloud = _model_state(server, name, wait=wait)
+    cloud = _model_state(server, name, wait=wait, offering=offering)
     if cloud is None:
         return None
     if cloud:
@@ -410,10 +428,11 @@ def library_state(role: str, model: str | None = None) -> bool | None:
     return None if where is None else where != INTERNET
 
 
-def library_ok(role: str, model: str | None = None, *, wait: bool = True) -> bool:
+def library_ok(role: str, model: str | None = None, *, wait: bool = True,
+               offering: bool = False) -> bool:
     """Whether the library, scans and what is in them may go to ``role``'s
     model. Blocks on DNS, and with ``wait`` on Ollama."""
-    return placement(role, model, wait=wait) in (COMPUTER, HOME)
+    return placement(role, model, wait=wait, offering=offering) in (COMPUTER, HOME)
 
 
 INTERNET_OFF_LINE = (
@@ -440,6 +459,10 @@ def agent_is_internet(model: object, endpoint: object) -> bool:
     if not name or not host or not (this_computer(host) or egress.is_local_host(host)):
         return True
     url, _ = _ollama_role("chat_voice", name)
+    # Judged where the agent sends: a container's name for this computer, or
+    # the very server in use. Another address is not asked about elsewhere.
+    if host not in _CONTAINER_NAMES and address(endpoint) != address(url):
+        return True
     return _model_state(url, name, wait=True) is not False
 
 
@@ -523,6 +546,8 @@ _NO_DATA_PATHS = ("/api/tags", "/api/ps", "/api/version", "/api/show", "/api/pul
 def model_name(model: object) -> str:
     """A model's identity, however Ollama lets it be written ("x",
     "x:latest", "library/x", "registry.ollama.ai/library/x")."""
+    if llm_endpoint.active():
+        return str(model or "").strip()  # another server's names are exact
     short = str(model or "").strip().lower().removeprefix("registry.ollama.ai/").removeprefix("library/")
     return short.removesuffix(":latest")
 
@@ -534,7 +559,7 @@ def address(url: object) -> tuple[str, int] | None:
     consent, AI-off and direct routing all compare by it."""
     text = str(url or "").strip()
     if "://" not in text:
-        text = "http://" + text
+        text = dialled(text)  # only a configured address is written so
     try:
         parts = urlsplit(text)
         port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
@@ -587,7 +612,7 @@ def server_id(url: object) -> str:
     before the API's own."""
     text = str(url or "").strip()
     if "://" not in text:
-        text = "http://" + text
+        text = dialled(text)
     where = address(text)
     if where is None:
         return text
@@ -601,7 +626,7 @@ def server_url() -> str:
     """The server answering now."""
     from domovoi.config import settings
 
-    return llm_endpoint.current().url if llm_endpoint.active() else str(settings.ollama_url or "")
+    return llm_endpoint.current().url if llm_endpoint.active() else dialled(settings.ollama_url)
 
 
 def _agreement(model: str, url: str) -> str:
@@ -667,9 +692,11 @@ def withdraw(key: str) -> bool:
     return True
 
 
-def remember_current(who: str = "") -> None:
-    """The Models page's "yes": every model the card asked about."""
-    remember_agreed([m["model"] for m in internet_models() if "ask" in m], who=who)
+def remember_current(shown: list[str] | None = None, *, who: str = "") -> None:
+    """The dashboard's "yes": the models whose cards were ``shown`` (all the
+    ones asked about when not given)."""
+    remember_agreed([m["model"] for m in internet_models()
+                     if "ask" in m and (shown is None or m["model"] in shown)], who=who)
 
 
 def agreed(model: str, url: str | None = None) -> bool:
@@ -792,15 +819,16 @@ def _house_default(body: object) -> str:
     return llm_endpoint.model(role) or llm_endpoint.model("qa")
 
 
-def consent_transport(inner: httpx.AsyncBaseTransport, url: str) -> httpx.AsyncBaseTransport:
-    """``inner`` behind the gate, for a client of the server at ``url``."""
+def consent_transport(inner: httpx.AsyncBaseTransport) -> httpx.AsyncBaseTransport:
+    """``inner`` behind the gate. The server judged is the one in the request
+    itself, so it can't differ from the one dialled."""
 
     class _ConsentTransport(httpx.AsyncBaseTransport):
         def __init__(self) -> None:
             self._inner = inner
 
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            await require_request(request, url)
+            await require_request(request)
             return await self._inner.handle_async_request(request)
 
         async def aclose(self) -> None:
@@ -809,14 +837,14 @@ def consent_transport(inner: httpx.AsyncBaseTransport, url: str) -> httpx.AsyncB
     return _ConsentTransport()
 
 
-def earlier_consent(model: str) -> dict[str, str]:
+def earlier_consent(model: str, server: str = "") -> dict[str, str]:
     """What an admin is asked about a model chosen before Domovoi asked."""
     return {
         "code": "model-internet-earlier",
         "title": "Let Domovoi use this model?",
         "text": "\n\n".join([
-            f"The model {model} runs on the internet, not in your home (or Domovoi can't tell that it doesn't). "
-            "Nothing is sent to it until an admin agrees.",
+            f"The model {model}{f' at {server}' if server else ''} runs on the internet, not in your home (or "
+            "Domovoi can't tell that it doesn't). Nothing is sent to it until an admin agrees.",
             "\u2022 If you agree: what people say and type, what Domovoi remembers about them, earlier "
             "messages in a chat, and the pictures, documents and videos they attach go to the company that "
             "runs it. They can read and keep them, and Domovoi can't take them back.",
@@ -849,7 +877,7 @@ def internet_models() -> list[dict[str, str]]:
             elif egress.internet_turned_off():
                 entry["off"] = "internet access is turned off"
             elif not agreed(name):
-                entry["ask"] = earlier_consent(name)
+                entry["ask"] = earlier_consent(name, server_url())
             out.append(entry)
     return out
 

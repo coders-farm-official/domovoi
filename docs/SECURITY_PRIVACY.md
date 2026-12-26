@@ -3853,6 +3853,10 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   not agreed and gets the same question. The check sits where the
   request is made (`model_place.require`). A plugin that uses its own HTTP
   client, or talks to a model service of its own, is outside it.
+* **The gate judges exactly the (server, model) the client then asks.** An
+  address is read once, as the client dials it; whatever kind of server is
+  picked, an Ollama there is asked where the model runs. Words any model
+  wrote are spoken without a wake phrase.
 * **Only an admin adds a model on the internet.** A chat message can't pick one
   the house doesn't use, whatever it says it agrees to.
 * **Spoken scans and photo results** are left out of the history a model is
