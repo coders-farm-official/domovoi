@@ -49,9 +49,10 @@ import asyncio
 import logging
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from sqlalchemy import text
 
@@ -112,6 +113,9 @@ class Listener:
     #: heartbeat says so and forgets the listener.
     reason: str | None = None
     message: str | None = None
+    #: The entry this join replaced, until the join is settled: a refused
+    #: move puts it back, so a stop or hand-off reaches it meanwhile too.
+    replaced: "Listener | None" = None
 
     @property
     def live(self) -> bool:
@@ -121,7 +125,16 @@ class Listener:
         return {"device_id": self.device_id, "name": self.name}
 
 
+@dataclass(eq=False)
+class PendingJoin:
+    """A join the house is still answering."""
+
+    #: A leave arrived after it: the join adds nothing.
+    left: bool = False
+
+
 _listeners: dict[str, Listener] = {}
+_joining: dict[str, set[PendingJoin]] = {}
 #: host room -> monotonic: when its player was first read stopped, while
 #: listeners hear it.
 _stopped_since: dict[str, float] = {}
@@ -139,6 +152,7 @@ def reset(*, persist: bool = True) -> None:
     PERSIST = persist
     _db_lock = asyncio.Lock()
     _listeners.clear()
+    _joining.clear()
     _stopped_since.clear()
 
 
@@ -175,6 +189,12 @@ def listeners_of(host: str | None) -> list[Listener]:
     now = time.monotonic()
     out = [e for e in _listeners.values() if e.host == host and e.live and not _expired(e, now)]
     return sorted(out, key=lambda e: (e.joined_at, e.device_id))
+
+
+def _reachable() -> list[Listener]:
+    """Every entry a stop or hand-off reaches: the listeners, and the ones
+    a join still being answered replaced."""
+    return [x for e in _listeners.values() for x in (e, e.replaced) if x is not None]
 
 
 def listing(host: str | None) -> list[dict[str, str]]:
@@ -229,11 +249,16 @@ async def not_the_caller(request: Any, device_id: str) -> bool:
                 if not refused and await chat_access.has_key_used(s):
                     # Minted and used read the same until the key comes
                     # back, and the hourly stamp may not say so yet.
-                    await s.execute(
-                        text("UPDATE devices SET device_key_used_at = now() "
-                             "WHERE device_id = :d AND device_key_used_at <= device_key_at"),
-                        {"d": device_id},
-                    )
+                    try:
+                        async with s.begin_nested():
+                            await s.execute(
+                                text("UPDATE devices SET device_key_used_at = now() "
+                                     "WHERE device_id = :d AND device_key_used_at <= device_key_at"),
+                                {"d": device_id},
+                            )
+                    except Exception as e:  # noqa: BLE001 — the key still proved who
+                        log.debug("listen along: key use not stamped for device=%s (%s)",
+                                  device_id, type(e).__name__)
             elif app_id:
                 refused = False
             else:
@@ -372,6 +397,28 @@ async def load() -> None:
 # ── changes ──
 
 
+@contextmanager
+def joining(device_id: str) -> Iterator[PendingJoin]:
+    """Around a join being answered, so a leave that overtakes it (a tab
+    closing) is not lost."""
+    pending = PendingJoin()
+    _joining.setdefault(device_id, set()).add(pending)
+    try:
+        yield pending
+    finally:
+        rest = _joining.get(device_id)
+        if rest is not None:
+            rest.discard(pending)
+            if not rest:
+                del _joining[device_id]
+
+
+def joins_in_flight(device_id: str) -> list[PendingJoin]:
+    """The joins being answered now. A leave asks before it awaits
+    anything, so a join sent after it is not cancelled."""
+    return list(_joining.get(device_id, ()))
+
+
 async def join(
     device_id: str, host: str, *, room_id: str, label: str | None = None,
     name: str | None = None, state: str = "play",
@@ -385,10 +432,13 @@ async def join(
     latest = max((e.joined_at for e in _listeners.values()), default=None)
     if latest is not None and joined_at <= latest:
         joined_at = latest + timedelta(microseconds=1)
+    previous = _listeners.get(device_id)
+    if previous is not None:
+        previous.replaced = None
     entry = Listener(
         device_id=device_id, host=host, room_id=room_id, label=label,
         joined_at=joined_at, seen=time.monotonic(),
-        name=name or DEFAULT_NAME, state=state,
+        name=name or DEFAULT_NAME, state=state, replaced=previous,
     )
     _listeners[device_id] = entry
     log.info("listen along: device=%s listens to room=%s (joined from %s)", device_id, host, room_id)
@@ -414,6 +464,11 @@ async def restore(entry: Listener) -> None:
     its place."""
     if _listeners.setdefault(entry.device_id, entry) is entry:
         await _sync([entry.device_id])
+
+
+def settle(entry: Listener) -> None:
+    """The join that made ``entry`` was accepted: what it replaced is gone."""
+    entry.replaced = None
 
 
 def touch(entry: Listener) -> None:
@@ -443,7 +498,7 @@ async def move_host(old: str, new: str, *, follow_room: bool = True) -> int:
     phone joined from still hears the music). Returns how many moved."""
     if not old or not new or old == new:
         return 0
-    moving = [e for e in _listeners.values() if e.host == old and e.live]
+    moving = [e for e in _reachable() if e.host == old and e.live]
     for e in moving:
         e.host = new
         if follow_room and e.room_id == old:
@@ -480,7 +535,7 @@ async def host_stopped(host: str, reason: str) -> int:
     next heartbeat (``stopped``: a person stopped it; ``ended``: its queue
     ran out). Their rows go now, so the cards stop showing them. Returns
     how many were marked."""
-    marked = [e for e in _listeners.values() if e.host == host and e.live]
+    marked = [e for e in _reachable() if e.host == host and e.live]
     for e in marked:
         e.reason = reason
         e.message = _message(e, reason)
@@ -503,7 +558,7 @@ async def note_stopped(room_id: str | None, response: Any = None) -> int:
     from domovoi import music_groups
 
     host = music_groups.host_of(room_id) or room_id
-    if not listeners_of(host):
+    if not any(e.host == host and e.live and not _expired(e) for e in _reachable()):
         return 0
     data = getattr(response, "data", None)
     ended = isinstance(data, dict) and bool(data.get("queue_ended"))
@@ -569,6 +624,7 @@ __all__ = [
     "HEARTBEAT_SEC",
     "MAX_LISTENERS",
     "Listener",
+    "PendingJoin",
     "device_name",
     "follow",
     "forget",
@@ -577,6 +633,8 @@ __all__ = [
     "host_stopped",
     "hosts",
     "join",
+    "joining",
+    "joins_in_flight",
     "leave",
     "listener_name",
     "listeners_of",
@@ -589,6 +647,7 @@ __all__ = [
     "reset",
     "restore",
     "room_name",
+    "settle",
     "upkeep",
     "valid_device_id",
 ]

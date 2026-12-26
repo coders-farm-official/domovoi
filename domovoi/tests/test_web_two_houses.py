@@ -93,7 +93,9 @@ const load = async (storage, net, opts = {}) => {
       headers: { get: () => null },
       text: async () => JSON.stringify(body), json: async () => body,
     });
+    if (path === '/api/health') return reply(200, { db_reachable: !net.dbDown });
     if (path === '/api/house') {
+      if (net.dbDown) return reply(503, { detail: 'the database did not answer' });
       if (net.silent && o.credentials === 'include') throw new TypeError('Failed to fetch');
       if (net.older) return reply(404, { detail: 'Not Found' });
       return reply(200, {
@@ -399,6 +401,18 @@ const scenarios = {
     await p.runTimers();
     return { posted, quiet, sockets, reloads: p.reloads() };
   },
+  // A web server restarted with its database down can't say which house it
+  // is: the health read still goes, naming nobody.
+  async database_down() {
+    const p = await load(makeStorage(OLD), { house: 'A', dbDown: true });
+    let got = null;
+    p.run('apiFetch')('/api/health').then((r) => { got = r; }, () => { got = 'failed'; });
+    await settle();
+    const posted = await p.post();
+    const health = p.calls.filter((c) => c.url === '/api/health')
+      .map((c) => [c.credentials, Object.keys(c.headers)]);
+    return { got, posted, health, leaked: leaked(p) };
+  },
   // What a browser with nothing stored calls itself here.
   async fresh_id() {
     const p = await load(makeStorage({}), { house: 'B' });
@@ -426,7 +440,7 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing,fresh_id")
+         "no_answer_at_pairing,database_down,fresh_id")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -524,6 +538,13 @@ def test_nothing_credentialed_before_an_answer(results) -> None:
     assert r["posted"] == "unreachable" and r["sockets"] == 0
     assert r["quiet"] and all(u == "/api/house" and c == "omit" and n == 0 for u, c, n in r["quiet"])
     assert r["reloads"] >= 1, "a page rendered without an answer starts again with one"
+
+
+def test_a_database_that_is_down_can_still_be_said(results) -> None:
+    r = results["database_down"]
+    assert r["got"] == {"db_reachable": False}
+    assert r["health"] == [["omit", []]] and r["leaked"] == []
+    assert r["posted"] == "unreachable"
 
 
 def test_the_phone_apps_keep_the_bare_names(results) -> None:
