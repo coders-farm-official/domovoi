@@ -1395,6 +1395,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val m = CaptureMachine(utt, CaptureRules(), hints, preSpeech)
         val started = SystemClock.elapsedRealtime()
         fun clock(): Map<String, Int> = mapOf("sat_ms" to (SystemClock.elapsedRealtime() - started).toInt(), "backlog_ms" to 0)
+        // Any Mute since the turn began ends this capture, one already undone too.
+        val mutes = since
         captureMark = responseStarts.get()
         replyWatch.supersede()
         captureClaim = claim
@@ -1412,7 +1414,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         responseEndSeen = false
         expectFollowup = false
         e.vad.reset()
-        if (muted || gate.mutes != since) {
+        if (muted || gate.mutes != mutes) {
             captureUtt = null
             tellStopped(claim, null)
             return CaptureOutcome.CANCELLED
@@ -1460,7 +1462,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 val step = m.onFrame(speech)
                 if (step.resumeBefore) send(m.resumePayload(step.resumeFrame, clock()))
                 if (step.sendAudio) {
-                    when (gate.send(since) { sendAudio(frame, n) }) {
+                    when (gate.send(mutes) { sendAudio(frame, n) }) {
                         MicSend.SENT -> Unit
                         // Muted while the read blocked: this frame stays here.
                         MicSend.MUTED -> {
@@ -1503,7 +1505,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             captureUtt = null
             setPhase(Phase.THINKING)
             // A Mute after the last frame (while listening on) cancels too.
-            return when (gate.send(since) { send(m.endPayload(ack, clock(), afterEnd)) }) {
+            return when (gate.send(mutes) { send(m.endPayload(ack, clock(), afterEnd)) }) {
                 MicSend.SENT -> CaptureOutcome.SENT
                 MicSend.FAILED -> CaptureOutcome.DROPPED
                 MicSend.MUTED -> {
