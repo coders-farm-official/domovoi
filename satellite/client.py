@@ -8524,7 +8524,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 recent.clear()
                 continue
 
-            if getattr(self, "_mute_count", 0) != mutes:
+            if getattr(self, "_mute_count", 0) != mutes or _muted_under_capture(self):
+                # Muted during this turn: talk alone no longer interrupts its
+                # reply, also after an unmute.
                 mutes = getattr(self, "_mute_count", 0)
                 voiced = 0
                 recent.clear()
@@ -8687,6 +8689,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self._begin_utterance("barge_in")
         self._barge_prefix = []
         return "barge"
+
+    def _followup_wanted(self) -> bool:
+        """The reply asked a question and its answer may be heard with no
+        wake word: not when the microphone was muted at any point since the
+        words that led to it."""
+        if self.expect_followup.is_set() and _muted_under_capture(self):
+            self.expect_followup.clear()
+        return self.expect_followup.is_set()
 
     # ── Two-way drop-in / open-mic (Feature 4) ────────────────────────────
     # NOTE: this whole path is UNTESTED on the dev host — it needs real
@@ -8873,6 +8883,12 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 "an open-mic conversation would capture its own TTS"
             )
             self._emit_text({"type": "chat_end", "reason": "no_aec"})
+            return
+        if _muted_under_capture(self):
+            # Muted now, or since the words that asked for the chat: an
+            # unmute must not start streaming with no wake word.
+            log.info("chat_start refused: the microphone was muted")
+            self._emit_text({"type": "chat_end", "reason": "muted"})
             return
         log.info("conversational chat mode started")
         # The conversation owns the output device — stop any music + a wake
@@ -9573,7 +9589,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
                 outcome = self._await_response_with_barge(oww)
                 if outcome == "done":
-                    if self.expect_followup.is_set():
+                    if self._followup_wanted():
                         # Bot asked a question; capture the user's
                         # answer without requiring a fresh wake word.
                         log.info(

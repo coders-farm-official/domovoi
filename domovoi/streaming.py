@@ -2620,6 +2620,9 @@ class StreamSession:
         # The reply task of a turn passed on from this muted device, while it
         # still waits for the other device's audio.
         self._passed_task: asyncio.Task | None = None
+        # The device said it was muted, and no wake word has been heard since:
+        # nothing that listens without one may go on or start.
+        self._mute_heard = False
         # The capture in flight is a duplicate of another device's turn:
         # nothing of it is kept; its utterance_end gets `ignored`.
         self._dup_capture = False
@@ -4964,6 +4967,7 @@ class StreamSession:
             await self._safe_send_text({"type": "pong"})
             return
         if t == "wake_claim":
+            self._mute_heard = False
             # One turn per wake word (1.5.0): answered at once. A device
             # that never declared the ability is ignored quietly (an
             # `error` would end its turn).
@@ -4981,6 +4985,8 @@ class StreamSession:
             return
         if t == "quiet_end":
             self._call_swallow_until = 0.0
+            if ctrl.get("reason") == "muted":
+                await self._on_device_muted()
             if ctrl.get("reason") in ("muted", "call"):
                 self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
@@ -4989,6 +4995,8 @@ class StreamSession:
             # Every form, whatever it turns out to end: audio behind it is
             # from before the cancel.
             self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
+            if ctrl.get("reason") == "muted":
+                await self._on_device_muted()
             if self.abilities.allows(wake_claims.ABILITY):
                 await self._on_capture_cancel(ctrl)
             return
@@ -5004,6 +5012,13 @@ class StreamSession:
             self._timer_took_capture = False
             self._timer_owes_reply = self._timer_owes_line = False
             self._timer_mic_muted_until = 0.0
+            if ctrl.get("trigger") in ("wake_word", "barge_in", "push_to_talk"):
+                self._mute_heard = False
+            elif self._mute_heard and ctrl.get("trigger") in ("followup", "chat"):
+                # A satellite not yet upgraded may go on listening after its
+                # Mute: none of it is used until a wake word.
+                await self._drop_followup_capture(ctrl.get("utt"), why="the microphone was muted")
+                return
             if self.dropin_peer is not None and ctrl.get("trigger") == "followup":
                 # A follow-up listen during a call (a question's flag left
                 # armed on the satellite from before the call): the call
@@ -7309,7 +7324,11 @@ class StreamSession:
             log.info("stream %s: long capture: not listening for a follow-up", self.room_id)
             response.expect_followup = False
         # Passed on from a muted microphone: there is none here to listen on.
-        if passed_on and response is not None and getattr(response, "expect_followup", False):
+        # Nor once the device has said it was muted.
+        if (
+            (passed_on or self._mute_heard) and response is not None
+            and getattr(response, "expect_followup", False)
+        ):
             response.expect_followup = False
         # No follow-up listen in a call, or after a turn that opens one (or
         # an announcement): the satellite's follow-up capture and the call
@@ -8459,6 +8478,10 @@ class StreamSession:
                 )
         except Exception as e:
             log.warning("chat: reading chat_start_pending failed: %s", e)
+            return
+        if self._mute_heard:
+            log.info("chat: room=%s was muted; not opening chat mode", self.room_id)
+            await self._clear_chat_mode()
             return
         if not self.abilities.allows_chat():
             # ChatModeHandler refuses such a room up front; this is the
@@ -10925,6 +10948,22 @@ class StreamSession:
                 return True
         turn = wake_claims.arbiter(self.ws.app).turn_of(self.room_id)
         return turn is not None and turn.capturing
+
+    async def _on_device_muted(self) -> None:
+        """The device says it was muted: chat mode, a follow-up window and a
+        wake-word recording end here too, so a satellite not yet upgraded
+        is told to stop, and nothing it streams without a new wake word is
+        used. A parked question stays (answering it takes a wake word)."""
+        self._mute_heard = True
+        self._followup_hold_until = 0.0
+        if self.wake_recording is not None:
+            try:
+                await self.stop_wake_recording()
+            except Exception as e:  # noqa: BLE001 — the socket may be gone
+                log.warning("wake recording: stopping at a mute failed: %s", e)
+        if self.conversational_mode:
+            await self._clear_chat_mode()
+            await self.send_chat_end(reason="muted")
 
     async def _on_capture_cancel(self, ctrl: dict[str, Any]) -> None:
         """`capture_cancel`: the device stopped a capture it owns (muted, or

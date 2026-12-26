@@ -711,6 +711,80 @@ async def test_a_yes_from_a_muted_microphone_connects_nothing(monkeypatch) -> No
     assert settled == [dropin_common.ASK_DECLINED]
 
 
+# ─── the server ends listening when a device says it was muted ────────────
+
+
+MUTED = {"type": "capture_cancel", "reason": "muted"}
+
+
+async def test_a_mute_ends_the_chat_of_a_satellite_that_does_not(turn) -> None:
+    sat = turn.garage
+    sat.conversational_mode = True
+    await sat._on_control(MUTED)
+    assert not sat.conversational_mode
+    assert {"type": "chat_end", "reason": "muted"} in _texts(sat.ws)
+
+
+@pytest.mark.parametrize("trigger", ["chat", "followup"])
+async def test_after_a_mute_nothing_is_heard_until_a_wake_word(turn, trigger) -> None:
+    """An old satellite that goes on listening after its unmute."""
+    sat = turn.garage
+    turn.reply = Response(text="It's noon.")
+    await sat._on_control(MUTED)
+    await sat._on_control({"type": "utterance_start", "trigger": trigger, "utt": 2})
+    for _ in range(10):
+        await sat._on_audio(b"\x00\x10" * 480)
+    assert not sat.utterance_active and sat.audio_buf == bytearray()
+    await sat._on_control({"type": "utterance_end", "utt": 2})
+    assert sat._response_task is None and turn.identify_kw == []
+    await _say(sat, utt=3)                         # a wake word: heard again
+    assert len(turn.identify_kw) == 1
+
+
+async def test_a_mute_during_the_reply_opens_no_followup_or_chat(turn, monkeypatch) -> None:
+    sat = turn.garage
+
+    async def muted_meanwhile(intent, ctx, session):
+        await sat._on_control(MUTED)
+        return Response(text="Go on.", expect_followup=True)
+
+    monkeypatch.setattr(streaming, "route", muted_meanwhile)
+    frames = await _say(sat)
+    assert next(f for f in frames if f["type"] == "response_end")["expect_followup"] is False
+    assert sat._followup_hold_until == 0.0
+
+
+async def test_a_muted_device_gets_no_late_chat_start(turn, monkeypatch) -> None:
+    from uuid import uuid4
+
+    keys: dict[str, Any] = {"chat_start_pending": True}
+
+    class _Sessions:
+        def __init__(self, _s):
+            pass
+
+        async def get_context(self, _sid):
+            return dict(keys)
+
+        async def set_context_key(self, _sid, key, value):
+            keys[key] = value
+
+    monkeypatch.setattr(streaming, "SessionRepository", _Sessions)
+    sat = turn.garage
+    sat.session_id = uuid4()
+    await sat._on_control(MUTED)
+    await sat._maybe_send_chat_start()
+    assert not [f for f in _texts(sat.ws) if f["type"] == "chat_start"]
+    assert keys["chat_start_pending"] is None and not sat.conversational_mode
+
+
+async def test_a_mute_stops_a_wake_word_recording(turn) -> None:
+    sat = turn.garage
+    sat.wake_recording = True  # type: ignore[assignment]
+    await sat._on_control(MUTED)
+    assert sat.wake_recording is None
+
+
 async def test_another_room_s_microphone_enrols_nobody(monkeypatch) -> None:
     from uuid import uuid4
 
