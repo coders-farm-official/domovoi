@@ -341,9 +341,17 @@ func fakeEnrolment(house: FakeAwayHouse, server: String = "http://192.168.1.20:6
                   houseNoisePublic: house.key.publicKey, proto: 1)
 }
 
-/// Poll until `condition` holds or a few seconds pass.
+/// Poll until `condition` holds or `timeout` seconds pass.
+///
+/// The default is the suite's 30 s ceiling for a positive wait (as
+/// ``awayExpect`` and f291a71a1 have it), not 3 s: the poll returns the
+/// moment the condition holds, so a passing run costs nothing, and the
+/// ceiling only measures how starved a runner is (a case took 11 s here
+/// against a 3.2 s norm and failed its 3 s wait). **A wait for something
+/// that must NOT happen must pass its own short `timeout`**, since a
+/// condition that never holds now costs the whole ceiling.
 @MainActor
-func awayEventually(_ timeout: Double = 3, _ condition: @MainActor () -> Bool) async -> Bool {
+func awayEventually(_ timeout: Double = 30, _ condition: @MainActor () -> Bool) async -> Bool {
     let end = Date().addingTimeInterval(timeout)
     while Date() < end {
         if condition() { return true }

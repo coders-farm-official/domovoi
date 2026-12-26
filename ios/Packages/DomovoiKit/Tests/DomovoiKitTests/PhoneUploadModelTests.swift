@@ -35,6 +35,11 @@ private func library(_ id: String, _ label: String, editable: Bool = true) -> Fi
 @MainActor
 final class PhoneUploadModelTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     private let answer = Data("""
     {"saved": ["a.mp3"], "skipped": [], "reindex_triggered": false}
     """.utf8)
@@ -300,12 +305,12 @@ final class PhoneUploadModelTests: XCTestCase {
     func testASecondTapDoesNotStartASecondUpload() async {
         let said = Shared<PhoneServerWriteStatus?>(PhoneServerWriteStatus(libraries: [library("core:music", "Music")]))
         let posts = Posts()
-        let release = Shared(false)
+        let release = HeldGate()
         let model = model(
             said: said,
             posts: posts,
             bytes: { _ in
-                while !release.current { await Task.yield() }
+                try? await release.wait(cancellable: false)
                 return Data("x".utf8)
             }
         )
@@ -325,7 +330,7 @@ final class PhoneUploadModelTests: XCTestCase {
         model.upload(item())
         XCTAssertEqual(model.toast, "\"a.mp3\" is already uploading")
 
-        release.set(true)
+        release.open()
         await settle({ model.toast?.hasPrefix("uploaded") == true }, "the done toast")
         XCTAssertEqual(posts.count, 1, "one tap, one file")
         XCTAssertEqual(model.state(for: key), .ready)
@@ -383,12 +388,12 @@ final class PhoneUploadModelTests: XCTestCase {
     func testAReplyForTheOldHouseIsNotReportedUnderTheNewOne() async {
         let said = Shared<PhoneServerWriteStatus?>(PhoneServerWriteStatus(libraries: [library("core:music", "Music")]))
         let posts = Posts()
-        let release = Shared(false)
+        let release = HeldGate()
         let model = model(
             said: said,
             posts: posts,
             bytes: { _ in
-                while !release.current { await Task.yield() }
+                try? await release.wait(cancellable: false)
                 return Data("x".utf8)
             }
         )
@@ -401,7 +406,7 @@ final class PhoneUploadModelTests: XCTestCase {
         // Mid-trip: the person switched house.
         model.serverChanged()
         XCTAssertNil(model.toast)
-        release.set(true)
+        release.open()
 
         // Let the whole round trip finish under the new house.
         for _ in 0..<2_000 { await Task.yield() }
@@ -641,10 +646,10 @@ final class PhoneUploadModelTests: XCTestCase {
 
     func testASecondTapWhileTheSystemAlertIsUpIsTheSameTap() async {
         let added = Shared(0)
-        let release = Shared(false)
+        let release = HeldGate()
         let model = PhoneSaveToPhotosModel(
             ask: {
-                while !release.current { await Task.yield() }
+                try? await release.wait(cancellable: false)
                 return .allowed
             },
             add: { _, _ in added.mutate { $0 += 1 } }
@@ -652,7 +657,7 @@ final class PhoneUploadModelTests: XCTestCase {
         model.save(name: "beach.jpg", kind: .image, url: URL(fileURLWithPath: "/tmp/beach.jpg"))
         model.save(name: "hill.jpg", kind: .image, url: URL(fileURLWithPath: "/tmp/hill.jpg"))
         XCTAssertEqual(model.state, .saving("beach.jpg"))
-        release.set(true)
+        release.open()
         await settle({ model.state == .saved("saved \"beach.jpg\" to Photos") }, "the saved state")
         XCTAssertEqual(added.current, 1)
     }
