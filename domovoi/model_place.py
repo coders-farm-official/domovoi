@@ -879,6 +879,17 @@ async def judge(
         endpoint = llm_endpoint.current()
     if endpoint is not None:
         kind, base = OPENAI_KIND, endpoint.url
+        # An address Domovoi may not use at all is said first: there would be
+        # nothing for an admin to agree to.
+        from domovoi.clients import openai_compat
+
+        try:
+            await asyncio.to_thread(
+                llm_endpoint.check, base, plain_http_ok=endpoint.plain_http_ok,
+                internet_ok=endpoint.internet_ok, home_only=endpoint.home_only,
+            )
+        except llm_endpoint.Refused as e:
+            raise openai_compat.Blocked(e) from None
     else:
         kind, base = OLLAMA_KIND, base or dialled(settings_url())
     await require(model, base)
