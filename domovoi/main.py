@@ -5228,6 +5228,12 @@ async def _request_satellite_upgrade(room_id: str, expect: str | None = None) ->
     # anywhere) means this would send code the house isn't running.
     if expect is not None and expected_sha != expect:
         raise HTTPException(status_code=409, detail="the house is being updated")
+    # A pull that ran while the holds were looked at.
+    boot = git_version.boot_sha()
+    if (expect is None and "unknown" not in (boot, expected_sha)
+            and boot.removesuffix("-dirty") != expected_sha.removesuffix("-dirty")):
+        raise HTTPException(status_code=409, detail="finish updating the house first (restart it), "
+                                                    "then upgrade the satellites")
     # No await between the check and the record: two presses can't both pass.
     upgrades: dict[str, Any] | None = getattr(app.state, "satellite_upgrades", None)
     if upgrades is None:

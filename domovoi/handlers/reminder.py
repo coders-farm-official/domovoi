@@ -78,6 +78,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi import asking, household_time
 from domovoi.db.repositories import TimerRepository, notify_timers_changed, utcnow
+from domovoi.friend_houses.messages import say_saved
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.handlers.shared import ask_detail, dictation
 from domovoi.handlers.shared.clock_time import (
@@ -1135,7 +1136,7 @@ class ReminderHandler(Handler):
             message=message,
             room_id=ctx.satellite_room_id,
         )
-        return self._reply(ctx, reply)
+        return self._reply(ctx, await say_saved(reply))
     async def _create(
         self,
         message: str | None,
@@ -1179,7 +1180,7 @@ class ReminderHandler(Handler):
             room_id=ctx.satellite_room_id,
         )
         return Response(
-            text=reply,
+            text=await say_saved(reply),
             session_id=ctx.session_id,
             matched_handler=self.name,
         )
@@ -1215,7 +1216,7 @@ class ReminderHandler(Handler):
             msg, expires = rows[0]
             due = _spoken_due(expires)
             return Response(
-                text=f"{due[:1].upper()}{due[1:]}: {msg}.",
+                text=await say_saved(f"{due[:1].upper()}{due[1:]}: {msg}."),
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
@@ -1224,7 +1225,7 @@ class ReminderHandler(Handler):
         first_msg, first_exp = rows[0]
         second_msg, _ = rows[1]
         return Response(
-            text=(
+            text=await say_saved(
                 f"You have {len(rows)} reminders. The next one, "
                 f"{_spoken_due(first_exp)}: {first_msg}. After that: {second_msg}."
             ),

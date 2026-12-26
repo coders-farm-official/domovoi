@@ -1323,6 +1323,21 @@ async def test_one_rooms_upgrade_is_held_like_a_run(held, changing, want) -> Non
         assert m.moving_now() is True
 
 
+async def test_one_rooms_upgrade_waits_for_the_windows_part() -> None:
+    house = _House("kitchen")
+    house.stored = _waiting_choice()
+    m = house.manager()
+
+    async def waiting(since):
+        return "wait"
+
+    async def settled():
+        return False
+
+    m.host_half, m.house_changing = waiting, settled
+    assert "Windows or Mac part" in await m.single_refusal()
+
+
 async def test_a_clock_that_stepped_back_is_said_as_that() -> None:
     house = _House("kitchen")
     later = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()

@@ -7144,18 +7144,21 @@ class StreamSession:
                 # falsey and we fall straight through to the normal route() path,
                 # so the only added cost on a command turn is one cheap
                 # session-context read.
+                # Taken on every turn, with a session or not: a new
+                # connection has none yet, and a mark kept until later would
+                # end a chat opened after the mute.
+                muted_out, self._chat_muted_out = self._chat_muted_out, False
                 if self.session_id is not None:
                     async with session_scope() as s:
                         chat_ctx = await SessionRepository(s).get_context(
                             self.session_id
                         )
-                    if self._chat_muted_out:
+                    if muted_out and chat_ctx.get("conversational_mode"):
                         # A talked-over "let's chat" left it stored: the
-                        # mute ended that chat.
-                        self._chat_muted_out = False
-                        if chat_ctx.get("conversational_mode"):
-                            await self._clear_chat_mode()
-                            chat_ctx = {**chat_ctx, "conversational_mode": None}
+                        # mute ended that chat, on the device too.
+                        await self._clear_chat_mode()
+                        await self.send_chat_end(reason="muted")
+                        chat_ctx = {**chat_ctx, "conversational_mode": None}
                     # Refresh the in-memory mirror from the authoritative DB flag
                     # (covers a reconnect that re-bound this session mid-chat).
                     # Not put back by a turn that read it before a mute.

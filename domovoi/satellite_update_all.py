@@ -468,6 +468,15 @@ class UpdateAll:
         held = await self.holdoff()
         if held:
             return _HELD[held]
+        try:
+            pending = (await self._read()).get("pending")
+        except Exception as e:  # noqa: BLE001 — no choice can be read
+            log.warning("upgrade: couldn't read the waiting choice: %s", type(e).__name__)
+            pending = None
+        # The house first: its Windows or Mac part too, as for a run.
+        if (pending and _fresh(pending.get("at"), PENDING_MAX_SEC)
+                and await self.host_half(str(pending.get("at"))) is not None):
+            return _HELD["host_update"]
         return _FINISH_FIRST if await self.house_changing() else None
 
     def moving_now(self) -> bool:

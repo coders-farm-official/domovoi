@@ -274,3 +274,52 @@ async def test_a_mute_marks_a_stored_chat_as_over() -> None:
     assert sess._chat_muted_out is False
     await sess._on_device_muted()
     assert sess._chat_muted_out is True
+
+
+class _Heard:
+    async def transcribe(self, pcm_bytes: bytes) -> str:
+        return "what time is it"
+
+
+def _turn_session(monkeypatch) -> tuple[_FakeWS, StreamSession]:
+    from domovoi import streaming
+
+    async def _route(intent, ctx, session):
+        raise RuntimeError("stop here: only the chat check is being looked at")
+
+    monkeypatch.setattr(streaming, "route", _route)
+    monkeypatch.setattr(streaming, "get_whisper_client", _Heard)
+    ws = _FakeWS()
+    ws.app.state.probe = types.SimpleNamespace(online=True)
+    ws.app.state.greeting_phrases = []
+    ws.app.state.wifi_status = {}
+    ws.app.state.satellite_volume = {}
+    return ws, StreamSession(ws, "kitchen")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_mute_before_the_first_turn_is_not_kept_for_later(monkeypatch) -> None:
+    """A new connection has no session yet: its mark must not end a chat
+    opened afterwards."""
+    _, sess = _turn_session(monkeypatch)
+    assert sess.session_id is None
+    await sess._on_device_muted()
+    await sess._process_utterance(b"\x00" * 3_200, trigger="wake_word")
+    assert sess._chat_muted_out is False
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_stored_chat_from_before_a_mute_is_ended_on_the_device_too(monkeypatch) -> None:
+    ws, sess = _turn_session(monkeypatch)
+    async with session_scope() as s:
+        repo = SessionRepository(s)
+        sid = await repo.get_or_create(None, "kitchen")
+        await repo.set_context_key(sid, "conversational_mode", True)
+    sess.session_id = sid
+    await sess._on_device_muted()
+    await sess._process_utterance(b"\x00" * 3_200, trigger="wake_word")
+
+    assert any(f.get("type") == "chat_end" and f.get("reason") == "muted" for f in ws.sent_text)
+    async with session_scope() as s:
+        assert not (await SessionRepository(s).get_context(sid)).get("conversational_mode")
