@@ -989,6 +989,91 @@ async def test_a_refused_move_keeps_the_room_it_was_on(core, house, db_session,
     assert music_listeners.get(PHONE).host == "garage"
 
 
+async def test_a_stop_during_a_refused_move_reaches_the_room_it_was_on(core, house,
+                                                                       monkeypatch) -> None:
+    from domovoi import music_groups_routes
+
+    await _playing(house, "garage")
+    await _playing(house, "dining_room", "mine.mp3")
+    await _join(core, "garage")
+    real_state = music_groups_routes._player_state
+
+    async def _state(host):
+        entry = music_listeners.get(PHONE)
+        if entry is not None and entry.host == "dining_room":
+            await music_listeners.note_stopped("garage")
+            return "stop"
+        return await real_state(host)
+
+    monkeypatch.setattr(music_groups_routes, "_player_state", _state)
+    _refused(await core.post(JOIN, json={"room_id": "dining_room", "device_id": PHONE}),
+             409, "nothing_playing")
+    assert (await _beat(core))["reason"] == "stopped"
+
+
+async def test_a_leave_that_overtakes_a_join_leaves_nothing(core, house, monkeypatch) -> None:
+    await _playing(house, "garage")
+    real_name = music_listeners.device_name
+
+    async def _name_while_the_tab_closes(device_id):
+        r = await core.post(LEAVE, json={"device_id": device_id})
+        assert r.status_code == 404, r.text
+        return await real_name(device_id)
+
+    monkeypatch.setattr(music_listeners, "device_name", _name_while_the_tab_closes)
+    await _join(core, "garage")
+    assert music_listeners._listeners == {} and music_listeners._joining == {}
+    # A join sent after a leave is not held back by it.
+    monkeypatch.setattr(music_listeners, "device_name", real_name)
+    await _join(core, "garage")
+
+
+async def test_a_leave_while_a_refused_move_is_written_down_stays_left(core, house,
+                                                                      monkeypatch) -> None:
+    await _playing(house, "garage")
+    await _playing(house, "dining_room", "mine.mp3")
+    await _join(core, "garage")
+    real_name = music_listeners.device_name
+    real_sync = music_listeners._sync
+
+    async def _name_while_the_room_stops(device_id):
+        await house.clients["dining_room"].stop()
+        return await real_name(device_id)
+
+    async def _sync_then_leave(ids):
+        ids = list(ids)
+        await real_sync(ids)
+        entry = music_listeners.get(PHONE)
+        if entry is None or entry.host == "garage":
+            # The new entry is gone from the table; the tab closes during
+            # that write (the first one after it).
+            monkeypatch.setattr(music_listeners, "_sync", real_sync)
+            await music_listeners.leave(PHONE)
+
+    monkeypatch.setattr(music_listeners, "device_name", _name_while_the_room_stops)
+    monkeypatch.setattr(music_listeners, "_sync", _sync_then_leave)
+    _refused(await core.post(JOIN, json={"room_id": "dining_room", "device_id": PHONE}),
+             409, "nothing_playing")
+    assert music_listeners._listeners == {}
+
+
+@requires_db
+async def test_a_key_use_that_cannot_be_stamped_still_names_its_browser(core, house, db_session,
+                                                                        monkeypatch) -> None:
+    await _keyed_house(house)
+    real = music_listeners.text
+
+    def _text(statement):
+        if statement.startswith("UPDATE devices"):
+            statement = "UPDATE no_such_table SET seen = :d"
+        return real(statement)
+
+    monkeypatch.setattr(music_listeners, "text", _text)
+    r = await core.post(JOIN, json={"room_id": "garage", "device_id": LAPTOP},
+                        headers=_cookie(LAPTOP))
+    assert r.status_code == 200, r.text
+
+
 async def test_an_unreadable_database_refuses_browsers_not_apps(monkeypatch) -> None:
     def _broken():
         raise OSError("no database")

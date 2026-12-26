@@ -4349,8 +4349,15 @@ const ModelWaitingCard = ({ admin }) => {
   // It clears by itself once the server answers.
   React.useEffect(() => {
     if (!unchecked) return undefined;
-    const timer = setInterval(refresh, 10000);
-    return () => clearInterval(timer);
+    // One at a time: a server that hangs would otherwise collect questions.
+    let stopped = false;
+    let timer;
+    const again = async () => {
+      try { await refresh(); } catch (e) { /* asked again */ }
+      if (!stopped) timer = setTimeout(again, 10000);
+    };
+    timer = setTimeout(again, 10000);
+    return () => { stopped = true; clearTimeout(timer); };
   }, [!!unchecked]);
   if (!admin || (!waiting.length && !note && !unchecked)) return null;
   if (!waiting.length && !note) {

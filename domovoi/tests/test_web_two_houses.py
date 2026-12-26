@@ -101,7 +101,9 @@ const load = async (storage, net, opts = {}) => {
       headers: { get: () => null },
       text: async () => JSON.stringify(body), json: async () => body,
     });
+    if (path === '/api/health') return reply(200, { db_reachable: !net.dbDown });
     if (path === '/api/house') {
+      if (net.dbDown) return reply(503, { detail: 'the database did not answer' });
       if (net.silent && o.credentials === 'include') throw new TypeError('Failed to fetch');
       if (net.older) return reply(404, { detail: 'Not Found' });
       if (net.answer === 'error') return reply(502, { detail: 'bad gateway' });
@@ -572,6 +574,18 @@ const scenarios = {
     const after = await p.post();
     return { posted, quiet, sockets, after, reloads: p.reloads() };
   },
+  // A web server restarted with its database down can't say which house it
+  // is: the health read still goes, naming nobody.
+  async database_down() {
+    const p = await load(makeStorage(OLD), { house: 'A', dbDown: true });
+    let got = null;
+    p.run('apiFetch')('/api/health').then((r) => { got = r; }, () => { got = 'failed'; });
+    await settle();
+    const posted = await p.post();
+    const health = p.calls.filter((c) => c.url === '/api/health')
+      .map((c) => [c.credentials, Object.keys(c.headers)]);
+    return { got, posted, health, leaked: leaked(p) };
+  },
   // What a browser with nothing stored calls itself here.
   async fresh_id() {
     const p = await load(makeStorage({}), { house: 'B' });
@@ -599,7 +613,8 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing,fresh_id,answerers,write_asks_first,other_tab_switched,sockets_held,beat_and_events,open_whats_here,cache_tag")
+         "no_answer_at_pairing,database_down,fresh_id,answerers,write_asks_first,other_tab_switched,"
+         "sockets_held,beat_and_events,open_whats_here,cache_tag")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -770,6 +785,13 @@ def test_addresses_never_carry_the_house_id() -> None:
     src = (STATIC / "player.jsx").read_text(encoding="utf-8")
     assert "freshId" not in src and "?h=${tag}" in src
     assert "freshId" not in (STATIC / "auth.js").read_text(encoding="utf-8")
+
+
+def test_a_database_that_is_down_can_still_be_said(results) -> None:
+    r = results["database_down"]
+    assert r["got"] == {"db_reachable": False}
+    assert r["health"] == [["omit", []]] and r["leaked"] == []
+    assert r["posted"] == "unreachable"
 
 
 def test_the_phone_apps_keep_the_bare_names(results) -> None:
