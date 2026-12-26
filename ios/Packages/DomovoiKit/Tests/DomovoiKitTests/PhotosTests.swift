@@ -278,10 +278,6 @@ final class PhotosTests: XCTestCase {
 
     @MainActor
     private func settle(_ done: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("never settled", file: file, line: line)
+        await settleOnWall(done, "the thing", file: file, line: line)
     }
 }

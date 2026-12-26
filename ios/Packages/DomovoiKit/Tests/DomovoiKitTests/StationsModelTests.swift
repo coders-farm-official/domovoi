@@ -284,30 +284,8 @@ final class StationsModelTests: XCTestCase {
 
     /// The instant-favourites debounce, as a gate a test opens — the shape
     /// ``FilesModelTests`` uses, and for its reason: a gate that ran out
-    /// looks exactly like a wait that finished, so it says which it was.
-    private final class Gate: Sendable {
-        let asked = Shared<[Int64]>([])
-        let gaveUp = Shared<Bool>(false)
-        private let opened = Shared<Bool>(false)
-
-        func release() { opened.set(true) }
-
-        var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let opened = self.opened
-            let gaveUp = self.gaveUp
-            return { ms in
-                asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if opened.current { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                gaveUp.set(true)
-                throw CancellationError()
-            }
-        }
-    }
+    /// looked exactly like a wait that finished, so this one never does.
+    private typealias Gate = SleepGate
 
     private func rig(
         house: House = House(),
@@ -750,7 +728,6 @@ final class StationsModelTests: XCTestCase {
 
         await settleUntil({ !model.favoriteMatches.isEmpty }, "the answer")
         await nothingHappens()
-        XCTAssertFalse(gate.gaveUp.current, "the gate ran out, so this asserts nothing")
         XCTAssertEqual(["Favourite Kestrel 04"], model.favoriteMatches.map(\.name))
         XCTAssertEqual(
             ["GET /api/plugins/radio/stations?favorited_only=true&q=Kestrel 04&limit=8"],

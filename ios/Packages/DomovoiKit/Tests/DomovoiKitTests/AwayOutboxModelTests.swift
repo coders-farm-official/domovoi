@@ -81,6 +81,14 @@ final class AwayOutboxModelTests: XCTestCase {
                      shared: Locked<Bool> = Locked(false), atHome: Bool = false) -> Rig {
         let waits = ManualWaits()
         let store = InMemoryShellStore(serverURL: Self.server, token: "household-abc")
+        // The container starts the kept store's purge on its own queue the moment
+        // it is made, reading the identity from THIS store. Pin the phone's own
+        // first, or a purge that gets there before `setIdentity` below sees "no
+        // identity", drops every kept message as another person's, and the case
+        // finds nothing (seen under load, 1 in 40).
+        if let key = IdentityGate.pinKey(Self.server), let fp = phone.pin.withLock({ $0 }) {
+            store.pin(key, ServerIdentity.Pin(publicKey: "test-key", fingerprint: fp))
+        }
         let container = AppContainer(store: store, vault: TokenVault(items: InMemoryKeychain()), lock: HouseholdLock(),
                                      clock: { 0 }, configuration: StubURLProtocol.session(timeout: 1),
                                      awayKeys: keys, awayKept: phone.store())
@@ -94,6 +102,22 @@ final class AwayOutboxModelTests: XCTestCase {
             if let open { m.open(thread: open, title: "shopping") } else { m.startNewChat() }
         }
         return Rig(phone: phone, container: container, link: link, waits: waits, model: m)
+    }
+
+    /// A try has started and its "may have been written" mark is on disk.
+    /// The mark is made by `writing()` right after the attempt is noted, so the
+    /// attempt being there does not mean the mark is: a case that then "kills
+    /// the app" must wait for the mark, not for a queue turn.
+    private func waitForTheWrittenMark(_ r: Rig) async {
+        await awayExpect("a try started") { !r.link.attempts.isEmpty }
+        var marked = false
+        let end = Date().addingTimeInterval(30)
+        while !marked && Date() < end {
+            await idle(r)
+            marked = await kept(r).first?.writtenAt != nil
+            if !marked { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        XCTAssertTrue(marked, "the written mark was never made")
     }
 
     private func idle(_ r: Rig) async { await r.kept.submit { _ in () }.value }
@@ -237,7 +261,12 @@ final class AwayOutboxModelTests: XCTestCase {
             if !both { try? await Task.sleep(for: .milliseconds(10)) }
         }
         XCTAssertTrue(both, "both notes kept")
+        // The phone is "killed": this session stops for good before anything
+        // else reads what it kept, so a retry it still had waiting can't
+        // rewrite the store under the next session's read.
+        r.model.stop()
         r.waits.releaseAll()
+        await idle(r)
         let saved = await kept(r)
         XCTAssertEqual(saved.count, 2)
         return r.phone
@@ -279,6 +308,8 @@ final class AwayOutboxModelTests: XCTestCase {
     func testSendNowSendsTheRestoredMessageUnderItsOriginalClientIdOnce() async throws {
         let phone = await killedWithTwo()
         let ids = phone.store().forHouse(Self.server).map(\.clientId)
+        XCTAssertEqual(ids.count, 2, "both notes were kept")
+        guard ids.count == 2 else { return }
         let link = HouseLink()
         link.up = true
         let r = rig(phone, link: link)
@@ -297,6 +328,8 @@ final class AwayOutboxModelTests: XCTestCase {
     func testSendAllSendsTheRestoredOnesOldestFirstEachUnderItsOwnId() async throws {
         let phone = await killedWithTwo()
         let ids = phone.store().forHouse(Self.server).sorted { $0.queuedAt < $1.queuedAt }.map(\.clientId)
+        XCTAssertEqual(ids.count, 2, "both notes were kept")
+        guard ids.count == 2 else { return }
         let link = HouseLink()
         link.up = true
         let r = rig(phone, link: link)
@@ -317,8 +350,7 @@ final class AwayOutboxModelTests: XCTestCase {
         link.stall = true
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("in flight"))
-        await awayExpect("waited-for state") { !link.attempts.isEmpty }
-        await idle(r)
+        await waitForTheWrittenMark(r)
         r.model.stop()   // the app is killed here
         link.stall = false
         let r2 = rig(r.phone)
@@ -335,8 +367,7 @@ final class AwayOutboxModelTests: XCTestCase {
         link.stall = true
         let r = rig(link: link)
         XCTAssertTrue(r.model.send("maybe there"))
-        await awayExpect("waited-for state") { !link.attempts.isEmpty }
-        await idle(r)
+        await waitForTheWrittenMark(r)
         r.model.stop()
         link.stall = false
         // 22 hours later: the ordinary line. 24 hours later: the careful one.
@@ -467,7 +498,8 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertEqual(r.model.unsentChats.first?.chatID, 5)
         XCTAssertEqual(AwayStrings.unsentLine(count: 2, title: "shopping"), "2 messages not sent · shopping")
         // Opening the line shows the chat; sends nothing.
-        r.model.openUnsent(r.model.unsentChats[0])
+        guard let line = r.model.unsentChats.first else { return XCTFail("no line to open") }
+        r.model.openUnsent(line)
         await awayExpect("waited-for state") { r.model.transcript.messages.count == 2 }
         XCTAssertEqual(r.link.attempts.count, 0)
     }
@@ -698,6 +730,8 @@ final class AwayOutboxModelTests: XCTestCase {
     func testAtHomeSendNowSendsTheKeptNoteUnderItsOriginalClientIdExactlyOnce() async throws {
         let phone = await killedWithTwo()
         let ids = phone.store().forHouse(Self.server).sorted { $0.queuedAt < $1.queuedAt }.map(\.clientId)
+        XCTAssertEqual(ids.count, 2, "both notes were kept")
+        guard ids.count == 2 else { return }
         let link = HouseLink()
         link.up = true
         let r = rig(phone, link: link, atHome: true)
@@ -746,7 +780,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertTrue(c.running)
         XCTAssertNotNil(c.link)
         let ready = await awayEventually(30) { c.phase == .ready }
-        XCTAssertTrue(ready)
+        XCTAssertTrue(ready, "phase \(c.phase)")
         c.chatClosed()
         let stopped = await awayEventually(30) { !c.running }
         XCTAssertTrue(stopped, "closing it at home stops the engine at once")

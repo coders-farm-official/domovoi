@@ -216,7 +216,8 @@ final class ReachabilityTests: XCTestCase {
                         // once the task has been cancelled, which is what a
                         // cooperatively-cancelled call does — and the answer
                         // it then gives must count for nothing.
-                        while !Task.isCancelled { await Task.yield() }
+                        // Held until the task is cancelled, then gives its answer.
+                        try? await HeldGate().wait()
                         return false
                     },
                     clock: { clock.current },
@@ -224,7 +225,11 @@ final class ReachabilityTests: XCTestCase {
                     publish: { verdict in verdicts.mutate { $0.append(verdict) } }
                 )
             }
-            while !started.current { await Task.yield() }
+            let deadline = ContinuousClock.now + .seconds(60)
+            while !started.current {
+                if ContinuousClock.now > deadline { XCTFail("the probe never started in 60 s"); break }
+                try? await Task.sleep(for: .milliseconds(1))
+            }
             task.cancel()
             await task.value
         }

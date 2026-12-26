@@ -68,7 +68,7 @@ final class PodcastPlayTests: XCTestCase {
     /// `work()` against an *instant* timeout in a task group, so the loser is
     /// whichever child the scheduler happens to run second.
     ///
-    /// **Fixed in the fix pass of 2026-11-04**: ``BookTimeout/heldShut(yields:)``
+    /// **Fixed in the fix pass of 2026-11-04**: ``BookTimeout/heldShut()``
     /// is the sleep a case that does not want the bound to fire passes
     /// instead, and `AudiobooksModelTests`' rig and its three planner cases
     /// pass it now. This `tearDown` is hygiene and was never the fix, which
