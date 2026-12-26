@@ -182,18 +182,34 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
     # A computer that is off fails fast; a slow answer is still waited for.
     bounds = httpx.Timeout(limit, connect=min(limit, _CONNECT_SEC))
     headers = {"Accept-Encoding": "identity"}
-    # Another kind of server may be an Ollama behind a key: its own, to it only.
-    if llm_endpoint.active():
-        saved = llm_endpoint.current()
-        if saved.api_key and server_id(saved.url) == server_id(base):
-            headers["Authorization"] = f"Bearer {saved.api_key}"
+    target = base.rstrip("/") + "/api/show"
+    extensions: dict[str, object] = {}
+    # Another kind of server may be an Ollama: asked with its own key, and at
+    # the very address its requests are dialled at.
+    other_kind = llm_endpoint.active() and server_id(llm_endpoint.current().url) == server_id(base)
     try:
+        if other_kind:
+            saved = llm_endpoint.current()
+            checked = llm_endpoint.check(saved.url, plain_http_ok=saved.plain_http_ok,
+                                         internet_ok=saved.internet_ok)
+            if saved.api_key:
+                headers["Authorization"] = f"Bearer {saved.api_key}"
+            if checked.pin:
+                address_ = httpx.URL(target)
+                headers["Host"] = address_.netloc.decode("ascii")
+                extensions["sni_hostname"] = address_.host
+                target = str(address_.copy_with(host=checked.pin))
         with httpx.Client(timeout=bounds, trust_env=False, follow_redirects=False, verify=ca()) as client:
-            with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
-                               headers=headers) as response:
+            with client.stream("POST", target, json={"model": model}, headers=headers,
+                               extensions=extensions) as response:
                 status = response.status_code
                 if 300 <= status < 400:
-                    _moved.add(server_id(base))
+                    # From another kind of server it only means it has no
+                    # such question; its own requests say where they go.
+                    if other_kind:
+                        _odd.add(key)
+                    else:
+                        _moved.add(server_id(base))
                     return None
                 _moved.discard(server_id(base))
                 # Starting up, or overloaded: ask again later, as for a
@@ -205,7 +221,10 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
                 body = b""
                 for piece in response.iter_raw():
                     body += piece
-                    if len(body) > _PROBE_MAX_BYTES or time.monotonic() > deadline:
+                    if len(body) > _PROBE_MAX_BYTES:
+                        _odd.add(key)  # it answered, with something else
+                        return None
+                    if time.monotonic() > deadline:
                         return None
     except httpx.TransportError:
         return None  # off, slow or cut off

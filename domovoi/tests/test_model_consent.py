@@ -1273,7 +1273,7 @@ async def test_trying_again_after_agreeing_asks_the_question_with_its_documents(
     ("http://MODELS.Example.com./", "http://models.example.com/api/generate"),
     ("http://models.example.com/ollama/", "http://models.example.com/ollama/api/generate"),
     ("http://[2001:db8::1]", "http://[2001:0db8:0:0:0:0:0:1]/api/generate"),
-    ("models.example.com", "http://models.example.com/api/generate"),
+    ("models.example.com", "http://models.example.com:11434/api/generate"),  # as it is dialled
 ])
 @pytest.mark.asyncio
 async def test_an_add_on_request_is_recognised_however_the_address_is_written(
