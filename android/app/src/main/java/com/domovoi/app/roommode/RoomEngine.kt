@@ -1317,27 +1317,31 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             return
         }
         val ack = CaptureMachine.ackFields(greeting?.name, ackBeforeCapture = true)
-        var trigger = firstTrigger
-        var preSpeech: Int? = null
-        var wakeMs: Int? = (SystemClock.elapsedRealtime() - wokeAt).toInt()
+        val wakeMs = (SystemClock.elapsedRealtime() - wokeAt).toInt()
         var first = true
-        while (running && !muted) {
-            // The wake's score and word go with the capture right after it
-            // only, never a follow-up.
-            val outcome = capture(
-                mic, frame, e, trigger, if (first) ack else emptyMap(), wakeMs, preSpeech,
-                if (first) wakeScore else null, if (first) woken else null,
-                if (first) claim else null,
-            )
-            first = false
-            wakeMs = null
-            if (outcome != CaptureOutcome.SENT) break
-            if (!awaitReply(mic, frame)) break
-            if (!expectFollowup) break
-            expectFollowup = false
-            trigger = "followup"
-            preSpeech = CaptureRules().followupPreSpeech
-        }
+        wakeTurn(
+            gate, mutesAtWake,
+            goOn = { running },
+            capture = { followup ->
+                first = false
+                // The wake's score and word go with the capture right after
+                // it only, never a follow-up.
+                capture(
+                    mic, frame, e,
+                    trigger = if (followup) "followup" else firstTrigger,
+                    ack = if (followup) emptyMap() else ack,
+                    wakeMs = if (followup) null else wakeMs,
+                    preSpeech = if (followup) CaptureRules().followupPreSpeech else null,
+                    wakeScore = if (followup) null else wakeScore,
+                    wakeWord = if (followup) null else woken,
+                    claim = if (followup) null else claim,
+                    since = mutesAtWake,
+                ) == CaptureOutcome.SENT
+            },
+            awaitReply = { onFrame -> awaitReply(mic, frame, onFrame) },
+            takeFollowup = { expectFollowup.also { expectFollowup = false } },
+            tellMuted = { tellStopped(null, null) },
+        )
         // Muted, or room mode stopping, before the loop began: no capture
         // closed the claim. A stop must not say `muted` (the core passes a
         // muted turn on to another device).
@@ -1381,6 +1385,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         wakeWord: String? = null,
         claim: Int? = null,
         calledInCall: Boolean = false,
+        /** [MicSendGate.mutes] as the turn began: any Mute since ends it. */
+        since: Int = gate.mutes,
     ): CaptureOutcome {
         // Said during a call, or knowing one is about to open ("hang up").
         val startedInCall = calledInCall || dropin.waiting
@@ -1389,8 +1395,6 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val m = CaptureMachine(utt, CaptureRules(), hints, preSpeech)
         val started = SystemClock.elapsedRealtime()
         fun clock(): Map<String, Int> = mapOf("sat_ms" to (SystemClock.elapsedRealtime() - started).toInt(), "backlog_ms" to 0)
-        // Any Mute from here on ends this capture, one already undone too.
-        val mutes = gate.mutes
         captureMark = responseStarts.get()
         replyWatch.supersede()
         captureClaim = claim
@@ -1408,7 +1412,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         responseEndSeen = false
         expectFollowup = false
         e.vad.reset()
-        if (muted) {
+        if (muted || gate.mutes != since) {
             captureUtt = null
             tellStopped(claim, null)
             return CaptureOutcome.CANCELLED
@@ -1456,7 +1460,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 val step = m.onFrame(speech)
                 if (step.resumeBefore) send(m.resumePayload(step.resumeFrame, clock()))
                 if (step.sendAudio) {
-                    when (gate.send(mutes) { sendAudio(frame, n) }) {
+                    when (gate.send(since) { sendAudio(frame, n) }) {
                         MicSend.SENT -> Unit
                         // Muted while the read blocked: this frame stays here.
                         MicSend.MUTED -> {
@@ -1498,7 +1502,15 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             }
             captureUtt = null
             setPhase(Phase.THINKING)
-            return if (send(m.endPayload(ack, clock(), afterEnd))) CaptureOutcome.SENT else CaptureOutcome.DROPPED
+            // A Mute after the last frame (while listening on) cancels too.
+            return when (gate.send(since) { send(m.endPayload(ack, clock(), afterEnd)) }) {
+                MicSend.SENT -> CaptureOutcome.SENT
+                MicSend.FAILED -> CaptureOutcome.DROPPED
+                MicSend.MUTED -> {
+                    tellStopped(claim, utt)
+                    CaptureOutcome.CANCELLED
+                }
+            }
         } finally {
             update { it.copy(micLive = false) }
         }
@@ -1528,10 +1540,11 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     }
 
     /** Waits for the reply (reading and dropping the mic meanwhile): true
-     *  when it ended normally. */
-    private fun awaitReply(mic: RoomMic, frame: ShortArray): Boolean {
+     *  when it ended normally. [onFrame] runs once per pass. */
+    private fun awaitReply(mic: RoomMic, frame: ShortArray, onFrame: () -> Unit = {}): Boolean {
         val deadline = SystemClock.elapsedRealtime() + REPLY_TIMEOUT_MS
         while (running && SystemClock.elapsedRealtime() < deadline) {
+            onFrame()
             if (responseEndSeen && (!speaker.active || inCall)) return true
             if (!ready) return false
             if (speaker.active && phase != Phase.SPEAKING) setPhase(Phase.SPEAKING)
@@ -1730,6 +1743,48 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             val rms = sqrt(sum / n)
             return if (rms <= 0.0) -120.0 else 20 * log10(rms)
         }
+    }
+}
+
+/**
+ * A wake word's captures and replies: the first capture, then one follow-up
+ * for each reply that asks for it. A Mute at any time since [since]
+ * ([MicSendGate.mutes] at the wake), one already undone included, ends the
+ * turn: no further capture opens without a new wake word. [capture] is true
+ * when its `utterance_end` went (it tells the core itself of a Mute that
+ * stops it); [awaitReply] is true when the reply ended normally; [tellMuted]
+ * runs once for a Mute after a capture was sent, as soon as it is seen.
+ * Outside the engine so it runs without a phone.
+ */
+internal fun wakeTurn(
+    gate: MicSendGate,
+    since: Int,
+    goOn: () -> Boolean,
+    capture: (followup: Boolean) -> Boolean,
+    awaitReply: (onFrame: () -> Unit) -> Boolean,
+    takeFollowup: () -> Boolean,
+    tellMuted: () -> Unit,
+) {
+    fun mutedSince() = gate.muted || gate.mutes != since
+    var told = false
+    fun tellIfMuted() {
+        if (!told && mutedSince()) {
+            told = true
+            tellMuted()
+        }
+    }
+    var followup = false
+    while (goOn()) {
+        if (mutedSince()) {
+            // Before the first capture, the caller says why there was none.
+            if (followup) tellIfMuted()
+            break
+        }
+        if (!capture(followup)) break
+        val replied = awaitReply(::tellIfMuted)
+        tellIfMuted()
+        if (!replied || !takeFollowup()) break
+        followup = true
     }
 }
 
