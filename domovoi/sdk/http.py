@@ -164,7 +164,9 @@ async def _send_touch(model: str, keep_alive: Any, url: str) -> None:
     import httpx
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as c:
+        from domovoi import model_place
+
+        async with httpx.AsyncClient(timeout=10.0, trust_env=model_place.proxied(url)) as c:
             await c.post(_touch_url(url), json={"model": model, "keep_alive": keep_alive})
     except Exception as e:  # noqa: BLE001 - the next call sets it anyway
         logging.getLogger(__name__).debug("keep-alive touch for %s failed: %s", model, type(e).__name__)

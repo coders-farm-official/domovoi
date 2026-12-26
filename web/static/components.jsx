@@ -4344,7 +4344,17 @@ const ModelWaitingCard = ({ admin }) => {
                                          { quiet: true, refetchOnAuth: true });
   const [err, setErr] = React.useState(null);
   const waiting = ((data && data.internet_models) || []).filter((m) => m.ask);
-  if (!admin || !waiting.length) return null;
+  const note = data && data.server_note;
+  if (!admin || (!waiting.length && !note)) return null;
+  if (!waiting.length) {
+    return (
+      <div role="alert" className="model-waiting" style={{ padding: 12, border: '1px solid var(--warn)', borderRadius: 8, marginBottom: 12 }}>
+        <strong>The AI’s address needs changing.</strong>
+        <div style={{ margin: '4px 0 8px' }}>{note}</div>
+        <Button onClick={() => { window.location.hash = '#settings/models'; }}>open Models</Button>
+      </div>
+    );
+  }
   const names = [...new Set(waiting.map((m) => m.model))].join(', ');
   const agree = async () => {
     for (const ask of new Map(waiting.map((m) => [m.model, m.ask])).values()) {

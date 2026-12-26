@@ -130,6 +130,25 @@ def _probe_timeout() -> float:
     return _LOOP_TIMEOUT_SEC
 
 
+#: What is said about an address that answers with a redirect.
+REDIRECT_LINE = "That address sends Domovoi somewhere else. Use the address it points to."
+#: Servers that answered the last question with a redirect.
+_moved: set[str] = set()
+
+
+def redirected(url: object) -> bool:
+    return server_id(url) in _moved
+
+
+def proxied(url: object) -> bool:
+    """Whether a request to the model server at ``url`` may use the
+    environment's proxy: only one out on the internet, which is sent nothing
+    without consent. One on this computer or a home network is reached
+    directly, so its words go where the house was told and nowhere else."""
+    host = host_of(url)
+    return bool(host) and not this_computer(host) and not egress.is_local_host(host)
+
+
 def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
     False for one on that computer, None when it can't say now."""
@@ -145,6 +164,10 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
             with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
                                headers={"Accept-Encoding": "identity"}) as response:
                 status = response.status_code
+                if 300 <= status < 400:
+                    _moved.add(server_id(base))
+                    return None
+                _moved.discard(server_id(base))
                 # Starting up, or overloaded: ask again later, as for a
                 # server that is off.
                 if status >= 500 or status in (408, 429):
@@ -179,7 +202,15 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
     return bool(payload.get("remote_host") or payload.get("remote_model"))
 
 
-def _model_state(url: str, model: str, *, wait: bool) -> bool | None:
+def _on_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _model_state(url: str, model: str, *, wait: bool, offering: bool = False) -> bool | None:
     """Whether ``model`` on the Ollama at ``url`` runs elsewhere (a cloud
     model): True, False, or None when that isn't known (yet). ``wait``: ask
     now rather than answer None while another computer is asked."""
@@ -197,7 +228,11 @@ def _model_state(url: str, model: str, *, wait: bool) -> bool | None:
     if hit is not None and hit[0] > now and not (wait and hit[1] is False):
         return hit[1]
     host = host_of(url)
-    if wait or (host is not None and this_computer(host)):
+    here = host is not None and this_computer(host)
+    # ``offering``: only which tools are offered hangs on it, so the event
+    # loop never waits; anything that sends asks again (``wait``).
+    background = offering and _on_loop()
+    if wait or (here and not background):
         return _refresh(url, model)  # always asked; this computer answers in milliseconds
     # Another computer's Ollama isn't waited for on a voice turn: it is asked
     # in the background. Until it answers, only "elsewhere" is believed.
@@ -208,12 +243,15 @@ def _model_state(url: str, model: str, *, wait: bool) -> bool | None:
         except RuntimeError:
             _asking.discard(key)
     known = _said.get((url, model, "known"))
-    return True if known is not None and known[1] else None
+    if known is None:
+        return None
+    return known[1] if known[1] or (here and background) else None
 
 
 def _cloud_model(url: str, model: str) -> bool:
-    """:func:`_model_state` with unknown counted as elsewhere."""
-    return _model_state(url, model, wait=False) is not False
+    """:func:`_model_state` with unknown counted as elsewhere, for what is
+    offered."""
+    return _model_state(url, model, wait=False, offering=True) is not False
 
 
 def _refresh(url: str, model: str) -> bool | None:
@@ -786,4 +824,7 @@ def config_consent(changes: dict, confirmed: bool, who: str = "") -> tuple[dict[
                             "choose it on the dashboard and agree to what it says.")
             if not any(c["model"] == name for c in needed):
                 needed.append({**consent(name), "model": name})
+    if url is not None and redirected(url):
+        refused["ollama_url"] = REDIRECT_LINE
+        needed = []
     return refused, needed

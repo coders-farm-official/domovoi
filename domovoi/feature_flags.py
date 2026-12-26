@@ -119,7 +119,7 @@ FLAGS: tuple[Flag, ...] = (
     Flag("model_consent", "confirm_internet_model on a model switch and a settings save.",
          code=((_WEB + "models.py", "confirm_internet_model"),
                ("web/backend/schemas.py", "confirm_internet_model"),
-               ("domovoi/main.py", "model_agreement_withdraw"))),
+               ("domovoi/main.py", "model_agreement_withdraw"), ("domovoi/main.py", "server_note"))),
     # ── Room socket (ready.features) ────────────────────────────────
     Flag("hang_up_while_opening",
          "A wake while a call is still opening is heard, and only \"hang up\" is acted on.",

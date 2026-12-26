@@ -1026,6 +1026,9 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
             ))}
           </div>
         )}
+        {saved.server_note && (
+          <div role="alert" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>{saved.server_note}</div>
+        )}
         {(saved.agreements || []).length > 0 && (
           <div className="models-agreements" style={{ fontSize: 13 }}>
             <strong>You’ve agreed that Domovoi may send the house’s words to:</strong>

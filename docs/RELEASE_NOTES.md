@@ -61,7 +61,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   server's redirect: enter its final address. While the model that works out
   commands is waiting, loosely worded requests are answered with "an admin
   needs to agree"; the usual phrases still work. Chat voice mode now also
-  needs its memory model to be a local Ollama one (the default is). A model on
+  needs its memory model to be a local Ollama one (the default is). A model
+  server at home is now reached directly even if the computer has a proxy set.
+  A chat reply that was waiting for an admin has **try again**. A model on
   another server (or an Ollama on another computer) can only start simple
   things: timers, reminders, lists, the time, sums, the calendar, headlines
   and music. Say the usual phrases for everything else. If you already use an
