@@ -935,6 +935,9 @@ FIXTURE_READS: list[tuple[str, re.Pattern[str], Any]] = [
      _last_reply_stats),
     ("room board", re.compile(r"SELECT board FROM satellites", re.I),
      lambda h, p: [{"board": "android_room" if h.get("asker") == "room_mode_phone" else "pi"}]),
+    # The household's own wake words (saved words are read back without
+    # them): none.
+    ("wake words", re.compile(r"SELECT phrase FROM wake_words", re.I), lambda h, p: []),
 ]
 
 
@@ -1081,8 +1084,6 @@ ACTION_READS: list[tuple[str, re.Pattern[str], Any]] = [
     # Who gave an instruction ("tell them to …": "Ana says: …").
     ("speaker", re.compile(r"^\s*SELECT name FROM people WHERE id = :p\s*$", re.I),
      lambda h, p: [{"name": x["name"]} for x in h.get("people") or [] if x["id"] == p.get("p")]),
-    # The household's own wake words (a friend-house message's wording): none.
-    ("wake words", re.compile(r"SELECT phrase FROM wake_words", re.I), lambda h, p: []),
 ]
 
 
