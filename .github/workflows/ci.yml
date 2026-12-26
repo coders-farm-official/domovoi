@@ -158,16 +158,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 1
+          # 2: a pull request's merge commit and its parents (see below).
+          fetch-depth: 2
       - id: filter
         env:
           EVENT: ${{ github.event_name }}
-          # A pull request compares its base with the merge GitHub tests.
+          # A pull request compares its base with the merge GitHub tests
+          # (base.sha is only the fallback: the script takes the base from
+          # the merge itself).
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
           all() { for k in code harness android android_apk windows ios mac native natlab native_libs; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
           if [ "$EVENT" != push ] && [ "$EVENT" != pull_request ]; then all "started by $EVENT"; exit 0; fi
+          # The merge's first parent is exactly the base this pull request is
+          # tested against. The event's base.sha can be older (a stacked PR,
+          # or others folded into a wf/ branch since), and then the diff holds
+          # the base's own changes too and starts jobs this PR can't affect
+          # (a scarce macOS runner among them). Not for a push: there
+          # event.before covers every commit pushed.
+          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify "$AFTER^2" >/dev/null; then
+            BEFORE=$(git rev-parse "$AFTER^1")
+          fi
           case "$BEFORE" in ''|0000000000000000000000000000000000000000) all "no previous commit to compare with"; exit 0 ;; esac
           if ! git fetch -q --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
             all "the previous commit $BEFORE is not fetchable (force push?)"; exit 0
@@ -1433,6 +1445,9 @@ jobs:
           bad = {k: v["result"] for k, v in json.load(sys.stdin).items() if v["result"] not in ("success", "skipped")}
           if bad:
               print("not passed:", ", ".join(f"{k}={v}" for k, v in sorted(bad.items())))
+              if "cancelled" in bad.values():
+                  print("A job was cancelled. If it is the ios or mac job and it has no steps, "
+                        "GitHub had no macOS runner: use \"Re-run failed jobs\".")
               sys.exit(1)
           print("every job passed or was skipped")
           '

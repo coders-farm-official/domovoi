@@ -24,8 +24,13 @@ loopback — only, because its clients are the core and the web backend and
 both run on this host. ``settings.mpd_host``, the address those clients
 dial, is normalised to the SAME constant: an IPv4-only bind behind the
 dual-stack name ``localhost`` is unreachable via ``::1`` (F-046). The HTTP
-*stream* port (container 8001) stays published on every interface because
-the satellites pull the audio stream from it over the LAN. A container
+*stream* port (container 8001) is published on every IPv4 address
+(:data:`STREAM_BIND`) because the satellites and listening phones pull the
+audio from it over the LAN. It asks for no sign-in, so it isn't published on
+IPv6, where a home network may have nothing between it and the internet. A
+player made before that is made again like one with an older ``mpd.conf``,
+except that a playing room is never interrupted for it
+(:data:`WAITS_FOR_QUIET_FROM`). A container
 that predates this split (control port published on every interface) is
 recreated on its next ``_ensure_container`` pass; its data volume, and so
 its library DB and playlists, carries over.
@@ -129,6 +134,7 @@ def forget_container_names() -> None:
     _doubt_not_made.clear()
     _doubt_remakes.clear()
     _later_notes.clear()
+    _conf_refused.clear()
     _conf_pending.clear()
     _conf_pending_since.clear()
     _conf_quiet_since.clear()
@@ -704,7 +710,21 @@ def _warn_hourly(key: str, msg: str, *args: object) -> None:
 # (the same rollout as a changed mpd.conf: at the core's start, a playing
 # room once it has been quiet for CONF_QUIET_SEC).
 
-RUN_SHAPE = "hardened-1"
+RUN_SHAPE = "stream-ipv4-1"
+#: The shape whose only difference from today's is where the stream port is
+#: published: a player with it is made again when its room is next quiet, and
+#: never while it plays (no CONF_DEADLINE_SEC). What stays open meanwhile is
+#: the room's music, so cutting it off would cost more than it saves.
+WAITS_FOR_QUIET_FROM = "hardened-1"
+#: Where a room's stream port is published: every IPv4 address (the LAN one
+#: whatever it becomes, loopback for the core's own probe, a VM's address),
+#: and no IPv6 one.
+STREAM_BIND = "0.0.0.0"
+
+
+def stream_publish(http_port: int) -> str:
+    """The ``docker run -p`` value for a room's stream port."""
+    return f"{STREAM_BIND}:{int(http_port)}:8001"
 #: The caps on one room's player. A large library's database and the
 #: decoders fit well inside them; MPD runs a handful of threads.
 RUN_MEMORY = "1g"
@@ -818,9 +838,9 @@ async def _create_container(
         "--restart", "unless-stopped",
         *hardening_args(user, run_groups()),
         # Control port: loopback only (see module docstring). Stream port:
-        # every interface — the Pis fetch the audio from it over the LAN.
+        # every IPv4 address — the Pis fetch the audio from it over the LAN.
         "-p", f"{_CONTROL_BIND}:{control_port}:6600",
-        "-p", f"{http_port}:8001",
+        "-p", stream_publish(http_port),
         "-v", f"{volume_name}:/var/lib/mpd",
         # Mount music dir read-only — host path comes straight from settings,
         # forward-slashed on Windows to match docker-compose behavior.
@@ -958,6 +978,7 @@ async def _ensure_container(
             except OwnershipUnknown:
                 verdict = "defer: Docker can say whose the player is"
         if verdict == "not-ours":
+            _conf_refused[room_id] = had or ""
             _conf_pending.pop(room_id, None)    # not this house's to remake: never retried
             _conf_quiet_since.pop(room_id, None)
             _conf_pending_since.pop(room_id, None)
@@ -1053,6 +1074,15 @@ CONF_QUIET_SEC = 60.0
 #: room_id -> monotonic time the room was first left for later.
 _conf_pending_since: dict[str, float] = {}
 
+#: How often the sweeper looks for a player made with older settings that
+#: neither the start's warm nor its retry got to judge (Docker late or not
+#: answering then, a player the container guard started).
+OLDER_SCAN_SEC = 600.0
+_older_scan_at: float | None = None
+#: room_id -> the label of a player Domovoi won't make again (not one it
+#: made, or not this house's): not queued again while it keeps that label.
+_conf_refused: dict[str, str] = {}
+
 #: The longest a room that never goes quiet keeps an older mpd.conf (or
 #: older run arguments, R7-SUPPLY2-3): past it the sweeper makes it again
 #: while it plays (its music stops once and its queue and place come back).
@@ -1063,14 +1093,20 @@ CONF_DEADLINE_SEC = 6 * 3600.0
 STOP_GRACE_SEC = 15
 
 
-def conf_fingerprint() -> str:
+def conf_fingerprint(run_shape: str | None = None) -> str:
     """A short fingerprint of today's mpd.conf (line endings aside, so a
     Windows checkout matches a Linux one) and of how the player is run
     (:data:`RUN_SHAPE`, and the account and groups it runs as: a player
     made before the core joined a NAS's group is made again with it)."""
     data = _MPD_CONF.read_bytes().replace(b"\r\n", b"\n")
-    shape = f"{RUN_SHAPE}|{run_user()}|{','.join(map(str, run_groups()))}"
+    shape = f"{run_shape or RUN_SHAPE}|{run_user()}|{','.join(map(str, run_groups()))}"
     return hashlib.sha256(data + b"\0run:" + shape.encode()).hexdigest()[:16]
+
+
+def _may_interrupt(had: str | None) -> bool:
+    """Whether a player labelled ``had`` may be made again while it plays,
+    once CONF_DEADLINE_SEC has passed."""
+    return had != conf_fingerprint(WAITS_FOR_QUIET_FROM)
 
 
 async def _conf_label(name: str) -> str | None:
@@ -1127,7 +1163,7 @@ async def _conf_verdict(room_id: str, name: str, state: str, control_port: int, 
         _warn_hourly(f"conf:{room_id}", "container %s for room=%s keeps its older mpd.conf: %s",
                      name, room_id, problem)
         return "refused", had
-    if overdue:
+    if overdue and _may_interrupt(had):
         return "recreate", had        # past CONF_DEADLINE_SEC: made again while it plays
     if state == "running" and await _room_playing(control_port) is not False:
         return "defer: it stops playing", had
@@ -1152,11 +1188,29 @@ def conf_pending() -> dict[str, tuple[int, int, str]]:
     return dict(_conf_pending)
 
 
+async def queue_older_players(*, now: float | None = None) -> None:
+    """Every :data:`OLDER_SCAN_SEC`, queue each room's player made with older
+    settings. The first call only starts the clock: the warm is at work."""
+    global _older_scan_at
+    from domovoi.clients import mpd as mpd_module
+
+    now = time.monotonic() if now is None else now
+    if _older_scan_at is None or now - _older_scan_at < OLDER_SCAN_SEC:
+        _older_scan_at = now if _older_scan_at is None else _older_scan_at
+        return
+    _older_scan_at = now
+    for room_id, (ctrl, http) in list(mpd_module._room_ports.items()):
+        container = _room_containers.get(room_id)
+        if container and room_id not in _conf_pending and room_busy(room_id) is None:
+            await _queue_if_older(room_id, ctrl, http, container)
+
+
 async def retry_conf_pending() -> str | None:
     """The playback sweeper's turn: make again at most ONE room still on
     an older mpd.conf whose player has been quiet (stopped or paused) for
     :data:`CONF_QUIET_SEC`. Returns the room
     made again, or None. Never raises."""
+    await queue_older_players()
     if not _conf_pending:
         return None
     fp = conf_fingerprint()
@@ -1170,35 +1224,65 @@ async def retry_conf_pending() -> str | None:
             if had == fp:
                 _conf_pending.pop(room_id, None)
                 continue              # made again by someone else meanwhile
-            overdue = (time.monotonic() - _conf_pending_since.setdefault(room_id, time.monotonic())
-                       >= CONF_DEADLINE_SEC)
+            waited = time.monotonic() - _conf_pending_since.setdefault(room_id, time.monotonic())
+            # A player that can't be asked counts as playing: its stream may
+            # well be serving while its control port is slow.
+            overdue = waited >= CONF_DEADLINE_SEC and _may_interrupt(had)
             if not overdue:
                 if await _room_playing(ctrl) is not False:
                     _conf_quiet_since.pop(room_id, None)
                     # Not silent: once an hour into the log, and so onto
                     # Settings → System → Health's recent problems.
-                    left = CONF_DEADLINE_SEC - (time.monotonic() - _conf_pending_since[room_id])
+                    if _may_interrupt(had):
+                        left = CONF_DEADLINE_SEC - (time.monotonic() - _conf_pending_since[room_id])
+                        later = (", or in about %d hour(s) at the latest (its music then stops "
+                                 "once)" % max(1, round(left / 3600)))
+                    else:
+                        later = ""
                     _warn_hourly(f"conf-wait:{room_id}",
                                  "music player for room=%s isn't updated yet: it is playing. It is "
-                                 "updated once it has been stopped or paused for a minute, or in "
-                                 "about %d hour(s) at the latest (its music then stops once).",
-                                 room_id, max(1, round(left / 3600)))
+                                 "updated once it has been stopped or paused for a minute%s.",
+                                 room_id, later)
                     continue
                 now = asyncio.get_running_loop().time()
                 quiet = _conf_quiet_since.setdefault(room_id, now)
                 if now - quiet < CONF_QUIET_SEC:
                     continue
-            else:
+            # Judged first, holding nothing: the room is held (which the
+            # container guard skips) only to remake it, and the sweeper never
+            # starts a player, so a stopped one waits for its own heal and a
+            # refused or frozen one is left as it is.
+            state = await _container_state(container)
+            if state != "running":
+                continue
+            verdict, _ = await _conf_verdict(room_id, container, state, ctrl, overdue=overdue)
+            if verdict == "refused":
+                _leave_refused(room_id, had)
+                continue
+            if verdict != "recreate":
+                continue
+            if overdue:
                 log.warning("music player for room=%s has played for %d hours on an older "
                             "mpd.conf; it is made again now (its music stops once)",
                             room_id, int(CONF_DEADLINE_SEC // 3600))
-            with _room_hold(room_id, "being made again with the new mpd.conf"):
-                await _ensure_container(
-                    name=container, image=settings.mpd_image_tag, control_port=ctrl,
-                    http_port=http, music_dir=settings.music_dir,
-                    volume_name=_volume_name(room_id, container), room_id=room_id, check_conf=True,
-                    conf_overdue=overdue,
-                )
+            # The room's lock, as every make takes it: a retirement waits for
+            # this one (and removes the new player) or has run already.
+            async with _room_lock(room_id):
+                if room_id not in _conf_pending:
+                    continue
+                with _room_hold(room_id, "being made again with the new mpd.conf"):
+                    try:
+                        await _ensure_container(
+                            name=container, image=settings.mpd_image_tag, control_port=ctrl,
+                            http_port=http, music_dir=settings.music_dir,
+                            volume_name=_volume_name(room_id, container), room_id=room_id,
+                            check_conf=True, conf_overdue=overdue,
+                        )
+                    except Exception:
+                        # It may be removed and not made: the warm's retry
+                        # makes a missing one and leaves a running one alone.
+                        schedule_warm_retry([(room_id, ctrl, http, container)])
+                        raise
             if room_id not in _conf_pending:
                 _conf_quiet_since.pop(room_id, None)
                 return room_id
@@ -1883,12 +1967,35 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
         await _after_start(room_id, ctrl)
         return "created"
     if obs.running:
+        await _queue_if_older(room_id, ctrl, http, container)
         return "running"
     outcome = await start_stopped_room(
         room_id, container, why="it hadn't started with the core", container_id=obs.id)
     if outcome == "started":
         await _after_start(room_id, ctrl)
+        await _queue_if_older(room_id, ctrl, http, container)
     return outcome
+
+
+def _leave_refused(room_id: str, label: str) -> None:
+    _conf_refused[room_id] = label
+    _conf_pending.pop(room_id, None)
+    _conf_pending_since.pop(room_id, None)
+    _conf_quiet_since.pop(room_id, None)
+
+
+async def _queue_if_older(room_id: str, ctrl: int, http: int, container: str) -> None:
+    """A player the start's warm never looked at, made with older settings:
+    left for the sweeper, which makes it again once its room is quiet."""
+    try:
+        had = await _conf_label(container)
+    except Exception as e:  # noqa: BLE001 — never fails the heal it follows
+        log.debug("player settings of room=%s unread: %s", room_id, type(e).__name__)
+        return
+    if had is None or had == conf_fingerprint() or _conf_refused.get(room_id) == had:
+        return
+    _conf_pending_since.setdefault(room_id, time.monotonic())
+    _conf_pending[room_id] = (int(ctrl), int(http), container)
 
 
 # room_id -> its lock: held by whatever MAKES the room's player (from the

@@ -284,6 +284,108 @@ async def test_a_room_that_never_goes_quiet_is_made_again_after_the_deadline(
     assert any("its music stops once" in r.getMessage() for r in caplog.records)
 
 
+# ─── the stream port goes IPv4 only ───────────────────────────────────────
+
+
+@pytest.mark.parametrize(("port", "published"), [
+    (8050, "0.0.0.0:8050:8001"), (8099, "0.0.0.0:8099:8001"),
+])
+def test_the_stream_is_published_on_ipv4_only(port, published) -> None:
+    assert mpd_provisioner.stream_publish(port) == published
+
+
+async def test_a_new_room_publishes_its_stream_on_ipv4_only(monkeypatch, tmp_path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=None)
+    await ensure(tmp_path)
+    run = _run_args(docker)
+    assert [run[i + 1] for i, a in enumerate(run) if a == "-p"] == [
+        "127.0.0.1:6650:6600", "0.0.0.0:8050:8001"]
+
+
+def _before_this_change() -> str:
+    return mpd_provisioner.conf_fingerprint(mpd_provisioner.WAITS_FOR_QUIET_FROM)
+
+
+async def test_a_quiet_room_is_made_again_for_the_new_port(monkeypatch, tmp_path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=_before_this_change())
+    await ensure(tmp_path)
+    assert docker.verbs() == ["stop", "rm", "run"]
+
+
+async def test_a_playing_room_is_never_cut_off_for_the_new_port(
+        monkeypatch, tmp_path, caplog) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=_before_this_change(), playing=True)
+    await ensure(tmp_path)
+    mpd_provisioner._conf_pending_since["office"] -= mpd_provisioner.CONF_DEADLINE_SEC * 3
+    mpd_provisioner._WARNED_AT.pop("conf-wait:office", None)
+    with caplog.at_level(logging.WARNING, logger="domovoi.mpd_provisioner"):
+        assert await mpd_provisioner.retry_conf_pending() is None
+    await ensure(tmp_path, conf_overdue=True)
+    assert docker.verbs() == [] and "office" in mpd_provisioner.conf_pending()
+    said = " ".join(r.getMessage() for r in caplog.records)
+    assert "isn't updated yet" in said and "at the latest" not in said
+    docker.playing = False                                # it stops
+    assert await mpd_provisioner.retry_conf_pending() == "office"
+    assert docker.verbs() == ["stop", "rm", "run"]
+
+
+async def test_a_player_that_cannot_be_asked_is_not_cut_off_either(monkeypatch, tmp_path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=_before_this_change(), playing=None)
+    await ensure(tmp_path)
+    mpd_provisioner._conf_pending_since["office"] -= mpd_provisioner.CONF_DEADLINE_SEC + 1
+    assert await mpd_provisioner.retry_conf_pending() is None
+    assert docker.verbs() == []
+
+
+@pytest.mark.parametrize(("label", "queued"), [("old", True), (None, False)])
+async def test_a_player_the_warm_missed_is_queued(monkeypatch, tmp_path, label, queued) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path,
+                        label=label or mpd_provisioner.conf_fingerprint())
+    await mpd_provisioner._queue_if_older("office", 6650, 8050, NAME)
+    assert ("office" in mpd_provisioner.conf_pending()) is queued
+    assert docker.verbs() == []
+
+
+@pytest.mark.parametrize("why", ["not one Domovoi made", "stopped", "frozen"])
+async def test_the_sweeper_holds_and_starts_nothing_it_will_not_remake(
+        monkeypatch, tmp_path, why) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label="old", playing=False)
+    monkeypatch.setattr(mpd_provisioner, "_conf_refused", {})
+    mpd_provisioner._conf_pending["office"] = (6650, 8050, NAME)
+    mpd_provisioner._conf_pending_since["office"] = -mpd_provisioner.CONF_DEADLINE_SEC
+    monkeypatch.setattr(mpd_provisioner, "CONF_QUIET_SEC", 0.0)
+    if why == "stopped":
+        docker.obs = player(label="old", status="exited")
+    elif why == "frozen":
+        docker.frozen = "a tamper incident"
+    else:
+        docker.trusted = set()
+    for _ in range(3):
+        assert await mpd_provisioner.retry_conf_pending() is None
+    assert docker.verbs() == []
+    assert mpd_provisioner.room_busy("office") is None
+    refused = why == "not one Domovoi made"
+    assert ("office" in mpd_provisioner.conf_pending()) is not refused
+    if refused:
+        await mpd_provisioner._queue_if_older("office", 6650, 8050, NAME)
+        assert mpd_provisioner.conf_pending() == {}
+
+
+async def test_a_player_nothing_judged_is_found_later(monkeypatch, tmp_path) -> None:
+    from domovoi.clients import mpd as mpd_module
+
+    docker = FakeDocker(monkeypatch, tmp_path, label="old")
+    monkeypatch.setattr(mpd_provisioner, "_older_scan_at", None)
+    monkeypatch.setattr(mpd_module, "_room_ports", {"office": (6650, 8050)})
+    monkeypatch.setattr(mpd_provisioner, "_room_containers", {"office": NAME})
+    await mpd_provisioner.queue_older_players(now=1000.0)          # starts the clock
+    await mpd_provisioner.queue_older_players(now=1010.0)
+    assert mpd_provisioner.conf_pending() == {}
+    await mpd_provisioner.queue_older_players(now=1001.0 + mpd_provisioner.OLDER_SCAN_SEC)
+    assert mpd_provisioner.conf_pending() == {"office": (6650, 8050, NAME)}
+    assert docker.verbs() == []
+
+
 async def test_the_deadline_never_overrides_a_freeze(monkeypatch, tmp_path) -> None:
     docker = FakeDocker(monkeypatch, tmp_path, label="old", playing=True)
     await ensure(tmp_path)

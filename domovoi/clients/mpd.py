@@ -1809,7 +1809,7 @@ async def ensure_stream_serving(
     False is not a veto. The caller sends music_start anyway: the satellite
     retries a refused stream for a few seconds, and the music_ready
     fallback resumes MPD, which opens the output. Probes go to the control
-    host (loopback: the stream port is published on every interface), so
+    host (loopback: the stream port is published on every IPv4 address), so
     no DNS or LAN address is involved.
     """
     if settings.use_stubs:
