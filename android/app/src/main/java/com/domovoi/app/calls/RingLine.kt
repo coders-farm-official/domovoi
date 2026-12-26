@@ -67,6 +67,10 @@ class RingLineMachine(
     private val rings = LinkedHashMap<String, Ring>()
     private val answering = HashSet<String>()
 
+    /** How long this house rings, from its `listening` frame (0: unsaid). */
+    @Volatile var ringTimeoutSec = 0
+        private set
+
     private val GONE_KEPT = 8
 
     /** The rings held now, oldest first. */
@@ -86,6 +90,7 @@ class RingLineMachine(
             }
             Phase.AWAITING_LISTENING -> {
                 if (type == "listening") {
+                    ringTimeoutSec = (frame["ring_timeout_sec"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
                     phase = Phase.LISTENING
                     return listOf(LineEvent.Listening)
                 }

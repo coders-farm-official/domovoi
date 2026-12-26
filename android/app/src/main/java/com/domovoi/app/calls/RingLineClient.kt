@@ -80,6 +80,9 @@ class RingLineClient(
     /** Hold a ring that came from away, to answer it here ([RingLineMachine.adopt]). */
     fun adopt(ring: Ring): Boolean = machine.adopt(ring)
 
+    /** How long this house rings (0: it didn't say). */
+    val ringTimeoutSec: Int get() = machine.ringTimeoutSec
+
     /** Why a call this line never held is already over, if it heard. */
     fun goneReason(callId: String): String? = machine.goneReason(callId)
 

@@ -52,6 +52,11 @@ class ForHouse(private val current: () -> String) {
 fun homeLineClears(shown: String?, raisedAtHome: String?, fromAway: String?): Boolean =
     shown != null && shown == raisedAtHome && shown != fromAway
 
+/** How long a ring is held before it is given up on: the house's own ring
+ *  time ([seconds], 0 when unsaid; at most its own limit of 300) and a few
+ *  seconds for its cancel to arrive, never under [floorMs]. */
+fun ringWaitMs(seconds: Int, floorMs: Long): Long = maxOf(floorMs, seconds.coerceIn(0, 300) * 1_000L + 5_000)
+
 /** Whether a ring from away may be given to a home line that never got it:
  *  the away side was [deliberate]ly replaced or stopped, or the line began
  *  listening after the ring came, so it is surely alive. A line from before
