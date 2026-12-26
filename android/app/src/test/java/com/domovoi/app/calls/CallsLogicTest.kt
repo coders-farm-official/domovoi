@@ -126,4 +126,32 @@ class CallsLogicTest {
             .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
         assertTrue("awayHouseFor(seenServer, house, _awayHouse.value)" in source)
     }
+
+    @Test fun aLateWordOfTheOldHouseIsNotWritten() {
+        var on = "a"
+        val guard = ForHouse { on }
+        var shown = ""
+        assertTrue(guard.write("a") { shown = "checking a" })
+        on = "b"
+        guard.reset { shown = "" }
+        assertFalse(guard.write("a") { shown = "off at a" })
+        assertEquals("", shown)
+    }
+
+    /** The wiring, read from the source: the controller needs a phone. */
+    @Test fun onlyTheLiveLinkOfTheCurrentHouseRingsOrCleansUp() {
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        assertTrue("onEvent = { ev -> if (live()) onAwayEvent(ev, link.link, server) }" in source)
+        assertTrue("keep = { live() && keepListen(server, it) }" in source)
+        assertTrue("onEvent = { onAwayEvent(it, mine, server) }" in source)
+        assertTrue("if (!forHouse.write(norm(server)) { heardFromHouse(ev, link) }" in source)
+        val tail = source.substringAfter("val line = link.run()").substringBefore("CallRingService.stop(context)")
+        assertTrue("if (live()) {" in tail)
+        // No listen writes what is known of a house past the guard.
+        val listen = source.substringAfter("private suspend fun listenInApp(").substringBefore("fun awayRooms()")
+        val writes = listen.lines().filter { "_awayHouse.value = " in it || "_awayCallsReady.value = " in it }
+        assertTrue(writes.size >= 5)
+        writes.forEach { assertTrue(it, "forHouse.write(house)" in it || "reach == AwayReach.Unknown" in it) }
+    }
 }

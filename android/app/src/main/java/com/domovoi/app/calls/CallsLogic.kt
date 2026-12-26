@@ -27,6 +27,25 @@ enum class AwayReach { Unknown, Checking, Reachable, Unreachable }
 fun awayHouseFor(before: String?, server: String, known: AwayHouse): AwayHouse =
     if (before != null && before != server) AwayHouse() else known
 
+/**
+ * Writes about one house, kept off another's screen. A listen answers on its
+ * own thread, and the person can switch houses between its check and its
+ * write: [write] does both at once, and [reset] (a switch) waits for a write
+ * already under way and then has the last word.
+ */
+class ForHouse(private val current: () -> String) {
+    /** False: [house] isn't the one the app is on, and [block] didn't run. */
+    @Synchronized
+    fun write(house: String, block: () -> Unit): Boolean {
+        if (house != current()) return false
+        block()
+        return true
+    }
+
+    @Synchronized
+    fun reset(block: () -> Unit) = block()
+}
+
 /** The away link's last word: [audio] is `call.listen`'s (null: not heard),
  *  [refused] the house's own sentence for refusing the listen. */
 data class AwayHouse(
