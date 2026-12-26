@@ -103,6 +103,24 @@ machine sees the proxy: there the household token is what protects them. From
 outside, a paired or signed-in browser's media cookie counts on any read, not
 only for pictures and sound.
 
+**What this does not cover.** The rule is for the dashboard (`6369`) and the
+core (`6370`). Other ports never reach it:
+
+* **Each room's music stream** (`8050`, `8051`, …) asks for no sign-in.
+  Satellites and listen along play it straight from that port. If you forward
+  or proxy these ports, anyone who reaches them hears what the room is
+  playing. Don't.
+* **These stream ports listen on every address of the server, IPv6 included**,
+  unlike `6369` and `6370`. On the Windows install the firewall rules, and on
+  the Mac install its packet-filter redirect, let only the home network in.
+  A Linux install adds no firewall of its own, so your router (or your
+  server's firewall) is what keeps them in, for IPv6 too.
+* **A plugin that runs its own server** (Jellyfin, RomM, Kiwix) publishes that
+  server's port. Whatever sign-in that server has is all there is.
+
+Pictures, covers and everything a satellite downloads come through `6370` or
+`6369`, so the rule does cover those.
+
 None of this adds encryption: use HTTPS in your proxy.
 
 ## The tiers
