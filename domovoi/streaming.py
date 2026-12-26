@@ -1620,7 +1620,9 @@ async def send_music_start(
     return True
 
 
-async def consume_music_failed(app: Any, room_id: str, ctrl: dict[str, Any]) -> None:
+async def consume_music_failed(
+    app: Any, room_id: str, ctrl: dict[str, Any], *, proved: bool = False,
+) -> None:
     """Handle a ``music_failed`` frame: the satellite could not play the
     stream, or dropped a start before it played (a wake word or a reply
     stopped it while it waited, or the speaker never came free), and has
@@ -1660,13 +1662,14 @@ async def consume_music_failed(app: Any, room_id: str, ctrl: dict[str, Any]) -> 
 
     # A warning only for a device that proved its key: otherwise the words
     # are anybody's (domovoi/untrusted_text.py).
-    live = (getattr(app.state, "active_sessions", None) or {}).get(room_id)
-    proved = getattr(live, "token_authenticated", False)
+    # ``proved``: the device that SENT this showed its pairing key (not the
+    # room's speaker, which may be another one).
     log.info("music: the satellite's reason: %r", reason or "?")
     log.warning(
         "music: satellite in room=%s could not play %s (%s attempt(s)): %r",
         room_id, url_hash(url) if url else "?",
-        attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else "?",
+        attempts if proved and isinstance(attempts, int) and not isinstance(attempts, bool)
+        else "?",
         (reason or "?") if proved else "not shown: the satellite hasn't proved its key",
     )
     if not url:
@@ -5371,7 +5374,8 @@ class StreamSession:
         if t == "music_failed":
             # The Pi's stream player was refused (or dropped) and it has
             # stopped retrying. Sent only because `ready.features` lists it.
-            await consume_music_failed(self.ws.app, self.room_id, ctrl)
+            await consume_music_failed(
+                self.ws.app, self.room_id, ctrl, proved=self.token_authenticated)
             return
         if t == "health":
             # One sample a minute from the satellite's health monitor, sent

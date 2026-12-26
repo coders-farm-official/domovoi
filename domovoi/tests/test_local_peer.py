@@ -72,11 +72,12 @@ async def test_a_refused_host_is_not_in_a_warning(caplog) -> None:
     assert "555-0100" not in caplog.text
 
 
-def test_an_address_is_only_kept_when_it_is_shaped_like_one() -> None:
-    for good in ("192.168.1.20:6370", "domovoi.local", "[fd00::1]:6370", "house.example.com:443"):
+def test_only_an_ip_address_is_repeated() -> None:
+    for good in ("192.168.1.20:6370", "192.168.1.20", "[fd00::1]:6370"):
         assert untrusted_text.address(good) == good
-    for bad in ("call 555 0100 now", "a" * 64, "x\ny", "http://h", ""):
-        assert untrusted_text.address(bad) == "(not an address)"
+    for name in ("domovoi.local", "please.call.555.0100.now", "house.example.com:443",
+                 "999.999.999.999", "call 555 0100 now", "x\ny", "http://h", ""):
+        assert untrusted_text.address(name) == "(a name, which the server's log has)"
 
 
 async def test_an_oversized_body_is_one_line_that_names_nothing(caplog) -> None:

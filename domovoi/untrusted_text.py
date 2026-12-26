@@ -11,21 +11,27 @@ Stdlib only; importable by both processes.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any
 
 MAX_SHOWN = 80
 
 
-_ADDRESS = re.compile(
-    r"(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.-]{1,63})(:[0-9]{1,5})?\Z")
-
-
 def address(value: Any) -> str:
-    """``value`` when it is shaped like a server's address (``host``,
-    ``host:port``, a bracketed IPv6), else a fixed word for it."""
+    """``value`` when it is an IP address, with or without a port
+    (``192.168.1.20:6370``, ``[fd00::1]:6370``); else a fixed phrase. A name
+    is words somebody chose ("call.this.number.now" is a fine host name), so
+    none is repeated; the server's log has it."""
     text = str(value)
-    return text if _ADDRESS.match(text) else "(not an address)"
+    match = re.fullmatch(r"(?:\[([0-9A-Fa-f:.]{2,45})\]|([0-9.]{7,15}))(?::[0-9]{1,5})?", text)
+    if match:
+        try:
+            ipaddress.ip_address(match.group(1) or match.group(2))
+            return text
+        except ValueError:
+            pass
+    return "(a name, which the server's log has)"
 
 
 def shown(value: Any, limit: int = MAX_SHOWN) -> str:

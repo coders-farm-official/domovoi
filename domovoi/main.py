@@ -2174,7 +2174,7 @@ async def health(
                     "name, a NAT or a port-forward that reaches this server) does it "
                     "belong in TRUSTED_HOSTS; otherwise something between a satellite "
                     "and this server may be relaying its questions, and it must not "
-                    "be listed. Settings, Rooms names it."
+                    "be listed. Settings, Rooms has more."
                 )
                 log.info("the address asked for: %s", shown(addr))
                 # And where an admin looks: Settings → Rooms says it too.
